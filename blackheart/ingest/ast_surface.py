@@ -42,14 +42,26 @@ def _src(src: Any) -> tuple[int, int, int]:
     return start, length, index
 
 
-def _path_for(paths: list[str], index: int, fallback: str) -> str:
+def _path_for(paths: Any, index: int, fallback: str) -> str:
     """The file's name for evidence. A surface must never carry its own text."""
+    if isinstance(paths, str):
+        return paths
     if 0 <= index < len(paths):
         return paths[index]
     return fallback
 
 
-def _source_for(sources: list[str], index: int) -> str:
+def _source_for(sources: Any, index: int) -> str:
+    """The text a ``src`` index names.
+
+    A single source unit's AST carries its own ``absolutePath``, and its ``src``
+    offsets are relative to *that* file. Resolving the text by the index alone
+    meant a caller that could not reproduce solc's global source order handed
+    every contract another file's text -- or an empty string, which silently
+    emptied every ``FunctionSurface.body``.
+    """
+    if isinstance(sources, str):
+        return sources
     if 0 <= index < len(sources):
         return sources[index]
     return ""
@@ -277,8 +289,22 @@ def surfaces_from_ast(
     if not isinstance(nodes, list):
         return ()
     texts = _source_list(sources)
-    names = [str(p) for p in paths] if paths is not None else (
+    names = (paths if isinstance(paths, str)
+             else [str(p) for p in paths]) if paths is not None else (
         [str(k) for k in sorted(sources)] if isinstance(sources, dict) else [])
+    # A source-unit AST names its own file. Trust it over a caller-supplied
+    # order: the ``src`` offsets are relative to this file, so resolving them
+    # against another file's text silently empties every body.
+    unit_path = str(ast.get("absolutePath") or "")
+    if isinstance(sources, dict) and unit_path and unit_path in sources:
+        # The text is this unit's own file; the *name* stays the caller's, which
+        # is the tree-relative path the evidence and the control match on.
+        texts = sources[unit_path]
+        if paths is None:
+            names = unit_path
+    elif isinstance(sources, dict) and len(sources) == 1:
+        texts = next(iter(sources.values()))
+        names = names or unit_path or next(iter(sources))
     pragma = ""
     for node in nodes:
         if (isinstance(node, dict)

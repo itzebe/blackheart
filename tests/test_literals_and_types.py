@@ -109,3 +109,33 @@ contract Pot {
     target, _ = synthesize(contract)
     assert not any(inv.inv_id.startswith("Pot:ether:solvency")
                    for inv in target.invariants())
+
+
+def test_a_cast_of_a_chained_call_is_not_split_into_a_false_receiver():
+    """``IPool(IDistributor(d).pool())`` is one expression, not two.
+
+    ``_CAST_CALL_RE`` is greedy, so the cast used to be unwrapped to
+    ``d).pool(`` -- a receiver naming a contract that does not exist. A call on
+    that local then recorded an external call to a fabricated target. The cast
+    is kept rather than dropped: its argument is a call, so the cast names the
+    only type the receiver has.
+    """
+    source = """
+pragma solidity ^0.8.24;
+interface IPool { function check(uint256) external; }
+interface IDistributor { function pool() external view returns (address); }
+contract C {
+    address public distributor;
+    function go(uint256 i) external {
+        IPool pool_ = IPool(IDistributor(distributor).pool());
+        pool_.check(i);
+    }
+}
+"""
+    contract = next(c for c in scan_source(source, "T.sol") if c.name == "C")
+    target, report = synthesize(contract)
+    assert "go" in report.modelled_ops, report.unmodelled_statements
+    receivers = [call.receiver for call in target.op_model("go").calls]
+    assert "IPool(IDistributor(distributor).pool())" in receivers, receivers
+    for receiver in receivers:
+        assert receiver.count("(") == receiver.count(")"), receiver

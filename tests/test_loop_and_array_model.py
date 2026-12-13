@@ -85,12 +85,16 @@ def test_a_local_array_bound_caps_the_parameter_domain():
     assert target.op_model("fill").bounded_params == frozenset({"n"})
 
 
-def test_a_loop_bounded_by_a_state_variable_stays_unmodelled():
-    """Guarded twin: a bound the model cannot cap is not unrolled -- a fixed
-    count would under-approximate the real loop."""
+def test_a_loop_bounded_by_a_state_variable_is_unrolled_guarded_and_recorded():
+    """A bound the model cannot cap is unrolled as guarded iterations -- the
+    count is the bound's own value at run time -- and the bound is named in the
+    notes so a long loop is never read as complete."""
+    notes: list[str] = []
     model = interpret(_loop_function(
-        "for (uint i = 0; i < total; i++) { balances[msg.sender] += 1; }"), "owner")
-    assert not model.modelled
+        "for (uint i = 0; i < total; i++) { balances[msg.sender] += 1; }"), "owner",
+        loop_notes=notes)
+    assert model.modelled
+    assert any("loop bound `total`" in note for note in notes), notes
 
 
 CAST_LOCAL_IN_LOOP = """

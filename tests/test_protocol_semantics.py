@@ -504,3 +504,29 @@ def test_a_public_state_variable_getter_is_a_modelled_view():
     edges = [e for e in protocol.model_coverage.get("call_edges", [])
              if e.get("callee_op") == "balanceOf"]
     assert edges and all(e["status"] == "MODELLED" for e in edges)
+
+
+def test_the_composition_cap_is_named_not_silent():
+    """A bounded closure must say what it left out.
+
+    The pipeline composes the whole recovered tree and bounds the call closure.
+    An uncomposed contract stays an unresolved link (a gap); a silent cap would
+    make the run read as complete when it is not.
+    """
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.protocol import build_protocol
+
+    source = """
+pragma solidity ^0.8.20;
+contract A { function a(B b) external { b.b(); } }
+contract B { function b(C c) external { c.c(); } }
+contract C { function c(D d) external { d.d(); } }
+contract D { function d() external {} }
+"""
+    contracts = {c.name: c for c in scan_source(source, "T.sol")}
+    target, report = build_protocol(contracts, infer_links=True, name="A",
+                                    roots=("A",), max_contracts=2)
+    assert set(target.targets) == {"A", "B"}
+    assert any("composition capped at 2 contract(s)" in note for note in report.notes)
+    capped = next(n for n in report.notes if "composition capped" in n)
+    assert "C" in capped or "D" in capped

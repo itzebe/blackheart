@@ -82,12 +82,16 @@ def test_a_bool_literal_is_not_read_as_an_identifier():
 # --------------------------------------------------------------------------- #
 
 # An enum member used to be this example. It is now *resolved* -- its value is
-# its declaration index -- so the fail-closed example is a reference the model
-# genuinely cannot read: a file-level constant. The principle under test is the
-# same one; only the example moved.
+# its declaration index -- and so is a file-level constant the tree carries. The
+# fail-closed example is therefore a name whose declaration the tree does *not*
+# carry (an unresolved import). The principle under test is the same one; only
+# the example moved.
 UNRESOLVABLE_WRITE = """
 pragma solidity ^0.8.24;
-uint256 constant LIMIT = 5;
+// LIMIT lives in a file the tree does not carry (an unresolved import), so the
+// model cannot read its declaration. A declaration the tree *does* carry -- a
+// file-level constant in this file or in a sibling -- is readable and is not a
+// gap; see test_a_file_level_constant_is_read_from_its_declaration.
 contract E {
     uint256 public state;
     address public admin;
@@ -212,3 +216,42 @@ contract V {
 """
     report, _target = _synthesize(src)
     assert "deposit" in report.modelled_ops
+
+
+# --------------------------------------------------------------------------- #
+# A declaration is readable: a file-level constant the tree carries
+# --------------------------------------------------------------------------- #
+
+FILE_CONSTANT = """
+pragma solidity ^0.8.24;
+uint256 constant PRECISION = 10 ** 25;
+contract V {
+    uint256 public rate;
+    function set(uint256 x) external { rate = x * PRECISION / 1e18; }
+}
+"""
+
+
+def test_a_file_level_constant_is_read_from_its_declaration():
+    report, target = _synthesize(FILE_CONSTANT)
+    assert "set" in report.modelled_ops
+    assert target.seed.get("PRECISION") == 10 ** 25
+
+
+def test_a_constant_in_a_sibling_file_is_read_by_name():
+    constants = "pragma solidity ^0.8.24;\nuint256 constant PRECISION = 10 ** 25;\n"
+    use = """
+pragma solidity ^0.8.24;
+import {PRECISION} from "./Globals.sol";
+contract V {
+    uint256 public rate;
+    function set(uint256 x) external { rate = x * PRECISION; }
+}
+"""
+    surfaces = {}
+    for text, name in ((constants, "Globals.sol"), (use, "V.sol")):
+        for contract in scan_source(text, name):
+            surfaces[contract.name] = contract
+    target, report = synthesize(surfaces["V"], registry=surfaces)
+    assert "set" in report.modelled_ops, report.unmodelled_statements
+    assert target.seed.get("PRECISION") == 10 ** 25

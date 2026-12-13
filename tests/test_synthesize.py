@@ -100,7 +100,8 @@ pragma solidity 0.8.20;
 contract Opaque {
     uint256 public total;
     function bump() external {
-        for (uint256 i = 0; i < total; i++) { total += 1; }
+        assembly { sstore(0, 1) }
+        total += 1;
     }
 }
 """
@@ -197,12 +198,18 @@ def test_a_loop_that_reads_its_index_is_unrolled_exactly():
     assert len(model.effects) == 3
 
 
-def test_a_loop_bounded_by_a_state_variable_stays_unmodelled():
-    """A bound the model cannot cap is not unrolled: a fixed count would
-    under-approximate the real loop -- a wrong model, not a partial one."""
+def test_a_loop_bounded_by_a_state_variable_is_unrolled_guarded_and_recorded():
+    """A bound the model cannot cap is unrolled as ``MAX_UNROLL`` *guarded*
+    iterations, so the count is the bound's own value at run time: a short loop
+    is exact. Only a longer one is under-approximated, and the note says so --
+    the old rule refused the loop outright, which left a distributor's whole
+    reward accounting unmodelled."""
+    notes: list[str] = []
     model = interpret(_loop_function(
-        "for (uint i = 0; i < total; i++) { balances[msg.sender] += 1; }"), "owner")
-    assert not model.modelled
+        "for (uint i = 0; i < total; i++) { balances[msg.sender] += 1; }"), "owner",
+        loop_notes=notes)
+    assert model.modelled
+    assert any("loop bound `total`" in note for note in notes), notes
 
 
 def test_cli_symbolic_reachability_finds_the_guarded_path(tmp_path):

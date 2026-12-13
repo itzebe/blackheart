@@ -95,6 +95,10 @@ nohup.out
 research/bounty-monitor/state/state.lock
 # Early discovery: generated reports and the dedupe ledger are run output.
 research/bounty-monitor/discovery/
+# Recruit output: a program's policy text, its cloned source tree and the
+# candidate record. Same rule as research/private -- unpublished research on a
+# public repository. `blackheart recruit run` defaults its --out here.
+research/recruit/
 .ruff_cache/
 .pytest_cache/
 

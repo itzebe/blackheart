@@ -101,8 +101,11 @@ def choose_contract(root: str | Path, *, limit: int = 0) -> dict:
     registry: dict = {}
     for surface in surfaces:
         registry.setdefault(surface.name, surface)
+    from ..pipeline import _is_vendored_path
+
     ordered = [s for s in _sweep_order(surfaces)
-               if getattr(s, "kind", "") != "interface" and _has_entry_point(s)]
+               if getattr(s, "kind", "") != "interface" and _has_entry_point(s)
+               and not _is_vendored_path(getattr(s, "path", ""))]
     rows: list[dict] = []
     for priority, surface in enumerate(ordered[:_SWEEP_CAP]):
         try:
@@ -126,7 +129,8 @@ def recruit_run(candidate: Any, *, out_dir: str | Path, contract: str = "",
                 timeout: float = 25.0,
                 clone: Optional[Callable[..., MaterializedSource]] = None,
                 preflight_fn: Optional[Callable[..., Any]] = None,
-                mission_fn: Optional[Callable[..., Any]] = None) -> RecruitResult:
+                mission_fn: Optional[Callable[..., Any]] = None,
+                vendor_fn: Optional[Callable[..., Any]] = None) -> RecruitResult:
     """Plan, materialize and run one program, writing every artifact it produced."""
     from ..mission import program_from_policy_source
     from ..pipeline import PipelineConfig
@@ -178,6 +182,31 @@ def recruit_run(candidate: Any, *, out_dir: str | Path, contract: str = "",
         result.notes.append(f"the scope repository could not be read: {source.error}")
         _write(out, result)
         return result
+
+    # 2b. The program's declared Solidity dependencies, read from the public npm
+    #     registry. A repository rarely carries the libraries it imports, and an
+    #     unresolved base class or constant leaves the contract unmodellable.
+    #     A dependency is a declaration source: the sweep still screens only the
+    #     program's own contracts.
+    vendor = vendor_fn
+    if vendor is None:
+        from ..ingest.deps import vendor_solidity_dependencies
+
+        vendor = vendor_solidity_dependencies
+    try:
+        dependencies = vendor(source.root)
+    except Exception as exc:  # noqa: BLE001 - vendoring aids the model, never gates it
+        dependencies = None
+        result.notes.append(f"dependency vendoring failed: {exc}")
+    if dependencies is not None:
+        result.artifacts["dependencies"] = dependencies.to_dict()
+        if dependencies.solidity_files:
+            result.notes.append(
+                f"vendored {len(dependencies.names)} declared dependency package(s): "
+                f"{dependencies.solidity_files} Solidity file(s) under "
+                f"{dependencies.dest}")
+        for gap in dependencies.gaps:
+            result.notes.append(f"dependency gap: {gap}")
 
     # 3. Pick the contract the model can represent, when the tree is too large
     #    for the pipeline's own sweep (which then picks by size, not by fit).

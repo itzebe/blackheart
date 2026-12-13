@@ -295,6 +295,23 @@ found is still reported; the ledger only limits what a *negative* may claim.
 `UNREACHABLE` items do not block, because an unprivileged attacker cannot call
 them.
 
+Two ledger rules stop a *phantom* gap from making a modelled protocol
+permanently incomplete:
+
+- **A public state variable's getter is modelled.** The compiler generates it,
+  the surface carries it as a declaration, and it reads state the model already
+  exposes -- so `distributor()`, `isMigrationOver()` and every other getter is a
+  read, never "interface declaration has no body".
+- **A base contract is measured where its modifiers resolve.** A base is
+  composed because a derived contract inherits it, and the derived surface
+  carries the same function with every modifier resolvable. `UUPSUpgradeable
+  .upgradeTo` is `onlyOwner`, and `onlyOwner` is defined in
+  `OwnableUpgradeable`, which the derived `DepositPool` also inherits: measured
+  alone the base reports an unresolvable guard, measured in the derived
+  contract it is modelled. The base copy and its statements become
+  `UNREACHABLE` with the derived contract named, and the gap stays whenever the
+  derived copy is *not* modelled.
+
 ## Honest limits
 
 | Area | What it does | What it still lacks |
@@ -354,3 +371,29 @@ them.
 - A clean bounded search is "not found within budget", never "clean" -- and a
   clean search over an incomplete model is `INCOMPLETE MODEL COVERAGE`, never a
   clean target.
+
+### The composition reaches the protocol, and it is bounded
+
+A rooted protocol composition (`pipeline --source --contract NAME --protocol`)
+reads the **whole recovered tree**, not only the target's import closure: a
+contract the target calls is part of its attack surface even when the compiler
+never opened its file. Two bounds keep the search honest and finite, and both
+are named in `ProtocolReport.notes`:
+
+* **`_MAX_PROTOCOL_COMPOSITION` (16)** caps the *searchable* contracts -- the
+  ones that bring operations into the alphabet -- keeping the contracts closest
+  to the target (a true breadth-first walk; iterative relaxation over a flat edge
+  list let a far dependency in before a direct callee). Inherited bases are kept
+  past the cap: they add state and modifiers, not entry points.
+* **A vendored dependency implementation is not composed.** `_is_vendored_path`
+  decides; an attacker calls the target, not the pool it deposits into, and
+  composing `vendor/npm/@aave/.../Pool.sol` both explodes the alphabet and
+  misstates the scope. A call into it stays an unresolved link, named.
+
+`_ast_contracts_from_artifacts` hands each artifact its **own** file's text
+(`surfaces_from_ast` trusts `ast["absolutePath"]`). Resolving the AST against a
+guessed global source order emptied every `FunctionSurface.body`, so
+`infer_calls` saw a contract that calls nothing and the composition collapsed to
+the target and its bases -- 11 contracts and 32 operations instead of 21 and 82.
+The surface's `path` stays the tree-relative name the evidence and the control
+match on; only the text comes from the unit.

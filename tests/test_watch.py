@@ -324,7 +324,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 43
+    assert len(targets) == 50
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -342,6 +342,13 @@ def test_packaged_registry_is_complete_and_independent():
     assert any(k.id == "PHALA-001-KMS-KEY-SUBSTITUTION" and k.monitor for k in phala.known_issues)
     # Verified contract inventory is non-trivial.
     assert sum(len(t.contracts) for t in targets) >= 25
+    # The web-program intake is recorded, and a program that bans AI reports
+    # is refused at the eligibility gate rather than at submission time.
+    dokan = next(t for t in targets if t.slug == "dokan")
+    assert dokan.eligibility.ai_agent_allowed == "false"
+    assert dokan.research_only
+    cdn77 = next(t for t in targets if t.slug == "cdn77")
+    assert cdn77.program_status == "CLOSED"
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):

@@ -22,7 +22,7 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 from .callgraph import CallGraph, infer_calls
@@ -1249,33 +1249,80 @@ class ProtocolTarget(Target, PureState):
 
 def _link_closure(roots: tuple[str, ...], graph: CallGraph,
                   explicit: tuple[Link, ...],
-                  contracts: dict[str, ContractSurface]) -> set[str]:
+                  contracts: dict[str, ContractSurface],
+                  max_contracts: Optional[int] = None,
+                  skip: Optional[Callable[[str], bool]] = None,
+                  ) -> tuple[set[str], list[str], list[str]]:
     """The roots, every contract they reach through a link, and their bases.
 
     Composing a whole tree when one contract is named inflates the search with
     unrelated siblings. The closure keeps the target, the contracts it actually
     calls, and the base contracts it inherits from (dropping a base would break
     synthesis), and nothing else.
+
+    ``skip`` names a contract the composition must not enter -- a vendored
+    dependency implementation, which is not the program's attack surface: an
+    attacker calls the target, not the library it happens to use. Its calls stay
+    unresolved links and are named.
+
+    ``max_contracts`` bounds the *searchable* contracts -- the ones that bring
+    operations into the alphabet -- because the certifier enumerates sequences
+    over every composed operation. Inherited bases are kept past the cap: they
+    add state and modifiers, not entry points, and a base's functions are
+    measured in the derived contract. The cap is never silent: what it left out
+    is returned so the report can name it, and a call into a dropped contract
+    stays an unresolved link -- a gap, never a no-op.
     """
     pairs = [(edge.caller, edge.callee) for edge in graph.edges]
     pairs += [(link.caller, link.callee) for link in explicit]
-    closure = {root for root in roots if root}
-    changed = True
-    while changed:
-        changed = False
-        for caller, callee in pairs:
-            if caller in closure and callee not in closure:
-                closure.add(callee)
-                changed = True
+    searchable: list[str] = []
+    seen: set[str] = set()
+
+    def add(name: str) -> bool:
+        if not name or name in seen or name not in contracts:
+            return False
+        seen.add(name)
+        searchable.append(name)
+        return True
+
+    for root in roots:
+        add(root)
+    # A true breadth-first walk, so the cap keeps the contracts *closest* to the
+    # target. Iterative relaxation over a flat edge list let a far-away
+    # dependency enter before a direct callee, and the cap then kept the wrong
+    # half of the tree.
+    from collections import deque
+
+    callees_of: dict[str, list[str]] = {}
+    for caller, callee in pairs:
+        callees_of.setdefault(caller, []).append(callee)
+    queue = deque(root for root in roots if root)
+    skipped: set[str] = set()
+    while queue:
+        caller = queue.popleft()
+        for callee in callees_of.get(caller, ()):
+            if callee in seen or callee not in contracts:
+                continue
+            if skip is not None and skip(callee):
+                skipped.add(callee)
+                continue
+            if max_contracts is not None and len(searchable) >= max_contracts:
+                continue
+            add(callee)
+            queue.append(callee)
+    dropped = sorted({callee for caller, callee in pairs
+                      if caller in seen and callee not in seen} - skipped)
     # A contract that calls the target is part of its attack surface: a
     # flash-loan receiver is drained by anyone calling the *lender*, so a
     # callee-only closure would hide the entry point. One hop, roots only, and
     # only while the composition stays small enough to search.
     callers = {caller for caller, callee in pairs if callee in roots}
-    if len(closure | callers) <= _MAX_COMPOSED:
-        closure |= callers
+    if len(seen | callers) <= _MAX_COMPOSED:
+        for caller in sorted(callers):
+            add(caller)
+    closure = set(searchable)
     # A base contract is part of the target even though it is not a callee.
-    frontier = list(closure)
+    frontier = list(searchable)
     while frontier:
         name = frontier.pop()
         surface = contracts.get(name)
@@ -1285,7 +1332,9 @@ def _link_closure(roots: tuple[str, ...], graph: CallGraph,
             if base in contracts and base not in closure:
                 closure.add(base)
                 frontier.append(base)
-    return closure
+    return (closure,
+            [name for name in dropped if name not in closure],
+            sorted(name for name in skipped if name not in closure))
 
 
 def build_protocol(
@@ -1296,6 +1345,8 @@ def build_protocol(
     infer_links: bool = False,
     graph: CallGraph | None = None,
     roots: tuple[str, ...] = (),
+    max_contracts: Optional[int] = None,
+    skip: Optional[Callable[[str], bool]] = None,
 ) -> tuple[ProtocolTarget, ProtocolReport]:
     """Synthesize each contract and compose them with explicit and/or inferred links.
 
@@ -1315,8 +1366,14 @@ def build_protocol(
         graph = (infer_calls({n: _resolve_inheritance(s, contracts)
                               for n, s in contracts.items()})
                  if infer_links else CallGraph())
+    dropped: tuple[str, ...] = ()
+    vendored: tuple[str, ...] = ()
     if roots:
-        closure = _link_closure(tuple(roots), graph, tuple(links), contracts)
+        closure, left_out, vendored_out = _link_closure(
+            tuple(roots), graph, tuple(links), contracts,
+            max_contracts=max_contracts, skip=skip)
+        dropped = tuple(sorted(left_out))
+        vendored = tuple(vendored_out)
         contracts = {n: s for n, s in contracts.items() if n in closure}
         if infer_links and not graph_supplied:
             graph = infer_calls(contracts)
@@ -1330,6 +1387,18 @@ def build_protocol(
         reports[contract_name] = report
         unmodelled[contract_name] = report.unmodelled_ops
     notes: list[str] = list(assumed_notes)
+    if vendored:
+        notes.append(
+            f"{len(vendored)} contract(s) reached only through a vendored "
+            f"dependency were not composed "
+            f"({', '.join(vendored[:8])}{', ...' if len(vendored) > 8 else ''}); "
+            "a call into one stays an unresolved link, never a no-op")
+    if dropped:
+        notes.append(
+            f"composition capped at {max_contracts} contract(s): "
+            f"{len(dropped)} reachable contract(s) were not composed "
+            f"({', '.join(dropped[:8])}{', ...' if len(dropped) > 8 else ''}); "
+            "a call into one stays an unresolved link, never a no-op")
     known = set(targets)
     selected: list[Link] = list(links)
     seen = {(l.caller, l.caller_op, l.callee, l.callee_op) for l in selected}

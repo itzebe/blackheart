@@ -376,8 +376,13 @@ class PipelineResult:
         if self.status == "UNMODELLED":
             return "UNMODELLED: " + "; ".join(self.reasons or ["no executable surface"])
         if self.status == "INCOMPLETE":
-            return ("INCOMPLETE MODEL COVERAGE: " +
-                    "; ".join(self.reasons or ["reachable model gaps remain"]))
+            reasons = "; ".join(self.reasons or ["reachable model gaps remain"])
+            coverage = self.model_coverage or {}
+            # Name the blocker that actually stopped the run: a complete model
+            # with an untested belief is not a model-coverage failure.
+            if coverage and not coverage.get("complete", True):
+                return "INCOMPLETE MODEL COVERAGE: " + reasons
+            return "INCOMPLETE: " + reasons
         return f"ERROR: {'; '.join(self.reasons) or 'the pipeline did not complete'}"
 
     def blind_spots(self):
@@ -661,6 +666,28 @@ def _source_deployment_truth(config: "PipelineConfig",
         block=config.block, recompile=config.recompile,
         include_paths=config.include_paths, remappings=config.remappings)
     return truth.to_dict()
+
+
+#: Where ``ingest.deps`` materialises the packages a tree's manifests declare.
+VENDORED_INCLUDE = "vendor/npm"
+
+
+def _include_paths_with_vendored(config: PipelineConfig) -> tuple[str, ...]:
+    """The operator's include paths plus the vendored dependency root.
+
+    ``ingest.deps`` extracts every declared package under ``vendor/npm``, so a
+    bare import such as ``@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol``
+    resolves there. Without this the compiler stage failed with "File not found"
+    on a tree whose dependencies had just been made readable.
+    """
+    root = Path(config.source_path)
+    if root.is_file():
+        root = root.parent
+    vendored = root / VENDORED_INCLUDE
+    paths = tuple(config.include_paths)
+    if vendored.is_dir() and str(vendored) not in paths:
+        paths += (str(vendored),)
+    return paths
 
 
 def _source_model_binding(result) -> tuple[dict, dict, bool]:
@@ -1304,7 +1331,13 @@ def _source_text_for(source_path: str, files: dict[str, str]) -> str:
 def _ast_contracts_units(units: list[tuple[str, dict]], files: dict[str, str]):
     from .ingest.ast_surface import surfaces_from_ast
 
-    named = [(path, ast) for path, ast in units if path]
+    # solc's ``src`` third field is an index into the compilation's ordered
+    # source list, which is sorted by path. Building ``texts`` in the order the
+    # units happened to arrive points every contract at another file's text, so
+    # ``FunctionSurface.body`` came back empty and every consumer of a body --
+    # link inference above all -- saw a contract that calls nothing.
+    named = sorted(((path, ast) for path, ast in units if path),
+                   key=lambda item: item[0])
     texts = [_source_text_for(path, files) for path, _ in named]
     paths = [_tree_path(path, files) for path, _ in named]
     contracts = []
@@ -1320,21 +1353,20 @@ def _ast_contracts_from_artifacts(artifacts, files: dict[str, str]):
     """Map each compiled artifact's AST against the compiled source order."""
     from .ingest.ast_surface import surfaces_from_ast
 
-    source_paths = sorted({
-        str(a.path).split(":", 1)[0]
-        for a in artifacts.values() if getattr(a, "ast", None)
-    })
-    texts = [_source_text_for(path, files) for path in source_paths]
-    tree_paths = [_tree_path(path, files) for path in source_paths]
-    # Every artifact carries its own file's source-unit AST, so iterating them
-    # yields each contract once per artifact. Keep one surface per definition.
+    # Each artifact carries its own file's source-unit AST, and the ``src``
+    # offsets are relative to *that* file. Hand the unit its own text: resolving
+    # it by a guessed global order emptied every ``FunctionSurface.body``, so
+    # link inference saw a contract that calls nothing and the composition
+    # collapsed to the target and its bases.
     seen: set[tuple[str, str, int]] = set()
     contracts = []
     for artifact in artifacts.values():
         ast = getattr(artifact, "ast", None)
         if not ast:
             continue
-        for surface in surfaces_from_ast(ast, texts, paths=tree_paths):
+        unit = _tree_path(str(artifact.path).split(":", 1)[0], files)
+        for surface in surfaces_from_ast(ast, {unit: _source_text_for(
+                str(artifact.path).split(":", 1)[0], files)}, paths=unit):
             key = (surface.name, surface.path, surface.line)
             if key in seen:
                 continue
@@ -1492,9 +1524,29 @@ _FOUND_STATUSES = frozenset(
 #: candidates instead of sweeping a large tree blindly.
 _SWEEP_CAP = 12
 
+#: A rooted protocol composition follows the target's call closure across the
+#: whole tree, so it is bounded here: the certifier enumerates sequences over
+#: every composed operation, and a closure of 80 contracts is not searchable.
+#: What the cap leaves out is named in the report, and a call into a dropped
+#: contract stays an unresolved link -- a gap, never a no-op.
+_MAX_PROTOCOL_COMPOSITION = 16
+
+
+def _is_vendored_path(path: str) -> bool:
+    """True for a dependency vendored for its declarations, not for screening.
+
+    A dependency is a declaration source: its base classes and constants are what
+    make the program's own contracts modellable. Screening one as a candidate
+    would put a fully modelled OpenZeppelin base ahead of the protocol.
+    """
+    from .ingest.deps import is_vendored_path
+
+    return is_vendored_path(path)
+
 
 def _production_contracts(contracts):
-    production = tuple(c for c in contracts if not _is_harness_path(c.path))
+    production = tuple(c for c in contracts
+                       if not _is_harness_path(c.path) and not _is_vendored_path(c.path))
     return production or tuple(contracts)
 
 
@@ -1820,6 +1872,18 @@ def _protocol_source_trace(surfaces: dict[str, Any], steps: list[AttackStep],
     return frames
 
 
+def _vendored_surface(surfaces: dict[str, Any]):
+    """A predicate naming the vendored dependency implementations.
+
+    A vendored library (``vendor/npm/@aave/core-v3/...``) is not the program's
+    attack surface: an attacker calls the target, not the pool it deposits into.
+    Composing it both explodes the alphabet and misstates what is in scope, so
+    the composition stops at it and the call stays a named, unresolved link.
+    """
+    return lambda name: _is_vendored_path(
+        getattr(surfaces.get(name), "path", "") or "")
+
+
 def _run_protocol_source_pipeline(
     config: PipelineConfig,
     result: PipelineResult,
@@ -1842,6 +1906,14 @@ def _run_protocol_source_pipeline(
     from .toolchain.enforce import CompatibilityError, self_test_authority
 
     surfaces = _contract_registry(contracts)
+    # The compiler emits only the target's import closure, and a protocol's
+    # call-side contracts are usually reached through an *interface* the target
+    # imports, never the implementation (``DepositPool`` imports
+    # ``IDistributor``; ``DistributorV2`` is never compiled). Compose from the
+    # whole recovered tree, with the AST surface winning where the compiler
+    # produced one, and bound the closure so the search stays enumerable.
+    for name, surface in _contract_registry(_source_contracts(files)).items():
+        surfaces.setdefault(name, surface)
     protocol_name = config.contract_name or "protocol"
     identity = _source_identity_component(
         files, f"ingest:{protocol_name}", config.source_path)
@@ -1854,12 +1926,16 @@ def _run_protocol_source_pipeline(
             with _guard(config.compatibility, identity):
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
-                    name=protocol_name, roots=roots)
+                    name=protocol_name, roots=roots,
+                    max_contracts=_MAX_PROTOCOL_COMPOSITION,
+                    skip=_vendored_surface(surfaces))
         else:
             with self_test_authority("source-pipeline-protocol"):
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
-                    name=protocol_name, roots=roots)
+                    name=protocol_name, roots=roots,
+                    max_contracts=_MAX_PROTOCOL_COMPOSITION,
+                    skip=_vendored_surface(surfaces))
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]
@@ -2360,7 +2436,13 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     from .belief import believe, require_belief
     from .belief.gate import BeliefError
 
-    ledger = believe(config.source_path, language=config.belief_language)
+    # The belief must describe the surface this pipeline actually read. The
+    # language detector can see a tooling file in another language (a Hardhat
+    # ``deploy/*.ts``) and then refuse to believe a Solidity target for a reason
+    # that has nothing to do with the target.
+    belief_language = ("solidity" if config.belief_language == "auto"
+                       else config.belief_language)
+    ledger = believe(config.source_path, language=belief_language)
     result.belief = ledger.to_dict()
     _stage(result, "belief", ledger.status,
            "claims falsified" if ledger.tested else
@@ -2441,7 +2523,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         project_root = _project_root(config.source_path, config.project_root)
         compiled = compile_sources(
             files, compiler=config.compiler, entry_files=entry,
-            include_paths=config.include_paths, remappings=config.remappings,
+            include_paths=_include_paths_with_vendored(config),
+            remappings=config.remappings,
             project_root=project_root)
         if compiled.ok:
             contracts = _ast_contracts_from_artifacts(compiled.artifacts, files)

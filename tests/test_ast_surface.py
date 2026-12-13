@@ -174,3 +174,24 @@ def test_a_slice_uses_solc_byte_offsets_not_character_offsets():
     nsrc = f"{start}:{len(stmt.encode('utf-8'))}:0"
     assert _slice(src, nsrc) == stmt
     assert _line(src, nsrc) == 2
+
+
+def test_a_source_unit_resolves_its_own_text_not_a_guessed_order():
+    """A ``src`` offset is relative to its own file.
+
+    The pipeline used to hand each artifact a list of every compiled file's text
+    in an order it guessed, so ``FunctionSurface.body`` came back empty for
+    contracts whose file was not first. Link inference then saw a contract that
+    calls nothing, and the protocol composition collapsed to the target and its
+    bases -- a whole-tree model that never composed the protocol.
+    """
+    ast = _ast()
+    ast["absolutePath"] = "src/Vault.sol"
+    # The correct file is *not* the first one, so an index-only resolver picks
+    # the wrong text (or nothing).
+    contracts = surfaces_from_ast(
+        ast, {"A.sol": "contract Other {}", "src/Vault.sol": SOURCE})
+    vault = next(c for c in contracts if c.name == "Vault")
+    assert vault.path == "src/Vault.sol"
+    deposit = next(f for f in vault.functions if f.name == "deposit")
+    assert "balanceOf[msg.sender] += amount;" in deposit.body

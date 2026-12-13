@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from blackheart.assurance.certify import CertifyConfig, certify
 from blackheart.hunt.orchestrator import HuntConfig, hunt
 from blackheart.ingest.model_coverage import (
-    EXTERNAL, coverage_for_contract, protocol_coverage)
+    EXTERNAL, MODELLED, UNMODELLED, UNREACHABLE, coverage_for_contract,
+    protocol_coverage)
 from blackheart.ingest.protocol import Link, build_protocol
 from blackheart.ingest.solidity import scan_source
 from blackheart.ingest.synthesize import synthesize
-from blackheart.pipeline import PipelineConfig, run_source_pipeline
+from blackheart.pipeline import PipelineConfig, PipelineResult, run_source_pipeline
 
 GOOD = """
 contract Good {
@@ -469,3 +472,108 @@ def test_the_composition_runs_virtual_self_dispatch_on_the_caller():
     flat = target.value_snapshot(state)
     assert flat["Vault.balanceOf"] == {"attacker": 1}
     assert flat["Vault.totalSupply"] == 1
+
+
+def test_a_public_state_variable_getter_is_not_a_gap():
+    """The compiler generates a getter for a public state variable.
+
+    The surface carries it as a declaration, so it used to be reported as
+    "interface declaration has no body" and left every upgradeable contract
+    permanently INCOMPLETE -- ``distributor()`` and ``isMigrationOver()`` on a
+    real deposit pool were five of its nine gaps.
+    """
+    source = """
+pragma solidity ^0.8.20;
+contract Pool {
+    uint256 public total;
+    bool public isMigrationOver;
+    function bump() external { total += 1; }
+}
+"""
+    contracts = scan_source(source, "T.sol")
+    contract = next(c for c in contracts if c.name == "Pool")
+    getter = replace(
+        next(f for f in contract.functions if f.name == "bump"),
+        name="total", signature="total()", body="", declaration_only=True)
+    declared = replace(
+        next(f for f in contract.functions if f.name == "bump"),
+        name="missing", signature="missing()", body="", declaration_only=True)
+    contract = replace(contract, functions=contract.functions + (getter, declared))
+    tree = {contract.name: contract}
+    target, report = synthesize(contract, registry=tree)
+    coverage = coverage_for_contract(contract, report, target, tree=tree)
+    by_name = {item.name: item for item in coverage.functions}
+    assert by_name["total"].status == MODELLED, by_name["total"].reason
+    assert by_name["missing"].status == UNMODELLED
+    assert by_name["missing"].reason == "interface declaration has no body"
+
+
+def test_a_base_copy_is_measured_where_its_modifiers_resolve():
+    """``Up.upgrade`` is ``onlyOwner``; ``onlyOwner`` lives in ``Auth``, which
+    only the derived ``App`` inherits. Measuring ``Up`` alone reports a gap for
+    a guard it cannot resolve -- the same code is modelled in ``App``, so the
+    base copy must not be a reachable gap of the composition."""
+    source = """
+pragma solidity ^0.8.20;
+contract Auth {
+    address public owner;
+    modifier onlyOwner() { require(msg.sender == owner, "no"); _; }
+}
+contract Up {
+    uint256 public total;
+    function upgrade() external onlyOwner { total = 1; }
+}
+contract App is Auth, Up {}
+"""
+    contracts = {c.name: c for c in scan_source(source, "T.sol")}
+    target, _ = build_protocol(contracts, infer_links=True, name="App")
+    coverage = protocol_coverage(target.targets, target.links)
+    by_key = {(item.contract, item.name): item for item in coverage.functions}
+    assert by_key[("App", "upgrade")].status == MODELLED
+    base = by_key[("Up", "upgrade")]
+    assert base.status == UNREACHABLE, base.reason
+    assert "inherited by App" in base.reason
+
+
+def test_an_unreachable_statement_is_not_a_gap():
+    """Only an ``UNMODELLED`` statement is a gap.
+
+    A statement of a function measured in its derived contract is
+    ``UNREACHABLE`` here, and counting it kept a fully modelled protocol at
+    ``INCOMPLETE MODEL COVERAGE`` for a guard the derived contract resolves.
+    """
+    source = """
+pragma solidity ^0.8.20;
+contract Auth {
+    address public owner;
+    modifier onlyOwner() { require(msg.sender == owner, "no"); _; }
+}
+contract Up {
+    uint256 public total;
+    function upgrade() external onlyOwner { total = 1; }
+}
+contract App is Auth, Up {}
+"""
+    contracts = {c.name: c for c in scan_source(source, "T.sol")}
+    target, _ = build_protocol(contracts, infer_links=True, name="App")
+    coverage = protocol_coverage(target.targets, target.links)
+    assert all(gap["kind"] != "statement" for gap in coverage.gaps), coverage.gaps
+
+
+def test_a_complete_model_names_the_real_blocker():
+    """``INCOMPLETE`` with a complete model is not a coverage failure.
+
+    The verdict used to say ``INCOMPLETE MODEL COVERAGE`` for any incomplete
+    run, so a fully modelled protocol with an untested belief was reported as a
+    model gap -- the wrong diagnosis, and the one the operator would act on.
+    """
+    result = PipelineResult(address="0x0", chain_id=1, status="INCOMPLETE",
+                            reasons=["belief is UNTESTED: 181 claim(s)"],
+                            model_coverage={"complete": True, "gaps": []})
+    assert result.verdict_line().startswith("INCOMPLETE: ")
+    assert "MODEL COVERAGE" not in result.verdict_line()
+    gapped = PipelineResult(address="0x0", chain_id=1, status="INCOMPLETE",
+                            reasons=["reachable model gaps remain"],
+                            model_coverage={"complete": False,
+                                            "gaps": [{"kind": "function"}]})
+    assert gapped.verdict_line().startswith("INCOMPLETE MODEL COVERAGE: ")

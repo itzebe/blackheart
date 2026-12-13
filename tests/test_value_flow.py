@@ -210,3 +210,59 @@ def test_a_transfer_offers_no_reentry_but_a_call_does(tmp_path):
     domains = {op.name: op.param_domain for op in target.ops()}
     assert "__reenter__" not in domains["Bank.sweep"]
     assert "__reenter__" in domains["Pull.withdraw"]
+
+
+REWARD_LEDGER = """
+pragma solidity ^0.8.24;
+contract Rewards {
+    struct UserData {
+        uint256 deposited;
+        uint256 pendingRewards;
+        uint128 lastUpdate;
+        uint128 claimLockEnd;
+    }
+    struct Details {
+        uint256 distributedRewards;
+        uint128 withdrawLockPeriodAfterStake;
+    }
+    mapping(address => UserData) public usersData;
+    mapping(uint256 => Details) public rewardPoolsProtocolDetails;
+    function stake(uint256 amount) external { usersData[msg.sender].deposited += amount; }
+    function claim() external payable { usersData[msg.sender].pendingRewards = 0; }
+}
+"""
+
+
+def test_a_reward_ledger_credited_without_ether_is_not_an_ether_claim():
+    """A token-denominated reward ledger is not a debt against the ether balance.
+
+    ``stake`` is not payable, so nothing funds an ether claim it credits. The
+    old rule matched ``withdrawLockPeriodAfterStake`` on the substring "stake"
+    and ``lastUpdate`` on the mapping name, and asserted the contract's ether
+    covered a lock period and a timestamp -- a fabricated high-severity
+    invariant rather than a weak one.
+    """
+    contract = scan_source(REWARD_LEDGER, "T.sol")[0]
+    target, _ = synthesize(contract)
+    assert not [inv for inv in target.invariants()
+                if inv.inv_id.startswith("ether:solvency")], \
+        [inv.inv_id for inv in target.invariants()]
+
+
+def test_a_payable_deposit_still_funds_an_ether_solvency_claim():
+    source = """
+pragma solidity ^0.8.24;
+contract Bank {
+    mapping(address => uint256) public balances;
+    function deposit() external payable { balances[msg.sender] += msg.value; }
+    function withdraw() external {
+        uint256 amount = balances[msg.sender];
+        balances[msg.sender] = 0;
+        payable(msg.sender).transfer(amount);
+    }
+}
+"""
+    contract = scan_source(source, "T.sol")[0]
+    target, _ = synthesize(contract)
+    assert [inv.inv_id for inv in target.invariants()
+            if inv.inv_id.startswith("ether:solvency:balances")]

@@ -735,17 +735,21 @@
         }
       ],
       "eligibility": {
-        "ai_agent_allowed": "unknown",
+        "ai_agent_allowed": "true",
         "participation_authorized": false,
         "platform_participation_allowed": false,
         "nigeria_eligible": "unknown",
         "kyc_required": "unknown",
         "notes": [
-          "Official docs program; AI-agent permission not stated."
+          "Policy has an explicit 'AI-Assisted Reports' section: an AI agent may find or write a report, provided every finding is checked against the out-of-scope list and only unprivileged loss/freeze/forge-state findings on deployed code are submitted with reproduction steps.",
+          "Operator participation gate remains closed by default; monitoring and read-only source review only."
         ]
       },
       "restrictions": [
-        "Revalidate scope and deployed-release requirements before testing."
+        "Revalidate scope and deployed-release requirements before testing.",
+        "Out of scope: attacks needing a privileged/trusted party, intended behaviour, invalid-root-bundle scenarios, temporary HubPool shortfalls, griefing, theoretical issues, undeployed/deprecated code, known/fixed issues, gas.",
+        "Rewards: Low $250, Medium $1,000, High $10,000, Critical up to $1,000,000.",
+        "A bug bounty is not a licence to test mainnet; local-fork validation only."
       ],
       "known_issues": [],
       "focus": [
@@ -756,7 +760,7 @@
         "signature"
       ],
       "value_class": "high",
-      "notes": "The three deployed contracts are the same addresses the existing UMA/Across drift monitor uses."
+      "notes": "Policy verified 2026-12-13 (docs.across.to). Read-only pass on across-protocol/contracts @ de7476c. After the model fixes (multi-line bases, struct-typed inputs, parenthesised ternaries, struct-literal side effects) SpokePool coverage is 40/56 reachable functions (was 29/56) and the whole fill path is modelled and searched: fillRelay, fillRelayWithUpdatedDeposit, executeSlowRelayLeaf, deposit, fillV3Relay, claimRelayerRefund, speedUpV3Deposit. No witness; the pipeline reports INCOMPLETE MODEL COVERAGE, never clean. Remaining SpokePool gaps are admin-only entry points, multicall/tryMulticall (delegatecall), and the V5 abi.decode paths. HubPool stays 23/42 because executeRootBundle delegatecalls into an admin-set adapter, which the model refuses to simulate by design."
     },
     {
       "slug": "bnb",
@@ -2239,6 +2243,315 @@
       "focus": [],
       "value_class": "low",
       "notes": "Platform page monitored for policy/scope changes."
+    },
+    {
+      "slug": "cdn77",
+      "name": "CDN77",
+      "group": "C",
+      "program_status": "CLOSED",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.cdn77.com/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Program suspended: the page states it is temporarily suspending the bounty program and will only review and compensate reports submitted before 2026-06-30.",
+        "Web scope only (www.cdn77.com, client.cdn77.com); no source repository is in scope.",
+        "Reports based solely on automated scanner output without a demonstrated exploit are excluded.",
+        "DoS and third-party services are out of scope."
+      ],
+      "known_issues": [],
+      "focus": [
+        "ssrf",
+        "rce",
+        "authentication",
+        "xss",
+        "idor"
+      ],
+      "value_class": "low",
+      "notes": "Verified 2026-12-13: page says the program is suspended, so no new report can be submitted. Policy kept under watch in case it reopens."
+    },
+    {
+      "slug": "appbox",
+      "name": "AppBox",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.appbox.co/en/policies/bug-bounty-program",
+          "kind": "program",
+          "official": true,
+          "note": "The linked /es/policies/bug-bounty path returns 404; this is the live policy page."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Scope is the Appbox website, control panel and hosting infrastructure (username.appboxes.co) only; customer-deployed applications and third-party integrations are out of scope.",
+        "Reports based solely on automated scanner output without manual validation are invalid.",
+        "A working proof of concept with demonstrated impact is required.",
+        "Rewards are paid by PayPal or as Appbox service credit (EUR 100-2000)."
+      ],
+      "known_issues": [],
+      "focus": [
+        "xss",
+        "csrf",
+        "authentication",
+        "sql-injection",
+        "code-execution"
+      ],
+      "value_class": "medium",
+      "notes": "Verified 2026-12-13. The URL supplied in the operator's list 404s; the live policy is recorded."
+    },
+    {
+      "slug": "bitfinex",
+      "name": "Bitfinex",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.bitfinex.com/bug-bounty/",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Scope is live Bitfinex domains, the Android/iOS apps and API v1/v2; Bitfinex open-source GitHub projects are explicitly out of scope.",
+        "Testing must use the researcher's own account; other users' accounts must not be touched.",
+        "US persons and other Prohibited Persons are excluded from participation.",
+        "No source review: the policy covers deployed services only."
+      ],
+      "known_issues": [],
+      "focus": [
+        "xss",
+        "csrf",
+        "authentication",
+        "rce",
+        "api"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-13. Highest advertised tier RP1 $1,000-$10,000+; web/API testing only, no repository in scope."
+    },
+    {
+      "slug": "nuuvem",
+      "name": "Nuuvem",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.nuuvem.com/security",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "true",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Scope is Nuuvem's own web systems on the listed domains (nuuvem.com, .com.br, .co, .host, .dev, .net, .games, .io, n-arcade.io).",
+        "Vulnerabilities in games sold through Nuuvem are out of scope (publisher-owned).",
+        "Payment requires full name, address, tax ID and bank details; anonymous payment is not possible.",
+        "90-day disclosure window."
+      ],
+      "known_issues": [],
+      "focus": [
+        "rce",
+        "data-access",
+        "authentication",
+        "integrity"
+      ],
+      "value_class": "medium",
+      "notes": "Verified 2026-12-13 via a real browser (the page returns 403 to plain HTTP clients). Web-only scope; no repository."
+    },
+    {
+      "slug": "dokan",
+      "name": "Dokan",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://trust.dokan.sa/security",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "false",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "The policy explicitly states: 'DO NOT SUBMIT AUTOMATED REPORTS / AI GENERATED REPORTS'.",
+        "Scope is Dokan web properties only (pay/tip/metrics.dokan.sa, usr.gg, rmz.gg, creators.sa, one.dokan.sa); no source repository.",
+        "Unvalidated automated scan findings and best-practice reports are out of scope."
+      ],
+      "known_issues": [],
+      "focus": [
+        "authentication",
+        "idor",
+        "xss",
+        "csrf"
+      ],
+      "value_class": "low",
+      "notes": "Verified 2026-12-13. AI/automated submissions are banned by name, so this program is BLOCKED for BLACKHEART regardless of technical merit."
+    },
+    {
+      "slug": "flipdish",
+      "name": "Flipdish",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.flipdish.com/security",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "true",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Scope is Flipdish production web apps, API, merchant portal and consumer ordering apps; staging/test/demo environments are out of scope.",
+        "No test accounts are provided; all testing must use publicly accessible endpoints.",
+        "Reports generated purely by automated scanners, without manual verification and a working proof of concept, are out of scope.",
+        "Payment is contingent on Flipdish implementing a fix; an invoice is required."
+      ],
+      "known_issues": [],
+      "focus": [
+        "data-access",
+        "authorization",
+        "ordering"
+      ],
+      "value_class": "low",
+      "notes": "Verified 2026-12-13. Live web testing only; no repository in scope."
+    },
+    {
+      "slug": "dashverse",
+      "name": "Dashverse",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://dashverse.ai/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "true",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Scope is dashverse.ai, dashtoon.com, dashreels.com, shortfree.com, manto.ai, frameo.ai, studio.dashtoon.ai and the Android/iOS apps.",
+        "Participants must be 18+ and provide proof of age, identity and tax documentation before payment.",
+        "Testing must use the researcher's own accounts; DoS and social engineering are prohibited.",
+        "Maximum advertised reward is $600 (Critical)."
+      ],
+      "known_issues": [],
+      "focus": [
+        "authentication",
+        "idor",
+        "xss",
+        "mobile"
+      ],
+      "value_class": "low",
+      "notes": "Verified 2026-12-13. Web/mobile scope only; no repository."
     }
   ]
 }

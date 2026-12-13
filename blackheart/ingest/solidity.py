@@ -50,6 +50,15 @@ _STATE_INIT_RE = re.compile(
     r"([A-Za-z_]\w*)\s*=\s*([^;]+);"
 )
 _STRUCT_RE = re.compile(r"\bstruct\s+([A-Za-z_]\w*)\s*\{")
+#: A ``constant`` declared outside every contract (``uint256 constant PRECISION
+#: = 1e18;``). Solidity allows it at file scope and an importer reads it by
+#: name, so the file that *uses* it never declares it. Anchored at the start of
+#: a line so a local declaration inside a body is not mistaken for one.
+_FILE_CONST_RE = re.compile(
+    r"^[ \t]*(?:uint\d*|int\d*|address|bool|bytes\d*|string)\s+"
+    r"(?:(?:public|private|internal)\s+)?constant\s+"
+    r"([A-Za-z_]\w*)\s*=\s*([^;]+);",
+    re.MULTILINE)
 _EVENT_RE = re.compile(r"\bevent\s+([A-Za-z_]\w*)\s*\(")
 _STATE_SKIP = frozenset(
     {"event", "error", "using", "import", "pragma", "function", "modifier",
@@ -101,6 +110,14 @@ class ContractSurface:
     bases: tuple[str, ...] = ()
     state_types: tuple[tuple[str, str], ...] = ()
     structs: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+    #: Structs declared at file scope (``struct X { ... }`` outside any
+    #: contract). Solidity allows them, and a contract that names one in
+    #: ``abi.decode`` cannot be modelled without the layout.
+    file_structs: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
+    #: Constants declared at file scope (``uint256 constant PRECISION = 1e18;``).
+    #: An importer reads them by name, so the contract that uses one does not
+    #: declare it and the identifier audit would otherwise call it unknown.
+    file_constants: tuple[tuple[str, str], ...] = ()
     #: Declared enums and their members in declaration order. A member's value
     #: is its index, which is what makes ``Type.Member`` a constant the model
     #: can evaluate instead of an identifier it cannot resolve.
@@ -485,6 +502,36 @@ def _scan_structs(
     return tuple(out)
 
 
+def _scan_file_structs(
+    stripped: str, spans: list[tuple[int, int]]
+) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+    """Structs declared outside every contract body."""
+    out: list[tuple[str, tuple[tuple[str, str], ...]]] = []
+    for match in _STRUCT_RE.finditer(stripped):
+        if any(start <= match.start() <= end for start, end in spans):
+            continue
+        open_brace = match.end() - 1
+        close = _match_brace(stripped, open_brace)
+        fields: list[tuple[str, str]] = []
+        for stmt in stripped[open_brace + 1:close].split(";"):
+            m = _STATE_RE.search(stmt + ";")
+            if m:
+                fields.append((m.group(2), m.group(1).strip()))
+        out.append((match.group(1), tuple(fields)))
+    return tuple(out)
+
+
+def _scan_file_constants(stripped: str, spans: list[tuple[int, int]]
+                         ) -> tuple[tuple[str, str], ...]:
+    """``constant`` declarations outside every contract body."""
+    out: list[tuple[str, str]] = []
+    for match in _FILE_CONST_RE.finditer(stripped):
+        if any(start <= match.start() <= end for start, end in spans):
+            continue
+        out.append((match.group(1), " ".join(match.group(2).split())))
+    return tuple(out)
+
+
 def _scan_events(stripped: str, body_start: int, body_end: int) -> tuple[str, ...]:
     return tuple(m.group(1) for m in _EVENT_RE.finditer(stripped[body_start:body_end]))
 
@@ -540,9 +587,12 @@ def _split_params(text: str) -> tuple[str, ...]:
 
 def _parse_bases(tail: str) -> tuple[str, ...]:
     text = tail.strip()
-    if not text.startswith("is "):
+    # `is` may be followed by a newline: a multi-line base list is the norm in
+    # real contracts, and requiring a literal space silently dropped every base.
+    m_is = re.match(r"is\b", text)
+    if not m_is:
         return ()
-    text = text[3:]
+    text = text[m_is.end():]
     names: list[str] = []
     depth = 0
     start = 0
@@ -576,11 +626,9 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
     pragma = pragma_match.group(1).strip() if pragma_match else ""
     contracts: list[ContractSurface] = []
     matches = list(_CONTRACT_RE.finditer(stripped))
-    bodies = []
-    for m in matches:
-        open_brace = m.end() - 1
-        bodies.append((open_brace, _match_brace(stripped, open_brace)))
-    file_structs = _file_level_structs(stripped, bodies)
+    spans = [(m.start(), _match_brace(stripped, m.end() - 1)) for m in matches]
+    file_structs = _scan_file_structs(stripped, spans)
+    file_constants = _scan_file_constants(stripped, spans)
     for m in matches:
         kind = re.sub(r"\s+", " ", m.group(1))
         name = m.group(2)
@@ -606,8 +654,9 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 bases=_parse_bases(m.group(3)),
                 state_types=state_types,
                 state_inits=_scan_state_inits(stripped, open_brace + 1, close),
-                structs=(file_structs
-                         + _scan_structs(stripped, open_brace + 1, close)),
+                structs=_scan_structs(stripped, open_brace + 1, close),
+                file_structs=file_structs,
+                file_constants=file_constants,
                 enums=_scan_enums(stripped, open_brace + 1, close),
                 events=_scan_events(stripped, open_brace + 1, close),
                 modifier_params=_scan_modifier_params(
@@ -617,6 +666,20 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 pragma=pragma,
             )
         )
+    if not contracts and (file_constants or file_structs):
+        # A file that declares only file-scope symbols (a constants module such
+        # as Solarity's ``Globals.sol``) is still a declaration source: an
+        # importer reads those names. It is surfaced with no functions, so it is
+        # never offered to the certifier and never ranked as a candidate.
+        contracts.append(ContractSurface(
+            name=Path(path).stem or "<file>",
+            kind="file",
+            path=path,
+            line=1,
+            file_structs=file_structs,
+            file_constants=file_constants,
+            pragma=pragma,
+        ))
     return tuple(contracts)
 
 

@@ -117,20 +117,44 @@ Two rules keep it honest:
 
 - **Only what it can read.** A tiny interpreter handles assignment, compound
   assignment, unary inc/dec, `delete`, nested `if`/`else if`/`else`, mapping
-  writes, `require` / `if ... revert` guards and literal-bound loops. An
+  writes, `require` / `if ... revert` guards and loops. An
   operation with anything else is marked *unmodelled* and its effects are
   **not** simulated. `--symbolic` splits conditional effects into true/false
   paths rather than refusing the operation.
+  A loop is unrolled only as far as its bound allows, and the bound is the
+  bound's own value: a literal is unrolled exactly, and any other bound becomes
+  `MAX_UNROLL` (8) *guarded* iterations — `if (k < bound) { body }` — so a
+  state array of one element runs exactly one iteration and a `continue` guard
+  becomes the negation of its condition. Only a loop longer than the cap is
+  under-approximated, and that is recorded in `SynthesisReport.notes` (a
+  bounded approximation, never a proof). A loop body may contain nested
+  blocks: the matcher balances braces, where it used to require a brace-free
+  body and silently left every loop with an `if` inside it unmodelled.
+  A library is code, not a deployment, and it is inlined rather than guessed:
+  `(a - b).to18(d)` and `Lib.fn(x)` both become the bare helper call
+  (`to18((a - b), d)`, `fn(x)`), which `_merge_library_helpers` resolves from
+  the whole tree. Visibility does not decide it -- an `external pure` library
+  function is merged exactly like an `internal` one, because `Lib.fn()` compiles
+  to a delegatecall into code that cannot be deployed on its own -- and only a
+  helper the contract actually names is merged, so the fixpoint stays small. A
+  method on a plain name (`token.transfer(x)`) is untouched. Before this, a
+  library call was an external *link* with no parameter map, which marked every
+  function that computed through a library unmodelled.
 - **Only the unprivileged attacker.** Actors are `attacker` and `victim`; the
   owner slot is a sentinel. A guarded function is unreachable until an
   *unguarded* function lets an actor take the slot — the bug the search exists
   to find.
 - **Fail closed on an unresolvable read.** Every identifier an effect, guard or
-  call argument reads must resolve to a parameter, a local, a state variable or
-  a known environment member (`msg`, `block`, `tx`, `abi`, `address`, `type`,
-  `this`, `super`). Anything else — an enum member, a file-level constant, an
-  identifier the parser does not resolve — makes the operation *unmodelled* and
-  names the identifier in `unmodelled_statements`. Without this, evaluation
+  call argument reads must resolve to a parameter, a local, a state variable, a
+  declared enum member, a file-level `constant` the tree carries, or a known
+  environment member (`msg`, `block`, `tx`, `abi`, `address`, `type`, `this`,
+  `super`). Anything else — a name whose declaration the tree does not carry —
+  makes the operation *unmodelled* and names the identifier in
+  `unmodelled_statements`. A declaration is readable, a body is not: a constant
+  declared outside every contract (`uint256 constant PRECISION = 10 ** 25;`,
+  imported by name from a constants module) is evaluated from its own
+  declaration and seeded into the initial state, never guessed, and a constant
+  defined in terms of another is resolved to a fixpoint. Without this, evaluation
   raised and the caller read the raise as "the operation did not apply", the
   same signal a failing guard produces: a real unprotected initializer could
   come back as a clean verdict. The bar is `tests/test_model_failclosed.py`.
@@ -318,12 +342,33 @@ contract's ether must cover the claims it records. A payout that leaves without
 debiting its claim (`sweep()` sending `address(this).balance` and reducing
 nothing) breaks it in two steps: `deposit{value: 1}` then `sweep()`.
 
+A mapping is an *ether* claim only when it is **credited by a payable
+operation** (`+=` or `push` inside a `payable` function) and its name -- or the
+struct field it writes -- reads as an amount by whole token. Both rules are
+load-bearing: a reward ledger credited by a non-payable `stake` is paid in a
+token, and `withdrawLockPeriodAfterStake` (matched on the substring "stake") is a
+lock period, not a debt. Asserting ether solvency over either fabricates a
+high-severity invariant, which is worse than deriving none: the run then reports
+the property as unmodelled instead of searching a property that does not exist.
+Acceptance bars: `tests/test_value_flow.py::test_a_reward_ledger_credited_without_ether_is_not_an_ether_claim`,
+`::test_a_payable_deposit_still_funds_an_ether_solvency_claim`.
+
 Literals and type references are read exactly: `1e18`, `1_000_000e18` and
 `1.5e18` are integers (via `Decimal`, never a float), `0x` literals are hex, and
 `type(uint8).max` is 255 rather than a fabricated constant. A cast is identity
 -- `address(uint160(x))`, `uint128(x)`, `IERC20(x)`, `payable(x)` -- and a cast
 around a call receiver does not change whose code runs, so
 `payable(msg.sender).transfer(x)` pays the actor.
+
+A cast of a *call result* is the exception, and it is not cosmetic:
+`IRewardPool(IDistributor(d).rewardPool()).onlyExistedRewardPool(i)` names the
+type only in the cast, because the argument is a call and has no declared type.
+Dropping it left the executor with `d.rewardPool()` as a receiver, which resolves
+to nothing, so every function that opened with such a call aborted as
+`UNMODELLED` -- the whole reward flow of a staking protocol, silently. The cast
+is kept when its argument is not a plain reference (a name, `msg.sender`,
+`this`, an index path), and the same rule governs a local alias initialised from
+one. Acceptance bar: `tests/test_chained_call_receiver.py`.
 
 Two statement shapes had to be modelled for this to be reachable at all:
 `(bool ok,) = x.call{value: v}("")` (a tuple declaration binds its names) and
@@ -538,6 +583,29 @@ pragma is pre-0.5; a source with no pragma is judged by its 0.4-only syntax (or 
 function named after its contract), and an explicit `solc_version` overrides the
 heuristic. `var` infers address/bool/uint from its initializer, and
 `var s = Foo({...})` is a struct local.
+
+A **struct-typed parameter** on a state-changing operation is expanded into one
+input per leaf field (`o.payer` becomes `o_payer`) and the struct is rebuilt in
+the frame, so a function taking a calldata struct is modelled instead of refused;
+an array-of-struct field refuses the expansion rather than guess a shape. A
+struct local copied from another struct's field (`Inner memory i = o.inner`) is
+that field's value, and a struct literal whose field increments a counter
+(`id: next++`) applies the increment in source order. A parenthesised ternary
+parses at the same precedence as an unparenthesised one.
+
+A **base list that spans lines** is parsed in full: `contract X is\n  A,\n  B`
+records both bases, so inherited helpers (`_safeTransfer` from a mixin) are in the
+model instead of silently vanishing.
+
+A struct declared at **file scope** (`struct Filler { ... }` outside any
+contract) is recorded on every surface of that file and indexed, so a contract
+that names one in `abi.decode` has its layout. `abi.decode(data, (T))` of a
+declared struct is modelled as **the struct, one actor input per leaf field**:
+the decoded bytes are calldata the caller chose, so no field may be assumed, and
+`T memory t = abi.decode(...)`, `t.field` and a nested `t.inner.field` all read
+the inputs. A field the model cannot lay out (an array, an unknown type) refuses
+the whole decode rather than invent a shape, and the operation is unmodelled with
+its reason. Acceptance bar: `tests/test_struct_inputs_and_bases.py`.
 
 Compiler selection is range-aware: `^0.4.24` and `>=0.4.24 <0.6.0` select the
 highest installed `solc-<version>` (including `~/.svm` and `~/.solc-select`).
