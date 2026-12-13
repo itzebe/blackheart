@@ -3231,6 +3231,7 @@ def _parse_try(item: tuple, condition: Optional[tuple],
 _LOOP_RE = re.compile(r"(for|while)\s*\(([^)]*)\)\s*\{([^{}]*)\}", re.S)
 _LOOP_VAR_RE = re.compile(
     r"for\s*\(\s*(?:uint\d*|int\d*|var)?\s*([A-Za-z_]\w*)\s*=")
+_WHILE_VAR_RE = re.compile(r"while\s*\(\s*([A-Za-z_]\w*)\s*<")
 _REVERTS_ONLY_RE = re.compile(r"^(?:revert\s*(?:\([^;]*\))?|throw)\s*;?$")
 
 
@@ -3549,15 +3550,32 @@ MAX_LOOPS_PER_FUNCTION = 8
 def _loop_bound(header: str) -> Optional[str]:
     """The ``< bound`` expression of a ``for (init; cond; step)`` header."""
     parts = header.split(";")
-    if len(parts) != 3:
-        return None
-    match = re.search(r"<\s*(.+)$", parts[1].strip())
+    cond = parts[1].strip() if len(parts) == 3 else header.strip()
+    match = re.search(r"<\s*(.+)$", cond)
     return match.group(1).strip() if match else None
 
 
 def _subst_loop_var(text: str, var: str, value: int) -> str:
     """Replace the loop variable with a literal index, word-bounded."""
     return re.sub(rf"\b{re.escape(var)}\b", str(value), text)
+
+
+def _strip_increment(body: str, var: str) -> str:
+    """Drop a ``while`` body's own increment of the loop variable.
+
+    A ``for`` header carries the step; a ``while`` carries ``i++`` in the body,
+    and substituting ``i`` -> ``k`` would make it ``0++`` (not an lvalue). The
+    unroll drives ``k``, so the step is removed and ``a[i]`` -> ``a[k]``.
+    """
+    kept = []
+    for part in body.split(";"):
+        t = part.strip()
+        if (re.fullmatch(rf"(?:\+\+\s*{re.escape(var)}|{re.escape(var)}\s*\+\+)", t)
+                or re.fullmatch(rf"{re.escape(var)}\s*\+=\s*1", t)
+                or re.fullmatch(rf"{re.escape(var)}\s*=\s*{re.escape(var)}\s*\+\s*1", t)):
+            continue
+        kept.append(part)
+    return ";".join(kept)
 
 
 def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
@@ -3578,11 +3596,14 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
         found = _find_loop(body)
         if found is None:
             break
-        start, end, header, inner = found
-        variable = _LOOP_VAR_RE.search(f"for ({header})")
+        start, end, header, inner, kind = found
+        variable = (_LOOP_VAR_RE.search(f"for ({header})") if kind == "for"
+                    else _WHILE_VAR_RE.search(f"while ({header})"))
         if not variable:
             break
         var = variable.group(1)
+        if kind == "while":
+            inner = _strip_increment(inner, var)
         bound_text = _loop_bound(header)
         if bound_text is None:
             break
@@ -3615,14 +3636,14 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
     return body, changed
 
 
-def _find_loop(body: str) -> Optional[tuple[int, int, str, str]]:
+def _find_loop(body: str) -> Optional[tuple[int, int, str, str, str]]:
     """The first ``for (...) { ... }`` with a *balanced* body.
 
     ``_LOOP_RE`` required a brace-free body, so a loop containing an ``if`` was
     never unrolled at all -- the whole reward distribution of a staking protocol
     stayed unmodelled for want of a nested block.
     """
-    match = re.search(r"\bfor\s*\(", body)
+    match = re.search(r"\b(for|while)\s*\(", body)
     if match is None:
         return None
     depth, close = 0, -1
@@ -3652,7 +3673,7 @@ def _find_loop(body: str) -> Optional[tuple[int, int, str, str]]:
     if close_brace < 0:
         return None
     return (match.start(), close_brace + 1,
-            body[match.end():close], body[open_at + 1:close_brace])
+            body[match.end():close], body[open_at + 1:close_brace], match.group(1))
 
 
 _EXTENSION_CALL_RE = re.compile(
@@ -3782,6 +3803,9 @@ def _bounded_loop_params(body: str, params: tuple[str, ...]) -> frozenset[str]:
         names.add(match.group(1))
     for match in re.finditer(
             r"for\s*\([^;]*;\s*[A-Za-z_]\w*\s*<\s*([A-Za-z_]\w*)\s*;", body):
+        names.add(match.group(1))
+    for match in re.finditer(
+            r"while\s*\(\s*[A-Za-z_]\w*\s*<\s*([A-Za-z_]\w*)\s*\)", body):
         names.add(match.group(1))
     return frozenset(names & set(params))
 
@@ -5250,8 +5274,11 @@ def _looped_state_arrays(contract: ContractSurface) -> tuple[tuple[str, str], ..
               if typ.strip().endswith("]")]
     looped = []
     for var, typ in arrays:
-        loop = rf"for\s*\([^;]*;\s*[^;]*<\s*{re.escape(var)}\s*\.\s*length\b"
-        if any(re.search(loop, f.body or "") for f in contract.functions):
+        v = re.escape(var)
+        loop_for = rf"for\s*\([^;]*;\s*[^;]*<\s*{v}\s*\.\s*length\b"
+        loop_while = rf"while\s*\([^;]*<\s*{v}\s*\.\s*length\b"
+        if any(re.search(loop_for, f.body or "") or re.search(loop_while, f.body or "")
+               for f in contract.functions):
             looped.append((var, typ))
     return tuple(looped)
 
