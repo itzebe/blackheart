@@ -1685,3 +1685,140 @@ def test_the_guarded_mapping_to_struct_twin_is_clean_and_reproducibly_different(
     assert result.status == "REPRODUCED", result.to_dict()
     assert result.invariant_id.endswith("ether:solvency:claims")
     assert result.verification["checks"]["control_integrity"]["passed"] is True
+
+
+LIBRARY_MATH = """
+pragma solidity 0.8.20;
+library Math {
+    function sqrt(uint256 y) internal pure returns (uint256 z) { z = y * 2; }
+}
+library Safe {
+    function sub(uint256 a, uint256 b) internal pure returns (uint256) { return a - b; }
+}
+contract Uses {
+    uint256 public x;
+    uint256 public a;
+    uint256 public b;
+    function f() external { x = Math.sqrt(a).sub(b); }
+    function g() external { x = Math.sqrt(a); }
+}
+"""
+
+
+def test_a_library_call_resolves_to_its_merged_helper():
+    """``Math.sqrt(a)`` is ``sqrt(a)`` once the helper is merged.
+
+    The qualified spelling used to be read as a method on a receiver named
+    ``Math``: the receiver became the first argument and the call was refused
+    as an unknown identifier, so every Uniswap-style ``Lib.f`` was lost.
+    """
+    surfaces = {c.name: c for c in _contracts(LIBRARY_MATH)}
+    target, report = synthesize(surfaces["Uses"], registry=surfaces)
+    assert "f" in report.modelled_ops and "g" in report.modelled_ops
+    state = target.reset()
+    state["a"], state["b"] = 10, 3
+    assert target.step(state, "f", "attacker", {})
+    assert state["x"] == 17  # sqrt(10) = 20, minus 3
+    state = target.reset()
+    state["a"] = 10
+    assert target.step(state, "g", "attacker", {})
+    assert state["x"] == 20
+
+
+def test_a_library_qualified_name_inside_a_string_is_not_rewritten():
+    src = LIBRARY_MATH.replace(
+        "function g() external { x = Math.sqrt(a); }",
+        "function g() external { require(a > 0, 'Math.sqrt failed'); x = a; }")
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Uses"], registry=surfaces)
+    assert "g" in report.modelled_ops
+    state = target.reset()
+    state["a"] = 5
+    assert target.step(state, "g", "attacker", {})
+    assert state["x"] == 5
+
+
+def test_two_libraries_defining_the_same_name_keep_the_gap():
+    """An ambiguous helper is refused, never guessed at."""
+    src = """
+pragma solidity 0.8.20;
+library Math { function sqrt(uint256 y) internal pure returns (uint256) { return y; } }
+library Safe { function sqrt(uint256 y) internal pure returns (uint256) { return y; } }
+contract Ambiguous {
+    uint256 public x;
+    uint256 public a;
+    function g() external { x = Math.sqrt(a); }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    _, report = synthesize(surfaces["Ambiguous"], registry=surfaces)
+    assert "g" in report.unmodelled_ops
+
+
+def test_a_scoped_block_is_decomposed_not_refused():
+    """``{ uint t = a; x = t; }`` writes ``x``: a block is a grouping."""
+    src = """
+pragma solidity 0.8.20;
+contract Blocks {
+    uint256 public x;
+    uint256 public a;
+    function f() external { { uint256 t = a + 1; x = t; } }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert "f" in report.modelled_ops
+    state = target.reset()
+    state["a"] = 41
+    assert target.step(state, "f", "attacker", {})
+    assert state["x"] == 42
+
+
+def test_abi_decode_is_a_declared_input_not_an_unknown_type():
+    """``(bool ok, bytes data) = token.call(...)`` then ``abi.decode(data, (bool))``.
+
+    The second argument is a type. Reading it as a value refused Uniswap's
+    ``_safeTransfer`` and every wrapper shaped like it; the decoded value is a
+    bounded input instead.
+    """
+    src = """
+pragma solidity 0.8.20;
+interface IToken { function transfer(address to, uint256 amount) external returns (bool); }
+contract Wrapper {
+    IToken public token;
+    uint256 public paid;
+    function _safeTransfer(address to, uint256 amount) private {
+        (bool success, bytes memory data) = address(token).call(
+            abi.encodeWithSelector(0xa9059cbb, to, amount));
+        require(success && (data.length == 0 || abi.decode(data, (bool))), "TF");
+        paid += amount;
+    }
+    function pay(address to, uint256 amount) external { _safeTransfer(to, amount); }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    _, report = synthesize(surfaces["Wrapper"], registry=surfaces)
+    assert "pay" in report.modelled_ops
+    assert not report.unmodelled_statements
+
+
+def test_a_bitmask_assignment_is_the_integer_assignment_it_means():
+    src = """
+pragma solidity 0.8.20;
+contract Roles {
+    mapping(address => bytes32) public roles;
+    uint256 public n;
+    function grant(address who, uint8 role) external { roles[who] |= bytes32(1 << role); }
+    function revoke(address who, uint8 role) external { roles[who] &= ~bytes32(1 << role); }
+    function shift(uint256 k) external { n <<= k; }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert set(report.modelled_ops) == {"grant", "revoke", "shift"}
+    state = target.reset()
+    assert target.step(state, "grant", "attacker", {"who": "0x1", "role": 3})
+    assert state["roles"]["0x1"] == 8
+    assert target.step(state, "revoke", "attacker", {"who": "0x1", "role": 3})
+    assert state["roles"]["0x1"] == 0
+    state["n"] = 1
+    assert target.step(state, "shift", "attacker", {"k": 2})
+    assert state["n"] == 4

@@ -931,9 +931,10 @@ _BARE_INTERNAL_CALL_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 #: A receiver: a name, a dotted path, or a cast around one (``payable(x)``).
 _RECEIVER_PAT = r"(?:(?:payable|address)\s*\([^()]*\)|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
 _CALL_ASSIGN_RE = re.compile(
-    r"^([A-Za-z_]\w*)\s*=\s*(" + _RECEIVER_PAT + r")(?:\([^()]*\))?\."
-    r"([A-Za-z_]\w*)"
-    r"\s*(?:\{[^{}]*\})?\s*\((.*)\)$", re.S)
+    r"^(?P<target>[A-Za-z_]\w*)\s*=\s*(?P<receiver>" + _RECEIVER_PAT + r")"
+    r"(?P<recvargs>\([^()]*\))?\."
+    r"(?P<op>[A-Za-z_]\w*)"
+    r"\s*(?:\{[^{}]*\})?\s*\((?P<args>.*)\)$", re.S)
 _CALL_ASSIGN_LVALUE_RE = re.compile(
     r"^(?P<base>[A-Za-z_]\w*)\s*(?:\[(?P<index>[^\]]+)\])?"
     r"(?:\[(?P<index2>[^\]]+)\])?"
@@ -1436,6 +1437,66 @@ def _callee_params(names, callee: str) -> Optional[tuple[str, ...]]:
     return None
 
 
+def _used_as_receiver(text: str, start: int) -> bool:
+    """Whether the expression ending at ``start`` is called or indexed.
+
+    ``f(x).g()`` and ``payable(f(x)).g()`` both name a receiver the model must
+    resolve; ``f(x) + 1`` does not.
+    """
+    i = start
+    while i < len(text) and text[i] in " \t\n\r)":
+        i += 1
+    return i < len(text) and text[i] in ".["
+
+
+_ABI_DECODE_RE = re.compile(r"\babi\s*\.\s*decode\s*\(")
+
+
+def _opaque_abi_decode(text: str, opaques: dict[str, tuple]) -> str:
+    """Replace ``abi.decode(data, (T))`` with a declared input of type ``T``.
+
+    The callee's returndata is not in the model: the decoded value is a bounded
+    over-approximation, the same one an external getter's return already uses.
+    The second argument is a *type*, not a value, so leaving it in the
+    expression made the audit read ``bool`` as an unknown identifier and
+    refused every ``(bool ok, bytes data) = token.call(...)`` helper --
+    Uniswap's ``_safeTransfer`` and every wrapper like it.
+    """
+    while True:
+        match = _ABI_DECODE_RE.search(text)
+        if match is None:
+            return text
+        open_at = match.end() - 1
+        close = _match_paren(text, open_at)
+        if _used_as_receiver(text, close + 1):
+            # ``payable(abi.decode(data, (address))).call{value: v}("")``: the
+            # decoded value names the callee, so it is a receiver the model
+            # cannot resolve, not an input it may choose. Leave it a gap.
+            return text
+        args = _split_args(text[open_at + 1:close])
+        typ = "uint256"
+        if len(args) >= 2:
+            typ = args[1].strip().strip("()").strip() or "uint256"
+        key = "__opaque_abi_decode_" + re.sub(r"\W+", "_", typ)
+        while key in opaques:
+            key += "_"
+        opaques[key] = tuple(_opaque_domain(typ))
+        text = text[:match.start()] + key + text[close + 1:]
+
+
+def _balanced_parens(text: str) -> bool:
+    """True when every ``(`` is closed and no ``)`` closes an outer call."""
+    depth = 0
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 def _match_paren(text: str, start: int) -> int:
     depth = 0
     for i in range(start, len(text)):
@@ -1514,6 +1575,14 @@ def _parse_statements(text: str) -> list[tuple]:
                 out.append(("unchecked", text[k + 1:end]))
                 i = end + 1
                 continue
+        if text[i] == "{":
+            # A scoped block is a grouping, not a statement: its writes happen
+            # in order. Treating it as one opaque statement refused every
+            # function that scopes a temporary (Uniswap's swap, most routers).
+            end = _match_brace(text, i)
+            out.extend(_parse_statements(text[i + 1:end]))
+            i = end + 1
+            continue
         if text.startswith("try", i) and (
                 i + 3 >= n or not (text[i + 3].isalnum() or text[i + 3] == "_")):
             k = _skip_ws(text, i + 3)
@@ -1695,6 +1764,9 @@ def _is_state_path(text: str, state_names) -> bool:
     return bool(base and state_names and base.group(0) in state_names)
 
 
+_BITWISE_ASSIGN_RE = re.compile(
+    r"^(?P<lhs>[A-Za-z_]\w*(?:\[[^\]]*\])*(?:\.[A-Za-z_]\w*)*)\s*"
+    r"(?P<op>\|=|&=|\^=|<<=|>>=)\s*(?P<value>.+)$", re.S)
 _ASSIGN_SPLIT_RE = re.compile(
     r"^(?P<lhs>.+?)\s*(?P<op>\+=|-=|\*=|/=|%=|=)\s*(?P<value>.+)$", re.S)
 
@@ -1764,6 +1836,18 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
                       wrapping: Optional[bool],
                       structs: Optional[dict] = None) -> bool:
     """Parse ``lhs op value`` and chained ``a = b = value`` assignments."""
+    bit = _BITWISE_ASSIGN_RE.match(stmt)
+    if bit is not None:
+        # ``flags[x] |= mask`` is ``flags[x] = flags[x] | mask``: lower it so
+        # the one assignment effect and the one expression evaluator handle it.
+        # A bitmask write is how every authority and role registry works.
+        symbol = {"|=": "|", "&=": "&", "^=": "^", "<<=": "<<",
+                  ">>=": ">>"}[bit.group("op")]
+        lhs = bit.group("lhs").strip()
+        return _parse_assignment(
+            f"{lhs} = {lhs} {symbol} ({bit.group('value').strip()})",
+            condition, effects, ordered, unmodelled, opaques=opaques,
+            state_names=state_names, wrapping=wrapping, structs=structs)
     match = _ASSIGN_SPLIT_RE.match(stmt)
     if match is None:
         return False
@@ -2281,7 +2365,11 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         return True
     m = _CALL_ASSIGN_RE.match(stmt)
     if m:
-        assign_to, receiver, op, args_text = m.groups()
+        assign_to = m.group("target")
+        receiver = m.group("receiver")
+        recvargs = m.group("recvargs") or ""
+        op = m.group("op")
+        args_text = m.group("args")
         if receiver in _IGNORED_CALL_RECEIVERS:
             unmodelled.append(stmt)
             return False
@@ -2292,8 +2380,11 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             return False
         if op in internal_names:
             # ``c = a.add(b)`` is ``add(a, b)``: a library method is its
-            # receiver's first argument.
-            call = _Call("", op, (("id", receiver),) + args, condition, assign_to,
+            # receiver's first argument. When the receiver is itself a call,
+            # ``sqrt(a).sub(b)`` passes that call's value, not the bare name.
+            head = (parse_expression(receiver + recvargs) if recvargs
+                    else ("id", receiver))
+            call = _Call("", op, (head,) + args, condition, assign_to,
                          assign_fallback=_opaque_assignment(
                              assign_to, opaques,
                              (local_types or {}).get(assign_to, "")))
@@ -2307,6 +2398,30 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         return True
     # The dotted form runs first: ``a(b).c(d)`` would otherwise match here.
     m = _INTERNAL_CALL_ASSIGN_RE.match(stmt)
+    if m and not _balanced_parens(m.group(3)):
+        # ``x = sqrt(a.mul(b)).sub(1)`` is an assignment whose right side is a
+        # call chain, not ``x = sqrt(...)`` with a stray ``)``. Without this the
+        # greedy argument group swallowed the chain and the statement was
+        # refused; the expression parser handles it exactly.
+        m = None
+    if (m and m.group(2) not in internal_names
+            and m.group(2) not in (bare_call_names or frozenset())):
+        if m.group(2) in (structs or {}):
+            # A whole-struct value is a declared gap: a flat slot and a field
+            # path would disagree about what ``s.f`` reads, and an assignment
+            # effect always writes state, never the call frame.
+            unmodelled.append(f"{stmt}  [whole-struct value is not modelled]")
+            return False
+        if _is_cast_name(m.group(2)):
+            # ``reserve0 = uint112(balance0)`` is a type conversion, a value.
+            m = None
+        else:
+            # A bare ``x = f(a)`` is an internal call. A name the tree does not
+            # resolve is not one: modelling it as a call invented a target, so
+            # an ambiguous library helper read clean instead of as a gap.
+            unmodelled.append(
+                f"{stmt}  [bare call to a function the tree does not resolve]")
+            return False
     if m:
         assign_to, op, args_text = m.groups()
         try:
@@ -3409,6 +3524,8 @@ def interpret(func: FunctionSurface, owner_var: str,
     aliases: dict[str, str] = {}
 
     body = func.body
+    body = _opaque_abi_decode(body, opaques)
+    func = replace(func, body=body)
     source_body = body
     if events:
         stripped_body = _strip_event_emissions(body, events)
@@ -4535,6 +4652,84 @@ def _merge_library_helpers(contract: ContractSurface,
     return replace(contract, functions=contract.functions + tuple(merged))
 
 
+def _library_internal_calls(contract: ContractSurface,
+                            registry: dict[str, ContractSurface]
+                            ) -> dict[str, frozenset[str]]:
+    """Library -> the internal function names a qualified call may name.
+
+    A name the contract defines itself is excluded: rewriting ``Lib.f`` to
+    ``f`` there would call the contract's own function. Whether the helper was
+    merged is not decided here -- an ambiguous name is rewritten too, so the
+    bare call stays an unresolved call (a declared gap) rather than an
+    external call on a library that has no runtime address.
+    """
+    own = {func.name for func in contract.functions}
+    out: dict[str, set[str]] = {}
+    for surface in registry.values():
+        if surface.kind != "library" or surface.name == contract.name:
+            continue
+        for func in surface.functions:
+            if (func.name in own or func.declaration_only
+                    or func.externally_callable):
+                continue
+            out.setdefault(surface.name, set()).add(func.name)
+    return {lib: frozenset(names) for lib, names in out.items()}
+
+
+def _rewrite_outside_strings(text: str, pattern: re.Pattern,
+                             replacement: str) -> str:
+    """Apply a textual rewrite to code, never to a string literal."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        char = text[i]
+        if char in "\"'":
+            end = i + 1
+            while end < n and text[end] != char:
+                if text[end] == "\\":
+                    end += 1
+                end += 1
+            out.append(text[i:end + 1])
+            i = end + 1
+            continue
+        match = pattern.match(text, i)
+        if match is not None:
+            out.append(replacement)
+            i = match.end()
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def _normalise_library_calls(contract: ContractSurface,
+                             libraries: dict[str, frozenset[str]]
+                             ) -> ContractSurface:
+    """Spell a merged library call as the bare call the model can inline.
+
+    ``Math.sqrt(x)`` is ``sqrt(x)`` once the library's helper is merged, but the
+    qualified spelling was read as a method on a receiver named ``Math``: the
+    receiver became the first argument and the call was refused as an unknown
+    identifier. Every Uniswap-style ``Lib.f`` was lost that way. A name the
+    contract itself defines is left alone, and an ambiguous helper stays a
+    bare unresolved call -- an honest gap, never an invented value.
+    """
+    if not libraries:
+        return contract
+
+    def rewrite(body: str) -> str:
+        for lib, names in libraries.items():
+            for name in names:
+                pattern = re.compile(
+                    rf"(?<![A-Za-z0-9_$]){re.escape(lib)}\s*\.\s*"
+                    rf"{re.escape(name)}\s*\(")
+                body = _rewrite_outside_strings(body, pattern, f"{name}(")
+        return body
+
+    return replace(contract, functions=tuple(
+        replace(func, body=rewrite(func.body)) for func in contract.functions))
+
+
 def _resolve_inheritance(contract: ContractSurface,
                          registry: dict[str, ContractSurface],
                          seen: tuple[str, ...] = ()) -> ContractSurface:
@@ -5180,7 +5375,9 @@ def synthesize(contract: ContractSurface, *,
         wrap = _version_wraps(solc_version) if solc_version else _wrap_from_pragma(
             contract.pragma)
     contract = _resolve_inheritance(contract, registry or {})
+    merged_libraries = _library_internal_calls(contract, registry or {})
     contract = _merge_library_helpers(contract, registry or {})
+    contract = _normalise_library_calls(contract, merged_libraries)
     # One spelling for every call: `f({a: x, b: y})` is `f(x, y)` in the
     # callee's declared order. The rewrite runs before interpretation so the
     # guards, the call order and the coverage ledger all see the same text.

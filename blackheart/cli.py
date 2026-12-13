@@ -5506,6 +5506,16 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         coverage: dict[str, dict] = {}
         symbolic: list[dict] = []
         registry = {c.name: c for c in report.contracts}
+        if language == "solidity" and Path(args.path).is_file():
+            # A file is an entry point: its import closure holds the libraries
+            # and bases its own calls name. Without them ``Lib.f`` cannot
+            # resolve and a function that only uses a library read as a gap.
+            try:
+                closure_report, _unresolved = _ingest_with_imports(args.path)
+            except Exception:  # noqa: BLE001 -- the scanned report still stands
+                closure_report = None
+            if closure_report is not None:
+                registry = {c.name: c for c in closure_report.contracts}
         with self_test_authority("ingest-synth"):
             for contract in report.contracts:
                 target, srep = synthesize(
