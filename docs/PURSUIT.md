@@ -103,9 +103,12 @@ so a verdict says which learned state produced it. `BLACKHEART_TACTICS` or
 `hunt` attaches the same residual to any hunt that ends without a verified or
 reproduced candidate (`HuntResult.residual`), read by the same function
 (`pursuit.residual_for`); `drive` reports the same vocabulary through
-`DriveResult.residual` (`pursuit.residual_for_status`), so a stopped run of any
-engine names its gap instead of trailing off. A status nobody classified is a
-`MODEL_GAP`, never a clean result.
+`DriveResult.residual` (`pursuit.residual_for_status`), and the one-command paths
+carry it too (`DriverResult.residual`, `PayableAssessment.residual`), so a stopped
+run of any engine names its gap instead of trailing off. The bounty determinations
+map into the same vocabulary — `PAYABLE` is the only `NONE` (nothing outstanding),
+`POTENTIALLY PAYABLE` is `NO_DEPLOYMENT`, `NOT PAYABLE` is `ELIGIBILITY` — and a
+status nobody classified is a `MODEL_GAP`, never a clean result.
 
 Measured: the vulnerable fixture reproduces in ~0.1 s; the guarded twin returns
 `INCOMPLETE` with three ranked actions and no conclusion about safety.

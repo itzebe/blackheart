@@ -50,6 +50,12 @@ NO_TACTIC = "NO_TACTIC"
 SOURCE_UNAVAILABLE = "SOURCE_UNAVAILABLE"
 NOT_DERIVABLE = "NOT_DERIVABLE"
 ERROR = "ERROR"
+#: Nothing outstanding: only a bounty determination may say this.
+NONE = "NONE"
+#: The work is sound but the program's rules decide against it.
+ELIGIBILITY = "ELIGIBILITY"
+#: The evidence the decision needs has not been gathered.
+EVIDENCE = "EVIDENCE"
 
 
 class PursuitContractError(RuntimeError):
@@ -242,7 +248,8 @@ def residual_for(payload: dict, *, notes: Optional[list[str]] = None) -> Residua
 
 
 #: What a bare status word means in residual terms, for callers that report a
-#: status and a next action but no coverage/verification dictionaries.
+#: status and a next action but no coverage/verification dictionaries. The bounty
+#: determinations are here too, so a mission or driver is read the same way.
 _RESIDUAL_BY_STATUS = {
     "REPRODUCED": NO_DEPLOYMENT, "VERIFIED": NO_DEPLOYMENT,
     "CONFIRMED": NO_DEPLOYMENT, "FOUND": NO_DEPLOYMENT,
@@ -250,6 +257,13 @@ _RESIDUAL_BY_STATUS = {
     "LEADS_ONLY": NO_WITNESS, "UNVERIFIED": NO_CONTROL,
     "BLOCKED": MODEL_GAP, "UNMODELLED": NOT_DERIVABLE, "ERROR": ERROR,
     "REFUSED": MODEL_GAP,
+    # A payable determination is the one state with nothing outstanding. It is
+    # reachable only from the bounty gate's own answer, never from a search.
+    "PAYABLE": NONE,
+    "POTENTIALLY PAYABLE": NO_DEPLOYMENT,
+    "NOT PAYABLE": ELIGIBILITY, "C_VALID_NOT_PAYABLE": ELIGIBILITY,
+    "UNRESOLVED": EVIDENCE, "F_NOT_ASSESSED": EVIDENCE, "F_NO_ASSESSED": EVIDENCE,
+    "NO_DECISION": EVIDENCE,
 }
 
 

@@ -249,3 +249,34 @@ def test_drive_reports_the_same_residual_as_every_other_layer(tmp_path):
     payload = result.residual
     assert payload["kind"] == "NO_WITNESS"
     assert "residual" in result.as_dict()
+
+
+def test_a_payable_determination_is_the_only_none_residual():
+    """NONE means nothing outstanding, and only the bounty gate may say it."""
+    from blackheart.pursuit import residual_for_status
+
+    assert residual_for_status("PAYABLE").kind == "NONE"
+    assert residual_for_status("POTENTIALLY PAYABLE").kind == "NO_DEPLOYMENT"
+    assert residual_for_status("NOT PAYABLE").kind == "ELIGIBILITY"
+    assert residual_for_status("UNRESOLVED").kind == "EVIDENCE"
+    # A search status can never produce it, whatever the wording.
+    for word in ("FOUND", "VERIFIED", "CONFIRMED", "REPRODUCED", "LEADS_ONLY"):
+        assert residual_for_status(word).kind != "NONE"
+
+
+def test_driver_and_mission_carry_the_residual(tmp_path):
+    """The one-command paths speak the same vocabulary as hunt and pursuit."""
+    from blackheart.driver import DriverResult
+    from blackheart.mission import PayableAssessment
+
+    refused = DriverResult(source=str(FIXTURE), decision="REFUSED",
+                           reason="out of scope")
+    assert refused.residual["kind"] == "MODEL_GAP"
+    assert "residual" in refused.to_dict()
+
+    payable = PayableAssessment(determination="PAYABLE", disposition="A_SUBMISSION_READY")
+    assert payable.residual["kind"] == "NONE"
+    blocked = PayableAssessment(determination="UNRESOLVED", disposition="F_NOT_ASSESSED",
+                               blockers=["no deployment"])
+    assert blocked.residual["kind"] == "EVIDENCE"
+    assert "residual" in blocked.to_dict()

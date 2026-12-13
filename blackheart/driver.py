@@ -88,10 +88,23 @@ class DriverResult:
     mission: dict = field(default_factory=dict)
     output_path: str = ""
 
+    @property
+    def residual(self) -> dict:
+        """What the driver could not establish, in the shared vocabulary.
+
+        A driver decision is the strongest evidence the run produced; the residual
+        is what that evidence still lacks, so a reader cannot mistake "no
+        determination" for "nothing there".
+        """
+        from .pursuit import residual_for_status
+
+        return residual_for_status(self.decision, self.reason).to_dict()
+
     def to_dict(self) -> dict:
         return {
             "source": self.source,
             "decision": self.decision,
+            "residual": self.residual,
             "authorized": self.authorized,
             "reason": self.reason,
             "scope": list(self.scope),

@@ -51,9 +51,18 @@ class PayableAssessment:
         """True when the gate reached PAYABLE or POTENTIALLY PAYABLE."""
         return self.determination in ("PAYABLE", "POTENTIALLY PAYABLE")
 
+    @property
+    def residual(self) -> dict:
+        """What the determination still lacks, in the shared vocabulary."""
+        from .pursuit import residual_for_status
+
+        return residual_for_status(self.determination,
+                                   self.blockers[0] if self.blockers else "").to_dict()
+
     def to_dict(self) -> dict:
         return {
             "determination": self.determination,
+            "residual": self.residual,
             "disposition": self.disposition,
             "reasons": list(self.reasons),
             "blockers": list(self.blockers),
