@@ -238,6 +238,39 @@ model; `cream-2021-reentrancy` and `compound-2021-distribution`: the belief gate
 is `UNTESTED`), and `BUDGET_EXHAUSTED` is 0 -- a stopped search is never counted
 as clean.
 
+## The two remaining historical misses, named exactly (2026-12-13)
+
+`compound-2021-distribution` and `cream-2021-reentrancy` stay `UNMODELLED`, and
+the ledger now says precisely which construct blocks each. The Comptroller's
+twelve unmodelled functions all trace to **one** helper, `updateCompSupplyIndex`,
+which has exactly three unmodelled statements:
+
+```solidity
+Double memory ratio = supplyTokens > 0
+    ? fraction(compAccrued, supplyTokens)
+    : Double({mantissa: 0});                                   // ternary of struct values
+compSupplyState[cToken].index = safe224(
+    add_(Double({mantissa: compSupplyState[cToken].index}), ratio).mantissa,
+    "new index exceeds 224 bits");                              // T({...}) as a call argument,
+                                                                // then .field on the call result
+```
+
+Both are the same missing capability: **a named struct literal as a value
+expression**. The model reads `T({a: 1})` only when it is the whole initializer
+of a struct-typed local; inside a ternary, inside a call argument, or with a
+`.field` read after the call, it is refused -- correctly, because evaluating it
+half-way would invent a value. Everything else in that helper models
+(`safe32`, `safe224`, `add_`, `sub_`, `getBlockNumber`, `distributeSupplierComp`).
+
+The second blocker is the **dynamic-bound loop**: `claimComp`, `exitMarket`,
+`fixBadAccruals` and `_setCompSpeeds` iterate `for (uint i = 0; i < arr.length;
+i++)`, and only a literal-bound loop is unrolled. Unrolling a dynamic loop needs
+a declared bound and an explicit record that it is an over-approximation; that
+is a design decision, not a parser fix, and it is not taken here. Until then a
+tree whose entry point iterates a runtime-length array is `UNMODELLED`, never
+clean -- which is the correct answer for a model that cannot count the
+iterations.
+
 ## What the baseline says to do next
 
 The taxonomy is more useful than the number:
