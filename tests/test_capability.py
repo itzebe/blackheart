@@ -287,3 +287,26 @@ def test_the_measured_benchmark_sentence_matches_the_recorded_scorecard():
     assert f"{clean} of {len(controls)} patched controls clean" in sentence
     assert f"{false_positives} false positive" in sentence
     assert len(rows) == 15, "the evidence covers the whole pinned corpus"
+
+
+def test_the_modelled_category_count_is_read_from_the_ledger():
+    """`30 of 30` is a claim about the registry, so it must be computed from it.
+
+    A hand-written count survives the change that invalidates it: add an objective
+    category with no vulnerable/guarded model and the sentence would still say the
+    engine models all of them. Derived from `coverage_summary()`, the sentence
+    moves with the ledger, and the two can be compared.
+    """
+    from blackheart.capability import _model_coverage_sentence, as_dict
+    from blackheart.invariants.coverage import coverage_summary
+
+    summary = coverage_summary()
+    sentence = _model_coverage_sentence()
+    assert (f"{summary['modelled']} of {summary['categories']} objective "
+            "categories") in sentence
+    assert sentence in as_dict()["verdict"]
+    # The ledger's own honesty rule: modelled means an executable pair exists,
+    # so the count can never exceed the categories it claims.
+    assert summary["modelled"] <= summary["categories"]
+    assert summary["modelled"] + summary["unmodelled"] + summary["prose_only"] \
+        == summary["categories"]

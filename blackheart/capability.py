@@ -1312,12 +1312,29 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
 )
 
 
+def _model_coverage_sentence() -> str:
+    """The modelled-category count, read from the ledger rather than written down.
+
+    The number is a claim about the engine's own registry, so it is derived from
+    it: adding an objective category without a vulnerable/guarded model changes
+    this sentence to "N of M" instead of leaving a stale "30 of 30" behind.
+    """
+    from .invariants.coverage import coverage_summary
+
+    summary = coverage_summary()
+    caveat = (" (three with a live-validation caveat)"
+              if summary["live_validation"] else "")
+    return (f"models {summary['modelled']} of {summary['categories']} objective "
+            f"categories{caveat}, ")
+
+
 def as_dict() -> dict:
     return {
         "can_find_payable_bug_unaided": False,
         "verdict": (
-            "Partially capable. BLACKHEART drives the methodology, models 30 of 30 objective categories (three with a live-validation caveat), "
-            "scans any tree with a fail-closed rule pack for 30 languages (23 code "
+            "Partially capable. BLACKHEART drives the methodology, "
+            + _model_coverage_sentence()
+            + "scans any tree with a fail-closed rule pack for 30 languages (23 code "
             "languages plus 7 infrastructure kinds in one ledger), "
             "searches state machines, ingests real source, synthesises an executable model "
             "for a common statement subset (branches, struct fields, arrays, inheritance, "
