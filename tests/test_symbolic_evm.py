@@ -298,3 +298,32 @@ def test_wrap_symbolic_reaches_the_multiplication_overflow_path():
 def test_default_arithmetic_has_no_multiplication_overflow_witness():
     result = explore(_overflow_mul_code(), inputs={"cd0": (0, 10)})
     assert find_witness(result, reverted=True) == []
+
+
+def _dispatcher_code() -> bytes:
+    """STOP iff selector == 0xaabbccdd, else REVERT."""
+    return bytes([
+        0x60, 0x00,                    # PUSH1 0
+        0x35,                          # CALLDATALOAD
+        0x60, 0xE0,                    # PUSH1 224
+        0x1C,                          # SHR
+        0x63, 0xAA, 0xBB, 0xCC, 0xDD,  # PUSH4 0xaabbccdd
+        0x14,                          # EQ
+        0x60, 0x14,                    # PUSH1 20 (JUMPDEST)
+        0x57,                          # JUMPI
+        0x60, 0x00, 0x60, 0x00, 0xFD,  # REVERT
+        0x5B,                          # JUMPDEST (20)
+        0x00,                          # STOP
+    ])
+
+
+def test_a_fixed_selector_reaches_the_function_and_prunes_the_revert():
+    code = _dispatcher_code()
+    top = 0xAABBCCDD << 224
+    fixed = explore(code, inputs={"cd0": (top, top)})
+    assert find_witness(fixed, reverted=False)      # the function is reachable
+    assert find_witness(fixed, reverted=True) == []  # the wrong-selector revert is infeasible
+
+    loose = explore(code, inputs={"cd0": (0, 1_000)})
+    assert find_witness(loose, reverted=True)        # selector 0 reverts
+    assert find_witness(loose, reverted=False) == []

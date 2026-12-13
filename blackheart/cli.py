@@ -9828,6 +9828,15 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
         name, _, span = item.partition("=")
         lo, _, hi = span.partition("..")
         inputs[name] = (int(lo, 0), int(hi, 0) if hi else int(lo, 0))
+    if getattr(args, "selector", None):
+        sel = int(args.selector, 16)
+        if not (0 <= sel < (1 << 32)):
+            raise SystemExit("--selector must be a 4-byte hex value (e.g. 0xaabbccdd)")
+        top = sel << 224
+        # A single point, not a 2**224-wide range: the built-in solver samples a
+        # huge range through float intervals and can step one past its bound.
+        # Fixing cd0 exactly keeps the dispatch exact; pass args via --input cd1=..
+        inputs["cd0"] = (top, top)
     code = _read_hex(args.code)
     import contextlib
 
@@ -14525,6 +14534,8 @@ def build_parser() -> argparse.ArgumentParser:
     sym.add_argument("code", help="hex runtime bytecode file")
     sym.add_argument("--input", action="append", default=[],
                      help="symbolic calldata word as name=lo..hi (repeatable)")
+    sym.add_argument("--selector",
+                     help="fix the 4-byte function selector in calldata word cd0 (hex)")
     sym.add_argument("--max-paths", type=int, default=64)
     sym.add_argument("--max-steps", type=int, default=2000)
     sym.add_argument("--limit", type=int, default=32, help="paths to print in detail")
