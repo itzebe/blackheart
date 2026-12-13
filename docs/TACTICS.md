@@ -52,9 +52,11 @@ it needs *both* mechanisms' fingerprints in one target before it applies, it is
 never usable until a witness certifies it, and its probe is the model of the class
 it ends in.
 
-A pair absent from the table is not composed. Composition is declared, not
-guessed, and every composed tactic carries its own provenance
-(`blackheart-composition`).
+A pair absent from the table is not composed, and one chain is recorded per
+class pair (a second tactic of the same class would ask the same question under a
+different name). Composition is declared, not guessed, and every composed tactic
+carries its own provenance (`blackheart-composition`). On the live corpus it
+yields **25 distinct chains**.
 
 ## What a learned tactic is not
 
@@ -64,7 +66,16 @@ they are here, run that model.* Only a certified witness — reproduced on the
 target and rejected by the guarded control — becomes evidence.
 
 Measured on the live feeds at the time of writing: 169 tactics, **117 usable**
-across 22 modelled categories, 52 `UNMAPPED` and named as gaps, ingest ~2 s,
-re-ingest adds 0.
+across 22 modelled categories, 52 `UNMAPPED` and named as gaps, 25 composed
+chains, ingest ~2 s, re-ingest adds 0.
+
+## Automatic refresh
+
+`.github/workflows/tactics-refresh.yml` runs the same ingest and compose daily
+(03:23 UTC) on a clean runner, writes the corpus to a temp path, prints a
+one-table summary to the job summary and uploads the corpus as an artifact. It
+never modifies the repository and never contacts a target; a feed it cannot read
+fails the job rather than passing as "nothing new". In practice a run also learns
+while it works: `blackheart pursue --learn` ingests first, then pursues.
 
 Acceptance bar: `tests/test_tactics.py`.

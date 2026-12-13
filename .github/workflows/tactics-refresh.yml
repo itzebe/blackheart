@@ -1,0 +1,73 @@
+name: tactics-refresh
+
+# Daily tactic refresh: read the public, keyless sources and keep what they
+# teach. This is how BLACKHEART gets better while nobody is watching -- the same
+# `blackheart tactics ingest` an operator runs by hand, on a schedule.
+#
+# Read-only against the world: three GETs (the archived SWC registry, a curated
+# catalogue, a dated disclosure index). No credential, no token, no target is
+# contacted and nothing is tested. The corpus is written to the runner's temp
+# directory and uploaded as an artifact; the repository is never modified.
+#
+# A feed that cannot be read is SOURCE_UNAVAILABLE and the job fails: a gap is
+# reported, never hidden as "nothing new".
+
+on:
+  schedule:
+    # Daily at minute 23 (off the hour). UTC.
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Ingest the public tactic sources
+        run: |
+          set -o pipefail
+          python3 -m blackheart tactics ingest \
+            --corpus "$RUNNER_TEMP/corpus.json" \
+            --cache "$RUNNER_TEMP/cache" --json | tee "$RUNNER_TEMP/ingest.json"
+
+      - name: Compose new tactics from what was learned
+        run: |
+          python3 -m blackheart tactics compose \
+            --corpus "$RUNNER_TEMP/corpus.json" --save --json \
+            > "$RUNNER_TEMP/compose.json"
+
+      - name: Summarise the corpus
+        run: |
+          python3 - "$RUNNER_TEMP/ingest.json" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          corpus = report["corpus"]
+          print(f"### Tactics: {corpus['total']} learned, {corpus['usable']} usable")
+          print()
+          print(f"- unmapped (no modelled class): {corpus['by_status']['UNMAPPED']}")
+          print(f"- categories covered: {len(corpus['by_category'])}")
+          print()
+          print("| feed | status | tactics |")
+          print("| --- | --- | --- |")
+          for feed in report["feeds"]["feeds"]:
+              print(f"| {feed['feed']} | {feed['status']} | {feed['tactics']} |")
+          PY
+
+      - name: Keep the corpus and the reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tactic-corpus
+          path: |
+            ${{ runner.temp }}/corpus.json
+            ${{ runner.temp }}/ingest.json
+            ${{ runner.temp }}/compose.json
+          if-no-files-found: warn

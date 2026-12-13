@@ -141,12 +141,18 @@ def compose(corpus: TacticCorpus, *, max_chains: int = MAX_COMPOSED) -> tuple[Ta
     for tactic in usable:
         by_category.setdefault(tactic.category, []).append(tactic)
     composed: list[Tactic] = []
+    seen: set[tuple[str, str]] = set()
     for first in usable:
         for second_category in COMPOSES.get(first.category, ()):
-            for second in by_category.get(second_category, [])[:2]:
-                if len(composed) >= max_chains:
-                    return tuple(composed)
-                composed.append(_chain(first, second))
+            pair = (first.category, second_category)
+            # One chain per class pair: a second tactic of the same class would
+            # repeat the same question under a different name.
+            if pair in seen or second_category not in by_category:
+                continue
+            seen.add(pair)
+            if len(composed) >= max_chains:
+                return tuple(composed)
+            composed.append(_chain(first, by_category[second_category][0]))
     return tuple(composed)
 
 
