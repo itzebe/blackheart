@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from ..invariants.coverage import CATEGORY_EXTRA_KINDS, CATEGORY_KIND
 from ..invariants.registry import TARGET_SPECS, differential_pairs
-from ..tactics.compose import COMPOSES, match_tree
+from ..tactics.compose import COMPOSES, MAX_MATCH_FILES, match_tree_report
 from .digest import Digest
 
 ORIGINS = ("compound", "tactic", "undeclared-pair")
@@ -58,6 +58,9 @@ class Plan:
     root: str
     conjectures: list[Conjecture] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    #: How much of the tree the plan actually read. A plan that read part of a
+    #: tree is a partial plan, and it says so.
+    coverage: dict = field(default_factory=dict)
 
     @property
     def verdict(self) -> str:
@@ -70,6 +73,7 @@ class Plan:
             "conjectures": [c.to_dict() for c in self.conjectures],
             "by_origin": {origin: sum(1 for c in self.conjectures if c.origin == origin)
                           for origin in ORIGINS},
+            "coverage": dict(self.coverage),
             "notes": list(self.notes),
             "doctrine": ("a conjecture is a question with a model; only a witness "
                          "that an independent verifier reproduces becomes a finding"),
@@ -114,7 +118,8 @@ def _falsify(pair: tuple[str, str]) -> str:
 
 
 def formulate(digest: Digest, tactics=(), corpus=None,
-              max_conjectures: int = 60) -> Plan:
+              max_conjectures: int = 60,
+              max_files: int = MAX_MATCH_FILES) -> Plan:
     """Turn a digest into ranked, falsifiable conjectures."""
     plan = Plan(root=digest.root)
     pairs = _pairs_by_category()
@@ -140,7 +145,16 @@ def formulate(digest: Digest, tactics=(), corpus=None,
                 lead.business_line, f"{lead.chain_rule} + {lead.business_rule}",
                 lead.question)
 
-    matches = match_tree(list(tactics), digest.root) if tactics else []
+    report = (match_tree_report(list(tactics), digest.root, max_files=max_files)
+              if tactics else None)
+    matches = list(report.matches) if report else []
+    if report is not None:
+        plan.coverage = report.to_dict()
+        if report.truncated:
+            plan.notes.append(
+                f"read {report.files_scanned} of {report.files_available} code "
+                f"files (--max-files): the rest were not matched, so a missing "
+                f"conjecture is not evidence of absence")
     for match in matches:
         if not match.category:
             continue
@@ -209,6 +223,11 @@ def render(plan: Plan) -> str:
                        for origin in ORIGINS)
     lines = [f"attack plan: {plan.root}",
              f"conjectures: {len(plan.conjectures)} ({counts})"]
+    if plan.coverage:
+        lines.append(f"coverage: read {plan.coverage['files_scanned']} of "
+                     f"{plan.coverage['files_available']} code files"
+                     + ("  (TRUNCATED: raise --max-files)"
+                        if plan.coverage.get("truncated") else ""))
     for index, item in enumerate(plan.conjectures, start=1):
         model = f"{item.model} / {item.guarded}" if item.model else "UNMODELLED"
         lines.append(f"  {index:2}. [{item.origin.upper():14}] {item.category:24} "

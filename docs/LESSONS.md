@@ -56,6 +56,13 @@ An inventory, not a verdict: code files by language, the chains a file is
 attributed to, value-moving **sinks** and the **gates** in front of them, plus
 the chain matrix's own verdict for the same tree.
 
+It covers all seven chains the engine models — EVM, Solana, TON, Cosmos, Aptos,
+Sui and Stellar — and each has at least one sink in the table. The walk prunes
+vendored trees (`node_modules`, `target`, `vendor`, …) instead of listing them,
+follows no symlinked directory, and reports the directories it could not enter:
+a tree that was only partly read is not a digest. A single file is a valid
+root. Binary and non-UTF-8 sources are read with replacement, never crash.
+
 A sink is a name the code uses. Proving that value reaches it is the dataflow
 pass's job. A file whose chain cannot be identified is counted as unattributed,
 never guessed.
@@ -83,6 +90,14 @@ tries to make a conjecture happen is the existing one:
 ```sh
 blackheart pursue --source path/to/protocol
 ```
+
+Matching reads each code file once and tests every tactic against it, up to
+`--max-files` (default 2000). A `.sol`, `.vy`, `.rs`, `.go`, `.js`, `.ts`, `.py`,
+`.move`, `.fc`, `.func`, `.tact` or `.tolk` file is in scope, so a lesson learned
+on Sui, Aptos or TON is matchable. The plan prints `coverage: read N of M code
+files`; when N < M it says the rest were **not matched** and that a missing
+conjecture is not evidence of absence. Two runs over the same tree produce the
+same plan.
 
 `--execute` runs each distinct model pair in the authorised self-test context and
 reports:
@@ -114,6 +129,8 @@ Those are counted separately.
 * `MODEL_FIRES` proves the model works, not that the target is vulnerable.
 * A model with no guarded twin, or with a broken one, yields no usable result.
 * An unreadable feed exits 2 and never becomes "nothing new".
+* A corpus that cannot be parsed exits 2 as `CORPUS_UNREADABLE`; it is never
+  silently treated as an empty corpus.
 * Nothing here generates a model: a generated model would be a fake model, and a
   fake model is worse than a named gap.
 

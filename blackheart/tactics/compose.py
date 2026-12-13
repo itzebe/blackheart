@@ -15,6 +15,7 @@ Two jobs, both deterministic and both bounded:
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -119,29 +120,75 @@ def _first_line(text: str, needles: Iterable[str]) -> int:
     return best
 
 
-def match_tree(tactics: Iterable[Tactic], path: str | Path, *,
-               max_files: int = 200) -> list[Match]:
-    """Every tactic that applies to a source tree, with the file and line."""
-    root = Path(path)
-    files: list[Path] = []
+#: Source suffixes a tactic can match. Move and TON are here so a lesson learned
+#: on Sui, Aptos or TON is not silently unmatchable.
+CODE_SUFFIXES = frozenset({
+    ".sol", ".vy", ".rs", ".go", ".js", ".ts", ".py",
+    ".move", ".fc", ".func", ".tact", ".tolk",
+})
+
+#: Vendored and generated trees that never belong to the target's own code.
+_SKIP_DIRS = frozenset({
+    "node_modules", ".git", "__pycache__", "target", "build", "dist",
+    "vendor", "third_party", "artifacts", "cache", "out", "lib",
+})
+
+#: How many code files one plan reads. Large enough for a real protocol, small
+#: enough to finish; when it is hit the report says so instead of going quiet.
+MAX_MATCH_FILES = 2000
+
+
+@dataclass(frozen=True)
+class MatchReport:
+    """The matches, and how much of the tree was actually read."""
+
+    matches: tuple["Match", ...] = ()
+    files_scanned: int = 0
+    files_available: int = 0
+
+    @property
+    def truncated(self) -> bool:
+        return self.files_available > self.files_scanned
+
+    def to_dict(self) -> dict:
+        return {"matches": len(self.matches), "files_scanned": self.files_scanned,
+                "files_available": self.files_available,
+                "truncated": self.truncated}
+
+
+def _code_files(root: Path) -> list[Path]:
     if root.is_file():
-        files = [root]
-    elif root.is_dir():
-        for candidate in sorted(root.rglob("*")):
-            if candidate.is_file() and candidate.suffix in (".sol", ".vy", ".rs", ".go",
-                                                            ".js", ".ts", ".py"):
-                files.append(candidate)
-            if len(files) >= max_files:
-                break
+        return [root] if root.suffix in CODE_SUFFIXES else []
+    out: list[Path] = []
+    for directory, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            name for name in dirnames
+            if name not in _SKIP_DIRS
+            and not (Path(directory) / name).is_symlink())
+        for name in sorted(filenames):
+            path = Path(directory) / name
+            if path.suffix in CODE_SUFFIXES and path.is_file():
+                out.append(path)
+    return out
+
+
+def match_tree_report(tactics: Iterable[Tactic], path: str | Path, *,
+                      max_files: int = MAX_MATCH_FILES) -> MatchReport:
+    """Every tactic that applies to a tree, with the files actually read.
+
+    Each file is read once and tested against every tactic, so the cost is one
+    pass over the tree rather than one pass per tactic.
+    """
+    usable = [tactic for tactic in tactics if tactic.usable]
+    files = _code_files(Path(path))
+    scanned = files[:max_files]
     out: list[Match] = []
-    for tactic in tactics:
-        if not tactic.usable:
+    for file in scanned:
+        try:
+            text = file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
             continue
-        for file in files:
-            try:
-                text = file.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
+        for tactic in usable:
             found = match_text(tactic, text)
             if found is None:
                 continue
@@ -150,7 +197,13 @@ def match_tree(tactics: Iterable[Tactic], path: str | Path, *,
                 context_hits=found.context_hits,
                 line=_first_line(text, found.hits), file=str(file),
             ))
-    return out
+    return MatchReport(tuple(out), len(scanned), len(files))
+
+
+def match_tree(tactics: Iterable[Tactic], path: str | Path, *,
+               max_files: int = MAX_MATCH_FILES) -> list[Match]:
+    """Every tactic that applies to a source tree, with the file and line."""
+    return list(match_tree_report(tactics, path, max_files=max_files).matches)
 
 
 def class_pairs(corpus: TacticCorpus, *,

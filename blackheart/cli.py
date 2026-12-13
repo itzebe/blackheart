@@ -11530,8 +11530,8 @@ def cmd_chain_matrix(args: argparse.Namespace) -> int:
     """Chain-specific primitives and the compound with a value-moving class."""
     from .chains.matrix import render, scan_chains, to_json
 
-    if not Path(args.root).is_dir():
-        print(f"not a directory: {args.root}", file=sys.stderr)
+    if not Path(args.root).exists():
+        print(f"no such path: {args.root}", file=sys.stderr)
         return 2
     report = scan_chains(args.root)
     print(to_json(report) if args.json else render(report))
@@ -11552,8 +11552,8 @@ def cmd_pqc(args: argparse.Namespace) -> int:
 
     from .pqc.migration import render, scan_migration, to_json
 
-    if not Path(args.root).is_dir():
-        print(f"not a directory: {args.root}", file=sys.stderr)
+    if not Path(args.root).exists():
+        print(f"no such path: {args.root}", file=sys.stderr)
         return 2
     report = scan_migration(args.root)
     print(to_json(report) if args.json else render(report))
@@ -11564,8 +11564,8 @@ def cmd_logic_review(args: argparse.Namespace) -> int:
     """Oracle-free logic review: a model proposes falsifiable leads from source."""
     from .review.logic import render, review_logic, to_json
 
-    if not Path(args.root).is_dir():
-        print(f"not a directory: {args.root}", file=sys.stderr)
+    if not Path(args.root).exists():
+        print(f"no such path: {args.root}", file=sys.stderr)
         return 2
     router = None
     if not args.no_model:
@@ -11580,15 +11580,37 @@ def cmd_logic_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def _corpus_readable(path: str) -> bool:
+    """A corpus that cannot be parsed is an error, not an empty corpus.
+
+    ``TacticCorpus.load`` treats a damaged file as absent so an ordinary run
+    still works; a plan that silently loses every learned lesson is worse than a
+    refusal, so the CLI refuses here and says why.
+    """
+    file = Path(path).expanduser()
+    if not file.exists():
+        return True
+    try:
+        json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"CORPUS_UNREADABLE: {file}: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
 def cmd_lessons(args: argparse.Namespace) -> int:
     """Stay on top: learn new lessons, digest code, formulate and exercise a plan."""
     from .lessons import (FeedRefused, backlog, digest, exercise, formulate,
                           merged_feeds, name_only, render_backlog,
                           render_digest, render_exercise, render_plan)
     from .tactics import TacticCorpus, compose, ingest
+    from .tactics.compose import MAX_MATCH_FILES
 
     sub = args.lessons_command
-    corpus = TacticCorpus.load(getattr(args, "corpus", None))
+    corpus_path = getattr(args, "corpus", "") or ""
+    if corpus_path and not _corpus_readable(corpus_path):
+        return 2
+    corpus = TacticCorpus.load(corpus_path or None)
     cache_dir = getattr(args, "cache", "") or str(corpus.path.parent / "cache")
 
     if sub == "sync":
@@ -11645,8 +11667,8 @@ def cmd_lessons(args: argparse.Namespace) -> int:
             print(render_backlog(tasks, len(names)))
         return 0
 
-    if not Path(args.root).is_dir():
-        print(f"not a directory: {args.root}", file=sys.stderr)
+    if not Path(args.root).exists():
+        print(f"no such path: {args.root}", file=sys.stderr)
         return 2
 
     if sub == "digest":
@@ -11659,7 +11681,8 @@ def cmd_lessons(args: argparse.Namespace) -> int:
     if getattr(args, "with_composed", True):
         tactics += list(compose(corpus))
     plan = formulate(digest(args.root), tactics=tactics, corpus=corpus,
-                     max_conjectures=args.max)
+                     max_conjectures=args.max,
+                     max_files=args.max_files or MAX_MATCH_FILES)
     runs = exercise(plan, runs=args.runs, steps=args.steps) if args.execute else []
     if args.json:
         payload = plan.to_dict()
@@ -12900,6 +12923,8 @@ def build_parser() -> argparse.ArgumentParser:
                           help="source tree to plan against (default: current directory)")
     les_plan.add_argument("--execute", action="store_true",
                           help="run each named model pair in the authorised self-test context")
+    les_plan.add_argument("--max-files", type=int, default=0,
+                          help="code files to match (default: the engine's own bound)")
     les_plan.add_argument("--runs", type=int, default=10)
     les_plan.add_argument("--steps", type=int, default=8)
     les_plan.add_argument("--max", type=int, default=60,

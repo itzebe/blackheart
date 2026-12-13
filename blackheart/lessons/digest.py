@@ -12,6 +12,7 @@ the matrix cannot disagree about what a chain's own bug class is.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,17 +41,22 @@ SINKS: dict[str, tuple[tuple[str, str], ...]] = {
         (r"\bSendParameters\b", "message send"),
     ),
     "cosmos": (
-        (r"\bbankKeeper\.Send\b", "bank send"),
+        (r"\b(bankKeeper|bank)\.(Send|SendCoins|MintCoins|BurnCoins|InputOutputCoins)\b",
+         "bank send"),
         (r"\bSendCoinsFromModuleToAccount\b", "module send"),
     ),
-    "move": (
+    "aptos": (
         (r"\bmove_from\s*<", "resource take"),
         (r"\bmove_to\s*<", "resource store"),
+        (r"\bcoin::(transfer|transfer_from|withdraw|deposit)\b", "coin transfer"),
+        (r"\baptos_account::transfer\b", "coin transfer"),
         (r"\btransfer::(transfer|public_transfer|share)\b", "object transfer"),
     ),
     "sui": (
         (r"\btransfer::public_transfer\b", "object transfer"),
         (r"\btransfer::transfer\b", "object transfer"),
+        (r"\bcoin::take\b", "coin take"),
+        (r"\bbalance::split\b", "balance split"),
     ),
     "stellar": (
         (r"\btoken::(transfer|transfer_from)\b", "token transfer"),
@@ -83,7 +89,7 @@ GATES: dict[str, tuple[tuple[str, str], ...]] = {
         (r"\bGetSigner\b|\bGetSigners\b", "signer resolution"),
         (r"\bValidateBasic\b", "message validation"),
     ),
-    "move": (
+    "aptos": (
         (r"&signer\b", "signer parameter"),
         (r"\bassert!\s*\(\s*signer", "signer assertion"),
         (r"\bfriend\b", "module visibility"),
@@ -123,6 +129,8 @@ class Digest:
     root: str
     files: int = 0
     unreadable: int = 0
+    #: Directories the walk could not enter; a partial walk is not a digest.
+    unreadable_dirs: tuple[str, ...] = ()
     by_language: dict[str, int] = field(default_factory=dict)
     surfaces: list[Surface] = field(default_factory=list)
     chain_report: ChainReport | None = None
@@ -149,6 +157,7 @@ class Digest:
             "root": self.root,
             "files": self.files,
             "unreadable": self.unreadable,
+            "unreadable_dirs": list(self.unreadable_dirs),
             "languages": dict(sorted(self.by_language.items())),
             "chains": self.chains,
             "sinks": len(self.sinks()),
@@ -162,15 +171,32 @@ class Digest:
         }
 
 
-def _iter_code_files(root: Path):
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        if path.suffix.lower() not in EXTENSIONS:
-            continue
-        if any(part in EXCLUDE_DIRS or part in SKIP_ROLES for part in path.parts):
-            continue
-        yield path
+def _iter_code_files(root: Path, skipped: list[str] | None = None):
+    """Code files under ``root``, pruning excluded directories at the walk.
+
+    Pruning matters: a vendored ``node_modules`` or ``target`` tree can hold more
+    files than the code it hides, and listing them only to filter them costs
+    seconds on every run. ``skipped`` collects the directories the walk could not
+    enter, so a tree that was only partly read is reported as such.
+    """
+    if root.is_file():
+        if root.suffix.lower() in EXTENSIONS:
+            yield root
+        return
+
+    def _onerror(error: OSError) -> None:
+        if skipped is not None and getattr(error, "filename", None):
+            skipped.append(str(error.filename))
+
+    for directory, dirnames, filenames in os.walk(root, onerror=_onerror):
+        dirnames[:] = sorted(
+            name for name in dirnames
+            if name not in EXCLUDE_DIRS and name.casefold() not in SKIP_ROLES
+            and not (Path(directory) / name).is_symlink())
+        for name in sorted(filenames):
+            path = Path(directory) / name
+            if path.suffix.lower() in EXTENSIONS and path.is_file():
+                yield path
 
 
 def digest(root: str | Path) -> Digest:
@@ -178,8 +204,10 @@ def digest(root: str | Path) -> Digest:
     root = Path(root).expanduser()
     if not root.exists():
         raise FileNotFoundError(str(root))
-    report = Digest(root=str(root), chain_report=scan_chains(root))
-    for path in _iter_code_files(root):
+    skipped: list[str] = []
+    report = Digest(root=str(root), chain_report=scan_chains(root),
+                    unreadable_dirs=())
+    for path in _iter_code_files(root, skipped):
         report.files += 1
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -205,6 +233,7 @@ def digest(root: str | Path) -> Digest:
                     evidence = lines[number - 1].strip()[:160] if number <= len(lines) else ""
                     report.surfaces.append(Surface(chain, kind, label, str(path),
                                                    number, evidence))
+    report.unreadable_dirs = tuple(sorted(set(skipped)))
     return report
 
 
@@ -213,7 +242,8 @@ def render(report: Digest) -> str:
                           for name, count in sorted(report.by_language.items())) or "none"
     lines = [
         f"source digest: {report.root}",
-        f"files: {report.files} code files ({report.unreadable} unreadable)  "
+        f"files: {report.files} code files ({report.unreadable} unreadable, "
+        f"{len(report.unreadable_dirs)} unreadable directories)  "
         f"languages: {languages}",
         f"chains: {', '.join(report.chains) or 'none detected'}",
         f"sinks: {len(report.sinks())}  gates: {len(report.gates())}"

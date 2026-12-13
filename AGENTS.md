@@ -1957,7 +1957,9 @@ the class ledger and the stateful search -- and adds no search engine.
   unreadable feed exits 2.
 - **`lessons digest`** inventories a tree: languages, attributed chains,
   value-moving sinks, the gates in front of them, and the chain matrix's verdict.
-  An unattributed file is counted, never guessed.
+  An unattributed file is counted, never guessed. All seven chains have a sink
+  table; the walk prunes vendored trees, follows no symlinked directory and
+  reports directories it could not enter (a partial walk is not a digest).
 - **`lessons plan`** ranks conjectures from compounds, matched tactics and
   **undeclared class pairs** (two classes in one file that the declared
   composition table does not chain -- the engine formulating a new way in, and
@@ -1965,7 +1967,9 @@ the class ledger and the stateful search -- and adds no search engine.
   registered model pair that can falsify it. `--execute` runs that pair in the
   self-test context and reports `MODEL_FIRES` / `MODEL_SILENT` /
   `MODEL_UNGUARDED` / `UNMODELLED`. A firing model proves the model, not the
-  target.
+  target. Matching reads each file once (not once per tactic), covers Move and
+  TON sources, and prints `coverage: read N of M code files`; a truncated match
+  says so and never reads as "nothing here".
 - **`lessons backlog`** turns a learned mechanism with no model into an
   implementation task (file, `Target` shape, guarded twin, registry line,
   coverage mapping, acceptance bar). A learned *name* with no mechanism is not a

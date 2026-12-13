@@ -62,7 +62,7 @@ _CHAIN_SIGNALS: dict[str, re.Pattern] = {
                          re.IGNORECASE),
     "ton": re.compile(r"recv_internal|recv_external|\.tact\b|message\s*\(",
                       re.IGNORECASE),
-    "cosmos": re.compile(r"cosmos-sdk|sdk\.Msg|MsgServer|storetypes|"
+    "cosmos": re.compile(r"cosmos-sdk|cosmossdk\.io|sdk\.Msg|MsgServer|storetypes|"
                          r"codec\.MsgServer", re.IGNORECASE),
     "aptos": re.compile(r"\baptos_std\b|\b0x1::|\baptos_framework\b", re.IGNORECASE),
     "sui": re.compile(r"\bsui::|\bsui_system\b|\bTxContext\b", re.IGNORECASE),

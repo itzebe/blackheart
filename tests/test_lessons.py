@@ -12,6 +12,8 @@ The bars these tests hold:
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -348,3 +350,141 @@ def test_the_guide_names_lessons():
 
     names = {name for group in COMMAND_GROUPS.values() for name in group}
     assert "lessons" in names
+
+
+# --------------------------------------------------------------------------- #
+# universal: every chain, every tree shape, and a walk that does not lie
+# --------------------------------------------------------------------------- #
+
+CHAIN_SOURCES = {
+    "evm": ("V.sol", SOL),
+    "solana": ("p.rs", SOLANA),
+    "stellar": ("s.rs", "use soroban_sdk::{contractimpl, Env};\n"
+                        "#[contractimpl]\nimpl T { pub fn f(env: Env, a: Address) "
+                        "{ a.require_auth(); token::transfer(&env, &a, &b, 1); } }\n"),
+    "ton": ("t.fc", "() recv_internal(int v, cell m, slice b) impure {\n"
+                    "  send_raw_message(b, 1);\n}\n"),
+    "cosmos": ("m.go", "package keeper\nimport sdk \"github.com/cosmos/cosmos-sdk/types\"\n"
+                       "func (k Keeper) Send(ctx sdk.Context, msg *MsgSend) error {\n"
+                       "  return k.bankKeeper.SendCoins(ctx, msg.From, msg.To, msg.Amount)\n}\n"),
+    "aptos": ("a.move", "module 0x1::v {\n use aptos_framework::coin;\n"
+                        " public entry fun take(s: &signer, n: u64) { coin::transfer<C>(s, @0x1, n); }\n}\n"),
+    "sui": ("s.move", "module v::v {\n use sui::transfer;\n"
+                      " public entry fun take(c: Coin) { transfer::public_transfer(c, @0x1); }\n}\n"),
+}
+
+
+@pytest.mark.parametrize("chain", sorted(CHAIN_SOURCES))
+def test_every_chain_gets_a_digest_surface(tmp_path, chain):
+    name, text = CHAIN_SOURCES[chain]
+    (tmp_path / name).write_text(text)
+
+    report = digest(tmp_path)
+
+    assert chain in report.chains
+    assert any(s.chain == chain and s.kind == "sink" for s in report.surfaces)
+
+
+def test_the_walk_prunes_vendored_trees(tmp_path):
+    vendored = tmp_path / "node_modules" / "pkg"
+    vendored.mkdir(parents=True)
+    (vendored / "V.sol").write_text(SOL)
+    (tmp_path / "Own.sol").write_text(SOL)
+
+    report = digest(tmp_path)
+
+    assert report.files == 1
+
+
+def test_an_unreadable_directory_is_reported_not_hidden(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root can read a chmod-000 directory")
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    (blocked / "V.sol").write_text(SOL)
+    os.chmod(blocked, 0)
+    try:
+        report = digest(tmp_path)
+    finally:
+        os.chmod(blocked, 0o755)
+
+    assert report.files == 0
+    assert report.unreadable_dirs
+
+
+def test_binary_and_non_utf8_sources_do_not_crash(tmp_path):
+    (tmp_path / "bin.sol").write_bytes(bytes(range(256)) * 4)
+    (tmp_path / "raw.sol").write_bytes(b"pragma solidity ^0.8.0;\ncontract A { /* \xff\xfe */ }")
+
+    report = digest(tmp_path)
+
+    assert report.files == 2
+
+
+def test_the_plan_reads_past_two_hundred_files(tmp_path):
+    for index in range(250):
+        (tmp_path / f"f{index:03}.sol").write_text(SOL.replace("withdraw", f"w{index}"))
+    (tmp_path / "zz.sol").write_text(SOL + "\n// late-marker\n")
+    tactic = _tactic("t-late", "asset-theft", "late-marker")
+
+    plan = formulate(digest(tmp_path), tactics=[tactic])
+
+    files = {Path(c.path).name for c in plan.conjectures}
+    assert "zz.sol" in files
+    assert plan.coverage["files_scanned"] == plan.coverage["files_available"] == 251
+    assert plan.coverage["truncated"] is False
+
+
+def test_the_plan_says_when_it_read_only_part_of_the_tree(tmp_path):
+    for index in range(20):
+        (tmp_path / f"f{index:02}.sol").write_text(SOL)
+    tactic = _tactic("t-any", "asset-theft", ".call{value:")
+
+    plan = formulate(digest(tmp_path), tactics=[tactic], max_files=5)
+
+    assert plan.coverage["files_scanned"] == 5
+    assert plan.coverage["files_available"] == 20
+    assert plan.coverage["truncated"] is True
+    assert any("not evidence of absence" in note for note in plan.notes)
+
+
+def test_a_tactic_matches_move_and_ton_sources(tmp_path):
+    (tmp_path / "v.move").write_text(CHAIN_SOURCES["sui"][1])
+    (tmp_path / "t.fc").write_text(CHAIN_SOURCES["ton"][1])
+    move = _tactic("t-move", "asset-theft", "transfer::public_transfer")
+    ton = _tactic("t-ton", "asset-theft", "send_raw_message")
+
+    plan = formulate(digest(tmp_path), tactics=[move, ton])
+
+    files = {Path(c.path).name for c in plan.conjectures if c.origin == "tactic"}
+    assert files == {"v.move", "t.fc"}
+
+
+def test_the_plan_is_deterministic(tmp_path):
+    (tmp_path / "V.sol").write_text(SOL)
+    tactic = _tactic("t-reentry", "callback-reentrancy", ".call")
+
+    first = formulate(digest(tmp_path), tactics=[tactic]).to_dict()
+    second = formulate(digest(tmp_path), tactics=[tactic]).to_dict()
+
+    assert first == second
+
+
+def test_a_corrupt_corpus_is_refused(tmp_path, capsys):
+    from blackheart.cli import main
+
+    bad = tmp_path / "corpus.json"
+    bad.write_text("{not json")
+
+    assert main(["lessons", "plan", str(tmp_path), "--corpus", str(bad)]) == 2
+    assert "CORPUS_UNREADABLE" in capsys.readouterr().err
+
+
+def test_a_single_file_can_be_digested(tmp_path):
+    source = tmp_path / "V.sol"
+    source.write_text(SOL)
+
+    report = digest(source)
+
+    assert report.files == 1
+    assert any(s.label == "token transfer" for s in report.sinks())
