@@ -310,3 +310,37 @@ def test_the_modelled_category_count_is_read_from_the_ledger():
     assert summary["modelled"] <= summary["categories"]
     assert summary["modelled"] + summary["unmodelled"] + summary["prose_only"] \
         == summary["categories"]
+
+
+def test_metamorphic_is_claimed_with_its_measured_recall():
+    """A new engine that is not in the honest answer is a missing answer.
+
+    The metamorphic engine shipped without a capability entry, so the statement
+    understated what the tool does. The claim is only honest if its measured
+    numbers are the ones the registry actually produces, so the sweep is re-run
+    here and compared with the text.
+    """
+    from blackheart.capability import CAPABILITIES
+    from blackheart.invariants.registry import differential_pairs, make_target
+    from blackheart.metamorphic import LEAD, run_metamorphic
+    from blackheart.toolchain.enforce import self_test_authority
+
+    claim = [c for c in CAPABILITIES if c.name == "metamorphic-equivalence"]
+    assert claim, "the metamorphic engine is not in the capability statement"
+    entry = claim[0]
+    assert entry.status == "yes"
+
+    pairs = differential_pairs()
+    leads, guarded_leads = [], 0
+    for vulnerable, guarded in pairs:
+        with self_test_authority(vulnerable):
+            if run_metamorphic(make_target(vulnerable)).verdict == LEAD:
+                leads.append(vulnerable)
+        with self_test_authority(guarded):
+            if run_metamorphic(make_target(guarded)).verdict == LEAD:
+                guarded_leads += 1
+    assert len(leads) == 2 and set(leads) == {"rounding-precision", "threshold-signing"}
+    assert guarded_leads == 0
+    assert f"{len(leads)} of {len(pairs)}" in entry.limitation
+    assert f"0 of {len(pairs)}" in entry.limitation
+    assert "never a finding" in entry.limitation

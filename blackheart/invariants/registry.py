@@ -1238,3 +1238,21 @@ def get_spec(name: str) -> TargetSpec:
 def make_target(name: str):
     """Instantiate a target by name."""
     return get_spec(name).cls()
+
+
+def differential_pairs() -> list[tuple[str, str]]:
+    """Every vulnerable/guarded pair, as ``(vulnerable_name, guarded_name)``.
+
+    The registry lists a guarded twin immediately after the vulnerable model it
+    protects and with the same ``kind``, which is the only pairing rule: two
+    engines that sweep the corpus (the differential and the metamorphic one) must
+    agree on what a pair is, so the rule lives here rather than in each test.
+    """
+    pairs: list[tuple[str, str]] = []
+    for i, spec in enumerate(TARGET_SPECS):
+        if spec.guarded:
+            continue
+        if i + 1 < len(TARGET_SPECS) and TARGET_SPECS[i + 1].guarded \
+                and TARGET_SPECS[i + 1].kind == spec.kind:
+            pairs.append((spec.name, TARGET_SPECS[i + 1].name))
+    return pairs

@@ -689,7 +689,7 @@ def _classify_commutativity(base: dict[str, dict[str, int]],
     ordering than after the other, the sequence can be front-run. The favored
     actor is whoever the reordering helps, not necessarily the first caller.
     """
-    actors = set()
+    actors: set[str] = set()
     for maps in (base, var):
         for field_map in maps.values():
             actors.update(field_map)

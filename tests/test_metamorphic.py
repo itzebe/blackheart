@@ -22,7 +22,10 @@ import pytest
 
 from blackheart.cli import main
 from blackheart.invariants.engine import InvariantSpec, OpSpec, PureState, Target
-from blackheart.invariants.registry import TARGET_SPECS, make_target
+from blackheart.invariants.registry import (
+    differential_pairs,
+    make_target,
+)
 from blackheart.metamorphic import (
     LEAD,
     NO_DIVERGENCE,
@@ -327,14 +330,7 @@ def test_the_report_serialises_and_renders():
 # --------------------------------------------------------------------------- #
 
 def _differential_pairs():
-    specs = TARGET_SPECS
-    pairs = []
-    for i, spec in enumerate(specs):
-        if spec.guarded:
-            continue
-        if i + 1 < len(specs) and specs[i + 1].guarded and specs[i + 1].kind == spec.kind:
-            pairs.append((spec.name, specs[i + 1].name))
-    return pairs
+    return differential_pairs()
 
 
 def test_no_guarded_twin_is_ever_a_lead():

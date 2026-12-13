@@ -75,6 +75,19 @@ CAPABILITIES: tuple[Capability, ...] = (
         "All of it runs on a hand-authored Target model, not on third-party Solidity.",
     ),
     Capability(
+        "metamorphic-equivalence",
+        "yes",
+        "Finds a *relative* extraction with no oracle: two executions that should be "
+        "identical are compared (split-additivity, reversibility, commutativity), and "
+        "a lead is a transfer-shaped dominance of one actor's value vector, not a "
+        "difference.",
+        "`blackheart metamorphic`; tests/test_metamorphic.py",
+        "Measured 2 of 160 registry pairs (rounding-precision, threshold-signing) "
+        "with 0 of 160 guarded twins firing -- high precision, low recall, because "
+        "the corpus was built for the invariant engine's classes. A lead is never a "
+        "finding and NO_DIVERGENCE is never a proof of equivalence.",
+    ),
+    Capability(
         "source-ingestion",
         "yes",
         "Scans a real .sol repository into contracts, functions (including `receive`/`fallback`), modifiers, state vars and call sites. "
