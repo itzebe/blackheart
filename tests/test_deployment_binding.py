@@ -287,3 +287,68 @@ def test_a_bind_that_matches_no_settings_names_what_it_tried(monkeypatch):
     assert "none reproduced the runtime" in binding.detail
     payload = binding.to_dict()
     assert payload["searched"] and all("evm_version" in s for s in payload["searched"])
+
+
+def test_a_metadata_only_binding_binds_but_is_not_called_equivalent(monkeypatch):
+    """B4: a real verified source recompiles with a different metadata tail.
+
+    Every explorer-verified source recompiles from a scratch path, so the CBOR
+    trailer differs while the code and every selector agree. That binds the source
+    to the deployment -- what ``truth.source_bound`` records and what a finding
+    needs -- but it is not a byte-identical proof. Refusing it blocked every real
+    target (WETH included); calling it equivalent would be a lie. Both facts are
+    recorded.
+    """
+    import blackheart.ingest.deployment as deployment_mod
+    from blackheart.ingest.equivalence import EquivalenceReport
+    from blackheart.ingest.truth import validate_deployment_truth
+
+    tail = b"\xa2" + b"\x00" * 4
+    tail += len(tail).to_bytes(2, "big")
+    deployed = "0x6000" + tail.hex()
+
+    class _TailedChain(_Chain):
+        def call(self, method: str, params: list) -> str:
+            if method == "eth_getCode":
+                return deployed
+            return super().call(method, params)
+
+    def metadata_only(*args, **kwargs):
+        return EquivalenceReport(
+            "METADATA_ONLY",
+            "code matches; only the metadata tail differs",
+            binding={"status": "METADATA_ONLY", "bound": True},
+            source_selectors=["deadbeef"], deployed_selectors=["deadbeef"],
+            layout_match=True, ast_match=True)
+
+    monkeypatch.setattr(deployment_mod, "check_equivalence", metadata_only)
+    binding = _bind(client=_TailedChain(), equivalence=True)
+
+    assert binding.bound, binding.reason
+    assert binding.truth["runtime_binding"]["status"] == "METADATA_ONLY"
+    assert binding.equivalence["status"] == "METADATA_ONLY"
+    assert binding.equivalence["equivalent"] is False
+    assert binding.truth["source_bound"] is True
+    assert any("metadata-only binding" in text
+               for text in binding.truth.get("limitations") or [])
+    ok, reason = validate_deployment_truth(binding.truth)
+    assert ok, reason
+    assert binding.record["known_limitations"], "the caveat never reached the record"
+
+
+def test_a_bytecode_mismatch_still_blocks_the_binding(monkeypatch):
+    """The loosening stops at the code: a body that differs is never bound."""
+    import blackheart.ingest.deployment as deployment_mod
+    from blackheart.ingest.equivalence import EquivalenceReport
+
+    def mismatch(*args, **kwargs):
+        return EquivalenceReport(
+            "BYTECODE_MISMATCH", "runtime bytecode differs before the metadata tail",
+            binding={"status": "MISMATCH", "bound": False},
+            source_selectors=["deadbeef"], deployed_selectors=[])
+
+    monkeypatch.setattr(deployment_mod, "check_equivalence", mismatch)
+    blocked = _bind(equivalence=True)
+    assert blocked.status == "BLOCKED"
+    assert "equivalence" in blocked.missing
+    assert blocked.equivalence["status"] == "BYTECODE_MISMATCH"

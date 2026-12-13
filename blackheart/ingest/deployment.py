@@ -32,6 +32,12 @@ from .solc import compile_sources
 from .solidity import scan_source
 from .verified import best_contract, source_files
 
+#: Equivalence statuses that still bind the source to the deployment. ``EQUIVALENT``
+#: is a byte-identical proof; ``METADATA_ONLY`` matches the code and every
+#: selector/layout check and differs only in the CBOR trailer, which records the
+#: compiler input rather than any code. Anything else is a real divergence.
+BINDING_STATUSES = ("EQUIVALENT", "METADATA_ONLY")
+
 
 @dataclass
 class DeploymentBinding:
@@ -248,7 +254,7 @@ def bind_deployment(
             constructor_args=constructor_args)
         equivalence_payload = report.to_dict()
         truth_dict["equivalence"] = equivalence_payload
-        if not report.equivalent:
+        if report.status not in BINDING_STATUSES:
             return _blocked(
                 address=address, chain_id=chain_id, component=component,
                 repository=repository, commit=commit, truth=truth_dict,
@@ -256,6 +262,18 @@ def bind_deployment(
                         f"{report.status}: {report.detail}"),
                 missing=["equivalence"], source_files=sorted(files),
                 smoke_test=smoke, equivalence=equivalence_payload)
+        if report.status == "METADATA_ONLY":
+            # The code body matches and every selector and layout agrees; only the
+            # CBOR trailer differs. That binds the source to the deployment (which
+            # is what `truth.source_bound` records and what a finding needs) but
+            # it is not a byte-identical equivalence proof, so the record says so
+            # instead of refusing a binding every real verified source would fail.
+            truth_dict["limitations"] = [
+                *list(truth_dict.get("limitations") or []),
+                "metadata-only binding: the recompiled code matches the deployed "
+                "runtime after the metadata tail, which is a binding, not a "
+                "byte-identical equivalence proof",
+            ]
 
     limitations = "; ".join(truth.limitations) or "bounded source model; not a proof of safety"
     record = CompatibilityRecord(
