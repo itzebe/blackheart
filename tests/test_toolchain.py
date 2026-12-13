@@ -331,3 +331,19 @@ def test_the_installer_covers_every_registered_tool() -> None:
               if name not in script and name not in bootstrapped]
     assert orphan == [], (
         "registered tools no installer installs: " + ", ".join(sorted(orphan)))
+
+
+def test_the_installer_bounds_every_network_step_that_can_hang() -> None:
+    """A slow mirror must not hang the install with no message.
+
+    Observed on a clean host: `sudo apt-get install` sat waiting on an
+    unreachable mirror for the whole timeout window, so every later tool was
+    never installed and nothing said why. Each apt call is bounded now and a
+    timeout is a named WARN that leaves `tools verify` to report what is left.
+    """
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "install.sh").read_text(encoding="utf-8")
+    for call in ("sudo apt-get update", "sudo apt-get install"):
+        lines = [line for line in script.splitlines() if call in line]
+        assert lines, call
+        assert all(line.lstrip().startswith("timeout ") for line in lines), lines

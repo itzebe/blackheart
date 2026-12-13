@@ -299,8 +299,12 @@ install_system_pkgs() {
   dpkg -s libpcap-dev >/dev/null 2>&1 || pkgs+=(libpcap-dev)
   [ "${#pkgs[@]}" -eq 0 ] && { say "system packages already present"; return 0; }
   say "installing system packages: ${pkgs[*]}"
-  sudo apt-get update -qq >/dev/null 2>&1
-  sudo apt-get install -y -qq "${pkgs[@]}" >/dev/null 2>&1 || say "WARN: system package install failed"
+  # Bounded: an unreachable or slow mirror must not hang the whole install, which
+  # otherwise leaves every later tool uninstalled with no message. A timeout is a
+  # WARN and the script continues; `blackheart tools verify` names what is left.
+  timeout 300 sudo apt-get update -qq >/dev/null 2>&1 || say "WARN: apt-get update timed out or failed"
+  timeout 900 sudo apt-get install -y -qq "${pkgs[@]}" >/dev/null 2>&1 || \
+    say "WARN: system package install failed or timed out: ${pkgs[*]}"
 }
 
 install_npm_tools() {
