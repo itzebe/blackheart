@@ -344,3 +344,26 @@ def test_metamorphic_is_claimed_with_its_measured_recall():
     assert f"{len(leads)} of {len(pairs)}" in entry.limitation
     assert f"0 of {len(pairs)}" in entry.limitation
     assert "never a finding" in entry.limitation
+
+
+def test_the_dao_gap_count_in_the_sentence_matches_the_recorded_run():
+    """The named gap is a measurement too, so it is read from the same run.
+
+    The sentence says how many reachable items the DAO leaves outside the model.
+    That number moves every time a receiver is resolved, and a stale figure is a
+    claim about work that was not done. The per-case row in ``results.json``
+    carries the count the run actually produced, so the two are compared.
+    """
+    import json
+    import re
+    from pathlib import Path
+
+    from blackheart.capability import MEASUREMENT
+
+    rows = json.loads(
+        (Path(__file__).resolve().parents[1] / "benchmarks/historical/results.json")
+        .read_text(encoding="utf-8"))["cases"]
+    dao = next(r for r in rows if r["id"] == "dao-2016-reentrancy")
+    match = re.search(r"(\d+) reachable item\(s\)", dao.get("reason") or "")
+    assert match is not None, dao.get("reason")
+    assert f"DAO: {match.group(1)} reachable items outside the model" in MEASUREMENT[0]

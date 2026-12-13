@@ -1402,10 +1402,11 @@ MEASUREMENT: tuple[str, ...] = (
     "source benchmark, pinned historical corpus (Foundry 1.10.1, solc 0.8.26): "
     "8 of 11 vulnerable cases reproduced -- historical 2 of 5, training 6 of 6 -- "
     "4 of 4 patched controls clean, 0 false positives; the three misses are "
-    "UNMODELLED, not clean (DAO: 5 reachable items outside the model -- a "
-    "struct-field receiver and two calls to an address the caller supplies -- "
-    "and its split drain is not expressible in the single-contract model; Cream: "
-    "42 and Compound: 25 claims the belief gate never tested)",
+    "UNMODELLED, not clean (DAO: 4 reachable items outside the model -- a call "
+    "with calldata to an address a proposal supplies, a second DAO deployed at "
+    "run time, and ManagedAccount's fallback twice -- and its split drain is not "
+    "expressible in the single-contract model; Cream: 42 and Compound: 25 claims "
+    "the belief gate never tested)",
     "model-level benchmark: 17 of 17 modelled historical classes proven at depth "
     "4 with 0 false positives on the paired controls",
     "one policy-gated mission on the repository's own fixture tree, bound to a "
