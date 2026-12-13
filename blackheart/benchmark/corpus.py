@@ -344,6 +344,21 @@ class Scorecard:
             row["hits"] += 1 if r.outcome is Outcome.HIT else 0
         return out
 
+    def by_kind(self) -> dict[str, dict[str, int]]:
+        """Historical and training cases, counted separately.
+
+        A bug found in Damn Vulnerable DeFi is not evidence of generalisation, so
+        one blended recall number must never be the only thing a reader sees.
+        """
+        out: dict[str, dict[str, int]] = {}
+        for r in self.results:
+            if r.case.expect_safe:
+                continue
+            row = out.setdefault(r.case.kind, {"vulnerable": 0, "hits": 0})
+            row["vulnerable"] += 1
+            row["hits"] += 1 if r.outcome is Outcome.HIT else 0
+        return out
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "cases": self.total(),
@@ -357,6 +372,7 @@ class Scorecard:
             "recall": round(self.recall, 4),
             "by_outcome": {o.value: self.count(o) for o in Outcome},
             "by_class": self.by_class(),
+            "by_kind": self.by_kind(),
             "results": [r.to_dict() for r in self.results],
         }
 

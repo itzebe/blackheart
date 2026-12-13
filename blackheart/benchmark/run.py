@@ -238,6 +238,8 @@ def render_markdown(scorecard: Scorecard, *, title: str = "Historical recall") -
                            if scorecard.count(o))
     by_class = "; ".join(f"{k} {v['hits']}/{v['cases']}"
                          for k, v in sorted(scorecard.by_class().items()))
+    by_kind = "; ".join(f"{k} {v['hits']}/{v['vulnerable']}"
+                        for k, v in sorted(scorecard.by_kind().items()))
     invalid = (f" ({scorecard.invalid} invalid source pin(s) excluded)"
                if scorecard.invalid else "")
     return "\n".join([
@@ -249,6 +251,8 @@ def render_markdown(scorecard: Scorecard, *, title: str = "Historical recall") -
         f"false positive(s)** ({by_outcome or 'no cases'}).{invalid}",
         "",
         f"By class: {by_class or '-'}.",
+        f"By kind: {by_kind or '-'} (a bug found in a training target is not "
+        "evidence of generalisation).",
         "",
         "| case | class | kind | outcome | invariant | steps | time | reason |",
         "|---|---|---|---|---|---|---|---|",

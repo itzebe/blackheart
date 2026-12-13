@@ -252,3 +252,34 @@ def test_the_scorecard_counts_hits_over_vulnerable_cases_and_controls_separately
     assert card.false_positives == 1
     assert card.recall == 0.5
     assert card.to_dict()["controls_clean"] == 1
+
+
+def test_recall_is_reported_per_kind_not_as_one_blended_number():
+    """Training and historical cases are counted apart, and the report says so.
+
+    Finding a bug in a target the tool was tuned on is not evidence of
+    generalisation, so a single blended recall must never be the only figure a
+    reader can see. The split is in the machine-readable card and in the
+    rendered report.
+    """
+    from blackheart.benchmark.corpus import CaseResult, Scorecard
+    from blackheart.benchmark.run import render_markdown
+
+    def row(outcome, expect_safe, kind):
+        return CaseResult(case=_case(expect_safe=expect_safe, kind=kind),
+                          outcome=outcome)
+
+    card = Scorecard(results=[
+        row(Outcome.HIT, False, "historical"),
+        row(Outcome.UNMODELLED, False, "historical"),
+        row(Outcome.HIT, False, "training"),
+        row(Outcome.CONTROL_CLEAN, True, "training"),
+    ])
+    assert card.by_kind() == {"historical": {"vulnerable": 2, "hits": 1},
+                             "training": {"vulnerable": 1, "hits": 1}}
+    assert card.to_dict()["by_kind"]["historical"]["hits"] == 1
+    # A control is a control, not a vulnerable case in either kind.
+    assert sum(v["vulnerable"] for v in card.by_kind().values()) == 3
+
+    report = render_markdown(card, title="t")
+    assert "By kind: historical 1/2; training 1/1" in report
