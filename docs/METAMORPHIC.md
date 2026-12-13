@@ -163,3 +163,45 @@ other engines cannot reach, not a replacement for them.
   verdict is downgraded to `INCOMPLETE`, because an unmodelled operation can be a
   silent no-op and two identical states then read as equivalent. This is the
   repository's coverage rule applied to the metamorphic engine.
+
+## The fork executor (`--fork`)
+
+A source model can leave a body unmodelled; a fork cannot. `--fork SPEC` runs the
+same relations against a **deployed** contract on a local `anvil` fork of an RPC
+at a pinned block. The spec declares the target, the actors, the setup and the
+operations:
+
+```json
+{
+  "block": 26622158,
+  "address": "0xb45ad160634c528cc3d2926d9807104fa3157305",
+  "actors": {"attacker": "0x1111...", "victim": "0x2222..."},
+  "setup": [
+    {"type": "set_storage", "token": "0x8653...", "slot": 6,
+     "account": "attacker", "amount": "1000000000000000000000"},
+    {"type": "call", "from": "attacker", "to": "0x8653...",
+     "signature": "approve(address,uint256)",
+     "args": [["address", "0xb45a..."], ["uint256", "1000000000000000000000"]]}
+  ],
+  "ops": [
+    {"name": "deposit", "signature": "deposit(uint256,address)",
+     "params": [["assets","uint256"],["receiver","address"]],
+     "amount": "assets", "values": ["1000000000000000000"]}
+  ],
+  "readers": [{"name": "shares", "signature": "balanceOf(address)", "arg": "actor"}]
+}
+```
+
+Setup actions are `set_balance` (ETH), `set_storage` (an ERC20 `balanceOf`
+mapping slot) and `call` (an arbitrary ABI call, e.g. `approve`). The engine's
+`amount` parameter is the one split; a pointer parameter (`receiver`) resolves to
+the acting address. `anvil` impersonates and funds the actors, and every
+transaction is mined and its receipt checked -- a reverted step is recorded, not
+read as success. The fork is **local and read-only on the chain**: `anvil` reads
+the RPC and never writes to it; no transaction leaves the host.
+
+Measured on the live Inverse Finance **sDOLA** vault (DOLA asset, 1.36e25 shares)
+at block `26622158`: `deposit` split-additivity and two-actor commutativity both
+return `NO_DIVERGENCE`; splitting `1e18` into two `5e17` deposits mints 5.9e8
+fewer shares, the safe rounding direction and within tolerance. This is a result
+on real bytecode, bounded by the relation set -- still not a proof of safety.

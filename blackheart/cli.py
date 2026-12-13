@@ -6233,12 +6233,18 @@ def cmd_metamorphic(args: argparse.Namespace) -> int:
                             seed=seed)
     source = getattr(args, "source", None)
     target = getattr(args, "target", None)
-    if bool(source) == bool(target):
-        print("metamorphic: exactly one of --source or --target is required",
+    fork_spec = getattr(args, "fork", None)
+    if sum(bool(x) for x in (source, target, fork_spec)) != 1:
+        print("metamorphic: exactly one of --source, --target or --fork is required",
               file=sys.stderr)
         return 2
     try:
-        if target:
+        if fork_spec:
+            from .metamorphic.fork import run_fork_spec
+
+            report = run_fork_spec(fork_spec, cfg, rpc=getattr(args, "rpc", None),
+                                   block=getattr(args, "block", None))
+        elif target:
             from .invariants.registry import make_target
             from .toolchain.enforce import self_test_authority
 
@@ -11831,6 +11837,9 @@ def build_parser() -> argparse.ArgumentParser:
     mt.add_argument("--source", help="a source tree to derive a model from")
     mt.add_argument("--contract", default="", help="the contract to model in --source")
     mt.add_argument("--target", help="a registered invariant-engine target name")
+    mt.add_argument("--fork", help="run on a real EVM fork from a JSON spec (anvil)")
+    mt.add_argument("--rpc", help="fork RPC (default: $BLACKHEART_ETH_RPC, then discovery)")
+    mt.add_argument("--block", type=int, help="pin the fork block")
     mt.add_argument("--tol", type=float, default=1e-9,
                     help="relative tolerance (a difference at or below it is dust)")
     mt.add_argument("--abs-tol", type=int, default=0,

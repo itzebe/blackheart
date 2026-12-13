@@ -1,0 +1,118 @@
+"""The fork executor: ABI encoding (deterministic) and a live anvil run.
+
+The unit tests need no network. The live tests fork mainnet and are marked
+``slow``; they skip when ``anvil`` or an RPC endpoint is unavailable. WETH is the
+target because ``deposit()`` is payable and its ``transfer`` is exactly additive,
+so the adapter's correctness is unambiguous on real bytecode.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from blackheart.metamorphic import MetamorphicConfig, NO_DIVERGENCE
+from blackheart.metamorphic.fork import (
+    AnvilFork,
+    encode_call,
+    load_spec,
+    mapping_slot,
+    resolve_anvil,
+    run_fork_spec,
+    _resolve_rpc,
+)
+
+WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
+ATTACKER = "0x1111111111111111111111111111111111111111"
+VICTIM = "0x2222222222222222222222222222222222222222"
+
+
+# --------------------------------------------------------------------------- #
+# Deterministic: ABI encoding and storage keys
+# --------------------------------------------------------------------------- #
+
+def test_encode_call_matches_the_known_selectors():
+    body = encode_call("balanceOf(address)", [("address", ATTACKER)])
+    assert body.startswith("0x70a08231")  # balanceOf(address)
+    assert len(body) == 10 + 64
+
+    dep = encode_call("deposit(uint256,address)", [("uint256", 10**18), ("address", ATTACKER)])
+    assert dep.startswith("0x6e553f65")  # deposit(uint256,address)
+    assert len(dep) == 10 + 128
+    # uint256 1e18 is 0xde0b6b3a7640000 (15 hex digits), left-padded to a word
+    assert dep[10:74] == "0" * 49 + "de0b6b3a7640000"
+
+
+def test_mapping_slot_matches_cast_index():
+    # The DOLA balanceOf mapping is slot 6; this is cast index address <holder> 6.
+    assert mapping_slot("0x1d02f2841afa3cc20435a8c804c24deac5f30dfa", 6) == (
+        "0x4a4ab70a442db0f423a3b413801e3c6f85b456ecfb34ff3f3bfcc7e0b16efe82")
+
+
+def _weth_spec(path):
+    path.write_text(json.dumps({
+        "name": "WETH transfer split-additivity",
+        "block": 26622158,
+        "address": WETH,
+        "actors": {"attacker": ATTACKER, "victim": VICTIM},
+        "setup": [
+            {"type": "set_balance", "account": "attacker", "amount": "10000000000000000000"},
+            {"type": "set_balance", "account": "victim", "amount": "10000000000000000000"},
+            {"type": "call", "from": "attacker", "to": WETH, "signature": "deposit()",
+             "args": [], "value": "1000000000000000000"},
+            {"type": "call", "from": "victim", "to": WETH, "signature": "deposit()",
+             "args": [], "value": "1000000000000000000"},
+        ],
+        "ops": [{"name": "transfer", "signature": "transfer(address,uint256)",
+                 "params": [["to", "address"], ["amount", "uint256"]],
+                 "amount": "amount", "values": ["100000000000000000"]}],
+        "readers": [{"name": "balance", "signature": "balanceOf(address)", "arg": "actor"}],
+    }))
+
+
+def _rpc_or_skip():
+    if resolve_anvil() is None:
+        pytest.skip("anvil is not installed")
+    try:
+        return _resolve_rpc(None)
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"no RPC endpoint: {exc}")
+
+
+# --------------------------------------------------------------------------- #
+# Live: the adapter executes a real call and the relations run on it
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.slow
+def test_a_fork_step_moves_real_state(tmp_path):
+    rpc = _rpc_or_skip()
+    spec_path = tmp_path / "weth.json"
+    _weth_spec(spec_path)
+    fork = AnvilFork(rpc, block=26622158)
+    fork.start()
+    try:
+        target = load_spec(str(spec_path), fork)
+        target.prepare()
+        target.reset()
+        before = target.snapshot({})["balance"]
+        # deposit() wrapped one ether; the address may carry mainnet dust, so the
+        # absolute balance is >= 1e18 and the delta is what the transfer proves.
+        assert before["attacker"] >= 10**18
+        target.step({}, "transfer", "attacker",
+                    {"to": "victim", "amount": 4 * 10**17})
+        after = target.snapshot({})["balance"]
+        assert after["attacker"] == before["attacker"] - 4 * 10**17
+        assert after["victim"] == before["victim"] + 4 * 10**17
+    finally:
+        fork.stop()
+
+
+@pytest.mark.slow
+def test_the_relations_run_on_a_real_contract(tmp_path):
+    rpc = _rpc_or_skip()
+    spec_path = tmp_path / "weth.json"
+    _weth_spec(spec_path)
+    report = run_fork_spec(str(spec_path), MetamorphicConfig(max_plans=20), rpc=rpc)
+    assert report.verdict == NO_DIVERGENCE, report.render()
+    assert any("bounded relation set" in n for n in report.notes)

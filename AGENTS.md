@@ -1619,9 +1619,19 @@ close. Register: `docs/ROAD_TO_9.md`.
   It reads only the `Target` protocol, never `target.invariants()`, so it is
   universal across every model and a lead cannot come from an oracle.
   `NO_DIVERGENCE` is "not found in this bounded relation set", never "safe".
+  It runs on a registered target, a local source tree (`--source`, with
+  `--seed ACTOR=VALUE` to fund the actors), or a **deployed contract on a fork**
+  (`--fork SPEC`: a local `anvil` fork at a pinned block, `blackheart/metamorphic/
+  fork.py`, with an ABI-encoded setup/ops/readers spec). A source model that is
+  incomplete (`model_coverage.complete` false) can never return `NO_DIVERGENCE` --
+  it is `INCOMPLETE`, because an unmodelled body is a silent no-op.
   Measured on the 160 differential pairs: 2 vulnerable models (`rounding-precision`,
   `threshold-signing`) produce a transfer-shaped lead, **0 guarded twins** do.
-  Acceptance bar: `tests/test_metamorphic.py`; see `docs/METAMORPHIC.md`.
+  Measured on the live Inverse Finance sDOLA vault on a mainnet fork:
+  `deposit` split-additivity and two-actor commutativity are `NO_DIVERGENCE`
+  (the split mints 5.9e8 fewer shares, the safe rounding direction).
+  Acceptance bar: `tests/test_metamorphic.py`, `tests/test_metamorphic_fork.py`
+  (the live fork tests are `slow`); see `docs/METAMORPHIC.md`.
 - **Incident replay** (`blackheart/invariants/incident_targets.py`, `blackheart
   differential --target stake-rate-gap|native-yield-mint`) — two December-2025
   incidents as executable vulnerable/guarded pairs, so the engine *breaks* the
