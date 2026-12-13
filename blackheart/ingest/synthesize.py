@@ -3196,6 +3196,17 @@ def _parse_try(item: tuple, condition: Optional[tuple],
     this is an over-approximation recorded in ``opaques``, never a proof.
     """
     call_text, try_body, catch_bodies = item[1], item[2], item[3]
+    # ``try X() returns (T v) { ... }``: the return binding is an opaque input
+    # (the call's return value is not modelled) and the call is parsed without
+    # the clause -- a ``returns`` clause never changes which call runs.
+    returns_match = re.search(r"\breturns\s*\(([^)]*)\)", call_text)
+    if returns_match:
+        if opaques is not None:
+            for binding in returns_match.group(1).split(","):
+                name_m = re.search(r"([A-Za-z_]\w*)\s*$", binding.strip())
+                if name_m:
+                    opaques.setdefault(name_m.group(1), (0, 1, 10 ** 18))
+        call_text = call_text[:returns_match.start()].strip()
     if opaques is None:
         unmodelled.append(f"try {call_text}")
         return False
