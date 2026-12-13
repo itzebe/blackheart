@@ -9844,6 +9844,16 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
         slot, _, value = item.partition("=")
         initial_storage[int(slot, 0)] = int(value, 0)
     code = _read_hex(args.code)
+    if getattr(args, "sweep", None):
+        from .symbolic.property import sweep
+
+        selectors = [int(t, 16) for t in args.sweep.split(",") if t.strip()]
+        rows = sweep(code, selectors, args.property,
+                     caller=int(args.caller, 0) if getattr(args, "caller", None) else None,
+                     initial_storage=initial_storage or None,
+                     max_paths=args.max_paths, max_steps=args.max_steps)
+        print(json.dumps({"sweep": rows}, indent=2))
+        return 0
     import contextlib
 
     from .symbolic.smt import use_smt
@@ -9888,6 +9898,12 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
 
         verdict = check_property(result, args.property)
         payload["property"] = verdict.to_dict()
+        if getattr(args, "reproduce", False):
+            from .symbolic.property import reproduce
+
+            payload["reproduction"] = reproduce(
+                result, args.property, code, initial_storage=initial_storage or None
+            ).to_dict()
     print(json.dumps(payload, indent=2))
     if verdict is not None:
         if verdict.status == "VIOLATED":
@@ -14892,6 +14908,9 @@ def build_parser() -> argparse.ArgumentParser:
     sym.add_argument("--caller", help="fix the caller address (authorization oracle)")
     sym.add_argument("--seed-storage", action="append", default=[],
                      help="seed initial storage as slot=value (repeatable)")
+    sym.add_argument("--reproduce", action="store_true",
+                     help="replay a VIOLATED witness on the local EVM")
+    sym.add_argument("--sweep", help="comma-separated selectors to check the property for")
     sym.set_defaults(func=cmd_symbolic_evm)
 
     lay = sub.add_parser("layout", help="extract or compare solc storage layouts")

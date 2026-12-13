@@ -36,6 +36,9 @@ class PropertyResult:
     witness: Optional[dict[str, Any]] = None
     detail: str = ""
     bound: dict[str, Any] = field(default_factory=dict)
+    kind: str = ""
+    slot: int = -1
+    expected: int = 0
 
     @property
     def violated(self) -> bool:
@@ -116,7 +119,7 @@ def _check_path(path: EvmPath, prop: tuple,
     return witness
 
 
-def check_property(exploration: EvmExploration, spec: str) -> PropertyResult:
+def _check_property(exploration: EvmExploration, spec: str) -> PropertyResult:
     """Check ``spec`` against an exploration and return the honest verdict."""
     prop = parse_property(spec)
     bound = {
@@ -149,3 +152,88 @@ def check_property(exploration: EvmExploration, spec: str) -> PropertyResult:
             bound=bound,
         )
     return PropertyResult("HOLDS_WITHIN_BOUND", spec, bound=bound)
+
+
+def check_property(exploration: EvmExploration, spec: str) -> PropertyResult:
+    """Check ``spec`` and tag the result with the parsed kind/slot/expected."""
+    result = _check_property(exploration, spec)
+    prop = parse_property(spec)
+    result.kind = prop[0]
+    result.slot = prop[1] if len(prop) >= 2 else -1
+    result.expected = prop[2] if len(prop) >= 3 else 0
+    return result
+
+
+@dataclass
+class ReproductionResult:
+    status: str                      # REPRODUCED | FAILED | NOT_VIOLATED | UNAVAILABLE
+    property: str
+    verdict: PropertyResult
+    final_value: Optional[int] = None
+    detail: str = ""
+
+    @property
+    def reproduced(self) -> bool:
+        return self.status == "REPRODUCED"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "property": self.property,
+            "final_value": self.final_value,
+            "detail": self.detail,
+            "verdict": self.verdict.to_dict(),
+        }
+
+
+def reproduce(exploration: EvmExploration, spec: str, code: bytes, *,
+              initial_storage: Optional[dict[int, int]] = None) -> ReproductionResult:
+    """Replay a VIOLATED witness on the local EVM and confirm the state change.
+
+    A symbolic violation is a lead; replaying the witness through the concrete
+    ``evmworld`` interpreter and reading the final slot turns it into REPRODUCED
+    (the state actually changed) or FAILED (it did not). The caller and the seeded
+    storage come from the witness, so the replay is the same execution.
+    """
+    verdict = check_property(exploration, spec)
+    if verdict.status != "VIOLATED":
+        return ReproductionResult("NOT_VIOLATED", spec, verdict)
+    witness = dict(verdict.witness or {})
+    try:
+        from ..evm_fuzz import DEFAULT_ADDRESS, DEFAULT_CALLER, run_bytecode
+        from .poc import calldata_from_witness
+    except Exception as exc:  # pragma: no cover - import guard
+        return ReproductionResult("UNAVAILABLE", spec, verdict, detail=str(exc))
+    data = calldata_from_witness(witness)
+    caller = int(witness.get("caller", DEFAULT_CALLER))
+    result = run_bytecode(code, data, caller=caller, storage=initial_storage)
+    if not result.succeeded:
+        return ReproductionResult("FAILED", spec, verdict, detail=f"replay {result.halt}")
+    account = result.world.accounts.get(DEFAULT_ADDRESS) if result.world else None
+    final = account.storage.get(verdict.slot, 0) if account else 0
+    if verdict.kind == "storage-unchanged":
+        ok = final != 0
+    else:
+        ok = final != verdict.expected
+    return ReproductionResult(
+        "REPRODUCED" if ok else "FAILED", spec, verdict,
+        final_value=final, detail=f"storage[{verdict.slot}]={final}",
+    )
+
+
+def sweep(code: bytes, selectors, spec: str, *, caller: Optional[int] = None,
+          initial_storage: Optional[dict[int, int]] = None, **explore_kwargs) -> list[dict]:
+    """Run the oracle for each function selector over one bytecode blob."""
+    from .evm import explore
+
+    rows: list[dict] = []
+    for sel in selectors:
+        inputs = {"cd0": (sel << 224, sel << 224)}
+        if caller is not None:
+            inputs["caller"] = (caller, caller)
+        exploration = explore(code, inputs=inputs, initial_storage=initial_storage,
+                              **explore_kwargs)
+        row = check_property(exploration, spec).to_dict()
+        row["selector"] = hex(sel)
+        rows.append(row)
+    return rows
