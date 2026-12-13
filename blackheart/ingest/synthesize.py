@@ -1024,6 +1024,51 @@ def _struct_literal_fields(text: str) -> Optional[tuple[tuple[str, str], ...]]:
     return tuple(fields)
 
 
+_POSITIONAL_STRUCT_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
+
+
+def _positional_struct_fields(
+        text: str, structs: Optional[dict]) -> Optional[tuple[tuple[str, str], ...]]:
+    """``Foo(a, b)`` -> ``(("f0", "a"), ("f1", "b"))`` when ``Foo`` is declared here.
+
+    Solidity spells a struct literal two ways: named (``Foo({a: 1})``) and
+    positional (``Foo(1, 2)``, the constructor-call form). The positional form
+    only resolves when the name is a struct declared in this tree and the
+    argument count matches its field count; anything else stays a call, so a
+    function that happens to share a struct's name is not misread as a literal.
+    """
+    if not structs:
+        return None
+    match = _POSITIONAL_STRUCT_RE.match(text.strip())
+    if not match:
+        return None
+    declared = structs.get(match.group(1))
+    if not declared:
+        return None
+    # The scanner keeps ``(name, type)`` per field; the literal needs the name.
+    names = tuple(field[0] if isinstance(field, (tuple, list)) else field
+                  for field in declared)
+    args_text = match.group(2).strip()
+    args = _split_args(args_text) if args_text else []
+    if len(args) != len(names):
+        return None
+    return tuple(zip(names, args))
+
+
+def _struct_value(text: str, structs: Optional[dict]) -> Optional[tuple]:
+    """A struct literal in either spelling, as the interpreter's value node."""
+    fields = _struct_literal_fields(text)
+    if fields is None:
+        fields = _positional_struct_fields(text, structs)
+    if fields is None:
+        return None
+    try:
+        return ("struct", tuple((field, parse_expression(value))
+                                for field, value in fields))
+    except ValueError:
+        return None
+
+
 def _parse_value(text: str) -> tuple:
     """A value expression, accepting a struct literal ``Foo({a: 1})``."""
     fields = _struct_literal_fields(text)
@@ -1701,7 +1746,8 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
                       effects: list[_Effect], ordered: list[_Effect | _Call],
                       unmodelled: list[str], *, opaques: Optional[dict[str, tuple]],
                       state_names: Optional[frozenset],
-                      wrapping: Optional[bool]) -> bool:
+                      wrapping: Optional[bool],
+                      structs: Optional[dict] = None) -> bool:
     """Parse ``lhs op value`` and chained ``a = b = value`` assignments."""
     match = _ASSIGN_SPLIT_RE.match(stmt)
     if match is None:
@@ -1736,11 +1782,12 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
         if not _parse_assignment(
                 f"{inner_lhs} {inner_op} {inner_value}", condition, effects,
                 ordered, unmodelled, opaques=opaques, state_names=state_names,
-                wrapping=wrapping):
+                wrapping=wrapping, structs=structs):
             return False
+    struct_value = _struct_value(value_text, structs) if value_text else None
     try:
-        if _struct_literal_fields(value_text) is not None:
-            value = _parse_value(value_text)
+        if struct_value is not None:
+            value = struct_value
         else:
             value = _parse_arg(value_text, opaques)
     except ValueError:
@@ -2259,14 +2306,15 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     m = _PUSH_RE.match(stmt)
     if m:
         target, value_text = m.groups()
-        try:
-            if _struct_literal_fields(value_text) is not None:
-                value = _parse_value(value_text)
-            else:
+        struct_value = _struct_value(value_text, structs)
+        if struct_value is not None:
+            value = struct_value
+        else:
+            try:
                 value = _parse_arg(_first_arg(value_text), opaques)
-        except ValueError:
-            unmodelled.append(stmt)
-            return False
+            except ValueError:
+                unmodelled.append(stmt)
+                return False
         effect = _Effect("push", target, None, value, condition)
         effects.append(effect)
         ordered.append(effect)
@@ -2356,7 +2404,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             return True
     if _parse_assignment(
             stmt, condition, effects, ordered, unmodelled, opaques=opaques,
-            state_names=state_names, wrapping=wrapping):
+            state_names=state_names, wrapping=wrapping, structs=structs):
         return True
     try:
         node = parse_expression(stmt)
@@ -4744,6 +4792,16 @@ def _claim_fields(models: tuple["OpModel", ...]) -> dict[str, str]:
         for effect in model.effects:
             if effect.member and effect.index is not None:
                 fields.setdefault(effect.target, effect.member)
+            elif (effect.kind == "push" and isinstance(effect.value, tuple)
+                  and len(effect.value) == 2 and effect.value[0] == "struct"):
+                # ``items.push(Item(owner, owed))`` credits a record the same
+                # way a mapping write does; the claim is the struct field whose
+                # name says so, so an array ledger is not invisible.
+                for field, _expr in effect.value[1]:
+                    if any(hint in str(field).lower()
+                           for hint in ETHER_CLAIM_HINTS):
+                        fields.setdefault(effect.target, str(field))
+                        break
     return fields
 
 

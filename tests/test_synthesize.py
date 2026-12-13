@@ -1495,6 +1495,65 @@ def test_a_mapping_to_struct_claim_derives_an_ether_solvency_invariant():
     assert broken
 
 
+ARRAY_VULNERABLE = """
+pragma solidity 0.8.20;
+contract QueueV {
+    struct Item { address owner; uint256 owed; }
+    Item[] public items;
+    function fund() external payable { items.push(Item(msg.sender, msg.value)); }
+    function withdraw(uint256 i) external {
+        (bool ok,) = msg.sender.call{value: items[i].owed}("");
+        require(ok);
+    }
+}
+"""
+
+_ARRAY_PAY = '        (bool ok,) = msg.sender.call{value: items[i].owed}("");'
+_ARRAY_DEBIT = ('        uint256 owed = items[i].owed;\n'
+                '        items[i].owed = 0;\n'
+                '        (bool ok,) = msg.sender.call{value: owed}("");')
+ARRAY_GUARDED = ARRAY_VULNERABLE.replace("contract QueueV", "contract QueueG").replace(
+    _ARRAY_PAY, _ARRAY_DEBIT)
+
+
+def test_an_array_of_structs_push_carries_a_claim_and_derives_solvency():
+    """``items.push(Item(owner, owed))`` is a credit, not an unmodelled call.
+
+    A positional struct literal in a ``push`` used to make the whole funding
+    operation unmodelled, so the claim array never filled, the derived invariant
+    never existed and the target read clean. The literal is now read field by
+    field, and the pushed record is recognised as a claim ledger.
+    """
+    target, report = synthesize(_contract(ARRAY_VULNERABLE))
+    assert "fund" in report.modelled_ops
+    assert not report.unmodelled_ops
+    assert "ether:solvency:items" in report.invariants
+    state = target.reset()
+    assert target.step(state, "fund", "attacker", {"__value__": 5})
+    assert state["items"][0] == {"owner": "attacker", "owed": 5}
+    assert target.step(state, "withdraw", "attacker", {"i": 0})
+    # The claim was paid but never debited: solvency is broken.
+    broken = [i for i in target.invariants()
+              if i.inv_id.endswith("ether:solvency:items") and not i.predicate(state)]
+    assert broken
+
+
+def test_the_guarded_array_of_structs_twin_is_clean(tmp_path):
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    vulnerable = tmp_path / "Queue.sol"
+    vulnerable.write_text(ARRAY_VULNERABLE + "\n" + ARRAY_GUARDED, encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(vulnerable), contract_name="QueueV",
+        control_source=str(vulnerable), control_contract="QueueG",
+        max_depth=2, write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.invariant_id.endswith("ether:solvency:items")
+    assert result.verification["checks"]["control_integrity"]["passed"] is True
+
+
 def test_the_guarded_mapping_to_struct_twin_is_clean_and_reproducibly_different(tmp_path):
     from blackheart.pipeline import PipelineConfig, run_source_pipeline
 
