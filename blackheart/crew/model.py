@@ -241,6 +241,25 @@ class CrewResult:
         return sum(1 for v in self.verifier_results
                    if v.get("disposition") == "REPRODUCED")
 
+    @property
+    def residual(self) -> dict:
+        """What the crew could not see, and the ranked actions that would close it.
+
+        A crew that stops without a verified finding knows *why*: a blocked unit, a
+        skipped dependency, a lead nobody certified. The same reader every other
+        engine uses turns the verdict into next actions, so the operator does not
+        have to interpret `NO_FINDINGS` by hand.
+        """
+        if self.verified_count:
+            return {}
+        from ..pursuit import residual_for_status
+
+        action = self.plan.units[0].name if self.plan.units else ""
+        return residual_for_status(
+            self.verdict, action,
+            notes=[f"{len(self.ran)}/{len(self.outcomes)} unit(s) ran"],
+        ).to_dict()
+
     def to_dict(self) -> dict:
         return {
             "mission": self.mission,
@@ -256,6 +275,7 @@ class CrewResult:
             "plan": self.plan.to_dict(),
             "outcomes": [o.to_dict() for o in self.outcomes],
             "verifier_results": list(self.verifier_results),
+            "residual": self.residual,
             "notes": list(self.notes),
         }
 

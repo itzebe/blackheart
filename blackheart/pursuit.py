@@ -258,7 +258,7 @@ _RESIDUAL_BY_STATUS = {
     "REPRODUCED": NO_DEPLOYMENT, "VERIFIED": NO_DEPLOYMENT,
     "CONFIRMED": NO_DEPLOYMENT, "FOUND": NO_DEPLOYMENT,
     "INCOMPLETE": NO_WITNESS, "NO_VIOLATION": NO_WITNESS, "NOT_FOUND": NO_WITNESS,
-    "LEADS_ONLY": NO_WITNESS, "UNVERIFIED": NO_CONTROL,
+    "NO_FINDINGS": NO_WITNESS, "LEADS_ONLY": NO_WITNESS, "UNVERIFIED": NO_CONTROL,
     "BLOCKED": MODEL_GAP, "UNMODELLED": NOT_DERIVABLE, "ERROR": ERROR,
     "REFUSED": MODEL_GAP,
     # A payable determination is the one state with nothing outstanding. It is
@@ -297,6 +297,8 @@ def residual_for_status(status: str, action: object = None, *,
     if kind is None:
         kind = MODEL_GAP
         detail = detail or f"unclassified status {status!r}: read it as a gap"
+    elif not detail:
+        detail = (notes[0] if notes else f"{word.lower()} with no further detail recorded")
     return Residual(kind=kind, detail=detail, next_actions=tuple(actions))
 
 

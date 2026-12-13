@@ -135,11 +135,26 @@ class EngageResult:
     surface: dict[str, int] = field(default_factory=dict)
     notes: tuple[str, ...] = ()
 
+    @property
+    def residual(self) -> dict:
+        """What the run could not see, and what would close it.
+
+        A run that ends with flags has leads, not findings, and a run that ends
+        with nothing has neither. The shared reader names the gap (no witness, no
+        control, no deployment) so an engagement never reports a bare status.
+        """
+        from ..pursuit import residual_for_status
+
+        status = self.status if self.status != "COMPLETE" else "LEADS_ONLY"
+        return residual_for_status(
+            status, notes=[f"{self.flag_count} lead(s), 0 finding(s)"]).to_dict()
+
     def to_dict(self) -> dict:
         return {"program": self.program.to_dict(), "status": self.status,
                 "tree_digest": self.tree_digest, "languages": self.languages,
                 "flag_count": self.flag_count, "flags": list(self.flags),
-                "surface": self.surface, "notes": list(self.notes)}
+                "surface": self.surface, "residual": self.residual,
+                "notes": list(self.notes)}
 
 
 # --------------------------------------------------------------------------- #

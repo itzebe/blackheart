@@ -319,6 +319,31 @@ class PipelineResult:
     def completeness(self) -> dict:
         return self._completeness_report().to_dict()
 
+    @property
+    def residual(self) -> dict:
+        """What the run could not see, and the ranked actions that would close it.
+
+        One reader serves every engine (`pursuit.residual_for`), so a pipeline that
+        stops short of CONFIRMED says *which* gap stopped it -- a model gap, an
+        absent control, an unbound deployment -- instead of leaving the operator to
+        infer it from a status word.
+        """
+        if self.confirmed:
+            return {}
+        from .pursuit import residual_for
+
+        return residual_for({
+            "status": self.status,
+            "target": self.target,
+            "invariant_id": self.invariant_id,
+            "model_coverage": self.model_coverage,
+            "belief": self.belief,
+            "verification": self.verification,
+            "deployment": self.deployment,
+            "poc_control": self.poc_control,
+            "certificate": self.certificate,
+        }).to_dict()
+
     def verdict_line(self) -> str:
         if self.status == "VERIFIED":
             acct = self.economic
@@ -402,6 +427,7 @@ class PipelineResult:
             "external_engines": dict(self.external_engines),
             "blind_spots": self.blind_spots().to_dict(),
             "completeness": self.completeness,
+            "residual": self.residual,
             "verdict": self.verdict_line(),
         }
 

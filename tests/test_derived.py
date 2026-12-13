@@ -109,3 +109,33 @@ def test_drive_certifies_a_tree_with_a_derived_model(tmp_path, body):
     assert result.language == "javascript"
     assert "derived-model certifier" in " ".join(result.trace)
     assert any("certify: REPRODUCED" in line for line in result.trace), result.trace
+
+
+def test_every_result_type_carries_the_same_residual_reader():
+    """hunt, crew, pipeline and engage answer "what is missing" the same way."""
+    from blackheart.crew.model import CrewPlan, CrewResult
+    from blackheart.engage import EngageResult, Program
+    from blackheart.pipeline import PipelineResult
+
+    pipeline = PipelineResult(address="0x0", chain_id=1, status="NO_VIOLATION",
+                              target="Bank", invariant_id="conservation")
+    assert pipeline.residual["kind"] == "NO_WITNESS"
+    assert pipeline.to_dict()["residual"]["next_actions"]
+
+    plan = CrewPlan(mission="m", kind="source", units=[])
+    crew = CrewResult(mission="m", target="t", plan=plan, outcomes=[], verdict="NO_FINDINGS")
+    assert crew.residual["kind"] == "NO_WITNESS"
+    assert crew.to_dict()["residual"]["next_actions"]
+
+    engage = EngageResult(program=Program(name="p"), status="COMPLETE",
+                          tree_digest="d", languages={"Solidity": 1}, flag_count=2)
+    assert engage.residual["kind"] == "NO_WITNESS"
+    assert engage.to_dict()["residual"]["detail"]
+
+
+def test_a_confirmed_pipeline_has_no_residual():
+    from blackheart.pipeline import PipelineResult
+
+    result = PipelineResult(address="0x0", chain_id=1, status="VERIFIED",
+                            finding_status="CONFIRMED", invariant_id="solvency")
+    assert result.residual == {}
