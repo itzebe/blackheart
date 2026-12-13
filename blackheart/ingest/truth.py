@@ -23,7 +23,7 @@ from typing import Any, Iterable, Optional
 from ..deployed import DeployedContract, verify_contract
 from ..verified_source import Attestation, attest
 from ..watch.source import SourceBundle
-from .verified import bind_verified_source
+from .verified import _solidity_files, bind_verified_source
 
 STATUSES = ("UNAVAILABLE", "UNVERIFIED", "BYTECODE_ONLY", "SOURCE_VERIFIED",
             "IMPLEMENTATION_VERIFIED")
@@ -63,6 +63,10 @@ class DeploymentTruth:
     implementation_source_bound: bool = False
     runtime_binding: dict = field(default_factory=dict)
     implementation_runtime_binding: dict = field(default_factory=dict)
+    #: The equivalence evidence: ABI selectors, storage layout and AST digest
+    #: compared between the source and the runtime. A binding proves the code
+    #: matches; this says how much of the source's shape it could confirm.
+    equivalence: dict = field(default_factory=dict)
     limitations: list[str] = field(default_factory=list)
     #: Where the source came from: "sourcify" (an explorer-verified bundle) or
     #: "local-source" (the operator's tree, proven against the runtime).
@@ -71,6 +75,11 @@ class DeploymentTruth:
     @property
     def has_verified_source(self) -> bool:
         return self.status in ("SOURCE_VERIFIED", "IMPLEMENTATION_VERIFIED")
+
+    @property
+    def equivalent(self) -> bool:
+        """Whether the source was proven equivalent, not merely bound."""
+        return str(self.equivalence.get("status") or "") == "EQUIVALENT"
 
     def to_dict(self) -> dict:
         return {
@@ -88,6 +97,8 @@ class DeploymentTruth:
             "implementation_source_bound": self.implementation_source_bound,
             "runtime_binding": dict(self.runtime_binding),
             "implementation_runtime_binding": dict(self.implementation_runtime_binding),
+            "equivalence": dict(self.equivalence),
+            "equivalent": self.equivalent,
             "has_verified_source": self.has_verified_source,
             "source_origin": self.source_origin,
             "limitations": list(self.limitations),
@@ -111,6 +122,7 @@ def truth_for_deployment(
     implementation_attestation: Optional[Attestation] = None,
     runtime_binding: Any = None,
     implementation_runtime_binding: Any = None,
+    equivalence: Any = None,
     source_origin: str = "",
 ) -> DeploymentTruth:
     """Join deployment facts with an already-fetched attestation (no network).
@@ -135,6 +147,8 @@ def truth_for_deployment(
                     if hasattr(implementation_runtime_binding, "to_dict")
                     else (dict(implementation_runtime_binding)
                           if isinstance(implementation_runtime_binding, dict) else {}))
+    equiv = (equivalence.to_dict() if hasattr(equivalence, "to_dict")
+             else (dict(equivalence) if isinstance(equivalence, dict) else {}))
     source_bound = bool(binding.get("status") in BOUND_STATUSES)
     impl_source_bound = bool(impl_binding.get("status") in BOUND_STATUSES)
     if source_status == "verified":
@@ -153,12 +167,17 @@ def truth_for_deployment(
             "the source is the operator's local tree, not an explorer-verified "
             "bundle; the runtime comparison is the evidence, and it proves "
             "identity, not safety")
+    if equiv and equiv.get("status") and equiv.get("status") != "EQUIVALENT":
+        limitations.append("the source is bound but not equivalent: "
+                           + str(equiv.get("status")).lower()
+                           + (" -- " + str(equiv.get("detail")) if equiv.get("detail") else ""))
     return DeploymentTruth(
         status, deployed.address, deployed.chain_id, deployed.block_number,
         deployed.code_sha256, deployed.code_size, deployed.proxy,
         deployed.proxy_kind, deployed.implementation, deployed.admin,
         source_status, compiler, fingerprint, files, impl_status, source_bound,
-        impl_source_bound, binding, impl_binding, limitations, source_origin,
+        impl_source_bound, binding, impl_binding, equiv, limitations,
+        source_origin,
     )
 
 
@@ -178,6 +197,32 @@ def local_attestation(chain_id: int, address: str, files: dict[str, str],
     return Attestation(chain_id, address.lower(), "verified", bundle=bundle,
                        files=sorted(files), compiler=compiler,
                        reason="the source is the operator's local tree")
+
+
+def _binding_and_equivalence(
+    files: dict[str, str],
+    runtime: bytes,
+    *,
+    compiler: str = "",
+    include_paths: Iterable[str] = (),
+    remappings: Iterable[str] = (),
+) -> tuple[dict, Any]:
+    """One compile: the runtime binding and the equivalence evidence together.
+
+    ``check_equivalence`` compiles the source, binds it to the runtime and then
+    compares ABI selectors, storage layout and the AST digest. A binding says
+    the code matches; the equivalence report says how much of the source's shape
+    that match could confirm, and it refuses to call a metadata-only match
+    equivalent. A missing compiler is a named gap, never a silent success.
+    """
+    from .equivalence import check_equivalence
+
+    report = check_equivalence(files, runtime, compiler=compiler,
+                               include_paths=include_paths, remappings=remappings)
+    binding = dict(report.binding or {})
+    if not binding:
+        binding = {"status": report.status, "detail": report.detail}
+    return binding, report
 
 
 def deployment_truth(
@@ -215,11 +260,18 @@ def deployment_truth(
         impl_att = attest(deployed.chain_id, deployed.implementation,
                           client=source_client)
     runtime_binding = None
+    equivalence = None
     runtime = _runtime_bytes(deployed.code)
     if bind_runtime and runtime and att.verified:
-        runtime_binding = bind_verified_source(
-            att, runtime, recompile=recompile,
-            include_paths=include_paths, remappings=remappings)
+        files = _solidity_files(att)
+        if recompile is None and files:
+            runtime_binding, equivalence = _binding_and_equivalence(
+                files, runtime, compiler=att.compiler,
+                include_paths=include_paths, remappings=remappings)
+        else:
+            runtime_binding = bind_verified_source(
+                att, runtime, recompile=recompile,
+                include_paths=include_paths, remappings=remappings)
     impl_binding = None
     if bind_runtime and deployed.proxy and deployed.implementation and impl_att is not None:
         impl_deployed = verify_contract(deployed.implementation, rpc_url,
@@ -233,6 +285,7 @@ def deployment_truth(
         deployed, attestation=att, implementation_attestation=impl_att,
         runtime_binding=runtime_binding,
         implementation_runtime_binding=impl_binding,
+        equivalence=equivalence,
         source_origin=source_origin,
     )
 
@@ -271,12 +324,17 @@ def truth_from_local_source(
         code_size=len(runtime), is_contract=True, verified=True,
     )
     att = local_attestation(chain_id, address, files)
-    binding = bind_verified_source(
-        att, runtime, recompile=recompile, include_paths=include_paths,
-        remappings=remappings)
+    if recompile is not None:
+        binding = bind_verified_source(
+            att, runtime, recompile=recompile, include_paths=include_paths,
+            remappings=remappings).to_dict()
+        equivalence = None
+    else:
+        binding, equivalence = _binding_and_equivalence(
+            files, runtime, include_paths=include_paths, remappings=remappings)
     return truth_for_deployment(
         deployed, attestation=att, runtime_binding=binding,
-        source_origin="local-source")
+        equivalence=equivalence, source_origin="local-source")
 
 
 def validate_deployment_truth(payload: Any) -> tuple[bool, str]:
@@ -315,11 +373,29 @@ def validate_deployment_truth(payload: Any) -> tuple[bool, str]:
     # A record that carries an equivalence check must pass it. An equivalence
     # record is evidence, so a failure is a failure even when the raw bytes
     # matched: the dispatcher the source claims is not the one deployed.
+    #
+    # One case is a binding without being equivalence: the instruction streams
+    # are identical and only the CBOR trailer (compiler version and source
+    # hash) differs. That is what a real recompile of a real deployment looks
+    # like, so it counts -- but only when the binding itself is tail-only and
+    # the selector, layout and AST comparisons all agree. It is never reported
+    # as EQUIVALENT.
     equivalence = payload.get("equivalence")
     if isinstance(equivalence, dict) and equivalence:
-        if equivalence.get("equivalent") is not True:
+        tail_only = (
+            str(equivalence.get("status") or "") == "METADATA_ONLY"
+            and str(binding.get("status") or "") == "METADATA_ONLY"
+            and not equivalence.get("missing_in_deployment")
+            and equivalence.get("layout_match") is not False
+            and equivalence.get("ast_match") is not False
+        )
+        if equivalence.get("equivalent") is not True and not tail_only:
             return False, (
                 "source equivalence is "
                 f"{equivalence.get('status') or 'missing'}: "
                 f"{equivalence.get('detail') or 'no detail'}")
+        if tail_only:
+            return True, ("verified source is bound to the deployed runtime; "
+                          "only the metadata tail differs, which is a binding, "
+                          "not a byte-identical equivalence proof")
     return True, "verified source is bound to the deployed runtime"

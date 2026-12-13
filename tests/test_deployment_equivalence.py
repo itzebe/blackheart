@@ -11,6 +11,8 @@ runtime, must land on opposite sides of the gate.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from blackheart.findings import FindingRecord
@@ -193,3 +195,92 @@ def test_a_source_run_without_an_address_claims_no_deployment(tmp_path):
         source_path=str(path), contract_name="ClaimsV", max_depth=2,
         write_finding=False, evidence_root=str(tmp_path / "ev")))
     assert result.deployment == {}
+
+
+# --------------------------------------------------------------------------- #
+# The bind path itself: a real tree, a real compiler, real evidence.
+# --------------------------------------------------------------------------- #
+
+FIXTURE = Path(__file__).parent / "fixtures" / "solvency"
+
+
+def _solc_present() -> bool:
+    from blackheart.engines.solidity.base import resolve_tool
+
+    return resolve_tool("solc") is not None
+
+
+def _compiled_runtime() -> tuple[dict[str, str], bytes]:
+    from blackheart.ingest.compile import compile_project
+    from blackheart.toolchain.enforce import self_test_record
+
+    outcome = compile_project(FIXTURE, compatibility=self_test_record(),
+                              target_component="*", repository="blackheart")
+    assert outcome.status == "OK", outcome.reason
+    raw = outcome.artifacts["VulnerableBank"].runtime_bytecode
+    runtime = bytes.fromhex(raw[2:] if raw.startswith(("0x", "0X")) else raw)
+    files = {path.name: path.read_text(encoding="utf-8")
+             for path in sorted(FIXTURE.glob("*.sol"))}
+    return files, runtime
+
+
+def _retag_metadata(code: bytes) -> bytes:
+    """Change only the CBOR trailer, so the code matches and the metadata does not."""
+    length = int.from_bytes(code[-2:], "big")
+    start = len(code) - 2 - length
+    assert code[start] in (0xA1, 0xA2, 0xA3, 0xA4), "no solc metadata tail"
+    mutated = bytearray(code)
+    mutated[start] ^= 0x01
+    return bytes(mutated)
+
+
+@pytest.mark.skipif(not _solc_present(), reason="no solc on this host")
+def test_a_local_tree_binds_and_is_equivalent_end_to_end():
+    """B4: the bind path produces both the binding and the equivalence evidence."""
+    from blackheart.ingest.truth import truth_from_local_source, validate_deployment_truth
+
+    files, runtime = _compiled_runtime()
+    truth = truth_from_local_source(ADDRESS, 1, files, runtime)
+    payload = truth.to_dict()
+    assert payload["source_bound"] is True
+    # The two compiles differ only in the source paths recorded in the CBOR
+    # trailer, so the honest status is a tail-only binding -- which is what a
+    # real recompile of a real deployment always looks like.
+    assert payload["runtime_binding"]["status"] in ("EXACT", "METADATA_ONLY")
+    assert payload["equivalence"]["status"] in ("EQUIVALENT", "METADATA_ONLY")
+    assert payload["equivalence"]["source_selectors"], "no selector evidence"
+    ok, why = validate_deployment_truth(payload)
+    assert ok is True, why
+    assert _record(deployment_truth=payload).confirm() is True
+
+
+@pytest.mark.skipif(not _solc_present(), reason="no solc on this host")
+def test_a_metadata_only_match_is_bound_but_not_equivalent():
+    """The code is the code, but a trailer difference is not an equivalence proof."""
+    from blackheart.ingest.truth import truth_from_local_source, validate_deployment_truth
+
+    files, runtime = _compiled_runtime()
+    truth = truth_from_local_source(ADDRESS, 1, files, _retag_metadata(runtime))
+    payload = truth.to_dict()
+    assert payload["source_bound"] is True, "the stripped runtimes are identical"
+    assert payload["runtime_binding"]["status"] == "METADATA_ONLY"
+    assert payload["equivalence"]["status"] == "METADATA_ONLY"
+    assert payload["equivalent"] is False, "a tail-only match is not equivalence"
+    # ... but it is a real binding, so the gate admits it and says why.
+    ok, why = validate_deployment_truth(payload)
+    assert ok is True, why
+    assert "metadata tail" in why
+    assert _record(deployment_truth=payload).confirm() is True
+
+
+@pytest.mark.skipif(not _solc_present(), reason="no solc on this host")
+def test_a_source_that_does_not_match_the_runtime_is_not_bound():
+    """A different contract's runtime is a mismatch, never a binding."""
+    from blackheart.ingest.truth import truth_from_local_source, validate_deployment_truth
+
+    files, runtime = _compiled_runtime()
+    truth = truth_from_local_source(ADDRESS, 1, files, runtime[:-8] + b"\xff" * 8)
+    payload = truth.to_dict()
+    assert payload["source_bound"] is False
+    assert payload["equivalence"]["status"] == "BYTECODE_MISMATCH"
+    assert validate_deployment_truth(payload)[0] is False

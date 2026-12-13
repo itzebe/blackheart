@@ -25,8 +25,9 @@ from typing import Any, Iterable, Optional
 from .solc import compile_sources
 from .verified import bind_runtime
 
-STATUSES = ("EQUIVALENT", "SELECTOR_MISMATCH", "LAYOUT_MISMATCH",
-            "AST_MISMATCH", "BYTECODE_MISMATCH", "INCOMPLETE", "NO_COMPILER")
+STATUSES = ("EQUIVALENT", "METADATA_ONLY", "SELECTOR_MISMATCH",
+            "LAYOUT_MISMATCH", "AST_MISMATCH", "BYTECODE_MISMATCH", "INCOMPLETE",
+            "NO_COMPILER")
 
 
 @dataclass
@@ -253,6 +254,13 @@ def check_equivalence(
     detail = binding.detail
     if not binding.bound:
         status = "BYTECODE_MISMATCH"
+    elif binding.status == "METADATA_ONLY":
+        # Two builds that differ only in the CBOR trailer are the same code, but
+        # the trailer records the compiler input, so a stripped-tail match is a
+        # bytecode binding -- never a proof that this source is that source.
+        status = "METADATA_ONLY"
+        detail += ("; only the metadata tail differs, which binds the code but "
+                   "is not an equivalence proof")
     elif missing:
         status = "SELECTOR_MISMATCH"
         detail += f"; {len(missing)} source selector(s) are not dispatched"
