@@ -426,42 +426,30 @@ def derived_round(source: str, *, contract: str = "", control_source: str = "",
 
 def _work_round(config: object, source: str, contract: str, control_source: str,
                 control_contract: str, depth: int) -> RoundView:
-    """The pipeline when the tree has a Solidity model, the derived certifier else.
+    """The pipeline when the tree has a surface, the derived model when it does not.
 
     A JS/TS, Python, Substrate or Anchor tree has no ``ContractSurface``, so the
-    source pipeline refuses it. That refusal is a routing fact, not a verdict, and
-    the pursuit works the target with the model the scanner did derive.
+    source pipeline refuses it. That is a routing fact, not a verdict, and the
+    registry says which languages it applies to -- so the choice is a typed
+    predicate, not a match on the pipeline's wording.
     """
+    from .ingest.coverage import modelled_languages
     from .ingest.source_model import ModelNotDerivable
     from .pipeline import run_source_pipeline
 
+    derived = modelled_languages(source)
+    if derived:
+        return derived_round(source, contract=contract, control_source=control_source,
+                             control_contract=control_contract, depth=depth)
     try:
         result: Optional[RoundView] = cast(
             RoundView, run_source_pipeline(config))  # type: ignore[arg-type]
     except ModelNotDerivable:
         result = None
-    if result is not None and not _no_surface(result):
+    if result is not None:
         return result
-    try:
-        return derived_round(source, contract=contract, control_source=control_source,
-                             control_contract=control_contract, depth=depth)
-    except ModelNotDerivable:
-        if result is None:
-            raise
-        return result
-
-
-def _no_surface(result: object) -> bool:
-    """True when the pipeline refused because this language has no surface model.
-
-    That is a routing fact -- the tree is JS/TS, Python, Substrate or Anchor -- not a
-    verdict about the target, so the pursuit works it with the derived model.
-    """
-    if str(getattr(result, "status", "")).upper() != "BLOCKED":
-        return False
-    text = " ".join(str(r) for r in getattr(result, "reasons", []) or []).lower()
-    return ("language coverage" in text or "not derivable" in text
-            or "not_derivable" in text or "no scanner exists" in text)
+    return derived_round(source, contract=contract, control_source=control_source,
+                         control_contract=control_contract, depth=depth)
 
 
 def pursue(source: str, *, contract: str = "", control_source: str = "",

@@ -234,3 +234,43 @@ def test_a_solidity_target_names_its_tier_and_model(tmp_path: Path):
     assert step.status == engage_targets.MODELLED
     assert step.evidence["language"] == "Solidity"
     assert "tier EXECUTABLE" in step.detail
+
+
+def test_a_model_without_a_scanner_is_still_workable():
+    """The routing predicate is the registry, not a message match."""
+    from blackheart import languages
+
+    assert "JavaScript/TypeScript" not in languages.SCANNERS
+    assert languages.has_model("JavaScript/TypeScript")
+    assert languages.models_for("JavaScript/TypeScript") == ("js-ts",)
+    assert languages.MODEL_MODULES["JavaScript/TypeScript"].endswith("js_ts_synth")
+
+
+def test_a_language_with_neither_scanner_nor_model_says_so(tmp_path: Path):
+    """A rule pack is not a model: the coverage gate must not promise one."""
+    from blackheart import languages
+    from blackheart.ingest.coverage import assess_coverage, modelled_languages
+
+    assert not languages.has_model("C/C++")
+    tree = tmp_path / "c"
+    tree.mkdir()
+    (tree / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
+    assert modelled_languages(str(tree)) == ()
+    coverage = assess_coverage(str(tree), "solidity")
+    assert coverage.blocked
+    assert any("no scanner and no model" in r for r in coverage.reasons), coverage.reasons
+
+
+def test_the_coverage_message_names_the_model_a_tree_can_be_worked_with(tmp_path: Path):
+    from blackheart.ingest.coverage import assess_coverage, modelled_languages
+
+    tree = tmp_path / "js"
+    tree.mkdir()
+    (tree / "token.js").write_text("export class Token {}\n", encoding="utf-8")
+    assert modelled_languages(str(tree)) == ("JavaScript/TypeScript",)
+    coverage = assess_coverage(str(tree), "solidity")
+    assert coverage.blocked, "no surface scanner ran, so coverage is still not FULL"
+    reason = " ".join(coverage.reasons)
+    assert "the engine models it" in reason
+    assert "js_ts_synth" in reason
+    assert "pursue" in reason

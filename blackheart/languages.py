@@ -366,6 +366,33 @@ SCANNERS: dict[str, str] = {
     language.name: language.scanner for language in _TABLE if language.scanner
 }
 
+#: Language -> the model families it can be derived into (empty: none).
+MODELS: dict[str, tuple[str, ...]] = {
+    language.name: language.models for language in _TABLE if language.models
+}
+
+#: Language -> the module implementing its model.
+MODEL_MODULES: dict[str, str] = {
+    language.name: language.model_module for language in _TABLE if language.model_module
+}
+
+
+def models_for(name: str) -> tuple[str, ...]:
+    """The model families a language can be derived into (empty when none)."""
+    language = get(name)
+    return language.models if language else ()
+
+
+def has_model(name: str) -> bool:
+    """True when the engine can build an executable model from this language.
+
+    A language with a model and no surface scanner is *workable* -- ``hunt`` and
+    ``pursue`` route it to ``derive_model_target`` -- so no caller has to guess
+    from a message. This is the one predicate the routing reads.
+    """
+    return bool(models_for(name))
+
+
 #: Language -> the module implementing its scanner.
 SCANNER_MODULES: dict[str, str] = {
     language.name: f"blackheart.ingest.{language.scanner_module}"

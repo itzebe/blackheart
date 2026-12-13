@@ -36,6 +36,23 @@ class CoverageError(RuntimeError):
         self.coverage = coverage
 
 
+def modelled_languages(path: str | Path) -> tuple[str, ...]:
+    """Detected production languages the engine can model without a surface scanner.
+
+    A JS/TS or Python tree has no ``ContractSurface``, so the source pipeline
+    refuses it -- but ``derive_model_target`` builds an executable model. This
+    answers that question from the registry, so no caller matches on a message.
+    """
+    report = detect_stack(path)
+    found: list[str] = []
+    for entry in report.languages:
+        if entry.production_files <= 0:
+            continue
+        if languages.has_model(entry.language) and not languages.SCANNERS.get(entry.language):
+            found.append(entry.language)
+    return tuple(sorted(found))
+
+
 @dataclass(frozen=True)
 class LanguageCoverage:
     """What the tree contains, what was scanned, and what was not."""
@@ -141,10 +158,17 @@ def assess_coverage(
                 f"{language}: {count} production file(s); scanner '{SCANNER_FOR_LANGUAGE[language]}' "
                 f"exists but was not the scanner used"
             )
+        elif languages.has_model(language):
+            reasons.append(
+                f"{language}: {count} production file(s); no surface scanner, but the "
+                f"engine models it ({'/'.join(languages.models_for(language))} via "
+                f"{languages.MODEL_MODULES.get(language, '?')}) -- run `blackheart hunt "
+                f"--source PATH` or `blackheart pursue --source PATH`"
+            )
         else:
             reasons.append(
-                f"{language}: {count} production file(s); no scanner exists for this "
-                f"language in BLACKHEART"
+                f"{language}: {count} production file(s); no scanner and no model exist "
+                f"for this language in BLACKHEART"
             )
     return LanguageCoverage(
         root=root,
