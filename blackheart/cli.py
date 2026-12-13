@@ -11083,6 +11083,106 @@ def _portfolio_strategies() -> tuple[str, ...]:
     return PortfolioConfig().strategies
 
 
+def cmd_tactics(args: argparse.Namespace) -> int:
+    """The learned tactic corpus: ingest, status, compose, match, explain."""
+    from .tactics import TacticCorpus, compose, ingest, match_tree
+
+    sub = getattr(args, "sub", "status")
+    corpus = TacticCorpus.load(getattr(args, "corpus", None))
+    cache_dir = getattr(args, "cache", "") or str(corpus.path.parent / "cache")
+
+    def emit(payload: dict) -> int:
+        if getattr(args, "json", False):
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(json.dumps(payload, indent=2))
+        return 0
+
+    if sub == "status":
+        payload = corpus.summary()
+        payload["gaps"] = [dict(g) for g in corpus.gaps()][:20]
+        return emit(payload)
+
+    if sub == "ingest":
+        report = ingest(cache_dir=cache_dir, offline=getattr(args, "offline", False),
+                        limit=getattr(args, "limit", None))
+        merged = corpus.merge(report.tactics)
+        if report.tactics:
+            corpus.save()
+        payload = {
+            "feeds": report.to_dict(),
+            "merge": merged.to_dict(),
+            "corpus": corpus.summary(),
+        }
+        emit(payload)
+        if report.unavailable:
+            print(f"SOURCE_UNAVAILABLE: {', '.join(r.feed for r in report.unavailable)}",
+                  file=sys.stderr)
+            return 2
+        return 0
+
+    if sub == "compose":
+        composed = compose(corpus, max_chains=getattr(args, "max_chains", 40))
+        merged = corpus.merge(composed)
+        if getattr(args, "save", False) and composed:
+            corpus.save()
+        return emit({
+            "composed": [t.to_dict() for t in composed],
+            "merge": merged.to_dict(),
+            "note": ("a composed tactic is PROPOSED: it applies only when both "
+                     "mechanisms' fingerprints appear, and it is a lead until a "
+                     "witness certifies it"),
+        })
+
+    if sub == "match":
+        composed = compose(corpus) if getattr(args, "with_composed", True) else ()
+        matches = match_tree(list(corpus.usable()) + list(composed), args.source)
+        return emit({
+            "source": args.source,
+            "corpus_usable": len(corpus.usable()),
+            "composed": len(composed),
+            "matches": [m.to_dict() for m in matches],
+            "note": "a match is a lead: it says what to probe, not what is true",
+        })
+
+    if sub == "explain":
+        tactic = next((t for t in corpus.tactics if t.id == args.id), None)
+        if tactic is None:
+            print(f"no tactic {args.id!r} in {corpus.path}", file=sys.stderr)
+            return 2
+        return emit(tactic.to_dict())
+
+    print("usage: blackheart tactics {status,ingest,compose,match,explain}", file=sys.stderr)
+    return 2
+
+
+def cmd_pursue(args: argparse.Namespace) -> int:
+    """Work a target until it is reproduced, or name what is still unseen."""
+    from .pursuit import pursue
+
+    result = pursue(
+        args.source, contract=args.contract or "",
+        control_source=args.control_source or "",
+        control_contract=args.control_contract or "",
+        rounds=args.rounds, depth=args.depth, budget_seconds=args.budget_seconds,
+        learn=args.learn, cache_dir=args.cache or "", offline=args.offline,
+        poc=args.poc, protocol=args.protocol, time_budget=args.time_budget,
+    )
+    if args.out:
+        Path(args.out).write_text(json.dumps(result.to_dict(), indent=2) + "\n",
+                                  encoding="utf-8")
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        for row in result.rounds:
+            print(f"round {row.index} depth={row.depth} {row.status} "
+                  f"({row.seconds:.1f}s) {row.note}"[:160])
+        print(result.line())
+        for action in result.next_actions:
+            print(f"  next [{action.cost}] {action.action}\n        because {action.why}")
+    return 0 if result.status in ("REPRODUCED", "CERTIFIED_LEAD") else 1
+
+
 def cmd_improve(args: argparse.Namespace) -> int:
     """Dispatch the ranked capability upgrades; every branch is a real call."""
     from . import improve
@@ -13635,6 +13735,64 @@ def build_parser() -> argparse.ArgumentParser:
     tmst.add_argument("--model", required=True)
     tmst.add_argument("--out")
     tmst.set_defaults(func=cmd_threatmodel)
+
+    tc = sub.add_parser("tactics", help="learned attack tactics: ingest, compose, match")
+    tcs = tc.add_subparsers(dest="sub", required=True)
+
+    def _tactic_args(parser, *, needs_source=False, needs_id=False):
+        parser.add_argument("--corpus", default=None,
+                            help="the corpus file (default ~/.blackheart/tactics/corpus.json)")
+        parser.add_argument("--json", action="store_true")
+        parser.add_argument("--cache", default="", help="the feed cache directory")
+        if needs_source:
+            parser.add_argument("--source", required=True,
+                                help="a tree to match the corpus against")
+        if needs_id:
+            parser.add_argument("--id", required=True, help="a tactic id to explain")
+
+    _st = tcs.add_parser("status", help="what the corpus knows, and its gaps")
+    _tactic_args(_st)
+    _st.set_defaults(func=cmd_tactics, sub="status")
+    _ing = tcs.add_parser("ingest", help="read the public feeds and merge what they teach")
+    _tactic_args(_ing)
+    _ing.add_argument("--offline", action="store_true",
+                      help="use only what is cached; a missing feed is SOURCE_UNAVAILABLE")
+    _ing.add_argument("--limit", type=int, default=None,
+                      help="how many registry entries to read per ingest")
+    _ing.set_defaults(func=cmd_tactics, sub="ingest")
+    _cmp = tcs.add_parser("compose", help="record new A-then-B tactics from what is known")
+    _tactic_args(_cmp)
+    _cmp.add_argument("--max-chains", type=int, default=40)
+    _cmp.add_argument("--save", action="store_true", help="persist composed tactics")
+    _cmp.set_defaults(func=cmd_tactics, sub="compose")
+    _mat = tcs.add_parser("match", help="which learned tactics apply to this tree")
+    _tactic_args(_mat, needs_source=True)
+    _mat.set_defaults(func=cmd_tactics, sub="match")
+    _exp = tcs.add_parser("explain", help="one tactic, with its provenance and probe")
+    _tactic_args(_exp, needs_id=True)
+    _exp.set_defaults(func=cmd_tactics, sub="explain")
+
+    ps = sub.add_parser("pursue", help="work a target until proven, and name what is unseen")
+    ps.add_argument("--source", required=True, help="a local source tree or file")
+    ps.add_argument("--contract", default="", help="a single root contract")
+    ps.add_argument("--control-source", default="", help="the guarded twin tree")
+    ps.add_argument("--control-contract", default="", help="the guarded twin contract")
+    ps.add_argument("--rounds", type=int, default=3,
+                    help="bounded escalation rounds (depth rises each round)")
+    ps.add_argument("--depth", type=int, default=2, help="the first round's depth")
+    ps.add_argument("--budget-seconds", type=float, default=300.0,
+                    help="the whole pursuit's wall-clock budget")
+    ps.add_argument("--time-budget", type=float, default=120.0,
+                    help="one round's budget")
+    ps.add_argument("--learn", action="store_true",
+                    help="read the public tactic feeds first, then pursue")
+    ps.add_argument("--cache", default="", help="the feed cache directory")
+    ps.add_argument("--offline", action="store_true")
+    ps.add_argument("--poc", action="store_true", help="render and run a Foundry PoC")
+    ps.add_argument("--protocol", action="store_true", help="compose the tree's contracts")
+    ps.add_argument("--out", default="", help="write the result JSON here")
+    ps.add_argument("--json", action="store_true")
+    ps.set_defaults(func=cmd_pursue)
 
     ln = sub.add_parser("learn", help="self-improvement: benchmark and adopt a strategy")
     lns = ln.add_subparsers(dest="sub", required=True)

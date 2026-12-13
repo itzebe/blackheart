@@ -941,6 +941,39 @@ CAPABILITIES: tuple[Capability, ...] = (
         "missing or unverified local model is never reported as independent.",
     ),
     Capability(
+        "learned-tactics",
+        "yes",
+        "Reads public attack-tactic sources (the SWC registry, a curated "
+        "vulnerable-contract catalogue, and a daily disclosure index) with no key "
+        "and no install, extracts a tactic only when the document carries a "
+        "mechanism, a distinctive signal and a modelled objective class, merges it "
+        "by content fingerprint, and records new A-then-B tactics from what it "
+        "knows.",
+        "`blackheart.tactics`, `blackheart tactics {status,ingest,compose,match,explain}`; "
+        "tests/test_tactics.py",
+        "A tactic is a lead with a probe, never a finding: it widens what the engine "
+        "looks for, and only a certified witness becomes evidence. A learned mechanism "
+        "whose class has no executable model is UNMAPPED and unusable, and a feed that "
+        "cannot be read is SOURCE_UNAVAILABLE (a gap, exit 2), never 'nothing new'. The "
+        "extractor reads prose and code spans with a fixed vocabulary, so a mechanism "
+        "the text does not spell out is not captured; the SWC registry has been archived "
+        "since 2020, so its entries are a stable baseline rather than new tactics.",
+    ),
+    Capability(
+        "pursuit",
+        "partial",
+        "Works a target in bounded escalating rounds (depth, protocol composition, "
+        "learned-tactic probes) and reports either a reproduction or the residual it "
+        "could not close with ranked next actions -- it has no terminal 'not "
+        "vulnerable', 'clean' or 'hard target' status, enforced at one point.",
+        "`blackheart.pursuit`, `blackheart pursue`; tests/test_pursuit.py",
+        "It adds no engine: each round calls the source pipeline, so the statement "
+        "subset, the certifier's bound and the missing scope/authorization are the same "
+        "limits as `pipeline --source`. 'Never gives up' means it never *concludes* a "
+        "target is safe -- not that it can prove exploitation; a residual is a statement "
+        "about the work, and INCOMPLETE is the honest ceiling without a witness.",
+    ),
+    Capability(
         "multi-invariant-source-poc",
         "partial",
         "Renders and runs source-level PoCs for conservation, authorization, solvency, "

@@ -1,0 +1,70 @@
+# Learned tactics
+
+BLACKHEART reads attack tactics out of public sources, keeps them in a durable
+corpus, and composes new ones from what it already knows. It installs nothing and
+asks for no key: every feed is a document a human can open.
+
+```
+blackheart tactics status                     # what the corpus knows, and its gaps
+blackheart tactics ingest [--offline]         # read the public feeds, merge what they teach
+blackheart tactics compose [--save]           # record new A-then-B tactics
+blackheart tactics match --source PATH        # which learned tactics apply here
+blackheart tactics explain --id TACTIC        # one tactic, with its provenance and probe
+```
+
+## The three rules that make an always-on learner safe
+
+1. **Provenance or nothing.** A tactic carries its source, the URL, the retrieval
+   time and the SHA-256 of the exact bytes it was read from. A tactic without a
+   source is refused at construction. Any entry can be re-fetched and checked.
+2. **A category or no probe.** The executable model behind a tactic is the
+   objective category it maps to; `blackheart coverage` holds one vulnerable/
+   guarded pair per modelled category. A learned mechanism whose class has no
+   model is `UNMAPPED` and **never usable** — learning widens recall, it does not
+   invent an engine.
+3. **Signals carry a match.** A tactic applies only when at least one of its
+   distinctive signals appears in the target (and, when it declares a
+   conjunction, at least one of those too). A generic English word never carries
+   a match. A match is a lead with a `file:line`, never a finding.
+
+## Where it learns from
+
+| feed | shape | what it yields |
+|---|---|---|
+| `swc-registry` | one entry per weakness (archived 2020) | a mechanism, a class, code-shaped signals |
+| `defi-hacks` | a dated incident write-up per entry | the mechanism of what is being exploited *now* |
+| `not-so-smart-contracts` | a two-column catalogue | class-level tactics |
+
+Fetching is GET-only, ETag-aware and cached per URL, so a second ingest is cheap
+(about two seconds) and an offline host keeps what it learned. **A feed that
+cannot be read is `SOURCE_UNAVAILABLE` — a gap with exit 2, never "nothing new".**
+
+Ingest is idempotent: tactics merge by **content fingerprint**, so re-reading the
+same write-up adds nothing and a re-worded one with the same mechanism stays one
+tactic.
+
+## Composition is how it formulates new tactics
+
+`compose` pairs a tactic with another whose class chains (a manipulated oracle
+that feeds a withdrawal, a re-entrancy that feeds an accounting error) using a
+declared table of pairs. The result is a **new tactic recorded as `PROPOSED`**:
+it needs *both* mechanisms' fingerprints in one target before it applies, it is
+never usable until a witness certifies it, and its probe is the model of the class
+it ends in.
+
+A pair absent from the table is not composed. Composition is declared, not
+guessed, and every composed tactic carries its own provenance
+(`blackheart-composition`).
+
+## What a learned tactic is not
+
+It is not a finding, not a severity, and not a payable claim. It is a question
+with a probe attached: *this class of mechanism leaves these tokens in source; if
+they are here, run that model.* Only a certified witness — reproduced on the
+target and rejected by the guarded control — becomes evidence.
+
+Measured on the live feeds at the time of writing: 169 tactics, **117 usable**
+across 22 modelled categories, 52 `UNMAPPED` and named as gaps, ingest ~2 s,
+re-ingest adds 0.
+
+Acceptance bar: `tests/test_tactics.py`.

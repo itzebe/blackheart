@@ -185,6 +185,25 @@ class HuntResult:
                 if v.get("disposition") == "INDEPENDENTLY_VERIFIED"]
 
     @property
+    def residual(self) -> dict:
+        """What the hunt could not see, and the ranked actions that would close it.
+
+        A hunt that ends without a reproduction still knows *why*, and the same
+        reader every other engine uses turns that into next actions. An empty
+        residual on a stopped hunt would be a claim of completeness it has not
+        earned.
+        """
+        if self.verified or self.reproduced:
+            return {}
+        from ..pursuit import residual_for
+
+        payload = {
+            "model_coverage": self.model_coverage,
+            "verification": {"control": bool(self.verified)},
+        }
+        return residual_for(payload).to_dict()
+
+    @property
     def reproduced(self) -> list[dict]:
         """Reproduced and reachable, but the discriminating control was not proven."""
         return [v for v in self.verifications if v.get("disposition") == "REPRODUCED"]
@@ -330,6 +349,7 @@ class HuntResult:
             "blind_spots": self.blind_spots().to_dict(),
             "completeness": self.completeness,
             "verdict": self.verdict_line(),
+            "residual": self.residual,
         }
 
 

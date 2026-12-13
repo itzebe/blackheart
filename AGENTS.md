@@ -1808,6 +1808,36 @@ close. Register: `docs/ROAD_TO_9.md`.
   `docs/CLOSURE.md`. Do not upgrade a `RECOMPILE_FAILED`, `INCOMPLETE`,
   `CONTROL_ALSO_VULNERABLE`, `SURVIVED` or `UNAVAILABLE` result into a finding.
 
+## Getting better over time (`tactics`, `pursue`)
+
+- **Learned tactics** live in `blackheart/tactics/` and are driven by
+  `blackheart tactics {status,ingest,compose,match,explain}`. Public, keyless
+  feeds (the archived SWC registry, a curated catalogue, and a **dated disclosure
+  index** whose write-ups carry today's mechanisms) are read read-only, ETag-cached
+  and merged by **content fingerprint**, so an hourly ingest is cheap and adds
+  nothing twice. A tactic is extracted only when the document carries a mechanism,
+  a distinctive signal and a **modelled objective class**; a class with no model is
+  `UNMAPPED` and never usable, so learning widens recall without inventing an
+  engine. `compose` records new `A then B` tactics as `PROPOSED` from a declared
+  pair table; they apply only when both mechanisms' fingerprints appear and stay
+  leads until a witness certifies them. **A feed that cannot be read is
+  `SOURCE_UNAVAILABLE` — a gap with exit 2, never "nothing new".** Acceptance bar:
+  `tests/test_tactics.py`; see `docs/TACTICS.md`.
+- **The pursuit** (`blackheart/pursuit.py`, `blackheart pursue`) is the loop that
+  refuses a terminal negative. Its only statuses are `REPRODUCED`,
+  `CERTIFIED_LEAD`, `INCOMPLETE` and `BLOCKED`; `assert_no_negative` (run by
+  `PursuitResult.__post_init__`) refuses `CLEAN`/`SAFE`/`HARD_TARGET` and any
+  unknown word, so no caller can claim a target is safe. Each round calls the
+  source pipeline at a rising bound; a stopped run reports a `Residual`
+  (`MODEL_GAP`, `NO_WITNESS`, `NO_CONTROL`, `NO_DEPLOYMENT`, `BUDGET`,
+  `NOT_DERIVABLE`) and ranked `NextAction`s with a cost and a reason — the cheapest
+  first, always including *widen the bound*, because a miss inside the bound is not
+  a proof. `--learn` matches the tactic corpus first, so a stopped run's next action
+  is *probe the matched tactics* or *learn more*. `hunt` attaches the same residual
+  to any hunt that stops without a verified candidate (`HuntResult.residual`, read
+  by `pursuit.residual_for`). It adds no engine. Acceptance bar:
+  `tests/test_pursuit.py`; see `docs/PURSUIT.md`.
+
 ## The ranked upgrades (`blackheart improve`)
 
 `blackheart/improve/` is the executable form of the ranked capability list. It
