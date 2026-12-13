@@ -1568,6 +1568,24 @@ contract FileQueueV {
 """
 
 
+def test_a_call_lifted_out_of_a_condition_names_its_receiver():
+    """``a && b && super.transfer(...)`` is a call on ``super``.
+
+    The statement splitter captured everything before the final ``.op`` as the
+    receiver, so the call's receiver was the whole condition text -- an
+    external call to nothing that no composition could ever resolve, and a
+    coverage gap invented out of a modelled statement. The assignment form
+    must keep returning no bare call, or the lvalue-aware path loses the write.
+    """
+    from blackheart.ingest.synthesize import _split_call
+
+    receiver, op, _opts, args = _split_call(
+        "isFueled && block.timestamp > closingTime && super.transfer(_to, _value)")
+    assert (receiver, op) == ("super", "transfer")
+    assert args == "_to, _value"
+    assert _split_call("balanceOf[msg.sender] = IERC20(token).balanceOf(msg.sender)") is None
+
+
 def test_a_file_scoped_struct_resolves_a_positional_literal():
     """``struct Item`` at file scope is visible to every contract in the file.
 

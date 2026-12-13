@@ -907,7 +907,22 @@ def _split_call(text: str) -> Optional[tuple[str, str, Optional[str], str]]:
         r"\s*(?P<opts>\{[^{}]*\})?$", head, re.S)
     if match is None:
         return None
-    return match.group("receiver"), match.group("op"), match.group("opts"), args
+    receiver = match.group("receiver")
+    if "=" in receiver:
+        # ``x = token.balanceOf(...)`` is an assignment: the lvalue-aware paths
+        # own it, and reading the whole ``x = token`` as a receiver loses the
+        # write. Callers rely on this ``None``.
+        return None
+    # A call lifted out of a condition (``a && b && super.transfer(...)``) keeps
+    # the whole expression as its receiver, which is not an address the model
+    # can resolve -- and reads as an external call to nothing. The receiver is
+    # the last operand, after the final operator.
+    cut = max(receiver.rfind(ch) for ch in "&|!,;?")
+    if cut >= 0:
+        receiver = receiver[cut + 1:].strip()
+    if not receiver:
+        return None
+    return receiver, match.group("op"), match.group("opts"), args
 #: ``{value: x, gas: g}`` -- only ``value`` moves ether the model tracks.
 _CALL_VALUE_RE = re.compile(r"\bvalue\s*:\s*([^,}]+)")
 #: A bare internal call statement with no receiver, e.g. ``_deposit(a, b)``.
