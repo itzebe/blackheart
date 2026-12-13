@@ -9837,6 +9837,12 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
         # huge range through float intervals and can step one past its bound.
         # Fixing cd0 exactly keeps the dispatch exact; pass args via --input cd1=..
         inputs["cd0"] = (top, top)
+    if getattr(args, "caller", None):
+        inputs["caller"] = (int(args.caller, 0), int(args.caller, 0))
+    initial_storage: dict[int, int] = {}
+    for item in getattr(args, "seed_storage", []) or []:
+        slot, _, value = item.partition("=")
+        initial_storage[int(slot, 0)] = int(value, 0)
     code = _read_hex(args.code)
     import contextlib
 
@@ -9846,7 +9852,8 @@ def cmd_symbolic_evm(args: argparse.Namespace) -> int:
     with smt_context:
         result = explore(code, inputs=inputs or None,
                          max_paths=args.max_paths, max_steps=args.max_steps,
-                         wrap_symbolic=args.wrap)
+                         wrap_symbolic=args.wrap,
+                         initial_storage=initial_storage or None)
     payload = result.to_dict()
     payload["paths_detail"] = [p.to_dict() for p in result.paths[:args.limit]]
 
@@ -14820,6 +14827,9 @@ def build_parser() -> argparse.ArgumentParser:
     sym.add_argument("--property",
                      help="check a property: storage-unchanged:<slot>, "
                           "storage-equals:<slot>:<value>, no-revert, revert")
+    sym.add_argument("--caller", help="fix the caller address (authorization oracle)")
+    sym.add_argument("--seed-storage", action="append", default=[],
+                     help="seed initial storage as slot=value (repeatable)")
     sym.set_defaults(func=cmd_symbolic_evm)
 
     lay = sub.add_parser("layout", help="extract or compare solc storage layouts")

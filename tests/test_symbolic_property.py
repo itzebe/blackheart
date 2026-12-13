@@ -49,3 +49,32 @@ def test_parse_property_rejects_nonsense():
         parse_property("storage-unchanged")
     with pytest.raises(ValueError):
         parse_property("nonsense")
+
+
+# --- authorization oracle: symbolic caller + seeded owner slot -------------
+
+def _guarded() -> bytes:
+    """require(caller == sload(0)); storage[1] = 1; stop."""
+    return bytes.fromhex("6000543314600d5760006000fd5b600160015500")
+
+
+def _unguarded() -> bytes:
+    """storage[1] = 1; stop (no caller check)."""
+    return bytes.fromhex("600160015500")
+
+
+def test_guarded_owner_slot_holds_for_the_attacker():
+    r = explore(_guarded(), inputs={"caller": (0xA11CE, 0xA11CE)},
+                initial_storage={0: 0xC0DE})
+    assert check_property(r, "storage-unchanged:1").status == "HOLDS_WITHIN_BOUND"
+
+
+def test_guarded_owner_slot_changes_for_the_owner():
+    r = explore(_guarded(), inputs={"caller": (0xC0DE, 0xC0DE)},
+                initial_storage={0: 0xC0DE})
+    assert check_property(r, "storage-unchanged:1").status == "VIOLATED"
+
+
+def test_unguarded_write_violates_for_the_attacker():
+    r = explore(_unguarded(), inputs={"caller": (0xA11CE, 0xA11CE)})
+    assert check_property(r, "storage-unchanged:1").status == "VIOLATED"

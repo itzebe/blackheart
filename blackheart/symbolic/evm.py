@@ -690,8 +690,8 @@ def _exec_one(state: EvmPath, code: bytes, domains: dict[str, tuple[int, int]],
         push(Const(SELF))
         state.pc = pc + 1
         return [state]
-    if op in (0x32, 0x33):
-        push(Const(ATTACKER))
+    if op in (0x32, 0x33):  # ORIGIN / CALLER
+        push(Var("caller") if "caller" in domains else Const(ATTACKER))
         state.pc = pc + 1
         return [state]
     if op in (0x34, 0x3A, 0x47):
@@ -791,6 +791,7 @@ def explore(
     max_paths: int = 64,
     max_steps: int = 2_000,
     wrap_symbolic: bool = False,
+    initial_storage: Optional[dict[int, int]] = None,
 ) -> EvmExploration:
     """Symbolically explore ``code`` with the declared symbolic inputs.
 
@@ -804,7 +805,9 @@ def explore(
     valid = _jumpdests(code)
     unsupported: set[str] = set()
     notes: set[str] = set()
-    work: list[EvmPath] = [EvmPath()]
+    work: list[EvmPath] = [
+        EvmPath(storage={s: Const(v) for s, v in (initial_storage or {}).items()})
+    ]
     paths: list[EvmPath] = []
     truncated = False
     while work:
