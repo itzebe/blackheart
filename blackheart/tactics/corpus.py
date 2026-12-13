@@ -79,6 +79,8 @@ class TacticCorpus:
     path: Path = field(default_factory=default_corpus_path)
     tactics: list[Tactic] = field(default_factory=list)
     edges: dict[str, dict] = field(default_factory=dict)
+    #: Reproductions the engine observed: code -> the invariant it broke.
+    executions: list[dict] = field(default_factory=list)
     updated_at: str = ""
 
     # ------------------------------------------------------------------ load
@@ -100,7 +102,10 @@ class TacticCorpus:
                 continue
         edges = {str(k): dict(v) for k, v in (payload.get("edges") or {}).items()
                  if isinstance(v, dict) and v.get("first") and v.get("second")}
+        executions = [dict(row) for row in (payload.get("executions") or [])
+                      if isinstance(row, dict) and row.get("target")]
         return cls(path=resolved, tactics=tactics, edges=edges,
+                   executions=executions,
                    updated_at=str(payload.get("updated_at", "")))
 
     def save(self) -> Path:
@@ -113,6 +118,7 @@ class TacticCorpus:
             "updated_at": self.updated_at,
             "tactics": [t.to_dict() for t in sorted(self.tactics, key=lambda t: t.id)],
             "edges": {k: self.edges[k] for k in sorted(self.edges)},
+            "executions": list(self.executions),
         }
         self.path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         return self.path
@@ -149,6 +155,57 @@ class TacticCorpus:
         return MergeReport(tuple(added), tuple(updated), unchanged, unmapped)
 
     # ------------------------------------------------------------- observe
+    def record_execution(self, *, target: str, invariant: str, operation: str = "",
+                         depth: int = 0, control: str = "") -> bool:
+        """Record one reproduction the engine observed, in code's own terms.
+
+        This is the code -> exploit-step datum the corpus lacked: a named target,
+        the operation the witness ran, the invariant it broke and whether a guarded
+        twin rejected the same sequence. It is deduplicated by
+        ``(target, invariant, operation)`` so a re-run is not new evidence.
+        """
+        identity = (target, invariant, operation)
+        for row in self.executions:
+            if (row.get("target"), row.get("invariant"),
+                    row.get("operation")) == identity:
+                return False
+        self.executions.append({"target": target, "invariant": invariant,
+                                "operation": operation, "depth": int(depth),
+                                "control": control})
+        self.executions = self.executions[-200:]
+        return True
+
+    def observe_execution(self, first: str, second: str, *, target: str,
+                          invariant: str = "", witness: int = 0) -> bool:
+        """Record a chain the *engine* proved, not one a document named.
+
+        A document says two classes can chain; a reproduced round says they did,
+        on a specific target, against a specific invariant. The support counts
+        distinct executions (target + invariant), so re-running the same target
+        cannot inflate it, and one executed chain outranks any number of documents
+        because it is code, not prose. Returns True when the edge changed.
+        """
+        if not first or not second or first == second:
+            return False
+        key = f"{first}|{second}"
+        execution = {"target": target, "invariant": invariant, "witness": int(witness)}
+        edge = self.edges.get(key)
+        if edge is None:
+            self.edges[key] = {
+                "first": first, "second": second, "origin": "executed",
+                "support": 1, "executions": [execution], "documents": [],
+            }
+            return True
+        executions = edge.setdefault("executions", [])
+        identity = (execution["target"], execution["invariant"])
+        if any((e.get("target"), e.get("invariant")) == identity for e in executions):
+            return False
+        executions.append(execution)
+        edge["executions"] = executions[:20]
+        edge["support"] = len({(e.get("target"), e.get("invariant")) for e in executions})
+        edge["origin"] = "executed"
+        return True
+
     def observe(self, pairs: Iterable["ObservedPairLike"]) -> int:
         """Record directed class pairs, counting distinct documents as support.
 
@@ -162,8 +219,9 @@ class TacticCorpus:
             edge = self.edges.get(key)
             if edge is None:
                 self.edges[key] = {
-                    "first": pair.first, "second": pair.second, "support": 1,
-                    "documents": [pair.document][:20], "source": pair.source,
+                    "first": pair.first, "second": pair.second, "origin": "declared",
+                    "support": 1, "documents": [pair.document][:20],
+                    "source": pair.source,
                 }
                 changed += 1
                 continue
@@ -176,9 +234,15 @@ class TacticCorpus:
         return changed
 
     def observed_edges(self, *, min_support: int = 2) -> dict[str, dict]:
-        """The edges at least ``min_support`` distinct documents agree on."""
+        """The document edges at least ``min_support`` distinct documents agree on."""
         return {k: v for k, v in self.edges.items()
-                if int(v.get("support", 0)) >= min_support}
+                if v.get("origin", "declared") != "executed"
+                and int(v.get("support", 0)) >= min_support}
+
+    def executed_edges(self) -> dict[str, dict]:
+        """The edges the engine reproduced on real code (one execution is enough)."""
+        return {k: v for k, v in self.edges.items()
+                if v.get("origin") == "executed"}
 
     def retire(self, tactic_id: str) -> bool:
         for index, tactic in enumerate(self.tactics):
@@ -228,6 +292,8 @@ class TacticCorpus:
             "gaps": len(self.gaps()),
             "edges": len(self.edges),
             "edges_supported": len(self.observed_edges()),
+            "edges_executed": len(self.executed_edges()),
+            "executions": len(self.executions),
             "updated_at": self.updated_at,
         }
 

@@ -493,3 +493,99 @@ def test_the_edges_command_reports_support_and_origin(tmp_path, capsys):
     row = next(p for p in payload["pairs"]
                if (p["first"], p["second"]) == ("oracle-manipulation", "asset-theft"))
     assert row["origin"] == "observed" and row["support"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# Executed evidence: the corpus learns from code, not only from documents
+# --------------------------------------------------------------------------- #
+def _corpus(tmp_path):
+    from blackheart.tactics.corpus import TacticCorpus
+
+    return TacticCorpus(path=tmp_path / "corpus.json")
+
+
+def test_a_reproduction_is_recorded_in_the_codes_own_terms(tmp_path):
+    corpus = _corpus(tmp_path)
+    assert corpus.record_execution(target="js-ts:Token", invariant="conservation",
+                                   operation="transfer", depth=1, control="CONTROL_CLEAN")
+    assert corpus.executions == [{"target": "js-ts:Token", "invariant": "conservation",
+                                  "operation": "transfer", "depth": 1,
+                                  "control": "CONTROL_CLEAN"}]
+    # a re-run is not new evidence
+    assert not corpus.record_execution(target="js-ts:Token", invariant="conservation",
+                                       operation="transfer", depth=1,
+                                       control="CONTROL_CLEAN")
+    assert len(corpus.executions) == 1
+
+
+def test_an_execution_survives_a_save_and_load(tmp_path):
+    from blackheart.tactics.corpus import TacticCorpus
+
+    corpus = _corpus(tmp_path)
+    corpus.record_execution(target="Bank", invariant="solvency", operation="withdraw")
+    corpus.save()
+    reloaded = TacticCorpus.load(corpus.path)
+    assert reloaded.executions[0]["operation"] == "withdraw"
+
+
+def test_an_executed_edge_outranks_the_documents(tmp_path):
+    from blackheart.tactics.compose import class_pairs
+
+    corpus = _corpus(tmp_path)
+    corpus.observe_execution("callback-reentrancy", "asset-theft", target="Bank",
+                             invariant="conservation", witness=1)
+    pairs = class_pairs(corpus)
+    assert ("callback-reentrancy", "asset-theft", "executed", 1) in pairs
+    executed = tuple(p for p in pairs if p[2] == "executed")
+    assert pairs[:len(executed)] == executed, "executed pairs must come first"
+
+
+def test_a_document_edge_stays_declared_and_is_not_counted_as_executed(tmp_path):
+    from blackheart.tactics.extract import ObservedPair
+
+    corpus = _corpus(tmp_path)
+    corpus.observe([ObservedPair("oracle-manipulation", "asset-theft", "doc-1", "src")])
+    corpus.observe([ObservedPair("oracle-manipulation", "asset-theft", "doc-2", "src")])
+    assert corpus.executed_edges() == {}
+    assert "oracle-manipulation|asset-theft" in corpus.observed_edges()
+    summary = corpus.summary()
+    assert summary["edges_executed"] == 0
+    assert summary["edges_supported"] == 1
+
+
+def test_a_pursuit_reproduction_writes_the_execution(tmp_path, monkeypatch):
+    """The end-to-end path: a reproduced round leaves code-level evidence."""
+    monkeypatch.setenv("BLACKHEART_TACTICS", str(tmp_path / "corpus.json"))
+    vuln = tmp_path / "vuln"
+    guard = tmp_path / "guard"
+    vuln.mkdir()
+    guard.mkdir()
+    (vuln / "token.js").write_text(
+        "export class Token {\n"
+        "  constructor() { this.balances = {}; this.total = 0; }\n"
+        "  transfer(from, to, amount) { this.balances[to] += amount; }\n"
+        "}\n", encoding="utf-8")
+    (guard / "token.js").write_text(
+        "export class Token {\n"
+        "  constructor() { this.balances = {}; this.total = 0; }\n"
+        "  transfer(from, to, amount) {\n"
+        "    if (this.balances[from] < amount) throw new Error('x');\n"
+        "    this.balances[from] -= amount;\n"
+        "    this.balances[to] += amount;\n"
+        "  }\n"
+        "}\n", encoding="utf-8")
+    from blackheart.pursuit import pursue
+
+    result = pursue(str(vuln), control_source=str(guard), rounds=1, depth=2,
+                    budget_seconds=60)
+    assert result.status == "CERTIFIED_LEAD"
+    assert result.executed_edges, result.notes
+    edge = result.executed_edges[0]
+    assert edge["operation"] == "transfer"
+    assert edge["invariant"] == "conservation"
+    assert edge["control"] == "CONTROL_CLEAN"
+
+    from blackheart.tactics.corpus import TacticCorpus
+
+    corpus = TacticCorpus.load(tmp_path / "corpus.json")
+    assert corpus.executions and corpus.executions[0]["target"] == "js-ts:Token"

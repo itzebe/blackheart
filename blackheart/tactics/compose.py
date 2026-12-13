@@ -157,19 +157,25 @@ def class_pairs(corpus: TacticCorpus, *,
                 min_support: int = 2) -> tuple[tuple[str, str, str, int], ...]:
     """The class pairs the corpus will compose, with where each came from.
 
-    **Observed** pairs come first: two or more distinct public documents name
-    both classes, so the chain is learned from evidence. **Declared** pairs fill
-    what the documents do not cover, and are marked as a prior. One entry per
-    ordered pair, observed winning.
+    **Executed** pairs come first: the engine reproduced the chain on real code,
+    which outranks prose. **Observed** pairs follow -- two or more distinct public
+    documents name both classes. **Declared** pairs fill what neither covers, and
+    are marked as a prior. One entry per ordered pair, strongest origin winning.
     """
     pairs: dict[tuple[str, str], tuple[str, str, str, int]] = {}
+    for edge in corpus.executed_edges().values():
+        first, second = str(edge["first"]), str(edge["second"])
+        pairs[(first, second)] = (first, second, "executed", int(edge.get("support", 1)))
     for edge in corpus.observed_edges(min_support=min_support).values():
         first, second = str(edge["first"]), str(edge["second"])
-        pairs[(first, second)] = (first, second, "observed", int(edge["support"]))
+        pairs.setdefault((first, second), (first, second, "observed",
+                                          int(edge["support"])))
     for first, seconds in COMPOSES.items():
         for second in seconds:
             pairs.setdefault((first, second), (first, second, "declared", 0))
-    return tuple(pairs[key] for key in sorted(pairs))
+    order = {"executed": 0, "observed": 1, "declared": 2}
+    return tuple(pairs[key] for key in
+                 sorted(pairs, key=lambda k: (order.get(pairs[k][2], 3), k)))
 
 
 def compose(corpus: TacticCorpus, *, max_chains: int = MAX_COMPOSED,

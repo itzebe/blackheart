@@ -11101,6 +11101,11 @@ def cmd_tactics(args: argparse.Namespace) -> int:
     if sub == "status":
         payload = corpus.summary()
         payload["gaps"] = [dict(g) for g in corpus.gaps()][:20]
+        payload["executed"] = list(corpus.executions)[-20:]
+        payload["executed_edges"] = [
+            {"first": e["first"], "second": e["second"],
+             "support": int(e.get("support", 1))}
+            for e in corpus.executed_edges().values()]
         return emit(payload)
 
     if sub == "ingest":

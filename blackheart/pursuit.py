@@ -137,6 +137,8 @@ class PursuitResult:
     next_actions: tuple[NextAction, ...] = ()
     tactics: list[dict] = field(default_factory=list)
     learned: dict = field(default_factory=dict)
+    #: Chains the engine reproduced on this target, recorded into the corpus.
+    executed_edges: list[dict] = field(default_factory=list)
     pipeline_status: str = ""
     finding_status: str = ""
     seconds: float = 0.0
@@ -156,6 +158,7 @@ class PursuitResult:
             "corpus": self.corpus,
             "unmodelled_mechanisms": self.unmodelled_mechanisms,
             "learned": self.learned,
+            "executed_edges": self.executed_edges,
             "pipeline_status": self.pipeline_status,
             "finding_status": self.finding_status,
             "seconds": round(self.seconds, 3),
@@ -338,6 +341,65 @@ def _tree_text(path: str, *, max_files: int = 200, max_bytes: int = 2_000_000) -
     return "\n".join(chunks)
 
 
+def _record_execution(store: TacticCorpus, matches: list[Match], round_result,
+                      *, target: str, control: str = "") -> Optional[dict]:
+    """Record the chain this round actually proved, in the corpus' own vocabulary.
+
+    A document says two classes *can* chain; a reproduced round says they *did*, on
+    a named target, against a named invariant. The edge is only recorded when a
+    matched tactic supplies the first class -- inventing one from the invariant name
+    would put an unproven chain into the corpus, which is the failure this fixes.
+    """
+    invariant = str(getattr(round_result, "invariant_id", "") or "")
+    if not invariant:
+        return None
+    certificate = getattr(round_result, "certificate", {}) or {}
+    violations = certificate.get("violations") or []
+    witness = len(violations)
+    sequence = (violations[0].get("minimal_sequence") or []) if violations else []
+    operation = str(sequence[-1].get("action", "")) if sequence else ""
+    depth = int((violations[0].get("length") or 0)) if violations else 0
+    changed = store.record_execution(target=target, invariant=invariant,
+                                     operation=operation, depth=depth, control=control)
+    category = next((m.category for m in matches if m.category), "")
+    second = _outcome_class(invariant)
+    first = ""
+    if category and second:
+        first = category
+        if store.observe_execution(first, second, target=target, invariant=invariant,
+                                   witness=witness):
+            changed = True
+    if not changed:
+        return None
+    try:
+        store.save()
+    except OSError:
+        pass
+    return {"first": first, "second": second, "invariant": invariant,
+            "operation": operation, "depth": depth, "target": target,
+            "witness": witness, "control": control}
+
+
+#: Broken invariant family -> the modelled objective category it is an outcome of.
+#: Every value is a key of ``objectives._OBJECTIVE_CATALOG``; a family with no
+#: mapping yields no edge rather than an invented class.
+_OUTCOME_BY_INVARIANT = {
+    "conservation": "asset-theft",
+    "solvency": "unbacked-debt",
+    "authorization": "access-control",
+    "overflow": "accounting-manipulation",
+    "bounded": "denial-of-service",
+    "one-shot": "state-inconsistency",
+    "ordering": "ordering-timing",
+}
+
+
+def _outcome_class(invariant: str) -> str:
+    """The modelled category a broken invariant is an outcome of (empty: none)."""
+    family = invariant.split(":", 1)[0].strip().casefold()
+    return _OUTCOME_BY_INVARIANT.get(family, "")
+
+
 def _work_round(config: object, source: str, contract: str, control_source: str,
                 control_contract: str, depth: int) -> RoundOutcome:
     """One round: the source pipeline when the tree has a surface, else its model.
@@ -375,6 +437,7 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
     started = time.time()
     notes: list[str] = []
     learned: dict = {}
+    executed_edges: list[dict] = []
     tactics_matched: list[Match] = []
 
     store = corpus if corpus is not None else TacticCorpus.load()
@@ -479,6 +542,16 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
                     # A confirmed finding is a reproduction; anything else that
                     # broke an invariant is a certified lead, never a finding.
                     status = REPRODUCED if pipeline.confirmed else CERTIFIED_LEAD
+                    executed = _record_execution(
+                        store, tactics_matched, pipeline,
+                        target=str(pipeline.target or source),
+                        control=str((pipeline.poc_control or {}).get("status", "")))
+                    if executed:
+                        executed_edges.append(executed)
+                        notes.append(f"executed: {executed['operation'] or '(none)'} broke "
+                                     f"{executed['invariant']} on {executed['target']}"
+                                     + (f"; chain {executed['first']} -> {executed['second']}"
+                                        if executed.get("first") else ""))
                     break
                 # Geometric escalation: a round that could see nothing more than
                 # the last one buys nothing, so the next bound jumps instead of
@@ -562,7 +635,8 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
             next_actions=blocked_actions,
             tactics=[m.to_dict() for m in tactics_matched],
             corpus=corpus_info, unmodelled_mechanisms=unmodelled,
-            learned=learned, pipeline_status=pipeline.status,
+            learned=learned,
+            pipeline_status=pipeline.status,
             seconds=time.time() - started, notes=notes)
 
     if status == INCOMPLETE:
@@ -594,6 +668,7 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
         status=status, target=str(source), rounds=rounds_done,
         tactics=[m.to_dict() for m in tactics_matched],
         corpus=corpus_info, unmodelled_mechanisms=unmodelled, learned=learned,
+        executed_edges=executed_edges,
         pipeline_status=pipeline.status if pipeline else "",
         finding_status=pipeline.finding_status if pipeline else "",
         seconds=time.time() - started, notes=notes)
