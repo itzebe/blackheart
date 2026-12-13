@@ -1932,3 +1932,109 @@ contract Sort {
     state = target.reset()
     assert target.step(state, "sort", "attacker", {"a": 5, "b": 3})
     assert (state["lo"], state["hi"]) == (3, 5)
+
+
+TRY_CATCH = """
+pragma solidity 0.8.20;
+interface IHook { function onReceive(address from, uint256 id) external returns (bytes4); }
+contract Vault {
+    mapping(uint256 => address) public owner;
+    function onReceive(address, uint256) external pure returns (bytes4) { return 0; }
+    function _check(address to, uint256 id) private view {
+        if (to.code.length > 0) {
+            try IHook(to).onReceive(msg.sender, id) returns (bytes4 response) {
+                if (response != IHook.onReceive.selector) { revert("BAD"); }
+            } catch (bytes memory reason) {
+                if (reason.length == 0) { revert("NO_REASON"); }
+                else { assembly { revert(add(reason, 0x20), mload(reason)) } }
+            }
+        }
+    }
+    function move(uint256 id, address to) external {
+        require(owner[id] == msg.sender);
+        owner[id] = to;
+        _check(to, id);
+    }
+}
+"""
+
+
+def test_a_try_with_a_declared_return_and_a_catch_payload_is_modelled():
+    surfaces = {c.name: c for c in _contracts(TRY_CATCH)}
+    target, report = synthesize(surfaces["Vault"], registry=surfaces)
+    assert set(report.modelled_ops) == {"onReceive", "move"}
+    assert not report.unmodelled_statements
+    model = target.op_model("move")
+    # The hook's return and its revert payload are both bounded inputs: the
+    # model cannot run a foreign call, so it sweeps both outcomes.
+    assert "response" in model.opaques
+    assert any("catch_reason" in key for key in model.opaques)
+    assert any("catch_reason_length" in key for key in model.opaques)
+    state = target.reset()
+    state["owner"] = {1: "attacker"}
+    # 0 takes the "recipient has no code" branch, so the hook never runs.
+    params = {"id": 1, "to": "0xbeef", **{key: 0 for key in model.opaques}}
+    assert target.step(state, "move", "attacker", params)
+    assert state["owner"][1] == "0xbeef"
+
+    # A rejected hook reverts the whole call, so the transfer is rolled back.
+    state = target.reset()
+    state["owner"] = {1: "attacker"}
+    params = {"id": 1, "to": "0xbeef", **{key: 1 for key in model.opaques}}
+    assert not target.step(state, "move", "attacker", params)
+    assert state["owner"][1] == "attacker"
+
+
+def test_an_assembly_block_that_only_reverts_moves_no_state():
+    src = """
+pragma solidity 0.8.20;
+contract Bubbler {
+    uint256 public total;
+    function _bubble() private pure {
+        assembly { revert(0, 0) }
+    }
+    function bump() external { total += 1; }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert "bump" in report.modelled_ops
+    state = target.reset()
+    assert target.step(state, "bump", "attacker", {})
+    assert state["total"] == 1
+
+
+def test_an_assembly_block_that_writes_storage_is_still_a_gap():
+    src = """
+pragma solidity 0.8.20;
+contract Sneaky {
+    uint256 public total;
+    function bump() external {
+        assembly { sstore(0, add(sload(0), 1)) }
+    }
+}
+"""
+    _, report = synthesize(_contract(src))
+    assert "bump" in report.unmodelled_ops
+
+
+def test_a_nested_else_runs_only_under_its_own_if():
+    src = """
+pragma solidity 0.8.20;
+contract Nested {
+    uint256 public total;
+    function bump(uint256 x, uint256 y) external {
+        if (x > 0) {
+            if (y > 0) { total += 1; } else { total += 100; }
+        }
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert "bump" in report.modelled_ops
+    state = target.reset()
+    assert target.step(state, "bump", "attacker", {"x": 0, "y": 5})
+    assert state["total"] == 0, "an else must not run when the outer if is false"
+    assert target.step(state, "bump", "attacker", {"x": 1, "y": 5})
+    assert state["total"] == 1
+    assert target.step(state, "bump", "attacker", {"x": 1, "y": 0})
+    assert state["total"] == 101

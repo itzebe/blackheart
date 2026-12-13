@@ -1046,6 +1046,13 @@ _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 #: ``revert("msg")`` and a custom-error ``revert SomeError(args)`` both abort
 #: unconditionally; the error payload is not modelled, only the abort.
 _REVERT_RE = re.compile(r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*\s*\(.*\))?$", re.S)
+#: ``assembly { revert(add(reason, 0x20), mload(reason)) }`` is how a modern
+#: contract bubbles a caught revert. With no stateful opcode in the block, the
+#: revert is all it does, so the path ends and no write survives it.
+_ASSEMBLY_RE = re.compile(r"^assembly\b")
+_ASSEMBLY_REVERT_RE = re.compile(r"\brevert\s*\(")
+_ASSEMBLY_STATEFUL_RE = re.compile(
+    r"\b(?:sstore|call|delegatecall|callcode|create|create2|selfdestruct|log[0-4])\s*\(")
 _PRIMITIVE_TYPE_RE = re.compile(
     r"^(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string|var)$")
 
@@ -1666,6 +1673,7 @@ def _parse_statements(text: str) -> list[tuple]:
                 end = _match_brace(text, brace)
                 try_body = text[brace + 1:end]
                 catch_bodies: list[str] = []
+                catch_params: list[str] = []
                 m = _skip_ws(text, end + 1)
                 while text.startswith("catch", m) and (
                         m + 5 >= n or not (text[m + 5].isalnum() or text[m + 5] == "_")):
@@ -1675,8 +1683,10 @@ def _parse_statements(text: str) -> list[tuple]:
                         break
                     cend = _match_brace(text, cbrace)
                     catch_bodies.append(text[cbrace + 1:cend])
+                    catch_params.append(text[c:cbrace].strip())
                     m = _skip_ws(text, cend + 1)
-                out.append(("try", call_text, try_body, catch_bodies))
+                out.append(("try", call_text, try_body, catch_bodies,
+                            catch_params))
                 i = m
                 continue
         if text.startswith("if", i) and (i + 2 >= n or not (text[i + 2].isalnum() or text[i + 2] == "_")):
@@ -2131,6 +2141,15 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         op = "+=" if stmt.endswith("++") else "-="
         stmt = f"{stmt[:-2].rstrip()} {op} 1"
     if not stmt or stmt.startswith(_IGNORED) or stmt == "_":
+        return False
+    if _ASSEMBLY_RE.match(stmt):
+        if (_ASSEMBLY_REVERT_RE.search(stmt)
+                and not _ASSEMBLY_STATEFUL_RE.search(stmt)):
+            effect = _Effect("revert", "", None, ("num", 1), condition)
+            effects.append(effect)
+            ordered.append(effect)
+            return True
+        unmodelled.append(stmt)
         return False
     if stmt == "return" or stmt.startswith("return "):
         # A view function's return is folded into its value expression. In a
@@ -3032,6 +3051,18 @@ def _opaque_condition(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple
 _PLACEHOLDER_ONLY_RE = re.compile(r"^\{?\s*_\s*;?\s*\}?$")
 
 
+def _else_condition(condition: Optional[tuple], cond: tuple) -> tuple:
+    """The condition under which an ``else`` branch runs.
+
+    ``condition`` is the enclosing branch. The else runs when that branch holds
+    *and* its own condition is false; negating ``condition && cond`` would run
+    the else on a path where the enclosing ``if`` was false, which Solidity
+    never reaches.
+    """
+    return ("not", cond) if condition is None else (
+        "bin", "&&", condition, ("not", cond))
+
+
 def _is_placeholder_block(text: str) -> bool:
     """True when a branch is only the modifier's ``_`` function placeholder."""
     return bool(_PLACEHOLDER_ONLY_RE.match(text.strip()))
@@ -3147,7 +3178,7 @@ def _parse_block(text: str, condition: Optional[tuple],
                             wrapping=wrapping):
                 wrote = True
             if otherwise and _parse_block(
-                    otherwise, ("not", combined), guards, guard_text, effects,
+                    otherwise, _else_condition(condition, branch), guards, guard_text, effects,
                     calls, ordered, unmodelled, allow_guards=False,
                     allow_locals=allow_locals, opaques=opaques, structs=structs,
                     local_types=local_types, aliases=aliases,
@@ -3167,7 +3198,7 @@ def _parse_block(text: str, condition: Optional[tuple],
                         allow_locals=allow_locals, opaques=opaques,
                         structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_names, wrapping=wrapping):
             wrote = True
-        if otherwise and _parse_block(otherwise, ("not", combined), guards, guard_text,
+        if otherwise and _parse_block(otherwise, _else_condition(condition, cond), guards, guard_text,
                                       effects, calls, ordered, unmodelled,
                                       allow_guards=False, allow_locals=allow_locals,
                                       opaques=opaques, structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_names, wrapping=wrapping):
@@ -3196,6 +3227,7 @@ def _parse_try(item: tuple, condition: Optional[tuple],
     this is an over-approximation recorded in ``opaques``, never a proof.
     """
     call_text, try_body, catch_bodies = item[1], item[2], item[3]
+    catch_params = item[4] if len(item) > 4 else [""] * len(catch_bodies)
     # ``try X() returns (T v) { ... }``: the return binding is an opaque input
     # (the call's return value is not modelled) and the call is parsed without
     # the clause -- a ``returns`` clause never changes which call runs.
@@ -3223,6 +3255,11 @@ def _parse_try(item: tuple, condition: Optional[tuple],
     opaques[key] = (0, 1)
     success = ("opaque", key)
     combined = success if condition is None else ("bin", "&&", condition, success)
+    # The catch runs when the enclosing branch holds *and* the call failed.
+    # Negating ``combined`` would run the handler on a path where the
+    # enclosing ``if`` was false, which Solidity never reaches.
+    failed = ("not", success) if condition is None else (
+        "bin", "&&", condition, ("not", success))
     if try_body and _parse_block(
             try_body, combined, guards, guard_text, effects, calls, ordered,
             unmodelled, allow_guards=False, allow_locals=allow_locals,
@@ -3231,9 +3268,37 @@ def _parse_try(item: tuple, condition: Optional[tuple],
             internal_names=internal_names, bare_call_names=bare_call_names,
             wrapping=wrapping):
         wrote = True
-    for cb in catch_bodies:
+    for index, cb in enumerate(catch_bodies):
+        # ``catch (bytes memory reason)`` binds the callee's revert payload; the
+        # model cannot read a foreign revert, so it is a bounded input.
+        declared = catch_params[index].strip()
+        if declared.startswith("(") and declared.endswith(")"):
+            declared = declared[1:-1]
+        for part in _split_args(declared):
+            name = _param_name(part)
+            if not name or not re.fullmatch(r"[A-Za-z_]\w*", name):
+                continue
+            key = f"__opaque_catch_{name}"
+            while key in opaques:
+                key += "_"
+            typ = part.strip().rsplit(None, 1)[0] if len(part.strip().split()) > 1 else ""
+            opaques[key] = tuple(_opaque_domain(typ))
+            value: tuple = ("opaque", key)
+            if typ.startswith("bytes"):
+                # ``reason.length`` is read by every bubbled revert; the payload
+                # is a foreign value, so its length is its own bounded input.
+                length_key = f"{key}_length"
+                while length_key in opaques:
+                    length_key += "_"
+                opaques[length_key] = (0, 1, 32)
+                value = ("struct", (("length", ("opaque", length_key)),))
+            if local_types is not None:
+                local_types.setdefault(name, typ)
+            effect = _Effect("assign", name, None, value, failed, local=True)
+            effects.append(effect)
+            ordered.append(effect)
         if cb and _parse_block(
-                cb, ("not", combined), guards, guard_text, effects, calls,
+                cb, failed, guards, guard_text, effects, calls,
                 ordered, unmodelled, allow_guards=False,
                 allow_locals=allow_locals, opaques=opaques, structs=structs,
                 local_types=local_types, aliases=aliases,
@@ -3944,7 +4009,7 @@ def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
             combined = cond if condition is None else ("bin", "&&", condition, cond)
             if not walk(then, combined):
                 return False
-            if otherwise and not walk(otherwise, ("not", combined)):
+            if otherwise and not walk(otherwise, _else_condition(condition, cond)):
                 return False
         return True
 
@@ -5891,7 +5956,7 @@ def _body_writes_state(body: str, by_name: dict, depth: int = 0) -> bool:
                 return True
             continue
         if item[0] == "try":
-            _kind, _call, try_body, catch_bodies = item
+            _call, try_body, catch_bodies = item[1], item[2], item[3]
             if _body_writes_state(try_body, by_name, depth + 1):
                 return True
             if any(_body_writes_state(cb, by_name, depth + 1)
