@@ -23,7 +23,9 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Protocol, cast
+from typing import Optional
+
+from .derived import RoundOutcome
 
 from .tactics.compose import Match, compose, match_tree
 from .tactics.corpus import TacticCorpus
@@ -171,12 +173,12 @@ class PursuitResult:
                 f"on {self.target}; next: {first}")
 
 
-def _residual_from(pipeline, notes: list[str]) -> Residual:
-    """Read the pipeline's own record of what it could not see."""
-    coverage = getattr(pipeline, "model_coverage", {}) or {}
+def _residual_from(pipeline: RoundOutcome, notes: list[str]) -> Residual:
+    """Read the round's own record of what it could not see."""
+    coverage = pipeline.model_coverage or {}
     gaps = [item for item in (coverage.get("items") or [])
             if str(item.get("status", "")).upper() in ("UNMODELLED", "EXTERNAL")]
-    belief = getattr(pipeline, "belief", {}) or {}
+    belief = pipeline.belief or {}
     actions: list[NextAction] = []
     if gaps:
         first = ", ".join(f"{g.get('file','?')}:{g.get('line','?')} {g.get('what','')}"
@@ -198,14 +200,14 @@ def _residual_from(pipeline, notes: list[str]) -> Residual:
             why=f"{len(untested)} claim(s) were never actually tested; an untested "
                 "belief is not evidence",
             cost="cheap", rank=1))
-    verification = getattr(pipeline, "verification", {}) or {}
-    if not verification.get("control") and not getattr(pipeline, "poc_control", None):
+    verification = pipeline.verification or {}
+    if not verification.get("control") and not pipeline.poc_control:
         actions.append(NextAction(
             action="supply the guarded twin (--control-source)",
             why="without a control that rejects the same sequence a witness is not "
                 "discriminating",
             cost="moderate", rank=4))
-    if not getattr(pipeline, "deployment", None):
+    if not pipeline.deployment:
         actions.append(NextAction(
             action="bind the deployment (blackheart deployment bind --chain N --address 0x...)",
             why="a source witness is POTENTIALLY PAYABLE; a runtime-bound record is what "
@@ -235,14 +237,16 @@ def residual_for(payload: dict, *, notes: Optional[list[str]] = None) -> Residua
     verification under these keys, so one reader keeps every path honest: a run
     that stops names what it could not see and what would close it.
     """
-    from types import SimpleNamespace
-
-    view = SimpleNamespace(
+    view = RoundOutcome(
+        status=str(payload.get("status", "") or ""),
+        target=str(payload.get("target", "") or ""),
+        invariant_id=str(payload.get("invariant_id", "") or ""),
         model_coverage=payload.get("model_coverage") or {},
         belief=payload.get("belief") or {},
         verification=payload.get("verification") or payload.get("verifications") or {},
         deployment=payload.get("deployment") or {},
         poc_control=payload.get("poc_control") or {},
+        certificate=payload.get("certificate") or {},
     )
     return _residual_from(view, notes if notes is not None else [])
 
@@ -296,13 +300,13 @@ def residual_for_status(status: str, action: object = None, *,
     return Residual(kind=kind, detail=detail, next_actions=tuple(actions))
 
 
-def _progress(pipeline: object) -> tuple[int, int]:
+def _progress(pipeline: RoundOutcome) -> tuple[int, int]:
     """A cheap signature of what a round could see, for geometric escalation."""
-    coverage = getattr(pipeline, "model_coverage", {}) or {}
+    coverage = pipeline.model_coverage or {}
     items = coverage.get("items") or []
     modelled = sum(1 for item in items
                    if str(item.get("status", "")).upper() == "MODELLED")
-    certificate = getattr(pipeline, "certificate", {}) or {}
+    certificate = pipeline.certificate or {}
     return modelled, int(certificate.get("sequences") or certificate.get("count") or 0)
 
 
@@ -332,124 +336,29 @@ def _tree_text(path: str, *, max_files: int = 200, max_bytes: int = 2_000_000) -
     return "\n".join(chunks)
 
 
-class RoundView(Protocol):
-    """What ``pursue`` reads from one round, whichever engine produced it."""
-
-    status: str
-    invariant_id: str
-    reasons: list[str]
-    confirmed: bool
-    model_coverage: dict
-    certificate: dict
-    poc_control: dict
-    belief: dict
-    verification: dict
-    deployment: dict
-    finding_status: str
-
-
-@dataclass
-class DerivedRound:
-    """A round that certified a derived model, shaped like a pipeline result.
-
-    ``pursue`` reads a round through the pipeline's own attribute names, so a
-    non-Solidity target is worked by the same loop instead of being refused. The
-    fields carry the certifier's verdict verbatim; nothing is upgraded here.
-    """
-
-    status: str
-    target: str = ""
-    invariant_id: str = ""
-    reasons: list[str] = field(default_factory=list)
-    confirmed: bool = False
-    model_coverage: dict = field(default_factory=dict)
-    certificate: dict = field(default_factory=dict)
-    poc_control: dict = field(default_factory=dict)
-    belief: dict = field(default_factory=dict)
-    verification: dict = field(default_factory=dict)
-    deployment: dict = field(default_factory=dict)
-    finding_status: str = ""
-
-
-def derived_round(source: str, *, contract: str = "", control_source: str = "",
-                  control_contract: str = "", depth: int = 2,
-                  max_sequences: int = 200_000,
-                  invariant_filter: tuple[str, ...] = ()) -> DerivedRound:
-    """Certify a tree whose model is not a ``ContractSurface``.
-
-    The same ``derive_model_target`` and bounded-exhaustive certifier ``hunt`` and
-    ``drive`` use, so a JS/TS, Python, Substrate or Anchor target is worked by the
-    pursuit instead of being refused. A vulnerable witness with a clean control is
-    ``REPRODUCED``; a control that also breaks is ``CONTROL_ALSO_VULNERABLE``; an
-    unexhaustive clean search is ``INCOMPLETE``, never ``NO_VIOLATION``.
-    """
-    from .assurance.certify import CertifyConfig, certify
-    from .ingest.source_model import derive_model_target
-
-    derived = derive_model_target(source, contract=contract)
-    config = CertifyConfig(max_depth=depth, max_sequences=max_sequences,
-                           invariant_filter=invariant_filter)
-    certificate = certify(derived.target, config)
-    coverage = dict(certificate.model_coverage or {})
-    reasons: list[str] = []
-    invariant_id = ""
-    if certificate.violations:
-        invariant_id = str(certificate.violations[0].get("invariant_id", ""))
-    control: dict = {}
-    status = "INCOMPLETE"
-    if certificate.violations:
-        reasons.append(f"{len(certificate.violations)} witness(es) at depth {depth} "
-                       f"on {derived.name}")
-        if control_source:
-            twin = derive_model_target(control_source, contract=control_contract or contract)
-            twin_cert = certify(twin.target, config)
-            control = {"name": twin.name, "violations": len(twin_cert.violations),
-                       "status": ("CONTROL_ALSO_VULNERABLE" if twin_cert.violations
-                                  else "CONTROL_CLEAN")}
-            status = ("CONTROL_ALSO_VULNERABLE" if twin_cert.violations
-                      else "REPRODUCED")
-            if twin_cert.violations:
-                reasons.append(f"the control {twin.name} breaks the same invariant, so "
-                               "the witness does not distinguish the target")
-        else:
-            status = "REPRODUCED"
-    else:
-        reasons.append(certificate.truncated_reason
-                       or f"no counterexample within depth {depth}")
-        if certificate.exhaustive and not certificate.unevaluable:
-            status = "NO_VIOLATION"
-    return DerivedRound(
-        status=status, target=derived.name, invariant_id=invariant_id,
-        reasons=reasons, model_coverage=coverage,
-        certificate=certificate.to_dict(), poc_control=control)
-
-
 def _work_round(config: object, source: str, contract: str, control_source: str,
-                control_contract: str, depth: int) -> RoundView:
-    """The pipeline when the tree has a surface, the derived model when it does not.
+                control_contract: str, depth: int) -> RoundOutcome:
+    """One round: the source pipeline when the tree has a surface, else its model.
 
     A JS/TS, Python, Substrate or Anchor tree has no ``ContractSurface``, so the
     source pipeline refuses it. That is a routing fact, not a verdict, and the
-    registry says which languages it applies to -- so the choice is a typed
-    predicate, not a match on the pipeline's wording.
+    language registry says which languages it applies to, so the choice is a typed
+    predicate. Both branches return the same ``RoundOutcome``, so the loop below
+    reads one shape and cannot drift from the certifier's keys.
     """
+    from .derived import certify_source
     from .ingest.coverage import modelled_languages
     from .ingest.source_model import ModelNotDerivable
     from .pipeline import run_source_pipeline
 
-    derived = modelled_languages(source)
-    if derived:
-        return derived_round(source, contract=contract, control_source=control_source,
-                             control_contract=control_contract, depth=depth)
+    if modelled_languages(source):
+        return certify_source(source, contract=contract, control_source=control_source,
+                              control_contract=control_contract, depth=depth)
     try:
-        result: Optional[RoundView] = cast(
-            RoundView, run_source_pipeline(config))  # type: ignore[arg-type]
+        return RoundOutcome.from_pipeline(run_source_pipeline(config))  # type: ignore[arg-type]
     except ModelNotDerivable:
-        result = None
-    if result is not None:
-        return result
-    return derived_round(source, contract=contract, control_source=control_source,
-                         control_contract=control_contract, depth=depth)
+        return certify_source(source, contract=contract, control_source=control_source,
+                              control_contract=control_contract, depth=depth)
 
 
 def pursue(source: str, *, contract: str = "", control_source: str = "",
@@ -513,7 +422,7 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
     result: PursuitResult
     rounds_done: list[Round] = []
     errors: list[str] = []
-    pipeline: Optional[RoundView] = None
+    pipeline: Optional[RoundOutcome] = None
     depth_step = 0
     last_progress: Optional[tuple[int, int]] = None
     status = INCOMPLETE
@@ -675,7 +584,7 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
             next_actions=tuple(sorted(actions, key=lambda a: a.rank)),
             tactics=[m.to_dict() for m in tactics_matched], learned=learned,
             pipeline_status=pipeline.status,
-            finding_status=getattr(pipeline, "finding_status", ""),
+            finding_status=pipeline.finding_status,
             seconds=time.time() - started, notes=notes)
         return result
 
@@ -684,6 +593,6 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
         tactics=[m.to_dict() for m in tactics_matched],
         corpus=corpus_info, unmodelled_mechanisms=unmodelled, learned=learned,
         pipeline_status=pipeline.status if pipeline else "",
-        finding_status=getattr(pipeline, "finding_status", "") if pipeline else "",
+        finding_status=pipeline.finding_status if pipeline else "",
         seconds=time.time() - started, notes=notes)
     return result

@@ -257,6 +257,13 @@ def _vyper_contracts(path: str):
     return contracts
 
 
+def _has_derived_model(language: str) -> bool:
+    """True when the registry says this language has a model and no surface scanner."""
+    from .. import languages
+
+    return languages.has_model(language) and not languages.SCANNERS.get(language)
+
+
 def _model_targets(path: str, language: str) -> dict[str, Any]:
     """Build executable Targets for a language whose model is not a ContractSurface."""
     targets: dict[str, Any] = {}
@@ -730,6 +737,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     elif language == "go":
         trace.append("surface: go seen; modelled by interrogation only "
                      "(no certifier for this language yet)")
+    elif _has_derived_model(language):
+        trace.append(f"surface: {language} modelled by the derived-model certifier")
     else:
         trace.append(f"surface: {language} seen but not modelled -- BLIND, never 'clean'")
 
@@ -756,6 +765,19 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     elif language == "vyper":
         result.coverage = {"complete": False,
                            "reason": "Vyper is certified per claim; no aggregated ledger"}
+    elif _has_derived_model(language):
+        try:
+            from ..derived import certify_source
+
+            outcome = certify_source(str(path), depth=profile_depth)
+            pipeline_status = outcome.status
+            certification = outcome.to_dict()
+            result.certification = certification
+            result.coverage = dict(outcome.model_coverage or {})
+            trace.append(f"certify: {outcome.status} on {outcome.target}"
+                         + (f" ({outcome.invariant_id})" if outcome.invariant_id else ""))
+        except Exception as exc:  # noqa: BLE001 -- reported, never hidden
+            trace.append(f"certify: ERROR {exc}")
     else:
         result.coverage = {"complete": False, "reason": "no certifier for this language"}
 
