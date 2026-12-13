@@ -3723,7 +3723,8 @@ class SynthesizedTarget(Target, PureState):
                  helpers: tuple[OpModel, ...] = (),
                  no_effect: frozenset[str] = frozenset(),
                  wrap: bool = False,
-                 stale_rate: Optional[tuple[str, tuple, str]] = None) -> None:
+                 stale_rate: Optional[tuple[str, tuple, str]] = None,
+                 array_vars: tuple[tuple[str, str], ...] = ()) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
@@ -3737,6 +3738,7 @@ class SynthesizedTarget(Target, PureState):
         self._owner_var = owner_var
         self._mappings = mappings
         self._scalars = scalars
+        self._array_vars = array_vars
         #: Pre-0.8 arithmetic wraps; 0.8+ reverts unless the effect is unchecked.
         self._wrap = wrap
         #: ``(stored variable, live expression, live source)`` when the contract
@@ -3775,6 +3777,8 @@ class SynthesizedTarget(Target, PureState):
         state: dict[str, Any] = {m: {} for m in self._mappings}
         for var in self._scalars:
             state[var] = OWNER_SENTINEL if var == self._owner_var else 0
+        for var, typ in self._array_vars:
+            state[var] = _seed_state_array(typ)
         if self.uses_ether:
             state[_ETHER] = EXOGENOUS_ETHER if self._exogenous_ether else 0
             state[_ETHER_FLOW] = {}
@@ -4620,6 +4624,38 @@ def _state_shape(contract: ContractSurface) -> tuple[tuple[str, ...], tuple[str,
         else:
             scalars.append(var)
     return tuple(mappings), tuple(scalars)
+
+
+def _seed_state_array(typ: str) -> dict:
+    """A non-empty bounded array for a state array, so a loop over it runs.
+
+    Seeded empty, ``for (i; i < arr.length; i++)`` unrolls to zero iterations and
+    the body is invisible -- a false clean. Two elements (the actors for an
+    address array) make the body execute; a witness found is real for that array.
+    """
+    elem = typ.strip()[:-2].strip()
+    if elem == "address" or elem.startswith("contract") or elem.startswith("IERC"):
+        return {0: "attacker", 1: "victim"}
+    if elem == "bool":
+        return {0: False, 1: True}
+    return {0: 1, 1: 2}
+
+
+def _looped_state_arrays(contract: ContractSurface) -> tuple[tuple[str, str], ...]:
+    """State arrays whose ``.length`` bounds a loop, with their element type.
+
+    Only these are seeded non-empty: a contract that merely pushes to an array
+    keeps its empty initial state, so the change is confined to loops that need
+    their body to run.
+    """
+    arrays = [(var, typ.strip()) for var, typ in contract.state_types
+              if typ.strip().endswith("]")]
+    looped = []
+    for var, typ in arrays:
+        loop = rf"for\s*\([^;]*;\s*[^;]*<\s*{re.escape(var)}\s*\.\s*length\b"
+        if any(re.search(loop, f.body or "") for f in contract.functions):
+            looped.append((var, typ))
+    return tuple(looped)
 
 
 def _mappings(contract: ContractSurface) -> tuple[str, ...]:
@@ -5498,7 +5534,8 @@ def synthesize(contract: ContractSurface, *,
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
                                helpers=tuple(helpers), no_effect=no_effect,
-                               wrap=wrap, stale_rate=stale)
+                               wrap=wrap, stale_rate=stale,
+                               array_vars=_looped_state_arrays(contract))
 
     # A declaration's initialiser is part of the deployed state. Seeding it is
     # what keeps a settlement that divides by an initialised rate from reverting
