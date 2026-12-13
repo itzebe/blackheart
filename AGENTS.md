@@ -1601,6 +1601,27 @@ close. Register: `docs/ROAD_TO_9.md`.
   gated fork runner (`PASS`/`FAIL`/`BLOCKED`/`INCOMPLETE`) and never invents
   calldata. Acceptance bar: `tests/test_manipulation.py`; see
   `docs/MANIPULATION.md`.
+- **Metamorphic equivalence** (`blackheart/metamorphic/`, `blackheart metamorphic`)
+  — the one engine that needs **no oracle**. It falsifies the assumptions a
+  developer already made and never wrote down: that one call `f(x)` equals two
+  calls `f(x/2)` (split-additivity), that `f` then its inverse is a no-op
+  (reversibility), and that two equal calls by distinct actors do not depend on
+  order (commutativity). It runs both sides of each relation from a fresh state,
+  compares the actor's per-field value vectors, and reports the actor who ends
+  *strictly better in every value field*. The class it reaches is a **relative**
+  bug no invariant expresses: a rounding direction, a per-call payout, a
+  first-mover bonus. Three filters keep it honest, each measured on the corpus:
+  dominance (not mere difference), a **matched loss** (another actor's position
+  or a pool-like scalar -- a gain with no loss is a counter/cap artifact or
+  unbacked value, `UNPRICED_DIVERGENCE`, never a lead), and privilege/dependence
+  exclusion (a privileged actor is never a symmetry partner; general
+  commutativity is invalid, so it is the same op by two unprivileged actors).
+  It reads only the `Target` protocol, never `target.invariants()`, so it is
+  universal across every model and a lead cannot come from an oracle.
+  `NO_DIVERGENCE` is "not found in this bounded relation set", never "safe".
+  Measured on the 160 differential pairs: 2 vulnerable models (`rounding-precision`,
+  `threshold-signing`) produce a transfer-shaped lead, **0 guarded twins** do.
+  Acceptance bar: `tests/test_metamorphic.py`; see `docs/METAMORPHIC.md`.
 - **Incident replay** (`blackheart/invariants/incident_targets.py`, `blackheart
   differential --target stake-rate-gap|native-yield-mint`) — two December-2025
   incidents as executable vulnerable/guarded pairs, so the engine *breaks* the

@@ -1,0 +1,134 @@
+# Metamorphic equivalence
+
+`blackheart metamorphic` finds a class of defect no other engine in BLACKHEART
+can express: a **relative** bug. There is no single sequence that breaks a
+conservation law. The defect is that one execution is strictly better for an
+actor than another execution that should have been identical. A rounding
+direction, a per-call payout, a first-mover bonus -- none of these is a
+"violated invariant" until you compare two runs of the *same* target.
+
+That is why it needs **no oracle**. Every other search needs a property someone
+wrote (an invariant), a guarded twin to diff against, a bug class to match, or a
+corpus case. This engine needs only the assumptions the developer already made
+and never wrote down.
+
+## The relations
+
+A metamorphic relation is a claim that two executions are equivalent. The engine
+instantiates every relation the target's surface supports, runs both sides from a
+fresh state, and compares the actor's per-field value vectors.
+
+| relation | the assumption it falsifies | the class it catches |
+|---|---|---|
+| **split-additivity** | one call `f(x)` does what two calls `f(x/2)` do | per-call rounding, threshold or payout that rewards splitting |
+| **reversibility** | `f` then its inverse returns the actor to where they started | a round trip that mints value (over-pay, missing decrement) |
+| **commutativity** | two equal calls by distinct actors do not depend on order | first-mover / front-running edge |
+
+Each relation is built only when the surface supports it: split needs a splittable
+amount parameter, reversibility needs an inverse operation pair, commutativity
+needs two distinct *unprivileged* actors on the same operation. A privileged
+actor (owner, admin, keeper, ...) is never compared with an attacker, because the
+access control working is not a bug.
+
+## Why it does not drown in false positives
+
+A naive "the two states differ" check fires on every rounding artifact, every
+counter, and every per-call cap. The engine uses three filters, each of which
+removed real false positives measured on the repository's own corpus:
+
+1. **Dominance, not difference.** An actor is better only if they are at least as
+   well off in *every* per-actor value field and strictly better in one. A split
+   that moves the actor's wallet up but their shares down is not a gain.
+2. **A lead must be a transfer.** The favored actor's gain must be matched by a
+   loss in the same field -- either another actor's position, or a **pool-like
+   scalar** (`vault`, `pool`, `reserve`, `escrow`, `treasury`, ...). A gain with
+   no matched loss is a counter moving, a per-call cap, or value created from
+   nothing; the first two are artifacts and the third is the conservation
+   engine's finding. It is reported as `UNPRICED_DIVERGENCE`, never a lead.
+3. **Privilege and dependence are excluded.** A privileged actor is never a
+   symmetry partner. General commutativity is not a valid relation (a borrow
+   cannot precede the supply that funds it), so commutativity is restricted to
+   the same operation invoked by two distinct unprivileged actors -- the first
+   mover edge and nothing else.
+
+The value of a lead is measured in **one field's unit** -- the field that moved
+most -- never a sum of denominations. Summing shares and underlying is how a real
+drain gets reported as zero.
+
+## Honesty rules (enforced in code)
+
+* A divergence is a **lead, never a finding**. It still needs a bound deployment
+  and an independent reproduction.
+* `NO_DIVERGENCE` means "no divergence in this bounded relation set". It is
+  **not** a proof of equivalence and **not** a statement that the target is safe.
+* A difference inside the declared tolerance is ignored; the tolerance
+  (`--tol`, `--abs-tol`) is printed, never hidden.
+* A relation that cannot be built or evaluated is `UNEVALUABLE`, never "held".
+* A target with no applicable relation is `NOTHING_APPLICABLE`, never "clean".
+
+## Verdicts
+
+`LEAD` -- a transfer-shaped equivalence violation was found.
+`UNPRICED_DIVERGENCE` -- a divergence with no matched loss (counter, cap, or
+unbacked value; the conservation engine's job).
+`INCONCLUSIVE` -- a divergence with no clean direction.
+`INCOMPLETE` -- an applicable relation could not be evaluated.
+`NO_DIVERGENCE` -- nothing in the bounded set; not safety.
+`NOTHING_APPLICABLE` -- the surface supports no relation.
+
+## Usage
+
+```bash
+# a registered model (the differential corpus)
+blackheart metamorphic --target rounding-precision
+
+# a source tree: the same engine on a derived model
+blackheart metamorphic --source path/to/contracts --contract Vault
+
+# machine-readable, and a tighter tolerance
+blackheart metamorphic --target rounding-precision --json --tol 1e-6
+```
+
+Exit codes: `0` no lead, `1` a lead, `2` the run could not evaluate (fail closed).
+
+The command requires an execution authority like every engine. `--target` runs
+under the repository self-test record; `--source` under the source authority.
+
+## Universality
+
+The engine reads only the `Target` protocol every model implements --
+`reset`, `ops`, `step`, `snapshot`, `value_snapshot`. It therefore runs unchanged
+on a Solidity composition, a Substrate pallet, an Anchor program, a JS/TS or
+Python token, and a Cosmos chain model. It adds no new search: it composes
+`Target`, `AttackStep`, and the value engine's structural field classification.
+It never reads `target.invariants()`, so a lead cannot come from an oracle.
+
+## Measured result
+
+On the repository's 160 vulnerable/guarded differential pairs (the
+`TARGET_SPECS` registry, paired by adjacent guarded twin):
+
+* **2 vulnerable models** produce a transfer-shaped lead:
+  `rounding-precision` (split-additivity, attacker gains 99 redeemable, victim
+  loses 100) and `threshold-signing` (split-additivity, attacker gains 1000 from
+  the vault scalar by executing twice on a claimed quorum).
+* **0 guarded twins** produce a lead.
+
+That is the honest state: a new class with perfect precision and low recall on a
+corpus built for the invariant engine's classes. Recall is expected to be low --
+the corpus does not contain many *relative* bugs. The value is the class the
+other engines cannot reach, not a replacement for them.
+
+## Limits
+
+* Relations are not universally valid; the filters above are what keep them
+  honest. A target whose design genuinely makes splitting or reordering
+  beneficial (a tiered fee schedule, a deliberate first-mover reward) can still
+  produce a lead -- it is a lead, not a finding, and triage decides.
+* Reversibility uses the units the forward call credited; when the inverse takes
+  a different unit the round trip is not neutral and is reported, not treated as
+  an extraction unless a matched loss exists.
+* Value creation from nothing (unbacked mint) is `UNPRICED_DIVERGENCE` here; the
+  conservation engine is the authority for it.
+* Path and parameter coverage is the certifier's bounded job; this engine adds
+  relations, not depth.

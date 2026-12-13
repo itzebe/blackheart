@@ -6205,6 +6205,55 @@ def cmd_falsify(args: argparse.Namespace) -> int:
     return 0 if probe.status in ("CONFIRMED", "REFUTED") else 2
 
 
+def cmd_metamorphic(args: argparse.Namespace) -> int:
+    """Compare two executions that should be equal; flag the actor who gains.
+
+    A divergence is a lead, never a finding. ``NO_DIVERGENCE`` means the bounded
+    relation set found nothing -- not that the target is safe -- and exits 0.
+    """
+    from .metamorphic import MetamorphicConfig, run_metamorphic
+
+    cfg = MetamorphicConfig(abs_tol=getattr(args, "abs_tol", 0),
+                            rel_tol=getattr(args, "tol", 1e-9),
+                            max_plans=getattr(args, "max_plans", 120))
+    source = getattr(args, "source", None)
+    target = getattr(args, "target", None)
+    if bool(source) == bool(target):
+        print("metamorphic: exactly one of --source or --target is required",
+              file=sys.stderr)
+        return 2
+    try:
+        if target:
+            from .invariants.registry import make_target
+            from .toolchain.enforce import self_test_authority
+
+            with self_test_authority(str(target)):
+                report = run_metamorphic(make_target(str(target)), cfg)
+        else:
+            from .ingest.source_model import derive_model_target, source_authority
+
+            with source_authority():
+                derived = derive_model_target(str(source),
+                                              contract=getattr(args, "contract", ""))
+                report = run_metamorphic(derived.target, cfg)
+    except KeyError as exc:
+        print(f"metamorphic: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 -- ModelNotDerivable and gate refusals
+        print(f"metamorphic: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.render())
+    if report.verdict == "LEAD":
+        return 1
+    if report.verdict == "INCOMPLETE":
+        return 2
+    return 0
+
+
 def cmd_manipulation(args: argparse.Namespace) -> int:
     """Manipulation ideation: catalog, surface match, chains, and an honest plan."""
     from pathlib import Path
@@ -11758,6 +11807,21 @@ def build_parser() -> argparse.ArgumentParser:
     mpr.add_argument("--timeout", type=int, default=600)
     mpr.add_argument("--json", action="store_true")
     mpr.set_defaults(func=cmd_manipulation)
+
+    mt = sub.add_parser(
+        "metamorphic",
+        help="compare two executions that should be equal; flag the actor who gains",
+    )
+    mt.add_argument("--source", help="a source tree to derive a model from")
+    mt.add_argument("--contract", default="", help="the contract to model in --source")
+    mt.add_argument("--target", help="a registered invariant-engine target name")
+    mt.add_argument("--tol", type=float, default=1e-9,
+                    help="relative tolerance (a difference at or below it is dust)")
+    mt.add_argument("--abs-tol", type=int, default=0,
+                    help="absolute tolerance floor (in the field's own unit)")
+    mt.add_argument("--max-plans", type=int, default=120)
+    mt.add_argument("--json", action="store_true")
+    mt.set_defaults(func=cmd_metamorphic)
 
     fs = sub.add_parser(
         "falsify",
