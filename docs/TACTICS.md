@@ -56,12 +56,30 @@ blackheart tactics edges            # every pair, its support and its origin
 blackheart tactics edges --min-support 3
 ```
 
-Composition then reads both sources, observed first:
+Composition then reads every source, strongest first:
 
 | origin | what it means | how it is marked |
 | --- | --- | --- |
+| `executed` | the engine reproduced the chain on real code | `blackheart-composition:executed`, target and invariant in the provenance |
 | `observed` | N ≥ 2 distinct public documents name both classes | `blackheart-composition:observed`, support in the provenance |
 | `declared` | the prior table says the classes can chain | `blackheart-composition:declared` |
+
+## Learning how classes chain, from code
+
+A document says two classes *can* chain; a reproduced round says they *did*. When
+`pursuit` proves a witness it records two things in the corpus:
+
+* an **execution** — target, the operation the witness ran, the broken invariant,
+  the depth and the guarded control's verdict. Deduplicated by
+  `(target, invariant, operation)`, so a re-run is not new evidence.
+* an **executed edge** — `category -> outcome`, recorded only when a matched
+  tactic supplies the category and the broken invariant maps to a real
+  `objectives._OBJECTIVE_CATALOG` entry. One proof outranks any number of
+  documents, and support counts distinct executions.
+
+A family with no catalogue mapping records the execution but no edge: an invented
+class is the defect this replaces. `blackheart tactics status` prints both the
+ledger and the executed edges.
 
 Measured on the live feeds: **258 observations, 148 directed edges, 63 with
 support ≥ 2, 80 pairs, 40 chains — 30 of them learned from documents rather than

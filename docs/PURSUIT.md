@@ -118,6 +118,11 @@ promoted. A tree the scanner cannot model is still `BLOCKED`, never clean.
 
 ## It is shared, not a side command
 
+`pipeline`, `crew` and `engage` attach the same residual to their own results
+(`PipelineResult.residual`, `CrewResult.residual`, `EngageResult.residual`), so
+every entry point answers "what is missing" in one vocabulary, and a confirmed
+run has none.
+
 `hunt` attaches the same residual to any hunt that ends without a verified or
 reproduced candidate (`HuntResult.residual`), read by the same function
 (`pursuit.residual_for`); `drive` reports the same vocabulary through

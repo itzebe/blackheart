@@ -280,6 +280,10 @@ def _chain(first: Tactic, second: Tactic, *, origin: str = "declared",
         probe=f"run the {second.category} model with the {first.category} precondition",
         evidence="a witness that needs both mechanisms, and the guarded twin's rejection",
         limitations=(
+            (f"reproduced {support} time(s) by this engine: the chain is proven on the "
+             f"targets in the corpus, not on this one; both fingerprints must appear "
+             f"before it applies")
+            if origin == "executed" else
             (f"observed in {support} public document(s): they name both classes, which "
              f"is evidence the two chain in practice -- not that this target chains "
              f"them; both fingerprints must appear before it applies")
