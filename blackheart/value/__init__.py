@@ -433,6 +433,11 @@ class ValueAccount:
     bounded_values: bool = False
     reverted_steps: int = 0
     financial_impact_established: bool = False
+    #: The attacker's gain is unbacked value creation on a contract *other than*
+    #: the one whose invariant broke -- a token minted to fund a donation into a
+    #: different vault. The break is a DoS lead, not a theft (the DVDF false
+    #: positive). A mint on the invariant's own contract is a real mint bug.
+    unbacked_value_creation: bool = False
     tracked: bool = False
     field_kinds: dict[str, str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
@@ -460,6 +465,7 @@ class ValueAccount:
             "bounded_values": self.bounded_values,
             "reverted_steps": self.reverted_steps,
             "financial_impact_established": self.financial_impact_established,
+            "unbacked_value_creation": self.unbacked_value_creation,
             "tracked": self.tracked,
             "field_kinds": self.field_kinds,
             "notes": self.notes,
@@ -674,6 +680,27 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
     acct.financial_impact_established = bool(
         acct.attacker_profit > 0 or acct.victim_loss > 0 or acct.protocol_loss > 0
         or acct.unbacked_liability > 0)
+    # A gain from minting is a real impact only when the mint is on the contract
+    # whose invariant broke (a real mint bug). A mint on a *different* contract --
+    # a token minted to fund a donation into another vault -- is a test artifact:
+    # the invariant break is a DoS lead, not a theft. The DVDF false positive was
+    # exactly this shape.
+    contracts = set(getattr(target, "targets", {}) or {})
+    inv_contract = invariant_id.split(":", 1)[0] if ":" in invariant_id else ""
+    acct.unbacked_value_creation = bool(
+        acct.attacker_profit > 0 and acct.value_created > 0
+        and acct.victim_loss == 0 and acct.protocol_loss == 0
+        and acct.unbacked_liability == 0
+        and inv_contract in contracts
+        and any(str(getattr(s, "action", "")).endswith(".mint")
+                and str(getattr(s, "action", "")).rsplit(".", 1)[0] != inv_contract
+                for s in sequence))
+    if acct.unbacked_value_creation:
+        acct.notes.append(
+            "attacker gain is a mint on a different contract than the broken "
+            "invariant (unbacked value creation); the invariant break is a DoS "
+            "lead, not a demonstrated theft -- verify the mint is unprivileged "
+            "in production")
     if acct.value_created > 0 and not acct.financial_impact_established:
         acct.notes.append("summed value fields grew but no party was shown to gain or "
                           "lose; treat the conservation residual as a lead, not impact")

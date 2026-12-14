@@ -121,6 +121,36 @@ def test_analyse_reports_a_fabrication_free_account():
     assert not acct.financial_impact_established
 
 
+def test_a_cross_contract_mint_is_unbacked_value_creation():
+    """The DVDF false positive: the attacker mints a *token* to donate it.
+
+    The mint is on a contract other than the one whose invariant broke, so the
+    "gain" is unbacked value creation -- a DoS lead, not a demonstrated theft.
+    """
+    def mint(state, op, actor, params):
+        state["balances"]["attacker"] += 100
+        state["totalSupply"] += 100
+
+    t = _DictTarget({"balances": {"attacker": 0, "victim": 0}, "totalSupply": 0}, mint)
+    t.targets = {"Vault": None}
+    acct = analyse(t, [_step("Token.mint")], "Vault:erc4626:nonzero-shares")
+    assert acct.unbacked_value_creation is True
+    assert acct.financial_impact_established  # the state still changed
+    assert any("unbacked" in n for n in acct.notes)
+
+
+def test_a_same_contract_mint_is_a_real_impact():
+    """A public mint on the contract whose invariant broke is a real mint bug."""
+    def mint(state, op, actor, params):
+        state["balances"]["attacker"] += 100
+        state["totalSupply"] += 100
+
+    t = _DictTarget({"balances": {"attacker": 0, "victim": 0}, "totalSupply": 0}, mint)
+    acct = analyse(t, [_step("mint")], "conservation:balance-totalSupply")
+    assert acct.unbacked_value_creation is False
+    assert acct.financial_impact_established
+
+
 # --------------------------------------------------------------------------- #
 # Universality across the real executable targets (regression guard)
 # --------------------------------------------------------------------------- #

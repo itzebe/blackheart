@@ -118,6 +118,25 @@ def test_a_candidate_scoring_65_can_be_submission_ready():
     assert out.blockers == []
 
 
+def test_an_unbacked_gain_is_not_submission_ready():
+    """The DVDF false positive: the attacker *mints* the tokens it "gains".
+
+    ``unbacked_value_creation=True`` -- the priced witness is unbacked value
+    creation, not a transfer from a victim -- so the gate refuses it however clean
+    every other field is.
+    """
+    out = gate_candidate(_record(unbacked_value_creation=True))
+    assert out.disposition == Disposition.VALID_NOT_PAYABLE
+    assert out.submission_ready is False
+    assert any("no demonstrated financial impact" in b for b in out.blockers)
+
+
+def test_a_record_without_the_economic_field_is_unchanged():
+    """``None`` (not recorded, e.g. a manual record) does not trip the guard."""
+    out = gate_candidate(_record())
+    assert out.disposition == Disposition.SUBMISSION_READY
+
+
 def test_a_candidate_scoring_95_is_rejected_when_the_policy_excludes_the_class():
     out = gate_candidate(_record(research_score=95, vulnerability_class="self-xss"))
     assert out.disposition == Disposition.VALID_NOT_PAYABLE

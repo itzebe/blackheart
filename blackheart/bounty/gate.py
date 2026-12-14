@@ -291,6 +291,12 @@ class CandidateRecord:
     reward_conditions: str = ""
     # ---- Gate B: technical validation ----
     demonstrated_impact: str = ""
+    #: The priced witness's own answer to "is the attacker's gain unbacked value
+    #: creation (a mint)?". ``None`` = not recorded (a manual record: not
+    #: enforced); ``True`` = the "gain" is minted, not a transfer from a victim --
+    #: the gate refuses it. A bare state change (an unguarded ``setOwner``) is a
+    #: real authorization finding, not unbacked value creation, and is not refused.
+    unbacked_value_creation: Optional[bool] = None
     attacker_prerequisites: list[str] = field(default_factory=list)
     reproduction_status: str = ""
     evidence_refs: list[str] = field(default_factory=list)
@@ -470,6 +476,20 @@ def gate(record: CandidateRecord) -> GateOutcome:
     if status == _INFORMATIONAL:
         out.disposition = Disposition.INFORMATIONAL
         out.reasons.append("informational observation without a qualifying impact")
+        return out
+
+    # The priced witness's "gain" is unbacked value creation (a mint), not a
+    # transfer from a victim: the attacker creates the tokens it gains. That is a
+    # lead, not a demonstrated financial impact -- a false Critical was reported off
+    # exactly this shape, so the gate refuses it. A bare state change (an unguarded
+    # setOwner) is a real authorization finding and is NOT refused here.
+    if record.unbacked_value_creation is True:
+        out.disposition = Disposition.VALID_NOT_PAYABLE
+        out.blockers.append(
+            "no demonstrated financial impact: the priced witness is unbacked "
+            "value creation (minting), not a transfer from a victim; verify the "
+            "impact and that the mint is an unprivileged capability in production "
+            "before submitting")
         return out
 
     # An impact that provably cannot qualify under the published rules disqualifies
