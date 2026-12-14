@@ -201,12 +201,21 @@ def _solidity_claims(report) -> list[Verdict]:
                     )
                 )
 
-            # Loop termination.
+            # Loop termination. A loop over a parameter array is paid for by the
+            # caller's own transaction, not a persistent DoS; only a loop whose
+            # bound is a storage array the attacker can grow, or an unbounded
+            # loop, is a claim -- otherwise every ordinary loop would make the
+            # belief ledger UNTESTED and block an otherwise modelled target.
             loop = _first_line(func.body, r"\b(while|for)\s*\(")
-            if loop:
-                unbounded = re.search(r"while\s*\(\s*true\s*\)", func.body) or re.search(
-                    r"for\s*\([^;]*;[^;]*;\s*[^)]*\.push\(", func.body
-                )
+            unbounded = re.search(r"while\s*\(\s*true\s*\)", func.body) or re.search(
+                r"for\s*\([^;]*;[^;]*;\s*[^)]*\.push\(", func.body
+            )
+            _m = re.search(r"for\s*\([^;]*;([^;]*);", func.body or "")
+            storage_bound = bool(_m) and any(
+                re.search(rf"\b{re.escape(v)}\b", _m.group(1))
+                for v in (getattr(contract, "state_vars", ()) or ())
+            )
+            if loop and (unbounded or storage_bound):
                 verdicts.append(
                     Verdict(
                         claim=Claim(
