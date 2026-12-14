@@ -696,6 +696,34 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
                 and str(getattr(s, "action", "")).rsplit(".", 1)[0] != inv_contract
                 for s in sequence))
     if acct.unbacked_value_creation:
+        # Measurement, not just a heuristic: drop the cross-contract mint and
+        # re-run. If the invariant no longer breaks, the witness depended on
+        # minting the asset (a test artifact). If it still breaks, the mint was
+        # incidental and the impact stands.
+        invs = getattr(target, "invariants", None)
+        inv = next((i for i in (invs() if invs else [])
+                    if getattr(i, "inv_id", "") == invariant_id), None)
+        if inv is not None:
+            replay = target.reset()
+            for s in sequence:
+                action = str(getattr(s, "action", ""))
+                if (action.endswith(".mint")
+                        and action.rsplit(".", 1)[0] != inv_contract):
+                    continue
+                try:
+                    target.step(replay, s.action, s.actor, dict(s.params))
+                except Exception:  # noqa: BLE001
+                    pass
+            still = inv.evaluate(replay)
+            if still is False:
+                acct.unbacked_value_creation = False
+                acct.notes.append(
+                    "the invariant still breaks without the cross-contract mint; "
+                    "the mint was incidental, so the impact stands")
+            elif still is True:
+                acct.notes.append(
+                    "the invariant does not break without the cross-contract "
+                    "mint; the witness depended on minting the asset")
         acct.notes.append(
             "attacker gain is a mint on a different contract than the broken "
             "invariant (unbacked value creation); the invariant break is a DoS "
