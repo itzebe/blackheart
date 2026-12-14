@@ -35,7 +35,7 @@ _GUARD_MODIFIERS = ("onlyowner", "onlyadmin", "onlyrole", "onlygovernance",
                     "auth", "authorized", "requiresauth")
 _BARE_CALL = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _TUPLE_CALL = re.compile(
-    r"^\(([^)]*)\)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
+    r"^\(([^)]*)\)\s*=\s*([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{([^{}]*)\})?\s*\((.*)\)$", re.S)
 
 
@@ -84,6 +84,11 @@ class Flow:
     guard: str = ""
     interprocedural: bool = False
     reachable: bool = True
+    #: The call target was validated against a whitelist (``X.contains(target)``)
+    #: before the call, so this is a whitelisted-router call, not an
+    #: attacker-chosen arbitrary call. Kept separate from ``guarded`` (caller
+    #: auth) so a target constraint never reads as a caller-authorization guard.
+    target_validated: bool = False
 
     @property
     def unprivileged(self) -> bool:
@@ -98,6 +103,7 @@ class Flow:
             "path": list(self.path), "guarded": self.guarded,
             "guard": self.guard, "unprivileged": self.unprivileged,
             "reachable": self.reachable, "interprocedural": self.interprocedural,
+            "target_validated": self.target_validated,
         }
 
 
@@ -256,10 +262,15 @@ class _Analyser:
         self.flows: list[Flow] = []
         self.calls: list[dict] = []
         self.unsupported: list[str] = []
+        #: Identifiers validated by a membership check (``X.contains(Y)``), so a
+        #: call whose target is one of these is a whitelisted-router call, not an
+        #: attacker-chosen arbitrary call.
+        self.validated: set[str] = set()
         self.return_taint = CLEAN
         self.guard = ""
-        self.guarded = any(m.lower().replace("_", "") in _GUARD_MODIFIERS
-                           for m in function.modifiers)
+        self.guarded = (any(m.lower().replace("_", "") in _GUARD_MODIFIERS
+                            for m in function.modifiers)
+                        or self._modifier_guarded(function.modifiers))
 
     def _define(self, name: str, taint: Taint, uses: Iterable[str],
                 line: int, text: str) -> SSAValue:
@@ -271,13 +282,15 @@ class _Analyser:
         return value
 
     def _flow(self, taint: Taint, sink: str, kind: str, line: int,
-              snippet: str, expression: str) -> None:
+              snippet: str, expression: str,
+              target_validated: bool = False) -> None:
         if taint.tainted:
             self.flows.append(Flow(
                 taint.label(), sink, kind, self.contract.name, self.function.name,
                 line, snippet.strip(), expression.strip(),
                 taint.path or (taint.label(),), self.guarded, self.guard,
-                reachable=self.function.externally_callable))
+                reachable=self.function.externally_callable,
+                target_validated=target_validated))
 
     def _call(self, receiver: str, op: str, args_text: str, line: int,
               snippet: str, assign_to: str = "", options_text: str = "") -> None:
@@ -309,7 +322,8 @@ class _Analyser:
                            "arg_taint": arg_taint.label()})
         if op in _CALL_SINKS:
             self._flow(arg_taint, target, _sink_kind(op, receiver), line,
-                       snippet, args_text)
+                       snippet, args_text,
+                       target_validated=bool(receiver) and receiver in self.validated)
         if assign_to:
             self._define(assign_to, Taint({f"external_return:{target}"},
                                           (f"external_return:{target}",)),
@@ -330,19 +344,19 @@ class _Analyser:
             return
         if stmt.startswith(("emit ", "//", "/*")):
             return
-        match = _REQUIRE_RE.match(stmt) or _IF_REVERT_RE.match(stmt)
+        require_match = _REQUIRE_RE.match(stmt)
+        revert_match = None if require_match else _IF_REVERT_RE.match(stmt)
+        match = require_match or revert_match
         if match:
+            condition_text = match.group(1)
+            self._record_validated(condition_text)
             try:
-                expr = parse_expression(_first_arg(match.group(1)))
+                expr = parse_expression(_first_arg(condition_text))
             except ValueError:
                 self.unsupported.append(stmt)
                 return
             self.guard = _render(expr)
-            lowered = self.guard.replace(" ", "")
-            if any(token in lowered for token in (
-                    "msg.sender==owner", "msg.sender==admin", "owner==msg.sender",
-                    "admin==msg.sender", "msg.sender==governance",
-                    "hasrole(", "onlyowner", "onlyadmin")):
+            if self._is_caller_guard(condition_text, negated=revert_match is not None):
                 self.guarded = True
             return
         match = _TUPLE_CALL.match(stmt)
@@ -428,12 +442,113 @@ class _Analyser:
             return
         self.unsupported.append(stmt)
 
+    @staticmethod
+    def _is_caller_guard(condition_text: str, *, negated: bool) -> bool:
+        """True when a require/if-revert condition restricts the caller.
+
+        ``require(cond)`` proceeds when ``cond`` holds; ``if (cond) revert``
+        proceeds when ``cond`` does not, so the inclusion direction flips
+        between the two forms. ``require(msg.sender == X)`` and
+        ``if (msg.sender != X) revert`` both mean "only X" (a guard); the
+        opposite forms mean "anyone except X" and are NOT a guard -- marking
+        those guarded would hide an attacker-reachable flow.
+        """
+        lowered = condition_text.replace(" ", "").lower()
+        if negated:
+            inclusion = ("msg.sender!=", "!=msg.sender", "tx.origin!=",
+                         "!=tx.origin", "!hasrole(")
+        else:
+            inclusion = ("msg.sender==", "==msg.sender", "tx.origin==", "==tx.origin")
+            if "hasrole(" in lowered and "!hasrole(" not in lowered:
+                return True
+        if any(token in lowered for token in inclusion):
+            return True
+        return any(token in lowered for token in
+                   ("onlyowner", "onlyadmin", "onlyrole", "onlygovernance"))
+
+    def _record_validated(self, condition_text: str) -> None:
+        """Record identifiers checked by a membership guard ``X.contains(Y)``.
+
+        A call whose target is such a ``Y`` is constrained to the whitelist, so
+        it is a whitelisted-router call, not an attacker-chosen arbitrary call.
+        """
+        for match in re.finditer(r"\.\s*contains\s*\(\s*([A-Za-z_][\w.]*)\s*\)",
+                                 condition_text):
+            self.validated.add(match.group(1))
+
+    def _modifier_guarded(self, modifiers: tuple[str, ...]) -> bool:
+        """True when a function modifier's body is itself a caller guard.
+
+        ``onlyOperator`` is often a custom modifier whose body is
+        ``if (msg.sender != operator) revert();``. Its name is not in
+        _GUARD_MODIFIERS, so resolve the declared body and apply the same
+        if-revert/require rule instead of assuming every custom modifier is
+        unguarded (which would report a guarded function as attacker-reachable).
+        """
+        bodies = dict(self.contract.modifier_bodies)
+        for modifier in modifiers:
+            name = modifier.split("(", 1)[0].strip()
+            body = bodies.get(name)
+            if not body:
+                continue
+            for item in _parse_statements(body):
+                if item[0] == "simple":
+                    match = _REQUIRE_RE.match(item[1])
+                    if match and self._is_caller_guard(match.group(1), negated=False):
+                        return True
+                elif (item[0] == "if" and not item[3].strip()
+                      and item[2].strip().startswith("revert")
+                      and self._is_caller_guard(item[1], negated=True)):
+                    return True
+        return False
+
     def _block(self, text: str) -> None:
         for item in _parse_statements(text):
-            if item[0] == "simple":
+            kind = item[0]
+            if kind == "simple":
                 self._simple(item[1], _line_for(self.function, item[1]))
                 continue
+            if kind == "unchecked":
+                # `unchecked` changes arithmetic wrapping, not taint flow.
+                self._block(item[1])
+                continue
+            if kind == "try":
+                # The try call may revert; taint flows through the success body
+                # and every catch body. Each branch starts from the pre-try
+                # state and the branches are merged. The try call expression
+                # itself is not evaluated (a declared blind spot).
+                _, _call_text, try_body, catch_bodies = item
+                before, before_state = dict(self.env), dict(self.state)
+                branches = []
+                self._block(try_body)
+                branches.append((dict(self.env), dict(self.state)))
+                for catch_body in catch_bodies:
+                    self.env, self.state = dict(before), dict(before_state)
+                    self._block(catch_body)
+                    branches.append((dict(self.env), dict(self.state)))
+                self._merge_branches(branches, before, before_state, CLEAN)
+                continue
+            if kind != "if":
+                self.unsupported.append(f"{kind} block")
+                continue
             _, condition_text, then_text, else_text = item
+            if not else_text.strip() and then_text.strip().startswith("revert"):
+                # `if (cond) revert` with no else is a guard: the function
+                # proceeds only when `!cond`, so `if (msg.sender != X) revert`
+                # is a caller-authorization guard. _block splits the `if`
+                # before _simple can see it, so register it here with the
+                # if-revert direction (the rule _simple applies to a whole
+                # `if (cond) revert` statement).
+                self._record_validated(condition_text)
+                try:
+                    expr = parse_expression(_first_arg(condition_text))
+                except ValueError:
+                    self.unsupported.append(f"if ({condition_text}) revert")
+                    continue
+                self.guard = _render(expr)
+                if self._is_caller_guard(condition_text, negated=True):
+                    self.guarded = True
+                continue
             try:
                 condition = parse_expression(_first_arg(condition_text))
             except ValueError:
@@ -442,28 +557,39 @@ class _Analyser:
             cond_taint = _expr_taint(condition, self.env, self.state, self.sources)
             before, before_state = dict(self.env), dict(self.state)
             self._block(then_text)
-            then_env, then_state = self.env, self.state
+            then_env, then_state = dict(self.env), dict(self.state)
             self.env, self.state = dict(before), dict(before_state)
             self._block(else_text)
-            else_env, else_state = self.env, self.state
-            merged: dict[str, SSAValue] = {}
-            for name in set(before) | set(then_env) | set(else_env):
-                left = then_env.get(name, before.get(name))
-                right = else_env.get(name, before.get(name))
-                if left is None:
-                    left = right
-                if right is None:
-                    right = left
-                if left is None or right is None:
-                    continue
-                uses = tuple(dict.fromkeys(left.uses + right.uses))
-                merged[name] = self._define(
-                    name, left.taint.merge(right.taint).merge(cond_taint),
-                    uses, left.line, f"phi({name})")
-            self.env = merged or self.env
-            for name in set(before_state) | set(then_state) | set(else_state):
-                self.state[name] = then_state.get(name, CLEAN).merge(
-                    else_state.get(name, CLEAN))
+            else_env, else_state = dict(self.env), dict(self.state)
+            self._merge_branches([(then_env, then_state), (else_env, else_state)],
+                                 before, before_state, cond_taint)
+
+    def _merge_branches(self, branches, before, before_state, cond_taint) -> None:
+        names = set(before)
+        for env, _ in branches:
+            names |= set(env)
+        merged: dict[str, SSAValue] = {}
+        for name in names:
+            vals = [env.get(name, before.get(name)) for env, _ in branches]
+            vals = [v for v in vals if v is not None]
+            if not vals:
+                continue
+            taint = vals[0].taint
+            uses: tuple[str, ...] = ()
+            for v in vals:
+                taint = taint.merge(v.taint)
+                uses = tuple(dict.fromkeys(uses + v.uses))
+            merged[name] = self._define(
+                name, taint.merge(cond_taint), uses, vals[0].line, f"phi({name})")
+        self.env = merged or self.env
+        state_names = set(before_state)
+        for _, st in branches:
+            state_names |= set(st)
+        for name in state_names:
+            acc = before_state.get(name, CLEAN)
+            for _, st in branches:
+                acc = acc.merge(st.get(name, CLEAN))
+            self.state[name] = acc
 
     def run(self) -> _Summary:
         self._block(self.function.body or "")
@@ -544,7 +670,8 @@ def analyse_source(files: dict[str, str], *, contract_name: str = "",
                         (f"{contract.name}.{function.name}", *flow.path),
                         flow.guarded or summary.guarded,
                         flow.guard or (self_guard(summary)), True,
-                        function.externally_callable or flow.reachable))
+                        function.externally_callable or flow.reachable,
+                        target_validated=flow.target_validated))
     unique: dict[tuple, Flow] = {}
     for flow in result.flows:
         unique[(flow.contract, flow.function, flow.line, flow.sink, flow.source,
