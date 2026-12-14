@@ -417,6 +417,12 @@ def _coverage_for_contract(
         base_surface = tree.get(base)
         if base_surface is not None:
             getters.update(base_surface.state_vars)
+    # The contract's own inheritance closure first: a modifier declared in a
+    # base (``onlyOwner`` from ``OwnableUpgradeable``) or an authority the
+    # subclass overrides (``_authorizeUpgrade``) resolves there, and that is the
+    # code the deployed contract actually runs.
+    contexts = ([_inheritance_closure(contract, tree)] if tree else []) + \
+        (_derived_contexts(contract, tree) if tree else [])
 
     for func in contract.functions:
         model = op_models.get(func.name)
@@ -450,13 +456,23 @@ def _coverage_for_contract(
             elif model is None:
                 status, reason = UNMODELLED, "no executable operation was synthesized"
             elif not model.modelled:
-                guard_slot = _guarded_unreachable(model, contract, func)
-                if guard_slot is not None:
-                    reachable = False
-                    status, reason = UNREACHABLE, (
-                        f"direct `msg.sender == {guard_slot}` guard that no reachable "
-                        "function can satisfy; the unmodelled body is unreachable for "
-                        "an unprivileged actor")
+                guard = _guarded_unreachable(model, contract, func, contexts)
+                if guard is not None:
+                    slot, where, blocker = guard
+                    if not blocker:
+                        reachable = False
+                        status, reason = UNREACHABLE, (
+                            f"`msg.sender == {slot}` guard"
+                            + (f", declared in {where} where the code runs"
+                               if where else "")
+                            + " that no reachable function can satisfy; the "
+                            "unmodelled body is unreachable for an unprivileged actor")
+                    else:
+                        status, reason = UNMODELLED, (
+                            f"`msg.sender == {slot}` guard does not exclude an "
+                            f"unprivileged actor: {blocker} writes `{slot}` without "
+                            "one, so the guard depends on a state the model cannot "
+                            "assume")
                 else:
                     status, reason = UNMODELLED, "the statement parser rejected at least one statement"
             else:
@@ -470,15 +486,22 @@ def _coverage_for_contract(
                 status = MODELLED
                 reason = ("internal helper is modelled and inlined at its call "
                           "point by the synthesizer")
-            elif _internal_only_guarded_callers(func, contract, op_models):
+            elif _internal_only_guarded_callers(func, contract, op_models, contexts):
                 reachable = False
                 status, reason = UNREACHABLE, (
                     "internal helper reachable only through attacker-excluding "
                     "guarded callers; out of reach for an unprivileged actor")
             else:
                 status = UNMODELLED
+                caller_blocker = _caller_guard_blocker(
+                    func, contract, op_models, contexts)
                 reason = ("internal function is reachable but is not an operation in "
                           "the model alphabet; its body is not simulated")
+                if caller_blocker:
+                    reason += (f" (its caller's `msg.sender == {caller_blocker[0]}` "
+                               "guard does not exclude an unprivileged actor: "
+                               f"{caller_blocker[1]} writes "
+                               f"`{caller_blocker[0]}` without one)")
         else:
             status = UNREACHABLE
             reason = ("internal/private function is not called by any externally "
@@ -518,8 +541,16 @@ def _coverage_for_contract(
                     path=contract.path,
                     line=_statement_line(func, statement),
                     statement=statement,
-                    status=(MODELLED if not func.state_changing else UNMODELLED),
-                    reason=("read-only statement: it cannot change state"
+                    # A statement inherits its function's reachability: a guard
+                    # that excludes every unprivileged actor excludes the
+                    # statement too, so it is not a gap in the search.
+                    status=(UNREACHABLE if not reachable
+                            else MODELLED if not func.state_changing
+                            else UNMODELLED),
+                    reason=(f"inside {func.name!r}, which is out of reach for an "
+                            "unprivileged actor"
+                            if not reachable
+                            else "read-only statement: it cannot change state"
                             if not func.state_changing
                             else "statement outside the modelled subset"),
                 ))
@@ -718,24 +749,33 @@ def _slot_from_body(body: str, contract: Any, depth: int) -> "str | None":
     if depth <= 0 or not body:
         return None
     ident = r"([A-Za-z_]\w*(?:\s*\(\s*\))?)"
-    for m in re.finditer(rf"require\s*\(\s*msg\.sender\s*==\s*{ident}", body):
-        slot = _resolve_expr(m.group(1), contract, depth)
-        if slot:
-            return slot
-    for m in re.finditer(rf"require\s*\(\s*{ident}\s*==\s*msg\.sender", body):
-        slot = _resolve_expr(m.group(1), contract, depth)
-        if slot:
-            return slot
-    # A whole-statement call to an internal function that is itself guarded
+    # ``msg.sender`` and OpenZeppelin v5's ``_msgSender()`` are the same actor;
+    # ``require(x == s)`` and ``if (x != s) revert`` are the same check.
+    sender = r"(?:msg\.sender|_msgSender\s*\(\s*\))"
+    for pattern in (
+        rf"require\s*\(\s*{sender}\s*==\s*{ident}",
+        rf"require\s*\(\s*{ident}\s*==\s*{sender}",
+        rf"if\s*\(\s*{sender}\s*!=\s*{ident}\s*\)",
+        rf"if\s*\(\s*{ident}\s*!=\s*{sender}\s*\)",
+    ):
+        for m in re.finditer(pattern, body):
+            slot = _resolve_expr(m.group(1), contract, depth)
+            if slot:
+                return slot
+    # A call to an internal function that is itself guarded
     # (``_authorizeUpgrade(impl);`` with ``onlyOwner``) makes the caller guarded:
     # the callee reverts for a non-owner, so the caller reverts before any effect.
-    # Conservative: only a top-level ``name(args);`` counts (a call inside an
-    # ``if`` is not on its own line), arguments must be simple (no nested call,
-    # which could revert for an unrelated reason), and a body with ``try``/
-    # ``catch`` is skipped because a caught revert is not a guard.
+    # Only the *first* statement counts, because the guard must dominate the
+    # body: a state write before it is attacker-reachable, and crediting the
+    # call there would call an open function unreachable. Arguments must be
+    # simple (no nested call, which could revert for an unrelated reason), and a
+    # body with ``try``/``catch`` is skipped because a caught revert is not a guard.
     if "try" not in body and "catch" not in body:
-        for m in re.finditer(r"^\s*([A-Za-z_]\w*)\s*\((?:[^()]|\([^()]*\))*\)\s*;", body, re.M):
-            f = next((f for f in contract.functions if f.name == m.group(1)), None)
+        first = re.match(r"\s*([A-Za-z_]\w*)\s*\((?:[^()]|\([^()]*\))*\)\s*;",
+                         body)
+        if first is not None:
+            f = next((f for f in contract.functions if f.name == first.group(1)),
+                     None)
             if f is not None:
                 slot = _func_guard_slot(f, contract, depth - 1)
                 if slot:
@@ -773,7 +813,72 @@ def _guard_slot(model: Any, contract: Any, func: Any, depth: int = 4) -> "str | 
             slot = _slot_from_body(f.body or "", contract, depth)
             if slot:
                 return slot
+    return _body_guard_slot(func, contract, depth)
+
+
+#: A call in an *unmodelled* body: the model has no calls to follow, so the
+#: guard is looked for in the body text instead (``_authorizeUpgrade(x);``).
+_BODY_CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+
+#: A state write, used to prove the guarded call dominates the body: a write
+#: before the guard would be attacker-reachable and defeats the exclusion.
+_BODY_WRITE = re.compile(
+    r"\b[A-Za-z_]\w*(?:\s*\[[^\]]*\])?(?:\s*\.\s*[A-Za-z_]\w*)?\s*"
+    r"(?:\+|-|\*|/|%|\||&|\^)?=(?!=)")
+
+_KEYWORDS = frozenset({
+    "if", "for", "while", "return", "require", "assert", "revert", "emit",
+    "new", "delete", "assembly", "unchecked", "function", "else", "try",
+    "catch", "abi", "type", "this", "super", "msg", "block", "tx", "payable",
+})
+
+
+def _body_guard_slot(func: Any, contract: Any, depth: int = 4) -> "str | None":
+    """The slot an *unmodelled* body's own internal call guards on.
+
+    ``UUPSUpgradeable.upgradeToAndCall`` is guarded by ``onlyProxy`` and its
+    authority lives in ``_authorizeUpgrade`` -- an internal function the
+    subclass overrides with ``onlyOwner``. The body cannot be modelled (it ends
+    in a delegatecall to code that does not exist yet), so the model has no
+    calls to follow and the function was reported as an attacker-reachable gap
+    even though every path runs the owner check first.
+
+    Sound because the guarded call must *dominate* the body: a state write
+    before it would be attacker-reachable, and such a body is left a gap.
+    """
+    if depth <= 0:
+        return None
+    body = func.body or ""
+    if "try" in body or "catch" in body:
+        # A caught revert is not a guard: the call must propagate.
+        return None
+    for match in _BODY_CALL.finditer(body):
+        name = match.group(1)
+        if name in _KEYWORDS:
+            continue
+        callee = next((f for f in contract.functions
+                       if f.name == name and f is not func), None)
+        if callee is None:
+            continue
+        slot = _func_guard_slot(callee, contract, depth - 1)
+        if not slot:
+            continue
+        prefix = body[:match.start()]
+        # The guard must *dominate*: nothing but the opening brace may precede
+        # it, and no state write may. A conditional or late call guards only
+        # some paths, so the body stays a reachable gap.
+        if prefix.strip(" \t\r\n{"):
+            return None
+        if _BODY_WRITE.search(prefix):
+            return None
+        return slot
     return None
+
+
+def _function_guard_slot(func: Any, contract: Any) -> "str | None":
+    """The slot a function is guarded on, by modifier, body, or body call."""
+    return (_func_guard_slot(func, contract)
+            or _body_guard_slot(func, contract))
 
 
 def _only_guarded_callers(func: Any, contract: Any, slot: str) -> bool:
@@ -789,10 +894,11 @@ def _only_guarded_callers(func: Any, contract: Any, slot: str) -> bool:
                if f is not func and not f.is_constructor and func.name in (f.body or "")]
     if not callers:
         return False
-    return all(_func_guard_slot(c, contract) == slot for c in callers)
+    return all(_function_guard_slot(c, contract) == slot for c in callers)
 
 
-def _internal_only_guarded_callers(func: Any, contract: Any, op_models: Any) -> bool:
+def _internal_only_guarded_callers(func: Any, contract: Any, op_models: Any,
+                                   contexts: "tuple[Any, ...] | list[Any]" = ()) -> bool:
     """True if every caller of an internal function is an attacker-excluding
     guarded *external* (so an unprivileged actor cannot reach it).
 
@@ -806,12 +912,142 @@ def _internal_only_guarded_callers(func: Any, contract: Any, op_models: Any) -> 
     for c in callers:
         if not c.externally_callable:
             return False
-        if _guarded_unreachable(op_models.get(c.name), contract, c) is None:
-            return False
+        guard = _guarded_unreachable(op_models.get(c.name), contract, c, contexts)
+        if guard is None or guard[2]:
+            return False  # unguarded, or the guard is defeated by another writer
     return True
 
 
-def _guarded_unreachable(model: Any, contract: Any, func: Any) -> "str | None":
+def _inheritance_closure(contract: Any, tree: Mapping[str, Any]) -> Any:
+    """``contract`` with every base's functions, state and modifiers merged.
+
+    The derived declaration wins: its override of ``_authorizeUpgrade`` is the
+    one the runtime runs, and the base's copy is the same code read in a context
+    that cannot resolve a modifier declared in a *sibling* base.
+    """
+    functions: dict[str, Any] = {}
+    state: list[str] = []
+    modifiers: dict[str, str] = {}
+    pending, seen = [contract], set()
+    while pending:
+        surface = pending.pop(0)
+        if surface is None or surface.name in seen:
+            continue
+        seen.add(surface.name)
+        for func in surface.functions:
+            functions.setdefault(func.name, func)
+        for name in surface.state_vars:
+            if name not in state:
+                state.append(name)
+        for name, body in surface.modifier_bodies:
+            modifiers.setdefault(name, body)
+        pending.extend(tree.get(base) for base in (surface.bases or ()))
+    return replace(contract, functions=tuple(functions.values()),
+                   state_vars=tuple(state),
+                   modifier_bodies=tuple(modifiers.items()))
+
+
+def _derived_contexts(contract: Any, tree: Mapping[str, Any]) -> list[Any]:
+    """Concrete contracts that inherit ``contract``, with their closure merged.
+
+    A base is composed because a derived contract inherits it, and the guard a
+    base cannot resolve may be declared one sibling away in the derived
+    contract's closure. Measuring the base alone reported ``upgradeToAndCall``
+    as an attacker-reachable gap on every UUPS contract.
+    """
+    contexts = []
+    for surface in tree.values():
+        if surface.name == contract.name or contract.name not in (surface.bases or ()):
+            continue
+        if getattr(surface, "kind", "") not in ("", "contract"):
+            continue
+        merged = _inheritance_closure(surface, tree)
+        if contract.name in {base for base in (surface.bases or ())}:
+            contexts.append(merged)
+    return contexts
+
+
+def _may_write_slot(body: str, slot: str) -> bool:
+    """True when an unparsed region could write ``slot``.
+
+    A ``delegatecall`` runs arbitrary code at the caller's storage, so it can
+    write any slot. Inline ``assembly`` is only credited with a write to the
+    slot it *names*: ``Initializable.isConstructor`` reads
+    ``extcodesize(address())`` inside an assembly block, and treating that as a
+    write to every slot defeated every guard in the tree.
+    """
+    if "delegatecall" in body:
+        return True
+    return bool(re.search(r"\bassembly\b", body)
+                and re.search(rf"\b{re.escape(slot)}\b", body))
+
+
+def _slot_blocker(slot: str, contract: Any, func: Any) -> "str | None":
+    """The first function that can write ``slot`` without a sender guard.
+
+    Named rather than merely reported: the usual blocker is the one-shot
+    initializer (``__Ownable_init`` writes the owner from ``initialize``, which
+    is guarded by ``initializer``, not by an address), and an operator needs to
+    see that the exclusion rests on the deployment having initialized the
+    proxy.
+    """
+    import re
+
+    write_re = re.compile(rf"\b{re.escape(slot)}\s*(?:=|\+=|-=|\*=|/=|%=|\+\+|--)")
+    for other in contract.functions:
+        if other.is_constructor or other is func:
+            continue
+        body = other.body or ""
+        if not (write_re.search(body) or _may_write_slot(body, slot)):
+            continue
+        if _func_guard_slot(other, contract) == slot:
+            continue  # a writer guarded on the same slot is not attacker-callable
+        if not other.externally_callable and _only_guarded_callers(other, contract, slot):
+            continue  # an internal writer reached only through guarded callers
+        return _entry_point_for(other, contract)
+    return None
+
+
+def _entry_point_for(func: Any, contract: Any, depth: int = 2) -> str:
+    """The externally callable function that reaches ``func``, else its name.
+
+    The blocker is usually an internal writer (``_transferOwnership``) reached
+    from an entry point whose only guard is one-shot (``initialize``). Naming
+    the entry point is what the operator can act on.
+    """
+    if func.externally_callable or depth <= 0:
+        return func.name
+    for caller in contract.functions:
+        if caller is func or caller.is_constructor:
+            continue
+        if func.name in (caller.body or ""):
+            return _entry_point_for(caller, contract, depth - 1)
+    return func.name
+
+
+def _caller_guard_blocker(func: Any, contract: Any, op_models: Any,
+                          contexts: "tuple[Any, ...] | list[Any]" = ()
+                          ) -> "tuple[str, str] | None":
+    """The (slot, writer) that defeats the guard of a helper's callers.
+
+    A helper is unreachable only when every caller's guard excludes an
+    unprivileged actor. When one caller's guard is defeated, naming the writer
+    says what the exclusion would have rested on.
+    """
+    for caller in contract.functions:
+        if caller is func or caller.is_constructor or not caller.externally_callable:
+            continue
+        if func.name not in (caller.body or ""):
+            continue
+        guard = _guarded_unreachable(op_models.get(caller.name), contract, caller, contexts)
+        if guard is not None and guard[2]:
+            return guard[0], guard[2]
+    return None
+
+
+def _guarded_unreachable(model: Any, contract: Any, func: Any,
+                         contexts: "tuple[Any, ...] | list[Any]" = (),
+                         ) -> "tuple[str, str, str] | None":
     """The guard slot if a direct/indirect owner guard excludes every actor.
 
     Sound because the condition is *no attacker-reachable function can change the
@@ -819,25 +1055,20 @@ def _guarded_unreachable(model: Any, contract: Any, func: Any) -> "str | None":
     ``delegatecall``/``assembly``) must itself be guarded on the same slot, which
     an unprivileged caller cannot satisfy. Otherwise the guard could be satisfied
     and the function stays a real (UNMODELLED) gap.
-    """
-    import re
 
+    ``contexts`` are concrete derived contracts' merged closures: a guard the
+    declaring base cannot resolve (a sibling base's ``onlyOwner``, an override
+    declared in the derived contract) is resolved there, which is where the code
+    actually runs.
+    """
     slot = _guard_slot(model, contract, func)
-    if slot is None:
-        return None
-    write_re = re.compile(rf"\b{re.escape(slot)}\s*(?:=|\+=|-=|\*=|/=|%=|\+\+|--)")
-    for other in contract.functions:
-        if other.is_constructor or other is func:
-            continue
-        body = other.body or ""
-        if not (write_re.search(body) or "delegatecall" in body or "assembly" in body):
-            continue
-        if _func_guard_slot(other, contract) == slot:
-            continue  # a writer guarded on the same slot is not attacker-callable
-        if not other.externally_callable and _only_guarded_callers(other, contract, slot):
-            continue  # an internal writer reached only through guarded callers
-        return None
-    return slot
+    if slot is not None:
+        return slot, "", _slot_blocker(slot, contract, func) or ""
+    for merged in contexts:
+        slot = _guard_slot(model, merged, func)
+        if slot is not None:
+            return slot, merged.name, _slot_blocker(slot, merged, func) or ""
+    return None
 
 
 def coverage_for_contract(contract: ContractSurface, report: Any,

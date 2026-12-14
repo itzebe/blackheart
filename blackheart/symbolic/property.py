@@ -17,6 +17,8 @@ deployment before it means anything.
 
 from __future__ import annotations
 
+import builtins
+
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -40,7 +42,7 @@ class PropertyResult:
     slot: int = -1
     expected: int = 0
 
-    @property
+    @builtins.property
     def violated(self) -> bool:
         return self.status == "VIOLATED"
 
@@ -174,7 +176,7 @@ class ReproductionResult:
     layer: str = "local-evm"
     fork: Optional[dict] = None
 
-    @property
+    @builtins.property
     def reproduced(self) -> bool:
         return self.status == "REPRODUCED"
 

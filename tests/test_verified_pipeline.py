@@ -165,7 +165,10 @@ def test_a_mismatching_recompilation_is_reported_not_hidden():
 
 def test_runtime_code_without_a_compiler_is_not_bound(monkeypatch):
     from blackheart.ingest import solc as solc_mod
-    monkeypatch.setattr(solc_mod, "find_compiler", lambda: None)
+    # A versioned compiler installed on the host would otherwise resolve and
+    # compile, so the "no compiler" premise is pinned at the resolution seam.
+    monkeypatch.setattr(solc_mod, "_resolve_compiler",
+                        lambda requested, entry_files: None)
     address = "0x6666666666666666666666666666666666666666"
     client = FakeClient({address.lower(): _bundle(address, VULNERABLE)})
     result = build_verified_model(1, address, client=client, runtime_code=b"\x01")

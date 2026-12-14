@@ -16,7 +16,7 @@ import sys
 
 from blackheart.assurance.certify import CertifyConfig, certify
 from blackheart.ingest.solidity import scan_source
-from blackheart.ingest.synthesize import interpret, synthesize
+from blackheart.ingest.synthesize import interpret, resolve_imports, synthesize
 
 VULNERABLE = """
 pragma solidity 0.8.20;
@@ -53,8 +53,8 @@ def _contract(src: str):
     return scan_source(src, "Bank.sol")[0]
 
 
-def _contracts(src: str):
-    return scan_source(src, "Bank.sol")
+def _contracts(src: str, path: str = "Bank.sol"):
+    return scan_source(src, path)
 
 
 def _certify(src: str, depth: int = 3):
@@ -130,6 +130,42 @@ def test_only_modifier_becomes_an_owner_guard():
     func = next(f for f in _contract(GUARDED).functions if f.name == "setOwner")
     model = interpret(func, "owner")
     assert model.guard_text and "msg.sender == owner" in model.guard_text[0]
+
+
+ROLE_GUARDED = """
+pragma solidity 0.8.20;
+contract Mapper {
+    bytes32 public constant MULTISIG_ROLE = keccak256("MULTISIG_ROLE");
+    uint256 public mapCounter;
+    function enableMapping(uint256 mapId) external onlyRole(MULTISIG_ROLE) {
+        mapCounter = mapId;
+    }
+}
+"""
+
+
+def test_a_bodyless_role_modifier_is_a_named_gap_not_an_invented_owner():
+    _, report = synthesize(_contract(ROLE_GUARDED))
+    assert "enableMapping" in report.unmodelled_ops
+    joined = " ".join(report.unmodelled_statements)
+    assert "onlyRole" in joined
+    assert "unknown identifier" not in joined
+    assert "msg.sender == owner" not in joined
+
+
+def test_a_bodyless_only_owner_modifier_guards_the_declared_owner_slot():
+    src = """
+pragma solidity 0.8.20;
+contract Vault is Ownable {
+    address public owner;
+    uint256 public total;
+    function setTotal(uint256 x) external onlyOwner { total = x; }
+}
+"""
+    func = next(f for f in _contract(src).functions if f.name == "setTotal")
+    model = interpret(func, "owner")
+    assert model.guard_text and "msg.sender == owner" in model.guard_text[0]
+    assert not model.unmodelled
 
 
 def test_parameter_domains_are_typed_not_blanket():
@@ -1746,7 +1782,13 @@ def test_a_library_qualified_name_inside_a_string_is_not_rewritten():
 
 
 def test_two_libraries_defining_the_same_name_keep_the_gap():
-    """An ambiguous helper is refused, never guessed at."""
+    """A bare call to two same-named helpers is refused, never guessed at.
+
+    A *qualified* call names its library, so ``Math.sqrt(a)`` resolves even
+    when ``Safe`` also defines ``sqrt`` -- see
+    ``test_a_qualified_call_names_its_library_and_resolves``. The extension
+    spelling carries no library name, so it stays a gap.
+    """
     src = """
 pragma solidity 0.8.20;
 library Math { function sqrt(uint256 y) internal pure returns (uint256) { return y; } }
@@ -1754,7 +1796,7 @@ library Safe { function sqrt(uint256 y) internal pure returns (uint256) { return
 contract Ambiguous {
     uint256 public x;
     uint256 public a;
-    function g() external { x = Math.sqrt(a); }
+    function g() external { x = a.sqrt(); }
 }
 """
     surfaces = {c.name: c for c in _contracts(src)}
@@ -2585,3 +2627,203 @@ def test_an_enum_member_from_a_base_of_a_base_is_folded():
     state = target.reset()
     assert target.step(state, "bump", "attacker", {})
     assert state["x"] == 2
+def test_a_qualified_call_names_its_library_and_resolves():
+    """``Math.sqrt(a)`` says which ``sqrt`` runs, so it is not a guess."""
+    src = """
+pragma solidity 0.8.20;
+library Math { function sqrt(uint256 y) internal pure returns (uint256) { return y + 1; } }
+library Safe { function sqrt(uint256 y) internal pure returns (uint256) { return y + 2; } }
+contract Qualified {
+    uint256 public x;
+    uint256 public a;
+    function g() external { x = Math.sqrt(a); }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Qualified"], registry=surfaces)
+    assert "g" in report.modelled_ops, report.unmodelled_ops
+    state = target.reset()
+    state["a"] = 10
+    assert target.step(state, "g", "attacker", {})
+    assert state["x"] == 11
+
+
+OVERLOADED_LIBRARY = """
+pragma solidity 0.8.20;
+library DecimalsConverter {
+    function to18(uint256 amount_, address token_) internal view returns (uint256) {
+        return amount_ * 10;
+    }
+    function to18(uint256 amount_, uint256 baseDecimals_) internal pure returns (uint256) {
+        return amount_ * 2;
+    }
+}
+contract Uses {
+    uint256 public out;
+    function convert(uint256 amount_, uint256 decimals_) external {
+        out = (amount_ + 1).to18(decimals_);
+    }
+}
+"""
+
+
+def test_an_overloaded_library_helper_is_resolved_by_the_argument_type():
+    """Two same-arity ``to18`` helpers must not erase the name.
+
+    A library that overloads a helper (one taking the token, one the decimals)
+    made the whole name ambiguous, so no body was merged and every
+    ``(x).to18(d)`` stayed a bare call to nothing -- 8 statements lost on one
+    real contract. The call site is typed: a ``uint256`` argument cannot be the
+    ``address`` parameter, so the decimals overload is the one that runs.
+    """
+    surfaces = {c.name: c for c in _contracts(OVERLOADED_LIBRARY)}
+    target, report = synthesize(surfaces["Uses"], registry=surfaces)
+    assert "convert" in report.modelled_ops, report.unmodelled_statements
+    state = target.reset()
+    assert target.step(state, "convert", "attacker", {"amount_": 4, "decimals_": 18})
+    assert state["out"] == 10  # (4 + 1) * 2, the decimals overload
+
+
+def test_an_overload_no_argument_can_type_stays_a_gap():
+    """A call the model cannot type picks no body; it never guesses one."""
+    src = OVERLOADED_LIBRARY.replace(
+        "out = (amount_ + 1).to18(decimals_);",
+        "out = (amount_ + 1).to18(unknown_);")
+    surfaces = {c.name: c for c in _contracts(src)}
+    _, report = synthesize(surfaces["Uses"], registry=surfaces)
+    assert "convert" not in report.modelled_ops
+
+
+STORAGE_ALIASES = """
+pragma solidity 0.8.20;
+contract Vault {
+    struct Pool { uint256 balance; }
+    mapping(uint256 => mapping(address => Pool)) public pools;
+    uint256 public total;
+    function credit(uint256 index, address who, uint256 amount) external {
+        mapping(address => Pool) storage byOwner = pools[index];
+        Pool storage pool = byOwner[who];
+        pool.balance += amount;
+        total += amount;
+    }
+}
+"""
+
+
+def test_a_storage_pointer_aliases_the_slot_it_names():
+    """``T storage p = m[k]`` is a reference, and an alias of an alias resolves.
+
+    Reading it as an array copy rejected ``address[] storage a = m[k]``, and
+    requiring the base to be a *state* name rejected ``p = m[k]`` followed by
+    ``d = p[addr]``, so a nested mapping was never writable through the pointer.
+    """
+    target, report = synthesize(_contract(STORAGE_ALIASES))
+    assert "credit" in report.modelled_ops, report.unmodelled_statements
+    state = target.reset()
+    assert target.step(state, "credit", "attacker",
+                       {"index": 1, "who": "0xabc", "amount": 7})
+    assert state["pools"][1]["0xabc"]["balance"] == 7
+    assert state["total"] == 7
+
+
+TYPE_MEMBER = """
+pragma solidity 0.8.20;
+interface IToken { function transfer(address, uint256) external returns (bool); }
+contract Registry {
+    address public consumer;
+    function setConsumer(address value_) external {
+        require(IERC165(value_).supportsInterface(type(IToken).interfaceId), "no");
+        consumer = value_;
+    }
+}
+"""
+
+
+def test_a_type_member_is_a_declared_input_not_a_refused_statement():
+    """``type(I).interfaceId`` is a constant the model cannot compute.
+
+    Refusing the statement lost every interface check -- four of them on one
+    real contract. A fixed zero would be a lie, so the value is a declared
+    input of its own width: every comparison stays satisfiable and no path is
+    hidden.
+    """
+    surfaces = {c.name: c for c in _contracts(TYPE_MEMBER)}
+    target, report = synthesize(surfaces["Registry"], registry=surfaces)
+    assert "setConsumer" in report.modelled_ops, report.unmodelled_statements
+    model = target.op_model("setConsumer")
+    key = next(p for p in model.opaques if "interfaceId" in p)
+    assert dict(model.opaque_domains)[key] == (0, 2 ** 32 - 1)
+
+
+GUARD_A = """
+pragma solidity 0.8.20;
+contract Guard {
+    modifier gated() { _unknown_helper(); _; }
+}
+"""
+
+GUARD_B = """
+pragma solidity 0.8.20;
+contract Guard {
+    modifier gated() { _; }
+}
+"""
+
+BASE_WITH_IMPORT = """
+pragma solidity 0.8.20;
+import "./Guard.sol";
+contract Base is Guard {
+    uint256 public n;
+    function bump() external gated { n = n + 1; }
+}
+"""
+
+BASE_WITHOUT_IMPORT = """
+pragma solidity 0.8.20;
+contract Base is Guard {
+    uint256 public n;
+    function bump() external gated { n = n + 1; }
+}
+"""
+
+
+def _surfaces_by_path(sources):
+    out = []
+    for path, text in sources:
+        out.extend(_contracts(text, path=path))
+    return out
+
+
+def test_an_import_decides_which_same_named_base_the_target_inherits():
+    """A vendored tree declares ``Guard`` twice; the import names the copy."""
+    surfaces = _surfaces_by_path([("b/Guard.sol", GUARD_B),
+                                  ("a/Guard.sol", GUARD_A),
+                                  ("b/Base.sol", BASE_WITH_IMPORT)])
+    base = next(c for c in surfaces if c.name == "Base")
+    resolved = resolve_imports(base, surfaces)
+    assert resolved["Guard"].path == "b/Guard.sol"
+
+
+def test_the_imported_base_is_the_one_that_models_the_function():
+    surfaces = _surfaces_by_path([("b/Guard.sol", GUARD_B),
+                                  ("a/Guard.sol", GUARD_A),
+                                  ("b/Base.sol", BASE_WITH_IMPORT)])
+    base = next(c for c in surfaces if c.name == "Base")
+    naive = {c.name: c for c in surfaces}
+    # Last declaration wins by name, and it is the copy with the unmodelled body.
+    assert naive["Guard"].path == "a/Guard.sol"
+    _target, naive_report = synthesize(base, registry=naive)
+    assert "bump" in naive_report.unmodelled_ops
+    registry = dict(naive)
+    registry.update(resolve_imports(base, surfaces))
+    _target, report = synthesize(base, registry=registry)
+    assert "bump" in report.modelled_ops
+
+
+def test_a_base_name_no_import_decides_is_left_out_rather_than_guessed():
+    surfaces = _surfaces_by_path([("b/Guard.sol", GUARD_B),
+                                  ("a/Guard.sol", GUARD_A),
+                                  ("b/Base.sol", BASE_WITHOUT_IMPORT)])
+    base = next(c for c in surfaces if c.name == "Base")
+    resolved = resolve_imports(base, surfaces)
+    assert "Guard" not in resolved

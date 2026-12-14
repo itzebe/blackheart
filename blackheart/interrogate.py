@@ -143,9 +143,100 @@ def _first_line(text: str, pattern: str, width: int = 120) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 # Solidity claims
 # --------------------------------------------------------------------------- #
+def _loop_condition(loop_text: str) -> str:
+    """The condition of a ``for``/``while`` header (``i < xs.length``)."""
+    match = re.search(r"(for|while)\s*\(", loop_text)
+    if not match:
+        return ""
+    keyword = match.group(1)
+    depth, index, start = 1, match.end(), match.end()
+    while index < len(loop_text) and depth:
+        char = loop_text[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        index += 1
+    inner = loop_text[start:index - 1]
+    if keyword == "for":
+        parts = inner.split(";")
+        return parts[1].strip() if len(parts) == 3 else inner.strip()
+    return inner.strip()
+
+
+_LOOP_ARRAY = re.compile(r"([A-Za-z_][\w.]*)\s*\.\s*length\b")
+_LOOP_IDENTIFIER = re.compile(r"([A-Za-z_][\w.]*)\s*(?:<|<=|>|>=|!=|==)")
+
+
+def _state_names(contract) -> set[str]:
+    return {str(getattr(var, "name", var)) for var in getattr(contract, "state_vars", ())}
+
+
+def _growers(contract, name: str) -> list:
+    """Functions that can add to or resize the state value ``name``."""
+    pattern = re.compile(rf"\b{re.escape(name)}\s*(\.\s*push\s*\(|\.\s*length\s*=|=)")
+    return [fn for fn in contract.functions
+            if fn.body and pattern.search(fn.body)]
+
+
+def _loop_growth_verdict(contract, func, loop_text: str):
+    """Answer "can I grow this loop's bound?" from what the surface shows.
+
+    The claim used to be ``UNTESTABLE`` for every loop, so one loop anywhere in
+    a tree made the whole belief ledger ``UNTESTED`` and no real protocol could
+    ever reach a clean verdict. The question is decidable in most cases: a
+    caller-supplied array is the caller's own gas, a literal bound is fixed, and
+    a storage array is only a third-party DoS when an unguarded function can
+    grow it. Only that last case, when the cost was not measured, stays
+    undecided -- and it keeps its named blind spot.
+    """
+    condition = _loop_condition(loop_text)
+    state = _state_names(contract)
+    if re.search(r"(?:<|<=|>|>=)\s*\d+\b", condition):
+        return (SURVIVED,
+                "static: literal loop bound",
+                "a fixed iteration count can still be expensive if each "
+                "iteration makes an external call")
+    array = _LOOP_ARRAY.search(condition)
+    name = ""
+    if array:
+        name = str(array.group(1)).split(".")[-1]
+    else:
+        identifier = _LOOP_IDENTIFIER.search(condition)
+        if identifier:
+            name = str(identifier.group(1)).split(".")[-1]
+    if name and name in state:
+        growers = [fn for fn in _growers(contract, name) if fn.name != func.name]
+        open_growers = [fn for fn in growers
+                        if fn.externally_callable and not _solidity_guard(fn)]
+        if open_growers:
+            return (UNTESTABLE,
+                    "static: loop over a storage value an unguarded function can grow",
+                    f"{open_growers[0].name} can grow `{name}` without a guard, and the "
+                    "resulting loop cost was not measured")
+        return (SURVIVED,
+                "static: loop over a storage value whose growth is gated",
+                "an owner-gated value is a trust assumption: a compromised or "
+                "self-granted role can still grow it")
+    if name:
+        return (SURVIVED,
+                "static: loop over a caller-supplied bound",
+                "the caller pays the gas for its own input; a keeper or relayer "
+                "forwarding attacker-supplied data bears that cost")
+    return (UNTESTABLE, "static: loop shape inspection",
+            "the loop bound could not be classified from the surface")
+
+
 def _solidity_claims(report) -> list[Verdict]:
+    from .ingest.deps import is_vendored_path
+
     verdicts: list[Verdict] = []
     for contract in report.contracts:
+        # A vendored dependency is a declaration source, not the target: its
+        # test helpers are never deployed, and a claim about one used to keep
+        # the whole ledger UNTESTED for every tree that vendors its deps.
+        if is_vendored_path(contract.path):
+            continue
         for func in contract.functions:
             if not (func.externally_callable and func.state_changing):
                 continue
@@ -207,15 +298,14 @@ def _solidity_claims(report) -> list[Verdict]:
             # loop, is a claim -- otherwise every ordinary loop would make the
             # belief ledger UNTESTED and block an otherwise modelled target.
             loop = _first_line(func.body, r"\b(while|for)\s*\(")
-            unbounded = re.search(r"while\s*\(\s*true\s*\)", func.body) or re.search(
-                r"for\s*\([^;]*;[^;]*;\s*[^)]*\.push\(", func.body
-            )
-            _m = re.search(r"for\s*\([^;]*;([^;]*);", func.body or "")
-            storage_bound = bool(_m) and any(
-                re.search(rf"\b{re.escape(v)}\b", _m.group(1))
-                for v in (getattr(contract, "state_vars", ()) or ())
-            )
-            if loop and (unbounded or storage_bound):
+            if loop:
+                unbounded = re.search(r"while\s*\(\s*true\s*\)", func.body) or re.search(
+                    r"for\s*\([^;]*;[^;]*;\s*[^)]*\.push\(", func.body
+                )
+                status, method, blind_spot = (
+                    (FALSIFIED, "static: loop shape inspection",
+                     "a loop whose bound grows inside its own body is unbounded")
+                    if unbounded else _loop_growth_verdict(contract, func, loop))
                 verdicts.append(
                     Verdict(
                         claim=Claim(
@@ -228,14 +318,11 @@ def _solidity_claims(report) -> list[Verdict]:
                                 "exceeds the block gas limit?"
                             ),
                         ),
-                        status=FALSIFIED if unbounded else UNTESTABLE,
-                        method="static: loop shape inspection",
+                        status=status,
+                        method=method,
                         evidence=loop,
                         counterexample="a loop whose bound grows inside its own body" if unbounded else "",
-                        blind_spot=(
-                            "a loop bounded by a storage array is only safe if the array "
-                            "cannot be grown by an attacker; that is a different check"
-                        ),
+                        blind_spot=blind_spot,
                     )
                 )
 

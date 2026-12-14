@@ -38,7 +38,7 @@ from typing import Any, Callable, Iterator, Optional
 from .evidence import EvidenceStore
 from .findings import FindingRecord, FindingRepository, FindingVerdict
 from .ingest.solidity import scan_source
-from .ingest.synthesize import synthesize
+from .ingest.synthesize import resolve_imports, synthesize
 from .ingest.verified import (
     VerifiedModel,
     best_contract,
@@ -696,10 +696,20 @@ def _include_paths_with_vendored(config: PipelineConfig) -> tuple[str, ...]:
     if root.is_file():
         root = root.parent
     vendored = root / VENDORED_INCLUDE
-    paths = tuple(config.include_paths)
-    if vendored.is_dir() and str(vendored) not in paths:
-        paths += (str(vendored),)
-    return paths
+    # Absolute, against the project root: ``compile_sources`` stages the tree
+    # into a temp directory, so a relative path resolved there is dropped.
+    project = _project_root(config.source_path, config.project_root)
+    paths: list[str] = []
+    for raw in config.include_paths:
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = project / candidate
+        text = str(candidate.resolve())
+        if text not in paths:
+            paths.append(text)
+    if vendored.is_dir() and str(vendored.resolve()) not in paths:
+        paths.append(str(vendored.resolve()))
+    return tuple(paths)
 
 
 def _source_model_binding(result) -> tuple[dict, dict, bool]:
@@ -1387,6 +1397,32 @@ def _ast_contracts_from_artifacts(artifacts, files: dict[str, str]):
     return tuple(contracts)
 
 
+def _with_declaration_surfaces(contracts, files: dict[str, str]):
+    """Add the lexer's declaration-only surfaces the AST set cannot carry.
+
+    A module such as Solarity's ``Globals.sol`` declares only file-scope
+    constants, so it produces no compiler artifact and the AST walk never sees
+    it. Its names are still read by every importer, and without them the
+    identifier audit marked ``stake``/``withdraw``/``claim`` unmodelled on a
+    real tree. The lexer reads declarations reliably, so they are merged in;
+    only surfaces that carry no code are added, never a competing body.
+    """
+    from .ingest.solidity import scan_source
+
+    names = {c.name for c in contracts}
+    extra = []
+    for path, text in files.items():
+        if not isinstance(text, str):
+            continue
+        for surface in scan_source(text, path):
+            if surface.kind != "file" or surface.name in names:
+                continue
+            if surface.file_constants or surface.file_structs:
+                names.add(surface.name)
+                extra.append(surface)
+    return tuple(contracts) + tuple(extra)
+
+
 def _ast_contracts(roots: list[dict], files: dict[str, str]):
     from .ingest.ast_surface import surfaces_from_ast
 
@@ -1601,6 +1637,42 @@ def _sweep_order(contracts):
         seen.add(c.name)
         ordered.append(c)
     return ordered
+
+
+def _protocol_roots(surfaces):
+    """The composition's roots: ranked, bounded, and named when the cap bites.
+
+    Composing every contract in a large tree does not merely dilute the search,
+    it never finishes -- the composition synthesises each sub-state before the
+    certifier runs, so a tree with a thousand vendored contracts and one
+    protocol spent half an hour before the first sequence. The roots are the
+    ranked production contracts that expose an entry point, capped at
+    ``_MAX_PROTOCOL_COMPOSITION``; what the cap leaves out is returned so the
+    run can report INCOMPLETE instead of a clean result over unexamined code.
+    """
+    # Only a concrete contract is a deployable target: a library's code runs in
+    # its caller and an abstract base runs in the subclass that composes it, so
+    # neither is an unexamined contract when the cap is reached.
+    candidates = [c for c in _sweep_order(_production_contracts(surfaces.values()))
+                  if _has_entry_point(c)
+                  and getattr(c, "kind", "") in ("", "contract")]
+    roots = tuple(c.name for c in candidates[:_MAX_PROTOCOL_COMPOSITION])
+    # A base class is not an unexamined target: its code runs inside the
+    # subclass that composes it, so only an independent contract the cap left
+    # out is a gap worth naming.
+    composed = set(roots)
+    for name in roots:
+        pending = [name]
+        while pending:
+            surface = surfaces.get(pending.pop())
+            for base in getattr(surface, "bases", ()) if surface else ():
+                base_name = str(base).split(".")[-1]
+                if base_name not in composed:
+                    composed.add(base_name)
+                    pending.append(base_name)
+    omitted = tuple(c.name for c in candidates[_MAX_PROTOCOL_COMPOSITION:]
+                    if c.name not in composed)
+    return roots, omitted
 
 
 def _run_source_sweep(config, result, files, contracts, surface_source, ast_reason):
@@ -1933,6 +2005,9 @@ def _run_protocol_source_pipeline(
     # tree, so an unrelated contract cannot inflate the search or the alphabet.
     if roots is None:
         roots = (config.contract_name,) if config.contract_name in surfaces else ()
+    omitted: tuple[str, ...] = ()
+    if not roots:
+        roots, omitted = _protocol_roots(surfaces)
     try:
         if config.compatibility is not None:
             with _guard(config.compatibility, identity):
@@ -1983,7 +2058,9 @@ def _run_protocol_source_pipeline(
                     "surface_source": surface_source,
                     "repository": identity.repository, "commit": identity.commit},
         "model_coverage": model_coverage,
-        "reasons": [ast_reason] if ast_reason else [],
+        "reasons": (([ast_reason] if ast_reason else [])
+                    + ([f"{len(omitted)} contract(s) with an entry point were not "
+                        f"composed: {', '.join(omitted[:5])}"] if omitted else [])),
     }
     _stage(result, "coverage",
            "COMPLETE" if model_coverage.get("complete") else "INCOMPLETE",
@@ -1995,7 +2072,9 @@ def _run_protocol_source_pipeline(
     _stage(result, "model", model_status,
            f"{target.name}: {len(modelled)} modelled operation(s) across "
            f"{len(report.contracts)} contract(s) via {surface_source}"
-           + (f" ({ast_reason})" if ast_reason else ""), result.model)
+           + (f" ({ast_reason})" if ast_reason else "")
+           + (f"; composition rooted at {len(roots)} contract(s), "
+              f"{len(omitted)} more left out" if omitted else ""), result.model)
     if not modelled:
         result.status = "UNMODELLED"
         result.reasons = ["no externally callable operation could be modelled"]
@@ -2091,6 +2170,16 @@ def _run_protocol_source_pipeline(
             result.status = "INCOMPLETE"
             result.reasons = [empty]
             _stage(result, "certify", "INCOMPLETE", empty)
+            return result
+        if omitted:
+            reason = (
+                f"{len(roots)} contract(s) were composed but {len(omitted)} more "
+                f"expose an entry point and were not (e.g. "
+                f"{', '.join(omitted[:3])}); a clean search is not a clean tree. "
+                "Select one with --contract")
+            result.status = "INCOMPLETE"
+            result.reasons = [reason]
+            _stage(result, "certify", "INCOMPLETE", reason)
             return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "
@@ -2530,7 +2619,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     if config.ast_path:
         try:
             ast_units = _load_ast_units(config.ast_path)
-            contracts = _ast_contracts_units(ast_units, files)
+            contracts = _with_declaration_surfaces(
+                _ast_contracts_units(ast_units, files), files)
         except (OSError, ValueError, TypeError) as exc:
             result.status = "ERROR"
             result.reasons = [f"could not read AST {config.ast_path!r}: {exc}"]
@@ -2555,7 +2645,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             remappings=config.remappings,
             project_root=project_root)
         if compiled.ok:
-            contracts = _ast_contracts_from_artifacts(compiled.artifacts, files)
+            contracts = _with_declaration_surfaces(
+                _ast_contracts_from_artifacts(compiled.artifacts, files), files)
             if contracts:
                 surface_source = "ast"
                 ast_units = sorted(
@@ -2596,6 +2687,10 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     registry, _token_notes, _token_assumed = assume_referenced_erc20(registry)
     if _token_notes:
         _stage(result, "token-assumption", "ASSUMED", "; ".join(_token_notes))
+
+    # A vendored tree declares one name many times; the import graph says which
+    # copy the target inherits, so it overrides the scan-order choice.
+    registry.update(resolve_imports(contract, contracts))
     identity = _source_identity(files, contract, config.source_path)
     result.target = identity.name
     result.identity = identity.to_dict()

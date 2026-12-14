@@ -532,7 +532,8 @@ contract App is Auth, Up {}
     assert by_key[("App", "upgrade")].status == MODELLED
     base = by_key[("Up", "upgrade")]
     assert base.status == UNREACHABLE, base.reason
-    assert "inherited by App" in base.reason
+    # Either wording is honest: the copy is measured where the guard resolves.
+    assert "App" in base.reason
 
 
 def test_an_unreachable_statement_is_not_a_gap():
@@ -577,3 +578,198 @@ def test_a_complete_model_names_the_real_blocker():
                             model_coverage={"complete": False,
                                             "gaps": [{"kind": "function"}]})
     assert gapped.verdict_line().startswith("INCOMPLETE MODEL COVERAGE: ")
+
+
+# An upgrade path's authority lives in an internal function the subclass
+# overrides (``_authorizeUpgrade``), so the guard is one call deeper than the
+# model can follow -- the body ends in a delegatecall to code that does not
+# exist yet. It used to be reported as an attacker-reachable gap, which put a
+# real protocol's own admin surface in front of every clean result.
+UPGRADE_GUARDED = """
+contract Vault {
+    address public owner;
+    address private __self;
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+
+    modifier onlyOwner() { require(msg.sender == owner, "owner"); _; }
+    modifier onlyProxy() { require(address(this) != __self, "proxy"); _; }
+
+    function deposit(uint256 amount) external {
+        balanceOf[msg.sender] += amount;
+        totalSupply += amount;
+    }
+
+    function upgradeToAndCall(address impl, bytes memory data) external payable onlyProxy {
+        _authorizeUpgrade(impl);
+        _upgradeToAndCallUUPS(impl, data);
+    }
+
+    function _authorizeUpgrade(address impl) internal onlyOwner {}
+
+    function _upgradeToAndCallUUPS(address impl, bytes memory data) internal {
+        assembly { let slot := impl }
+        (bool ok, ) = impl.delegatecall(data);
+        require(ok, "delegatecall");
+    }
+}
+"""
+
+UPGRADE_OPEN = UPGRADE_GUARDED.replace(
+    "function _authorizeUpgrade(address impl) internal onlyOwner {}",
+    "function _authorizeUpgrade(address impl) internal {}")
+
+
+def test_an_upgrade_path_guarded_one_call_deeper_is_out_of_reach():
+    _target, _report, cov = _coverage(UPGRADE_GUARDED, "Vault")
+    upgrade = next(f for f in cov.functions if f.name == "upgradeToAndCall")
+    assert upgrade.status == UNREACHABLE, upgrade.reason
+    assert cov.complete is True
+
+
+def test_an_upgrade_path_whose_authority_is_missing_stays_a_gap():
+    """The guarded twin holds only because ``_authorizeUpgrade`` checks the owner."""
+    _target, _report, cov = _coverage(UPGRADE_OPEN, "Vault")
+    upgrade = next(f for f in cov.functions if f.name == "upgradeToAndCall")
+    assert upgrade.status == UNMODELLED
+    assert cov.complete is False
+
+
+def test_a_state_write_before_the_guarded_call_keeps_the_function_a_gap():
+    """The guard must dominate the body; a write before it is attacker-reachable."""
+    source = UPGRADE_GUARDED.replace(
+        "        _authorizeUpgrade(impl);",
+        "        balanceOf[msg.sender] = 0;\n        _authorizeUpgrade(impl);")
+    _target, _report, cov = _coverage(source, "Vault")
+    upgrade = next(f for f in cov.functions if f.name == "upgradeToAndCall")
+    assert upgrade.status == UNMODELLED
+
+
+# The real OpenZeppelin shape: the guard a base cannot resolve is declared one
+# sibling away, in the derived contract's closure. ``UUPSUpgradeable`` checks
+# ``onlyProxy`` and calls ``_authorizeUpgrade``, which the subclass overrides
+# with ``onlyOwner`` -- declared in ``OwnableUpgradeable``. Measuring the base
+# alone made every UUPS contract report its own admin path as a reachable gap.
+OZ_OWN = """
+contract OwnableUpgradeable {
+    address private _owner;
+    modifier onlyOwner() { _checkOwner(); _; }
+    function owner() public view virtual returns (address) { return _owner; }
+    function _checkOwner() internal view virtual {
+        if (owner() != _msgSender()) { revert("not the owner"); }
+    }
+}
+"""
+
+OZ_UUPS = """
+abstract contract UUPSUpgradeable {
+    address private immutable __self = address(this);
+    modifier onlyProxy() { require(address(this) != __self, "not delegate"); _; }
+    function upgradeToAndCall(address newImplementation, bytes memory data)
+        public payable virtual onlyProxy
+    {
+        _authorizeUpgrade(newImplementation);
+        _upgradeToAndCallUUPS(newImplementation, data);
+    }
+    function _authorizeUpgrade(address) internal virtual;
+    function _upgradeToAndCallUUPS(address impl, bytes memory data) internal {
+        assembly { let slot := impl }
+        impl.delegatecall(data);
+    }
+}
+"""
+
+OZ_DERIVED = """
+contract Builder is UUPSUpgradeable, OwnableUpgradeable {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+    function deposit(uint256 amount) external {
+        balanceOf[msg.sender] += amount;
+        totalSupply += amount;
+    }
+    function _authorizeUpgrade(address) internal view override onlyOwner {}
+}
+"""
+
+
+def _tree_coverage(tmp_path, derived: str = OZ_DERIVED):
+    from blackheart.ingest.solidity import ingest
+
+    (tmp_path / "Own.sol").write_text(OZ_OWN, encoding="utf-8")
+    (tmp_path / "UUPS.sol").write_text(OZ_UUPS, encoding="utf-8")
+    (tmp_path / "Builder.sol").write_text(derived, encoding="utf-8")
+    report = ingest(str(tmp_path))
+    tree = {contract.name: contract for contract in report.contracts}
+    out = {}
+    for contract in report.contracts:
+        target, synthesis = synthesize(contract)
+        out[contract.name] = coverage_for_contract(contract, synthesis, target, tree=tree)
+    return out
+
+
+def test_a_base_guard_resolves_in_the_derived_contract(tmp_path):
+    cov = _tree_coverage(tmp_path)
+    base = cov["UUPSUpgradeable"]
+    upgrade = next(f for f in base.functions if f.name == "upgradeToAndCall")
+    assert upgrade.status == UNREACHABLE, upgrade.reason
+    assert "Builder" in upgrade.reason
+    assert base.complete is True
+
+
+def test_a_base_whose_authority_the_derived_contract_never_guards_stays_a_gap(tmp_path):
+    """The guarded twin holds only because the override checks the owner."""
+    cov = _tree_coverage(tmp_path, OZ_DERIVED.replace(
+        "internal view override onlyOwner {}", "internal view override {}"))
+    base = cov["UUPSUpgradeable"]
+    upgrade = next(f for f in base.functions if f.name == "upgradeToAndCall")
+    assert upgrade.status == UNMODELLED
+    assert base.complete is False
+
+
+def test_a_guard_the_initializer_can_break_is_named_not_trusted(tmp_path):
+    """``onlyOwner`` is not an exclusion when an open initializer sets the owner.
+
+    On a proxy the owner is set once, at deployment; the model cannot assume
+    that happened, so the function stays a gap -- and the gap names the writer
+    so the operator can see what the exclusion would rest on.
+    """
+    source = """
+contract Pool {
+    address public owner;
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+
+    modifier onlyOwner() { require(msg.sender == owner, "owner"); _; }
+
+    function initialize() external {
+        owner = msg.sender;
+    }
+    function deposit(uint256 amount) external {
+        balanceOf[msg.sender] += amount;
+        totalSupply += amount;
+    }
+    function sweep() external onlyOwner { assembly { let x := 1 } }
+}
+"""
+    _target, _report, cov = _coverage(source, "Pool")
+    sweep = next(f for f in cov.functions if f.name == "sweep")
+    assert sweep.status == UNMODELLED
+    assert "initialize" in sweep.reason
+    assert cov.complete is False
+
+
+def test_a_helper_behind_a_defeated_guard_stays_a_gap():
+    """A caller's ``onlyOwner`` does not reach the helper when the owner is open."""
+    source = """
+contract Pool {
+    address public owner;
+    function initialize() external { owner = msg.sender; }
+    function sweep() external onlyOwner { _wipe(); }
+    function _wipe() internal { assembly { let x := 1 } }
+    modifier onlyOwner() { require(msg.sender == owner, "owner"); _; }
+}
+"""
+    _target, _report, cov = _coverage(source, "Pool")
+    helper = next(f for f in cov.functions if f.name == "_wipe")
+    assert helper.status == UNMODELLED, helper.reason
+    assert "initialize" in helper.reason

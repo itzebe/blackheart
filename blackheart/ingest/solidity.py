@@ -132,9 +132,17 @@ class ContractSurface:
     modifier_params: tuple[tuple[str, tuple[str, ...]], ...] = ()
     #: The ``pragma solidity`` constraint, if the file declares one.
     pragma: str = ""
+    #: Import paths the file names (``@openzeppelin/.../Ownable.sol``). A
+    #: vendored tree holds many copies of one contract name, and the import is
+    #: the only declaration of which copy the source meant.
+    imports: tuple[str, ...] = ()
     #: State variable -> its declared initialiser text, when the declaration
     #: carries one. A mapping or a struct has no literal initial state.
     state_inits: tuple[tuple[str, str], ...] = ()
+    #: ``using Lib for Type;`` directives. The source names the library an
+    #: extension call (``amount.min(x)``) belongs to, so a name two libraries
+    #: both define is not ambiguous when the directive picks one.
+    using: tuple[tuple[str, str], ...] = ()
 
     @property
     def has_access_control(self) -> bool:
@@ -536,6 +544,17 @@ def _scan_events(stripped: str, body_start: int, body_end: int) -> tuple[str, ..
     return tuple(m.group(1) for m in _EVENT_RE.finditer(stripped[body_start:body_end]))
 
 
+_USING_RE = re.compile(r"\busing\s+([A-Za-z_]\w*)\s+for\s+([^;]+);")
+
+
+def _scan_using(stripped: str, body_start: int,
+                body_end: int) -> tuple[tuple[str, str], ...]:
+    """Each ``using Lib for Type;`` directive, library and type."""
+    return tuple((m.group(1).strip(), m.group(2).strip())
+                 for m in _USING_RE.finditer(stripped[body_start:body_end])
+                 if m.group(1).strip())
+
+
 def _scan_modifier_bodies(stripped: str, body_start: int,
                           body_end: int) -> tuple[tuple[str, str], ...]:
     """Capture each modifier's body so a guard modifier can be inlined."""
@@ -613,6 +632,23 @@ def _parse_bases(tail: str) -> tuple[str, ...]:
     return tuple(out)
 
 
+_IMPORT_RE = re.compile(
+    r"(?m)^[ \t]*import\s+(?:[^;\"\n]*?\bfrom\s+)?[\"']([^\"']+)[\"']\s*;")
+
+
+def scan_imports(src: str) -> tuple[str, ...]:
+    """The import paths a file names, in source order.
+
+    Read from the raw text, anchored at a line start so a commented-out import
+    is not one, and string-safe because the path is the literal itself.
+    """
+    seen: list[str] = []
+    for m in _IMPORT_RE.finditer(src):
+        if m.group(1) not in seen:
+            seen.append(m.group(1))
+    return tuple(seen)
+
+
 def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]:
     if not isinstance(src, str):
         # A mapping (``{path: text}``) or a Path here used to fail inside the
@@ -622,6 +658,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
             f"scan_source expects Solidity source text, got {type(src).__name__}; "
             "pass one file's text and its path")
     stripped = strip_noise(src)
+    imports = scan_imports(src)
     pragma_match = re.search(r"pragma\s+solidity\s+([^;]+);", stripped)
     pragma = pragma_match.group(1).strip() if pragma_match else ""
     contracts: list[ContractSurface] = []
@@ -663,7 +700,9 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                     stripped, open_brace + 1, close),
                 modifier_bodies=_scan_modifier_bodies(
                     stripped, open_brace + 1, close),
+                using=_scan_using(stripped, open_brace + 1, close),
                 pragma=pragma,
+                imports=imports,
             )
         )
     if not contracts and (file_constants or file_structs):
@@ -679,6 +718,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
             file_structs=file_structs,
             file_constants=file_constants,
             pragma=pragma,
+            imports=imports,
         ))
     return tuple(contracts)
 
