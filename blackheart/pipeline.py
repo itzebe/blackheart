@@ -483,6 +483,63 @@ def _no_invariant(target: Any) -> str:
             "to falsify; an empty invariant set is not a clean result")
 
 
+def _model_never_moved(target: Any, attempts: int = 4) -> str:
+    """The reason a clean search over an inert model is not a clean result.
+
+    Every verdict here is a property of the *model*, so a model whose
+    state-changing operations can never apply certifies nothing: each attempt
+    reverts or writes where no invariant reads. Euler's EToken is the case that
+    exposed this -- its operations bind the storage pointer from ``CALLER()``,
+    an assembly helper the model reads as an opaque scalar, so every
+    state-changing call failed and the depth-2 search "found nothing".
+
+    A legitimate revert is not inertness: an operation refused by one of its own
+    guards was exercised, and its refusal is the modelled behaviour. Only a
+    failure with no guard behind it -- a value the model could not produce --
+    makes the clean search vacuous.
+    """
+    try:
+        from .assurance.certify import build_alphabet
+    except Exception:  # noqa: BLE001 -- an unavailable probe must not fake a verdict
+        return ""
+    try:
+        alphabet = build_alphabet(target, attempts)
+    except Exception:  # noqa: BLE001
+        return ""
+    writers = getattr(target, "state_changing_ops", None)
+    if writers is not None:
+        try:
+            writers = writers()
+        except Exception:  # noqa: BLE001
+            writers = None
+    candidates = [e for e in alphabet if writers is None or e.op in writers]
+    if not candidates:
+        return ""
+    hits = getattr(target, "guard_hits", None)
+    try:
+        for entry in candidates:
+            state = target.reset()
+            before = target.snapshot(state)
+            try:
+                target.guard_hits = {}
+                completed = target.step(state, entry.op, entry.actor,
+                                        dict(entry.params))
+                refused = any(False in seen for seen in
+                              target.guard_hits.get(entry.op, {}).values())
+            except Exception:  # noqa: BLE001 -- a raising attempt is a failure
+                completed, refused = False, False
+            if target.snapshot(state) != before:
+                return ""
+            if not completed and refused:
+                return ""
+    finally:
+        target.guard_hits = hits
+    return ("no state-changing operation in the model could apply: every attempt "
+            "failed on a value the model could not produce or wrote where no "
+            "invariant reads, so the clean search is a statement about the "
+            "model, not about the target")
+
+
 def _belief_blocks_clean(result: PipelineResult) -> bool:
     """A clean search is not a clean target while the belief is untested."""
     return not result.belief.get("tested", False)
@@ -2833,6 +2890,12 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.status = "INCOMPLETE"
             result.reasons = [empty]
             _stage(result, "certify", "INCOMPLETE", empty)
+            return result
+        inert = _model_never_moved(target)
+        if inert:
+            result.status = "INCOMPLETE"
+            result.reasons = [inert]
+            _stage(result, "certify", "INCOMPLETE", inert)
             return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "

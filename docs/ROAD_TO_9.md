@@ -186,12 +186,16 @@ files`.
 
 **Can BLACKHEART find a payable bug unaided? No — and now the "no" is measured.**
 
-It reproduces the classes it models on code it did not write at 2 of 5 pinned
-historical cases (Euler's donation class, Rubixi's constructor) and 5 of 5
-training cases, with 3 of 3 patched controls clean and 0 false positives; the
-model-level scorecard proves 17 of 17 modelled historical classes at depth 4 with
-0 false positives. It cannot yet model the three large real protocols it missed
-(the DAO's 45 reachable items, Cream's 42 untested claims, Compound's 25), it
+It reproduces the classes it models on code it did not write at 1 of 5 pinned
+historical cases (Rubixi's constructor) and 5 of 6 training cases -- 6 of 11
+vulnerable cases overall -- with 4 of 4 patched controls clean and 0 false
+positives (measured 2026-12-13, `docs/BENCHMARK.md`); the model-level scorecard
+proves 17 of 17 modelled historical classes at depth 4 with 0 false positives. It
+cannot yet model the three large real protocols it missed (the DAO's 4 reachable
+items outside the model, Cream's and Compound's 127 each), it cannot apply
+Euler's `EToken` operations at all -- they bind their storage pointer from an
+assembly helper the model reads as an opaque scalar, so the case is refused as
+inert rather than reported clean -- it
 cannot bind a deployment without an explorer-verified source or the operator's
 own tree, and it cannot supply a distinct reviewer credential. Every one of those
 gaps is named, and none of them is reported as clean.

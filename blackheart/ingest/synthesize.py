@@ -4994,6 +4994,13 @@ class SynthesizedTarget(Target, PureState):
         base = min(pool)
         return [v for v in (base // 1000, base // 100, base // 10) if v > 2]
 
+    def state_changing_ops(self) -> frozenset[str]:
+        """The modelled operations whose mutability allows a state write."""
+        return frozenset(
+            name for name, model in self._op_models.items()
+            if model is not None and model.modelled
+            and model.mutability not in ("view", "pure"))
+
     def ops(self) -> list[OpSpec]:
         specs: list[OpSpec] = []
         scales = self._rate_scales()
