@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from .solidity import ContractSurface
-from .synthesize import _strip_comments
+from .synthesize import _strip_comments, normalise_safe_erc20_positional
 
 #: A call on a receiver. ``msg.sender.call(...)`` is not a call on a known
 #: contract, so the environment prefixes are excluded before the receiver is
@@ -350,7 +350,9 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
             for index, text in enumerate(_transitive_bodies(func.body, bodies)):
                 # A comment is whitespace: ``// ... safety check.`` followed by
                 # ``if (`` on the next line read as the call ``check.if(...)``.
-                text = _strip_comments(text)
+                text = normalise_safe_erc20_positional(
+                    _strip_comments(text), surface, contracts,
+                    params if index == 0 else {})
                 # A helper's body has the helper's parameters, not the entry
                 # function's: binding the wrong type could hide a real call.
                 scoped = params if index == 0 else {}

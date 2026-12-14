@@ -719,7 +719,12 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   dependency is assumed, and an NFT-named type is never rewritten. When such a
   token is named in code but absent from the tree, `assume_referenced_erc20`
   composes the canonical ERC20 so the transfer is a resolvable edge (the same
-  narrow assumption `token_interface` already makes). Acceptance bar:
+  narrow assumption `token_interface` already makes). The composition's link
+  inference applies the same normalisation (`infer_calls`), so a cast
+  `IERC20(x).safeTransferFrom` links to the token's `transferFrom` when the token
+  is unambiguous; a token with several in-tree implementations stays an honest
+  `ambiguous` gap, and a cast to an interface with no body (`IWETH`, `IVaultV2`)
+  stays unresolved -- never a guessed implementation. Acceptance bar:
   `tests/test_safe_erc20_positional.py`.
 - **A pointer parameter is a target, not a quantity.** The alphabet's covering
   set pairs parameters diagonally, so on a composed target it held

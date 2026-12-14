@@ -94,3 +94,45 @@ def test_the_model_sees_transfer_from_not_the_safe_wrapper():
     ops = [(call.receiver, call.op) for call in model.calls]
     assert ("underlying", "transferFrom") in ops
     assert not any(op == "safeTransferFrom" for _recv, op in ops)
+
+
+TOKEN_ROUTER = """
+pragma solidity ^0.8.0;
+
+interface IERC20 {
+    function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+    function balanceOf(address who) external view returns (uint256);
+}
+
+contract Token is IERC20 {
+    mapping(address => uint256) public balanceOf;
+    function transfer(address to, uint256 amount) external returns (bool) {
+        balanceOf[to] += amount;
+        return true;
+    }
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+}
+
+contract Router {
+    function pull(address token, uint256 amount) external {
+        IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
+    }
+}
+"""
+
+
+def test_the_composition_links_a_cast_token_transfer():
+    from blackheart.ingest.callgraph import infer_calls
+
+    registry = _registry(("x.sol", TOKEN_ROUTER))
+    graph = infer_calls(registry)
+    edges = {(e.caller, e.caller_op, e.callee, e.callee_op) for e in graph.edges}
+    # The composition can model the cast token transfer only if the link names
+    # the token's transferFrom, not the SafeERC20 wrapper it does not have.
+    assert ("Router", "pull", "Token", "transferFrom") in edges
+
