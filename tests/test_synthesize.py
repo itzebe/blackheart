@@ -2198,3 +2198,390 @@ contract Only is Base {
     _, report = synthesize(surfaces["Only"], registry={"Only": surfaces["Only"]})
     assert "poke" in report.unmodelled_ops, (
         "a super call whose base body was never modelled must not read as clean")
+
+
+# --------------------------------------------------------------------------- #
+# The shapes real token code is written in
+# --------------------------------------------------------------------------- #
+
+def test_a_require_call_with_a_custom_error_is_the_call_not_a_gap():
+    """``require(registry.isVerified(to), Err(to))`` must not read ``Err(to)``
+    as an argument of ``isVerified``."""
+    src = """
+pragma solidity 0.8.20;
+interface IRegistry { function isVerified(address who) external view returns (bool); }
+contract Token {
+    IRegistry public registry;
+    mapping(address => uint256) public balanceOf;
+    error Unverified(address who);
+
+    function move(address to, uint256 amount) external {
+        require(registry.isVerified(to), Unverified(to));
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Token"], registry=surfaces)
+    assert "move" in report.modelled_ops, report.unmodelled_statements
+    move = target._callables["move"]
+    assert [(call.receiver, call.op) for call in move.calls] == [
+        ("registry", "isVerified")]
+
+
+def test_a_declared_hook_is_assumed_effect_free_and_the_report_says_so():
+    src = """
+pragma solidity 0.8.20;
+contract Token {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+
+    function _checkAdmin() internal virtual;
+
+    function mint(address to, uint256 amount) external {
+        _checkAdmin();
+        balanceOf[to] += amount;
+        totalSupply += amount;
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Token"], registry=surfaces)
+    assert "mint" in report.modelled_ops, report.unmodelled_statements
+    assert any("hook" in note and "_checkAdmin" in note for note in report.notes)
+    state = target.reset()
+    assert target.apply_ordered(state, target._callables["mint"], "attacker",
+                                {"to": "attacker", "amount": 5})
+    assert state["balanceOf"]["attacker"] == 5
+
+
+def test_a_struct_state_variable_is_read_by_its_own_name():
+    src = """
+pragma solidity 0.8.20;
+contract Royalty {
+    struct Info { address receiver; uint96 fraction; }
+    Info private _default;
+
+    function royaltyInfo(uint256 price) external view returns (address, uint256) {
+        Info memory info = _default;
+        return (info.receiver, price * info.fraction / 10000);
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    _target, report = synthesize(surfaces["Royalty"], registry=surfaces)
+    assert "royaltyInfo" in report.modelled_ops, report.unmodelled_statements
+
+
+def test_a_library_constant_read_through_its_library_is_resolved():
+    src = """
+pragma solidity 0.8.20;
+library Flags { uint256 internal constant HIGH = 1 << 8; }
+contract User {
+    uint256 public seen;
+
+    function mark(uint256 x) external {
+        seen = x & Flags.HIGH;
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["User"], registry=surfaces)
+    assert "mark" in report.modelled_ops, report.unmodelled_statements
+    state = target.reset()
+    assert target.apply_ordered(state, target._callables["mark"], "attacker",
+                                {"x": 0x1FF})
+    assert state["seen"] == 0x100
+
+
+def test_a_tuple_from_an_opaque_binds_one_input_per_element():
+    src = """
+pragma solidity 0.8.20;
+contract Bridge {
+    uint256 public last;
+
+    function receiveMessage(bytes calldata payload) external {
+        (bytes memory from, uint256 id) = abi.decode(payload, (bytes, uint256));
+        last = id;
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Bridge"], registry=surfaces)
+    assert "receiveMessage" in report.modelled_ops, report.unmodelled_statements
+    message = target._callables["receiveMessage"]
+    assert len(message.opaques) >= 2, message.opaques
+    bindings = {name: 1 for name in message.params}
+    bindings.update({key: 1 for key in message.opaques})
+    state = target.reset()
+    assert target.apply_ordered(state, message, "attacker", bindings)
+    assert state["last"] == 1
+
+
+def test_create2_is_deterministic_in_its_salt():
+    src = """
+pragma solidity 0.8.20;
+contract Factory {
+    mapping(address => mapping(address => address)) public getPair;
+
+    function createPair(address a, address b) external returns (address pair) {
+        require(a != address(0) && b != address(0), "zero");
+        bytes memory bytecode = type(Factory).creationCode;
+        bytes32 salt = keccak256(abi.encodePacked(a, b));
+        assembly { pair := create2(0, add(bytecode, 32), mload(bytecode), salt) }
+        require(getPair[a][b] == address(0), "exists");
+        getPair[a][b] = pair;
+        getPair[b][a] = pair;
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Factory"], registry=surfaces)
+    assert "createPair" in report.modelled_ops, report.unmodelled_statements
+    pair = target._callables["createPair"]
+    bindings = {"a": "0xa", "b": "0xb", "__opaque_value_bytecode": 1}
+
+    first = target.reset()
+    assert target.apply_ordered(first, pair, "attacker", dict(bindings))
+    address = first["getPair"]["0xa"]["0xb"]
+    assert address.startswith("create2:")
+
+    # The same salt names the same contract, so a second deployment collides.
+    second = target.reset()
+    assert target.apply_ordered(second, pair, "attacker", dict(bindings))
+    assert second["getPair"]["0xa"]["0xb"] == address
+    assert not target.apply_ordered(second, pair, "attacker", dict(bindings))
+
+    # A different pair is a different salt, so a different address.
+    third = target.reset()
+    assert target.apply_ordered(third, pair, "attacker",
+                                {"a": "0xa", "b": "0xc",
+                                 "__opaque_value_bytecode": 1})
+    assert third["getPair"]["0xa"]["0xc"] != address
+
+
+def test_send_value_is_a_payout_not_a_gap():
+    """``Address.sendValue`` (via ``LowLevelCall.callNoReturn``) must model the
+    ether leaving, or every payout path is invisible."""
+    src = """
+pragma solidity 0.8.20;
+library LowLevelCall {
+    function callNoReturn(address target, uint256 value, bytes memory data)
+        internal returns (bool success)
+    {
+        assembly ("memory-safe") {
+            success := call(gas(), target, value, add(data, 0x20), mload(data), 0x00, 0x00)
+        }
+    }
+}
+library Address {
+    function sendValue(address payable recipient, uint256 amount) internal {
+        if (address(this).balance < amount) { revert("insufficient"); }
+        if (LowLevelCall.callNoReturn(recipient, amount, "")) {
+            return;
+        } else {
+            revert("failed");
+        }
+    }
+}
+contract Vault {
+    mapping(address => uint256) public credit;
+    uint256 public totalCredit;
+
+    receive() external payable {}
+
+    function deposit() external payable {
+        credit[msg.sender] += msg.value;
+        totalCredit += msg.value;
+    }
+    function withdraw() external {
+        uint256 amount = credit[msg.sender];
+        credit[msg.sender] = 0;
+        totalCredit -= amount;
+        Address.sendValue(payable(msg.sender), amount);
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Vault"], registry=surfaces)
+    assert "withdraw" in report.modelled_ops, report.unmodelled_statements
+    send = target._callables["sendValue"]
+    assert send.modelled, send.unmodelled
+    assert [(call.receiver, call.op) for call in send.calls][:1] == [
+        ("", "callNoReturn")]
+    low = target._callables["callNoReturn"]
+    assert low.modelled, low.unmodelled
+    assert [(call.op, call.value) for call in low.calls] == [
+        ("call", ("id", "value"))]
+
+
+def test_an_ambiguous_same_arity_overload_stays_a_gap():
+    """Arity disambiguates overloads; two same-arity bodies that differ do not."""
+    src = """
+pragma solidity 0.8.20;
+library A { function pick(uint256 x) internal pure returns (uint256) { return x + 1; } }
+library B { function pick(uint256 x) internal pure returns (uint256) { return x + 2; } }
+contract User {
+    uint256 public seen;
+    function use(uint256 x) external { seen = pick(x); }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    _target, report = synthesize(surfaces["User"], registry=surfaces)
+    assert "use" in report.unmodelled_ops, (
+        "two libraries disagreeing on one name must stay a declared gap")
+
+
+BATCH_EXECUTE = """
+pragma solidity 0.8.20;
+contract Exec {
+    uint256 public done;
+    function run(address[] calldata targets, uint256[] calldata values,
+                 bytes[] calldata data) external {
+        for (uint256 i = 0; i < targets.length; ++i) {
+            (bool ok, ) = targets[i].call{value: values[i]}(data[i]);
+            require(ok, "FAIL");
+        }
+        done += 1;
+    }
+}
+"""
+
+
+def test_a_batch_loop_calls_each_target_the_array_names():
+    from blackheart.ingest.semantics import returned
+
+    target, report = synthesize(_contract(BATCH_EXECUTE))
+    assert "run" in report.modelled_ops
+    model = next(m for m in target.op_models() if m.name == "run")
+    params = {"targets": {0: "0xaa", 1: "0xbb"}, "values": {}, "data": {}}
+    seen = []
+
+    def on_call(call, st, ctx):
+        seen.append((call.receiver, call.op))
+        return returned(True)
+
+    state = target.reset()
+    assert target.apply_ordered(state, model, "attacker", params,
+                                on_call=on_call)
+    # The loop is unrolled to a fixed bound, so the tail indexes past the input
+    # and dispatches a zero receiver; the protocol layer gates those on the
+    # loop condition. What this pins is that the two targets the array *names*
+    # are the ones dispatched, in order.
+    assert seen[:2] == [("0xaa", "call"), ("0xbb", "call")]
+    assert state["done"] == 1
+
+    # One target reverting aborts the whole batch: nothing after it runs.
+    state = target.reset()
+    assert not target.apply_ordered(state, model, "attacker", params,
+                                    on_call=lambda c, s, ctx: returned(False))
+    assert state["done"] == 0
+
+
+CONDITIONAL_CALL = """
+pragma solidity 0.8.20;
+contract C {
+    uint256 public hits;
+    address public token;
+    function poke(bool go) external {
+        if (go) { token.call(""); }
+        hits += 1;
+    }
+}
+"""
+
+
+def test_a_conditional_revert_helper_only_fires_on_its_branch():
+    """A call whose only effect is to revert must not abort the untaken branch.
+
+    ``Address.verifyCallResult`` is ``if (!ok) revert``: when the branch that
+    reaches it is not taken, the caller's own writes must survive. A call that
+    *does* change state is over-approximated by the single-contract executor (the
+    protocol layer gates it on the branch, which is where a composition is
+    executed), so this test pins the rule the executor applies.
+    """
+    from blackheart.ingest.semantics import returned
+
+    surfaces = {s.name: s for s in _contracts(VERIFY_SHAPE)}
+    target, report = synthesize(surfaces["C"], registry=surfaces)
+    assert "exec" in report.modelled_ops
+    model = next(m for m in target.op_models() if m.name == "exec")
+    seen = []
+
+    def on_call(call, st, ctx):
+        seen.append(call.op)
+        return returned(True, b"")
+
+    state = target.reset()
+    assert target.apply_ordered(state, model, "attacker",
+                                {"target": "0xdead"}, on_call=on_call)
+    assert seen == ["call"]
+    assert state["done"] == 1
+
+
+VERIFY_SHAPE = """
+pragma solidity 0.8.20;
+library Address {
+    error FailedCall();
+    function verify(bool success, bytes memory returndata) internal pure {
+        if (!success) {
+            if (returndata.length > 0) { assembly { revert(add(returndata, 0x20), mload(returndata)) } }
+            else { revert FailedCall(); }
+        }
+    }
+}
+contract C {
+    uint256 public done;
+    function exec(address target) external {
+        (bool ok, bytes memory data) = target.call("");
+        Address.verify(ok, data);
+        done += 1;
+    }
+}
+"""
+
+
+def test_a_revert_helper_on_the_success_branch_does_not_fire():
+    from blackheart.ingest.semantics import returned
+
+    contracts = {c.name: c for c in _contracts(VERIFY_SHAPE)}
+    target, report = synthesize(contracts["C"], registry=contracts)
+    assert "exec" in report.modelled_ops
+    model = next(m for m in target.op_models() if m.name == "exec")
+
+    state = target.reset()
+    assert target.apply_ordered(state, model, "attacker", {"target": "0xaa"},
+                                on_call=lambda c, s, ctx: returned(True, b""))
+    assert state["done"] == 1
+
+    # A failed call bubbles its revert: the operation does not complete.
+    state = target.reset()
+    assert not target.apply_ordered(
+        state, model, "attacker", {"target": "0xaa"},
+        on_call=lambda c, s, ctx: returned(False, b"boom"))
+    assert state["done"] == 0
+
+
+ENUM_IN_GRANDPARENT = """
+pragma solidity 0.8.20;
+interface IGrand {
+    enum Phase { Idle, Active, Done }
+    function phase() external view returns (Phase);
+}
+interface IParent is IGrand {}
+contract Impl is IParent {
+    uint256 public x;
+    function phase() external pure returns (Phase) { return Phase.Active; }
+    function bump() external { x += uint256(Phase.Done); }
+}
+"""
+
+
+def test_an_enum_member_from_a_base_of_a_base_is_folded():
+    contracts = {c.name: c for c in _contracts(ENUM_IN_GRANDPARENT)}
+    target, report = synthesize(contracts["Impl"], registry=contracts)
+    assert "bump" in report.modelled_ops
+    state = target.reset()
+    assert target.step(state, "bump", "attacker", {})
+    assert state["x"] == 2

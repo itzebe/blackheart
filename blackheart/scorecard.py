@@ -145,9 +145,23 @@ def _scale(fraction: float) -> float:
     return max(0.0, min(10.0, 10.0 * fraction))
 
 
+def _rows(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The per-case rows of a scorecard or of its published evidence.
+
+    ``blackheart benchmark run`` writes the local scorecard with ``cases`` and
+    the tracked projection beside it with the same key, while an older reader
+    looked for ``results``; reading either spelling keeps the rating readable
+    from the evidence that ships with the commit.
+    """
+    rows = data.get("results")
+    if not rows:
+        rows = data.get("cases")
+    return list(rows or [])
+
+
 def detection_from_benchmark(data: dict[str, Any], source: str) -> Measurement:
     """Historical recall only. Training material is reported and never counted."""
-    results = [r for r in data.get("results", []) if r.get("kind") == "historical"]
+    results = [r for r in _rows(data) if r.get("kind") == "historical"]
     valid = [
         r for r in results
         if str(r.get("outcome", "")) not in {"INVALID_SOURCE", "ERROR"}
@@ -189,7 +203,7 @@ def detection_from_benchmark(data: dict[str, Any], source: str) -> Measurement:
 def model_depth_from_benchmark(data: dict[str, Any], source: str) -> Measurement:
     """The fraction of benchmark cases whose model was complete."""
     valid = [
-        r for r in data.get("results", [])
+        r for r in _rows(data)
         if str(r.get("outcome", "")) not in {"INVALID_SOURCE", "ERROR"}
     ]
     if not valid:
@@ -212,7 +226,7 @@ def proof_from_benchmark(data: dict[str, Any], source: str,
     """
     safe_ids = safe_ids or set()
     hits = [
-        r for r in data.get("results", [])
+        r for r in _rows(data)
         if r.get("outcome") == "HIT" and str(r.get("id")) not in safe_ids
     ]
     if not hits:
@@ -321,7 +335,7 @@ def reverse_engineering_from_lift(path: str) -> Measurement:
 
 def post_quantum_from_benchmark(data: dict[str, Any], source: str) -> Measurement:
     cases = [
-        r for r in data.get("results", [])
+        r for r in _rows(data)
         if str(r.get("class", "")).startswith("pq")
         or str(r.get("id", "")).startswith("pq-")
     ]
@@ -352,6 +366,17 @@ def collect(*, benchmark: Optional[str] = None, findings_root: Optional[str] = N
         data = json.loads(bench_path.read_text(encoding="utf-8"))
     else:
         source = f"{bench_path} (absent)"
+        # ``scorecard.json`` is a local, git-ignored measurement. The published
+        # projection beside it is the same run's evidence and *is* tracked, so a
+        # fresh clone can still be rated -- on the evidence that shipped with
+        # the commit rather than on nothing. It carries no ``model_complete``
+        # flag, so the false-clean rule cannot fire from it; the note names the
+        # source it read.
+        evidence_path = bench_path.parent / "results.json"
+        if evidence_path.exists():
+            payload = json.loads(evidence_path.read_text(encoding="utf-8"))
+            data = payload
+            source = str(evidence_path)
 
     safe_ids: set[str] = set()
     manifest = bench_path.parent / "manifest.json"

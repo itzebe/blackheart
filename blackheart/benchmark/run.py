@@ -284,6 +284,7 @@ def evidence_payload(scorecard: Scorecard) -> dict:
                 "expect_safe": r.case.expect_safe,
                 "outcome": r.outcome.value,
                 "invariant_id": r.invariant_id,
+                "model_complete": r.model_complete,
                 "reason": r.reason,
             }
             for r in scorecard.results
@@ -331,7 +332,7 @@ def compare_scorecards(baseline: dict, current: "Scorecard") -> list[Regression]
     one-directional so a regression gate cannot be satisfied by deleting a case.
     """
     before = {row.get("id"): row.get("outcome")
-              for row in baseline.get("results", [])}
+              for row in (baseline.get("results") or baseline.get("cases") or [])}
     regressions: list[Regression] = []
     for row in current.results:
         old = before.get(row.case.id)

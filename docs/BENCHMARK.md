@@ -128,6 +128,52 @@ so the guard was silently dropped and every `if (...) _;` modifier was bypassabl
 `tests/test_synthesize.py::test_a_positive_if_placeholder_modifier_is_a_guard`.
 Closing the three remaining historical gaps is the next capability task, below.
 
+## Re-measured (2026-12-13, module-resolution and conditional-call slice)
+
+`python3 -m blackheart benchmark run` on the rebased tree: **5 of 11 vulnerable
+(45%), historical 1 of 5, training 4 of 6, 4 of 4 controls clean, 0 false
+positives.** Lower than the 8 of 11 below, and every miss is named here rather
+than smoothed over -- three of them are not this slice's doing:
+
+- `dvdf-erc4626-vulnerable` is **ERROR**: `sequence requires a privileged actor;
+  scope and authorization were not established for this asset`. Re-run on
+  `origin/main` alone (no changes from this slice) and it errors there too: the
+  scanner-lead path merged with the share-issuance invariant treats a deposit
+  any depositor can make as privileged. That is a lead-qualification regression
+  on main, not a clean result, and it is the next thing to fix.
+- `dvdf-unstoppable` is `BUDGET_EXHAUSTED`: the depth-4 search exhausts its
+  3,000,000-sequence budget. Re-run from the commit before this slice: same
+  outcome, so the training 6 of 6 line was already stale when it was written.
+- `euler-2023-donation` is `UNMODELLED` for the honest reason: `EToken` is now
+  **fully modelled** (5 unmodelled operations before, 0 after), and the same
+  tree now yields three loop-shape claims -- `EulStakes.stake`,
+  `Installer.installModules`, `RiskManager.getNewMarketParameters` -- that the
+  belief gate cannot test (a loop bounded by a storage array has no static
+  bound), so the gate refuses the target instead of believing a clean search.
+- `DAO` (4 reachable items outside the model), `Cream` (42 claims) and
+  `Compound` (25 claims) are unchanged.
+
+What changed in the model, all of it measured on the pinned corpus:
+
+- `BaseLogic.updateInterestRate` was a gap because
+  `abi.encodeWithSelector(BaseIRM.computeInterestRate.selector, ...)` reads a
+  member the model cannot evaluate. A `.selector` is a compile-time constant and
+  an `abi.encode*`/`keccak256` argument the model cannot read is still the same
+  value for the same expression, so both are now kept instead of refusing the
+  whole statement.
+- `address[MAX_POSSIBLE_ENTERED_MARKETS] storage markets = ...` is a fixed-size
+  storage pointer, not a dynamic array; the declaration pattern now accepts a
+  constant bound. With it, `EToken`'s `touch`, `deposit`, `withdraw`, `mint`,
+  `burn` and `transferFrom` all model.
+- A call inside an `if` condition that only reverts (`if (!success) revert`) is
+  not applied on the branch that does not reach it; `Address.verifyCallResult`
+  no longer aborts the caller unconditionally. A call that does change state is
+  still dispatched by the single-contract executor and gated on its branch by
+  the protocol layer, which is where a composition is executed.
+- A callee's return value is read from the call's own outcome instead of
+  re-running its guards after its writes: `require(token.transfer(...))` on a
+  token that has just debited its sender is a success, not a guard failure.
+
 ## Re-measured (2026-12-13, modelled-vs-proven slice)
 
 `python3 -m blackheart benchmark run` on the same 15 cases: **8 of 11 vulnerable
