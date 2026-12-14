@@ -10229,6 +10229,7 @@ def cmd_mission(args: argparse.Namespace) -> int:
         run_poc=args.poc,
         severity=getattr(args, "severity", "") or "",
         dataflow=args.dataflow,
+        scan_leads=getattr(args, "scan_leads", True),
     )
     try:
         program = None
@@ -10476,6 +10477,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         control_source=getattr(args, "control_source", "") or "",
         control_contract=getattr(args, "control_contract", "") or "",
         auto_control=not getattr(args, "no_auto_control", False),
+        scan_leads=getattr(args, "scan_leads", True),
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
@@ -15297,6 +15299,11 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--manipulation", action="store_true",
                     help="with --source, add manipulation-ideation leads "
                          "(how the protocol can be made to release value)")
+    pl.add_argument("--scan-leads", dest="scan_leads", action="store_true", default=True,
+                    help="with --source, run the scanner's lead rules and carry them "
+                         "into the result (default)")
+    pl.add_argument("--no-scan-leads", dest="scan_leads", action="store_false",
+                    help="with --source, skip the scanner lead stage")
     pl.add_argument("--allow-unscanned", action="append", default=[],
                     metavar="LANG",
                     help="with --source, record an explicit partial-coverage exception "

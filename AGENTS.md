@@ -2113,3 +2113,16 @@ nested-argument guard gap: `_authorizeUpgrade(address(impl));` now resolves its
 guard in `model_coverage._slot_from_body`. Acceptance bars:
 `tests/test_guard_asymmetry.py`, `tests/test_uups_guard_coverage.py`; see
 `docs/SIBLINGS.md`.
+
+## The pipeline carries the scanner leads (`pipeline --source`)
+
+`ingest` reports the scanner leads; `pipeline --source` used to drop them, so the
+same tree could read `NO_VIOLATION` from the pipeline and `unguarded-state-changer`
+from the scanner -- the cleaner verdict was the less honest one. `run_source_pipeline`
+now runs `scan_tree` (default on; `--no-scan-leads` skips it), carries the flags on
+`PipelineResult.leads`, records a `leads` stage, and a `NO_VIOLATION` verdict names
+the leads it did not certify: "... 5 scanner lead(s) remain uncertified by the model
+(sol-flashloan-callback, sol-timestamp-dependence, sol-unguarded-mint); a bounded
+negative is not a clean target." Measured on `harnesses/dvdf/src`: model COMPLETE
+16/16, certifier NO_VIOLATION at depth 3, 5 leads named. Acceptance bar:
+`tests/test_pipeline_leads.py`.

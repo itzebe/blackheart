@@ -114,6 +114,10 @@ class PipelineConfig:
     #: deeper bound needs a larger cap or it truncates and reports INCONCLUSIVE;
     #: the default matches the certifier so a direct caller is unchanged.
     certify_max_sequences: int = 200_000
+    #: Run the scanner's lead rules over the source and carry the leads into the
+    #: result. ``ingest`` reports them; the pipeline must not drop them, so a
+    #: bounded negative is qualified by the leads the model did not certify.
+    scan_leads: bool = True
     #: Wall-clock cap in seconds for a source run (0 = none). When it expires the
     #: run stops between contracts and reports INCOMPLETE with the budget as its
     #: reason; it never returns NO_VIOLATION for work it did not do.
@@ -274,6 +278,8 @@ class PipelineResult:
     source_trace: list[dict] = field(default_factory=list)
     dataflow: dict = field(default_factory=dict)
     manipulation: dict = field(default_factory=dict)
+    #: Scanner leads (``CandidateFlag.as_dict()``) the model search did not certify.
+    leads: list[dict] = field(default_factory=list)
     belief: dict = field(default_factory=dict)
     poc: dict = field(default_factory=dict)
     poc_control: dict = field(default_factory=dict)
@@ -366,9 +372,15 @@ class PipelineResult:
                     f"({self.verification.get('disposition', 'no disposition')}). "
                     "No finding was written.")
         if self.status == "NO_VIOLATION":
-            return ("NO VIOLATION within the model bound. This is a bounded negative, "
+            line = ("NO VIOLATION within the model bound. This is a bounded negative, "
                     "not a proof of safety; unmodelled statements and longer "
                     "sequences are outside it.")
+            if self.leads:
+                rules = sorted({str(lead.get("rule") or "lead") for lead in self.leads})
+                shown = ", ".join(rules[:5]) + ("..." if len(rules) > 5 else "")
+                line += (f" {len(self.leads)} scanner lead(s) remain uncertified by the "
+                         f"model ({shown}); a bounded negative is not a clean target.")
+            return line
         if self.status == "BLOCKED":
             return "BLOCKED: " + "; ".join(self.reasons or ["the compatibility gate refused"])
         if self.status == "NOT_VERIFIED":
@@ -2455,6 +2467,22 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.status = "UNFALSIFIED"
             result.reasons = [str(exc)]
             return result
+
+    if config.scan_leads:
+        # ``ingest`` reports the scanner's leads; the pipeline must not drop them.
+        # A bounded search that found nothing is qualified by the leads it did not
+        # certify, so a ``NO_VIOLATION`` is never read as a clean target.
+        try:
+            from .scan.engine import scan_tree as _scan_tree
+
+            scan_report = _scan_tree(config.source_path)
+            result.leads = [flag.as_dict() for flag in scan_report.flags]
+            _stage(result, "leads",
+                   "LEADS" if result.leads else "NO_LEADS",
+                   f"{len(result.leads)} scanner lead(s) not certified by the model",
+                   {"count": len(result.leads)})
+        except Exception:  # noqa: BLE001 -- a scanner failure is not a clean result
+            result.leads = []
 
     from .ingest import assess_coverage
 
