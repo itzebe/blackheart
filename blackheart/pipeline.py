@@ -2586,6 +2586,16 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
     registry = _contract_registry(contracts)
+    # SafeERC20 moves a token named only in code (``IERC20(underlying)``); when
+    # the interface lives in a vendored dependency the hygiene loader skips, the
+    # receiver resolved to nothing. Compose the canonical token for a standard
+    # ERC20 name the tree references but does not carry, so the transfer is a
+    # resolvable edge and the model actually moves it -- the same narrow
+    # assumption ``ingest/token_interface`` already makes.
+    from .ingest.token_interface import assume_referenced_erc20
+    registry, _token_notes, _token_assumed = assume_referenced_erc20(registry)
+    if _token_notes:
+        _stage(result, "token-assumption", "ASSUMED", "; ".join(_token_notes))
     identity = _source_identity(files, contract, config.source_path)
     result.target = identity.name
     result.identity = identity.to_dict()

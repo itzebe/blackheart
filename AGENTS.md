@@ -706,6 +706,21 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   the most common DeFi idiom -- now *runs* the callee instead of reading a return
   value from a view, which is what makes the token actually move. Acceptance bar:
   `tests/test_token_interface.py`.
+- **SafeERC20's positional `safeTransfer*` is the token's `transfer*`.**
+  SafeERC20 is `using SafeERC20 for IERC20`, so `token.safeTransferFrom(a, b, c)`
+  is `token.transferFrom(a, b, c)`; the lexer modelled the wrapper as an
+  unresolved external call, so every router that moves a token through SafeERC20
+  stayed `INCOMPLETE`. `normalise_safe_erc20_positional` (`ingest/synthesize.py`)
+  rewrites it only when the receiver's declared type is a token -- the ERC20 core
+  (`transfer` **and** `transferFrom`) and not `safeTransferFrom` itself -- so an
+  ERC721's real `safeTransferFrom(from, to, tokenId)` (the same three arguments)
+  keeps its own method. A type the tree carries is judged by its declarations; a
+  canonical ERC20 name (`IERC20`/`ERC20`/…) that lives only in a skipped vendored
+  dependency is assumed, and an NFT-named type is never rewritten. When such a
+  token is named in code but absent from the tree, `assume_referenced_erc20`
+  composes the canonical ERC20 so the transfer is a resolvable edge (the same
+  narrow assumption `token_interface` already makes). Acceptance bar:
+  `tests/test_safe_erc20_positional.py`.
 - **A pointer parameter is a target, not a quantity.** The alphabet's covering
   set pairs parameters diagonally, so on a composed target it held
   `(receiver=NaiveReceiver, amount=2)` but never `(receiver=NaiveReceiver,

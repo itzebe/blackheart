@@ -21,6 +21,7 @@ The assumption is explicit, quoted, and narrow:
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 from .solidity import ContractSurface, scan_source
@@ -125,5 +126,49 @@ def assume_standard_erc20(
             f"(declared in the tree, never implemented): fee-free and hook-free, "
             f"with the actors holding a seeded balance rather than a mint; the "
             f"source is ingest/token_interface.ASSUMED_ERC20_SOURCE"
+        )
+    return out, notes, tuple(assumed)
+
+
+#: The canonical ERC20 interface names SafeERC20 is used with. A token interface
+#: declared only in a vendored dependency (``lib/``) is never scanned, so a
+#: ``IERC20(underlying).safeTransferFrom`` receiver resolved to nothing. These
+#: standard names are assumed; an NFT-named type never is.
+_CANONICAL_TOKEN_NAMES = frozenset({
+    "IERC20", "ERC20", "IERC20Metadata", "ERC20Metadata", "IERC20Permit"})
+_NFT_NAME_HINT = re.compile(r"(?i)(721|1155|nft|erc721|erc1155)")
+
+
+def assume_referenced_erc20(
+    contracts: dict[str, ContractSurface],
+) -> tuple[dict[str, ContractSurface], list[str], tuple[str, ...]]:
+    """Compose the standard ERC20 for a canonical token interface named in code.
+
+    The same narrow assumption :func:`assume_standard_erc20` makes, extended to a
+    token whose interface the tree only *references* (a cast ``IERC20(x)`` or a
+    typed parameter) but does not carry, because ``IERC20.sol`` lives in a
+    vendored dependency the hygiene loader skips. A type the tree carries is
+    never overridden, and an NFT-named type is never injected.
+    """
+    out = dict(contracts)
+    notes: list[str] = []
+    assumed: list[str] = []
+    referenced: set[str] = set()
+    for surface in contracts.values():
+        for func in getattr(surface, "functions", ()):
+            body = getattr(func, "body", "") or ""
+            for name in _CANONICAL_TOKEN_NAMES:
+                if re.search(rf"\b{re.escape(name)}\b", body):
+                    referenced.add(name)
+    for name in sorted(referenced):
+        if name in out or _NFT_NAME_HINT.search(name):
+            continue
+        token = scan_source(ASSUMED_ERC20_SOURCE, f"<assumed-ERC20:{name}>")[0]
+        out[name] = replace(token, name=name)
+        assumed.append(name)
+        notes.append(
+            f"assumed a standard ERC20 implementation for {name} (referenced in "
+            f"code, declared only in a skipped dependency): fee-free and "
+            f"hook-free; the source is ingest/token_interface.ASSUMED_ERC20_SOURCE"
         )
     return out, notes, tuple(assumed)

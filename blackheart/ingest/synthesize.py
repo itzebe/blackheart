@@ -4075,6 +4075,123 @@ def normalise_extension_calls(body: str, libraries: dict,
     return "".join(out)
 
 
+_SAFE_ERC20_POSITIONAL_RE = re.compile(
+    r"(?P<recv>[A-Za-z_][\w.]*(?:\s*\([^()]*\))?)\s*\.\s*"
+    r"(?P<op>safeTransferFrom|safeTransfer)\s*\(")
+
+_ERC20_CORE_OPS = frozenset({"transfer", "transferFrom"})
+
+#: The canonical ERC20 interface names. SafeERC20 is ``using SafeERC20 for
+#: IERC20``; when the interface lives in a vendored dependency the hygiene
+#: loader skips, only these standard names are assumed to be a token. A name
+#: that hints at an NFT is never treated as one.
+_CANONICAL_TOKEN_TYPES = frozenset({
+    "IERC20", "ERC20", "IERC20Metadata", "ERC20Metadata", "IERC20Permit"})
+_NFT_TYPE_HINT = re.compile(r"(?i)(721|1155|nft|erc721|erc1155)")
+
+
+def _declared_type_is_token(type_name: str, contracts: dict) -> bool:
+    """Whether a declared type is an ERC-20 (core ops, no ``safeTransferFrom``).
+
+    An ERC721 declares ``safeTransferFrom(from, to, tokenId)`` itself, so it is
+    excluded; a token declares the ERC-20 core and leaves the ``safe*`` wrappers
+    to SafeERC20. The two take the same argument count, so only the receiver's
+    declared type tells them apart.
+    """
+    surface = contracts.get(type_name)
+    if surface is None:
+        return False
+    seen: set[str] = set()
+    stack = [surface]
+    names: set[str] = set()
+    declares_safe = False
+    while stack:
+        current = stack.pop()
+        if current.name in seen:
+            continue
+        seen.add(current.name)
+        for func in getattr(current, "functions", ()):
+            names.add(func.name)
+            if func.name == "safeTransferFrom":
+                declares_safe = True
+        for base in getattr(current, "bases", ()):
+            base_surface = contracts.get(base)
+            if base_surface is not None:
+                stack.append(base_surface)
+    return bool(_ERC20_CORE_OPS <= names) and not declares_safe
+
+
+def _safe_erc20_token(type_name: str, contracts: dict) -> bool:
+    """Whether a receiver's declared type is a token SafeERC20 may wrap.
+
+    A type in the tree is judged by its declarations. A type the tree does not
+    carry -- a dependency interface the hygiene loader skipped -- is assumed to
+    be a token only for a canonical ERC20 name; an NFT-named type is never
+    rewritten, so ``IERC721(...).safeTransferFrom`` keeps its own method.
+    """
+    name = (type_name or "").strip()
+    if not name or _NFT_TYPE_HINT.search(name):
+        return False
+    if name in contracts:
+        return _declared_type_is_token(name, contracts)
+    return name in _CANONICAL_TOKEN_TYPES
+
+
+def normalise_safe_erc20_positional(body: str, contract, contracts: dict,
+                                    params: Optional[dict[str, str]] = None
+                                    ) -> str:
+    """``token.safeTransferFrom(a, b, c)`` -> ``token.transferFrom(a, b, c)``.
+
+    SafeERC20 is ``using SafeERC20 for IERC20``: ``token.safeTransferFrom`` is
+    the library wrapper over ``token.transferFrom``. The rewrite is applied only
+    when the receiver's declared type is a token, so an ERC721's real
+    ``safeTransferFrom(from, to, tokenId)`` -- the same three arguments -- keeps
+    its own method. A named-argument call is left for the named-argument
+    normaliser, and a type absent from the tree is rewritten only for a
+    canonical ERC20 name.
+    """
+    if "safeTransfer" not in body:
+        return body
+    from .callgraph import _split_cast, declared_receiver_type
+    out, cursor = [], 0
+    while True:
+        match = _SAFE_ERC20_POSITIONAL_RE.search(body, cursor)
+        if match is None:
+            break
+        recv, op = match.group("recv"), match.group("op")
+        depth, close = 0, -1
+        for i in range(match.end() - 1, len(body)):
+            if body[i] == "(":
+                depth += 1
+            elif body[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    close = i
+                    break
+        if close < 0:
+            out.append(body[cursor:match.end()])
+            cursor = match.end()
+            continue
+        args_text = body[match.end():close]
+        target = _SAFE_ERC20_ALIAS[op][0]
+        wanted = len(_SAFE_ERC20_ALIAS[op][1])
+        cast_type, inner = _split_cast(recv)
+        declared = cast_type if inner else declared_receiver_type(
+            recv, contract, contracts, params)
+        named = args_text.lstrip().startswith("{")
+        if (not named and declared
+                and _safe_erc20_token(declared, contracts)
+                and len(_split_args(args_text)) == wanted):
+            out.append(body[cursor:match.start()])
+            out.append(f"{recv}.{target}(")
+            cursor = match.end()
+        else:
+            out.append(body[cursor:match.end()])
+            cursor = match.end()
+    out.append(body[cursor:])
+    return "".join(out)
+
+
 def _rewrite_continue(chunk: str) -> Optional[str]:
     """``PRE if (COND) continue; POST`` -> ``PRE if (!(COND)) { POST }``.
 
@@ -6997,14 +7114,20 @@ def synthesize(contract: ContractSurface, *,
     def normalise_body(body: str) -> str:
         return normalise_enum_members(
             normalise_named_argument_calls(
-                normalise_extension_calls(body, libraries, own_names),
+                normalise_safe_erc20_positional(
+                    normalise_extension_calls(body, libraries, own_names),
+                    contract, declared),
                 named_table, refused_named), enum_values)
 
     def normalise_function(func) -> str:
+        params = {_param_name(p): " ".join(str(p).split()[:-1])
+                  for p in func.params}
         return normalise_enum_members(
             normalise_named_argument_calls(
-                normalise_extension_calls(func.body, libraries, own_names,
-                                          array_names_in(func)),
+                normalise_safe_erc20_positional(
+                    normalise_extension_calls(func.body, libraries, own_names,
+                                              array_names_in(func)),
+                    contract, declared, params),
                 named_table, refused_named), enum_values)
 
     contract = replace(contract, functions=tuple(
