@@ -2098,3 +2098,18 @@ the package has no runtime dependencies). Two rules are load-bearing: a candidat
 is a lead, never a finding, and the **disclosure guard** refuses to write a live
 finding into a tracked, non-ignored path (the repository is public). Acceptance
 bar: `tests/test_engage.py`; see `docs/ENGAGE.md`.
+
+## Sibling access-control asymmetry (`blackheart siblings`)
+
+Most auth bypasses are not clever: a check exists on one path and is missing on
+the next. `blackheart/ingest/guard_asymmetry.py` (`blackheart siblings <path>
+[--json]`) finds that shape in contracts: for each authority state slot written
+by several externally-callable functions, if one writer carries a recognised
+guard (`msg.sender == <slot>`, `_checkOwner`, `hasRole`/`_checkRole`, or a
+signature recover) and another writer of the **same slot** does not, the
+unguarded sibling is a lead -- never a finding. Authority slots only, so a
+guarded `mint` beside an unguarded `transfer` is not noise. It also closes the
+nested-argument guard gap: `_authorizeUpgrade(address(impl));` now resolves its
+guard in `model_coverage._slot_from_body`. Acceptance bars:
+`tests/test_guard_asymmetry.py`, `tests/test_uups_guard_coverage.py`; see
+`docs/SIBLINGS.md`.

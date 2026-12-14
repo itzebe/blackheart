@@ -1,0 +1,216 @@
+"""Sibling access-control asymmetry: one path checks the guard, its sibling does not.
+
+The VeryLazyTech habit applied to contracts: *a check exists on one path and is
+missing on the next.* For each **authority** state slot (owner/admin/role/...)
+that is written by several externally-callable functions, if at least one writer
+carries a recognised access-control guard and another writer of the **same slot**
+does not, the unguarded writer is a lead -- a sibling that most likely should
+have been guarded (an unguarded ``setOwner`` next to a guarded
+``transferOwnership``, an unguarded ``setAdmin`` next to a guarded one).
+
+It is a **lead, never a finding**: the operator triages whether the slot is
+genuinely authority-bearing. Only authority-named slots are compared, because a
+non-authority slot (``balances`` written by a guarded ``mint`` and an unguarded
+``transfer``) is normal, and comparing it would bury the real signal.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+from .solidity import ContractSurface, FunctionSurface, scan_source
+
+#: State slots whose name marks them as authority-bearing. A guard on one writer
+#: of such a slot is strong evidence the sibling writer was meant to have it too.
+AUTHORITY_SLOT_RE = re.compile(
+    r"(owner|admin|role|operator|governor|minter|pauser|upgrader|manager|"
+    r"authority|controller|guardian|keeper|signer|relayer)",
+    re.IGNORECASE,
+)
+
+#: A write operator. Excludes ``==``/``<=``/``>=``/``!=`` so a comparison is not
+#: read as a write.
+_WRITE_OP = r"(?:(?:<<|>>|[+\-*/%&|^])?=(?!=)|\+\+|--)"
+
+#: Build output / vendored trees and harness trees, skipped like every reader.
+_SKIP_DIRS = {
+    ".git", "node_modules", "lib", "out", "cache", "artifacts", "build",
+    "vendor", "test", "tests", "script", "scripts", "mock", "mocks", "snapshots", "dev",
+}
+_SKIP_SUFFIX = (".t.sol", ".s.sol")
+
+
+@dataclass(frozen=True)
+class GuardAsymmetry:
+    """One authority slot written by both a guarded and an unguarded function."""
+
+    contract: str
+    path: str
+    slot: str
+    guarded: tuple[str, ...]
+    unguarded: tuple[str, ...]
+    guard_kinds: tuple[str, ...]
+    line: int
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": "guard_asymmetry",
+            "contract": self.contract,
+            "path": self.path,
+            "line": self.line,
+            "slot": self.slot,
+            "guarded": list(self.guarded),
+            "unguarded": list(self.unguarded),
+            "guard_kinds": list(self.guard_kinds),
+            "reason": (
+                f"authority slot {self.slot!r} is written by guarded "
+                f"{', '.join(self.guarded)} but also by unguarded "
+                f"{', '.join(self.unguarded)}; the unguarded sibling is a likely "
+                f"access-control omission (a lead, not a finding)"
+            ),
+        }
+
+    def render(self) -> str:
+        kinds = "/".join(self.guard_kinds)
+        return (
+            f"{self.path}:{self.line} {self.contract}.{self.slot} - guarded "
+            f"({kinds}) by {', '.join(self.guarded)} but unguarded by "
+            f"{', '.join(self.unguarded)} (lead, not a finding)"
+        )
+
+
+def _modifier_body(contract: ContractSurface, name: str) -> str:
+    for mod_name, body in contract.modifier_bodies:
+        if mod_name == name:
+            return body or ""
+    return ""
+
+
+def _owner_slot(text: str, state_vars: set[str]) -> "str | None":
+    """The state slot a ``require(msg.sender == <slot>)`` guard checks, if any.
+
+    Only a **state** slot (or ``owner()``) counts: comparing ``msg.sender`` to a
+    parameter (a self-transfer check) is not access control.
+    """
+    ident = r"([A-Za-z_]\w*)(?:\s*\(\s*\))?"
+    for m in re.finditer(rf"require\s*\(\s*msg\.sender\s*==\s*{ident}", text):
+        name = m.group(1)
+        if name in state_vars or name == "owner":
+            return name
+    for m in re.finditer(rf"require\s*\(\s*{ident}\s*==\s*msg\.sender", text):
+        name = m.group(1)
+        if name in state_vars or name == "owner":
+            return name
+    return None
+
+
+def _guard_kind(text: str, state_vars: set[str]) -> "str | None":
+    """The access-control guard a body/modifier checks, or ``None``."""
+    if _owner_slot(text, state_vars):
+        return "owner"
+    if re.search(r"\b_checkOwner\s*\(", text):
+        return "owner"
+    if re.search(r"\b(?:hasRole|_checkRole)\s*\(", text):
+        return "role"
+    if "ecrecover(" in text or "ECDSA.recover(" in text:
+        return "signature"
+    return None
+
+
+def guard_kind(func: FunctionSurface, contract: ContractSurface) -> "str | None":
+    """The strongest recognised access-control guard on ``func`` (modifiers first)."""
+    state_vars = set(contract.state_vars)
+    for mod in func.modifiers:
+        kind = _guard_kind(_modifier_body(contract, mod), state_vars)
+        if kind:
+            return kind
+    return _guard_kind(func.body or "", state_vars)
+
+
+def written_slots(func: FunctionSurface, contract: ContractSurface) -> set[str]:
+    """State slots ``func`` writes (assignment, compound assignment, inc/dec, delete)."""
+    body = func.body or ""
+    out: set[str] = set()
+    for name in contract.state_vars:
+        esc = re.escape(name)
+        if re.search(rf"\b{esc}\b\s*(?:\[[^\]]*\]\s*)*{_WRITE_OP}", body):
+            out.add(name)
+        elif re.search(rf"\bdelete\s+{esc}\b", body):
+            out.add(name)
+    return out
+
+
+def _is_entry(func: FunctionSurface) -> bool:
+    return (
+        not func.is_constructor
+        and not func.declaration_only
+        and func.externally_callable
+        and func.state_changing
+    )
+
+
+def find_contract_asymmetries(contract: ContractSurface) -> list[GuardAsymmetry]:
+    """Authority-slot writers that disagree on whether they are guarded."""
+    writers: dict[str, list[tuple[FunctionSurface, "str | None"]]] = {}
+    for func in contract.functions:
+        if not _is_entry(func):
+            continue
+        kind = guard_kind(func, contract)
+        for slot in written_slots(func, contract):
+            if AUTHORITY_SLOT_RE.search(slot):
+                writers.setdefault(slot, []).append((func, kind))
+
+    leads: list[GuardAsymmetry] = []
+    for slot in sorted(writers):
+        entries = writers[slot]
+        guarded = [(f, k) for f, k in entries if k]
+        unguarded = [(f, k) for f, k in entries if not k]
+        if not guarded or not unguarded:
+            continue
+        leads.append(
+            GuardAsymmetry(
+                contract=contract.name,
+                path=contract.path,
+                slot=slot,
+                guarded=tuple(sorted({f.name for f, _ in guarded})),
+                unguarded=tuple(sorted({f.name for f, _ in unguarded})),
+                guard_kinds=tuple(sorted({k for _, k in guarded if k})),
+                line=min(f.line for f, _ in unguarded),
+            )
+        )
+    return leads
+
+
+def iter_solidity_files(root: str | Path) -> Iterable[Path]:
+    """Every production ``.sol`` under ``root`` (build/vendor/harness trees skipped)."""
+    base = Path(root)
+    if base.is_file():
+        yield base
+        return
+    for path in sorted(base.rglob("*.sol")):
+        parts = set(path.parts)
+        if parts & _SKIP_DIRS:
+            continue
+        if path.name.endswith(_SKIP_SUFFIX):
+            continue
+        yield path
+
+
+def scan_tree(root: str | Path) -> list[GuardAsymmetry]:
+    """Find guard asymmetries in every production Solidity file under ``root``."""
+    base = Path(root)
+    leads: list[GuardAsymmetry] = []
+    for path in iter_solidity_files(base):
+        rel = str(path.relative_to(base)) if base.is_dir() else path.name
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for contract in scan_source(text, rel):
+            if contract.kind != "contract":
+                continue
+            leads.extend(find_contract_asymmetries(contract))
+    return leads

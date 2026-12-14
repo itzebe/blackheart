@@ -734,7 +734,7 @@ def _slot_from_body(body: str, contract: Any, depth: int) -> "str | None":
     # which could revert for an unrelated reason), and a body with ``try``/
     # ``catch`` is skipped because a caught revert is not a guard.
     if "try" not in body and "catch" not in body:
-        for m in re.finditer(r"^\s*([A-Za-z_]\w*)\s*\([^()]*\)\s*;", body, re.M):
+        for m in re.finditer(r"^\s*([A-Za-z_]\w*)\s*\((?:[^()]|\([^()]*\))*\)\s*;", body, re.M):
             f = next((f for f in contract.functions if f.name == m.group(1)), None)
             if f is not None:
                 slot = _func_guard_slot(f, contract, depth - 1)

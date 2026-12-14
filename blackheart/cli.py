@@ -109,6 +109,22 @@ def _fixture_command(fn):
     return wrapper
 
 
+def cmd_siblings(args: argparse.Namespace) -> int:
+    from blackheart.ingest.guard_asymmetry import scan_tree
+
+    leads = scan_tree(args.root)
+    if args.json:
+        print(json.dumps({"root": args.root, "leads": [lead.to_dict() for lead in leads]},
+                         indent=2))
+    else:
+        if not leads:
+            print(f"no sibling access-control asymmetry in {args.root} "
+                  f"(a lead generator, not a safety proof)")
+        for lead in leads:
+            print(lead.render())
+    return 0
+
+
 def cmd_tools_verify(args: argparse.Namespace) -> int:
     reg = ToolRegistry(args.out)
     records = reg.verify_all()
@@ -15962,6 +15978,15 @@ def build_parser() -> argparse.ArgumentParser:
     erp.add_argument("--assume-known", action="store_true")
     erp.add_argument("--json", action="store_true")
     erp.set_defaults(func=cmd_engage)
+
+    sib = sub.add_parser(
+        "siblings",
+        help="find sibling access-control asymmetry (a check on one path, missing on the next)",
+    )
+    sib.add_argument("root", nargs="?", default=".",
+                     help="source tree to scan (default: current directory)")
+    sib.add_argument("--json", action="store_true", help="render leads as JSON")
+    sib.set_defaults(func=cmd_siblings)
 
     return p
 
