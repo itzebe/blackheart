@@ -84,6 +84,42 @@ desire to have found something.
 - **`OUT_OF_SCOPE`** — outside the authorized program's scope. Correct and
   honest, and still not a vulnerability claim.
 
+## The pre-report gate — six questions a mechanism-only claim fails
+
+A candidate can be real at the mechanism level and still not be a finding: the
+attacker proves the contract *can* do X, but never that a real user's funds are
+lost. This gate runs before a PoC is written or a report is drafted, cheapest
+question first. If any answer is "no", the item is a lead, not a finding.
+
+1. **Documented-behavior.** Do the target's own NatSpec/comments and the
+   program's known-issue corpus already describe this exact behaviour as
+   intended? If yes, stop — unless the documentation is contradicted by a real
+   loss on a path the docs call safe.
+2. **Victim-path.** Does the PoC route the victim's funds through the
+   legitimate entry point (a real fill, deposit, claim, transfer) and assert the
+   victim's net position decreases? A PoC that mints to the contract or seeds
+   the contract is testing its documented idle balance, not a victim.
+3. **Atomicity.** For a standing-state exploit (allowance, approval, cached
+   value, policy, nonce), is there a window between the victim's funds arriving
+   and being spent where the attacker can act? If they arrive and leave in one
+   transaction, the standing state cannot divert them.
+4. **Root-cause dedup.** Is this the same root cause as an already-reported
+   finding? If the fix is the same, it is a duplicate; a different instruction
+   with the same fix is not a new bug.
+5. **Privilege.** Does the exploit need a role, key, or trusted-peer position?
+   If yes, it is not the unprivileged attacker's finding.
+6. **Impact.** Does the attacker end with value that is someone else's, not the
+   contract's documented idle/residual balance? If the only reachable value is
+   idle, it is the known residual.
+
+Then the **red-team pass**: write the strongest rejection the program could give
+and rebut it with a test. If you cannot rebut it, do not submit. A claim that
+survives its own best rejection is the only one worth a report.
+
+These six questions are target-agnostic. They are not a substitute for the
+eight `CONFIRMED` requirements above; they are the filter that keeps a
+mechanism-only claim from reaching them.
+
 ## The asymmetric error — the line this skill exists to hold
 
 A triage label can be wrong in two directions, and they do not cost the same:

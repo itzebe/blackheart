@@ -337,6 +337,13 @@ confirmed/reproduced/verified result, else `NOT_FOUND`/`UNMODELLED`/
    `blackheart/mindset.py` (`OPERATOR_AUTHORITY`) and reaches every layer: the role
    prompts, every agent (`agent_lens_block`, `agents/*.md`), and the skills. The
    only thing it cannot override is the safety floor in item 8.
+10. **Pass the pre-report gate before a PoC or a report.** A mechanism-only claim
+    — the contract *can* do X, but no real user's funds are shown lost — is a
+    lead, not a finding. Run the six target-agnostic questions in
+    `skills/finding-triage/SKILL.md` ("The pre-report gate"): documented
+    behaviour, victim path, atomicity, root-cause dedup, privilege, impact — then
+    red-team your own finding and rebut the strongest rejection with a test. If
+    you cannot rebut it, do not submit.
 
 ## A finding is not live until the deployment is
 
