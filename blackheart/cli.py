@@ -4820,7 +4820,25 @@ def cmd_arsenal(args: argparse.Namespace) -> int:
                     for o in outcomes) else 1
 
 def cmd_mcp(args: argparse.Namespace) -> int:
-    """Read-only MCP study, or one explicit read-only tool probe."""
+    """Read-only MCP study, one explicit tool probe, or the local fixture suite."""
+    if getattr(args, "mcp_command", "study") == "fixture":
+        from .mcp.live_fixture import demonstrate
+
+        result = demonstrate()
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            for side in ("vulnerable", "guarded"):
+                run = result[side]
+                print(f"{side} fixture ({run['url']}): "
+                      f"{len(run['classes_found'])} class(es) crossed")
+                for finding in run["findings"]:
+                    print(f"  {finding['class_id']}: {finding['detail']}")
+            print("note: a local server, driven over real HTTP. It proves the flow "
+                  "detects the shape; it is not evidence about a third-party "
+                  "deployment -- that needs `blackheart mcp study`.")
+        return 0 if result["ok"] else 1
+
     if getattr(args, "mcp_command", "study") == "probe":
         from .mcp.probe import probe
         from .mcp.study import McpAuthorization
@@ -12681,6 +12699,11 @@ def build_parser() -> argparse.ArgumentParser:
     mcpp.add_argument("--timeout", type=float, default=10.0)
     mcpp.add_argument("--json", action="store_true")
     mcpp.set_defaults(func=cmd_mcp)
+    mcpf = mcpsub.add_parser(
+        "fixture",
+        help="live-validate the three authorization classes on a local server")
+    mcpf.add_argument("--json", action="store_true")
+    mcpf.set_defaults(func=cmd_mcp, mcp_command="fixture")
 
     frp = sub.add_parser(
         "fork-repro",

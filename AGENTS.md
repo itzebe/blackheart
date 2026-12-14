@@ -1252,9 +1252,10 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `denial-of-service`, `reward-manipulation`, `storage-collision`,
   `decimals-mismatch`); each guarded twin differs from its vulnerable twin in
   exactly one method. **All 30 objective categories are modelled** (30
-  vulnerable/guarded pairs, including the three MCP authorization-logic pairs with a
-  live-validation caveat). The gate is enforced in `blackheart doctor` (a *hard*
-  failure, not a setup warning) and in CI (`.github/workflows/ci.yml`), so a new
+  vulnerable/guarded pairs, including the three MCP authorization-logic pairs,
+  which `blackheart mcp fixture` now drives over real HTTP against a loopback
+  server). The gate is enforced in `blackheart doctor` (a *hard* failure, not a
+  setup warning) and in CI (`.github/workflows/ci.yml`), so a new
   category with no model cannot merge silently. Doctrine:
   `mindset.MODEL_DOCTRINE`, "## The model bar" in every agent. Acceptance bars:
   `tests/test_logic_classes.py`, `tests/test_defi_classes.py`.
@@ -1264,7 +1265,12 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `--allow-tool-call`, a bearer token from `$BLACKHEART_MCP_TOKEN` (or
   `--token-env`), and a listed tool with `annotations.readOnlyHint == true`;
   otherwise it is `BLOCKED` before the call. A `PASS` is an observation, never a
-  finding. Acceptance bar: `tests/test_mcp_probe.py`.
+  finding. `blackheart mcp fixture` is the local live validation: a stdlib
+  loopback server with each of the three authorization boundaries (audience,
+  consent, scope) independently vulnerable or guarded, driven through the real
+  OAuth code exchange and a JSON-RPC `tools/call`. The vulnerable server must
+  cross all three and the guarded one none, or the command exits 1. Acceptance
+  bars: `tests/test_mcp_probe.py`, `tests/test_mcp_live.py`.
 - **Coverage-guided corpus fuzzing** lives in `blackheart/fuzz/` and is driven by
   `blackheart fuzz --strategy corpus` (and `blackheart fuzz-bench` for the
   corpus-vs-random ablation). It is the *third* search strategy beside the

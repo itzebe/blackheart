@@ -130,17 +130,21 @@ Closing the three remaining historical gaps is the next capability task, below.
 
 ## Re-measured (2026-12-13, module-resolution and conditional-call slice)
 
-`python3 -m blackheart benchmark run` on the rebased tree: **5 of 11 vulnerable
-(45%), historical 1 of 5, training 4 of 6, 4 of 4 controls clean, 0 false
+`python3 -m blackheart benchmark run` on the rebased tree: **6 of 11 vulnerable
+(55%), historical 1 of 5, training 5 of 6, 4 of 4 controls clean, 0 false
 positives.** Lower than the 8 of 11 below, and every miss is named here rather
-than smoothed over -- three of them are not this slice's doing:
+than smoothed over -- four of them are not this slice's doing:
 
-- `dvdf-erc4626-vulnerable` is **ERROR**: `sequence requires a privileged actor;
-  scope and authorization were not established for this asset`. Re-run on
-  `origin/main` alone (no changes from this slice) and it errors there too: the
-  scanner-lead path merged with the share-issuance invariant treats a deposit
-  any depositor can make as privileged. That is a lead-qualification regression
-  on main, not a clean result, and it is the next thing to fix.
+- `dvdf-erc4626-vulnerable` **reproduces and is independently verified.** The
+  lead-qualification regression recorded here was real: the scanner-lead path
+  merged with the share-issuance invariant rejected a deposit any depositor can
+  make as "requiring a privileged actor". The cause was six copies of the
+  attacker-reachability rule that had drifted apart; there is now one
+  implementation (`sequence_reachable_by_attacker` in
+  `blackheart/invariants/engine.py`) that reads the operation's actor list rather
+  than only the label the search happened to use, and the benchmark declares its
+  local source in scope so a hit can reach `VERIFIED` instead of stopping at
+  `REPRODUCED`.
 - `dvdf-unstoppable` is `BUDGET_EXHAUSTED`: the depth-4 search exhausts its
   3,000,000-sequence budget. Re-run from the commit before this slice: same
   outcome, so the training 6 of 6 line was already stale when it was written.

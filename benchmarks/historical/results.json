@@ -50,10 +50,10 @@
       "id": "dvdf-erc4626-vulnerable",
       "kind": "training",
       "expect_safe": false,
-      "outcome": "ERROR",
+      "outcome": "HIT",
       "invariant_id": "VulnerableVault:erc4626:nonzero-shares",
       "model_complete": true,
-      "reason": "sequence requires a privileged actor; scope and authorization were not established for this asset; the sequence is reproduced but not an authorized, in-scope result"
+      "reason": ""
     },
     {
       "id": "dvdf-erc4626-safe",

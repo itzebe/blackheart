@@ -342,15 +342,52 @@ def _minimize_values(
     return seq
 
 
-def _reachable_by_attacker(seq: Sequence[AttackStep]) -> bool:
+def _reachable_by_attacker(seq: Sequence[AttackStep], target: Any = None) -> bool:
     """A failure is attacker-reachable if the violating sequence uses an
-    attacker-controlled actor (not only victim/internal actors)."""
-    attacker_roles = {"attacker"}
-    return any(s.actor in attacker_roles for s in seq)
+    attacker-controlled actor (not only victim/internal actors).
+
+    Delegates to :func:`sequence_reachable_by_attacker` so the fuzzer and the
+    explorer cannot disagree; without a target only the labels can decide.
+    """
+    if target is not None:
+        return sequence_reachable_by_attacker(target, seq)
+    return any(s.actor in UNPRIVILEGED_ACTORS for s in seq)
+
+
+#: Actor names that are unprivileged by construction: an attacker can be any of
+#: them. A step labelled with one of these is something the attacker can do.
+UNPRIVILEGED_ACTORS = frozenset({"attacker", "user", "anonymous"})
+
+
+def sequence_reachable_by_attacker(target: Any, steps: Sequence[AttackStep],
+                                   actor: str = "") -> bool:
+    """True when an unprivileged actor could have driven the whole sequence.
+
+    A step counts when the explorer labelled it with an unprivileged actor, or
+    when its operation permits the attacker. The label records which role the
+    search happened to use; the operation's actor list records who may call it.
+    A sequence labelled ``victim`` whose every operation is public is still a
+    sequence the attacker can run -- refusing it would reject a real witness --
+    while a step that only a privileged role may invoke, labelled with that
+    role, keeps the sequence out of the attacker's reach.
+
+    This is the one implementation: ``statespace.explore``, ``fuzz``,
+    ``discovery.search`` and ``adversary.search`` all call it, because copies of
+    this predicate had already drifted apart once and rejected a live witness.
+    """
+    ops: dict[str, set[str]] = {}
+    try:
+        ops = {op.name: set(op.actors or ("attacker",)) for op in target.ops()}
+    except Exception:  # noqa: BLE001 -- a target that cannot list its ops
+        ops = {}  # cannot prove access, so the labels decide
+    return any(s.actor in UNPRIVILEGED_ACTORS
+               or (actor and s.actor == actor)
+               or "attacker" in ops.get(s.action, ())
+               for s in steps)
 
 
 def attacker_reachable(target: Any, steps: Sequence[AttackStep], actor: str) -> bool:
-    """True when the adversary could have taken part in the sequence.
+    """True when the named adversary could have taken part in the sequence.
 
     A step counts when it is the actor's own, or when its operation also permits
     the actor: a certified witness may label a step with another permitted actor,
@@ -359,7 +396,11 @@ def attacker_reachable(target: Any, steps: Sequence[AttackStep], actor: str) -> 
     rather than being guessed.
     """
     if not actor:
-        return False
+        # An unresolved actor is not a name to guess, but the operations still
+        # say who may call them: a sequence of public calls is the attacker's.
+        return sequence_reachable_by_attacker(target, steps)
+    if actor in UNPRIVILEGED_ACTORS:
+        return sequence_reachable_by_attacker(target, steps, actor)
     ops = {op.name: set(op.actors or ["attacker"]) for op in target.ops()}
     return any(s.actor == actor or actor in ops.get(s.action, set()) for s in steps)
 
@@ -416,7 +457,7 @@ class StatefulFuzzer:
                         f"--invariant {inv_id} --steps {len(minimal)}"
                     ),
                     reproducible=reproducible,
-                    reachable_by_attacker=_reachable_by_attacker(minimal),
+                    reachable_by_attacker=_reachable_by_attacker(minimal, self.target),
                 )
                 if at_cap:
                     # Replace a victim-only witness with the attacker witness.

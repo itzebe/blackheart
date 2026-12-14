@@ -1414,19 +1414,19 @@ def as_dict() -> dict:
 #: kept here so the honest answer cannot drift from what the tool actually did.
 MEASUREMENT: tuple[str, ...] = (
     "source benchmark, pinned historical corpus (Foundry 1.10.1, solc 0.8.26): "
-    "5 of 11 vulnerable cases reproduced -- historical 1 of 5, training 4 of 6 -- "
-    "4 of 4 patched controls clean, 0 false positives; the six misses are "
-    "UNMODELLED, BUDGET_EXHAUSTED or ERROR, never clean (DAO: 4 reachable items "
-    "outside the model -- a call with calldata to an address a proposal supplies, "
-    "a second DAO deployed at run time, and ManagedAccount's fallback twice -- and "
+    "6 of 11 vulnerable cases reproduced -- historical 1 of 5, training 5 of 6 -- "
+    "4 of 4 patched controls clean, 0 false positives; the five misses are "
+    "UNMODELLED or BUDGET_EXHAUSTED, never clean (DAO: 4 reachable items outside "
+    "the model -- a call with calldata to an address a proposal supplies, a "
+    "second DAO deployed at run time, and ManagedAccount's fallback twice -- and "
     "its split drain is not expressible in the single-contract model; Cream: 42 "
     "and Compound: 25 claims the belief gate never tested; Euler: EToken is now "
     "fully modelled, but three loop-shape claims on the same tree are untestable, "
     "so the gate refuses the target; dvdf-unstoppable: the depth-4 search "
-    "exhausted its 3,000,000-sequence budget; dvdf-erc4626-vulnerable: the "
-    "scanner-lead path reports that the sequence 'requires a privileged actor' "
-    "for a deposit an unprivileged depositor can make -- a lead-qualification "
-    "regression, not a clean result)",
+    "exhausted its 3,000,000-sequence budget; dvdf-erc4626-vulnerable now "
+    "reproduces and is independently verified: the shared attacker-reachability "
+    "rule treats a public deposit as the attacker's even when the search labelled "
+    "it 'victim', and the benchmark declares its local source in scope)",
     "model-level benchmark: 17 of 17 modelled historical classes proven at depth "
     "4 with 0 false positives on the paired controls",
     "one policy-gated mission on the repository's own fixture tree, bound to a "

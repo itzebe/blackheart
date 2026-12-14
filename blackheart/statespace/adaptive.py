@@ -427,7 +427,7 @@ class AdaptiveExplorer:
                     actor_roles=[s.actor for s in minimal],
                     observed=self.target.snapshot(min_state),
                     reproducible=True,
-                    reachable_by_attacker=_reachable_by_attacker(minimal),
+                    reachable_by_attacker=_reachable_by_attacker(minimal, self.target),
                     steps_evaluated=report.steps_evaluated,
                     economic=economic,
                 ))

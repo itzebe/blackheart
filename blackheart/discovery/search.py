@@ -212,7 +212,7 @@ def discover(target, *, cfg: Optional[ExploreConfig] = None,
                 actor_roles=[s.actor for s in seq],
                 observed=target.snapshot(final_state),
                 reproducible=inv_id in minimal_bad,
-                reachable_by_attacker=_reachable_by_attacker(minimal),
+                reachable_by_attacker=_reachable_by_attacker(minimal, target),
                 steps_evaluated=steps_evaluated,
             ))
             seen_inv.add(inv_id)
