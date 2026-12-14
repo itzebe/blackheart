@@ -1376,6 +1376,8 @@ def positional_named_args(text: str,
 _SAFE_ERC20_ALIAS: dict[str, tuple[str, tuple[str, ...]]] = {
     "safeTransfer": ("transfer", ("to", "amount")),
     "safeTransferFrom": ("transferFrom", ("from", "to", "amount")),
+    "safeApprove": ("approve", ("spender", "amount")),
+    "forceApprove": ("approve", ("spender", "amount")),
 }
 
 
@@ -4077,7 +4079,7 @@ def normalise_extension_calls(body: str, libraries: dict,
 
 _SAFE_ERC20_POSITIONAL_RE = re.compile(
     r"(?P<recv>[A-Za-z_][\w.]*(?:\s*\([^()]*\))?)\s*\.\s*"
-    r"(?P<op>safeTransferFrom|safeTransfer)\s*\(")
+    r"(?P<op>safeTransferFrom|safeTransfer|forceApprove|safeApprove)\s*\(")
 
 _ERC20_CORE_OPS = frozenset({"transfer", "transferFrom"})
 
@@ -4143,14 +4145,15 @@ def normalise_safe_erc20_positional(body: str, contract, contracts: dict,
     """``token.safeTransferFrom(a, b, c)`` -> ``token.transferFrom(a, b, c)``.
 
     SafeERC20 is ``using SafeERC20 for IERC20``: ``token.safeTransferFrom`` is
-    the library wrapper over ``token.transferFrom``. The rewrite is applied only
+    the library wrapper over ``token.transferFrom``, and ``safeApprove`` /
+    ``forceApprove`` over ``approve``. The rewrite is applied only
     when the receiver's declared type is a token, so an ERC721's real
     ``safeTransferFrom(from, to, tokenId)`` -- the same three arguments -- keeps
     its own method. A named-argument call is left for the named-argument
     normaliser, and a type absent from the tree is rewritten only for a
     canonical ERC20 name.
     """
-    if "safeTransfer" not in body:
+    if not any(name in body for name in _SAFE_ERC20_ALIAS):
         return body
     from .callgraph import _split_cast, declared_receiver_type
     out, cursor = [], 0

@@ -49,6 +49,12 @@ def test_a_token_safe_transfer_rewrites_to_transfer():
     assert out == "token.transfer(msg.sender, remaining);"
 
 
+def test_force_approve_rewrites_to_approve():
+    body = "IERC20(underlying).forceApprove(spender, amount);"
+    out = normalise_safe_erc20_positional(body, None, {})
+    assert out == "IERC20(underlying).approve(spender, amount);"
+
+
 def test_an_erc721_safe_transfer_from_is_never_rewritten():
     # IERC721 declares safeTransferFrom itself; the same three arguments must not
     # make it look like a token transfer.
