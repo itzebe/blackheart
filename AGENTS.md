@@ -2126,3 +2126,22 @@ the leads it did not certify: "... 5 scanner lead(s) remain uncertified by the m
 negative is not a clean target." Measured on `harnesses/dvdf/src`: model COMPLETE
 16/16, certifier NO_VIOLATION at depth 3, 5 leads named. Acceptance bar:
 `tests/test_pipeline_leads.py`.
+
+## The share-issuance invariant (`round-trip:share-issuance`)
+
+`synthesize` derives an executable **share-issuance** invariant when a *vault* has a
+share supply scalar (`totalShares`/`totalSupply`) **and** an asset total
+(`totalAssets`) **and** a deposit-like operation. The executor flags a deposit that
+takes a positive amount but leaves the supply unchanged -- the ERC4626 inflation /
+"Unstoppable" shape, where an inflated asset total rounds a small deposit to 0
+shares and keeps the assets. The guard that closes it is `require(shares > 0)`.
+Measured on `tests/fixtures/share_issuance`: the vulnerable twin CERTIFIES
+`round-trip:share-issuance: 2 step(s)` (attacker +1), the guarded twin is
+NO_VIOLATION, on both the lexer and the AST front. A plain token (`mint` raises
+supply) is deliberately **excluded** -- that is the authorization model job, and
+deriving here diluted the guided search on every token in a protocol (the
+regression is pinned by `test_the_portfolio_fallback_finds_a_witness_...`).
+Honest limit: the live `totalAssets() = token.balanceOf(address(this))` spelling is
+not yet a modelled scalar, so the DVDF Unstoppable vault still reports
+NO_VIOLATION; the fixture proves the model. Acceptance bar:
+`tests/test_share_issuance.py`.

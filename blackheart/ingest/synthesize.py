@@ -4534,6 +4534,7 @@ class SynthesizedTarget(Target, PureState):
                  no_effect: frozenset[str] = frozenset(),
                  wrap: bool = False,
                  stale_rate: Optional[tuple[str, tuple, str]] = None,
+                 share_issuance: Optional[tuple[str, tuple[str, ...]]] = None,
                  array_vars: tuple[tuple[str, str], ...] = (),
                  array_length: int = 2) -> None:
         self.contract = contract
@@ -4563,6 +4564,7 @@ class SynthesizedTarget(Target, PureState):
         #: the end of an operation that *reads* the cached rate, so a settlement
         #: that refreshes it first (``stored = live(); use(stored)``) is clean.
         self._stale_rate = stale_rate
+        self._share_issuance = share_issuance
         #: A declared initial deployment state, merged on every reset.
         self.seed: dict = {}
         #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
@@ -4601,6 +4603,8 @@ class SynthesizedTarget(Target, PureState):
             state[_ETHER_FLOW] = {}
         if self._stale_rate:
             state["__stale_rate__"] = 0
+        if self._share_issuance:
+            state["__zero_shares__"] = 0
         if self.seed:
             apply_seed(state, self.seed)
         return state
@@ -5087,11 +5091,40 @@ class SynthesizedTarget(Target, PureState):
     def step(self, state: dict, op_name: str, actor: str,
              params: dict[str, Any]) -> bool:
         """Apply one operation; return whether it completed without reverting."""
+        supply_before: Optional[int] = None
+        if self._share_issuance and op_name in self._share_issuance[1]:
+            supply_before = int(state.get(self._share_issuance[0], 0) or 0)
         completed = self.apply_ordered(
             state, self._op_models.get(op_name), actor, params)
         if completed and self._stale_rate:
             self._note_stale_rate(state, op_name, actor, params)
+        if completed and supply_before is not None:
+            self._note_share_issuance(state, params, supply_before)
         return completed
+
+    def _note_share_issuance(self, state: dict, params: dict,
+                             supply_before: int) -> None:
+        """Flag a deposit that took a positive amount but issued no shares.
+
+        The ERC4626 inflation / "Unstoppable" shape: an inflated asset total makes
+        a small deposit round to 0 shares while the assets stay in the contract.
+        The guard that closes it is ``require(shares > 0)``.
+        """
+        supply = self._share_issuance[0]
+        took = False
+        for name, value in params.items():
+            if not _AMOUNT_PARAM_NAME.search(str(name)):
+                continue
+            try:
+                if int(value) > 0:
+                    took = True
+                    break
+            except (TypeError, ValueError):
+                continue
+        if not took:
+            return
+        if int(state.get(supply, 0) or 0) == supply_before:
+            state["__zero_shares__"] = 1
 
     def _note_stale_rate(self, state: dict, op_name: str, actor: str,
                          params: dict) -> None:
@@ -5830,6 +5863,75 @@ def _stale_rate_spec(models: tuple["OpModel", ...],
             f"while {live_src}() computes the live rate; the invariant counts a "
             "settlement whose cached rate the live source contradicts")
     return spec, check, note
+
+
+#: A share-issuing operation: it takes assets and must issue shares. A deposit
+#: that takes a positive amount but leaves the share supply unchanged issued 0
+#: shares and kept the assets -- the ERC4626 inflation / "Unstoppable" shape.
+_ISSUING_OP_NAME = re.compile(r"(?i)(deposit|mint|stake|join|provide|supply)")
+#: A parameter that names the asset amount a deposit takes in.
+_AMOUNT_PARAM_NAME = re.compile(r"(?i)(amount|assets?|value|deposit|shares?|amt|qty)")
+
+
+def _share_issuance_check(models: tuple["OpModel", ...],
+                          scalars: tuple[str, ...]
+                          ) -> Optional[tuple[str, tuple[str, ...]]]:
+    """The (share supply scalar, issuing operations), or ``None``.
+
+    Derived only when the contract has a share supply scalar *and* at least one
+    deposit-like operation that takes an asset amount. A contract with no shares
+    cannot issue 0 of them, and inventing the invariant would be a false positive.
+    """
+    supply = next((s for s in scalars if s.lower() in (
+        "totalsupply", "totalshares", "supply", "total", "totaltokens",
+        "totalbalance", "totals")), "")
+    if not supply:
+        return None
+    # A share-issuing *vault* accounts for an asset total as well. A plain token
+    # (``mint`` raises supply) is the authorization model's job, not this one, and
+    # deriving here would dilute the guided search on every token in a protocol.
+    if not any("asset" in s.lower() for s in scalars):
+        return None
+    ops = tuple(m.name for m in models
+                if _ISSUING_OP_NAME.search(m.name)
+                and any(_AMOUNT_PARAM_NAME.search(p) for p in m.params))
+    if not ops:
+        return None
+    return supply, ops
+
+
+def _share_issuance_spec(models: tuple["OpModel", ...], scalars: tuple[str, ...]
+                         ) -> tuple[Optional[InvariantSpec], Optional[tuple[str, tuple[str, ...]]], str]:
+    """``(invariant, check, note)`` for the share-issuance shape, or empty."""
+    check = _share_issuance_check(models, scalars)
+    if check is None:
+        return None, None, ""
+    supply, ops = check
+    spec = InvariantSpec(
+        "round-trip:share-issuance",
+        f"no deposit of assets leaves {supply} unchanged (a deposit that issues "
+        "0 shares keeps the assets)",
+        _share_issuance_invariant,
+        severity_if_broken="high",
+    )
+    note = (f"share issuance modelled: {', '.join(ops)} take an asset amount and "
+            f"must raise {supply}; a deposit that leaves it unchanged issued 0 "
+            "shares and kept the assets (the ERC4626 inflation / Unstoppable shape)")
+    return spec, check, note
+
+
+def _share_issuance_invariant(state: Any) -> Optional[bool]:
+    """``__zero_shares__`` is set when a deposit took assets but issued no shares.
+
+    ``-1`` marks a deposit the model could not price; it is *unevaluable*, not
+    satisfied, so the certificate can never claim completeness over it.
+    """
+    if not isinstance(state, dict):
+        return None
+    flag = state.get("__zero_shares__", 0)
+    if flag < 0:
+        return None
+    return flag == 0
 
 
 def _seed_declared_state(contract: "ContractSurface", scalars: tuple[str, ...]
@@ -6629,6 +6731,10 @@ def synthesize(contract: ContractSurface, *,
         tuple(models), tuple(helpers), scalars)
     if stale_spec is not None:
         invariants.append(stale_spec)
+    issuance_spec, issuance, issuance_note = _share_issuance_spec(
+        tuple(models), scalars)
+    if issuance_spec is not None:
+        invariants.append(issuance_spec)
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
@@ -6638,6 +6744,7 @@ def synthesize(contract: ContractSurface, *,
                                super_helpers=tuple(super_models),
                                no_effect=no_effect,
                                wrap=wrap, stale_rate=stale,
+                               share_issuance=issuance,
                                array_vars=_looped_state_arrays(contract))
 
     # A declaration's initialiser is part of the deployed state. Seeding it is
@@ -6680,6 +6787,8 @@ def synthesize(contract: ContractSurface, *,
             "named gap: " + ", ".join(unseeded[:6]))
     if stale_note:
         notes.append(stale_note)
+    if issuance_note:
+        notes.append(issuance_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")
