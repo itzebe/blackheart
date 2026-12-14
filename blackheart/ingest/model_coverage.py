@@ -179,10 +179,11 @@ class ModelCoverage:
         for f in self.functions:
             if f.reachable and f.status != MODELLED:
                 out.append({"kind": "function", **f.to_dict()})
+        reachable_fns = {(f.contract, f.name) for f in self.functions if f.reachable}
         for s in self.statements:
-            # An UNREACHABLE statement (its function is measured in the derived
-            # contract) is not a gap: the function itself is not reachable here.
-            if s.status == UNMODELLED:
+            # A statement in an unreachable function is not a gap: an unprivileged
+            # actor cannot reach the function, so its body is not missing coverage.
+            if s.status == UNMODELLED and (s.contract, s.function) in reachable_fns:
                 out.append({"kind": "statement", **s.to_dict()})
         for e in self.call_edges:
             if e.reachable and e.status != MODELLED:
@@ -725,12 +726,20 @@ def _slot_from_body(body: str, contract: Any, depth: int) -> "str | None":
         slot = _resolve_expr(m.group(1), contract, depth)
         if slot:
             return slot
-    for m in re.finditer(r"^\s*([A-Za-z_]\w*)\s*\(\s*\)\s*;", body, re.M):
-        f = next((f for f in contract.functions if f.name == m.group(1)), None)
-        if f is not None:
-            slot = _slot_from_body(f.body or "", contract, depth - 1)
-            if slot:
-                return slot
+    # A whole-statement call to an internal function that is itself guarded
+    # (``_authorizeUpgrade(impl);`` with ``onlyOwner``) makes the caller guarded:
+    # the callee reverts for a non-owner, so the caller reverts before any effect.
+    # Conservative: only a top-level ``name(args);`` counts (a call inside an
+    # ``if`` is not on its own line), arguments must be simple (no nested call,
+    # which could revert for an unrelated reason), and a body with ``try``/
+    # ``catch`` is skipped because a caught revert is not a guard.
+    if "try" not in body and "catch" not in body:
+        for m in re.finditer(r"^\s*([A-Za-z_]\w*)\s*\([^()]*\)\s*;", body, re.M):
+            f = next((f for f in contract.functions if f.name == m.group(1)), None)
+            if f is not None:
+                slot = _func_guard_slot(f, contract, depth - 1)
+                if slot:
+                    return slot
     return None
 
 
