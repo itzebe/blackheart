@@ -2168,3 +2168,30 @@ and `totalAssets` is a view, not a scalar -- so DVDF stays `NO_VIOLATION` on bot
 fronts. The fixture proves the model; linking the immutable and reading the view
 live balance as a total is the next step. Acceptance bar:
 `tests/test_vault_accounting.py`.
+
+## A false-positive Critical: a cross-contract mint is not a theft
+
+A `STRONGLY_SUPPORTED`/`unrated` finding was submitted as a Critical and rejected:
+the DVDF "Unstoppable" `erc4626:nonzero-shares` witness `mint`s the asset **token**
+to fund a donation into a **different** vault, and the economics counted the minted
+tokens as attacker profit (`value_created` 102, no victim loss) -- a false financial
+impact. The invariant break is real (a DoS), but the "gain" is a mint on a contract
+other than the one whose invariant broke.
+
+The fix is the honest distinction, not a blanket rule: `value.analyse` sets
+`unbacked_value_creation` only when the attacker gain is unbacked (value created
+from nothing), there is no victim/protocol loss and no unbacked liability, and the
+`mint` is on a **different** contract than the invariant. A public `mint` on the
+contract whose invariant broke is a **real** mint bug and stays a financial impact.
+`bounty gate` refuses a candidate whose witness is unbacked value creation (Gate B)
+before eligibility; `mission` passes the flag through and names the impact honestly.
+Measured on the exact DVDF sequence: `unbacked_value_creation=True`; the
+same-contract mint bug keeps `financial_impact_established=True` and is not refused.
+Acceptance bars: `tests/test_value.py`, `tests/test_bounty_gate.py`.
+
+The `vault-accounting` invariant is deliberately narrowed to a **stored** asset
+total: a `balanceOf(this)` **view** total is itself the vulnerable shape, and the
+`erc4626:nonzero-shares` invariant (composed by `protocol.py`) already catches it at
+depth 5 as an unbacked DoS lead. Both fronts model `convertToShares`/`totalAssets`
+and agree; the lexer resolves `asset.balanceOf(this)` through the immutable declared
+type in `state_types`.
