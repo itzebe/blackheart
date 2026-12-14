@@ -2838,7 +2838,7 @@ def cmd_recruit_run(args: argparse.Namespace) -> int:
         return 2
     out = args.out or f"research/recruit/{candidate.slug}"
     result = recruit_run(candidate, out_dir=out, contract=args.contract,
-                         severity=args.severity,
+                         severity=args.severity, protocol=args.protocol,
                          allow_unscanned=tuple(args.allow_unscanned or ()))
     if args.json:
         print(json.dumps(result.to_dict(), indent=2))
@@ -12192,6 +12192,8 @@ def build_parser() -> argparse.ArgumentParser:
     rr.add_argument("--out", help="artifact directory (default: research/recruit/SLUG)")
     rr.add_argument("--contract", default="", help="restrict the run to one contract")
     rr.add_argument("--severity", default="", help="asserted impact, priced by the policy")
+    rr.add_argument("--protocol", action="store_true",
+                    help="compose the target's call closure into one protocol model")
     rr.add_argument("--allow-unscanned", action="append", default=[], metavar="LANG",
                     help="record an explicit partial exception for one language")
     rr.add_argument("--json", action="store_true")

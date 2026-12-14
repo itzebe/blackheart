@@ -329,6 +329,12 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
             if candidates:
                 return "", (f"ambiguous interface/base {declared}: "
                             f"{', '.join(candidates)}")
+            if cast_arg:
+                # ``IVaultV2(x)`` names the exact interface whose code runs; if
+                # no contract in the tree implements it, linking a different
+                # contract that merely shares the method name is a false model.
+                return "", (f"cast to {declared} has no implementation in the "
+                            f"tree")
         candidates = by_op.get(op, [])
         if len(candidates) == 1:
             return candidates[0], ""

@@ -136,3 +136,38 @@ def test_the_composition_links_a_cast_token_transfer():
     # the token's transferFrom, not the SafeERC20 wrapper it does not have.
     assert ("Router", "pull", "Token", "transferFrom") in edges
 
+
+CAST_TO_INTERFACE = """
+pragma solidity ^0.8.0;
+
+interface IVaultV2 {
+    function deposit(uint256 amount, address receiver) external returns (uint256);
+}
+
+contract Other {
+    function deposit(uint256 amount, address receiver) external returns (uint256) {
+        return amount;
+    }
+}
+
+contract Router {
+    function go(address vault) external {
+        IVaultV2(vault).deposit(1, address(this));
+    }
+}
+"""
+
+
+def test_a_cast_to_an_unimplemented_interface_is_not_guessed():
+    from blackheart.ingest.callgraph import infer_calls
+
+    registry = _registry(("x.sol", CAST_TO_INTERFACE))
+    graph = infer_calls(registry)
+    edges = {(e.caller, e.caller_op, e.callee, e.callee_op) for e in graph.edges}
+    # ``IVaultV2`` has no implementation; the only ``deposit`` in the tree is
+    # ``Other``'s. Guessing it would model a vault call as an unrelated contract.
+    assert ("Router", "go", "Other", "deposit") not in edges
+    unresolved = {(u.get("receiver"), u.get("callee_op")) for u in graph.unresolved}
+    assert ("IVaultV2(vault)", "deposit") in unresolved
+
+

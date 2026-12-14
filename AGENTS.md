@@ -283,7 +283,11 @@ up because its module got bigger.
 programs from the watchlist registry or an operator file, fetches each one's
 *official* policy, decides from that policy alone, materializes the in-scope
 repository read-only, builds the program's own known-issue corpus with
-`preflight`, and runs the existing `mission`. It adds no engine. Four refusals
+`preflight`, and runs the existing `mission`. `--protocol` composes the target's
+call closure into one protocol model before certifying, so a cross-contract call
+is modelled instead of reported as an external gap -- and a wider honest surface
+is reported when the closure carries unmodelled code, never a narrower clean. It
+adds no engine. Four refusals
 are load-bearing: an unreadable policy is `BLOCKED_POLICY`
 (`BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`), a policy that forbids
 automated analysis *of the source* is `BLOCKED_AUTOMATION` (a ban on scanning
