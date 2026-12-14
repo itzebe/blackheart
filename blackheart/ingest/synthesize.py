@@ -5934,6 +5934,76 @@ def _share_issuance_invariant(state: Any) -> Optional[bool]:
     return flag == 0
 
 
+#: A view that converts assets to shares -- the vault accounting the DVDF
+#: "Unstoppable" flash-loan check compares against ``totalAssets()``.
+_ACCOUNTING_VIEW_NAME = re.compile(r"(?i)(converttoshares|sharesforassets|assetstoshares)")
+
+
+def _vault_accounting_check(models: tuple["OpModel", ...],
+                            scalars: tuple[str, ...]
+                            ) -> Optional[tuple[str, str, "OpModel"]]:
+    """``(supply, asset_total, convert_view)`` or ``None``.
+
+    Derived when a vault has a share supply, a stored asset total and a
+    ``convertToShares``-like view: the flash-loan check
+    ``convertToShares(totalSupply) == totalAssets`` is the DVDF "Unstoppable"
+    shape. A donation that moves ``totalAssets`` without moving the supply breaks
+    it (a denial of service); the equality is vacuous with no shares.
+    """
+    supply = next((s for s in scalars if s.lower() in (
+        "totalsupply", "totalshares", "supply", "total", "totaltokens")), "")
+    asset_total = next((s for s in scalars if s.lower() in (
+        "totalassets", "totalasset", "assetstotal", "total_assets",
+        "totaldeposits", "totalbalances")), "")
+    convert = next((m for m in models
+                    if _ACCOUNTING_VIEW_NAME.search(m.name)
+                    and (m.return_expr is not None or m.return_exprs)), None)
+    if not (supply and asset_total and convert):
+        return None
+    return supply, asset_total, convert
+
+
+def _vault_accounting_predicate(supply: str, asset_total: str,
+                                convert: "OpModel",
+                                models: tuple["OpModel", ...]):
+    """A predicate that evaluates ``convert(supply) == asset_total`` on a state."""
+    functions = {m.name: m for m in models}
+
+    def predicate(state: Any) -> Optional[bool]:
+        if not isinstance(state, dict):
+            return None
+        supply_value = int(state.get(supply, 0) or 0)
+        if supply_value == 0:
+            return True  # no shares: the equality is vacuous
+        params = {convert.params[0]: supply_value} if convert.params else {}
+        ctx = {"functions": functions, "locals": {}, "wrap": False,
+               "legacy": False, "params": params, "stack": set()}
+        shares = _eval_function_values(convert, state, "", params, ctx)[0]
+        return int(shares) == int(state.get(asset_total, 0) or 0)
+
+    return predicate
+
+
+def _vault_accounting_spec(models: tuple["OpModel", ...], scalars: tuple[str, ...]
+                           ) -> tuple[Optional[InvariantSpec], Optional[tuple[str, str, "OpModel"]], str]:
+    """``(invariant, check, note)`` for the vault-accounting shape, or empty."""
+    check = _vault_accounting_check(models, scalars)
+    if check is None:
+        return None, None, ""
+    supply, asset_total, convert = check
+    spec = InvariantSpec(
+        "vault-accounting:shares-equal-assets",
+        f"{convert.name}({supply}) equals {asset_total} whenever shares exist "
+        "(a donation that moves the asset total breaks it)",
+        _vault_accounting_predicate(supply, asset_total, convert, models),
+        severity_if_broken="medium",
+    )
+    note = (f"vault accounting modelled: {convert.name}({supply}) == {asset_total} "
+            "is asserted whenever shares exist; a donation that moves the asset "
+            "total without issuing shares breaks it (the Unstoppable DoS shape)")
+    return spec, check, note
+
+
 def _seed_declared_state(contract: "ContractSurface", scalars: tuple[str, ...]
                          ) -> tuple[dict[str, int], list[str]]:
     """``(seed, unseeded)`` from the declarations' own initialisers."""
@@ -6735,6 +6805,10 @@ def synthesize(contract: ContractSurface, *,
         tuple(models), scalars)
     if issuance_spec is not None:
         invariants.append(issuance_spec)
+    accounting_spec, accounting, accounting_note = _vault_accounting_spec(
+        tuple(models), scalars)
+    if accounting_spec is not None:
+        invariants.append(accounting_spec)
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
@@ -6789,6 +6863,8 @@ def synthesize(contract: ContractSurface, *,
         notes.append(stale_note)
     if issuance_note:
         notes.append(issuance_note)
+    if accounting_note:
+        notes.append(accounting_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")

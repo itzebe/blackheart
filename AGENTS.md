@@ -2145,3 +2145,26 @@ Honest limit: the live `totalAssets() = token.balanceOf(address(this))` spelling
 not yet a modelled scalar, so the DVDF Unstoppable vault still reports
 NO_VIOLATION; the fixture proves the model. Acceptance bar:
 `tests/test_share_issuance.py`.
+
+## The vault-accounting invariant (`vault-accounting:shares-equal-assets`)
+
+`synthesize` derives an executable equality invariant when a vault has a share
+supply, a stored **asset total** (`totalAssets`/`totalDeposits`, never the `asset`
+token reference) and a `convertToShares`-like view: `convertToShares(totalSupply)
+== totalAssets` whenever shares exist. A donation that raises the asset total
+without issuing shares breaks it -- the DVDF "Unstoppable" denial of service, where
+the next flash loan reverts. Measured on `tests/fixtures/vault_accounting`: the
+vulnerable twin breaks after `deposit(100) -> donate(1000)`, the guarded twin
+rejects the donation and holds, on both the lexer and the AST front.
+
+Two rules are load-bearing. The asset total must be a **quantity**: an early
+derivation matched `asset` (the token reference, an address), which made the AST
+front report a spurious `REPRODUCED` on DVDF -- a false positive caught before it
+was believed, and the reason the match is narrowed to a real total. And the
+equality is **vacuous with no shares**, so a donation to an empty vault is not
+reported. Honest limit: the DVDF `totalAssets() = asset.balanceOf(address(this))`
+spelling is still not modelled -- the immutable `asset` is not linked to the token
+and `totalAssets` is a view, not a scalar -- so DVDF stays `NO_VIOLATION` on both
+fronts. The fixture proves the model; linking the immutable and reading the view
+live balance as a total is the next step. Acceptance bar:
+`tests/test_vault_accounting.py`.
