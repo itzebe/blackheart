@@ -532,6 +532,8 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 or length < 0 or length > MAX_ARRAY):
             raise ValueError("array length outside the modelled bound")
         return [0] * length
+    if kind == "array":
+        return [_eval(item, state, actor, params, ctx) for item in node[1]]
     if kind == "sender":
         return actor
     if kind == "id":
@@ -1037,6 +1039,11 @@ _KEYWORD_TYPES = frozenset({
     "catch", "assembly", "unchecked", "new", "throw", "break", "continue",
     "revert", "require", "assert",
 })
+#: ``super.f(x)`` runs the nearest base definition of ``f``, not this
+#: contract's override. The receiver is kept so the call is dispatched to the
+#: base model instead of recursing into the override.
+_SUPER_CALL_RE = re.compile(
+    r"^super\s*\.\s*(?P<name>[A-Za-z_]\w*)\s*\((?P<args>.*)\)$", re.S)
 _REQUIRE_RE = re.compile(r"^require\s*\((.*)\)$", re.S)
 _REQUIRE_CALL_RE = re.compile(
     r"^require\s*\(\s*(?P<receiver>[A-Za-z_]\w*)(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
@@ -2142,6 +2149,21 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         stmt = f"{stmt[:-2].rstrip()} {op} 1"
     if not stmt or stmt.startswith(_IGNORED) or stmt == "_":
         return False
+    m = _SUPER_CALL_RE.match(stmt)
+    if m:
+        try:
+            super_args: Optional[tuple] = tuple(
+                _parse_arg(arg, opaques, structs=structs)
+                for arg in _split_args(m.group("args")))
+        except ValueError:
+            super_args = None
+        if super_args is None:
+            unmodelled.append(stmt)
+            return False
+        super_call = _Call("super", m.group("name"), super_args, condition)
+        calls.append(super_call)
+        ordered.append(super_call)
+        return True
     if _ASSEMBLY_RE.match(stmt):
         if (_ASSEMBLY_REVERT_RE.search(stmt)
                 and not _ASSEMBLY_STATEFUL_RE.search(stmt)):
@@ -3309,8 +3331,11 @@ def _parse_try(item: tuple, condition: Optional[tuple],
 
 
 _LOOP_RE = re.compile(r"(for|while)\s*\(([^)]*)\)\s*\{([^{}]*)\}", re.S)
+#: ``for (uint256 i = 0; ...)`` and the ``for (uint256 i; ...)`` form, whose
+#: counter starts at zero -- every gas-conscious batch loop is written the
+#: second way, and requiring ``=`` refused the whole loop.
 _LOOP_VAR_RE = re.compile(
-    r"for\s*\(\s*(?:uint\d*|int\d*|var)?\s*([A-Za-z_]\w*)\s*=")
+    r"for\s*\(\s*(?:uint\d*|int\d*|var)?\s*([A-Za-z_]\w*)\s*(?:=|;)")
 _WHILE_VAR_RE = re.compile(r"while\s*\(\s*([A-Za-z_]\w*)\s*<")
 _REVERTS_ONLY_RE = re.compile(r"^(?:revert\s*(?:\([^;]*\))?|throw)\s*;?$")
 
@@ -3679,8 +3704,11 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
         if not variable:
             break
         var = variable.group(1)
-        if kind == "while":
-            inner = _strip_increment(inner, var)
+        # The unroller drives the counter, so the body's own step is dropped --
+        # for a ``while`` and for the ``for (uint i; i < n; ) { ... ++i; }``
+        # form every gas-conscious contract writes, whose ``++i`` lives in an
+        # ``unchecked`` block and would otherwise become ``++0``.
+        inner = _strip_increment(inner, var)
         bound_text = _loop_bound(header)
         if bound_text is None:
             break
@@ -3758,7 +3786,8 @@ _EXTENSION_CALL_RE = re.compile(
 
 
 def normalise_extension_calls(body: str, libraries: dict,
-                              own_names: frozenset[str] = frozenset()) -> str:
+                              own_names: frozenset[str] = frozenset(),
+                              array_names: frozenset[str] = frozenset()) -> str:
     """``(a - b).to18(d)`` -> ``DecimalsConverter.to18((a - b), d)``.
 
     A method on a *value expression* can only be a library function applied
@@ -3769,6 +3798,22 @@ def normalise_extension_calls(body: str, libraries: dict,
     """
     if not libraries:
         return body
+    # ``ids.unsafeMemoryAccess(i)``: a method on an *array* can only be a
+    # library function, because an array value has no members but ``length``.
+    # OZ v5's ERC1155 reads every element that way, and leaving it unresolved
+    # turned each element into an opaque scalar that could not be indexed.
+    for receiver in sorted(array_names):
+        for _name, surface in libraries.items():
+            for func in surface.functions:
+                if func.declaration_only or not func.params:
+                    continue
+                if not (func.params[0].split() or [""])[0].endswith("]"):
+                    continue
+                body = _rewrite_outside_strings(
+                    body,
+                    re.compile(rf"\b{re.escape(receiver)}\s*\.\s*"
+                               rf"{re.escape(func.name)}\s*\("),
+                    f"{func.name}({receiver}, ")
     for name, surface in libraries.items():
         if name in own_names:
             continue
@@ -4028,6 +4073,74 @@ def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
     return tuple(exprs), "conditional return"
 
 
+def _singleton_array_returns(
+        body: str, returns: tuple[str, ...]) -> Optional[tuple[tuple, ...]]:
+    """``[element]`` for each return of a pure assembly singleton-array helper.
+
+    OZ v5 builds a one-element array in inline assembly -- ``mstore(ptr, 1)``
+    writes the length, ``mstore(add(ptr, 0x20), element)`` the element. The
+    model cannot run that memory code, but the *value* is readable from the
+    instruction, and a block with no stateful opcode is pure, so the helper
+    returns exactly the singleton of that element. Without this a batch
+    transfer's ``ids`` stayed an opaque scalar and ``ids.length`` refused the
+    whole function at execution time -- a modelled operation that could only
+    revert, which reads as a clean target.
+    """
+    if not returns or not all(
+            (decl.split() or [""])[0].endswith("]") for decl in returns):
+        return None
+    text = _strip_comments(body).strip()
+    match = re.fullmatch(r"assembly\s*(?:\([^)]*\))?\s*\{(.*)\}", text, re.S)
+    if match is None or _ASSEMBLY_STATEFUL_RE.search(match.group(1)):
+        return None
+    exprs: list[tuple] = []
+    for name in returns:
+        var = _param_name(name)
+        length = re.search(rf"mstore\s*\(\s*{re.escape(var)}\s*,\s*1\s*\)",
+                           match.group(1))
+        element = re.search(
+            rf"mstore\s*\(\s*add\s*\(\s*{re.escape(var)}\s*,\s*0x20\s*\)"
+            rf"\s*,\s*([^,)]+?)\s*\)", match.group(1))
+        if length is None or element is None:
+            return None
+        try:
+            exprs.append(("array", (parse_expression(element.group(1)),)))
+        except ValueError:
+            return None
+    return tuple(exprs)
+
+
+#: ``res := mload(add(add(arr, 0x20), mul(0x20, pos)))`` -- the memory layout
+#: of a Solidity array is ``[length, e0, e1, ...]``, so this reads ``arr[pos]``.
+_MEMORY_ARRAY_READ_RE = re.compile(
+    r"(?P<ret>[A-Za-z_]\w*)\s*:=\s*mload\s*\(\s*add\s*\(\s*add\s*\(\s*"
+    r"(?P<arr>[A-Za-z_]\w*)\s*,\s*0x20\s*\)\s*,\s*mul\s*\(\s*"
+    r"(?:0x20\s*,\s*(?P<pos_a>[A-Za-z_]\w*)|(?P<pos_b>[A-Za-z_]\w*)\s*,\s*0x20)"
+    r"\s*\)\s*\)\s*\)")
+
+
+def _memory_array_read_returns(
+        body: str, returns: tuple[str, ...]) -> Optional[tuple[tuple, ...]]:
+    """``arr[pos]`` for a pure assembly helper that reads one memory element.
+
+    OZ's ``Arrays.unsafeMemoryAccess`` is exactly this, and ERC1155 reads every
+    ``ids``/``values`` element through it. The model cannot run the load, but
+    the offset arithmetic is the declared memory layout, so the value is the
+    element -- not an opaque that cannot be indexed.
+    """
+    if len(returns) != 1:
+        return None
+    text = _strip_comments(body).strip()
+    match = re.fullmatch(r"assembly\s*(?:\([^)]*\))?\s*\{(.*)\}", text, re.S)
+    if match is None or _ASSEMBLY_STATEFUL_RE.search(match.group(1)):
+        return None
+    read = _MEMORY_ARRAY_READ_RE.search(match.group(1))
+    if read is None or read.group("ret") != _param_name(returns[0]):
+        return None
+    position = read.group("pos_a") or read.group("pos_b")
+    return (("index", ("id", read.group("arr")), ("id", position)),)
+
+
 def _return_expression(body: str) -> tuple[Optional[tuple], str]:
     """Backward-compatible single-value view of :func:`_return_expressions`."""
     exprs, text = _return_expressions(body)
@@ -4248,11 +4361,28 @@ def interpret(func: FunctionSurface, owner_var: str,
             guards.append(("bin", "==", ("sender",), ("id", owner_var)))
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
 
-    _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
+    # A body that is one assembly block *is* the return computation: parsing it
+    # as statements would refuse the assembly and lose a value the model can
+    # read exactly.
+    assembly_return: Optional[tuple[tuple, ...]] = None
+    assembly_note = ""
+    if func.returns:
+        assembly_return = _singleton_array_returns(func.body, tuple(func.returns))
+        if assembly_return is not None:
+            assembly_note = "singleton array from assembly"
+        else:
+            assembly_return = _memory_array_read_returns(
+                func.body, tuple(func.returns))
+            if assembly_return is not None:
+                assembly_note = "memory array element from assembly"
+    _parse_block(func.body if assembly_return is None else "", None, guards,
+                 guard_text, effects, calls, ordered,
                  unmodelled, allow_locals=not func.state_changing, opaques=opaques,
                  structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_call_names)
 
     return_exprs, return_text = _return_expressions(func.body)
+    if not return_exprs and assembly_return is not None:
+        return_exprs, return_text = assembly_return, assembly_note
     if not return_exprs and func.returns:
         names = tuple(_param_name(value) for value in func.returns)
         if all(names):
@@ -4400,6 +4530,7 @@ class SynthesizedTarget(Target, PureState):
                  invariants: tuple[InvariantSpec, ...], owner_var: str,
                  mappings: tuple[str, ...], scalars: tuple[str, ...],
                  helpers: tuple[OpModel, ...] = (),
+                 super_helpers: tuple[OpModel, ...] = (),
                  no_effect: frozenset[str] = frozenset(),
                  wrap: bool = False,
                  stale_rate: Optional[tuple[str, tuple, str]] = None,
@@ -4412,6 +4543,11 @@ class SynthesizedTarget(Target, PureState):
         #: offered to the certifier as operations of their own.
         self._helpers = {m.name: m for m in helpers}
         self._callables = {**self._helpers, **self._op_models}
+        #: Base-chain models, keyed ``super.<name>`` so the recursion guard
+        #: never confuses an override with the definition it shadows.
+        self._super_helpers = {
+            m.name[len("super."):] if m.name.startswith("super.") else m.name: m
+            for m in super_helpers}
         #: Helpers proven to write none of this contract's state: a call is a no-op.
         self._no_effect = no_effect
         self._invariants = invariants
@@ -4652,7 +4788,7 @@ class SynthesizedTarget(Target, PureState):
             items = model.ordered or (tuple(model.effects) + tuple(model.calls))
             for index, item in enumerate(items):
                 if isinstance(item, _Call):
-                    if item.receiver == "":
+                    if item.receiver in ("", "super"):
                         if not self._apply_internal(candidate, item, actor, params,
                                                     ctx, on_call, on_view, stack):
                             return fail()
@@ -4782,7 +4918,8 @@ class SynthesizedTarget(Target, PureState):
     def _apply_internal(self, state: dict, call: _Call, actor: str,
                         params: dict, ctx: dict, on_call: Optional[Any],
                         on_view: Optional[Any], stack: set[str]) -> bool:
-        model = self._callables.get(call.op)
+        model = (self._super_helpers.get(call.op)
+                 if call.receiver == "super" else self._callables.get(call.op))
         if model is None or not model.modelled:
             if call.op in self._no_effect:
                 return True
@@ -5390,7 +5527,18 @@ def _merge_library_helpers(contract: ContractSurface,
                     or not re.search(rf"\b{re.escape(func.name)}\b", mentioned)):
                 continue
             candidates.setdefault(func.name, []).append(func)
-    merged = [funcs[0] for funcs in candidates.values() if len(funcs) == 1]
+    merged = []
+    for funcs in candidates.values():
+        if len(funcs) == 1:
+            merged.append(funcs[0])
+        elif (len({func.contract for func in funcs}) == 1
+              and len({_strip_comments(func.body).strip() for func in funcs}) == 1):
+            # Overloads of one library that share one body are one
+            # implementation -- OZ's ``Arrays.unsafeMemoryAccess`` for each
+            # element type -- so which overload a call names cannot change what
+            # it does. Two *different* libraries that happen to agree stay a
+            # gap: their agreement is not a fact the model can rely on.
+            merged.append(funcs[0])
     if not merged:
         return contract
     return replace(contract, functions=contract.functions + tuple(merged))
@@ -6185,6 +6333,78 @@ def _tail_call_name(body: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def _qualify_array_member_calls(contract: ContractSurface,
+                                registry: dict) -> ContractSurface:
+    """``ids.f(i)`` -> ``Arrays.f(ids, i)`` when ``ids`` is an array.
+
+    An array value has no members but ``length``, so a method call on one is a
+    library function applied through ``using Lib for T[]``. Naming the library
+    lets the closure merge it; without that the call resolved to nothing and
+    every element read became an opaque scalar.
+    """
+    libraries = {name: surface for name, surface in registry.items()
+                 if getattr(surface, "kind", "") == "library"}
+    if not libraries:
+        return contract
+
+    def rewrite(func) -> str:
+        names = {_param_name(p) for p in func.params
+                 if (p.split() or [""])[0].endswith("]")}
+        names.update(re.findall(
+            r"\b[A-Za-z_]\w*\[\](?:\s+(?:memory|calldata|storage))?\s+"
+            r"([A-Za-z_]\w*)", func.body))
+        if not names:
+            return func.body
+        body = func.body
+        for receiver in sorted(names):
+            for lib_name, surface in libraries.items():
+                for fn in surface.functions:
+                    if fn.declaration_only or not fn.params:
+                        continue
+                    if not (fn.params[0].split() or [""])[0].endswith("]"):
+                        continue
+                    body = _rewrite_outside_strings(
+                        body,
+                        re.compile(rf"\b{re.escape(receiver)}\s*\.\s*"
+                                   rf"{re.escape(fn.name)}\s*\("),
+                        f"{lib_name}.{fn.name}({receiver}, ")
+        return body
+
+    return replace(contract, functions=tuple(
+        replace(func, body=rewrite(func)) for func in contract.functions))
+
+
+def _super_override_functions(contract: ContractSurface,
+                              registry: dict) -> tuple[FunctionSurface, ...]:
+    """The nearest base definition of every function this contract overrides.
+
+    ``super.f()`` runs that body, not the override that shadows it. Bases are
+    walked depth-first in declaration order, which is the linearisation of the
+    single-inheritance chains this resolves; a diamond whose ``super`` lands on
+    a different base keeps the override's own model, which is a declared gap.
+    """
+    if not registry or not contract.bases:
+        return ()
+    own = {f.name for f in contract.functions if not f.declaration_only}
+    found: dict[str, FunctionSurface] = {}
+    queue = list(contract.bases)
+    seen: set[str] = set()
+    while queue:
+        name = queue.pop(0)
+        if name in seen:
+            continue
+        seen.add(name)
+        base = registry.get(name)
+        if base is None:
+            continue
+        for func in base.functions:
+            if func.declaration_only or func.name not in own:
+                continue
+            found.setdefault(func.name, func)
+        queue.extend(base.bases)
+    return tuple(found.values())
+
+
 def synthesize(contract: ContractSurface, *,
                registry: Optional[dict[str, ContractSurface]] = None,
                constants: Optional[dict[str, ContractSurface]] = None,
@@ -6207,6 +6427,11 @@ def synthesize(contract: ContractSurface, *,
         wrap = _version_wraps(solc_version) if solc_version else _wrap_from_pragma(
             contract.pragma)
     contract = _resolve_inheritance(contract, registry or {})
+    # ``ids.unsafeMemoryAccess(i)`` names a library function through an array
+    # receiver. Qualifying it here -- before the merge chooses which libraries
+    # to inline -- is what puts ``Arrays`` in the closure; the unqualified
+    # rewrite below then binds the call to its model.
+    contract = _qualify_array_member_calls(contract, registry or {})
     merged_libraries = _library_internal_calls(contract, registry or {})
     contract = _merge_library_helpers(contract, registry or {})
     contract = _normalise_library_calls(contract, merged_libraries)
@@ -6228,12 +6453,29 @@ def synthesize(contract: ContractSurface, *,
     libraries = {name: surface
                  for name, surface in (constants or registry or {}).items()
                  if getattr(surface, "kind", "") == "library"}
-    contract = replace(contract, functions=tuple(
-        replace(f, body=normalise_enum_members(
+    def array_names_in(func) -> frozenset[str]:
+        names = {_param_name(p) for p in func.params
+                 if (p.split() or [""])[0].endswith("]")}
+        names.update(re.findall(
+            r"\b[A-Za-z_]\w*\[\](?:\s+(?:memory|calldata|storage))?\s+"
+            r"([A-Za-z_]\w*)", func.body))
+        return frozenset(names)
+
+    def normalise_body(body: str) -> str:
+        return normalise_enum_members(
             normalise_named_argument_calls(
-                normalise_extension_calls(f.body, libraries, own_names),
-                named_table, refused_named), enum_values))
-        for f in contract.functions))
+                normalise_extension_calls(body, libraries, own_names),
+                named_table, refused_named), enum_values)
+
+    def normalise_function(func) -> str:
+        return normalise_enum_members(
+            normalise_named_argument_calls(
+                normalise_extension_calls(func.body, libraries, own_names,
+                                          array_names_in(func)),
+                named_table, refused_named), enum_values)
+
+    contract = replace(contract, functions=tuple(
+        replace(f, body=normalise_function(f)) for f in contract.functions))
     if solc_version:
         # An explicit compiler version settles the constructor spelling even
         # for a source with no pragma.
@@ -6296,6 +6538,27 @@ def synthesize(contract: ContractSurface, *,
     # (``vote`` -> ``unVote``). The callee is an operation, not a helper, so it
     # is resolved from the same target at execution time; naming it here lets the
     # caller be modelled instead of refused.
+    # ``super.f()`` runs the base definition of an overridden ``f``, so that
+    # body is modelled too. Without it a supply extension (OZ's
+    # ERC1155Supply._update calling super._update) refused the whole transfer.
+    super_models: list[OpModel] = []
+    super_funcs = _super_override_functions(contract, registry or {})
+    if super_funcs:
+        super_funcs = tuple(replace(f, body=normalise_function(f))
+                            for f in super_funcs)
+        super_internal = internal_names | frozenset(f.name for f in super_funcs)
+        super_models = [replace(model, name=f"super.{model.name}")
+                        for model in (
+                            interpret(f, owner_var, super_internal, structs_index,
+                                      state_names, events,
+                                      bare_call_names={
+                                          n: callee_params.get(n, ())
+                                          for n in super_internal},
+                                      modifier_bodies=modifier_bodies,
+                                      modifier_params=modifier_param_map,
+                                      loop_notes=loop_notes)
+                            for f in super_funcs)
+                        if model.modelled]
     public_names = frozenset(
         f.name for f in contract.functions
         if f.externally_callable and not f.declaration_only)
@@ -6351,7 +6614,9 @@ def synthesize(contract: ContractSurface, *,
     _lift_condition_opaques(tuple(models) + tuple(helpers))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
-                               helpers=tuple(helpers), no_effect=no_effect,
+                               helpers=tuple(helpers),
+                               super_helpers=tuple(super_models),
+                               no_effect=no_effect,
                                wrap=wrap, stale_rate=stale,
                                array_vars=_looped_state_arrays(contract))
 

@@ -2038,3 +2038,146 @@ contract Nested {
     assert state["total"] == 1
     assert target.step(state, "bump", "attacker", {"x": 1, "y": 0})
     assert state["total"] == 101
+
+
+SUPER_CHAIN = """
+pragma solidity 0.8.20;
+contract Base {
+    uint256 public total;
+    function _bump(uint256 x) internal virtual { total += x; }
+}
+contract Derived is Base {
+    uint256 public calls;
+    function _bump(uint256 x) internal override {
+        super._bump(x);
+        calls += 1;
+    }
+    function poke(uint256 x) external { _bump(x); }
+}
+"""
+
+
+def test_super_runs_the_base_definition_not_the_override():
+    surfaces = {c.name: c for c in _contracts(SUPER_CHAIN)}
+    target, report = synthesize(surfaces["Derived"], registry=surfaces)
+    assert "poke" in report.modelled_ops
+    state = target.reset()
+    assert target.step(state, "poke", "attacker", {"x": 3})
+    assert state["total"] == 3, "super._bump must apply the base's effect"
+    assert state["calls"] == 1
+
+
+def test_a_batch_loop_over_array_parameters_unrolls_to_the_arrays_they_carry():
+    src = """
+pragma solidity 0.8.20;
+contract Batch {
+    mapping(address => uint256) public balanceOf;
+    uint256 public total;
+    function mint(address[] calldata to, uint256[] calldata amount) external {
+        require(to.length == amount.length, "LEN");
+        for (uint256 i; i < to.length; ++i) {
+            balanceOf[to[i]] += amount[i];
+            total += amount[i];
+        }
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert "mint" in report.modelled_ops
+    state = target.reset()
+    assert target.step(state, "mint", "attacker",
+                       {"to": ["0xaa", "0xbb"], "amount": [1, 2]})
+    assert state["balanceOf"] == {"0xaa": 1, "0xbb": 2}
+    assert state["total"] == 3
+
+    # A short ``amount`` array must revert on the length guard, never mint.
+    state = target.reset()
+    assert not target.step(state, "mint", "attacker",
+                           {"to": ["0xaa", "0xbb"], "amount": [1]})
+    assert state["total"] == 0
+
+
+ERC1155_SHAPE = """
+pragma solidity 0.8.20;
+library Arrays {
+    function unsafeMemoryAccess(uint256[] memory arr, uint256 pos)
+        internal pure returns (uint256 res) {
+        assembly { res := mload(add(add(arr, 0x20), mul(pos, 0x20))) }
+    }
+}
+abstract contract Base {
+    using Arrays for uint256[];
+    mapping(uint256 => mapping(address => uint256)) internal _balances;
+    function _update(address from, address to, uint256[] memory ids,
+                     uint256[] memory values) internal virtual {
+        require(ids.length == values.length, "LEN");
+        for (uint256 i = 0; i < ids.length; ++i) {
+            uint256 id = ids.unsafeMemoryAccess(i);
+            uint256 value = values.unsafeMemoryAccess(i);
+            if (from != address(0)) {
+                uint256 fromBalance = _balances[id][from];
+                require(fromBalance >= value, "BAL");
+                _balances[id][from] = fromBalance - value;
+            }
+            if (to != address(0)) { _balances[id][to] += value; }
+        }
+    }
+    function _asSingletonArrays(uint256 element1, uint256 element2)
+        private pure returns (uint256[] memory array1, uint256[] memory array2) {
+        assembly {
+            array1 := mload(0x40)
+            mstore(array1, 1)
+            mstore(add(array1, 0x20), element1)
+            array2 := mload(0x40)
+            mstore(array2, 1)
+            mstore(add(array2, 0x20), element2)
+            mstore(0x40, add(array1, 0x40))
+        }
+    }
+    function _move(address from, address to, uint256 id, uint256 value) internal {
+        (uint256[] memory ids, uint256[] memory values) = _asSingletonArrays(id, value);
+        _update(from, to, ids, values);
+    }
+}
+contract Token is Base {
+    uint256 public moved;
+    function transfer(address to, uint256 id, uint256 value) external {
+        _move(msg.sender, to, id, value);
+        moved += 1;
+    }
+}
+"""
+
+
+def test_an_array_element_read_through_a_library_is_the_element():
+    surfaces = {c.name: c for c in _contracts(ERC1155_SHAPE)}
+    target, report = synthesize(surfaces["Token"], registry=surfaces)
+    helper = target._callables["unsafeMemoryAccess"]
+    assert helper.modelled
+    assert helper.return_exprs == (("index", ("id", "arr"), ("id", "pos")),)
+
+
+def test_a_singleton_array_built_in_assembly_holds_its_element():
+    surfaces = {c.name: c for c in _contracts(ERC1155_SHAPE)}
+    target, report = synthesize(surfaces["Token"], registry=surfaces)
+    helper = target._callables["_asSingletonArrays"]
+    assert helper.modelled
+    assert helper.return_exprs == (
+        ("array", (("id", "element1"),)),
+        ("array", (("id", "element2"),)))
+
+
+def test_the_erc1155_acceptance_shape_moves_balances_and_refuses_overdraw():
+    surfaces = {c.name: c for c in _contracts(ERC1155_SHAPE)}
+    target, report = synthesize(surfaces["Token"], registry=surfaces)
+    assert "transfer" in report.modelled_ops
+    state = target.reset()
+    state["_balances"] = {1: {"0xa": 5}}
+    params = {"to": "0xb", "id": 1, "value": 3}
+    assert target.step(state, "transfer", "0xa", params)
+    assert state["_balances"] == {1: {"0xa": 2, "0xb": 3}}
+    assert state["moved"] == 1
+    state = target.reset()
+    state["_balances"] = {1: {"0xa": 5}}
+    assert not target.step(state, "transfer", "0xa", {"to": "0xb", "id": 1, "value": 9})
+    assert state["_balances"] == {1: {"0xa": 5}}
