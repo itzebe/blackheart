@@ -2181,3 +2181,20 @@ def test_the_erc1155_acceptance_shape_moves_balances_and_refuses_overdraw():
     state["_balances"] = {1: {"0xa": 5}}
     assert not target.step(state, "transfer", "0xa", {"to": "0xb", "id": 1, "value": 9})
     assert state["_balances"] == {1: {"0xa": 5}}
+
+
+def test_a_super_call_with_no_base_body_stays_a_gap():
+    src = """
+pragma solidity 0.8.20;
+contract Base {
+    uint256 public total;
+    function _bump(uint256 x) internal virtual { total += x; }
+}
+contract Only is Base {
+    function poke(uint256 x) external { super._bump(x); }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    _, report = synthesize(surfaces["Only"], registry={"Only": surfaces["Only"]})
+    assert "poke" in report.unmodelled_ops, (
+        "a super call whose base body was never modelled must not read as clean")

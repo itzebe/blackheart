@@ -6585,6 +6585,26 @@ def synthesize(contract: ContractSurface, *,
                     unmodelled=tuple(model.unmodelled) + (func.body.strip(),))
             models.append(model)
 
+    # ``super.f()`` is accepted at parse time, so a base body the closure never
+    # modelled would leave the caller modelled and applying nothing -- the
+    # false-clean shape. Name it as the gap it is.
+    super_ready = {model.name[len("super."):] for model in super_models}
+    for index, model in enumerate(models + helpers):
+        if not model.modelled:
+            continue
+        missing = sorted({call.op for call in model.calls
+                          if call.receiver == "super"
+                          and call.op not in super_ready})
+        if not missing:
+            continue
+        gap = replace(model, modelled=False,
+                      unmodelled=tuple(model.unmodelled)
+                      + tuple(f"super.{name}" for name in missing))
+        if index < len(models):
+            models[index] = gap
+        else:
+            helpers[index - len(models)] = gap
+
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
     if _models_use_ether(tuple(models)):
