@@ -7859,12 +7859,12 @@ def _model_nodes(model: "OpModel"):
     for guard in model.guards:
         yield from walk(guard)
     for effect in model.effects:
-        for field in (effect.value, effect.condition, effect.index,
+        for piece in (effect.value, effect.condition, effect.index,
                       effect.index2, effect.index3, effect.path):
-            yield from walk(field)
+            yield from walk(piece)
     for call in model.calls:
-        for field in (call.args, call.condition, call.assign_fallbacks):
-            yield from walk(field)
+        for piece in (call.args, call.condition, call.assign_fallbacks):
+            yield from walk(piece)
     for expr in model.return_exprs:
         yield from walk(expr)
 
