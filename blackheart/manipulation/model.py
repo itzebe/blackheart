@@ -198,7 +198,15 @@ def _is_lending(surface: ContractSurface) -> bool:
 
 def _is_orderbook(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
-    return "placeOrder" in names or "bids" in surface.state_vars or "asks" in surface.state_vars
+    state = set(surface.state_vars)
+    has_book = (
+        "placeOrder" in names
+        or any(key in state for key in ("asks", "bids", "askPrices", "bidPrices"))
+        or "asks" in names or "bids" in names
+    )
+    has_trade = any(name in names for name in (
+        "market_buy", "market_sell", "buy", "sell", "placeOrder"))
+    return has_book and has_trade
 
 
 def classify(
@@ -537,6 +545,15 @@ def _run_lending(target: ModelTarget) -> ModelRun:
                     f"net {result.net} {result.unit}", scenario, result)
 
 
+def _run_orderbook(target: ModelTarget) -> ModelRun:
+    return ModelRun(
+        target, "orderbook:front-run", UNMODELLED,
+        "the sandbox's order book is a static walk-the-book model with no "
+        "matching engine; a profitable order-book attack needs order placement "
+        "or matching, which is not modelled here. Price an operator-declared "
+        "scenario with `market simulate --model orderbook`.")
+
+
 def run_target(target: ModelTarget) -> ModelRun:
     if target.protocol_class == ERC4626:
         return _run_erc4626(target)
@@ -544,6 +561,8 @@ def run_target(target: ModelTarget) -> ModelRun:
         return _run_constant_product(target)
     if target.protocol_class == LENDING:
         return _run_lending(target)
+    if target.protocol_class == ORDERBOOK:
+        return _run_orderbook(target)
     if target.protocol_class == UNKNOWN:
         return ModelRun(target, "venue", UNMODELLED,
                         target.detail or "no venue class matched")

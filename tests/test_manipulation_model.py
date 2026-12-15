@@ -372,3 +372,38 @@ def test_the_protocol_pipeline_uses_the_control_to_reach_a_lead():
     assert models["VulnerableVault"]["target"]["status"] == PROFITABLE
     assert models["VulnerableVault"]["control"]["status"] == UNPROFITABLE
     assert models["VulnerableVault"]["verdict"] == LEAD
+
+
+ORDERBOOK_SOURCE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Book {
+    uint256[] public askPrices = [100, 200, 300];
+    uint256[] public askSizes = [10, 10, 10];
+    uint256[] public bidPrices = [99, 98, 97];
+    uint256[] public bidSizes = [10, 10, 10];
+    function market_buy(uint256 amount) external { }
+    function market_sell(uint256 amount) external { }
+}
+"""
+
+
+def test_an_orderbook_is_recognised_and_refused_with_its_reason(tmp_path):
+    (tmp_path / "Book.sol").write_text(ORDERBOOK_SOURCE, encoding="utf-8")
+    result = run_model(str(tmp_path))
+    assert result.target.target.protocol_class == "orderbook"
+    assert result.verdict == UNMODELLED
+    assert "matching engine" in result.target.detail
+
+
+def test_a_control_tree_with_one_venue_is_picked_without_a_contract_flag(tmp_path):
+    import shutil
+
+    control = tmp_path / "control"
+    control.mkdir()
+    shutil.copy(SAFE, control / "SafeVault.sol")
+    shutil.copy(ROOT / "harnesses/erc4626/src/MockERC20.sol", control / "MockERC20.sol")
+    result = run_model(str(VULNERABLE), control_source=str(control))
+    assert result.control is not None
+    assert result.control.target.contract == "SafeVault"
+    assert result.verdict == LEAD
