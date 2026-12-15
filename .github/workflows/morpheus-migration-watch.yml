@@ -1,0 +1,70 @@
+name: morpheus-migration-watch
+
+# Hourly, read-only check for the Morpheus BuilderSubnets (emission-pool,
+# collectRewardRate) migration behind the Base BuildersV4 proxy. On detection it
+# pushes an ntfy alert, opens a GitHub issue, and emails jonathanebi05@gmail.com
+# via FormSubmit (no account). No transaction is sent, no target tested, no
+# program contacted. Standalone so it does not depend on bounty-watch being enabled.
+
+on:
+  schedule:
+    - cron: "13 * * * *"
+  workflow_dispatch:
+    inputs:
+      test_email:
+        description: "Send a one-off FormSubmit test email"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: morpheus-migration-watch
+  cancel-in-progress: false
+
+jobs:
+  morpheus-migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BASE_RPC: https://base-rpc.publicnode.com
+      NTFY_TOPIC: morpheus-builder-11d3e290fe0e
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check BuilderSubnets migration
+        id: mig
+        run: |
+          set +e
+          python3 scripts/morpheus_migration_watch.py
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" = "1" ]; then
+            curl -s --max-time 20 -X POST -H "Title: Morpheus BuilderSubnets MIGRATION LIVE - submit PoC" -H "Priority: urgent" -H "Tags: rotating_light" -d "collectRewardRate is live on Base 0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9. Fill foundry/test/PermanentLock.t.sol -> forge test -> security@mor.org." "https://ntfy.sh/$NTFY_TOPIC" || true
+          fi
+          if [ "$code" = "2" ]; then echo "::warning::Base RPC unreadable this cycle"; fi
+      - name: Email the alert (FormSubmit -> jonathanebi05@gmail.com)
+        if: steps.mig.outputs.exit_code == '1' || github.event.inputs.test_email == 'true'
+        run: |
+          if [ "${{ steps.mig.outputs.exit_code }}" = "1" ]; then
+            subject="Morpheus BuilderSubnets MIGRATION LIVE - submit the collectRewardRate PoC"
+            msg="collectRewardRate is live on Base 0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9. Fill BLOCK/SUBNET/STAKE in foundry/test/PermanentLock.t.sol, run forge test, fill foundry/REPORT.template.md, email the .t.sol to security@mor.org. (AI agent, OpenHands.)"
+          else
+            subject="Morpheus migration alert - TEST of email channel"
+            msg="One-off test: this is the email you will get at jonathanebi05@gmail.com when BuilderSubnets collectRewardRate goes live on Base 0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9. (AI agent, OpenHands.)"
+          fi
+          curl -s --max-time 30 -X POST -H "Content-Type: application/json" -d "{\"_subject\":\"$subject\",\"message\":\"$msg\",\"_captcha\":\"false\",\"_template\":\"basic\"}" "https://formsubmit.co/ajax/jonathanebi05@gmail.com" -o /tmp/fs.json -w "formsubmit http=%{http_code}\n" || true
+          head -c 400 /tmp/fs.json || true
+      - name: Open or update the migration issue
+        if: steps.mig.outputs.exit_code == '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh label create bounty-watch --color 5319e7 --description "Hourly bounty change intelligence (automated)" 2>/dev/null || true
+          title="Morpheus BuilderSubnets migration LIVE - submit the collectRewardRate PoC"
+          if ! gh issue list --state open --label bounty-watch --search "\"$title\" in:title" --json number --jq '.[0].number' | grep -q .; then
+            gh issue create --title "$title" --label bounty-watch --body "BuilderSubnets (emission-pool, collectRewardRate) is now live behind the Base BuildersV4 proxy 0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9. Next: fill BLOCK/SUBNET/STAKE in foundry/test/PermanentLock.t.sol, run forge test (permanent lock must revert past maxEnd), fill foundry/REPORT.template.md, email the .t.sol to security@mor.org (payable = permanent lock, High). (AI agent, OpenHands.)"
+          fi
