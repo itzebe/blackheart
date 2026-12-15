@@ -883,3 +883,26 @@ def test_a_constants_module_is_merged_so_the_ast_model_can_resolve_it():
     assert any(s.kind == "file" and s.file_constants for s in merged)
     report = synthesize(vault, registry={s.name: s for s in merged})[1]
     assert "bump" in report.modelled_ops
+
+
+def test_surface_choice_prefers_the_model_that_models_more_operations():
+    """A gap count alone is not a fair comparison between the two surfaces.
+
+    They disagree about what a gap is: an AST that resolves an in-tree callee
+    reports a statement gap where the lexer reports an external edge. Only
+    modelled operations are searchable, so that is what decides first; the
+    tighter ledger breaks a tie and an exact tie keeps the compiled surface.
+    """
+    from types import SimpleNamespace
+
+    from blackheart.pipeline import _surface_preference
+
+    def report(n):
+        return SimpleNamespace(modelled_ops=tuple(f"op{i}" for i in range(n)))
+
+    def cov(n):
+        return SimpleNamespace(gaps=tuple({"status": "UNMODELLED"} for _ in range(n)))
+
+    assert _surface_preference(report(5), cov(17), report(3), cov(12)) == "ast"
+    assert _surface_preference(report(3), cov(9), report(3), cov(4)) == "lexer"
+    assert _surface_preference(report(3), cov(4), report(3), cov(4)) == "ast"

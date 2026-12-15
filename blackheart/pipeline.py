@@ -1681,6 +1681,23 @@ def _in_tree_call_reason(contract, report, contracts) -> str:
     return ""
 
 
+def _surface_preference(ast_report, ast_cov, lex_report, lex_cov) -> str:
+    """Which surface's model to keep: the one that models more, then the tighter ledger.
+
+    A gap count alone is not a fair comparison between the two surfaces. They
+    disagree about what a gap is -- an AST that resolves an in-tree callee reports
+    a statement gap where the lexer reports an external edge -- and only modelled
+    operations are searchable. So a surface that models more of the contract wins,
+    equal coverage is broken by the smaller gap ledger, and an exact tie keeps the
+    compiler AST, which carries the dependency sources with it.
+    """
+
+    def score(report, cov):
+        return (len(getattr(report, "modelled_ops", ()) or ()), -len(cov.gaps))
+
+    return "lexer" if score(lex_report, lex_cov) > score(ast_report, ast_cov) else "ast"
+
+
 def _implementation_score(contract):
     """Rank same-named surfaces: production over harness, bodies over declarations.
 
@@ -2897,12 +2914,16 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             lex_target, lex_report = synthesize(contract, registry=registry)
             lex_cov = coverage_for_contract(contract, lex_report, lex_target,
                                             tree=registry)
-            if len(lex_cov.gaps) < len(ast_cov.gaps):
+            if _surface_preference(ast_report, ast_cov, lex_report,
+                                   lex_cov) == "lexer":
                 chosen_surface["source"] = "lexer"
                 chosen_surface["note"] = (
-                    f"the compiler AST left {len(ast_cov.gaps)} reachable gap(s) that "
-                    f"the lexer models ({len(lex_cov.gaps)}); the lexer model was used "
-                    f"and measured the same way")
+                    f"the single-contract pre-check preferred the lexer statement "
+                    f"reader (the compiler AST models "
+                    f"{len(ast_report.modelled_ops)} operation(s) with "
+                    f"{len(ast_cov.gaps)} reachable gap(s); the lexer models "
+                    f"{len(lex_report.modelled_ops)} with {len(lex_cov.gaps)}); the "
+                    f"composition reads the compiled surfaces")
                 return lex_target, lex_report
             return ast_target, ast_report
         return synthesize(contract, registry=registry)
@@ -2947,7 +2968,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             reasons.append(link_reason)
         surface_note = chosen_surface.get("note", "")
         composition_contracts, composition_source = _composition_surfaces(
-            contracts, chosen_surface["source"], files)
+            contracts, "ast" if ast_units else chosen_surface["source"], files)
         return _run_protocol_source_pipeline(
             config, result, files, composition_contracts, composition_source,
             "; ".join(x for x in (ast_reason, surface_note, *reasons) if x),
@@ -2973,7 +2994,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         # Coverage is measured on whichever model runs, so the choice cannot
         # turn a gap into a clean result.
         composition_contracts, composition_source = _composition_surfaces(
-            contracts, chosen_surface["source"], files)
+            contracts, "ast" if ast_units else chosen_surface["source"], files)
         return _run_protocol_source_pipeline(
             config, result, files, composition_contracts, composition_source,
             (f"the single-contract model leaves linked call(s) "
