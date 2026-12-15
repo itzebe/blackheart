@@ -755,3 +755,42 @@ def test_a_governor_that_snapshots_two_calls_deep_is_guarded(tmp_path):
     assert result.target.target.protocol_class == "governance"
     assert result.target.status == UNPROFITABLE
     assert result.verdict == "NO_LEAD"
+
+
+MAPPER_BRIDGE_VULNERABLE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Bridge {
+    uint256 public totalLocked = 1000;
+    uint256 public destSupply = 0;
+    function depositTokens(uint256 a) external { totalLocked += a; }
+    function bridgeTokens(uint256 a) external { destSupply += a; }
+    function receiveTokens(uint256 a) external { totalLocked += a; }
+}
+"""
+
+MAPPER_BRIDGE_GUARDED = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Bridge {
+    uint256 public totalLocked = 1000;
+    uint256 public destSupply = 0;
+    function depositTokens(uint256 a) external { totalLocked += a; }
+    function bridgeTokens(uint256 a) external { _checkAndUpdateDailyLimit(a); destSupply += a; }
+    function _checkAndUpdateDailyLimit(uint256 a) internal { }
+    function receiveTokens(uint256 a) external { totalLocked += a; }
+}
+"""
+
+
+def test_a_mapper_bridge_is_recognised_and_the_daily_limit_guards_it(tmp_path):
+    target = tmp_path / "target"; target.mkdir()
+    (target / "Bridge.sol").write_text(MAPPER_BRIDGE_VULNERABLE, encoding="utf-8")
+    control = tmp_path / "control"; control.mkdir()
+    (control / "Bridge.sol").write_text(MAPPER_BRIDGE_GUARDED, encoding="utf-8")
+    result = run_model(str(target), control_source=str(control))
+    assert result.target.target.protocol_class == "bridge"
+    assert result.target.status == PROFITABLE
+    assert result.control is not None
+    assert result.control.status == UNPROFITABLE
+    assert result.verdict == LEAD
