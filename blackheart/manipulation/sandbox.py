@@ -33,7 +33,7 @@ PROFITABLE = "PROFITABLE"
 UNPROFITABLE = "UNPROFITABLE"
 INCOMPLETE = "INCOMPLETE"
 
-VENUES = ("constant_product", "erc4626", "lending", "orderbook", "staking", "bridge")
+VENUES = ("constant_product", "erc4626", "lending", "orderbook", "staking", "bridge", "perp")
 
 
 @dataclass(frozen=True)
@@ -670,6 +670,59 @@ def _bridge(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> N
             ledger.unpriced.add(f"step:{step.kind}")
 
 
+def _perp(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """A perpetual-futures venue, and the mark-price push it invites.
+
+    ``push`` moves the mark away from the index at the attacker's cost; ``open``
+    takes a position at the mark (vulnerable) or the index (guarded); ``revert``
+    lets the mark return to the index; ``close`` settles the PnL and the funding.
+    The vulnerable venue prices the position at the manipulable mark, so a short
+    opened high and closed low profits; the guarded venue prices at the index, so
+    the same push only costs the attacker.
+    """
+    state = scenario.state
+    mark = int(state.get("mark_price", 0))
+    index = int(state.get("index_price", 0))
+    funding_rate = int(state.get("funding_rate", 0))
+    guarded = bool(state.get("guarded", False))
+    quote = state.get("quote", "quote")
+    position = 0
+    entry = 0
+    funding = 0
+    for step in scenario.steps:
+        if step.kind == "push":
+            delta = int(step.params.get("delta", 0))
+            if not ledger.take(quote, delta):
+                results.append(StepResult("push", "attacker lacks the push cost"))
+                continue
+            mark += delta
+            results.append(StepResult("push", f"mark pushed to {mark}",
+                                      note="the spot impact costs the attacker"))
+        elif step.kind == "open":
+            size = int(step.params.get("size", 0))
+            position = size
+            entry = index if guarded else mark
+            results.append(StepResult("open", f"opened {size} at {entry}",
+                                      note="a guarded venue prices at the index"))
+        elif step.kind == "advance_time":
+            seconds = int(step.params.get("seconds", 0))
+            funding += position * funding_rate * seconds
+            results.append(StepResult("advance_time", f"advanced {seconds}s"))
+        elif step.kind == "revert":
+            mark = index
+            results.append(StepResult("revert", f"mark reverted to {index}"))
+        elif step.kind == "close":
+            price = index if guarded else mark
+            pnl = position * (price - entry)
+            ledger.add(quote, pnl - funding)
+            results.append(StepResult(
+                "close", f"closed at {price}: pnl {pnl}, funding {funding}"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by perp",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+
+
 #: State keys a venue cannot run without. A scenario missing one is incomplete.
 _REQUIRED_STATE: dict[str, tuple[str, ...]] = {
     "constant_product": ("reserve_x", "reserve_y"),
@@ -678,6 +731,7 @@ _REQUIRED_STATE: dict[str, tuple[str, ...]] = {
     "orderbook": ("asks", "bids"),
     "staking": ("reward_rate", "total_staked"),
     "bridge": ("source_locked", "dest_supply"),
+    "perp": ("index_price",),
 }
 
 _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
@@ -687,6 +741,7 @@ _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
     "orderbook": _orderbook,
     "staking": _staking,
     "bridge": _bridge,
+    "perp": _perp,
 }
 
 

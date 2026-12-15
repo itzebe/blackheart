@@ -81,9 +81,10 @@ blackheart manipulation model --source src/ --contract Vault --json
 
 Supported classes: `erc4626` (first-depositor donation), `constant_product`
 (sandwich), `lending` (spot-oracle pump), `orderbook` (front-run), `staking`
-(flash-stake) and `bridge` (message replay). For lending the oracle is resolved
-from the tree: a `price()` that reads `reserve0`/`reserve1` is a spot oracle
-(the manipulable target); one that returns a stored value is the fixed control.
+(flash-stake), `bridge` (message replay) and `perp` (mark-price push). For
+lending the oracle is resolved from the tree: a `price()` that reads
+`reserve0`/`reserve1` is a spot oracle (the manipulable target); one that
+returns a stored value is the fixed control.
 `orderbook` (front-run) is modelled when the source declares its levels
 (`askPrices`/`askSizes`/`bidPrices`/`bidSizes`): the attacker buys the cheap
 asks, posts a higher ask, and the victim's buy fills it; a deep flat book is the
@@ -94,8 +95,11 @@ that calls `updateReward` first is the guarded control. `bridge` (message
 replay) is modelled when the source declares `totalLocked`: the attacker locks,
 relays a message, relays it again, and the vulnerable destination mints the
 replay unbacked; a relay that checks `processed`/`nonce` is the guarded control.
-Levels, rates, totals and backing are runtime data in most deployments, so a
-source that does not declare them is `INCOMPLETE`, never guessed, and an
+`perp` (mark-price push) is modelled when the source declares `indexPrice`: the
+attacker pushes the mark, shorts at the inflated mark, lets it revert and
+closes; a venue that prices the position at the index is the guarded control.
+Levels, rates, totals, backing and prices are runtime data in most deployments,
+so a source that does not declare them is `INCOMPLETE`, never guessed, and an
 ambiguous oracle set (none, or more than one implementation) is `INCOMPLETE`.
 
 The parameters come from the source, never from a default: `totalAssets()`

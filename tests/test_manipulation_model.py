@@ -571,3 +571,58 @@ def test_the_protocol_pipeline_surfaces_a_bridge_and_a_staking_pool(tmp_path):
     assert models["Bridge"]["target"]["status"] == PROFITABLE
     assert models["Pool"]["target"]["target"]["protocol_class"] == "staking"
     assert models["Pool"]["target"]["status"] == PROFITABLE
+
+
+PERP_VULNERABLE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Perp {
+    uint256 public markPrice = 100;
+    uint256 public indexPrice = 100;
+    uint256 public fundingRate = 0;
+    function openPosition(int256 size) external { }
+    function closePosition() external { }
+}
+"""
+
+PERP_GUARDED = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Perp {
+    uint256 public markPrice = 100;
+    uint256 public indexPrice = 100;
+    uint256 public fundingRate = 0;
+    function openPosition(int256 size) external { uint256 p = indexPrice; }
+    function closePosition() external { }
+}
+"""
+
+
+def test_a_mark_price_push_is_modelled_and_the_index_priced_venue_rejects(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "Perp.sol").write_text(PERP_VULNERABLE, encoding="utf-8")
+    control = tmp_path / "control"
+    control.mkdir()
+    (control / "Perp.sol").write_text(PERP_GUARDED, encoding="utf-8")
+    result = run_model(str(target), control_source=str(control))
+    assert result.target.target.protocol_class == "perp"
+    assert result.target.status == PROFITABLE
+    assert result.control is not None
+    assert result.control.status == UNPROFITABLE
+    assert result.verdict == LEAD
+
+
+def test_a_perp_without_a_declared_index_price_is_incomplete(tmp_path):
+    (tmp_path / "Perp.sol").write_text(
+        "pragma solidity ^0.8.20;\n"
+        "contract Perp {\n"
+        "    uint256 public indexPrice;\n"
+        "    function openPosition(int256 s) external { }\n"
+        "    function closePosition() external { }\n"
+        "}\n",
+        encoding="utf-8")
+    result = run_model(str(tmp_path))
+    assert result.target.target.protocol_class == "perp"
+    assert result.verdict == INCOMPLETE
+    assert "index_price" in result.target.detail

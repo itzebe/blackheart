@@ -59,6 +59,7 @@ LENDING = "lending"
 ORDERBOOK = "orderbook"
 STAKING = "staking"
 BRIDGE = "bridge"
+PERP = "perp"
 UNKNOWN = "unknown"
 
 
@@ -231,6 +232,18 @@ def _is_bridge(surface: ContractSurface) -> bool:
     return has_lock and has_relay and has_nonce
 
 
+def _is_perp(surface: ContractSurface) -> bool:
+    names = {f.name for f in surface.functions}
+    state = set(surface.state_vars)
+    has_open = any(name in names for name in (
+        "openPosition", "open", "increasePosition"))
+    has_close = any(name in names for name in (
+        "closePosition", "close", "decreasePosition"))
+    has_price = any(key in state for key in (
+        "markPrice", "indexPrice", "fundingRate"))
+    return has_open and has_close and has_price
+
+
 def classify(
     contracts: tuple[ContractSurface, ...], contract: str | None = None
 ) -> tuple[str, ContractSurface | None, str]:
@@ -246,6 +259,7 @@ def classify(
         (ORDERBOOK, _is_orderbook),
         (STAKING, _is_staking),
         (BRIDGE, _is_bridge),
+        (PERP, _is_perp),
     ):
         matches = [c for c in candidates if detector(c)]
         if matches:
@@ -571,6 +585,47 @@ def build_bridge_scenario(target: ModelTarget) -> Scenario:
     )
 
 
+def extract_perp(
+    surface: ContractSurface,
+) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
+    parameters: list[Parameter] = []
+    missing: list[str] = []
+    for key, name in (("index_price", "indexPrice"), ("funding_rate", "fundingRate")):
+        value = _declared_int(surface, name)
+        if value is None:
+            missing.append(key)
+        else:
+            parameters.append(Parameter(key, value, f"state_inits:{name}"))
+    mark = _declared_int(surface, "markPrice")
+    if mark is not None:
+        parameters.append(Parameter("mark_price", mark, "state_inits:markPrice"))
+    open_fn = next((f for f in surface.functions if f.name in (
+        "openPosition", "open", "increasePosition")), None)
+    guarded = open_fn is not None and "indexPrice" in open_fn.body
+    parameters.append(Parameter("guarded", 1 if guarded else 0, "open body"))
+    return tuple(parameters), (), tuple(missing)
+
+
+def build_perp_scenario(target: ModelTarget) -> Scenario:
+    parameters = {p.name: p.value for p in target.parameters}
+    index = int(parameters["index_price"])
+    delta = max(index // 10, 1)
+    return Scenario(
+        venue=PERP,
+        state={"mark_price": int(parameters.get("mark_price", index)),
+               "index_price": index,
+               "funding_rate": int(parameters.get("funding_rate", 0)),
+               "guarded": bool(parameters["guarded"]),
+               "quote": "quote"},
+        holdings={"quote": delta},
+        prices={"quote": 1},
+        steps=(Step("push", {"delta": delta}),
+               Step("open", {"size": -10}),
+               Step("revert", {}),
+               Step("close", {})),
+    )
+
+
 def build_lending_scenario(target: ModelTarget) -> Scenario:
     parameters = {p.name: p.value for p in target.parameters}
     spot = bool(parameters.get("oracle_spot", 0))
@@ -657,6 +712,10 @@ def model_contracts(
                            parameters, defenses, missing)
     if protocol_class == BRIDGE:
         parameters, defenses, missing = extract_bridge(surface)
+        return ModelTarget(surface.name, surface.path, protocol_class,
+                           parameters, defenses, missing)
+    if protocol_class == PERP:
+        parameters, defenses, missing = extract_perp(surface)
         return ModelTarget(surface.name, surface.path, protocol_class,
                            parameters, defenses, missing)
     detail = reason or f"{protocol_class} is recognised but not modelled yet"
@@ -779,6 +838,19 @@ def _run_bridge(target: ModelTarget) -> ModelRun:
                     f"net {result.net} {result.unit}", scenario, result)
 
 
+def _run_perp(target: ModelTarget) -> ModelRun:
+    primitive = "perp:mark-price-push"
+    if target.missing:
+        return ModelRun(
+            target, primitive, INCOMPLETE,
+            "missing " + ", ".join(target.missing)
+            + " (the index price and funding rate are runtime data unless declared)")
+    scenario = build_perp_scenario(target)
+    result = run_scenario(scenario)
+    return ModelRun(target, primitive, result.verdict,
+                    f"net {result.net} {result.unit}", scenario, result)
+
+
 def run_target(target: ModelTarget) -> ModelRun:
     if target.protocol_class == ERC4626:
         return _run_erc4626(target)
@@ -792,6 +864,8 @@ def run_target(target: ModelTarget) -> ModelRun:
         return _run_staking(target)
     if target.protocol_class == BRIDGE:
         return _run_bridge(target)
+    if target.protocol_class == PERP:
+        return _run_perp(target)
     if target.protocol_class == UNKNOWN:
         return ModelRun(target, "venue", UNMODELLED,
                         target.detail or "no venue class matched")

@@ -196,7 +196,7 @@ def test_a_scenario_round_trips_through_json_shape():
 
 
 def test_every_venue_is_registered():
-    assert set(VENUES) == {"constant_product", "erc4626", "lending", "orderbook", "staking", "bridge"}
+    assert set(VENUES) == {"constant_product", "erc4626", "lending", "orderbook", "staking", "bridge", "perp"}
     for venue in VENUES:
         result = run_scenario(Scenario(venue=venue, state={}, steps=()))
         assert result.verdict in (UNPROFITABLE, INCOMPLETE)
@@ -341,3 +341,26 @@ def test_a_bridge_message_replay_mints_unbacked_unless_processed():
     assert guarded.verdict == UNPROFITABLE
     assert vulnerable.net == 100
     assert guarded.net == 0
+
+
+def _perp_push(guarded: bool) -> Scenario:
+    return Scenario(
+        venue="perp",
+        state={"mark_price": 100, "index_price": 100, "funding_rate": 0,
+               "guarded": guarded, "quote": "quote"},
+        holdings={"quote": 10},
+        prices={"quote": 1},
+        steps=(Step("push", {"delta": 10}),
+               Step("open", {"size": -10}),
+               Step("revert", {}),
+               Step("close", {})),
+    )
+
+
+def test_a_mark_price_push_is_profitable_unless_the_venue_prices_at_the_index():
+    vulnerable = run_scenario(_perp_push(False))
+    guarded = run_scenario(_perp_push(True))
+    assert vulnerable.verdict == PROFITABLE
+    assert guarded.verdict == UNPROFITABLE
+    assert vulnerable.net == 90
+    assert guarded.net == -10
