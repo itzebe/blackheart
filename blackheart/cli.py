@@ -3927,7 +3927,7 @@ def _ingest_with_imports(entry: str | Path) -> object:
         files, [entry_rel], remaps, root, include)
     if not closure:
         return ingest(entry), tuple(unresolved)
-    from .ingest.solidity import SurfaceReport, scan_source
+    from .ingest.solidity import SurfaceReport, scan_source, tree_registry
 
     contracts = []
     for rel in closure:
@@ -5533,13 +5533,14 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         from .assurance.certify import CertifyConfig, certify
         from .ingest.model_coverage import coverage_for_contract, render_gap
         from .ingest.report import render_synthesis, synthesis_as_dict
+        from .ingest.solidity import tree_registry
         from .ingest.synthesize import synthesize
         from .toolchain.enforce import self_test_authority
 
         results = []
         coverage: dict[str, dict] = {}
         symbolic: list[dict] = []
-        registry = {c.name: c for c in report.contracts}
+        registry = tree_registry(report.contracts)
         if language == "solidity" and Path(args.path).is_file():
             # A file is an entry point: its import closure holds the libraries
             # and bases its own calls name. Without them ``Lib.f`` cannot
@@ -5549,7 +5550,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             except Exception:  # noqa: BLE001 -- the scanned report still stands
                 closure_report = None
             if closure_report is not None:
-                registry = {c.name: c for c in closure_report.contracts}
+                registry = tree_registry(closure_report.contracts)
         with self_test_authority("ingest-synth"):
             for contract in report.contracts:
                 target, srep = synthesize(
@@ -10677,6 +10678,10 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
             repository=(getattr(args, "repository", "")
                         or getattr(record, "repository", "")),
             commit=(getattr(args, "commit", "") or getattr(record, "commit", "")),
+            # The model stage calls the same contract ``ingest:<name>``; one
+            # record must cover both stages of one pipeline run.
+            aliases=((f"ingest:{config.contract_name}",)
+                     if config.contract_name else ()),
         )
         result.external_engines = stage_report.to_dict()
         result.stages.append(PipelineStage(
@@ -10754,15 +10759,13 @@ def _closure_record(path: str):
 
 def _closure_sources(path: str):
     from .control import load_source_tree
-    from .ingest.solidity import scan_source
+    from .ingest.solidity import scan_source, tree_registry
     from pathlib import Path as _Path
     root = _Path(path)
     files = load_source_tree(root) if root.is_dir() else {root.name: root.read_text(encoding="utf-8")}
-    surfaces = {}
-    for name, text in files.items():
-        for contract in scan_source(text, name):
-            surfaces[contract.name] = contract
-    return files, surfaces
+    scanned = [contract for name, text in files.items()
+               for contract in scan_source(text, name)]
+    return files, tree_registry(scanned)
 
 
 def _closure_steps(path: str):

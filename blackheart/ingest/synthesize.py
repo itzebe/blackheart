@@ -76,7 +76,7 @@ _TOKEN_RE = re.compile(
     r"\s*(0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?"
     r"|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
     r"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
-    r"|[-+*/%<>!\[\](),.&|^~?:])")
+    r"|[-+*/%<>!\[\](),.&|^~?:{}])")
 #: A literal: hex, decimal with ``_`` separators, and ``1e18``/``1.5e18``.
 _NUMBER_RE = re.compile(
     r"0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?")
@@ -432,8 +432,26 @@ class _Parser:
                 # the contract, uint256(x) is x. The cast is not a call, and the
                 # result can still be indexed or read: address(this).balance.
                 self._eat("(")
-                node = self._ternary()
-                self._eat(")")
+                if self._peek() == "{":
+                    # ``Exp({mantissa: r})`` is a struct *value*, not a cast:
+                    # the type names which struct, and each field is an
+                    # expression. Without it one statement in Compound's
+                    # ``accrueInterest`` refused the whole contract.
+                    self._eat("{")
+                    fields: list[tuple[str, tuple]] = []
+                    while self._peek() != "}":
+                        field = self._eat()
+                        self._eat(":")
+                        fields.append((field, self._ternary()))
+                        if self._peek() != ",":
+                            break
+                        self._eat(",")
+                    self._eat("}")
+                    self._eat(")")
+                    node = ("struct", tuple(fields))
+                else:
+                    node = self._ternary()
+                    self._eat(")")
             elif name.startswith("__opaque_"):
                 # A declared input the model introduced for a call it cannot
                 # read. The certifier binds its domain from ``opaques``.
@@ -2378,6 +2396,58 @@ def _asm_is_pure_revert(body: str) -> bool:
     return bool(lines) and all(re.match(r"^revert\s*\(", line) for line in lines)
 
 
+#: The canonical post-call return-data check. A low-level call to a token
+#: returns nothing (a non-standard ERC-20) or one word (its boolean); any other
+#: size is a failure. Compound wrote it in ``doTransferIn``/``doTransferOut``
+#: and SafeERC20 wraps the same logic, so it sits in front of most pre-SafeERC20
+#: token movement in deployed code.
+_ASM_RETURNDATA_RE = re.compile(
+    r"switch\s+returndatasize\s*\(\s*\)"
+    r"(?=.*\bcase\s+32\b)(?=.*\bmload\s*\(\s*0\s*\))"
+    r"(?=.*\brevert\s*\()", re.S)
+_ASM_RETURNDATA_TARGET_RE = re.compile(
+    r"(?:^|[\s{;])(?:let\s+)?([A-Za-z_$]\w*)\s*:=", re.S)
+
+
+def _model_returndata_check(body: str, condition: tuple, effects: list,
+                            ordered: list, calls: list,
+                            state_names: Optional[frozenset]) -> bool:
+    """The return-data check after a token call -> a required call result.
+
+    ``switch returndatasize() case 0 { s := not(0) } case 32 { s := mload(0) }
+    default { revert(0, 0) }`` decides ``s`` from the data the last call
+    returned: no data is success, one word is the returned boolean, anything
+    else reverts. For a modelled token that is exactly ``require_return`` on the
+    call, so the block lowers to "the call must have returned true" and ``s`` is
+    1. Any other shape -- a second target, a stateful opcode, no preceding call
+    -- is refused, so an ``sstore`` can never pass as this idiom.
+    """
+    if not _ASM_RETURNDATA_RE.search(body):
+        return False
+    if _ASSEMBLY_STATEFUL_RE.search(body):
+        return False
+    targets = set(_ASM_RETURNDATA_TARGET_RE.findall(body))
+    if len(targets) != 1:
+        return False
+    target = targets.pop()
+    call_index = next((index for index in range(len(ordered) - 1, -1, -1)
+                       if isinstance(ordered[index], _Call)), None)
+    if call_index is None:
+        return False
+    call = ordered[call_index]
+    required = replace(call, require_return=True)
+    ordered[call_index] = required
+    for index, existing in enumerate(calls):
+        if existing is call:
+            calls[index] = required
+            break
+    effect = _Effect("assign", target, None, ("num", 1), condition,
+                     local=(state_names is None or target not in state_names))
+    effects.append(effect)
+    ordered.append(effect)
+    return True
+
+
 def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
                      unmodelled: list, opaques: Optional[dict],
                      state_names: Optional[frozenset]) -> bool:
@@ -2495,10 +2565,14 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             effects.append(effect)
             ordered.append(effect)
             return True
+        if block is not None and _model_returndata_check(
+                block, condition, effects, ordered, calls, state_names):
+            return False
         if block is not None and _ASSEMBLY_STATEFUL_RE.search(block) is None:
-            # Only the two recognised, state-free shapes are modelled: a read of
-            # an address the caller appended to calldata, and a save/restore of
-            # the free-memory pointer. Anything else stays unmodelled.
+            # Only the recognised, state-free shapes are modelled: a read of an
+            # address the caller appended to calldata, a save/restore of the
+            # free-memory pointer, and the return-data check above. Anything
+            # else stays unmodelled.
             if _model_asm_block(block, condition, effects, ordered, unmodelled,
                                 opaques, state_names):
                 return False
@@ -3051,9 +3125,15 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             part.strip().rsplit(None, 1)[0]
             if len(part.strip().split()) > 1 else ""
             for part in parts)
+        # A target may be a struct path -- ``(oErr, vars.balance) =
+        # asset.getAccountSnapshot(account)``, Compound's own shape. The model
+        # holds a struct field as the flat key ``vars.balance``, so the path is
+        # kept whole; taking only the last token would write an unrelated local.
+        paths = tuple(_assign_path(part) for part in parts)
         if (not any(targets) or receiver in _IGNORED_CALL_RECEIVERS
-                or any(target and not re.fullmatch(r"[A-Za-z_]\w*", target)
-                       for target in targets)):
+                or any(path and not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*",
+                                                 path)
+                       for path in paths)):
             unmodelled.append(stmt)
             return False
         try:
@@ -3062,6 +3142,25 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
+        if any("." in path for path in paths):
+            # An interface call returns values the tree does not declare: each
+            # target is a bounded declared input, the same over-approximation a
+            # branch on an external call already uses. The call is still
+            # recorded, so a protocol composition can link it instead.
+            if opaques is None:
+                unmodelled.append(stmt)
+                return False
+            calls.append(_Call(receiver, op, args, condition, value=value))
+            ordered.append(calls[-1])
+            for path, typ in zip(paths, target_types):
+                key = f"__opaque_value_{re.sub(r'[^A-Za-z0-9_]', '_', path)}"
+                while key in opaques:
+                    key += "_"
+                opaques[key] = tuple(_opaque_domain(typ))
+                effect = _Effect("assign", path, None, ("opaque", key), condition)
+                effects.append(effect)
+                ordered.append(effect)
+            return True
         fallbacks: tuple[tuple, ...] = ()
         if opaques is not None:
             fallbacks = tuple(
@@ -4014,6 +4113,18 @@ def _is_actor_receiver(call: "_Call", params: dict, actor: str) -> bool:
     return call.op in _PAYMENT_OPS and params.get(call.receiver) == actor
 
 
+def _assign_path(part: str) -> str:
+    """A tuple target's whole path: ``Vars memory v, uint x`` -> ``v``/``x``.
+
+    ``vars.balance`` keeps its path, because the model holds a struct field under
+    the flat key the path names.
+    """
+    tokens = part.split()
+    if not tokens:
+        return ""
+    return tokens[-1]
+
+
 def _assign_name(part: str) -> str:
     """The local a tuple-declaration target binds: ``bytes memory data`` -> ``data``."""
     tokens = part.split()
@@ -4539,7 +4650,8 @@ def _library_owner(libraries: dict, name: str,
 
 
 def _helper_call_name(owner: ContractSurface, name: str, args: list,
-                      types: Optional[dict]) -> Optional[str]:
+                      types: Optional[dict],
+                      structs: Optional[dict] = None) -> Optional[str]:
     """The merged name to emit for a helper call, or ``None`` to leave it alone.
 
     A library that defines the name once is called by its plain name. An
@@ -4551,7 +4663,7 @@ def _helper_call_name(owner: ContractSurface, name: str, args: list,
                  if f.name == name and not f.declaration_only]
     if len(overloads) == 1:
         return name
-    picked = _select_overload(overloads, args, types or {})
+    picked = _select_overload(overloads, args, types or {}, structs)
     return name + _overload_suffix(picked) if picked is not None else None
 
 
@@ -6811,18 +6923,24 @@ def _overload_suffix(func) -> str:
     return "__" + "_".join(parts)
 
 
-def _type_family(typ: str) -> Optional[str]:
+def _type_family(typ: str, structs: Optional[dict] = None) -> Optional[str]:
     """The coarse family an argument must share with a parameter.
 
-    A contract, interface, enum or struct reference is an address-shaped
-    handle in an expression, so it shares the ``address`` family; that keeps a
-    struct argument from being filtered out of an address overload.
+    A contract, interface or enum reference is an address-shaped handle in an
+    expression, so it shares the ``address`` family. A struct does not: when the
+    tree's struct table is known, ``Exp`` and ``Double`` are different families,
+    because they are different values and an overload taking one is not an
+    overload taking the other. Without that, ``mul_(Exp({...}), d)`` could not
+    tell ``mul_(Exp,uint)`` from ``mul_(Double,uint)`` and stayed a gap.
     """
-    base = typ.strip().split("[")[0].strip()
+    base = re.sub(r"\s+(?:memory|storage|calldata)$", "",
+                  typ.strip().split("[")[0].strip())
     if not base:
         return None
     if base in ("address", "payable"):
         return "address"
+    if structs and (base in structs or base.split(".")[-1] in structs):
+        return "struct:" + base.split(".")[-1]
     if _ELEMENTARY_TYPE.match(base):
         if base.startswith(("uint", "int")):
             return "number"
@@ -6832,12 +6950,40 @@ def _type_family(typ: str) -> Optional[str]:
     return "address"
 
 
-def _argument_type(arg: str, types: dict[str, str]) -> Optional[str]:
+def _argument_type(arg: str, types: dict[str, str],
+                   structs: Optional[dict] = None,
+                   returns: Optional[dict] = None) -> Optional[str]:
     arg = arg.strip()
     if not arg:
         return None
     if re.fullmatch(r"[A-Za-z_]\w*", arg):
         return types.get(arg)
+    # ``Exp({mantissa: r})`` is a value of the type it names, so an overload
+    # taking that struct is the only one the literal can be. A type the tree
+    # does not declare is not a type: ruling overloads in or out on a name
+    # nothing defines would be a guess, so the call stays untypeable.
+    literal = re.match(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\(\s*\{", arg)
+    if literal:
+        type_name = literal.group(1)
+        if structs is None:
+            return type_name
+        if (type_name in structs
+                or type_name.split(".")[-1] in structs
+                or _ELEMENTARY_TYPE.match(type_name)):
+            return type_name
+        return None
+    # ``a.mantissa`` where ``a`` is a struct-typed name is the field's declared
+    # type. Without it the library body's own ``mul_(a.mantissa, b)`` could not
+    # be typed, so the helper had nothing to inline.
+    member = re.fullmatch(r"([A-Za-z_]\w*)\.([A-Za-z_]\w*)", arg)
+    if member and structs:
+        base_type = types.get(member.group(1), "")
+        fields = structs.get(base_type) or structs.get(base_type.split(".")[-1])
+        if fields:
+            for field_name, field_type in fields:
+                if field_name == member.group(2):
+                    return field_type
+        return None
     if re.fullmatch(r"0x[0-9a-fA-F]{40}", arg):
         return "address"
     if re.fullmatch(r"\d[\d_]*", arg):
@@ -6846,10 +6992,20 @@ def _argument_type(arg: str, types: dict[str, str]) -> Optional[str]:
         return "bool"
     if re.match(r"(?:address|payable)\s*\(", arg):
         return "address"
+    # A call whose callee the tree declares has that callee's return type, so a
+    # nested helper call is typeable: ``truncate(mul_(Exp({...}), d))`` needs
+    # ``mul_``'s return type to choose between ``truncate(Exp)`` and
+    # ``truncate(Double)``. A callee with no single declared return value types
+    # nothing, so the enclosing call stays a gap rather than a guess.
+    if returns:
+        call = re.match(r"([A-Za-z_]\w*)\s*\(", arg)
+        if call:
+            return returns.get(call.group(1))
     return None
 
 
-def _call_site_types(contract: ContractSurface, func) -> dict[str, str]:
+def _call_site_types(contract: ContractSurface, func,
+                     structs: Optional[dict] = None) -> dict[str, str]:
     """The names a call site can type: state, parameters and local declarations."""
     types = dict(contract.state_types)
     for param in func.params:
@@ -6865,7 +7021,9 @@ def _call_site_types(contract: ContractSurface, func) -> dict[str, str]:
     return types
 
 
-def _select_overload(candidates: list, args: list, types: dict[str, str]):
+def _select_overload(candidates: list, args: list, types: dict[str, str],
+                     structs: Optional[dict] = None,
+                     returns: Optional[dict] = None):
     """The one overload a call site can be, or ``None``.
 
     Arity first, then the family of every argument whose type is known: a
@@ -6879,9 +7037,9 @@ def _select_overload(candidates: list, args: list, types: dict[str, str]):
         for func in plausible:
             compatible = True
             for param, arg in zip(func.params, args):
-                want = _type_family(_declared_type(param))
-                have = _argument_type(arg, types)
-                if want and have and _type_family(have) != want:
+                want = _type_family(_declared_type(param), structs)
+                have = _argument_type(arg, types, structs, returns)
+                if want and have and _type_family(have, structs) != want:
                     compatible = False
                     break
             if compatible:
@@ -6939,7 +7097,8 @@ def _receiver_expression(body: str, dot_at: int) -> Optional[str]:
     return inner
 
 
-def _overloaded_helper(name: str, candidates: list, contract: ContractSurface):
+def _overloaded_helper(name: str, candidates: list, contract: ContractSurface,
+                       structs: Optional[dict] = None):
     """The one overload every call site in the contract agrees on, or ``None``.
 
     A library with two same-arity ``to18`` helpers (one taking the token, one
@@ -6950,12 +7109,12 @@ def _overloaded_helper(name: str, candidates: list, contract: ContractSurface):
     """
     chosen = None
     for func in contract.functions:
-        types = _call_site_types(contract, func)
+        types = _call_site_types(contract, func, structs)
         calls = _call_arguments(func.body, name, types)
         if calls is None:
             return None
         for args in calls:
-            picked = _select_overload(candidates, args, types)
+            picked = _select_overload(candidates, args, types, structs)
             if picked is None:
                 return None
             if chosen is None:
@@ -6963,6 +7122,32 @@ def _overloaded_helper(name: str, candidates: list, contract: ContractSurface):
             elif picked is not chosen and picked.body != chosen.body:
                 return None
     return chosen
+
+
+def _substitute_own_library_constants(func, table: dict[str, dict[str, int]]) -> str:
+    """A merged library body's bare constants -> their declared values.
+
+    ``mul_(a, b)`` reads ``expScale``, a constant of the library it was written
+    in. The call site names ``mul_`` and never the library, so the qualified
+    rewrite cannot reach it and the identifier audit called it unknown -- which
+    refused the helper, the caller, and every operation above them. A name that
+    is a parameter or is assigned in the body is left alone: it is a variable,
+    not the constant.
+    """
+    values = table.get(getattr(func, "contract", ""), {})
+    if not values:
+        return func.body
+    params = {_param_name(p) for p in func.params}
+    body = func.body
+    for const, value in values.items():
+        if const in params:
+            continue
+        if re.search(rf"(?<![\w.]){re.escape(const)}\s*=(?!=)", body):
+            continue
+        body = _rewrite_outside_strings(
+            body, re.compile(rf"(?<![\w.]){re.escape(const)}\b(?!\s*\()"),
+            f"({value})")
+    return body
 
 
 def _merge_library_helpers(contract: ContractSurface,
@@ -6985,6 +7170,14 @@ def _merge_library_helpers(contract: ContractSurface,
     and ``withdraw``.
     """
     own = {func.name for func in contract.functions}
+    # A merged body reads its own library's constants by their bare name
+    # (``expScale`` inside ``mul_``), which the qualified substitution cannot
+    # see because the call site never names the library.
+    const_table = _library_constants(registry)
+    # A struct literal argument (``Exp({mantissa: r})``) and a member read of a
+    # struct-typed parameter (``a.mantissa``) are typed from the declarations,
+    # so an overload can be selected at a call site the text alone cannot type.
+    structs = _struct_index(contract, registry)
     by_name: dict[str, list] = {}
     for surface in registry.values():
         if surface.kind != "library" or surface.name == contract.name:
@@ -7048,7 +7241,7 @@ def _merge_library_helpers(contract: ContractSurface,
             funcs = [funcs[0]]
             suffixed = False
         elif len(funcs) > 1 and len({func.contract for func in funcs}) == 1:
-            chosen = _overloaded_helper(name, funcs, contract)
+            chosen = _overloaded_helper(name, funcs, contract, structs)
             # The call site is spelled with the signature suffix its arguments
             # select (``_resolve_extension_name``), so the merged body carries
             # the same suffix instead of a plain name nothing calls.
@@ -7077,8 +7270,9 @@ def _merge_library_helpers(contract: ContractSurface,
             # contract, never an attacker entry point of it. Keeping the
             # visibility made the merged body an "operation" and left the
             # caller's bare call unresolved.
-            merged.append(replace(func, name=merged_name,
-                                  visibility="internal"))
+            merged.append(replace(
+                func, name=merged_name, visibility="internal",
+                body=_substitute_own_library_constants(func, const_table)))
             pending.extend(re.findall(r"([A-Za-z_]\w*)\s*\(", func.body))
     if not merged:
         return contract
@@ -7189,27 +7383,43 @@ def _normalise_library_calls(contract: ContractSurface,
     # the contract's own functions *before* a library helper was merged in,
     # otherwise the merged helper hides itself and nothing is rewritten.
     own = set(own_names) or {func.name for func in contract.functions}
+    structs = _struct_index(contract, libraries)
 
     def rewrite(func) -> str:
-        types = _call_site_types(contract, func)
+        types = _call_site_types(contract, func, structs)
         body = func.body
         for lib, surface in libraries.items():
             for helper in surface.functions:
                 if helper.declaration_only or helper.name in own:
                     continue
-                pattern = re.compile(
+                overloaded = sum(1 for f in surface.functions
+                                 if f.name == helper.name
+                                 and not f.declaration_only) > 1
+                qualified = re.compile(
                     rf"(?<![A-Za-z0-9_$]){re.escape(lib)}\s*\.\s*"
                     rf"{re.escape(helper.name)}\s*\(")
+                # ``using Lib for T`` calls the helper by its bare name
+                # (``mul_(Exp({...}), d)``). When the helper is overloaded the
+                # merged body carries a signature suffix, so the bare call site
+                # must name the overload its arguments select -- otherwise the
+                # body is merged under a name nothing calls. A call the model
+                # cannot type is left alone and stays an honest gap.
+                bare = re.compile(
+                    rf"(?<![A-Za-z0-9_$.]){re.escape(helper.name)}\s*\("
+                ) if overloaded else None
 
                 def decide(match, text, surface=surface, helper=helper):
                     close = _match_paren(text, match.end() - 1)
                     if close < 0:
                         return None
                     args = list(_split_args(text[match.end():close]))
-                    name = _helper_call_name(surface, helper.name, args, types)
+                    name = _helper_call_name(surface, helper.name, args, types,
+                                             structs)
                     return None if name is None else f"{name}("
 
-                body = _rewrite_calls_outside_strings(body, pattern, decide)
+                body = _rewrite_calls_outside_strings(body, qualified, decide)
+                if bare is not None:
+                    body = _rewrite_calls_outside_strings(body, bare, decide)
         return body
 
     return replace(contract, functions=tuple(
@@ -7273,6 +7483,95 @@ def resolve_imports(root: ContractSurface, surfaces) -> dict[str, ContractSurfac
                 chosen[base_name] = pick
                 pending.append(pick)
     return chosen
+
+
+def _return_type_index(contract: ContractSurface) -> dict[str, str]:
+    """Name -> the single type it returns, for a call argument that is a call.
+
+    Only a function with exactly one declared return value types anything; a
+    tuple return or an undeclared one leaves the argument untyped, which keeps
+    the enclosing call a gap instead of picking a body at random.
+    """
+    index: dict[str, str] = {}
+    for func in contract.functions:
+        if len(func.returns) != 1:
+            continue
+        # A return type is a type, not a declaration: there is no name to drop,
+        # and ``_declared_type`` would strip the only word it has.
+        typ = " ".join(word for word in func.returns[0].split()
+                       if word not in _LOCATION_WORDS)
+        if typ:
+            index.setdefault(func.name, typ)
+    return index
+
+
+def _disambiguate_inherited_overloads(contract: ContractSurface,
+                                      structs: Optional[dict] = None
+                                      ) -> ContractSurface:
+    """Give each inherited overloaded helper its own name, and name its callers.
+
+    A base can declare one helper name several times -- Cream's ``Exponential``
+    has four ``add_`` overloads, and ``TokenErrorReporter`` adds a fifth with an
+    error message. ``OpModel`` is keyed by name, so one body silently stood in
+    for all of them: ``add_(uint,uint)`` executed ``add_(uint,uint,string)``,
+    a wrong model, which is worse than a gap. Each overload is renamed to its
+    signature suffix, exactly as a merged library helper already is, and a call
+    site names the overload its argument types select. A site the model cannot
+    type keeps the plain name, which no renamed body answers: an honest gap.
+    """
+    groups: dict[str, list] = {}
+    for func in contract.functions:
+        if func.externally_callable or not (func.body or "").strip():
+            continue
+        groups.setdefault(func.name, []).append(func)
+    overloaded = {name: funcs for name, funcs in groups.items()
+                  if len({f.signature for f in funcs}) > 1}
+    if not overloaded:
+        return contract
+
+    def suffixed(func) -> str:
+        return func.name + _overload_suffix(func)
+
+    # The rewriter names an overload by its suffix, so a nested call's argument
+    # type is looked up under the suffixed name too.
+    renamed = {id(func): suffixed(func) for funcs in overloaded.values()
+               for func in funcs}
+    returns = _return_type_index(contract)
+    for func in contract.functions:
+        if id(func) in renamed and len(func.returns) == 1:
+            typ = " ".join(word for word in func.returns[0].split()
+                           if word not in _LOCATION_WORDS)
+            if typ:
+                returns[renamed[id(func)]] = typ
+
+    def rewrite(func) -> str:
+        types = _call_site_types(contract, func, structs)
+        body = func.body
+        for name, funcs in overloaded.items():
+            def decide(match, text, funcs=funcs, extension=False):
+                close = _match_paren(text, match.end() - 1)
+                if close < 0:
+                    return None
+                args = list(_split_args(text[match.end():close]))
+                if extension:
+                    receiver = _receiver_expression(text, match.start())
+                    if receiver is None:
+                        return None
+                    args = [receiver] + args
+                picked = _select_overload(funcs, args, types, structs, returns)
+                return None if picked is None else f"{suffixed(picked)}("
+
+            body = _rewrite_calls_outside_strings(
+                body, re.compile(rf"\.\s*{re.escape(name)}\s*\("),
+                lambda m, t, d=decide: d(m, t, extension=True))
+            body = _rewrite_calls_outside_strings(
+                body, re.compile(rf"(?<![A-Za-z0-9_$.]){re.escape(name)}\s*\("),
+                decide)
+        return body
+
+    return replace(contract, functions=tuple(
+        replace(func, name=renamed.get(id(func), func.name), body=rewrite(func))
+        for func in contract.functions))
 
 
 def _resolve_inheritance(contract: ContractSurface,
@@ -8347,6 +8646,11 @@ def synthesize(contract: ContractSurface, *,
         wrap = _version_wraps(solc_version) if solc_version else _wrap_from_pragma(
             contract.pragma)
     contract = _resolve_inheritance(contract, registry or {})
+    # Inherited overloads are disambiguated before anything else reads the
+    # functions: a name-keyed model would otherwise run one overload's body for
+    # every call to the name.
+    contract = _disambiguate_inherited_overloads(
+        contract, _struct_index(contract, registry or {}))
     # ``ids.unsafeMemoryAccess(i)`` names a library function through an array
     # receiver. Qualifying it here -- before the merge chooses which libraries
     # to inline -- is what puts ``Arrays`` in the closure; the unqualified
@@ -8472,12 +8776,20 @@ def synthesize(contract: ContractSurface, *,
     # is modelled, so it is computed once.
     callee_params = {f.name: tuple(_param_name(p) for p in f.params)
                      for f in contract.functions}
+    # A public function is callable from a helper as well as from an operation
+    # (``mintInternal`` -> ``accrueInterest``). Without it here the helper was
+    # refused and every operation that calls it fell with it -- on Compound
+    # that was all eight ``*Internal`` helpers and every external entry point.
+    public_names = frozenset(
+        f.name for f in contract.functions
+        if f.externally_callable and not f.declaration_only)
     for _ in range(len(helper_funcs) + 1):
         helpers = [_documented_call_helper(interpret(
                        f, owner_var, internal_names,
                        structs_index, state_names, events,
                        bare_call_names={n: callee_params[n]
-                                        for n in internal_names | hooks},
+                                        for n in internal_names | hooks
+                                        | public_names},
                        modifier_bodies=modifier_bodies,
                        modifier_params=modifier_param_map,
                        loop_notes=loop_notes))
@@ -8517,9 +8829,6 @@ def synthesize(contract: ContractSurface, *,
                                       loop_notes=loop_notes)
                             for f in super_funcs)
                         if model.modelled]
-    public_names = frozenset(
-        f.name for f in contract.functions
-        if f.externally_callable and not f.declaration_only)
     bare_names = {name: callee_params.get(name, ())
                   for name in internal_names | public_names | hooks}
     for func in contract.functions:

@@ -372,6 +372,22 @@ def _reachable_internal(contract: ContractSurface) -> set[str]:
     return reached
 
 
+def _helper_named(name: str, functions) -> Optional[Any]:
+    """The helper a bare call names, allowing the overload-suffixed spelling.
+
+    An overloaded helper is modelled as ``name__type_type`` (one body per
+    overload); the ledger reads the call site from the original source, where the
+    name carries no suffix.
+    """
+    for func in functions:
+        if func.name == name:
+            return func
+    for func in functions:
+        if func.name.startswith(name + "__"):
+            return func
+    return None
+
+
 def _coverage_for_contract(
     contract: ContractSurface,
     report: Any,
@@ -388,9 +404,21 @@ def _coverage_for_contract(
     # before the balance is zeroed). Only an *unmodelled* helper stays a gap.
     helper_surfaces = {f.name: f for f in contract.functions}
     helpers = getattr(target, "_helpers", None) or {}
-    resolved_helpers = {name for name, model in helpers.items()
-                        if getattr(model, "modelled", False)
-                        and name in helper_surfaces}
+    # The synthesizer renames an overloaded helper to ``name__type_type`` so each
+    # overload keeps its own body, while a call site is read here from the
+    # original source, where the name is still bare. Both spellings resolve to
+    # the same helper, or every overloaded helper read as a gap.
+    resolved_helpers: set[str] = set()
+    for name, model in helpers.items():
+        if not getattr(model, "modelled", False):
+            continue
+        resolved_helpers.add(name)
+        if name not in helper_surfaces:
+            base = next((known for known in sorted(helper_surfaces, key=len,
+                                                   reverse=True)
+                         if name.startswith(known + "__")), "")
+            if base:
+                resolved_helpers.add(base)
     reachable_internal = _reachable_internal(contract)
     receivers = receiver_contracts(contract, tree)
     function_cov: list[FunctionCoverage] = []
@@ -511,7 +539,7 @@ def _coverage_for_contract(
         # is not actually modelled: the runtime would abort at that call. A helper
         # the synthesizer resolved is the exception -- it runs at the call point.
         for callee in sorted(internal_targets.get(func.name, ())):
-            callee_func = next((f for f in contract.functions if f.name == callee), None)
+            callee_func = _helper_named(callee, contract.functions)
             if callee_func is None or not callee_func.externally_callable:
                 if callee in resolved_helpers:
                     continue
@@ -557,7 +585,7 @@ def _coverage_for_contract(
 
         # Internal edges are a gap when their target is not an operation.
         for callee in sorted(internal_targets.get(func.name, ())):
-            callee_func = next((f for f in contract.functions if f.name == callee), None)
+            callee_func = _helper_named(callee, contract.functions)
             if callee_func is None:
                 continue
             edge_cov.append(CallEdgeCoverage(

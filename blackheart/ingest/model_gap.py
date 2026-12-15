@@ -196,6 +196,19 @@ class TreeProfile:
                             resolved_dependencies=self.resolved_dependencies)
 
 
+def _scan_registry(files: dict[str, str]) -> dict:
+    """One surface per name, preferring the declaration that carries the bodies.
+
+    A tree can declare one name twice -- a stub beside the real contract -- and
+    letting the last file win modelled the stub. ``tree_registry`` is the one
+    rule every reader shares.
+    """
+    from .solidity import scan_source, tree_registry
+
+    return tree_registry(contract for rel, text in files.items()
+                         for contract in scan_source(text, rel))
+
+
 def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
                         resolve_deps: bool = True) -> TreeProfile:
     """The raw material behind ``profile_tree``: gaps, functions and the registry.
@@ -209,10 +222,7 @@ def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
     from .synthesize import synthesize
 
     files = load_source_tree(path)
-    registry: dict = {}
-    for rel, text in files.items():
-        for scanned in scan_source(text, rel):
-            registry[scanned.name] = scanned
+    registry = _scan_registry(files)
     tree_names = sorted(registry)
     resolved_count = 0
     dep_gaps: tuple = ()

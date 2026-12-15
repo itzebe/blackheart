@@ -127,9 +127,26 @@ class SlitherAdapter(SolidityEngineAdapter):
             argv.append("--exclude-low")
         if options.get("compile_force_framework"):
             argv += ["--compile-force-framework", str(options["compile_force_framework"])]
-        if paths and paths.solc:
-            argv += ["--solc", paths.solc]
+        solc = options.get("solc") or self._tree_compiler(root) or (
+            paths.solc if paths else "")
+        if solc:
+            argv += ["--solc", str(solc)]
         return argv
+
+    def _tree_compiler(self, root: Path) -> str:
+        """The compiler the tree itself declares, so a legacy tree compiles.
+
+        The pinned toolchain binary is one version; a 0.5.x target handed a
+        0.8.x compiler fails to compile and the run reads as a failed scan
+        instead of a scan. An unresolvable tree keeps the pinned binary, so a
+        mismatch stays visible.
+        """
+        try:
+            from ...ingest.solc import compiler_for_tree
+
+            return compiler_for_tree(root)
+        except Exception:  # noqa: BLE001 -- a resolver failure is not a scan failure
+            return ""
 
     #: crytic-compile can only resolve a bare directory when a compilation
     #: framework declares how to build it. Without one it does not fail: it

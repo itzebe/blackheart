@@ -139,6 +139,7 @@ def run_engine_stage(
     target_component: str = "",
     repository: str = "",
     commit: str = "",
+    aliases: tuple[str, ...] = (),
 ) -> EngineStageReport:
     """Run ``engines`` over ``source`` behind the compatibility gate.
 
@@ -239,6 +240,7 @@ def run_engine_stage(
                                   or harness_entry.get("contract", "")),
                 repository=repository,
                 commit=commit,
+                aliases=tuple(aliases),
                 **opts,
             )
         except EngineUnavailable as exc:

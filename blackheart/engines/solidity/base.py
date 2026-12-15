@@ -381,6 +381,14 @@ class SolidityEngineAdapter(EngineAdapter):
         artifacts, records = self._collect(Path(meta.cwd), out.stdout, out.stderr)
         meta.state, meta.note = self._classify_exit(
             out.returncode, out.timed_out, out.cancelled, parsed=records is not None)
+        if meta.state is EngineState.FAILED and records is None:
+            # "exit 1 (no parseable artifact)" hides the compiler's own
+            # diagnostic, which is the whole answer on a legacy tree: the
+            # operator needs "Definition of base has to precede definition of
+            # derived contract", not that the run was opaque.
+            hint = _error_line(out.stderr) or _error_line(out.stdout)
+            if hint:
+                meta.note = f"{meta.note}: {hint}"
 
         return ExecutionResult(
             metadata=meta,
@@ -481,6 +489,17 @@ class SolidityEngineAdapter(EngineAdapter):
 
 
 _VERSION_RE = re.compile(r"\b(\d+\.\d+(?:\.\d+)?)\b")
+
+
+def _error_line(text: str, *, limit: int = 240) -> str:
+    """The first compiler/tool error line in an engine's output, or ``""``."""
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if "error:" in stripped.casefold():
+            return stripped[:limit]
+    return ""
 
 
 def _first_version(text: str) -> str:

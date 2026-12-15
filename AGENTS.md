@@ -589,6 +589,30 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   of 20 (the two left are the admin-only UUPS upgrade path). Acceptance bar:
   `tests/test_enum_and_library_calls.py`.
 
+- **The Compound family is fully modelled, and two silent wrong models are gone.**
+  Every lending market in the Compound/Cream lineage computes interest in one
+  statement -- `Exp memory f = mul_(Exp({mantissa: borrowRate}), blockDelta)` --
+  and that shape defeated the model four ways. A **struct literal as a call
+  argument** needed `{` in the tokenizer; a **merged library body's own bare
+  constant** (`expScale`) needed substitution; a **nested call argument** is typed
+  by its callee's declared return (`truncate(mul_(Exp({...}), d))`); and the
+  **post-call return-data check** in inline assembly (`doTransferIn`, SafeERC20's
+  ancestor) is a `require_return` on the call. Cream's `CToken` 26/26, `CErc20`
+  35/35, `CEther` 32/32 and `CCollateralCapErc20` 42/42 operations now model, the
+  tree 103 of 209 functions (from 76); Compound 178 of 262 (from 161).
+  Two of those failures were not gaps but **wrong models**, which are worse: an
+  inherited overload keyed by name (Cream's four `Exponential.add_` beside
+  `TokenErrorReporter.add_(uint,uint,string)`, so one body ran for every call) is
+  now renamed to its signature suffix and each call site names the overload its
+  argument types select (`_disambiguate_inherited_overloads`), and a tree that
+  declares one name twice (Cream's 13-function `Exponential` stub in
+  `PriceOracle/v1PriceOracle.sol` beside the real 49-function one, where the last
+  file won) is resolved by `solidity.tree_registry`, the one rule every reader --
+  synthesiser, coverage ledger, `model-gaps`, `closure coverage` -- now shares.
+  A struct also carries its own type family, so `mul_(Exp,...)` and
+  `mul_(Double,...)` are no longer ambiguous. Acceptance bars:
+  `tests/test_struct_literal_argument.py`, `tests/test_inherited_overloads.py`.
+
 - **Repository ingestion** lives in `blackheart/ingest/` and is driven by
   `blackheart ingest <path>`. The lexer is the default; `blackheart/ingest/ast_surface.py`
   maps a solc source-unit AST or combined-json payload into the same

@@ -655,6 +655,57 @@ _IMPORT_RE = re.compile(
     r"(?m)^[ \t]*import\s+(?:[^;\"\n]*?\bfrom\s+)?[\"']([^\"']+)[\"']\s*;")
 
 
+_HARNESS_PATH_RE = re.compile(
+    r"(?:^|/)(?:test|tests|snapshots|scripts|mock|mocks|dev)(?:/|$)")
+
+
+def is_harness_path(path: str) -> bool:
+    """True for a test, script, mock or snapshot tree."""
+    posix = (path or "").replace("\\", "/")
+    return bool(_HARNESS_PATH_RE.search(posix)) or posix.endswith(
+        (".t.sol", ".s.sol"))
+
+
+def implementation_score(contract: "ContractSurface") -> tuple:
+    """Rank same-named surfaces: production over harness, bodies over declarations.
+
+    One tree can declare the same name twice -- Cream ships a 13-function
+    ``Exponential`` stub inside ``PriceOracle/v1PriceOracle.sol`` beside the real
+    49-function ``Exponential.sol`` -- and a name-keyed lookup that lets the last
+    file win models the stub. Selecting by completeness is a fact about the
+    declarations, not a guess: the surface with the bodies is the one the code
+    compiles against.
+    """
+    bodies = [f for f in contract.functions if (f.body or "").strip()]
+    return (
+        not is_harness_path(getattr(contract, "path", "")),
+        len(bodies),
+        sum(1 for f in bodies if f.externally_callable),
+        len(contract.state_vars),
+    )
+
+
+def tree_registry(contracts) -> dict:
+    """One surface per name, preferring the declaration that carries the bodies.
+
+    A name can collide across files: an interface stub beside the real contract
+    (the DAO ships a ``contract DAO`` in ``simpleWithdrawTrustee.sol``), or a
+    small copy of a base inside an unrelated file (Cream declares a 13-function
+    ``Exponential`` in ``PriceOracle/v1PriceOracle.sol`` beside the real
+    49-function ``Exponential.sol``). A name-keyed lookup that lets the last file
+    win models the stub and reports a false clean, so every reader -- the
+    synthesiser, the coverage ledger, the model-gap profiler -- selects the same
+    surface by the same rule.
+    """
+    registry: dict = {}
+    for contract in contracts or ():
+        current = registry.get(contract.name)
+        if (current is None
+                or implementation_score(contract) > implementation_score(current)):
+            registry[contract.name] = contract
+    return registry
+
+
 def scan_imports(src: str) -> tuple[str, ...]:
     """The import paths a file names, in source order.
 

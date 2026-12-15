@@ -1,6 +1,6 @@
 # The capability ranking: what to fix first
 
-> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (MODELLED at level 2, target 5), and 12 of 14 capabilities are below target.
+> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (EXECUTED at level 3, target 5), and 12 of 14 capabilities are below target.
 
 Priority is `blocked × distance`: the number of capabilities this one gates, times how far it still has to climb. A capability nothing depends on ranks low even when it is far from done, because closing it would not move the goal.
 
@@ -19,7 +19,7 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 
 | # | capability | level | target | blocks | priority |
 |---|---|---|---|---|---|
-| 1 | `source-model` — Statement model over real third-party source | 2 MODELLED | 5 | 6 | 18 |
+| 1 | `source-model` — Statement model over real third-party source | 3 EXECUTED | 5 | 6 | 12 |
 | 2 | `control-synthesis` — Manufacture the guarded control | 3 EXECUTED | 5 | 3 | 6 |
 | 3 | `contract-selection` — Choose the contract that is actually deployed | 2 MODELLED | 4 | 2 | 4 |
 | 4 | `toolchain-portability` — Install and verify every engine on a clean host | 4 BOUND | 5 | 3 | 3 |
@@ -36,11 +36,11 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 
 ### 1. `source-model` — Statement model over real third-party source
 
-- **Now**: level 2 (MODELLED), target 5 (PAYABLE).
-- **Evidence**: whitechain-labs/bridge-contracts @ a9b7a82e (live program, read-only): `Bridge` modelled 6 of 20 operations, 13 of 20 after five constructs, and 18 of 20 after four more (an enum member folds to its declaration index, `new bytes(n)` is a declared input, an unresolvable library guard is a declared input, and a cast receiver is the variable it wraps) -- composed with its 19-contract closure the tree reports 58/75 reachable functions and stays `certify INCOMPLETE`, honestly. The two that remain are `upgradeTo`/`upgradeToAndCall`, whose body delegatecalls through OZ's assembly-backed `ERC1967Utils`.
-- **What is lacking**: an admin-only upgrade path whose body is inline assembly, unbounded loops, `try/catch` in some shapes, and a whole-struct write from a constructor call are unmodelled, so a tree that uses them cannot be certified clean even when its payable logic is simple.
-- **Next**: close the next construct by frequency, one construct per commit, each with a guarded twin and a coverage number that moves.
-- **Acceptance**: a real tree's modelled share rises and no guarded twin fires; `blackheart closure coverage` reports the new construct MODELLED (`tests/test_synthesize.py`, `tests/test_ast_synthesis.py`, `tests/test_model_coverage.py`, `docs/CLOSURE.md`)
+- **Now**: level 3 (EXECUTED), target 5 (PAYABLE).
+- **Evidence**: whitechain-labs/bridge-contracts @ a9b7a82e (live program, read-only): `Bridge` modelled 6 of 20 operations, 18 of 20 after nine constructs (an enum member folds to its declaration index, `new bytes(n)` and an unresolvable library guard are declared inputs, a cast receiver is the variable it wraps), 58/75 reachable functions across the closure, `certify INCOMPLETE` honestly. Cream 2021 (`cream-2021-reentrancy`, a real Compound fork) now models `CToken` 26/26, `CErc20` 35/35, `CEther` 32/32 and `CCollateralCapErc20` 42/42 operations, the tree 103 of 209 functions (from 76); Compound 2021 178 of 262 (from 161); `pipeline --source ... --contract CErc20` derives and runs the model and reports `INCOMPLETE` only on the external calls a single-contract step cannot move. `benchmark run --kind historical` reproduces 2 of 5 real incidents (Euler 2023, Rubixi 2016) on third-party source with 0 false positives. Five constructs closed this round: a struct literal as a call argument (`mul_(Exp({mantissa: r}), d)`), a merged library body's own bare constant, the post-call return-data check in inline assembly (`doTransferIn`), a nested call argument typed by its callee's declared return, and two *silent wrong models* -- an inherited overload keyed by name (Cream's four `add_` beside `TokenErrorReporter.add_(...,string)`, so one body ran for all) and a tree that declares one name twice (`Exponential` in `PriceOracle/v1PriceOracle.sol` beside the real one, where the last file won).
+- **What is lacking**: a statement the model cannot read still blocks the function that holds it: tuple destructuring from an interface call (`(bool listed, uint cf) = lens.markets(c)`, the largest remaining bucket on Compound at 65 statements), an unbounded loop over a caller-sized array, `try/catch`, and an `sstore`-carrying assembly block. A modelled tree is a bounded over-approximation, never a proof, and `NO_VIOLATION` still names the constructs it did not read.
+- **Next**: close the next construct by frequency -- tuple destructuring from an interface call, as declared inputs with the type's own domain -- one construct per commit, each with a guarded twin and a coverage number that moves.
+- **Acceptance**: a real tree's modelled share rises and no guarded twin fires; `blackheart closure coverage` reports the new construct MODELLED (`tests/test_synthesize.py`, `tests/test_ast_synthesis.py`, `tests/test_model_coverage.py`, `tests/test_struct_literal_argument.py`, `tests/test_inherited_overloads.py`, `docs/CLOSURE.md`)
 - **Blocks**: `cross-contract`, `state-machine-search`, `poc-generation`, `control-synthesis`, `autonomy`, `language-breadth`
 
 ### 2. `control-synthesis` — Manufacture the guarded control
@@ -155,7 +155,7 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 
 ## What it takes, in order
 
-1. `source-model` to level 5: close the next construct by frequency, one construct per commit, each with a guarded twin and a coverage number that moves.
+1. `source-model` to level 5: close the next construct by frequency -- tuple destructuring from an interface call, as declared inputs with the type's own domain -- one construct per commit, each with a guarded twin and a coverage number that moves.
 2. `control-synthesis` to level 5: derive the missing write for a conservation or solvency witness (zero the claim before the payout) and render the patch as a source diff the PoC can run against the target and the patched twin.
 3. `contract-selection` to level 4: derive the target contract from the protocol's own deployment configuration and its proxy, and record why it was chosen.
 4. `toolchain-portability` to level 5: a CI job on a clean runner: install the pins, require `engines doctor` and `tools verify` at 0 missing, run one smoke scan and one smoke PoC.

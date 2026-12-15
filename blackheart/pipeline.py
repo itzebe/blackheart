@@ -37,7 +37,8 @@ from typing import Any, Callable, Iterator, Optional
 
 from .evidence import EvidenceStore
 from .findings import FindingRecord, FindingRepository, FindingVerdict
-from .ingest.solidity import scan_source
+from .ingest.solidity import (implementation_score, is_harness_path,
+                              scan_source, tree_registry)
 from .ingest.synthesize import apply_seed, resolve_imports, synthesize
 from .ingest.verified import (
     VerifiedModel,
@@ -1016,7 +1017,10 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     repository = config.repository or f"sourcify:{config.chain_id}:{config.address.lower()}"
     commit = config.commit or (att.bundle.fingerprint() if att.bundle is not None else "")
     identity = ExecutionTarget(name=f"ingest:{contract.name}",
-                               repository=repository, commit=commit)
+                               repository=repository, commit=commit,
+                               # The engine stage names the same contract without
+                               # the pipeline's own namespace prefix.
+                               aliases=(contract.name,))
     result.target = identity.name
     result.identity = identity.to_dict()
 
@@ -1514,8 +1518,7 @@ def _is_harness_path(path: str) -> bool:
     default selection, so the model was built from test code. The production
     surface is the target; a harness is only a fallback when nothing else exists.
     """
-    posix = path.replace("\\", "/")
-    return bool(_HARNESS_PATH_RE.search(posix)) or posix.endswith((".t.sol", ".s.sol"))
+    return is_harness_path(path)
 
 
 def _impact_line(account: dict) -> str:
@@ -1601,28 +1604,12 @@ def _implementation_score(contract):
     ``contract DAO`` interface in ``simpleWithdrawTrustee.sol`` beside the real
     ``DAO.sol``). Selecting the stub models nothing and reports a false clean.
     """
-    bodies = [f for f in contract.functions if (f.body or "").strip()]
-    return (
-        not _is_harness_path(contract.path),
-        len(bodies),
-        sum(1 for f in bodies if f.externally_callable),
-        len(contract.state_vars),
-    )
+    return implementation_score(contract)
 
 
 def _contract_registry(contracts) -> dict[str, Any]:
-    """One surface per name, preferring an implementation over a stub.
-
-    A name collision across files (an interface stub beside the real contract)
-    must not let the declaration win the lookup the synthesiser and the coverage
-    ledger share.
-    """
-    registry: dict[str, Any] = {}
-    for contract in contracts or ():
-        current = registry.get(contract.name)
-        if current is None or _implementation_score(contract) > _implementation_score(current):
-            registry[contract.name] = contract
-    return registry
+    """One surface per name, preferring an implementation over a stub."""
+    return tree_registry(contracts)
 
 
 def _pick_contract(contracts, name: str = ""):

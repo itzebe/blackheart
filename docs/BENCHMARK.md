@@ -11,6 +11,22 @@ it did not write, how often does it find the bug?**
 > about `HEAD`; the notes on `euler-2023-donation` and `dvdf-unstoppable` say
 > exactly how those two moved and why.
 
+## Re-measured (2026-12-15, source-model slice)
+
+`python3 -m blackheart benchmark run --kind historical` and `--kind training`:
+**historical 2 of 5, training 5 of 6, 4 of 4 controls clean, 0 false positives**
+-- unchanged, and re-measured rather than re-asserted. The slice closed five
+modelling constructs and two *silent wrong models* (see the AGENTS.md entry and
+`tests/test_inherited_overloads.py`), which moved the model, not the score:
+Cream 2021's concrete money-market contracts now model every operation
+(`CToken` 26/26, `CErc20` 35/35, `CEther` 32/32, `CCollateralCapErc20` 42/42)
+and the tree 103 of 209 functions, Compound 178 of 262. Cream, Compound and the
+DAO stay `UNMODELLED` on two constructs that are a design decision rather than a
+statement form: an array local bound from a mapping
+(`CToken[] memory userAssetList = accountAssets[msg.sender]`) and the unbounded
+loop over it. A construct the model cannot read still blocks the function that
+holds it, and this run says so.
+
 ## Re-measured (2026-12-13, storage-alias and frame slice)
 
 `python3 -m blackheart benchmark run`: **7 of 11 vulnerable (64%), historical

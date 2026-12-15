@@ -503,3 +503,60 @@ def test_a_solidity_record_naming_frame_is_still_blocked():
     decision = bind(rec, ExecutionTarget(name="x"))
     assert not decision.admitted
     assert any("FRAME" in r for r in decision.reasons)
+
+
+def _record(**over) -> dict:
+    base = {
+        "target_component": "Vault",
+        "repository": "https://github.com/acme/vault",
+        "commit": "a" * 40,
+        "language": "solidity",
+        "language_version": "0.8.20",
+        "framework": "foundry",
+        "runtime": "solc 0.8.20",
+        "tool": "slither",
+        "compatibility_evidence": "https://github.com/crytic/slither/wiki",
+        "selection_reason": "documented analyser for the language",
+        "expected_coverage": "reentrancy",
+        "known_limitations": "static leads only",
+        "smoke_test": "passed",
+    }
+    base.update(over)
+    return base
+
+
+def test_one_record_covers_both_names_the_pipeline_uses_for_one_contract():
+    """The model stage calls a contract ``ingest:X`` and the engine stage ``X``.
+
+    One pipeline, one target: a record naming either spelling must admit the
+    other, or a single run cannot be authorised at all.
+    """
+    from blackheart.toolchain.enforce import ExecutionTarget, bind, load_record
+
+    record = load_record(_record(target_component="ingest:Vault"))
+    decision = bind(record, ExecutionTarget(
+        name="Vault", repository="https://github.com/acme/vault",
+        commit="a" * 40, aliases=("ingest:Vault",)))
+    assert decision.decision == "ADMIT", decision.reasons
+
+    record = load_record(_record(target_component="Vault"))
+    decision = bind(record, ExecutionTarget(
+        name="ingest:Vault", repository="https://github.com/acme/vault",
+        commit="a" * 40, aliases=("Vault",)))
+    assert decision.decision == "ADMIT", decision.reasons
+
+
+def test_an_alias_never_authorises_a_different_component():
+    """An alias is the caller's assertion about its *own* target, not a grant.
+
+    Without the alias the same record must refuse a different component, so the
+    alias mechanism cannot be used to widen a record to a third target.
+    """
+    from blackheart.toolchain.enforce import ExecutionTarget, bind, load_record
+
+    record = load_record(_record(target_component="ingest:Vault"))
+    decision = bind(record, ExecutionTarget(
+        name="Other", repository="https://github.com/acme/vault",
+        commit="a" * 40))
+    assert decision.decision == "BLOCK"
+    assert any("Other" in reason for reason in decision.reasons)
