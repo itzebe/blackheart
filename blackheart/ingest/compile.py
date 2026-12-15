@@ -356,7 +356,14 @@ def parse_solc_output(payload: Any) -> dict[str, CompiledArtifact]:
     artifacts = parse_solc_standard_json(payload)
     if artifacts:
         return artifacts
-    return parse_solc_combined_json(payload)
+    artifacts = parse_solc_combined_json(payload)
+    if artifacts:
+        return artifacts
+    # ``forge build --json`` prints a flat ``"path:Name" -> {abi, bytecode,
+    # deployedBytecode}`` map, and Foundry is one of the compilers this seam
+    # invokes. Reading only the two solc shapes reported a successful build as
+    # INCOMPLETE.
+    return parse_forge_artifacts(payload)
 
 
 # --------------------------------------------------------------------------- #

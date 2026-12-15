@@ -109,6 +109,22 @@ def _fixture_command(fn):
     return wrapper
 
 
+def cmd_siblings(args: argparse.Namespace) -> int:
+    from blackheart.ingest.guard_asymmetry import scan_tree
+
+    leads = scan_tree(args.root)
+    if args.json:
+        print(json.dumps({"root": args.root, "leads": [lead.to_dict() for lead in leads]},
+                         indent=2))
+    else:
+        if not leads:
+            print(f"no sibling access-control asymmetry in {args.root} "
+                  f"(a lead generator, not a safety proof)")
+        for lead in leads:
+            print(lead.render())
+    return 0
+
+
 def cmd_tools_verify(args: argparse.Namespace) -> int:
     reg = ToolRegistry(args.out)
     records = reg.verify_all()
@@ -2822,7 +2838,7 @@ def cmd_recruit_run(args: argparse.Namespace) -> int:
         return 2
     out = args.out or f"research/recruit/{candidate.slug}"
     result = recruit_run(candidate, out_dir=out, contract=args.contract,
-                         severity=args.severity,
+                         severity=args.severity, protocol=args.protocol,
                          allow_unscanned=tuple(args.allow_unscanned or ()))
     if args.json:
         print(json.dumps(result.to_dict(), indent=2))
@@ -3911,7 +3927,7 @@ def _ingest_with_imports(entry: str | Path) -> object:
         files, [entry_rel], remaps, root, include)
     if not closure:
         return ingest(entry), tuple(unresolved)
-    from .ingest.solidity import SurfaceReport, scan_source
+    from .ingest.solidity import SurfaceReport, scan_source, tree_registry
 
     contracts = []
     for rel in closure:
@@ -4804,7 +4820,25 @@ def cmd_arsenal(args: argparse.Namespace) -> int:
                     for o in outcomes) else 1
 
 def cmd_mcp(args: argparse.Namespace) -> int:
-    """Read-only MCP study, or one explicit read-only tool probe."""
+    """Read-only MCP study, one explicit tool probe, or the local fixture suite."""
+    if getattr(args, "mcp_command", "study") == "fixture":
+        from .mcp.live_fixture import demonstrate
+
+        result = demonstrate()
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            for side in ("vulnerable", "guarded"):
+                run = result[side]
+                print(f"{side} fixture ({run['url']}): "
+                      f"{len(run['classes_found'])} class(es) crossed")
+                for finding in run["findings"]:
+                    print(f"  {finding['class_id']}: {finding['detail']}")
+            print("note: a local server, driven over real HTTP. It proves the flow "
+                  "detects the shape; it is not evidence about a third-party "
+                  "deployment -- that needs `blackheart mcp study`.")
+        return 0 if result["ok"] else 1
+
     if getattr(args, "mcp_command", "study") == "probe":
         from .mcp.probe import probe
         from .mcp.study import McpAuthorization
@@ -5499,13 +5533,14 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         from .assurance.certify import CertifyConfig, certify
         from .ingest.model_coverage import coverage_for_contract, render_gap
         from .ingest.report import render_synthesis, synthesis_as_dict
+        from .ingest.solidity import tree_registry
         from .ingest.synthesize import synthesize
         from .toolchain.enforce import self_test_authority
 
         results = []
         coverage: dict[str, dict] = {}
         symbolic: list[dict] = []
-        registry = {c.name: c for c in report.contracts}
+        registry = tree_registry(report.contracts)
         if language == "solidity" and Path(args.path).is_file():
             # A file is an entry point: its import closure holds the libraries
             # and bases its own calls name. Without them ``Lib.f`` cannot
@@ -5515,7 +5550,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             except Exception:  # noqa: BLE001 -- the scanned report still stands
                 closure_report = None
             if closure_report is not None:
-                registry = {c.name: c for c in closure_report.contracts}
+                registry = tree_registry(closure_report.contracts)
         with self_test_authority("ingest-synth"):
             for contract in report.contracts:
                 target, srep = synthesize(
@@ -5678,6 +5713,100 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         return 2
     # A flag is a lead, so finding leads is success. Ingest errors are not.
     return 1 if report.errors else 0
+
+
+def cmd_model_gaps(args: argparse.Namespace) -> int:
+    """Rank a tree's unmodelled constructs by the bug classes they blind."""
+    from .ingest.model_gap import profile_tree
+
+    profile, profiled = profile_tree(
+        args.path, contract=args.contract, limit=args.limit)
+    if args.json:
+        print(json.dumps({"profiled": list(profiled), **profile.to_dict()},
+                         indent=2))
+        return 0
+    print(profile.verdict_line())
+    print(f"profiled {len(profiled)} contract(s); functions modelled "
+          f"{profile.functions_modelled}/{profile.functions_total}")
+    if profile.resolved_dependencies or profile.dependency_gaps:
+        print(f"resolved {profile.resolved_dependencies} dependency contract(s) "
+              f"from lib/node_modules; {len(profile.dependency_gaps)} import(s) "
+              f"still unresolved")
+    for dep in profile.dependency_gaps:
+        print(f"  dependency gap: {dep.get('import', '')} "
+              f"(imported by {dep.get('imported_by', '')})")
+        print(f"        remedy: {dep.get('remedy', '')}")
+    for gap in profile.gaps:
+        print(f"  {gap.count:4d}  {gap.construct:26s} blinds: "
+              f"{', '.join(gap.blinds)}")
+        if gap.examples:
+            print(f"        e.g. {gap.examples[0]}")
+    return 0
+
+
+def cmd_blindspot(args: argparse.Namespace) -> int:
+    """Fuzz the functions the source model could not read, against a control.
+
+    A skipped statement is a blind spot, not a clean result. This turns each
+    blind function into a target: the calldata comes from the function's own
+    signature and the construct that defeated the model, and the differential
+    runs at the bytecode level, where no source model is needed.
+    """
+    from .blindspot import blind_regions, run_campaign, seed_calldatas
+    from .ingest.model_gap import profile_tree_detail
+
+    detail = profile_tree_detail(args.source, contract=args.contract,
+                                 limit=args.limit)
+    regions = blind_regions(args.source, contract=args.contract,
+                            limit=args.limit, detail=detail)
+    calldatas: list[bytes] = []
+    seen: set[bytes] = set()
+    for region in regions:
+        if len(calldatas) >= args.total:
+            break
+        surface = detail.registry.get(region.contract)
+        if surface is None:
+            continue
+        for calldata in seed_calldatas(region, surface, budget=args.budget,
+                                       seed=args.seed):
+            if calldata in seen:
+                continue
+            seen.add(calldata)
+            calldatas.append(calldata)
+            if len(calldatas) >= args.total:
+                break
+
+    def read(value: str) -> bytes:
+        if not value:
+            return b""
+        if Path(value).is_file():
+            return _read_hex(value)
+        text = value[2:] if value.startswith(("0x", "0X")) else value
+        return bytes.fromhex("".join(text.split()))
+
+    try:
+        target, control = read(args.target_code), read(args.control_code)
+    except (OSError, ValueError) as exc:
+        print(f"could not read bytecode: {exc}", file=sys.stderr)
+        return 2
+    result = run_campaign(target, control, regions=regions,
+                          calldatas=calldatas)
+
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(result.verdict_line())
+        for region in regions:
+            print(f"  blind: {region.label()}  [{', '.join(region.constructs)}]")
+        for divergence in result.divergences[:5]:
+            print(f"  divergence ({divergence['kind']}): "
+                  f"{divergence['calldata']}")
+        if result.status in ("UNRESOLVED", "BLOCKED"):
+            print("next: supply --target-code and --control-code (runtime "
+                  "bytecode of the target and its patched twin); the calldata "
+                  "plan above is derived from the blind functions")
+    return {"DIVERGENCE": 0, "NO_BLIND_REGIONS": 0,
+            "NO_DIVERGENCE": 1}.get(result.status, 2)
 
 
 def cmd_interrogate(args: argparse.Namespace) -> int:
@@ -6301,6 +6430,31 @@ def cmd_manipulation(args: argparse.Namespace) -> int:
     from .manipulation.catalog import MANIPULATION_DOCTRINE
 
     action = getattr(args, "manip_cmd", "catalog")
+    if action == "model":
+        from .manipulation.model import run_model
+
+        try:
+            result = run_model(args.source, args.contract, args.control_source,
+                               args.control_contract)
+        except FileNotFoundError as exc:
+            print(f"source not found: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(result.to_dict(), indent=2))
+        else:
+            target = result.target
+            print(f"target: {target.target.contract} ({target.target.protocol_class}) "
+                  f"{target.target.path}")
+            print(f"primitive: {target.primitive}")
+            print(f"target status: {target.status}  {target.detail}")
+            if result.control:
+                control = result.control
+                print(f"control: {control.target.contract} "
+                      f"({control.target.protocol_class}) status {control.status}  "
+                      f"{control.detail}")
+            print(f"verdict: {result.verdict}")
+            print(result.honesty)
+        return {"LEAD": 0, "LEAD_UNCONTROLLED": 1, "NO_LEAD": 1}.get(result.verdict, 2)
     if action == "probe":
         return _cmd_manipulation_probe(args)
     if action == "catalog":
@@ -10213,6 +10367,7 @@ def cmd_mission(args: argparse.Namespace) -> int:
         run_poc=args.poc,
         severity=getattr(args, "severity", "") or "",
         dataflow=args.dataflow,
+        scan_leads=getattr(args, "scan_leads", True),
     )
     try:
         program = None
@@ -10460,6 +10615,8 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         control_source=getattr(args, "control_source", "") or "",
         control_contract=getattr(args, "control_contract", "") or "",
         auto_control=not getattr(args, "no_auto_control", False),
+        patch=getattr(args, "patch", False),
+        scan_leads=getattr(args, "scan_leads", True),
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
@@ -10521,6 +10678,10 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
             repository=(getattr(args, "repository", "")
                         or getattr(record, "repository", "")),
             commit=(getattr(args, "commit", "") or getattr(record, "commit", "")),
+            # The model stage calls the same contract ``ingest:<name>``; one
+            # record must cover both stages of one pipeline run.
+            aliases=((f"ingest:{config.contract_name}",)
+                     if config.contract_name else ()),
         )
         result.external_engines = stage_report.to_dict()
         result.stages.append(PipelineStage(
@@ -10598,15 +10759,13 @@ def _closure_record(path: str):
 
 def _closure_sources(path: str):
     from .control import load_source_tree
-    from .ingest.solidity import scan_source
+    from .ingest.solidity import scan_source, tree_registry
     from pathlib import Path as _Path
     root = _Path(path)
     files = load_source_tree(root) if root.is_dir() else {root.name: root.read_text(encoding="utf-8")}
-    surfaces = {}
-    for name, text in files.items():
-        for contract in scan_source(text, name):
-            surfaces[contract.name] = contract
-    return files, surfaces
+    scanned = [contract for name, text in files.items()
+               for contract in scan_source(text, name)]
+    return files, tree_registry(scanned)
 
 
 def _closure_steps(path: str):
@@ -11381,6 +11540,34 @@ def cmd_pursue(args: argparse.Namespace) -> int:
     return 0 if result.status in ("REPRODUCED", "CERTIFIED_LEAD") else 1
 
 
+def cmd_patch(args: argparse.Namespace) -> int:
+    """Derive the minimal control a certified witness implies, and prove it."""
+    from .assurance.certify import CertifyConfig, certify
+    from .ingest.source_model import derive_model_target, source_authority
+    from .patch import control_for
+
+    with source_authority():
+        try:
+            derived = derive_model_target(args.source, contract=args.contract or "")
+        except Exception as exc:  # noqa: BLE001 - no model is a status, not a crash
+            print(f"no model: {exc}")
+            return 2
+        cert = certify(derived.target, CertifyConfig(max_depth=args.depth))
+        result = control_for(cert, derived.target, repository="blackheart")
+    if args.out:
+        Path(args.out).write_text(json.dumps(result.to_dict(), indent=2) + "\n",
+                                  encoding="utf-8")
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"{result.status}: {result.reason}")
+        if result.patch is not None:
+            print(f"  {result.patch.operation}: require({result.patch.condition})")
+            print(f"  because {result.patch.detail}")
+        print(f"  witness invariant: {result.invariant or '(none)'}")
+    return {"PROVEN": 0, "BLOCKED": 2}.get(result.status, 1)
+
+
 def cmd_improve(args: argparse.Namespace) -> int:
     """Dispatch the ranked capability upgrades; every branch is a real call."""
     from . import improve
@@ -12033,7 +12220,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     mp = sub.add_parser(
         "manipulation",
-        help="how a protocol can be made to release value (catalog, match, chains, plan)",
+        help="how a protocol can be made to release value (catalog, match, chains, plan, model)",
     )
     mpsub = mp.add_subparsers(dest="manip_cmd", required=True)
 
@@ -12042,6 +12229,18 @@ def build_parser() -> argparse.ArgumentParser:
                                          "authorization", "market", "state_machine"))
     mc.add_argument("--json", action="store_true")
     mc.set_defaults(func=cmd_manipulation)
+
+    mmodel = mpsub.add_parser(
+        "model",
+        help="derive a manipulable venue model from source and run it",
+    )
+    mmodel.add_argument("--source", required=True, help="a .sol file or a directory")
+    mmodel.add_argument("--contract", help="the contract to model when a tree is ambiguous")
+    mmodel.add_argument("--control-source", help="the guarded twin to run the same primitive against")
+    mmodel.add_argument("--control-contract",
+                        help="the contract in the control source (defaults to the target's)")
+    mmodel.add_argument("--json", action="store_true")
+    mmodel.set_defaults(func=cmd_manipulation)
 
     mm = mpsub.add_parser("match", help="match the catalog to a source tree")
     mm.add_argument("--source", required=True, help="a .sol file or a directory")
@@ -12174,6 +12373,8 @@ def build_parser() -> argparse.ArgumentParser:
     rr.add_argument("--out", help="artifact directory (default: research/recruit/SLUG)")
     rr.add_argument("--contract", default="", help="restrict the run to one contract")
     rr.add_argument("--severity", default="", help="asserted impact, priced by the policy")
+    rr.add_argument("--protocol", action="store_true",
+                    help="compose the target's call closure into one protocol model")
     rr.add_argument("--allow-unscanned", action="append", default=[], metavar="LANG",
                     help="record an explicit partial exception for one language")
     rr.add_argument("--json", action="store_true")
@@ -12481,6 +12682,37 @@ def build_parser() -> argparse.ArgumentParser:
     dfl.add_argument("--out")
     dfl.set_defaults(func=cmd_dataflow)
 
+    mg = sub.add_parser(
+        "model-gaps",
+        help="rank the model's unmodelled constructs by the bug classes they blind",
+    )
+    mg.add_argument("path", help="a source tree to profile")
+    mg.add_argument("--contract", default="", help="profile one contract")
+    mg.add_argument("--limit", type=int, default=20,
+                    help="profile at most this many contracts (default 20)")
+    mg.add_argument("--json", action="store_true")
+    mg.set_defaults(func=cmd_model_gaps)
+
+    bs = sub.add_parser(
+        "blindspot",
+        help="fuzz the functions the source model cannot read, against a control",
+    )
+    bs.add_argument("--source", required=True, help="the source tree to target")
+    bs.add_argument("--contract", default="", help="restrict to one contract")
+    bs.add_argument("--limit", type=int, default=200,
+                    help="profile at most this many contracts (default 200)")
+    bs.add_argument("--target-code", default="",
+                    help="target runtime bytecode (hex string or file)")
+    bs.add_argument("--control-code", default="",
+                    help="guarded control runtime bytecode (hex string or file)")
+    bs.add_argument("--budget", type=int, default=64,
+                    help="calldata seeds per blind region (default 64)")
+    bs.add_argument("--total", type=int, default=512,
+                    help="cap on the whole calldata plan (default 512)")
+    bs.add_argument("--seed", type=int, default=0)
+    bs.add_argument("--json", action="store_true")
+    bs.set_defaults(func=cmd_blindspot)
+
     ing = sub.add_parser(
         "ingest",
         help="scan a Solidity or Rust/Substrate tree into an attack surface and candidate leads",
@@ -12661,6 +12893,11 @@ def build_parser() -> argparse.ArgumentParser:
     mcpp.add_argument("--timeout", type=float, default=10.0)
     mcpp.add_argument("--json", action="store_true")
     mcpp.set_defaults(func=cmd_mcp)
+    mcpf = mcpsub.add_parser(
+        "fixture",
+        help="live-validate the three authorization classes on a local server")
+    mcpf.add_argument("--json", action="store_true")
+    mcpf.set_defaults(func=cmd_mcp, mcp_command="fixture")
 
     frp = sub.add_parser(
         "fork-repro",
@@ -14350,6 +14587,17 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--json", action="store_true")
     ps.set_defaults(func=cmd_pursue)
 
+    pt = sub.add_parser(
+        "patch",
+        help="derive the minimal control a certified witness implies, and prove it")
+    pt.add_argument("--source", required=True, help="a local source tree or file")
+    pt.add_argument("--contract", default="", help="a single root contract")
+    pt.add_argument("--depth", type=int, default=3,
+                    help="bounded-exhaustive search depth for the witness")
+    pt.add_argument("--out", default="", help="write the result JSON here")
+    pt.add_argument("--json", action="store_true")
+    pt.set_defaults(func=cmd_patch)
+
     ln = sub.add_parser("learn", help="self-improvement: benchmark and adopt a strategy")
     lns = ln.add_subparsers(dest="sub", required=True)
     lb = lns.add_parser("bench", help="baseline vs surface-aware benchmark")
@@ -15173,6 +15421,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --source, a guarded source tree/file for the control")
     pl.add_argument("--control-contract", default="",
                     help="with --control-source, the guarded contract to use")
+    pl.add_argument("--patch", action="store_true",
+                    help="derive the minimal control a witness implies, and prove it")
     pl.add_argument("--no-auto-control", action="store_true",
                     help="do not look for a guarded twin in the target's own tree; "
                          "supply --control-source instead")
@@ -15281,6 +15531,11 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--manipulation", action="store_true",
                     help="with --source, add manipulation-ideation leads "
                          "(how the protocol can be made to release value)")
+    pl.add_argument("--scan-leads", dest="scan_leads", action="store_true", default=True,
+                    help="with --source, run the scanner's lead rules and carry them "
+                         "into the result (default)")
+    pl.add_argument("--no-scan-leads", dest="scan_leads", action="store_false",
+                    help="with --source, skip the scanner lead stage")
     pl.add_argument("--allow-unscanned", action="append", default=[],
                     metavar="LANG",
                     help="with --source, record an explicit partial-coverage exception "
@@ -15962,6 +16217,15 @@ def build_parser() -> argparse.ArgumentParser:
     erp.add_argument("--assume-known", action="store_true")
     erp.add_argument("--json", action="store_true")
     erp.set_defaults(func=cmd_engage)
+
+    sib = sub.add_parser(
+        "siblings",
+        help="find sibling access-control asymmetry (a check on one path, missing on the next)",
+    )
+    sib.add_argument("root", nargs="?", default=".",
+                     help="source tree to scan (default: current directory)")
+    sib.add_argument("--json", action="store_true", help="render leads as JSON")
+    sib.set_defaults(func=cmd_siblings)
 
     return p
 

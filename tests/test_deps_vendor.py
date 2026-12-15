@@ -198,3 +198,13 @@ def test_the_compiler_stage_includes_the_vendored_root(tmp_path):
 
     bare = PipelineConfig(source_path=str(tmp_path / "nope"))
     assert _include_paths_with_vendored(bare) == ()
+
+
+def test_a_vendored_path_is_recognised_in_an_absolute_path():
+    """The scanners hand over absolute paths; a prefix-only test missed them."""
+    from blackheart.ingest.deps import is_vendored_path
+
+    assert is_vendored_path("/tmp/target/vendor/npm/@openzeppelin/contracts/A.sol")
+    assert is_vendored_path("vendor/npm/@openzeppelin/contracts/A.sol")
+    assert not is_vendored_path("/tmp/target/contracts/A.sol")
+    assert not is_vendored_path("/tmp/target/vendored/contracts/A.sol")

@@ -203,3 +203,42 @@ def test_a_protocol_poc_can_be_the_distinct_engine_that_confirms(tmp_path):
     assert result.poc["status"] == "PASS"
     assert result.verification["independence"] == "INDEPENDENT_ENGINE"
     assert result.verification["checks"]["independent_engine"]["passed"] is True
+
+
+# A protocol composition used to take every recovered contract as a sub-state, so
+# a tree with a thousand vendored contracts never reached its first sequence.
+# The roots are ranked and capped, and what the cap leaves out is named.
+def test_the_composition_roots_are_ranked_capped_and_named(tmp_path):
+    from blackheart.control import load_source_tree
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.pipeline import _MAX_PROTOCOL_COMPOSITION, _protocol_roots
+
+    for index in range(_MAX_PROTOCOL_COMPOSITION + 2):
+        _write(tmp_path, f"C{index}.sol", f"""
+contract C{index} {{
+    mapping(address => uint) public balance;
+    function pay(uint amount) external {{ balance[msg.sender] += amount; }}
+}}
+""")
+    surfaces = {}
+    for path, text in load_source_tree(tmp_path).items():
+        for surface in scan_source(text, path):
+            surfaces[surface.name] = surface
+    roots, omitted = _protocol_roots(surfaces)
+    assert len(roots) == _MAX_PROTOCOL_COMPOSITION
+    assert len(omitted) == 2
+    assert set(roots).isdisjoint(omitted)
+    assert set(roots) | set(omitted) == set(surfaces)
+
+
+def test_a_capped_composition_is_incomplete_not_clean(tmp_path, monkeypatch):
+    """A clean search over the composed contracts is not a clean tree."""
+    import blackheart.pipeline as pipeline
+
+    _write(tmp_path, "Protocol.sol", PUBLIC_CONTROL)
+    monkeypatch.setattr(pipeline, "_protocol_roots",
+                        lambda surfaces: (tuple(sorted(surfaces)), ("LeftOut",)))
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(tmp_path), protocol=True, protocol_infer_links=True))
+    assert result.status == "INCOMPLETE"
+    assert any("LeftOut" in reason for reason in result.reasons)

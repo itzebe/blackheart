@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
-from .callgraph import CallGraph, infer_calls
+from .callgraph import CallGraph, _bare_type, infer_calls
 from .semantics import REVERTED, UNMODELLED, CallResult, returned, reverted, unmodelled
 from .solidity import ContractSurface
 from .synthesize import (
@@ -193,6 +193,34 @@ class ProtocolTarget(Target, PureState):
         #: Contracts the outflow invariant watches; computed once because the
         #: targets and links never change after construction.
         self._watchers: Optional[tuple[str, ...]] = None
+
+    def op_model(self, name: str):
+        """The sub-target model a namespaced ``Contract.op`` names."""
+        contract, _, op = name.rpartition(".")
+        target = self.targets.get(contract)
+        if target is None or not op:
+            return None
+        return target.op_model(op)
+
+    def with_guard(self, name: str, guard: tuple, text: str = "") -> "ProtocolTarget":
+        """A copy whose namespaced ``Contract.op`` requires ``guard`` first.
+
+        The minimal control for a composed witness: only the sub-target changes,
+        so every other contract and link stays exactly as it was.
+        """
+        contract, _, op = name.rpartition(".")
+        target = self.targets.get(contract)
+        if target is None or not op:
+            raise KeyError(name)
+        clone = ProtocolTarget(
+            {**self.targets, contract: target.with_guard(op, guard, text)},
+            links=self.links, name=self.name, assumed=self.assumed,
+            roots=self.roots)
+        clone.seed = dict(self.seed)
+        clone.extra_invariants = list(self.extra_invariants)
+        clone.reentrancy_limit = self.reentrancy_limit
+        clone.model_coverage = dict(self.model_coverage)
+        return clone
 
     def _implementation_ancestors(self) -> set[str]:
         """Base contracts of a named root: implementation, not deployments.
@@ -896,7 +924,9 @@ class ProtocolTarget(Target, PureState):
                     values = callee.view_call_values(
                         state[callee_name], call.op, caller_contract, args,
                         on_view=self._make_on_view(callee_name, state, caller_contract),
-                        frame=callee_params)
+                        frame=callee_params,
+                        check_guards=callee_model.mutability in (
+                            "view", "pure", "constant"))
                 except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
                     reason = (f"cannot evaluate return value of "
                               f"{callee_name}.{call.op}: {exc}")
@@ -1341,6 +1371,36 @@ def _link_closure(roots: tuple[str, ...], graph: CallGraph,
             sorted(name for name in skipped if name not in closure))
 
 
+def _referenced_type_surfaces(
+    composed: dict[str, ContractSurface],
+    available: dict[str, ContractSurface],
+    assumed: tuple[str, ...] = (),
+) -> dict[str, ContractSurface]:
+    """The interface a composed contract *names as a type*, kept in the map.
+
+    A cast (``IERC20(pool.token)``) names the type whose code runs, and the
+    composition closure follows calls, not types -- so the interface was dropped
+    and 47 receivers on one real protocol became "cannot be resolved". Only an
+    interface (or a token the canonical assumption already replaced) is added
+    back: a concrete sibling would make a base-typed receiver ambiguous.
+    """
+    names: set[str] = set()
+    for surface in composed.values():
+        names.update(_bare_type(typ) for _name, typ in dict(surface.state_types).items())
+        for func in surface.functions:
+            names.update(_bare_type(decl) for decl in func.params)
+            for match in re.finditer(r"\b([A-Z][A-Za-z0-9_]*)\s*\(", func.body or ""):
+                names.add(match.group(1))
+    out: dict[str, ContractSurface] = {}
+    for name in names:
+        surface = available.get(name)
+        if surface is None or name in composed:
+            continue
+        if getattr(surface, "kind", "") == "interface" or name in assumed:
+            out[name] = surface
+    return out
+
+
 def build_protocol(
     contracts: dict[str, ContractSurface],
     *,
@@ -1372,6 +1432,7 @@ def build_protocol(
                  if infer_links else CallGraph())
     dropped: tuple[str, ...] = ()
     vendored: tuple[str, ...] = ()
+    before = dict(contracts)
     if roots:
         closure, left_out, vendored_out = _link_closure(
             tuple(roots), graph, tuple(links), contracts,
@@ -1379,6 +1440,7 @@ def build_protocol(
         dropped = tuple(sorted(left_out))
         vendored = tuple(vendored_out)
         contracts = {n: s for n, s in contracts.items() if n in closure}
+        contracts.update(_referenced_type_surfaces(contracts, before, assumed))
         if infer_links and not graph_supplied:
             graph = infer_calls(contracts)
     targets: dict[str, SynthesizedTarget] = {}

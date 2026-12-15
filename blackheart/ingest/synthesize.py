@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import posixpath
 import re
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -75,7 +76,7 @@ _TOKEN_RE = re.compile(
     r"\s*(0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?"
     r"|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
     r"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
-    r"|[-+*/%<>!\[\](),.&|^~?:])")
+    r"|[-+*/%<>!\[\](),.&|^~?:{}])")
 #: A literal: hex, decimal with ``_`` separators, and ``1e18``/``1.5e18``.
 _NUMBER_RE = re.compile(
     r"0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?")
@@ -99,6 +100,28 @@ _RECEIVER_CAST_RE = re.compile(r"^(?:payable|address)\s*\((.+)\)$")
 _CAST_CALL_RE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*\((?P<expr>.*)\)$", re.S)
 
 
+#: ``type(IERC165).interfaceId`` is a compile-time constant the model cannot
+#: compute (it is the XOR of the interface's selectors), so it becomes a
+#: declared input of its own width. A fixed 0 would be a lie in one direction;
+#: the full range is the only choice that never hides a path.
+_TYPE_MEMBER_RE = re.compile(
+    r"\btype\s*\(\s*(?P<name>[A-Za-z_][\w.]*)\s*\)\s*\.\s*"
+    r"(?P<member>interfaceId)\b")
+
+
+def _opaque_type_members(text: str, opaques: dict[str, tuple]) -> str:
+    """Replace ``type(X).<member>`` with a declared input of the right width."""
+    def swap(match: "re.Match[str]") -> str:
+        member = match.group("member")
+        key = "__opaque_type_%s_%s" % (
+            member, re.sub(r"\W+", "_", match.group("name")))
+        while key in opaques:
+            key += "_"
+        opaques[key] = (0, 2 ** 32 - 1)
+        return key
+    return _TYPE_MEMBER_RE.sub(swap, text)
+
+
 def _balanced_parens(text: str) -> bool:
     """Whether every ``)`` closes an earlier ``(``.
 
@@ -117,7 +140,7 @@ def _balanced_parens(text: str) -> bool:
     return depth == 0
 
 
-def _unwrap_receiver(text: str) -> str:
+def _unwrap_receiver(text):
     """A cast around a call receiver is identity: ``IERC20(token)`` -> ``token``.
 
     Only a *type* name is stripped (``payable``/``address``/``uint160`` or a
@@ -126,6 +149,10 @@ def _unwrap_receiver(text: str) -> str:
     greedily, and stripping only ``payable``/``address`` there left an interface
     cast in the receiver, which the executor could not resolve.
     """
+    if not isinstance(text, str):
+        # An array element resolved at the call may be an address the model
+        # holds as a number; there is no cast to strip.
+        return text
     text = text.strip()
     for _ in range(8):
         match = _CAST_CALL_RE.fullmatch(text)
@@ -182,7 +209,14 @@ def _number(text: str, multiplier: int = 1) -> int:
     if text[:2].lower() == "0x":
         return int(text, 16) * multiplier
     if "e" in text.lower() or "." in text:
-        return int(Decimal(text) * multiplier)
+        # ``1.5 ether`` scales to an exact integer through the unit suffix. A
+        # bare fraction (``0.23`` in ``uint32(0.23 * 4_000_000_000)``) has no
+        # exact integer in this parser: truncating it to 0 silently seeded the
+        # wrong value, so it is refused and named as an unseeded constant.
+        value = Decimal(text) * multiplier
+        if value != value.to_integral_value():
+            raise ValueError(f"fractional literal {text!r} has no exact integer")
+        return int(value)
     return int(text) * multiplier
 
 
@@ -398,8 +432,26 @@ class _Parser:
                 # the contract, uint256(x) is x. The cast is not a call, and the
                 # result can still be indexed or read: address(this).balance.
                 self._eat("(")
-                node = self._ternary()
-                self._eat(")")
+                if self._peek() == "{":
+                    # ``Exp({mantissa: r})`` is a struct *value*, not a cast:
+                    # the type names which struct, and each field is an
+                    # expression. Without it one statement in Compound's
+                    # ``accrueInterest`` refused the whole contract.
+                    self._eat("{")
+                    fields: list[tuple[str, tuple]] = []
+                    while self._peek() != "}":
+                        field = self._eat()
+                        self._eat(":")
+                        fields.append((field, self._ternary()))
+                        if self._peek() != ",":
+                            break
+                        self._eat(",")
+                    self._eat("}")
+                    self._eat(")")
+                    node = ("struct", tuple(fields))
+                else:
+                    node = self._ternary()
+                    self._eat(")")
             elif name.startswith("__opaque_"):
                 # A declared input the model introduced for a call it cannot
                 # read. The certifier binds its domain from ``opaques``.
@@ -532,6 +584,8 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 or length < 0 or length > MAX_ARRAY):
             raise ValueError("array length outside the modelled bound")
         return [0] * length
+    if kind == "array":
+        return [_eval(item, state, actor, params, ctx) for item in node[1]]
     if kind == "sender":
         return actor
     if kind == "id":
@@ -554,6 +608,16 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         raise ValueError(f"unknown identifier {name!r}")
     if kind == "call":
         name, args = node[1], node[2]
+        if name in _HASH_FUNCTIONS:
+            # A hash is deterministic: equal arguments give an equal value, and
+            # that is all the model needs (a CREATE2 salt, a commitment key).
+            # An argument it cannot read leaves the expression itself, which is
+            # still the same value for the same expression.
+            try:
+                values = tuple(_eval(a, state, actor, params, ctx) for a in args)
+            except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                values = args
+            return f"{name}({values!r})"
         functions = ctx.get("functions") or {}
         model = functions.get(name)
         if model is None:
@@ -574,10 +638,23 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                     elif key not in bound and domain:
                         bound[key] = domain[0]
                 trial = copy.deepcopy(state)
-                if target.apply_ordered(trial, helper, actor, bound):
+                frame: dict = {}
+                if target.apply_ordered(trial, helper, actor, bound,
+                                        frame_out=frame):
+                    # The body's own frame holds its named return variables;
+                    # the caller's locals must not shadow them, and an empty
+                    # frame would leave a ``return z`` unresolvable.
                     return _eval_function_values(
                         helper, trial, actor, bound,
-                        {**ctx, "locals": {}})[0]
+                        {**ctx, "locals": dict(frame)})[0]
+            if helper is not None and not helper.modelled:
+                # A pure helper the model cannot read (fixed-point ``rpow`` in
+                # assembly) returns a value the certifier must choose. Reading a
+                # declared input keeps the arithmetic reachable without guessing
+                # the result.
+                key = f"__opaque_value_{name}"
+                if key in params:
+                    return params[key]
             raise ValueError(f"unknown function {name!r}")
         values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
         bound = dict(zip(model.params, values))
@@ -588,6 +665,17 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
             receiver = receiver_node[1]
         else:
             receiver = _eval(receiver_node, state, actor, params, ctx)
+        if receiver == "abi" and method in _ABI_ENCODERS:
+            # ``abi.encode(x, y)`` is the tuple of its values: two encodings of
+            # the same values are the same bytes, which is what a salt needs.
+            # ``abi.encodeWithSelector(BaseIRM.f.selector, x)`` names a function
+            # the model cannot read; the expression itself still encodes the
+            # same bytes every time, so it is kept rather than refused.
+            try:
+                return ("abi", method,
+                        tuple(_eval(arg, state, actor, params, ctx) for arg in args))
+            except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                return ("abi", method, args)
         values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
         # A library method ``a.add(b)`` is ``add(a, b)``: the receiver is the
         # first argument. Only a *helper* resolves this way -- an op is an
@@ -602,6 +690,9 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         if resolver is None:
             raise ValueError(f"no view resolver for {receiver}.{method}")
         return resolver(receiver, method, values, state)
+    if kind == "create2":
+        salt = _eval(node[1], state, actor, params, ctx)
+        return f"create2:{node[2]}:{salt}"
     if kind == "ternary":
         return (_eval(node[2], state, actor, params, ctx)
                 if _eval(node[1], state, actor, params, ctx)
@@ -649,7 +740,8 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 keys = [int(key) for key in base if isinstance(key, int)]
                 return max(keys) + 1 if keys else 0
             return 0
-        if field == "length" and isinstance(base, list):
+        if field == "length" and isinstance(base, (list, str, bytes)):
+            # ``returndata.length`` on a call's returned bytes, and on a string.
             return len(base)
         if field == "balance" and isinstance(base, str) and ctx.get("on_view"):
             # ``rewardAccount.balance``: the ether a contract-typed state var
@@ -743,7 +835,7 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
 
 
 def _eval_function_values(model: "OpModel", state: dict, actor: str, params: dict,
-                          ctx: dict) -> tuple[Any, ...]:
+                          ctx: dict, check_guards: bool = True) -> tuple[Any, ...]:
     """Evaluate every modelled return value of a view function, in order."""
     exprs = model.return_exprs or ((model.return_expr,) if model.return_expr else ())
     if not exprs:
@@ -755,9 +847,10 @@ def _eval_function_values(model: "OpModel", state: dict, actor: str, params: dic
     try:
         # A helper's require is a real precondition. Evaluating only its return
         # would drop SafeMath's divisor check (and every view guard).
-        for guard in model.guards:
-            if not _eval(guard, state, actor, params, ctx):
-                raise ValueError(f"guard failed in {model.name!r}")
+        if check_guards:
+            for guard in model.guards:
+                if not _eval(guard, state, actor, params, ctx):
+                    raise ValueError(f"guard failed in {model.name!r}")
         return tuple(_eval(expr, state, actor, params, ctx) for expr in exprs)
     finally:
         stack.discard(model.name)
@@ -825,6 +918,17 @@ class _Call:
     #: ``{value: x}`` on a low-level call, or the amount of ``transfer``/``send``:
     #: ether leaves the caller. ``None`` means the call moves no value.
     value: Optional[tuple] = None
+    #: ``targets[i].call(...)``: the callee is an element of a caller-controlled
+    #: array, so it is resolved from the frame at the call, never guessed at
+    #: parse time. ``receiver`` is empty while this is set.
+    receiver_expr: Optional[tuple] = None
+    #: The call *is* the value of the branch it sits in -- a struct-typed ternary
+    #: (``c ? f(a) : T({..})``) -- so the not-taken branch must not run. An
+    #: ordinary conditional call stays an over-approximation (its effect is
+    #: explored either way), but here running it would compute a value the
+    #: program never computes, and a pure helper that reverts on the other
+    #: branch (``div_`` by zero) would refuse a legal call.
+    branch_value: bool = False
 
     def __post_init__(self) -> None:
         # ``payable(msg.sender).transfer(x)`` pays the actor: a cast around the
@@ -898,6 +1002,10 @@ class OpModel:
     #: Names the body declares as locals. A call's return assigned to one of
     #: these binds in the frame; writing it to ``state`` would invent a slot.
     locals: tuple[str, ...] = ()
+    #: Locals whose declared type is a struct: they start as an empty mapping,
+    #: so a field write has somewhere to land and a memory struct passed to a
+    #: helper is shared by reference, as Solidity shares it.
+    local_structs: tuple[str, ...] = ()
     #: Parameters used as a local-array length or a dynamic loop bound. Their
     #: domain is capped to the array bound so a loop is never unrolled short.
     bounded_params: frozenset[str] = frozenset()
@@ -929,7 +1037,12 @@ _ASSIGN_RE = re.compile(
     re.S)
 _UNARY_RE = re.compile(
     r"^(?:(\+\+|--)\s*(" + _LVALUE + r")|(" + _LVALUE + r")\s*(\+\+|--))$")
-_DELETE_RE = re.compile(r"^delete\s+(" + _LVALUE + r")\s*(\[[^\]]+\])?$")
+_DELETE_RE = re.compile(
+    r"^delete\s+(?P<base>[A-Za-z_]\w*)"
+    r"(?:\[(?P<index>[^\]]+)\])?"
+    r"(?:\[(?P<index2>[^\]]+)\])?"
+    r"(?:\.(?P<member>[A-Za-z_]\w*))?"
+    r"(?:\[(?P<index3>[^\]]+)\])?$")
 _PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
 _CALL_STMT_RE = re.compile(
     r"^(.+?)\.([A-Za-z_]\w*)"
@@ -1016,13 +1129,19 @@ _TUPLE_LOWLEVEL_CALL_RE = re.compile(
 _TUPLE_TERNARY_DECL_RE = re.compile(
     r"^\((?P<targets>[^()]*)\)\s*=\s*(?P<cond>.*?)\?\s*"
     r"\((?P<when>[^()]*)\)\s*:\s*\((?P<other>[^()]*)\)$", re.S)
+#: ``(bytes memory from, uint256 id) = __opaque_abi_decode_bytes_uint256``: a
+#: tuple declared from a value the model cannot read. Each element is a bounded
+#: input of its declared type, never a shared guess.
+_TUPLE_VALUE_ASSIGN_RE = re.compile(
+    r"^\((?P<targets>[^()]*)\)\s*=\s*(?P<value>[^()]*)$", re.S)
 _NEW_ARRAY_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*new\s+[A-Za-z_]\w*(?:\[[^\]]*\])?\s*\((.*)\)$", re.S)
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _LOCAL_DECL_RE = re.compile(
-    r"^(?P<type>(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string"
-    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\[\])*)"
+    r"^(?P<type>(?:mapping\s*\((?:[^()]|\([^()]*\))*\)"
+    r"|uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string"
+    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\[[^\]]*\])*)"
     r"(?:\s+(?P<loc>memory|storage|calldata))?\s+"
     r"(?P<name>[A-Za-z_]\w*)\s*(?:=\s*(?P<value>.+))?$", re.S)
 _IGNORED_CALL_RECEIVERS = frozenset({
@@ -1037,10 +1156,27 @@ _KEYWORD_TYPES = frozenset({
     "catch", "assembly", "unchecked", "new", "throw", "break", "continue",
     "revert", "require", "assert",
 })
+#: ``super.f(x)`` runs the nearest base definition of ``f``, not this
+#: contract's override. The receiver is kept so the call is dispatched to the
+#: base model instead of recursing into the override.
+_SUPER_CALL_RE = re.compile(
+    r"^super\s*\.\s*(?P<name>[A-Za-z_]\w*)\s*\((?P<args>.*)\)$", re.S)
 _REQUIRE_RE = re.compile(r"^require\s*\((.*)\)$", re.S)
 _REQUIRE_CALL_RE = re.compile(
     r"^require\s*\(\s*(?P<receiver>[A-Za-z_]\w*)(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
-    r"\s*(?:\{[^{}]*\})?\s*\((?P<args>.*)\)\s*\)$", re.S)
+    r"\s*(?:\{[^{}]*\})?\s*\((?P<args>(?:[^()]|\([^()]*\))*)\)\s*\)$", re.S)
+#: ``pair := create2(0, add(bytecode, 32), mload(bytecode), salt)``. The
+#: address is a pure function of the salt, so two deployments with one salt name
+#: the same contract -- the shape a re-initialisation or address-squatting bug
+#: needs.
+_ASSEMBLY_CREATE2_RE = re.compile(
+    r"^assembly\s*(?:\([^)]*\))?\s*\{\s*(?P<target>[A-Za-z_]\w*)\s*:=\s*"
+    r"create2\s*\((?P<args>.*)\)\s*\}$", re.S)
+#: Hash functions whose value the model needs only to be a pure function of
+#: the input: a CREATE2 salt, a commitment key.
+_HASH_FUNCTIONS = frozenset({"keccak256", "sha256", "ripemd160"})
+_ABI_ENCODERS = frozenset({"encode", "encodePacked", "encodeWithSelector",
+                           "encodeWithSignature"})
 _ASSERT_RE = re.compile(r"^assert\s*\((.*)\)$", re.S)
 _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 #: ``revert("msg")`` and a custom-error ``revert SomeError(args)`` both abort
@@ -1050,6 +1186,21 @@ _REVERT_RE = re.compile(r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*\s*\(.*\))?$", re.S)
 #: contract bubbles a caught revert. With no stateful opcode in the block, the
 #: revert is all it does, so the path ends and no write survives it.
 _ASSEMBLY_RE = re.compile(r"^assembly\b")
+#: ``msgSender := shr(96, calldataload(sub(calldatasize(), 40)))`` reads an
+#: address the caller appended to the calldata -- the proxy pattern Euler and
+#: other module systems use. The value is an address the caller chose, so the
+#: model treats it as a declared input rather than guessing one.
+_ASM_TRAILING_PARAM_RE = re.compile(
+    r"^(?:let\s+)?(?P<target>[A-Za-z_]\w*)\s*:=\s*shr\s*\(\s*96\s*,\s*"
+    r"calldataload\s*\(\s*sub\s*\(\s*calldatasize\s*\(\s*\)\s*,\s*\d+\s*\)\s*\)"
+    r"\s*\)$", re.S)
+#: ``origFreeMemPtr := mload(0x40)`` / ``mstore(0x40, origFreeMemPtr)`` save and
+#: restore the free-memory pointer. It is not contract state, so neither moves
+#: anything the invariant search reads.
+_ASM_FREEMEM_LOAD_RE = re.compile(
+    r"^(?:let\s+)?(?P<target>[A-Za-z_]\w*)\s*:=\s*mload\s*\(\s*0x40\s*\)$", re.S)
+_ASM_FREEMEM_STORE_RE = re.compile(r"^mstore\s*\(\s*0x40\s*,", re.S)
+_ASM_LOCAL_DECL_RE = re.compile(r"^let\s+(?P<target>[A-Za-z_]\w*)\s*:=\s*(?P<value>.+)$", re.S)
 _ASSEMBLY_REVERT_RE = re.compile(r"\brevert\s*\(")
 _ASSEMBLY_STATEFUL_RE = re.compile(
     r"\b(?:sstore|call|delegatecall|callcode|create|create2|selfdestruct|log[0-4])\s*\(")
@@ -1096,6 +1247,41 @@ _STRUCT_LITERAL_RE = re.compile(
     re.S)
 
 
+def _split_top_level_ternary(text: str) -> Optional[tuple[str, str, str]]:
+    """``c ? a : b`` -> ``("c", "a", "b")`` at the top level; else ``None``.
+
+    Compound's ``Double memory ratio = supplyTokens > 0 ? fraction(x, y) :
+    Double({mantissa: 0});`` is a struct value chosen at run time, which the
+    value parser cannot fold. Splitting it lets the model fork on the condition
+    and keep the struct instead of refusing the whole operation.
+    """
+    depth = 0
+    quote = ""
+    question = -1
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote and (i == 0 or text[i - 1] != "\\"):
+                quote = ""
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0 and ch == "?" and question < 0:
+            question = i
+        elif depth == 0 and ch == ":" and question >= 0:
+            return (text[:question].strip(), text[question + 1:i].strip(),
+                    text[i + 1:].strip())
+    return None
+
+
+def _conjoin(condition, extra):
+    """``condition && extra`` with the outer condition kept when it is absent."""
+    return extra if condition is None else ("bin", "&&", condition, extra)
+
+
 def _struct_literal_fields(text: str) -> Optional[tuple[tuple[str, str], ...]]:
     """``Foo({a: 1, b: 2})`` -> ``(("a", "1"), ("b", "2"))``; else ``None``."""
     match = _STRUCT_LITERAL_RE.match(text.strip())
@@ -1111,7 +1297,8 @@ def _struct_literal_fields(text: str) -> Optional[tuple[tuple[str, str], ...]]:
     return tuple(fields)
 
 
-_POSITIONAL_STRUCT_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
+_POSITIONAL_STRUCT_RE = re.compile(
+    r"^([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*\((.*)\)$", re.S)
 
 
 def _positional_struct_fields(
@@ -1318,6 +1505,8 @@ def positional_named_args(text: str,
 _SAFE_ERC20_ALIAS: dict[str, tuple[str, tuple[str, ...]]] = {
     "safeTransfer": ("transfer", ("to", "amount")),
     "safeTransferFrom": ("transferFrom", ("from", "to", "amount")),
+    "safeApprove": ("approve", ("spender", "amount")),
+    "forceApprove": ("approve", ("spender", "amount")),
 }
 
 
@@ -1334,26 +1523,25 @@ _CANONICAL_TOKEN_PARAMS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _named_call_table(registry: dict) -> dict[str, tuple[str, ...]]:
-    """Callee -> declared parameter names, for the whole tree.
+def _named_call_table(registry: dict) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """Callee -> every declared parameter list, for the whole tree.
 
-    A bare name that two contracts declare with different parameters is
-    ambiguous and left out, so an ambiguous name is never rewritten.
+    An overloaded name keeps every signature: the written names are what select
+    the overload, and a call whose names fit exactly one of them is not
+    ambiguous. It used to keep one signature and drop the name on a second,
+    so ``supportsInterface({account, interfaceId})`` (ERC1155's two-parameter
+    overload) was refused because the table happened to hold the one-parameter
+    declaration.
     """
-    table: dict[str, tuple[str, ...]] = {}
-    ambiguous: set[str] = set()
+    table: dict[str, list[tuple[str, ...]]] = {}
     for surface in registry.values():
         for func in getattr(surface, "functions", ()):
             names = tuple(_param_name(p) for p in func.params)
-            table[f"{surface.name}.{func.name}"] = names
-            if func.name in ambiguous:
-                continue
-            if func.name in table and table[func.name] != names:
-                ambiguous.add(func.name)
-                table.pop(func.name, None)
-                continue
-            table[func.name] = names
-    return table
+            table.setdefault(f"{surface.name}.{func.name}", []).append(names)
+            bucket = table.setdefault(func.name, [])
+            if names not in bucket:
+                bucket.append(names)
+    return {name: tuple(sigs) for name, sigs in table.items()}
 
 
 _CALL_NAMED_RE = re.compile(
@@ -1361,15 +1549,38 @@ _CALL_NAMED_RE = re.compile(
     r"(?P<block>\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})\s*\)")
 
 
-def _rewrite_named_call(match: re.Match, table: dict[str, tuple[str, ...]]
-                        ) -> tuple[str, Optional[str]]:
+def _rewrite_named_call(
+        match: re.Match, table: dict[str, tuple[tuple[str, ...], ...]]
+        ) -> tuple[str, Optional[str]]:
     """One ``op({...})`` -> ``op(a, b)`` in the callee's order; why when refused."""
     op, block = match.group("op"), match.group("block")
     pairs = named_argument_pairs(block)
     if pairs is None:
         return match.group(0), None
     written = [name for name, _ in pairs]
-    names = table.get(op)
+    signatures = table.get(op)
+    names = None
+    if signatures is not None:
+        matches = [sig for sig in signatures
+                   if sorted(sig) == sorted(written)
+                   or ("amount" in sig
+                       and sorted(sig) == sorted(
+                           {"value": "amount"}.get(n, n) for n in written))]
+        if len(matches) == 1:
+            names = matches[0]
+        elif not matches:
+            candidates = sorted(set(signatures))
+            if len(candidates) == 1:
+                return match.group(0), (
+                    f"{op}({{...}}): the named arguments {written} do not match "
+                    f"the declared parameters {list(candidates[0])}")
+            return match.group(0), (
+                f"{op}({{...}}): the named arguments {written} do not match any "
+                f"declared parameter list {candidates}")
+        else:
+            return match.group(0), (
+                f"{op}({{...}}): the named arguments {written} fit more than "
+                f"one overload {sorted(set(matches))}")
     target_op = op
     if op in _SAFE_ERC20_ALIAS:
         # SafeERC20 is `using ... for IERC20`, so its first parameter is the
@@ -1417,14 +1628,37 @@ def enum_value_table(contract, registry: dict) -> dict[str, int]:
     share an enum's name is never rewritten.
     """
     values: dict[str, int] = {}
-    own = [contract, *(registry.get(base) for base in contract.bases)]
-    for surface in own:
+    # The whole inheritance chain, not one level: ``ProposalState`` is declared
+    # in ``IGovernor``, a base of ``Governor``, which is a base of the contract
+    # being modelled.
+    own: list = []
+    seen: set[str] = set()
+    stack = [contract.name, *getattr(contract, "bases", ())]
+    while stack:
+        name = stack.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        surface = contract if name == contract.name else registry.get(name)
         if surface is None:
             continue
+        own.append(surface)
+        stack.extend(getattr(surface, "bases", ()))
+    #: Two bases declaring the same ``Enum.Member`` with different ordinals make
+    #: the bare name ambiguous, so it stays a gap instead of being guessed.
+    conflicting: set[str] = set()
+    for surface in own:
         for enum_name, members in getattr(surface, "enums", ()):
             for index, member in enumerate(members):
                 values[f"{surface.name}.{enum_name}.{member}"] = index
-                values[f"{enum_name}.{member}"] = index
+                bare = f"{enum_name}.{member}"
+                if bare in conflicting:
+                    continue
+                if bare in values and values[bare] != index:
+                    values.pop(bare)
+                    conflicting.add(bare)
+                    continue
+                values[bare] = index
     for surface in registry.values():
         for enum_name, members in getattr(surface, "enums", ()):
             for index, member in enumerate(members):
@@ -1443,8 +1677,9 @@ def normalise_enum_members(body: str, values: dict[str, int]) -> str:
     return body
 
 
-def normalise_named_argument_calls(body: str, table: dict[str, tuple[str, ...]],
-                                   refused: Optional[list[str]] = None) -> str:
+def normalise_named_argument_calls(
+        body: str, table: dict[str, tuple[tuple[str, ...], ...]],
+        refused: Optional[list[str]] = None) -> str:
     """Rewrite every resolvable named-argument call in ``body`` to positional.
 
     The rewrite runs on the function text before interpretation, so the guards,
@@ -1565,19 +1800,6 @@ def _opaque_abi_decode(text: str, opaques: dict[str, tuple],
         pos = match.start() + len(key)
 
 
-def _balanced_parens(text: str) -> bool:
-    """True when every ``(`` is closed and no ``)`` closes an outer call."""
-    depth = 0
-    for char in text:
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth < 0:
-                return False
-    return depth == 0
-
-
 def _match_paren(text: str, start: int) -> int:
     depth = 0
     for i in range(start, len(text)):
@@ -1654,6 +1876,19 @@ def _parse_statements(text: str) -> list[tuple]:
             if k < n and text[k] == "{":
                 end = _match_brace(text, k)
                 out.append(("unchecked", text[k + 1:end]))
+                i = end + 1
+                continue
+        if text.startswith("assembly", i) and (
+                i + 8 >= n or not (text[i + 8].isalnum() or text[i + 8] == "_")):
+            # ``assembly { ... }`` needs no trailing semicolon, so the statement
+            # after it would otherwise be glued on and refuse both.
+            k = _skip_ws(text, i + 8)
+            if k < n and text[k] == '"':
+                q = text.find('"', k + 1)
+                k = _skip_ws(text, q + 1) if q != -1 else k
+            if k < n and text[k] == "{":
+                end = _match_brace(text, k)
+                out.append(("simple", text[i:end + 1]))
                 i = end + 1
                 continue
         if text[i] == "{":
@@ -1921,6 +2156,74 @@ def _legacy_effect_fields(path: tuple[tuple[str, Any], ...]) -> Optional[tuple]:
     return None
 
 
+def _split_ternary_text(text: str):
+    """Split ``cond ? then : else`` at top level; None if not a ternary.
+
+    Brackets are tracked so a ``?``/``:`` inside a call or index does not split.
+    Nested ternaries in the ``then`` branch are balanced by counting ``?``.
+    """
+    text = text.strip()
+    depth = 0
+    q = -1
+    for i, ch in enumerate(text):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "?" and depth == 0:
+            q = i
+            break
+    if q == -1:
+        return None
+    depth = 0
+    nested = 0
+    colon = -1
+    for i in range(q + 1, len(text)):
+        ch = text[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0 and ch == "?":
+            nested += 1
+        elif depth == 0 and ch == ":":
+            if nested == 0:
+                colon = i
+                break
+            nested -= 1
+    if colon == -1:
+        return None
+    return text[:q].strip(), text[q + 1:colon].strip(), text[colon + 1:].strip()
+
+
+def _struct_ternary(text: str, opaques, structs):
+    """``cond ? A : B`` whose branch is a struct literal -> a value node.
+
+    ``parse_expression`` cannot parse a struct literal as a branch, but the
+    interpreter evaluates a ``("ternary", cond, then, else)`` node whose branches
+    are struct values. Build it here when at least one branch is a struct
+    literal (a scalar-only ternary is already handled by ``parse_expression``).
+    """
+    parts = _split_ternary_text(text)
+    if parts is None:
+        return None
+    cond_text, then_text, else_text = parts
+    try:
+        cond = parse_expression(cond_text)
+    except ValueError:
+        return None
+    branches = []
+    for branch_text in (then_text, else_text):
+        branch = _struct_value(branch_text, structs)
+        if branch is None:
+            try:
+                branch = _parse_arg(branch_text, opaques, structs=structs)
+            except ValueError:
+                return None
+        branches.append(branch)
+    return ("ternary", cond, branches[0], branches[1])
+
+
 def _parse_assignment(stmt: str, condition: Optional[tuple],
                       effects: list[_Effect], ordered: list[_Effect | _Call],
                       unmodelled: list[str], *, opaques: Optional[dict[str, tuple]],
@@ -1982,8 +2285,13 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
         else:
             value = _parse_arg(value_text, opaques, structs=structs)
     except ValueError:
-        unmodelled.append(stmt)
-        return False
+        # A ternary whose branch is a struct literal (``c ? A(..) : B(..)``) is
+        # not an expression ``parse_expression`` knows; build it from branches.
+        value = (_struct_ternary(value_text, opaques, structs)
+                 if value_text else None)
+        if value is None:
+            unmodelled.append(stmt)
+            return False
     targets = [*reversed(chained), lhs]
     kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
             "/=": "div", "%=": "mod"}[op]
@@ -2111,6 +2419,125 @@ def _strip_comments(text: str) -> str:
     return "".join(out)
 
 
+def _asm_block_body(stmt: str) -> Optional[str]:
+    """The statements inside ``assembly { ... }``, or ``None`` if unbraced."""
+    match = re.fullmatch(r"assembly\s*(?:\([^)]*\))?\s*\{(?P<body>.*)\}\s*",
+                         stmt, re.S)
+    return match.group("body") if match else None
+
+
+def _asm_is_pure_revert(body: str) -> bool:
+    """A block whose only statements revert, e.g. ``assembly { revert(0, 0) }``.
+
+    A ``revert`` inside a branch, or beside any other opcode, is conditional.
+    Reading the whole block as an unconditional revert decides a guard the model
+    cannot see and hides every write behind it -- ``RPow.rpow`` is assembly with
+    a guard revert, and it returns a value.
+    """
+    lines = [line.strip() for line in re.split(r"[;\n]", body) if line.strip()]
+    return bool(lines) and all(re.match(r"^revert\s*\(", line) for line in lines)
+
+
+#: The canonical post-call return-data check. A low-level call to a token
+#: returns nothing (a non-standard ERC-20) or one word (its boolean); any other
+#: size is a failure. Compound wrote it in ``doTransferIn``/``doTransferOut``
+#: and SafeERC20 wraps the same logic, so it sits in front of most pre-SafeERC20
+#: token movement in deployed code.
+_ASM_RETURNDATA_RE = re.compile(
+    r"switch\s+returndatasize\s*\(\s*\)"
+    r"(?=.*\bcase\s+32\b)(?=.*\bmload\s*\(\s*0\s*\))"
+    r"(?=.*\brevert\s*\()", re.S)
+_ASM_RETURNDATA_TARGET_RE = re.compile(
+    r"(?:^|[\s{;])(?:let\s+)?([A-Za-z_$]\w*)\s*:=", re.S)
+
+
+def _model_returndata_check(body: str, condition: tuple, effects: list,
+                            ordered: list, calls: list,
+                            state_names: Optional[frozenset]) -> bool:
+    """The return-data check after a token call -> a required call result.
+
+    ``switch returndatasize() case 0 { s := not(0) } case 32 { s := mload(0) }
+    default { revert(0, 0) }`` decides ``s`` from the data the last call
+    returned: no data is success, one word is the returned boolean, anything
+    else reverts. For a modelled token that is exactly ``require_return`` on the
+    call, so the block lowers to "the call must have returned true" and ``s`` is
+    1. Any other shape -- a second target, a stateful opcode, no preceding call
+    -- is refused, so an ``sstore`` can never pass as this idiom.
+    """
+    if not _ASM_RETURNDATA_RE.search(body):
+        return False
+    if _ASSEMBLY_STATEFUL_RE.search(body):
+        return False
+    targets = set(_ASM_RETURNDATA_TARGET_RE.findall(body))
+    if len(targets) != 1:
+        return False
+    target = targets.pop()
+    call_index = next((index for index in range(len(ordered) - 1, -1, -1)
+                       if isinstance(ordered[index], _Call)), None)
+    if call_index is None:
+        return False
+    call = ordered[call_index]
+    required = replace(call, require_return=True)
+    ordered[call_index] = required
+    for index, existing in enumerate(calls):
+        if existing is call:
+            calls[index] = required
+            break
+    effect = _Effect("assign", target, None, ("num", 1), condition,
+                     local=(state_names is None or target not in state_names))
+    effects.append(effect)
+    ordered.append(effect)
+    return True
+
+
+def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
+                     unmodelled: list, opaques: Optional[dict],
+                     state_names: Optional[frozenset]) -> bool:
+    """Model an assembly block made only of the two recognised state-free shapes.
+
+    A trailing-parameter read is an address the caller appended to the calldata,
+    so it becomes a declared input. A free-memory-pointer save/restore moves no
+    contract state. Any other opcode in the block refuses the whole block, so a
+    ``sload`` or ``sstore`` can never slip through as inert.
+    """
+    # The statement text is whitespace-collapsed, so a second assignment starts
+    # after whitespace rather than on its own line.
+    lines = [line.strip() for line in re.split(
+        r"[;\n]|\s+(?=[A-Za-z_$]\w*\s*:=)", body or "") if line.strip()]
+    if not lines:
+        return False
+    pending: list[tuple] = []
+    for line in lines:
+        if _ASM_FREEMEM_STORE_RE.match(line):
+            continue
+        if _ASM_FREEMEM_LOAD_RE.match(line):
+            pending.append(("assign", _ASM_FREEMEM_LOAD_RE.match(line).group("target"),
+                            None, ("num", 0), True))
+            continue
+        match = _ASM_TRAILING_PARAM_RE.match(line)
+        if match is not None:
+            value = _opaque_assignment(match.group("target"), opaques, "address")
+            if value is None:
+                return False
+            pending.append(("assign", match.group("target"), None, value, True))
+            continue
+        match = _ASM_LOCAL_DECL_RE.match(line)
+        if match is not None:
+            inner = _ASM_TRAILING_PARAM_RE.match(f"x := {match.group('value')}")
+            if inner is not None:
+                value = _opaque_assignment(match.group("target"), opaques, "address")
+                if value is None:
+                    return False
+                pending.append(("assign", match.group("target"), None, value, True))
+                continue
+        return False
+    for kind, target, _index, value, local in pending:
+        effect = _Effect(kind, target, None, value, condition, local=local)
+        effects.append(effect)
+        ordered.append(effect)
+    return True
+
+
 def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
@@ -2142,13 +2569,55 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         stmt = f"{stmt[:-2].rstrip()} {op} 1"
     if not stmt or stmt.startswith(_IGNORED) or stmt == "_":
         return False
+    m = _SUPER_CALL_RE.match(stmt)
+    if m:
+        try:
+            super_args: Optional[tuple] = tuple(
+                _parse_arg(arg, opaques, structs=structs)
+                for arg in _split_args(m.group("args")))
+        except ValueError:
+            super_args = None
+        if super_args is None:
+            unmodelled.append(stmt)
+            return False
+        super_call = _Call("super", m.group("name"), super_args, condition)
+        calls.append(super_call)
+        ordered.append(super_call)
+        return True
+    m = _ASSEMBLY_CREATE2_RE.match(stmt)
+    if m:
+        create_args = _split_args(m.group("args"))
+        try:
+            salt = parse_expression(create_args[-1])
+        except ValueError:
+            salt = None
+        if salt is not None:
+            target = m.group("target")
+            init = create_args[1].strip() if len(create_args) > 2 else ""
+            effect = _Effect(
+                "assign", target, None, ("create2", salt, init), condition,
+                local=(state_names is None or target not in state_names))
+            effects.append(effect)
+            ordered.append(effect)
+            return True
     if _ASSEMBLY_RE.match(stmt):
-        if (_ASSEMBLY_REVERT_RE.search(stmt)
-                and not _ASSEMBLY_STATEFUL_RE.search(stmt)):
+        block = _asm_block_body(stmt)
+        if block is not None and _asm_is_pure_revert(block):
             effect = _Effect("revert", "", None, ("num", 1), condition)
             effects.append(effect)
             ordered.append(effect)
             return True
+        if block is not None and _model_returndata_check(
+                block, condition, effects, ordered, calls, state_names):
+            return False
+        if block is not None and _ASSEMBLY_STATEFUL_RE.search(block) is None:
+            # Only the recognised, state-free shapes are modelled: a read of an
+            # address the caller appended to calldata, a save/restore of the
+            # free-memory pointer, and the return-data check above. Anything
+            # else stays unmodelled.
+            if _model_asm_block(block, condition, effects, ordered, unmodelled,
+                                opaques, state_names):
+                return False
         unmodelled.append(stmt)
         return False
     if stmt == "return" or stmt.startswith("return "):
@@ -2196,6 +2665,22 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 local_types[name] = _infer_var_type(value_text)
         elif local_types is not None:
             local_types[name] = declared
+        if m.group("loc") == "storage" and value_text is not None:
+            # A storage pointer aliases the state slot it names: a write through
+            # it is a write to that slot, so resolve it rather than drop it.
+            # An alias of an alias (``p = pools[k]`` then ``d = p[addr]``)
+            # expands to the whole path, and this runs before the array-local
+            # rule so ``address[] storage a = m[k]`` is not read as a copy.
+            text = value_text.strip()
+            base = re.match(r"[A-Za-z_$]\w*", text)
+            if base is not None and aliases is not None:
+                root, rest = base.group(0), text[base.end():]
+                if root in aliases:
+                    aliases[name] = aliases[root] + rest
+                    return True
+                if state_names and root in state_names:
+                    aliases[name] = text
+                    return True
         if declared.endswith("[]"):
             new_match = re.match(r"^new\s+[\w.]+\s*\[\s*\]\s*\((.*)\)$",
                                  (value_text or "").strip(), re.S)
@@ -2228,6 +2713,78 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                         aliases[name] = value_text.strip()
                     return True
         if not _PRIMITIVE_TYPE_RE.match(type_name):
+            ternary = (_split_top_level_ternary(value_text)
+                       if value_text is not None else None)
+            if ternary is not None and type_name in (structs or {}):
+                # ``T memory x = c ? A : B;`` forks the value on the condition
+                # instead of refusing the operation: each branch is the same
+                # struct-local rule, under its own half of the condition.
+                cond_text, then_text, else_text = ternary
+                try:
+                    cond_node = parse_expression(cond_text)
+                except ValueError:
+                    cond_node = None
+                if cond_node is not None:
+                    branches = []
+                    for text, extra in ((then_text, cond_node),
+                                        (else_text, ("not", cond_node))):
+                        raw_branch = _struct_literal_fields(text)
+                        if raw_branch is not None:
+                            try:
+                                value = ("struct", tuple(
+                                    (field, parse_expression(item))
+                                    for field, item in raw_branch))
+                            except ValueError:
+                                value = None
+                            branches.append((value, None, extra))
+                            continue
+                        call = _call_assignment(
+                            name, text, _conjoin(condition, extra),
+                            internal_names)
+                        if call is None:
+                            call = _external_getter(
+                                name, text, _conjoin(condition, extra))
+                        if call is not None:
+                            call = replace(call, branch_value=True)
+                        fields = (structs or {}).get(type_name)
+                        if call is not None and fields and opaques is not None:
+                            call = replace(call, assign_fallback=_opaque_struct(
+                                name, fields, opaques))
+                        branches.append((None, call, extra))
+                    if all(value is not None or call is not None
+                           for value, call, _ in branches):
+                        for value, call, extra in branches:
+                            if value is not None:
+                                effect = _Effect(
+                                    "assign", name, None, value,
+                                    _conjoin(condition, extra), local=True)
+                                effects.append(effect)
+                                ordered.append(effect)
+                            else:
+                                calls.append(call)
+                                ordered.append(call)
+                        return True
+            # A positional struct literal ``User(3, 4, false)`` builds the
+            # struct; it must win over the cast branch below, because
+            # ``_is_cast_name`` treats any capitalised name as a type
+            # conversion and would alias the local to the literal text, so a
+            # later ``u.bal`` became ``User(3, 4, false).bal`` (unmodelled).
+            positional = (_positional_struct_fields(value_text, structs)
+                          if value_text is not None
+                          and type_name in (structs or {}) else None)
+            if positional is not None:
+                try:
+                    struct_local = ("struct", tuple(
+                        (field, parse_expression(value))
+                        for field, value in positional))
+                except ValueError:
+                    struct_local = None
+                if struct_local is not None:
+                    effect = _Effect("assign", name, None, struct_local,
+                                     condition, local=True)
+                    effects.append(effect)
+                    ordered.append(effect)
+                    return True
             # ``DAO dao = DAO(msg.sender)``: a contract-typed cast is identity,
             # so the local holds the cast expression and a call on it reaches
             # that address (the DAO calling itself through the caller).
@@ -2247,9 +2804,43 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                     aliases[name] = (inner if _is_simple_reference(inner)
                                      else f"{type_name}({inner})")
                 return True
+            if (m.group("loc") == "memory" and value_text is not None
+                    and _is_state_path(value_text, state_names)):
+                # A memory copy is a snapshot, not an alias: reads see the
+                # values at copy time and a write through it moves the copy.
+                # ``("id", path)`` evaluates the flattened fields into a dict,
+                # which is exactly that snapshot.
+                try:
+                    value = parse_expression(value_text.strip())
+                except ValueError:
+                    value = None
+                if value is not None:
+                    effect = _Effect("assign", name, None, value, condition,
+                                     local=True)
+                    effects.append(effect)
+                    ordered.append(effect)
+                    return True
             # A struct-typed local: a literal becomes a field dict, an absent
             # initializer is the zero struct, and anything else is not a no-op
             # the model can honour -- leave it unmodelled, never skip silently.
+            if (m.group("loc") == "memory" and value_text is not None
+                    and _is_state_path(value_text, state_names)):
+                # ``Info memory info = _default;`` copies the struct: a read
+                # sees the copy and a write to ``info.x`` stays in the frame.
+                # Aliasing it instead would turn a local write into a state
+                # write the attacker never performs.
+                try:
+                    copied = parse_expression(value_text.strip())
+                except ValueError:
+                    copied = None
+                if copied is not None:
+                    effect = _Effect("assign", name, None, copied, condition,
+                                     local=True)
+                    effects.append(effect)
+                    ordered.append(effect)
+                    if local_types is not None:
+                        local_types[name] = type_name
+                    return False
             if (m.group("loc") in (None, "", "storage") and value_text is not None
                     and _is_state_path(value_text, state_names)):
                 # Pre-0.5 struct locals default to storage, so this references
@@ -2332,7 +2923,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 before: list[_Effect] = []
                 after: list[_Effect] = []
                 fields: list[tuple[str, tuple]] = []
-                for field, text in raw:
+                for fname, text in raw:
                     unary = _UNARY_RE.match(text.strip())
                     if unary is not None:
                         target = unary.group(2) or unary.group(3)
@@ -2341,9 +2932,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                                       None, ("num", 1), condition,
                                       wrapping=wrapping)
                         (before if unary.group(1) else after).append(eff)
-                        fields.append((field, ("id", target)))
+                        fields.append((fname, ("id", target)))
                         continue
-                    fields.append((field, parse_expression(text)))
+                    fields.append((fname, parse_expression(text)))
                 value = ("struct", tuple(fields))
             except ValueError:
                 unmodelled.append(stmt)
@@ -2423,6 +3014,13 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         return True
     m = _REQUIRE_CALL_RE.match(stmt)
     if m and m.group("receiver") not in _IGNORED_CALL_RECEIVERS:
+        # ``require(f(x), CustomError(y))`` carries a second argument: the fast
+        # path would read it as part of ``f``'s arguments and refuse the whole
+        # guard. Only a condition that *is* the call belongs here.
+        inner = _REQUIRE_RE.match(stmt)
+        if inner is not None and _first_arg(inner.group(1)).strip() != inner.group(1).strip():
+            m = None
+    if m and m.group("receiver") not in _IGNORED_CALL_RECEIVERS:
         try:
             args = tuple(_parse_arg(arg, opaques, structs=structs) for arg in _split_args(m.group("args")))
         except ValueError:
@@ -2479,6 +3077,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 return False
             cond_text = rewritten
         cond = _opaque_foreign(cond, opaques)
+        if (cond[0] == "mcall" and cond[1][0] == "id"
+                and cond[1][1] not in _IGNORED_CALL_RECEIVERS):
+            # ``require(registry.isVerified(to))``: the call itself must run,
+            # and its return decides the guard. A plain guard would drop the
+            # call's effects.
+            call = _Call(cond[1][1], cond[2], cond[3], condition,
+                         require_return=True)
+            calls.append(call)
+            ordered.append(call)
+            return True
         if condition is None and allow_guard:
             keyword = "assert" if stmt.startswith("assert") else "require"
             guards.append(cond)
@@ -2560,11 +3168,15 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     m = _TUPLE_LOWLEVEL_CALL_RE.match(stmt)
     if m:
         # ``(bool ok, )`` declares a type with the name; the model needs the name.
-        targets = tuple(target.split()[-1]
-                        for target in _split_args(m.group("targets"))
-                        if target and target != "_")
-        receiver = _normalise_receiver(m.group("receiver"))
-        if not receiver:
+        pairs = [part for part in _split_args(m.group("targets"))
+                 if part and part.strip() not in ("_", "")]
+        targets = tuple(part.split()[-1] for part in pairs)
+        target_types = tuple(
+            part.strip().rsplit(None, 1)[0]
+            if len(part.strip().split()) > 1 else ""
+            for part in pairs)
+        receiver, receiver_expr = _receiver_parts(m.group("receiver"))
+        if not receiver and receiver_expr is None:
             unmodelled.append(stmt)
             return False
         try:
@@ -2576,8 +3188,17 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
+        # A low-level call the model cannot link returns values the callee
+        # chose: each target is a bounded declared input, so a guard that reads
+        # them (``if (!success || data.length < 32)``) stays reachable.
+        fallbacks: tuple[tuple, ...] = ()
+        if opaques is not None:
+            fallbacks = tuple(
+                _opaque_assignment(target, opaques, typ) if target else ()
+                for target, typ in zip(targets, target_types))
         call = _Call(receiver, m.group("op"), args, condition,
-                     assign_targets=targets, value=value)
+                     assign_targets=targets, value=value,
+                     assign_fallbacks=fallbacks, receiver_expr=receiver_expr)
         if local_types is not None:
             for target in targets:
                 if state_names is None or target not in state_names:
@@ -2597,9 +3218,15 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             part.strip().rsplit(None, 1)[0]
             if len(part.strip().split()) > 1 else ""
             for part in parts)
+        # A target may be a struct path -- ``(oErr, vars.balance) =
+        # asset.getAccountSnapshot(account)``, Compound's own shape. The model
+        # holds a struct field as the flat key ``vars.balance``, so the path is
+        # kept whole; taking only the last token would write an unrelated local.
+        paths = tuple(_assign_path(part) for part in parts)
         if (not any(targets) or receiver in _IGNORED_CALL_RECEIVERS
-                or any(target and not re.fullmatch(r"[A-Za-z_]\w*", target)
-                       for target in targets)):
+                or any(path and not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*",
+                                                 path)
+                       for path in paths)):
             unmodelled.append(stmt)
             return False
         try:
@@ -2608,8 +3235,27 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
+        if any("." in path for path in paths):
+            # An interface call returns values the tree does not declare: each
+            # target is a bounded declared input, the same over-approximation a
+            # branch on an external call already uses. The call is still
+            # recorded, so a protocol composition can link it instead.
+            if opaques is None:
+                unmodelled.append(stmt)
+                return False
+            calls.append(_Call(receiver, op, args, condition, value=value))
+            ordered.append(calls[-1])
+            for path, typ in zip(paths, target_types):
+                key = f"__opaque_value_{re.sub(r'[^A-Za-z0-9_]', '_', path)}"
+                while key in opaques:
+                    key += "_"
+                opaques[key] = tuple(_opaque_domain(typ))
+                effect = _Effect("assign", path, None, ("opaque", key), condition)
+                effects.append(effect)
+                ordered.append(effect)
+            return True
         fallbacks: tuple[tuple, ...] = ()
-        if receiver == "" and opaques is not None:
+        if opaques is not None:
             fallbacks = tuple(
                 _opaque_assignment(target, opaques, typ) if target else ()
                 for target, typ in zip(targets, target_types))
@@ -2623,6 +3269,37 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                     local_types.setdefault(target, "")
         calls.append(call)
         ordered.append(call)
+        return True
+    m = _TUPLE_VALUE_ASSIGN_RE.match(stmt)
+    if m:
+        parts = _split_args(m.group("targets"))
+        targets = tuple(_assign_name(part) for part in parts)
+        target_types = tuple(
+            part.strip().rsplit(None, 1)[0]
+            if len(part.strip().split()) > 1 else ""
+            for part in parts)
+        try:
+            value = _parse_arg(m.group("value"), opaques, structs=structs)
+        except ValueError:
+            value = None
+        if (value is None or value[0] != "opaque" or not targets
+                or any(not target or not re.fullmatch(r"[A-Za-z_]\w*", target)
+                       for target in targets)):
+            unmodelled.append(stmt)
+            return False
+        for target, typ in zip(targets, target_types):
+            key = f"__opaque_value_{target}"
+            while opaques is not None and key in opaques:
+                key += "_"
+            if opaques is not None:
+                opaques[key] = tuple(_opaque_domain(typ))
+            local = state_names is None or target not in state_names
+            effect = _Effect("assign", target, None, ("opaque", key), condition,
+                             local=local)
+            effects.append(effect)
+            ordered.append(effect)
+            if local_types is not None:
+                local_types.setdefault(target, typ)
         return True
     m = _NEW_ARRAY_ASSIGN_RE.match(stmt)
     if m:
@@ -2744,25 +3421,35 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         if receiver in _IGNORED_CALL_RECEIVERS:
             unmodelled.append(stmt)
             return False
+        # A path receiver (``slots[i].target``) is resolved through the declared
+        # types later, so the text is kept as it stands.
+        receiver_expr = None
         try:
             args = tuple(_parse_arg(arg, opaques, structs=structs) for arg in _split_args(args_text))
             value = _call_value(opts)
         except ValueError:
             unmodelled.append(stmt)
             return False
-        call = _Call(receiver, op, args, condition, value=value)
+        call = _Call(receiver, op, args, condition, value=value,
+                     receiver_expr=receiver_expr)
         calls.append(call)
         ordered.append(call)
         return True
     m = _DELETE_RE.match(stmt)
     if m:
-        target, index_text = m.groups()
         try:
-            index = parse_expression(index_text[1:-1]) if index_text else None
+            index = (parse_expression(m.group("index"))
+                     if m.group("index") else None)
+            index2 = (parse_expression(m.group("index2"))
+                      if m.group("index2") else None)
+            index3 = (parse_expression(m.group("index3"))
+                      if m.group("index3") else None)
         except ValueError:
             unmodelled.append(stmt)
             return False
-        effect = _Effect("assign", target, index, ("num", 0), condition)
+        effect = _Effect("assign", m.group("base"), index, ("num", 0),
+                         condition, member=m.group("member") or "",
+                         index2=index2, index3=index3)
         effects.append(effect)
         ordered.append(effect)
         return True
@@ -2777,6 +3464,15 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         ordered.append(effect)
         return True
     m = _CALL_ASSIGN_LVALUE_RE.match(stmt)
+    if m and m.group("args").lstrip().startswith("{"):
+        # ``x = T({a: 1})`` is a struct literal in the value position, not a
+        # call into an lvalue. The qualified spelling ``I.T({...})`` matched
+        # here and its named block was read as call arguments, so every
+        # interface-qualified struct write was unmodelled while the bare
+        # spelling was modelled.
+        return _parse_assignment(
+            stmt, condition, effects, ordered, unmodelled, opaques=opaques,
+            state_names=state_names, wrapping=wrapping, structs=structs)
     if m:
         base = m.group("base")
         index_text = m.group("index")
@@ -2874,6 +3570,10 @@ def _opaque_domain(typ: str) -> list[Any]:
             if match.group(1):
                 return [0, 1, 2 ** width - 1]
             return [-2 ** (width - 1), 0, 2 ** (width - 1) - 1]
+    if head in ("bytes", "string") or re.fullmatch(r"bytes\d+", head):
+        # A callee's return data is unknown: the model explores an empty return
+        # and a full 32-byte word, so ``data.length`` guards are both reachable.
+        return [b"", bytes(32)]
     return [0, 1, 10 ** 18]
 
 
@@ -3068,6 +3768,79 @@ def _is_placeholder_block(text: str) -> bool:
     return bool(_PLACEHOLDER_ONLY_RE.match(text.strip()))
 
 
+_INDEX_INC_RE = re.compile(
+    r"\[(\+\+|--)?\s*([A-Za-z_]\w*)\s*(\+\+|--)?\]")
+
+
+def _expand_index_increments(stmt: str) -> list[str]:
+    """``a[++i] = v`` is ``i += 1; a[i] = v``; ``a[i++] = v`` is the reverse.
+
+    The increment is a state change in its own right, so the key it produces
+    depends on it. Reading the bracket as an expression refused the whole
+    statement (``_positions[++_nonce] = StakingPosition(...)``), which left a
+    real write unmodelled. The rewrite is exact for both spellings.
+    """
+    m = _INDEX_INC_RE.search(stmt)
+    if m is None or not (m.group(1) or m.group(3)):
+        return [stmt]
+    name = m.group(2)
+    op = "+=" if (m.group(1) or m.group(3)) == "++" else "-="
+    replaced = stmt[:m.start()] + f"[{name}]" + stmt[m.end():]
+    step = f"{name} {op} 1"
+    if m.group(1):
+        return [step, replaced]
+    # ``a[i++] = i`` reads the *new* ``i`` on the right, which this rewrite
+    # cannot order exactly; leave it a gap rather than guess.
+    if re.search(rf"\b{re.escape(name)}\b", stmt[m.end():]):
+        return [stmt]
+    return [replaced, step]
+
+
+_ARG_ASSIGN_RE = re.compile(
+    r"\(([A-Za-z_]\w*(?:\[[^\[\]]+\])*)\s*=(?![=>])\s*([^();]+)\)")
+
+
+def _expand_argument_assignment(stmt: str) -> list[str]:
+    """``f((x = a - b) > 0)`` is ``x = a - b; f(x > 0)``.
+
+    A side effect inside an argument is evaluated before the call, so hoisting
+    it is exact. The value must have no call or semicolon of its own, or the
+    hoist could reorder a second side effect; such a statement stays a gap.
+    """
+    m = _ARG_ASSIGN_RE.search(stmt)
+    if m is None:
+        return [stmt]
+    # A guard's assignment is part of the guard: hoisting it would weaken
+    # ``require((x = f()) > 0)`` into an unconditional write plus ``require(x > 0)``,
+    # and the guard text the certifier reads would be lost. Guards are modelled
+    # by their own path.
+    callee = re.search(r"([A-Za-z_]\w*)\s*\(\s*$", stmt[:m.start()])
+    if callee and callee.group(1) in ("require", "assert", "revert"):
+        return [stmt]
+    name, value = m.group(1), m.group(2).strip()
+    if not value:
+        return [stmt]
+    replaced = stmt[:m.start()] + f"({name})" + stmt[m.end():]
+    return [f"{name} = {value}", replaced]
+
+
+def _expand_statement(stmt: str) -> list[str]:
+    """Every exact rewrite, to a fixpoint: a statement may carry more than one
+    hoistable side effect."""
+    out: list[str] = []
+    for piece in _expand_index_increments(stmt):
+        current = [piece]
+        for _ in range(4):
+            nxt: list[str] = []
+            for text in current:
+                nxt.extend(_expand_argument_assignment(text))
+            if len(nxt) == len(current):
+                break
+            current = nxt
+        out.extend(current)
+    return out
+
+
 def _parse_block(text: str, condition: Optional[tuple],
                  guards: list[tuple], guard_text: list[str],
                  effects: list[_Effect], calls: list[_Call],
@@ -3096,15 +3869,16 @@ def _parse_block(text: str, condition: Optional[tuple],
                     aliases.pop(decl.group("name"), None)
                 for alias, target in aliases.items():
                     stmt = re.sub(_alias_pattern(alias), target, stmt)
-            if _parse_simple(stmt, condition, guards, guard_text, effects,
-                             calls, ordered, unmodelled,
-                             allow_guard=allow_guards and not wrote,
-                             allow_locals=allow_locals,
-                             opaques=opaques,
-                             structs=structs, local_types=local_types, aliases=aliases, state_names=state_names,
-                             internal_names=internal_names, bare_call_names=bare_names,
-                             wrapping=wrapping):
-                wrote = True
+            for piece in _expand_statement(stmt):
+                if _parse_simple(piece, condition, guards, guard_text, effects,
+                                 calls, ordered, unmodelled,
+                                 allow_guard=allow_guards and not wrote,
+                                 allow_locals=allow_locals,
+                                 opaques=opaques,
+                                 structs=structs, local_types=local_types, aliases=aliases, state_names=state_names,
+                                 internal_names=internal_names, bare_call_names=bare_names,
+                                 wrapping=wrapping):
+                    wrote = True
             continue
         if item[0] == "unchecked":
             if _parse_block(item[1], condition, guards, guard_text, effects,
@@ -3154,7 +3928,8 @@ def _parse_block(text: str, condition: Optional[tuple],
             wrote = True
             continue
         tested_call = (_call_in_condition(cond_text, condition,
-                                          assign_to=_cond_call_key(cond_text))
+                                          assign_to=_cond_call_key(cond_text),
+                                          internal_names=bare_names)
                        if opaques is not None else None)
         if tested_call is not None:
             # ``if (x.call(...)) { body }``: the call executes, and the body runs
@@ -3309,25 +4084,39 @@ def _parse_try(item: tuple, condition: Optional[tuple],
 
 
 _LOOP_RE = re.compile(r"(for|while)\s*\(([^)]*)\)\s*\{([^{}]*)\}", re.S)
+#: ``for (uint256 i = 0; ...)`` and the ``for (uint256 i; ...)`` form, whose
+#: counter starts at zero -- every gas-conscious batch loop is written the
+#: second way, and requiring ``=`` refused the whole loop.
 _LOOP_VAR_RE = re.compile(
-    r"for\s*\(\s*(?:uint\d*|int\d*|var)?\s*([A-Za-z_]\w*)\s*=")
+    r"for\s*\(\s*(?:uint\d*|int\d*|var)?\s*([A-Za-z_]\w*)\s*(?:=|;)")
 _WHILE_VAR_RE = re.compile(r"while\s*\(\s*([A-Za-z_]\w*)\s*<")
 _REVERTS_ONLY_RE = re.compile(r"^(?:revert\s*(?:\([^;]*\))?|throw)\s*;?$")
 
 
 def _call_in_condition(cond_text: str,
                        condition: Optional[tuple],
-                       assign_to: str = "") -> Optional[_Call]:
+                       assign_to: str = "",
+                       internal_names: frozenset[str] = frozenset()
+                       ) -> Optional[_Call]:
     """The call a bare ``if (<call>)`` condition makes, if the condition is one."""
     text = cond_text.strip()
     if text.startswith("!"):
         return None
-    parts = _split_call(_lower_legacy(text))
+    lowered = _lower_legacy(text)
+    parts = _split_call(lowered)
     if parts is None:
-        return None
-    receiver, op, opts, args_text = parts
-    if receiver in _IGNORED_CALL_RECEIVERS:
-        return None
+        # ``if (callNoReturn(target, value, data))``: a bare internal helper
+        # whose return gates the branch. Without this the call is a condition
+        # expression the model cannot evaluate, so the whole path is refused --
+        # and the ether it moves disappears.
+        bare = _BARE_INTERNAL_CALL_RE.match(lowered)
+        if bare is None or bare.group(1) not in internal_names:
+            return None
+        receiver, op, opts, args_text = "", bare.group(1), None, bare.group(2)
+    else:
+        receiver, op, opts, args_text = parts
+        if receiver in _IGNORED_CALL_RECEIVERS:
+            return None
     try:
         args = tuple(parse_expression(arg) for arg in _split_args(args_text))
         value = _call_value(opts)
@@ -3417,6 +4206,18 @@ def _is_actor_receiver(call: "_Call", params: dict, actor: str) -> bool:
     return call.op in _PAYMENT_OPS and params.get(call.receiver) == actor
 
 
+def _assign_path(part: str) -> str:
+    """A tuple target's whole path: ``Vars memory v, uint x`` -> ``v``/``x``.
+
+    ``vars.balance`` keeps its path, because the model holds a struct field under
+    the flat key the path names.
+    """
+    tokens = part.split()
+    if not tokens:
+        return ""
+    return tokens[-1]
+
+
 def _assign_name(part: str) -> str:
     """The local a tuple-declaration target binds: ``bytes memory data`` -> ``data``."""
     tokens = part.split()
@@ -3492,6 +4293,29 @@ def _spend_ether(call: "_Call", state: dict, actor: str, params: dict,
         flow = state[_ETHER_FLOW]
         flow[payee] = flow.get(payee, 0) + value
     return True
+
+
+def _receiver_parts(text: str) -> tuple[str, Optional[tuple]]:
+    """A call receiver: a name the model resolves, or an expression it evaluates.
+
+    ``targets[i].call(...)`` has no fixed callee -- the address is an element of
+    a caller-controlled array. Resolving it at the call (from the frame, through
+    the array model) is exact; refusing the statement hid every batch loop, and
+    reading the text as a contract name invented one.
+    """
+    normal = _normalise_receiver(text)
+    if normal:
+        return normal, None
+    try:
+        expr = parse_expression(text.strip())
+    except ValueError:
+        return "", None
+    # Only an element of a caller-controlled array names a callee the frame can
+    # resolve. A call in the receiver position (``abi.decode(data, (address))``)
+    # is not a cast: the model cannot name the target and must stay a gap.
+    if isinstance(expr, tuple) and expr[0] in ("index", "member"):
+        return "", expr
+    return "", None
 
 
 def _normalise_receiver(text: str) -> str:
@@ -3635,6 +4459,34 @@ def _loop_bound(header: str) -> Optional[str]:
     return match.group(1).strip() if match else None
 
 
+def _descending_loop(header: str) -> Optional[tuple[str, str, str]]:
+    """``i = N; i > B; i--`` -> ``(init, bound, var)``.
+
+    The ascending reader saw no ``<`` in the condition, so a reverse walk over
+    a storage array -- the shape every "highest tier that fits" lookup uses --
+    was never unrolled and the helper that held it stayed unmodelled.
+    """
+    parts = header.split(";")
+    if len(parts) != 3:
+        return None
+    variable = _LOOP_VAR_RE.search(f"for ({header})")
+    if not variable:
+        return None
+    var = variable.group(1)
+    init = parts[0].split("=", 1)[-1].strip()
+    condition = re.fullmatch(rf"{re.escape(var)}\s*>\s*(.+)", parts[1].strip())
+    step = re.fullmatch(rf"{re.escape(var)}\s*--|{re.escape(var)}\s*-=\s*1",
+                        parts[2].strip())
+    if not condition or not step or not init:
+        return None
+    return init, condition.group(1).strip(), var
+
+
+def _subst_loop_expr(text: str, var: str, value: str) -> str:
+    """Replace the loop variable with an index *expression*, word-bounded."""
+    return re.sub(rf"\b{re.escape(var)}\b", value, text)
+
+
 def _subst_loop_var(text: str, var: str, value: int) -> str:
     """Replace the loop variable with a literal index, word-bounded."""
     return re.sub(rf"\b{re.escape(var)}\b", str(value), text)
@@ -3670,6 +4522,39 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
     """
     changed = False
     for _ in range(MAX_LOOPS_PER_FUNCTION):
+        dofound = _find_do_while(body)
+        if dofound is not None:
+            start, end, cond, inner = dofound
+            variable = _WHILE_VAR_RE.search(f"while ({cond})")
+            if variable is None:
+                break
+            var = variable.group(1)
+            inner = _strip_increment(inner, var)
+            # ``do { BODY } while (cond)`` runs BODY once, then BODY again while
+            # ``cond`` holds. The first pass is unconditional; each later pass is
+            # guarded by ``cond`` evaluated at that iteration's index.
+            first = _rewrite_continue(_subst_loop_var(inner.strip(), var, 0))
+            if first is None:
+                return body, changed
+            iterations = [first]
+            for k in range(1, MAX_UNROLL):
+                chunk = _rewrite_continue(_subst_loop_var(inner.strip(), var, k))
+                if chunk is None:
+                    return body, changed
+                guard = _subst_loop_var(cond, var, k)
+                iterations.append(f"if ({guard}) {{ {chunk} }}")
+            bound_text = _loop_bound(cond)
+            if (notes is not None
+                    and (bound_text is None
+                         or not re.fullmatch(r"\d+", bound_text)
+                         or int(bound_text) > MAX_UNROLL)):
+                notes.append(
+                    f"do/while condition `{cond}` is unrolled to at most "
+                    f"{MAX_UNROLL} iterations: a longer loop is "
+                    "under-approximated, not proved")
+            body = body[:start] + " ".join(iterations) + body[end:]
+            changed = True
+            continue
         found = _find_loop(body)
         if found is None:
             break
@@ -3679,11 +4564,50 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
         if not variable:
             break
         var = variable.group(1)
-        if kind == "while":
-            inner = _strip_increment(inner, var)
+        # The unroller drives the counter, so the body's own step is dropped --
+        # for a ``while`` and for the ``for (uint i; i < n; ) { ... ++i; }``
+        # form every gas-conscious contract writes, whose ``++i`` lives in an
+        # ``unchecked`` block and would otherwise become ``++0``.
+        inner = _strip_increment(inner, var)
         bound_text = _loop_bound(header)
         if bound_text is None:
-            break
+            reverse = _descending_loop(header)
+            if reverse is None:
+                break
+            init_text, stop_text, _var = reverse
+            literal_init = (int(init_text) if re.fullmatch(r"\d+", init_text)
+                            else None)
+            if literal_init is not None:
+                stop = int(stop_text) if re.fullmatch(r"\d+", stop_text) else 0
+                if literal_init > MAX_UNROLL:
+                    break
+                indices = range(literal_init, stop, -1)
+                iterations = []
+                for index in indices:
+                    chunk = _rewrite_continue(
+                        _subst_loop_expr(inner.strip(), var, str(index)))
+                    if chunk is None:
+                        return body, changed
+                    iterations.append(chunk)
+                body = body[:start] + " ".join(iterations) + body[end:]
+                changed = True
+                continue
+            chunks = []
+            for k in range(MAX_UNROLL):
+                index = f"({init_text}) - {k}"
+                chunk = _rewrite_continue(_subst_loop_expr(inner.strip(), var, index))
+                if chunk is None:
+                    return body, changed
+                chunks.append(f"if ({init_text} > {stop_text} + {k}) {{ {chunk} }}")
+            if (notes is not None and not init_text.endswith(".length")
+                    and init_text not in safe_bounds):
+                notes.append(
+                    f"reverse loop bound `{init_text}` is unrolled to at most "
+                    f"{MAX_UNROLL} guarded iterations: a longer loop is "
+                    "under-approximated, not proved")
+            body = body[:start] + " ".join(chunks) + body[end:]
+            changed = True
+            continue
         literal = int(bound_text) if re.fullmatch(r"\d+", bound_text) else None
         if literal is not None:
             if literal < 0 or literal > MAX_UNROLL:
@@ -3753,30 +4677,143 @@ def _find_loop(body: str) -> Optional[tuple[int, int, str, str, str]]:
             body[match.end():close], body[open_at + 1:close_brace], match.group(1))
 
 
+def _find_do_while(body: str) -> Optional[tuple[int, int, str, str]]:
+    """The first ``do { ... } while (cond);`` as ``(start, end, cond, inner)``.
+
+    A ``do``/``while`` runs its body at least once *before* the condition, so
+    ``_find_loop`` (which wants ``while (...) { ... }``) never matches it and the
+    whole loop stayed unmodelled. The body-first shape is recovered here.
+    """
+    match = re.search(r"\bdo\s*\{", body)
+    if match is None:
+        return None
+    open_at = match.end() - 1
+    depth, close_brace = 0, -1
+    for i in range(open_at, len(body)):
+        if body[i] == "{":
+            depth += 1
+        elif body[i] == "}":
+            depth -= 1
+            if depth == 0:
+                close_brace = i
+                break
+    if close_brace < 0:
+        return None
+    tail = re.match(r"\s*while\s*\(", body[close_brace + 1:])
+    if tail is None:
+        return None
+    cond_open = close_brace + 1 + tail.end() - 1
+    depth, cond_close = 0, -1
+    for i in range(cond_open, len(body)):
+        if body[i] == "(":
+            depth += 1
+        elif body[i] == ")":
+            depth -= 1
+            if depth == 0:
+                cond_close = i
+                break
+    if cond_close < 0:
+        return None
+    end = cond_close + 1
+    semi = re.match(r"\s*;", body[end:])
+    if semi is not None:
+        end += semi.end()
+    return (match.start(), end, body[cond_open + 1:cond_close],
+            body[open_at + 1:close_brace])
+
+
 _EXTENSION_CALL_RE = re.compile(
     r"\(\s*(?P<inner>[^()]+?)\s*\)\s*\.\s*(?P<name>[A-Za-z_]\w*)\s*\(")
 
 
-def normalise_extension_calls(body: str, libraries: dict,
-                              own_names: frozenset[str] = frozenset()) -> str:
-    """``(a - b).to18(d)`` -> ``DecimalsConverter.to18((a - b), d)``.
+def _library_owner(libraries: dict, name: str,
+                   preferred: frozenset = frozenset()) -> Optional[ContractSurface]:
+    """The one library that defines ``name`` (no body-less declaration).
 
-    A method on a *value expression* can only be a library function applied
-    through ``using Lib for T``: no contract has a method on a number, so the
-    receiver names no code and the call resolved to nothing. Only a
-    parenthesised receiver is rewritten, so ``token.transfer(x)`` (a name) is
-    untouched, and the library must define the function exactly once.
+    When two libraries define it, a ``using Lib for T;`` directive in the
+    contract picks the library the source meant, so that is not a guess.
+    """
+    owners = [surface for surface in libraries.values()
+              if any(f.name == name and not f.declaration_only
+                     for f in surface.functions)]
+    if len(owners) == 1:
+        return owners[0]
+    chosen = [surface for surface in owners if surface.name in preferred]
+    return chosen[0] if len(chosen) == 1 else None
+
+
+def _helper_call_name(owner: ContractSurface, name: str, args: list,
+                      types: Optional[dict],
+                      structs: Optional[dict] = None) -> Optional[str]:
+    """The merged name to emit for a helper call, or ``None`` to leave it alone.
+
+    A library that defines the name once is called by its plain name. An
+    overloaded helper is merged under a signature-suffixed name, so the call
+    site must pick the overload from its argument types; a call the model cannot
+    type is left untouched and stays an honest gap.
+    """
+    overloads = [f for f in owner.functions
+                 if f.name == name and not f.declaration_only]
+    if len(overloads) == 1:
+        return name
+    picked = _select_overload(overloads, args, types or {}, structs)
+    return name + _overload_suffix(picked) if picked is not None else None
+
+
+def normalise_extension_calls(body: str, libraries: dict,
+                              own_names: frozenset = frozenset(),
+                              types: Optional[dict] = None,
+                              preferred: frozenset = frozenset(),
+                              array_names: frozenset = frozenset()) -> str:
+    """``(a - b).to18(d)`` -> ``to18((a - b), d)``; ``x.min(y)`` likewise.
+
+    A method on a *value* can only be a library function applied through
+    ``using Lib for T``: no contract has a method on a number, so the receiver
+    names no code and the call resolved to nothing. A parenthesised expression
+    is rewritten unconditionally; a plain identifier only when its declared type
+    is an elementary value type, so ``token.transfer(x)`` is never touched. A
+    library name is never rewritten here -- that is the qualified form.
     """
     if not libraries:
         return body
+    # ``ids.unsafeMemoryAccess(i)``: a method on an *array* can only be a
+    # library function, because an array value has no members but ``length``.
+    # OZ v5's ERC1155 reads every element that way, and leaving it unresolved
+    # turned each element into an opaque scalar that could not be indexed.
+    for receiver in sorted(array_names):
+        for _name, surface in libraries.items():
+            for func in surface.functions:
+                if func.declaration_only or not func.params:
+                    continue
+                if not (func.params[0].split() or [""])[0].endswith("]"):
+                    continue
+                body = _rewrite_outside_strings(
+                    body,
+                    re.compile(rf"\b{re.escape(receiver)}\s*\.\s*"
+                               rf"{re.escape(func.name)}\s*\("),
+                    f"{func.name}({receiver}, ")
     for name, surface in libraries.items():
         if name in own_names:
             continue
         defined = {func.name for func in surface.functions
                    if not func.declaration_only and func.name not in own_names}
         for function in sorted(defined):
-            body = re.sub(rf"\b{re.escape(name)}\s*\.\s*{re.escape(function)}\s*\(",
-                          f"{function}(", body)
+            # String-safe: ``require(ok, "Math.mul failed")`` is not a call.
+            body = _rewrite_outside_strings(
+                body,
+                re.compile(rf"\b{re.escape(name)}\s*\.\s*"
+                           rf"{re.escape(function)}\s*\("),
+                f"{function}(")
+    body = _rewrite_parenthesised_extension(body, libraries, types,
+                                             own_names, preferred)
+    return _rewrite_identifier_extension(body, libraries, types,
+                                         own_names, preferred)
+
+
+def _rewrite_parenthesised_extension(body: str, libraries: dict,
+                                     types: Optional[dict],
+                                     own_names: frozenset = frozenset(),
+                                     preferred: frozenset = frozenset()) -> str:
     out, cursor = [], 0
     while True:
         match = _EXTENSION_CALL_RE.search(body, cursor)
@@ -3789,12 +4826,136 @@ def normalise_extension_calls(body: str, libraries: dict,
             out.append(body[cursor:match.end()])
             cursor = match.end()
             continue
-        owners = [name for name, surface in libraries.items()
-                  if any(f.name == match.group("name") for f in surface.functions)]
-        if len(owners) != 1:
+        owner = (_library_owner(libraries, match.group("name"), preferred)
+                 if match.group("name") not in _NATIVE_MEMBERS else None)
+        close = _match_paren(body, match.end() - 1)
+        if close < 0:
             out.append(body[cursor:match.end()])
             cursor = match.end()
             continue
+        args = body[match.end():close].strip()
+        call_args = [f"({match.group('inner')})"] + (
+            list(_split_args(args)) if args else [])
+        if owner is None:
+            # A method on a *value expression* has no other meaning, so the
+            # bare helper call is the honest spelling: unresolved if the tree
+            # cannot pick the library, merged if it can.
+            helper = (None if match.group("name") in own_names
+                      else match.group("name"))
+        else:
+            helper = _helper_call_name(owner, match.group("name"), call_args,
+                                       types)
+        if helper is None:
+            out.append(body[cursor:match.end()])
+            cursor = match.end()
+            continue
+        # A library's internal function is *inlined* at the call site, so the
+        # model sees a bare helper call -- exactly what ``using Lib for T``
+        # means -- and ``_merge_library_helpers`` supplies the body.
+        call = f"{helper}(({match.group('inner')})"
+        call += f", {args})" if args else ")"
+        out.append(body[cursor:match.start()])
+        out.append(call)
+        cursor = close + 1
+    out.append(body[cursor:])
+    return "".join(out)
+
+
+_SAFE_ERC20_POSITIONAL_RE = re.compile(
+    r"(?P<recv>[A-Za-z_][\w.]*(?:\s*\([^()]*\))?)\s*\.\s*"
+    r"(?P<op>safeTransferFrom|safeTransfer|forceApprove|safeApprove)\s*\(")
+
+_ERC20_CORE_OPS = frozenset({"transfer", "transferFrom"})
+
+#: The canonical ERC20 interface names. SafeERC20 is ``using SafeERC20 for
+#: IERC20``; when the interface lives in a vendored dependency the hygiene
+#: loader skips, only these standard names are assumed to be a token. A name
+#: that hints at an NFT is never treated as one.
+_CANONICAL_TOKEN_TYPES = frozenset({
+    "IERC20", "ERC20", "IERC20Metadata", "ERC20Metadata", "IERC20Permit"})
+_NFT_TYPE_HINT = re.compile(r"(?i)(721|1155|nft|erc721|erc1155)")
+
+
+def _declared_type_is_token(type_name: str, contracts: dict) -> bool:
+    """Whether a declared type is an ERC-20 (core ops, no ``safeTransferFrom``).
+
+    An ERC721 declares ``safeTransferFrom(from, to, tokenId)`` itself, so it is
+    excluded; a token declares the ERC-20 core and leaves the ``safe*`` wrappers
+    to SafeERC20. The two take the same argument count, so only the receiver's
+    declared type tells them apart.
+    """
+    surface = contracts.get(type_name)
+    if surface is None:
+        return False
+    seen: set[str] = set()
+    stack = [surface]
+    names: set[str] = set()
+    declares_safe = False
+    while stack:
+        current = stack.pop()
+        if current.name in seen:
+            continue
+        seen.add(current.name)
+        for func in getattr(current, "functions", ()):
+            names.add(func.name)
+            if func.name == "safeTransferFrom":
+                declares_safe = True
+        for base in getattr(current, "bases", ()):
+            base_surface = contracts.get(base)
+            if base_surface is not None:
+                stack.append(base_surface)
+    return bool(_ERC20_CORE_OPS <= names) and not declares_safe
+
+
+def _safe_erc20_token(type_name: str, contracts: dict) -> bool:
+    """Whether a receiver's declared type is a token SafeERC20 may wrap.
+
+    A type in the tree is judged by its declarations. A type the tree does not
+    carry -- a dependency interface the hygiene loader skipped -- is assumed to
+    be a token only for a canonical ERC20 name; an NFT-named type is never
+    rewritten, so ``IERC721(...).safeTransferFrom`` keeps its own method.
+    """
+    name = (type_name or "").strip()
+    if not name or _NFT_TYPE_HINT.search(name):
+        return False
+    if name in contracts:
+        return _declared_type_is_token(name, contracts)
+    return name in _CANONICAL_TOKEN_TYPES
+
+
+def _resolve_token_type(expr: str, contract, contracts: dict,
+                        params: Optional[dict[str, str]]) -> str:
+    """The declared type of an expression, unwrapping a cast."""
+    from .callgraph import _split_cast, declared_receiver_type
+    expr = (expr or "").strip()
+    cast_type, inner = _split_cast(expr)
+    if inner:
+        return cast_type
+    return declared_receiver_type(expr, contract, contracts, params)
+
+
+def normalise_safe_erc20_positional(body: str, contract, contracts: dict,
+                                    params: Optional[dict[str, str]] = None
+                                    ) -> str:
+    """``token.safeTransferFrom(a, b, c)`` -> ``token.transferFrom(a, b, c)``.
+
+    SafeERC20 is ``using SafeERC20 for IERC20``: ``token.safeTransferFrom`` is
+    the library wrapper over ``token.transferFrom``, and ``safeApprove`` /
+    ``forceApprove`` over ``approve``. The rewrite is applied only
+    when the receiver's declared type is a token, so an ERC721's real
+    ``safeTransferFrom(from, to, tokenId)`` -- the same three arguments -- keeps
+    its own method. A named-argument call is left for the named-argument
+    normaliser, and a type absent from the tree is rewritten only for a
+    canonical ERC20 name.
+    """
+    if not any(name in body for name in _SAFE_ERC20_ALIAS):
+        return body
+    out, cursor = [], 0
+    while True:
+        match = _SAFE_ERC20_POSITIONAL_RE.search(body, cursor)
+        if match is None:
+            break
+        recv, op = match.group("recv"), match.group("op")
         depth, close = 0, -1
         for i in range(match.end() - 1, len(body)):
             if body[i] == "(":
@@ -3808,16 +4969,166 @@ def normalise_extension_calls(body: str, libraries: dict,
             out.append(body[cursor:match.end()])
             cursor = match.end()
             continue
+        args_text = body[match.end():close]
+        target = _SAFE_ERC20_ALIAS[op][0]
+        wanted = len(_SAFE_ERC20_ALIAS[op][1])
+        declared = _resolve_token_type(recv, contract, contracts, params)
+        named = args_text.lstrip().startswith("{")
+        args = _split_args(args_text)
+        if named:
+            out.append(body[cursor:match.end()])
+            cursor = match.end()
+        elif declared and _safe_erc20_token(declared, contracts) and len(args) == wanted:
+            # ``token.safeTransferFrom(...)`` -> ``token.transferFrom(...)``
+            out.append(body[cursor:match.start()])
+            out.append(f"{recv}.{target}(")
+            cursor = match.end()
+        elif len(args) == wanted + 1 and not (
+                declared and _safe_erc20_token(declared, contracts)):
+            # ``Lib.safeTransferFrom(token, a, b, c)`` -> ``token.transferFrom(a, b, c)``.
+            # The wrapper's first argument is the token; the receiver is a
+            # utility library, not a token (else the branch above caught it).
+            first = args[0].strip()
+            first_type = _resolve_token_type(first, contract, contracts, params)
+            recv_is_library = (
+                recv in contracts
+                and getattr(contracts[recv], "kind", "") == "library")
+            if recv_is_library or (
+                    first_type and _safe_erc20_token(first_type, contracts)):
+                rest = ", ".join(arg.strip() for arg in args[1:])
+                out.append(body[cursor:match.start()])
+                out.append(f"{first}.{target}({rest})")
+                cursor = close + 1
+                continue
+            out.append(body[cursor:match.end()])
+            cursor = match.end()
+        else:
+            out.append(body[cursor:match.end()])
+            cursor = match.end()
+    if out:
+        out.append(body[cursor:])
+        body = "".join(out)
+    # ``_normalise_library_calls`` strips ``TokenUtils.``, leaving the wrapper's
+    # bare spelling ``safeTransferFrom(token, a, b, c)``, which has no receiver
+    # for the pattern above to anchor on.
+    return _rewrite_bare_safe_erc20(body, contract, contracts, params)
+
+#: ``value.min(x)`` where ``value`` is a declared elementary type.
+_IDENTIFIER_EXTENSION_RE = re.compile(
+    r"(?<![A-Za-z0-9_.$])(?P<recv>[A-Za-z_]\w*)\s*\.\s*(?P<name>[A-Za-z_]\w*)\s*\(")
+#: A declared *elementary value* type. A contract or interface type is
+#: address-shaped for overload matching (``_type_family``), but it is not a
+#: value: ``ADDRESSES_PROVIDER.getPool()`` is a real external call and must
+#: never be read as a ``using Lib for T`` extension.
+_ELEMENTARY_VALUE_RE = re.compile(
+    r"(?:u?int\d*|bool|bytes\d*|string|address|payable|byte|u?fixed\d*x\d*)")
+
+
+def _is_elementary_value(typ: str) -> bool:
+    base = " ".join(w for w in typ.strip().split("[")[0].split()
+                    if w not in _LOCATION_WORDS)
+    return bool(base) and bool(_ELEMENTARY_VALUE_RE.fullmatch(base))
+#: Built-in members of ``address``: never a library extension, whatever a
+#: library happens to name.
+_NATIVE_MEMBERS = frozenset({"transfer", "send", "call", "delegatecall",
+                             "staticcall", "balance", "code", "codehash"})
+
+
+def _rewrite_identifier_extension(body: str, libraries: dict,
+                                  types: Optional[dict],
+                                  own_names: frozenset = frozenset(),
+                                  preferred: frozenset = frozenset()) -> str:
+    if not types:
+        return body
+    out, cursor = [], 0
+    for match in _IDENTIFIER_EXTENSION_RE.finditer(body):
+        if match.start() < cursor:
+            continue
+        recv = match.group("recv")
+        if not _is_elementary_value(types.get(recv, "")):
+            continue
+        if match.group("name") in _NATIVE_MEMBERS:
+            continue
+        owner = _library_owner(libraries, match.group("name"), preferred)
+        if recv == getattr(owner, "name", None):
+            continue
+        close = _match_paren(body, match.end() - 1)
+        if close < 0:
+            continue
         args = body[match.end():close].strip()
-        # A library's internal function is *inlined* at the call site, so the
-        # model sees a bare helper call -- exactly what ``using Lib for T``
-        # means -- and ``_merge_library_helpers`` supplies the body.
-        call = f"{match.group('name')}(({match.group('inner')})"
+        call_args = [recv] + (list(_split_args(args)) if args else [])
+        if owner is None:
+            # A method on an elementary value is a ``using Lib for T``
+            # extension; with no single library the bare helper call is the
+            # honest spelling -- unresolved, never a call on a number.
+            helper = (None if match.group("name") in own_names
+                      else match.group("name"))
+        else:
+            helper = _helper_call_name(owner, match.group("name"), call_args,
+                                       types)
+        if helper is None:
+            continue
+        call = f"{helper}({recv}"
         call += f", {args})" if args else ")"
         out.append(body[cursor:match.start()])
         out.append(call)
         cursor = close + 1
+    if not out:
+        return body
     out.append(body[cursor:])
+    return "".join(out)
+
+
+_SAFE_ERC20_BARE_RE = re.compile(
+    r"(?<![\w.])(?P<op>safeTransferFrom|safeTransfer|forceApprove|safeApprove)\s*\(")
+
+
+def _rewrite_bare_safe_erc20(text: str, contract, contracts: dict,
+                             params: Optional[dict[str, str]]) -> str:
+    """``safeTransferFrom(token, a, b, c)`` -> ``token.transferFrom(a, b, c)``.
+
+    ``_normalise_library_calls`` strips the ``Lib.`` prefix, so the SafeERC20
+    library wrapper (``TokenUtils.safeTransferFrom(token, ...)``) becomes a bare
+    call whose first argument is the token. Rewrite only when the argument count
+    is the wrapper's -- one more than the token method -- and the first argument
+    is an address or a token, so a contract's own ``safeTransferFrom`` (an
+    ERC721 takes ``wanted`` arguments, not ``wanted + 1``) is untouched.
+    """
+    out, cursor = [], 0
+    while True:
+        match = _SAFE_ERC20_BARE_RE.search(text, cursor)
+        if match is None:
+            break
+        op = match.group("op")
+        target = _SAFE_ERC20_ALIAS[op][0]
+        wanted = len(_SAFE_ERC20_ALIAS[op][1])
+        depth, close = 0, -1
+        for i in range(match.end() - 1, len(text)):
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    close = i
+                    break
+        if close < 0:
+            out.append(text[cursor:match.end()])
+            cursor = match.end()
+            continue
+        args = _split_args(text[match.end():close])
+        if len(args) == wanted + 1:
+            first = args[0].strip()
+            first_type = _resolve_token_type(first, contract, contracts, params)
+            if first_type and (first_type == "address"
+                               or _safe_erc20_token(first_type, contracts)):
+                rest = ", ".join(arg.strip() for arg in args[1:])
+                out.append(text[cursor:match.start()])
+                out.append(f"{first}.{target}({rest})")
+                cursor = close + 1
+                continue
+        out.append(text[cursor:match.end()])
+        cursor = match.end()
+    out.append(text[cursor:])
     return "".join(out)
 
 
@@ -4028,6 +5339,74 @@ def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
     return tuple(exprs), "conditional return"
 
 
+def _singleton_array_returns(
+        body: str, returns: tuple[str, ...]) -> Optional[tuple[tuple, ...]]:
+    """``[element]`` for each return of a pure assembly singleton-array helper.
+
+    OZ v5 builds a one-element array in inline assembly -- ``mstore(ptr, 1)``
+    writes the length, ``mstore(add(ptr, 0x20), element)`` the element. The
+    model cannot run that memory code, but the *value* is readable from the
+    instruction, and a block with no stateful opcode is pure, so the helper
+    returns exactly the singleton of that element. Without this a batch
+    transfer's ``ids`` stayed an opaque scalar and ``ids.length`` refused the
+    whole function at execution time -- a modelled operation that could only
+    revert, which reads as a clean target.
+    """
+    if not returns or not all(
+            (decl.split() or [""])[0].endswith("]") for decl in returns):
+        return None
+    text = _strip_comments(body).strip()
+    match = re.fullmatch(r"assembly\s*(?:\([^)]*\))?\s*\{(.*)\}", text, re.S)
+    if match is None or _ASSEMBLY_STATEFUL_RE.search(match.group(1)):
+        return None
+    exprs: list[tuple] = []
+    for name in returns:
+        var = _param_name(name)
+        length = re.search(rf"mstore\s*\(\s*{re.escape(var)}\s*,\s*1\s*\)",
+                           match.group(1))
+        element = re.search(
+            rf"mstore\s*\(\s*add\s*\(\s*{re.escape(var)}\s*,\s*0x20\s*\)"
+            rf"\s*,\s*([^,)]+?)\s*\)", match.group(1))
+        if length is None or element is None:
+            return None
+        try:
+            exprs.append(("array", (parse_expression(element.group(1)),)))
+        except ValueError:
+            return None
+    return tuple(exprs)
+
+
+#: ``res := mload(add(add(arr, 0x20), mul(0x20, pos)))`` -- the memory layout
+#: of a Solidity array is ``[length, e0, e1, ...]``, so this reads ``arr[pos]``.
+_MEMORY_ARRAY_READ_RE = re.compile(
+    r"(?P<ret>[A-Za-z_]\w*)\s*:=\s*mload\s*\(\s*add\s*\(\s*add\s*\(\s*"
+    r"(?P<arr>[A-Za-z_]\w*)\s*,\s*0x20\s*\)\s*,\s*mul\s*\(\s*"
+    r"(?:0x20\s*,\s*(?P<pos_a>[A-Za-z_]\w*)|(?P<pos_b>[A-Za-z_]\w*)\s*,\s*0x20)"
+    r"\s*\)\s*\)\s*\)")
+
+
+def _memory_array_read_returns(
+        body: str, returns: tuple[str, ...]) -> Optional[tuple[tuple, ...]]:
+    """``arr[pos]`` for a pure assembly helper that reads one memory element.
+
+    OZ's ``Arrays.unsafeMemoryAccess`` is exactly this, and ERC1155 reads every
+    ``ids``/``values`` element through it. The model cannot run the load, but
+    the offset arithmetic is the declared memory layout, so the value is the
+    element -- not an opaque that cannot be indexed.
+    """
+    if len(returns) != 1:
+        return None
+    text = _strip_comments(body).strip()
+    match = re.fullmatch(r"assembly\s*(?:\([^)]*\))?\s*\{(.*)\}", text, re.S)
+    if match is None or _ASSEMBLY_STATEFUL_RE.search(match.group(1)):
+        return None
+    read = _MEMORY_ARRAY_READ_RE.search(match.group(1))
+    if read is None or read.group("ret") != _param_name(returns[0]):
+        return None
+    position = read.group("pos_a") or read.group("pos_b")
+    return (("index", ("id", read.group("arr")), ("id", position)),)
+
+
 def _return_expression(body: str) -> tuple[Optional[tuple], str]:
     """Backward-compatible single-value view of :func:`_return_expressions`."""
     exprs, text = _return_expressions(body)
@@ -4055,6 +5434,10 @@ def _unknown_refs(node: tuple, scope: frozenset[str]) -> set[str]:
     if kind in ("num", "sender", "opaque", "str"):
         return set()
     if kind == "member":
+        if node[2] == "selector":
+            # ``BaseIRM.computeInterestRate.selector`` is a compile-time
+            # constant: the name before it is a type, not a storage read.
+            return set()
         base = node[1]
         if base[0] == "id" and base[1] in _ENV_BASES:
             return set()
@@ -4137,26 +5520,26 @@ def _struct_param_spec(structs: Optional[dict], type_name: str, prefix: str,
     if not fields or depth > 4:
         return None
     spec: list[tuple] = []
-    for field, ftype in fields:
-        synthetic = f"{prefix}_{field}"
+    for fname, ftype in fields:
+        synthetic = f"{prefix}_{fname}"
         if ftype.endswith("[]"):
             return None
         if (structs or {}).get(ftype):
             nested = _struct_param_spec(structs, ftype, synthetic, decls, depth + 1)
             if nested is None:
                 return None
-            spec.append((field, nested))
+            spec.append((fname, nested))
         else:
             decls.append(f"{ftype} {synthetic}")
-            spec.append((field, synthetic))
+            spec.append((fname, synthetic))
     return tuple(spec)
 
 
 def _materialise_struct(spec: tuple, params: dict) -> dict:
     """Rebuild a struct value from the per-field inputs the certifier bound."""
     out: dict = {}
-    for field, value in spec:
-        out[field] = (_materialise_struct(value, params)
+    for fname, value in spec:
+        out[fname] = (_materialise_struct(value, params)
                       if isinstance(value, tuple) else params.get(value, 0))
     return out
 
@@ -4184,6 +5567,7 @@ def interpret(func: FunctionSurface, owner_var: str,
     aliases: dict[str, str] = {}
 
     body = func.body
+    body = _opaque_type_members(body, opaques)
     body = _opaque_abi_decode(
         body, opaques, frozenset(structs or ()))
     func = replace(func, body=body)
@@ -4242,17 +5626,43 @@ def interpret(func: FunctionSurface, owner_var: str,
                          local_types=local_types, aliases=aliases,
                          state_names=state_names, internal_names=internal_names,
                          bare_call_names=bare_call_names)
-        elif mod.startswith("only"):
-            # A role modifier with no body to read: model it as the owner guard
-            # it almost always is, and name the assumption.
+        elif mod.startswith("only") and (state_names is None
+                                          or owner_var in state_names):
+            # A bodyless ``only*`` modifier and a declared owner slot: model it
+            # as the owner guard it almost always is, and name the assumption.
             guards.append(("bin", "==", ("sender",), ("id", owner_var)))
             guard_text.append(f"{mod} -> msg.sender == {owner_var}")
+        elif mod.startswith("only"):
+            # A role modifier whose body is not in the tree (``onlyRole`` from
+            # an unvendored OpenZeppelin) and no owner slot to guard on.
+            # Inventing an ``owner`` identifier made every such function read as
+            # "unknown identifier(s) owner"; the truthful record is the gap.
+            unmodelled.append(
+                f"guard: role modifier `{mod}` is not declared in the tree "
+                "(vendor the dependency, or install node_modules, for its body)")
 
-    _parse_block(func.body, None, guards, guard_text, effects, calls, ordered,
+    # A body that is one assembly block *is* the return computation: parsing it
+    # as statements would refuse the assembly and lose a value the model can
+    # read exactly.
+    assembly_return: Optional[tuple[tuple, ...]] = None
+    assembly_note = ""
+    if func.returns:
+        assembly_return = _singleton_array_returns(func.body, tuple(func.returns))
+        if assembly_return is not None:
+            assembly_note = "singleton array from assembly"
+        else:
+            assembly_return = _memory_array_read_returns(
+                func.body, tuple(func.returns))
+            if assembly_return is not None:
+                assembly_note = "memory array element from assembly"
+    _parse_block(func.body if assembly_return is None else "", None, guards,
+                 guard_text, effects, calls, ordered,
                  unmodelled, allow_locals=not func.state_changing, opaques=opaques,
                  structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_call_names)
 
     return_exprs, return_text = _return_expressions(func.body)
+    if not return_exprs and assembly_return is not None:
+        return_exprs, return_text = assembly_return, assembly_note
     if not return_exprs and func.returns:
         names = tuple(_param_name(value) for value in func.returns)
         if all(names):
@@ -4273,11 +5683,27 @@ def interpret(func: FunctionSurface, owner_var: str,
             [*(_param_name(p) for p in func.params),
              *(_param_name(r) for r in func.returns),
              *local_types, *aliases, *state_names, *internal_names,
-             *assigned, *(bare_call_names or ())]
+             *assigned, *(bare_call_names or ()), *opaques]
         )
         problems = _audit_refs((effects, guards, calls), scope)
         if problems:
             unmodelled.extend(problems)
+
+    # A named return variable is in scope for the whole body, and Solidity
+    # zero-initialises it. Without it the body cannot read the value it fills
+    # (Euler's ``loadAssetCache`` passes its ``assetCache`` to a helper).
+    for decl in func.returns:
+        parts = decl.split()
+        if len(parts) < 2:
+            continue
+        local_types.setdefault(parts[-1], decl)
+    # A ``storage`` local is an alias for a state slot, not a value struct: if
+    # it did not resolve to the seeded mapping there is nowhere to write, and
+    # inventing a fresh one would report a write the state never took.
+    local_structs = tuple(
+        name for name, decl in local_types.items()
+        if decl and decl.split()[0] in (structs or {})
+        and "storage" not in decl.split())
 
     return OpModel(
         name=func.name,
@@ -4301,6 +5727,7 @@ def interpret(func: FunctionSurface, owner_var: str,
         opaques=tuple(opaques),
         opaque_domains=tuple(opaques.items()),
         locals=tuple(local_types),
+        local_structs=local_structs,
         bounded_params=bounded,
     )
 
@@ -4393,6 +5820,21 @@ def apply_seed(state: dict, seed: dict) -> None:
             state[key] = copy.deepcopy(value)
 
 
+def _restore_in_place(target: dict, snapshot: dict) -> None:
+    """Roll ``target`` back to ``snapshot``, keeping the identity of every
+    mapping present in both, so a storage pointer bound before the rollback
+    still aliases the state it was bound to."""
+    for key in list(target):
+        if key not in snapshot:
+            del target[key]
+    for key, value in snapshot.items():
+        current = target.get(key)
+        if isinstance(current, dict) and isinstance(value, dict):
+            _restore_in_place(current, value)
+        else:
+            target[key] = copy.deepcopy(value)
+
+
 class SynthesizedTarget(Target, PureState):
     """A Target whose operations are a contract's own external functions."""
 
@@ -4400,18 +5842,32 @@ class SynthesizedTarget(Target, PureState):
                  invariants: tuple[InvariantSpec, ...], owner_var: str,
                  mappings: tuple[str, ...], scalars: tuple[str, ...],
                  helpers: tuple[OpModel, ...] = (),
+                 super_helpers: tuple[OpModel, ...] = (),
+                 hooks: frozenset[str] = frozenset(),
                  no_effect: frozenset[str] = frozenset(),
                  wrap: bool = False,
                  stale_rate: Optional[tuple[str, tuple, str]] = None,
+                 share_issuance: Optional[tuple[str, tuple[str, ...]]] = None,
                  array_vars: tuple[tuple[str, str], ...] = (),
                  array_length: int = 2) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
+        #: Why the last attempted operation could not apply, innermost first.
+        #: The clean-search report names it instead of a generic refusal.
+        self.last_failure: Optional[str] = None
         #: Internal/private helpers, resolvable as inlined calls but never
         #: offered to the certifier as operations of their own.
         self._helpers = {m.name: m for m in helpers}
         self._callables = {**self._helpers, **self._op_models}
+        #: Base-chain models, keyed ``super.<name>`` so the recursion guard
+        #: never confuses an override with the definition it shadows.
+        self._super_helpers = {
+            m.name[len("super."):] if m.name.startswith("super.") else m.name: m
+            for m in super_helpers}
+        #: ``internal virtual`` declarations with no body. The call is assumed
+        #: to have no effect; the report says so.
+        self._hooks = frozenset(hooks)
         #: Helpers proven to write none of this contract's state: a call is a no-op.
         self._no_effect = no_effect
         self._invariants = invariants
@@ -4427,6 +5883,7 @@ class SynthesizedTarget(Target, PureState):
         #: the end of an operation that *reads* the cached rate, so a settlement
         #: that refreshes it first (``stored = live(); use(stored)``) is clean.
         self._stale_rate = stale_rate
+        self._share_issuance = share_issuance
         #: A declared initial deployment state, merged on every reset.
         self.seed: dict = {}
         #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
@@ -4465,6 +5922,8 @@ class SynthesizedTarget(Target, PureState):
             state[_ETHER_FLOW] = {}
         if self._stale_rate:
             state["__stale_rate__"] = 0
+        if self._share_issuance:
+            state["__zero_shares__"] = 0
         if self.seed:
             apply_seed(state, self.seed)
         return state
@@ -4517,6 +5976,13 @@ class SynthesizedTarget(Target, PureState):
         base = min(pool)
         return [v for v in (base // 1000, base // 100, base // 10) if v > 2]
 
+    def state_changing_ops(self) -> frozenset[str]:
+        """The modelled operations whose mutability allows a state write."""
+        return frozenset(
+            name for name, model in self._op_models.items()
+            if model is not None and model.modelled
+            and model.mutability not in ("view", "pure"))
+
     def ops(self) -> list[OpSpec]:
         specs: list[OpSpec] = []
         scales = self._rate_scales()
@@ -4545,6 +6011,25 @@ class SynthesizedTarget(Target, PureState):
 
     def op_model(self, name: str) -> Optional[OpModel]:
         return self._op_models.get(name)
+
+    def with_guard(self, op: str, guard: tuple, text: str = "") -> "SynthesizedTarget":
+        """A copy of this target whose ``op`` requires ``guard`` first.
+
+        The minimal control a certificate implies: the witness must still break
+        this target and must not break the copy. It changes the model, never the
+        source -- a source-level control is ``blackheart/control.py``'s job.
+        """
+        import copy as _copy
+
+        clone = _copy.deepcopy(self)
+        model = clone._op_models.get(op)
+        if model is None:
+            raise KeyError(op)
+        patched = replace(model, guards=tuple(model.guards) + (guard,),
+                          guard_text=tuple(model.guard_text) + (text,))
+        clone._op_models[op] = patched
+        clone._callables[op] = patched
+        return clone
 
     def fresh_instance(self) -> "SynthesizedTarget":
         """A new target with the same surface and no shared mutable state.
@@ -4591,7 +6076,8 @@ class SynthesizedTarget(Target, PureState):
                       params: dict[str, Any], *,
                       on_call: Optional[Any] = None,
                       on_view: Optional[Any] = None,
-                      _stack: Optional[set[str]] = None) -> bool:
+                      _stack: Optional[set[str]] = None,
+                      frame_out: Optional[dict] = None) -> bool:
         """Apply guards and source-ordered effects, delegating calls.
 
         ``on_call(call, caller_state)`` handles an external call; an internal
@@ -4619,15 +6105,20 @@ class SynthesizedTarget(Target, PureState):
         snapshot = copy.deepcopy(state)
 
         def fail() -> bool:
-            state.clear()
-            state.update(snapshot)
+            # Restore in place. Replacing the whole mapping would orphan every
+            # storage pointer a helper already returned (Euler binds
+            # ``assetStorage`` once and writes through it), so a rolled-back
+            # helper would silently redirect later writes into a dead copy.
+            _restore_in_place(state, snapshot)
             return False
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
                "all_helpers": self._callables, "target": self,
                "on_view": on_view, "wrap": self._wrap, "legacy": self._wrap,
                # Declared locals live in the frame: a call's return assigned to
                # one must not be written to the contract's state.
-               "locals": {name: 0 for name in model.locals},
+               "locals": {name: ({} if name in model.local_structs else 0)
+                          for name in model.locals},
+               "struct_locals": frozenset(model.local_structs),
                # The frame's bindings, so a call handler can resolve a receiver
                # that is a parameter (`_pay(address to)` calls `to`).
                "params": params}
@@ -4645,16 +6136,49 @@ class SynthesizedTarget(Target, PureState):
                     passed = bool(_eval(guard, state, actor, params, ctx))
                     self._record_guard(model.name, guard_index, passed)
                     if not passed:
+                        self.last_failure = (
+                            f"{model.name}: guard {guard_index} refused")
                         return fail()
-                except (ValueError, TypeError, KeyError):
+                except (ValueError, TypeError, KeyError) as exc:
+                    self.last_failure = (
+                        f"{model.name}: guard {guard_index} raised {exc!r}")
                     return fail()
             candidate = state
             items = model.ordered or (tuple(model.effects) + tuple(model.calls))
             for index, item in enumerate(items):
+                if isinstance(item, _Call) and item.receiver_expr is not None:
+                    try:
+                        resolved = _eval(item.receiver_expr, candidate, actor,
+                                         params, ctx)
+                    except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                        return fail()
+                    item = replace(item, receiver=resolved,
+                                   receiver_expr=None)
+                if (isinstance(item, _Call) and item.condition is not None
+                        and (item.branch_value
+                             or self._is_conditional_revert(item))):
+                    # ``if (!success) revert FailedCall();`` only aborts on the
+                    # branch. Dispatching the revert unconditionally made every
+                    # caller of ``Address.verifyCallResult`` refuse on the
+                    # success path too. Only a revert-only callee is gated here:
+                    # any other conditional call stays an over-approximation
+                    # (its effect is explored whether or not the branch runs).
+                    try:
+                        passed = bool(_eval(item.condition, candidate, actor,
+                                            params, ctx))
+                    except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                        return fail()
+                    self._record_branch(model.name, index, passed)
+                    if not passed:
+                        continue
                 if isinstance(item, _Call):
-                    if item.receiver == "":
+                    if item.receiver in ("", "super"):
                         if not self._apply_internal(candidate, item, actor, params,
                                                     ctx, on_call, on_view, stack):
+                            if self.last_failure is None:
+                                self.last_failure = (
+                                    f"{model.name}: step {index} call {item.op} "
+                                    "could not be modelled")
                             return fail()
                     elif on_call is not None:
                         result = on_call(item, candidate, ctx)
@@ -4727,6 +6251,20 @@ class SynthesizedTarget(Target, PureState):
                         # An unlinked getter's return is a bounded input.
                         ctx.setdefault("locals", {})[item.assign_to] = _eval(
                             item.assign_fallback, candidate, actor, params, ctx)
+                    elif item.assign_fallbacks:
+                        # An unlinked call's tuple result is a bounded input per
+                        # target: ``(bool ok, bytes memory data) = t.staticcall``
+                        # binds both, so the guard that reads them stays reachable.
+                        locals_ = ctx.setdefault("locals", {})
+                        try:
+                            values = tuple(
+                                _eval(fb, candidate, actor, params, ctx) if fb else 0
+                                for fb in item.assign_fallbacks)
+                        except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                            return fail()
+                        for target, value in zip(item.assign_targets, values):
+                            if target:
+                                locals_[target] = value
                     elif item.require_return:
                         # An external call with no link is unmodelled: never
                         # treat an unknown outcome as success.
@@ -4742,13 +6280,31 @@ class SynthesizedTarget(Target, PureState):
                     if item.kind == "halt":
                         break
                     if item.kind == "revert":
+                        self.last_failure = f"{model.name}: step {index} reverts"
                         return fail()
                     self._apply(candidate, item, actor, params, ctx)
-                except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+                    self.last_failure = (
+                        f"{model.name}: step {index} "
+                        f"{getattr(item, 'kind', '')} {getattr(item, 'target', '')} "
+                        f"raised {exc!r}")
                     return fail()
+            if frame_out is not None:
+                # The callee's final locals hold its return variables; without
+                # them a helper that returns a local (Euler's ``dirty``) has no
+                # value the caller can read.
+                frame_out.update(ctx.get("locals") or {})
             return True
         finally:
             stack.discard(model.name)
+
+    def _is_conditional_revert(self, item: "_Call") -> bool:
+        """Whether the callee does nothing but revert."""
+        callee = (self._super_helpers.get(item.op)
+                  if item.receiver == "super" else self._callables.get(item.op))
+        return bool(callee is not None and callee.modelled and not callee.calls
+                    and callee.effects
+                    and all(effect.kind == "revert" for effect in callee.effects))
 
     def _pay_native(self, item: "_Call", candidate: dict, actor: str,
                     params: dict, ctx: dict) -> bool:
@@ -4782,8 +6338,11 @@ class SynthesizedTarget(Target, PureState):
     def _apply_internal(self, state: dict, call: _Call, actor: str,
                         params: dict, ctx: dict, on_call: Optional[Any],
                         on_view: Optional[Any], stack: set[str]) -> bool:
-        model = self._callables.get(call.op)
+        model = (self._super_helpers.get(call.op)
+                 if call.receiver == "super" else self._callables.get(call.op))
         if model is None or not model.modelled:
+            if call.op in self._hooks:
+                return True
             if call.op in self._no_effect:
                 return True
             # An unmodelled helper with no state effects is a pure unknown:
@@ -4824,10 +6383,11 @@ class SynthesizedTarget(Target, PureState):
                     bound[plain] = params[key]
         if "__reenter__" in params:
             bound["__reenter__"] = params["__reenter__"]
+        frame: dict = {}
         if model.effects or model.calls:
             if not self.apply_ordered(state, model, actor, bound,
                                       on_call=on_call, on_view=on_view,
-                                      _stack=stack):
+                                      _stack=stack, frame_out=frame):
                 # A view/pure helper cannot change state; if it cannot run,
                 # its return is a bounded input, never an assumed success.
                 if model.mutability not in ("view", "pure", "constant"):
@@ -4853,7 +6413,8 @@ class SynthesizedTarget(Target, PureState):
                 # A helper's returns are evaluated in its own frame: the
                 # caller's zero-initialised locals must not shadow them.
                 values = _eval_function_values(
-                    model, state, actor, bound, {**ctx, "locals": {}})
+                    model, state, actor, {**bound, **frame},
+                    {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 if not call.assign_fallbacks:
                     return False
@@ -4878,7 +6439,8 @@ class SynthesizedTarget(Target, PureState):
         if call.assign_to:
             try:
                 value = _eval_function(
-                    model, state, actor, bound, {**ctx, "locals": {}})
+                    model, state, actor, {**bound, **frame},
+                    {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 if call.assign_fallback is None:
                     return False
@@ -4893,7 +6455,8 @@ class SynthesizedTarget(Target, PureState):
         elif call.assign_lvalue is not None:
             try:
                 value = _eval_function(
-                    model, state, actor, bound, {**ctx, "locals": {}})
+                    model, state, actor, {**bound, **frame},
+                    {**ctx, "locals": {}})
                 self._write_lvalue(state, call.assign_lvalue, value, actor, bound, ctx)
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 return False
@@ -4907,8 +6470,15 @@ class SynthesizedTarget(Target, PureState):
     def view_call_values(self, state: dict, name: str, actor: str,
                          args: tuple[Any, ...], *,
                          on_view: Optional[Any] = None,
-                         frame: Optional[dict] = None) -> tuple[Any, ...]:
-        """Evaluate every modelled return value against ``state``."""
+                         frame: Optional[dict] = None,
+                         check_guards: bool = True) -> tuple[Any, ...]:
+        """Evaluate every modelled return value against ``state``.
+
+        ``check_guards`` is off when the caller already applied the model: a
+        state-changing callee's guard was enforced before its writes, and
+        re-reading it afterwards (``transfer`` after the balance moved) would
+        refuse a call that succeeded.
+        """
         model = self._op_models.get(name)
         if model is None:
             # A public state variable is an implicit getter: a scalar returns
@@ -4932,7 +6502,8 @@ class SynthesizedTarget(Target, PureState):
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
                "on_view": on_view, "locals": {}, "wrap": self._wrap,
                "legacy": self._wrap, "params": bound}
-        return _eval_function_values(model, state, actor, bound, ctx)
+        return _eval_function_values(model, state, actor, bound, ctx,
+                                     check_guards=check_guards)
 
 
     def _record_branch(self, op: str, index: int, passed: bool) -> None:
@@ -4950,11 +6521,40 @@ class SynthesizedTarget(Target, PureState):
     def step(self, state: dict, op_name: str, actor: str,
              params: dict[str, Any]) -> bool:
         """Apply one operation; return whether it completed without reverting."""
+        supply_before: Optional[int] = None
+        if self._share_issuance and op_name in self._share_issuance[1]:
+            supply_before = int(state.get(self._share_issuance[0], 0) or 0)
         completed = self.apply_ordered(
             state, self._op_models.get(op_name), actor, params)
         if completed and self._stale_rate:
             self._note_stale_rate(state, op_name, actor, params)
+        if completed and supply_before is not None:
+            self._note_share_issuance(state, params, supply_before)
         return completed
+
+    def _note_share_issuance(self, state: dict, params: dict,
+                             supply_before: int) -> None:
+        """Flag a deposit that took a positive amount but issued no shares.
+
+        The ERC4626 inflation / "Unstoppable" shape: an inflated asset total makes
+        a small deposit round to 0 shares while the assets stay in the contract.
+        The guard that closes it is ``require(shares > 0)``.
+        """
+        supply = self._share_issuance[0]
+        took = False
+        for name, value in params.items():
+            if not _AMOUNT_PARAM_NAME.search(str(name)):
+                continue
+            try:
+                if int(value) > 0:
+                    took = True
+                    break
+            except (TypeError, ValueError):
+                continue
+        if not took:
+            return
+        if int(state.get(supply, 0) or 0) == supply_before:
+            state["__zero_shares__"] = 1
 
     def _note_stale_rate(self, state: dict, op_name: str, actor: str,
                          params: dict) -> None:
@@ -5156,11 +6756,22 @@ class SynthesizedTarget(Target, PureState):
         if effect.local or effect.target in locals_:
             root = locals_.get(effect.target)
             if not isinstance(root, dict):
+                if effect.target not in ctx.get("struct_locals", ()):
+                    # A storage pointer that did not resolve to a mapping (an
+                    # opaque the model could not bind) has nowhere to write.
+                    # Inventing a fresh mapping would report the write applied
+                    # while the state never moved -- a false clean.
+                    raise ValueError(
+                        f"storage alias {effect.target!r} did not resolve to a "
+                        "mapping")
                 root = {}
                 locals_[effect.target] = root
         else:
             root = state.get(effect.target)
             if not isinstance(root, dict):
+                if effect.target in state:
+                    raise ValueError(
+                        f"{effect.target!r} holds a value, not a mapping")
                 root = {}
                 state[effect.target] = root
         container = root
@@ -5297,28 +6908,29 @@ def _struct_index(contract: ContractSurface,
 def _state_shape(contract: ContractSurface) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Flatten struct fields and classify arrays/mappings, without guessing."""
     structs = dict(contract.structs)
+    mappings: list[str] = []
+    scalars: list[str] = []
     if not contract.state_types:
-        mappings = []
         for var in contract.state_vars:
             if any(re.search(rf"\b{re.escape(var)}\s*\[", f.body)
                    for f in contract.functions):
                 mappings.append(var)
-        return tuple(mappings), tuple(v for v in contract.state_vars if v not in mappings)
-    mappings: list[str] = []
-    scalars: list[str] = []
-    for var, typ in contract.state_types:
-        typ = typ.strip()
-        if typ.startswith("mapping") or typ.endswith("]"):
-            mappings.append(var)
-        elif typ in structs:
-            for fname, ftype in structs[typ]:
-                key = f"{var}.{fname}"
-                if ftype.startswith("mapping") or ftype.endswith("]"):
-                    mappings.append(key)
-                else:
-                    scalars.append(key)
-        else:
-            scalars.append(var)
+            else:
+                scalars.append(var)
+    else:
+        for var, typ in contract.state_types:
+            typ = typ.strip()
+            if typ.startswith("mapping") or typ.endswith("]"):
+                mappings.append(var)
+            elif typ in structs:
+                for fname, ftype in structs[typ]:
+                    key = f"{var}.{fname}"
+                    if ftype.startswith("mapping") or ftype.endswith("]"):
+                        mappings.append(key)
+                    else:
+                        scalars.append(key)
+            else:
+                scalars.append(var)
     return tuple(mappings), tuple(scalars)
 
 
@@ -5364,6 +6976,277 @@ def _mappings(contract: ContractSurface) -> tuple[str, ...]:
     return _state_shape(contract)[0]
 
 
+def _call_arities(text: str, name: str) -> set[int]:
+    """The argument counts every call site of ``name`` in ``text`` passes."""
+    out: set[int] = set()
+    for m in re.finditer(rf"\b{re.escape(name)}\s*\(", text):
+        start = m.end()
+        depth, i = 1, start
+        while i < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[i], 0)
+            i += 1
+        if depth:
+            return set()
+        out.add(len(_split_args(text[start:i - 1])))
+    return out
+
+
+
+
+_LOCATION_WORDS = frozenset({"memory", "storage", "calldata"})
+_ELEMENTARY_TYPE = re.compile(r"^(?:u?int\d*|bytes\d*|bytes|string|bool|address|payable)$")
+
+
+def _declared_type(decl: str) -> str:
+    """``uint256[] calldata arr_`` -> ``uint256[]``; ``address a_`` -> ``address``."""
+    words = [w for w in decl.split() if w not in _LOCATION_WORDS]
+    return " ".join(words[:-1]) if len(words) > 1 else ""
+
+
+def _overload_suffix(func) -> str:
+    """``to18(uint256,uint256)`` -> ``__uint256_uint256``.
+
+    An overloaded library helper is merged under a signature-suffixed name so a
+    contract that uses both spellings keeps both bodies; a plain name can only
+    ever name one of them.
+    """
+    parts = []
+    for param in func.params:
+        part = re.sub(r"\W+", "_", _declared_type(param)).strip("_") or "x"
+        parts.append(part)
+    return "__" + "_".join(parts)
+
+
+def _type_family(typ: str, structs: Optional[dict] = None) -> Optional[str]:
+    """The coarse family an argument must share with a parameter.
+
+    A contract, interface or enum reference is an address-shaped handle in an
+    expression, so it shares the ``address`` family. A struct does not: when the
+    tree's struct table is known, ``Exp`` and ``Double`` are different families,
+    because they are different values and an overload taking one is not an
+    overload taking the other. Without that, ``mul_(Exp({...}), d)`` could not
+    tell ``mul_(Exp,uint)`` from ``mul_(Double,uint)`` and stayed a gap.
+    """
+    base = re.sub(r"\s+(?:memory|storage|calldata)$", "",
+                  typ.strip().split("[")[0].strip())
+    if not base:
+        return None
+    if base in ("address", "payable"):
+        return "address"
+    if structs and (base in structs or base.split(".")[-1] in structs):
+        return "struct:" + base.split(".")[-1]
+    if _ELEMENTARY_TYPE.match(base):
+        if base.startswith(("uint", "int")):
+            return "number"
+        if base.startswith("bytes"):
+            return "bytes"
+        return base
+    return "address"
+
+
+def _argument_type(arg: str, types: dict[str, str],
+                   structs: Optional[dict] = None,
+                   returns: Optional[dict] = None) -> Optional[str]:
+    arg = arg.strip()
+    if not arg:
+        return None
+    if re.fullmatch(r"[A-Za-z_]\w*", arg):
+        return types.get(arg)
+    # ``Exp({mantissa: r})`` is a value of the type it names, so an overload
+    # taking that struct is the only one the literal can be. A type the tree
+    # does not declare is not a type: ruling overloads in or out on a name
+    # nothing defines would be a guess, so the call stays untypeable.
+    literal = re.match(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\(\s*\{", arg)
+    if literal:
+        type_name = literal.group(1)
+        if structs is None:
+            return type_name
+        if (type_name in structs
+                or type_name.split(".")[-1] in structs
+                or _ELEMENTARY_TYPE.match(type_name)):
+            return type_name
+        return None
+    # ``a.mantissa`` where ``a`` is a struct-typed name is the field's declared
+    # type. Without it the library body's own ``mul_(a.mantissa, b)`` could not
+    # be typed, so the helper had nothing to inline.
+    member = re.fullmatch(r"([A-Za-z_]\w*)\.([A-Za-z_]\w*)", arg)
+    if member and structs:
+        base_type = types.get(member.group(1), "")
+        fields = structs.get(base_type) or structs.get(base_type.split(".")[-1])
+        if fields:
+            for field_name, field_type in fields:
+                if field_name == member.group(2):
+                    return field_type
+        return None
+    if re.fullmatch(r"0x[0-9a-fA-F]{40}", arg):
+        return "address"
+    if re.fullmatch(r"\d[\d_]*", arg):
+        return "uint256"
+    if re.fullmatch(r"true|false", arg):
+        return "bool"
+    if re.match(r"(?:address|payable)\s*\(", arg):
+        return "address"
+    # A call whose callee the tree declares has that callee's return type, so a
+    # nested helper call is typeable: ``truncate(mul_(Exp({...}), d))`` needs
+    # ``mul_``'s return type to choose between ``truncate(Exp)`` and
+    # ``truncate(Double)``. A callee with no single declared return value types
+    # nothing, so the enclosing call stays a gap rather than a guess.
+    if returns:
+        call = re.match(r"([A-Za-z_]\w*)\s*\(", arg)
+        if call:
+            return returns.get(call.group(1))
+    return None
+
+
+def _call_site_types(contract: ContractSurface, func,
+                     structs: Optional[dict] = None) -> dict[str, str]:
+    """The names a call site can type: state, parameters and local declarations."""
+    types = dict(contract.state_types)
+    for param in func.params:
+        name = param.split()[-1] if param.split() else ""
+        typ = _declared_type(param)
+        if typ and name.isidentifier():
+            types[name] = typ
+    for match in re.finditer(
+            r"(?:^|[;{}])\s*([A-Za-z_][\w.\[\]()]*)\s+"
+            r"(?:memory\s+|storage\s+|calldata\s+)?([A-Za-z_]\w*)\s*(?=[=;])",
+            func.body):
+        # The terminator is a lookahead: consuming it hid every other
+        # declaration in a run of them (``uint a; Exp memory b; Exp memory c;``
+        # lost ``b``), so an overload the local selected stayed unresolvable.
+        types.setdefault(match.group(2), match.group(1))
+    return types
+
+
+def _select_overload(candidates: list, args: list, types: dict[str, str],
+                     structs: Optional[dict] = None,
+                     returns: Optional[dict] = None):
+    """The one overload a call site can be, or ``None``.
+
+    Arity first, then the family of every argument whose type is known: a
+    ``uint256`` argument cannot be the ``address`` parameter of an overload.
+    An argument the model cannot type rules nothing out, so a call it cannot
+    resolve stays a gap instead of picking a body at random.
+    """
+    plausible = [f for f in candidates if len(f.params) == len(args)]
+    if len(plausible) > 1:
+        narrowed = []
+        for func in plausible:
+            compatible = True
+            for param, arg in zip(func.params, args):
+                want = _type_family(_declared_type(param), structs)
+                have = _argument_type(arg, types, structs, returns)
+                if want and have and _type_family(have, structs) != want:
+                    compatible = False
+                    break
+            if compatible:
+                narrowed.append(func)
+        plausible = narrowed
+    return plausible[0] if len(plausible) == 1 else None
+
+
+def _call_arguments(body: str, name: str, types: dict[str, str]):
+    """Every call to ``name`` in ``body`` as its argument list, or ``None``.
+
+    ``(expr).name(a)`` is ``name(expr, a)`` -- the extension form passes the
+    receiver as the first argument -- while ``Lib.name(a)`` is ``name(a)``.
+    ``None`` marks a call whose text cannot be read, which refuses the whole
+    name rather than guessing.
+    """
+    out = []
+    for match in re.finditer(rf"\b{re.escape(name)}\s*\(", body):
+        close = _match_paren(body, match.end() - 1)
+        if close < 0:
+            return None
+        args = list(_split_args(body[match.end():close]))
+        if match.start() > 0 and body[match.start() - 1] == ".":
+            receiver = _receiver_expression(body, match.start() - 1)
+            if receiver is None:
+                return None
+            if receiver:
+                args = [receiver] + args
+        out.append(args)
+    return out
+
+
+def _receiver_expression(body: str, dot_at: int) -> Optional[str]:
+    """The receiver of ``receiver.name(`` -- empty for a qualified ``Lib.name``."""
+    head = body[:dot_at].rstrip()
+    if not head.endswith(")"):
+        # A name, a dotted path or a cast type: no argument is passed.
+        return ""
+    depth, start = 0, -1
+    for i in range(len(head) - 1, -1, -1):
+        if head[i] == ")":
+            depth += 1
+        elif head[i] == "(":
+            depth -= 1
+            if depth == 0:
+                start = i
+                break
+    if start < 0:
+        return None
+    inner = head[start + 1:-1].strip()
+    if re.fullmatch(r"[A-Za-z_][\w.]*", inner) and body[:start].rstrip().endswith(
+            tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")):
+        # ``IERC20(token).name(``: the parenthesis is a cast, not a value.
+        return ""
+    return inner
+
+
+def _overloaded_helper(name: str, candidates: list, contract: ContractSurface,
+                       structs: Optional[dict] = None):
+    """The one overload every call site in the contract agrees on, or ``None``.
+
+    A library with two same-arity ``to18`` helpers (one taking the token, one
+    the decimals) made the whole name ambiguous, so the merged body was never
+    supplied and every ``(x).to18(d)`` stayed a bare call to nothing. Each call
+    site is typed; a contract that uses one overload is modelled, and a
+    contract whose sites disagree stays a gap.
+    """
+    chosen = None
+    for func in contract.functions:
+        types = _call_site_types(contract, func, structs)
+        calls = _call_arguments(func.body, name, types)
+        if calls is None:
+            return None
+        for args in calls:
+            picked = _select_overload(candidates, args, types, structs)
+            if picked is None:
+                return None
+            if chosen is None:
+                chosen = picked
+            elif picked is not chosen and picked.body != chosen.body:
+                return None
+    return chosen
+
+
+def _substitute_own_library_constants(func, table: dict[str, dict[str, int]]) -> str:
+    """A merged library body's bare constants -> their declared values.
+
+    ``mul_(a, b)`` reads ``expScale``, a constant of the library it was written
+    in. The call site names ``mul_`` and never the library, so the qualified
+    rewrite cannot reach it and the identifier audit called it unknown -- which
+    refused the helper, the caller, and every operation above them. A name that
+    is a parameter or is assigned in the body is left alone: it is a variable,
+    not the constant.
+    """
+    values = table.get(getattr(func, "contract", ""), {})
+    if not values:
+        return func.body
+    params = {_param_name(p) for p in func.params}
+    body = func.body
+    for const, value in values.items():
+        if const in params:
+            continue
+        if re.search(rf"(?<![\w.]){re.escape(const)}\s*=(?!=)", body):
+            continue
+        body = _rewrite_outside_strings(
+            body, re.compile(rf"(?<![\w.]){re.escape(const)}\b(?!\s*\()"),
+            f"({value})")
+    return body
+
+
 def _merge_library_helpers(contract: ContractSurface,
                            registry: dict[str, ContractSurface]) -> ContractSurface:
     """Make a library's internal functions callable from the contract.
@@ -5376,24 +7259,122 @@ def _merge_library_helpers(contract: ContractSurface,
     exactly like an ``internal`` one. A name the contract already defines is
     left alone, and a name two libraries disagree on is refused rather than
     guessed.
+
+    A merged body calls *other* library helpers the contract's own text never
+    mentions (``applyReferrerTier`` calls ``_getReferrerMultiplier``), so the
+    merge follows the identifiers a merged body introduces. One missing helper
+    left the whole chain unmodelled, and on one real protocol that was ``stake``
+    and ``withdraw``.
     """
     own = {func.name for func in contract.functions}
-    # Only a helper the contract actually names is merged: every library in the
-    # tree would otherwise pour its whole surface into the fixpoint.
-    mentioned = " ".join(func.body for func in contract.functions)
-    candidates: dict[str, list] = {}
+    # A merged body reads its own library's constants by their bare name
+    # (``expScale`` inside ``mul_``), which the qualified substitution cannot
+    # see because the call site never names the library.
+    const_table = _library_constants(registry)
+    # A struct literal argument (``Exp({mantissa: r})``) and a member read of a
+    # struct-typed parameter (``a.mantissa``) are typed from the declarations,
+    # so an overload can be selected at a call site the text alone cannot type.
+    structs = _struct_index(contract, registry)
+    by_name: dict[str, list] = {}
     for surface in registry.values():
         if surface.kind != "library" or surface.name == contract.name:
             continue
         for func in surface.functions:
-            if (func.name in own or func.declaration_only
-                    or not re.search(rf"\b{re.escape(func.name)}\b", mentioned)):
+            if func.declaration_only or func.name in own:
                 continue
-            candidates.setdefault(func.name, []).append(func)
-    merged = [funcs[0] for funcs in candidates.values() if len(funcs) == 1]
+            by_name.setdefault(func.name, []).append((surface.name, func))
+    if not by_name:
+        return contract
+    # A qualified call names its library exactly (``TransferHelper.safeApprove``),
+    # so two libraries sharing a helper name is not ambiguous there.
+    qualified: set[tuple[str, str]] = set()
+    for func in contract.functions:
+        for lib, name in re.findall(r"\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(",
+                                    func.body):
+            qualified.add((lib, name))
+    # Only a *called* name can be a helper: matching every identifier pulled in
+    # unrelated libraries' ``add``/``min`` and made one contract take a minute.
+    pending: list[str] = []
+    for func in contract.functions:
+        pending.extend(re.findall(r"([A-Za-z_]\w*)\s*\(", func.body))
+    merged: list = []
+    merged_names = set(own)
+    visited: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        found = by_name.get(name)
+        if not found:
+            continue
+        suffixed = False
+        # Two libraries that each define the name disagree, so the name is
+        # refused rather than guessed -- unless the contract qualifies it, which
+        # names the library; overloads inside one library are merged, each under
+        # its signature suffix.
+        if len({lib for lib, _func in found}) > 1:
+            candidates = found
+            by_qualifier = [entry for entry in candidates
+                            if (entry[0], name) in qualified]
+            if len({lib for lib, _func in by_qualifier}) == 1:
+                found = by_qualifier
+            else:
+                using = frozenset(lib for lib, _typ in contract.using)
+                by_directive = [entry for entry in candidates
+                                if entry[0] in using]
+                if len({lib for lib, _func in by_directive}) != 1:
+                    continue
+                found = by_directive
+        funcs = [func for _lib, func in found]
+        if (len(funcs) > 1
+                and len({func.contract for func in funcs}) == 1
+                and len({_strip_comments(func.body).strip() for func in funcs}) == 1):
+            # Overloads of one library that share one body are one
+            # implementation -- OZ's ``Arrays.unsafeMemoryAccess`` for each
+            # element type -- so which overload a call names cannot change what
+            # it does. Two *different* libraries that happen to agree stay a
+            # gap: their agreement is not a fact the model can rely on.
+            funcs = [funcs[0]]
+            suffixed = False
+        elif len(funcs) > 1 and len({func.contract for func in funcs}) == 1:
+            chosen = _overloaded_helper(name, funcs, contract, structs)
+            # The call site is spelled with the signature suffix its arguments
+            # select (``_resolve_extension_name``), so the merged body carries
+            # the same suffix instead of a plain name nothing calls.
+            suffixed = chosen is not None
+            if chosen is not None:
+                funcs = [chosen]
+            else:
+                # Every call site agrees on one arity, and exactly one overload
+                # has it: the site names the overload (``callNoReturn(target,
+                # value, data)``), so merging it invents nothing.
+                arities = _call_arities(
+                    " ".join(f.body for f in contract.functions), name)
+                if len(arities) == 1:
+                    arity = next(iter(arities))
+                    matching = [f for f in funcs if len(f.params) == arity]
+                    if len(matching) == 1:
+                        funcs = [matching[0]]
+        for func in funcs:
+            merged_name = (name + _overload_suffix(func)
+                           if len(funcs) > 1 or suffixed else name)
+            if merged_name in merged_names:
+                continue
+            merged_names.add(merged_name)
+            # A library function is inlined at the call site, so even its
+            # ``external``/``public`` spelling is an internal helper of the
+            # contract, never an attacker entry point of it. Keeping the
+            # visibility made the merged body an "operation" and left the
+            # caller's bare call unresolved.
+            merged.append(replace(
+                func, name=merged_name, visibility="internal",
+                body=_substitute_own_library_constants(func, const_table)))
+            pending.extend(re.findall(r"([A-Za-z_]\w*)\s*\(", func.body))
     if not merged:
         return contract
     return replace(contract, functions=contract.functions + tuple(merged))
+
 
 
 def _library_internal_calls(contract: ContractSurface,
@@ -5448,8 +7429,40 @@ def _rewrite_outside_strings(text: str, pattern: re.Pattern,
     return "".join(out)
 
 
+def _rewrite_calls_outside_strings(text: str, pattern: re.Pattern,
+                                   decide) -> str:
+    """Rewrite each code-side match of ``pattern`` with ``decide(match, text)``.
+
+    ``decide`` returns the replacement text, or ``None`` to keep the match.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        char = text[i]
+        if char in "\"'":
+            end = i + 1
+            while end < n and text[end] != char:
+                if text[end] == "\\":
+                    end += 1
+                end += 1
+            out.append(text[i:end + 1])
+            i = end + 1
+            continue
+        match = pattern.match(text, i)
+        if match is not None:
+            replacement = decide(match, text)
+            if replacement is not None:
+                out.append(replacement)
+                i = match.end()
+                continue
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
 def _normalise_library_calls(contract: ContractSurface,
-                             libraries: dict[str, frozenset[str]]
+                             libraries: dict[str, ContractSurface],
+                             own_names: frozenset = frozenset()
                              ) -> ContractSurface:
     """Spell a merged library call as the bare call the model can inline.
 
@@ -5457,23 +7470,205 @@ def _normalise_library_calls(contract: ContractSurface,
     qualified spelling was read as a method on a receiver named ``Math``: the
     receiver became the first argument and the call was refused as an unknown
     identifier. Every Uniswap-style ``Lib.f`` was lost that way. A name the
-    contract itself defines is left alone, and an ambiguous helper stays a
-    bare unresolved call -- an honest gap, never an invented value.
+    contract itself defines is left alone, an overloaded helper is spelled by
+    the signature its arguments select, and an ambiguous call stays a bare
+    unresolved call -- an honest gap, never an invented value.
     """
     if not libraries:
         return contract
+    # A name the contract itself defines is never rewritten; the check must use
+    # the contract's own functions *before* a library helper was merged in,
+    # otherwise the merged helper hides itself and nothing is rewritten.
+    own = set(own_names) or {func.name for func in contract.functions}
+    structs = _struct_index(contract, libraries)
 
-    def rewrite(body: str) -> str:
-        for lib, names in libraries.items():
-            for name in names:
-                pattern = re.compile(
+    def rewrite(func) -> str:
+        types = _call_site_types(contract, func, structs)
+        body = func.body
+        for lib, surface in libraries.items():
+            for helper in surface.functions:
+                if helper.declaration_only or helper.name in own:
+                    continue
+                overloaded = sum(1 for f in surface.functions
+                                 if f.name == helper.name
+                                 and not f.declaration_only) > 1
+                qualified = re.compile(
                     rf"(?<![A-Za-z0-9_$]){re.escape(lib)}\s*\.\s*"
-                    rf"{re.escape(name)}\s*\(")
-                body = _rewrite_outside_strings(body, pattern, f"{name}(")
+                    rf"{re.escape(helper.name)}\s*\(")
+                # ``using Lib for T`` calls the helper by its bare name
+                # (``mul_(Exp({...}), d)``). When the helper is overloaded the
+                # merged body carries a signature suffix, so the bare call site
+                # must name the overload its arguments select -- otherwise the
+                # body is merged under a name nothing calls. A call the model
+                # cannot type is left alone and stays an honest gap.
+                bare = re.compile(
+                    rf"(?<![A-Za-z0-9_$.]){re.escape(helper.name)}\s*\("
+                ) if overloaded else None
+
+                def decide(match, text, surface=surface, helper=helper):
+                    close = _match_paren(text, match.end() - 1)
+                    if close < 0:
+                        return None
+                    args = list(_split_args(text[match.end():close]))
+                    name = _helper_call_name(surface, helper.name, args, types,
+                                             structs)
+                    return None if name is None else f"{name}("
+
+                body = _rewrite_calls_outside_strings(body, qualified, decide)
+                if bare is not None:
+                    body = _rewrite_calls_outside_strings(body, bare, decide)
         return body
 
     return replace(contract, functions=tuple(
-        replace(func, body=rewrite(func.body)) for func in contract.functions))
+        replace(func, body=rewrite(func)) for func in contract.functions))
+
+
+
+def _import_matches(child_path: str, import_path: str,
+                    candidate_path: str) -> bool:
+    """The import names this file.
+
+    A relative import is resolved against the importing file's own directory, so
+    ``../proxy/utils/Initializable.sol`` names the copy beside it and not the
+    same-named file under another package. A bare package path matches on its
+    tail, because the tree keeps a vendored prefix in front of it.
+    """
+    a = import_path.strip()
+    if a.startswith("."):
+        a = posixpath.normpath(posixpath.join(posixpath.dirname(child_path), a))
+    else:
+        a = a.lstrip("./")
+    b = candidate_path.replace("\\", "/")
+    return b == a or b.endswith("/" + a) or a.endswith("/" + b)
+
+
+def resolve_imports(root: ContractSurface, surfaces) -> dict[str, ContractSurface]:
+    """Name -> the declaration the root's import graph actually names.
+
+    A vendored tree holds many copies of ``Initializable``/``Ownable``, and
+    picking one by scan order merged a *different* version's state and modifiers
+    into the target -- a wrong model, worse than a gap. Each base is resolved to
+    the file the importing source names; a name no import decides, when several
+    candidates exist, is left out so the ledger reports a declared gap.
+
+    Only the inheritance closure is returned: the caller keeps its own registry
+    for every other lookup and overlays this over it.
+    """
+    by_name: dict[str, list[ContractSurface]] = {}
+    for surface in surfaces or ():
+        by_name.setdefault(surface.name, []).append(surface)
+    chosen: dict[str, ContractSurface] = {root.name: root}
+    pending = [root]
+    seen: set[str] = set()
+    while pending:
+        child = pending.pop()
+        if child.name in seen:
+            continue
+        seen.add(child.name)
+        for base_name in child.bases:
+            if base_name in chosen:
+                continue
+            candidates = by_name.get(base_name, ())
+            if len(candidates) == 1:
+                pick = candidates[0]
+            else:
+                matches = [c for c in candidates
+                           if any(_import_matches(child.path, path, c.path)
+                                  for path in child.imports)]
+                pick = matches[0] if len(matches) == 1 else None
+            if pick is not None:
+                chosen[base_name] = pick
+                pending.append(pick)
+    return chosen
+
+
+def _return_type_index(contract: ContractSurface) -> dict[str, str]:
+    """Name -> the single type it returns, for a call argument that is a call.
+
+    Only a function with exactly one declared return value types anything; a
+    tuple return or an undeclared one leaves the argument untyped, which keeps
+    the enclosing call a gap instead of picking a body at random.
+    """
+    index: dict[str, str] = {}
+    for func in contract.functions:
+        if len(func.returns) != 1:
+            continue
+        # A return type is a type, not a declaration: there is no name to drop,
+        # and ``_declared_type`` would strip the only word it has.
+        typ = " ".join(word for word in func.returns[0].split()
+                       if word not in _LOCATION_WORDS)
+        if typ:
+            index.setdefault(func.name, typ)
+    return index
+
+
+def _disambiguate_inherited_overloads(contract: ContractSurface,
+                                      structs: Optional[dict] = None
+                                      ) -> ContractSurface:
+    """Give each inherited overloaded helper its own name, and name its callers.
+
+    A base can declare one helper name several times -- Cream's ``Exponential``
+    has four ``add_`` overloads, and ``TokenErrorReporter`` adds a fifth with an
+    error message. ``OpModel`` is keyed by name, so one body silently stood in
+    for all of them: ``add_(uint,uint)`` executed ``add_(uint,uint,string)``,
+    a wrong model, which is worse than a gap. Each overload is renamed to its
+    signature suffix, exactly as a merged library helper already is, and a call
+    site names the overload its argument types select. A site the model cannot
+    type keeps the plain name, which no renamed body answers: an honest gap.
+    """
+    groups: dict[str, list] = {}
+    for func in contract.functions:
+        if func.externally_callable or not (func.body or "").strip():
+            continue
+        groups.setdefault(func.name, []).append(func)
+    overloaded = {name: funcs for name, funcs in groups.items()
+                  if len({f.signature for f in funcs}) > 1}
+    if not overloaded:
+        return contract
+
+    def suffixed(func) -> str:
+        return func.name + _overload_suffix(func)
+
+    # The rewriter names an overload by its suffix, so a nested call's argument
+    # type is looked up under the suffixed name too.
+    renamed = {id(func): suffixed(func) for funcs in overloaded.values()
+               for func in funcs}
+    returns = _return_type_index(contract)
+    for func in contract.functions:
+        if id(func) in renamed and len(func.returns) == 1:
+            typ = " ".join(word for word in func.returns[0].split()
+                           if word not in _LOCATION_WORDS)
+            if typ:
+                returns[renamed[id(func)]] = typ
+
+    def rewrite(func) -> str:
+        types = _call_site_types(contract, func, structs)
+        body = func.body
+        for name, funcs in overloaded.items():
+            def decide(match, text, funcs=funcs, extension=False):
+                close = _match_paren(text, match.end() - 1)
+                if close < 0:
+                    return None
+                args = list(_split_args(text[match.end():close]))
+                if extension:
+                    receiver = _receiver_expression(text, match.start())
+                    if receiver is None:
+                        return None
+                    args = [receiver] + args
+                picked = _select_overload(funcs, args, types, structs, returns)
+                return None if picked is None else f"{suffixed(picked)}("
+
+            body = _rewrite_calls_outside_strings(
+                body, re.compile(rf"\.\s*{re.escape(name)}\s*\("),
+                lambda m, t, d=decide: d(m, t, extension=True))
+            body = _rewrite_calls_outside_strings(
+                body, re.compile(rf"(?<![A-Za-z0-9_$.]){re.escape(name)}\s*\("),
+                decide)
+        return body
+
+    return replace(contract, functions=tuple(
+        replace(func, name=renamed.get(id(func), func.name), body=rewrite(func))
+        for func in contract.functions))
 
 
 def _resolve_inheritance(contract: ContractSurface,
@@ -5484,6 +7679,10 @@ def _resolve_inheritance(contract: ContractSurface,
         return contract
     functions: dict[str, FunctionSurface] = {}
     state_types: dict[str, str] = {}
+    # An inherited ``constant`` keeps its declared initialiser. Dropping it left
+    # the slot at zero, so ``RESERVE_FEE_SCALE * INTERNAL_DEBT_PRECISION``
+    # became a division by zero and every fee computation read as an abort.
+    state_inits: dict[str, str] = {}
     modifiers: list[str] = []
     structs: dict[str, tuple[tuple[str, str], ...]] = {}
     events: list[str] = []
@@ -5500,6 +7699,8 @@ def _resolve_inheritance(contract: ContractSurface,
             state_types.setdefault(var, typ)
         for var in base.state_vars:
             state_types.setdefault(var, "uint256")
+        for var, text in (base.state_inits or ()):
+            state_inits.setdefault(var, text)
         for mod in base.modifiers_defined:
             if mod not in modifiers:
                 modifiers.append(mod)
@@ -5518,6 +7719,8 @@ def _resolve_inheritance(contract: ContractSurface,
         state_types[var] = typ
     for var in contract.state_vars:
         state_types.setdefault(var, "uint256")
+    for var, text in (contract.state_inits or ()):
+        state_inits[var] = text
     for mod in contract.modifiers_defined:
         if mod not in modifiers:
             modifiers.append(mod)
@@ -5536,6 +7739,7 @@ def _resolve_inheritance(contract: ContractSurface,
         functions=tuple(functions.values()),
         state_vars=tuple(var for var, _typ in merged_types),
         state_types=merged_types,
+        state_inits=tuple(state_inits.items()),
         modifiers_defined=tuple(modifiers),
         structs=tuple(structs.items()),
         events=tuple(events),
@@ -5681,6 +7885,145 @@ def _stale_rate_spec(models: tuple["OpModel", ...],
     note = (f"stale-rate settlement modelled: {stored_var} is read at settlement "
             f"while {live_src}() computes the live rate; the invariant counts a "
             "settlement whose cached rate the live source contradicts")
+    return spec, check, note
+
+
+#: A share-issuing operation: it takes assets and must issue shares. A deposit
+#: that takes a positive amount but leaves the share supply unchanged issued 0
+#: shares and kept the assets -- the ERC4626 inflation / "Unstoppable" shape.
+_ISSUING_OP_NAME = re.compile(r"(?i)(deposit|mint|stake|join|provide|supply)")
+#: A parameter that names the asset amount a deposit takes in.
+_AMOUNT_PARAM_NAME = re.compile(r"(?i)(amount|assets?|value|deposit|shares?|amt|qty)")
+
+
+def _share_issuance_check(models: tuple["OpModel", ...],
+                          scalars: tuple[str, ...]
+                          ) -> Optional[tuple[str, tuple[str, ...]]]:
+    """The (share supply scalar, issuing operations), or ``None``.
+
+    Derived only when the contract has a share supply scalar *and* at least one
+    deposit-like operation that takes an asset amount. A contract with no shares
+    cannot issue 0 of them, and inventing the invariant would be a false positive.
+    """
+    supply = next((s for s in scalars if s.lower() in (
+        "totalsupply", "totalshares", "supply", "total", "totaltokens",
+        "totalbalance", "totals")), "")
+    if not supply:
+        return None
+    # A share-issuing *vault* accounts for an asset total as well. A plain token
+    # (``mint`` raises supply) is the authorization model's job, not this one, and
+    # deriving here would dilute the guided search on every token in a protocol.
+    if not any("asset" in s.lower() for s in scalars):
+        return None
+    ops = tuple(m.name for m in models
+                if _ISSUING_OP_NAME.search(m.name)
+                and any(_AMOUNT_PARAM_NAME.search(p) for p in m.params))
+    if not ops:
+        return None
+    return supply, ops
+
+
+def _share_issuance_spec(models: tuple["OpModel", ...], scalars: tuple[str, ...]
+                         ) -> tuple[Optional[InvariantSpec], Optional[tuple[str, tuple[str, ...]]], str]:
+    """``(invariant, check, note)`` for the share-issuance shape, or empty."""
+    check = _share_issuance_check(models, scalars)
+    if check is None:
+        return None, None, ""
+    supply, ops = check
+    spec = InvariantSpec(
+        "round-trip:share-issuance",
+        f"no deposit of assets leaves {supply} unchanged (a deposit that issues "
+        "0 shares keeps the assets)",
+        _share_issuance_invariant,
+        severity_if_broken="high",
+    )
+    note = (f"share issuance modelled: {', '.join(ops)} take an asset amount and "
+            f"must raise {supply}; a deposit that leaves it unchanged issued 0 "
+            "shares and kept the assets (the ERC4626 inflation / Unstoppable shape)")
+    return spec, check, note
+
+
+def _share_issuance_invariant(state: Any) -> Optional[bool]:
+    """``__zero_shares__`` is set when a deposit took assets but issued no shares.
+
+    ``-1`` marks a deposit the model could not price; it is *unevaluable*, not
+    satisfied, so the certificate can never claim completeness over it.
+    """
+    if not isinstance(state, dict):
+        return None
+    flag = state.get("__zero_shares__", 0)
+    if flag < 0:
+        return None
+    return flag == 0
+
+
+#: A view that converts assets to shares -- the vault accounting the DVDF
+#: "Unstoppable" flash-loan check compares against ``totalAssets()``.
+_ACCOUNTING_VIEW_NAME = re.compile(r"(?i)(converttoshares|sharesforassets|assetstoshares)")
+
+
+def _vault_accounting_check(models: tuple["OpModel", ...],
+                            scalars: tuple[str, ...]
+                            ) -> Optional[tuple[str, str, "OpModel"]]:
+    """``(supply, asset_total, convert_view)`` or ``None``.
+
+    Derived when a vault has a share supply, a stored asset total and a
+    ``convertToShares``-like view: the flash-loan check
+    ``convertToShares(totalSupply) == totalAssets`` is the DVDF "Unstoppable"
+    shape. A donation that moves ``totalAssets`` without moving the supply breaks
+    it (a denial of service); the equality is vacuous with no shares.
+    """
+    supply = next((s for s in scalars if s.lower() in (
+        "totalsupply", "totalshares", "supply", "total", "totaltokens")), "")
+    asset_total = next((s for s in scalars if s.lower() in (
+        "totalassets", "totalasset", "assetstotal", "total_assets",
+        "totaldeposits", "totalbalances")), "")
+    convert = next((m for m in models
+                    if _ACCOUNTING_VIEW_NAME.search(m.name)
+                    and (m.return_expr is not None or m.return_exprs)), None)
+    if not (supply and asset_total and convert):
+        return None
+    return supply, asset_total, convert
+
+
+def _vault_accounting_predicate(supply: str, asset_total: str,
+                                convert: "OpModel",
+                                models: tuple["OpModel", ...]):
+    """A predicate that evaluates ``convert(supply) == asset_total`` on a state."""
+    functions = {m.name: m for m in models}
+
+    def predicate(state: Any) -> Optional[bool]:
+        if not isinstance(state, dict):
+            return None
+        supply_value = int(state.get(supply, 0) or 0)
+        if supply_value == 0:
+            return True  # no shares: the equality is vacuous
+        params = {convert.params[0]: supply_value} if convert.params else {}
+        ctx = {"functions": functions, "locals": {}, "wrap": False,
+               "legacy": False, "params": params, "stack": set()}
+        shares = _eval_function_values(convert, state, "", params, ctx)[0]
+        return int(shares) == int(state.get(asset_total, 0) or 0)
+
+    return predicate
+
+
+def _vault_accounting_spec(models: tuple["OpModel", ...], scalars: tuple[str, ...]
+                           ) -> tuple[Optional[InvariantSpec], Optional[tuple[str, str, "OpModel"]], str]:
+    """``(invariant, check, note)`` for the vault-accounting shape, or empty."""
+    check = _vault_accounting_check(models, scalars)
+    if check is None:
+        return None, None, ""
+    supply, asset_total, convert = check
+    spec = InvariantSpec(
+        "vault-accounting:shares-equal-assets",
+        f"{convert.name}({supply}) equals {asset_total} whenever shares exist "
+        "(a donation that moves the asset total breaks it)",
+        _vault_accounting_predicate(supply, asset_total, convert, models),
+        severity_if_broken="medium",
+    )
+    note = (f"vault accounting modelled: {convert.name}({supply}) == {asset_total} "
+            "is asserted whenever shares exist; a donation that moves the asset "
+            "total without issuing shares breaks it (the Unstoppable DoS shape)")
     return spec, check, note
 
 
@@ -6039,6 +8382,61 @@ def _condition_calls(node) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _lift_unmodelled_helper_calls(models: tuple[OpModel, ...]) -> None:
+    """A pure helper the model cannot read becomes a declared input.
+
+    ``rpow`` (fixed-point exponentiation in assembly) has no interpreted body,
+    so an operation that multiplies by it would otherwise abort on an unknown
+    function. The certifier explores the return instead. The walk closes over
+    the call graph: a modelled helper that calls an unreadable one hands the
+    input up to whoever calls it.
+    """
+    by_name = {model.name: model for model in models}
+    changed = True
+    while changed:
+        changed = False
+        for model in models:
+            seen = set(model.opaques)
+            wanted: list[str] = []
+            for node in _model_nodes(model):
+                if isinstance(node, tuple) and node[:1] == ("call",):
+                    callee = by_name.get(node[1])
+                    if callee is not None and not callee.modelled:
+                        wanted.append(f"__opaque_value_{node[1]}")
+            for key in wanted:
+                if key in seen:
+                    continue
+                seen.add(key)
+                domain = (0, 1, 10 ** 18)
+                model.opaques = model.opaques + (key,)
+                model.opaque_domains = model.opaque_domains + ((key, domain),)
+                changed = True
+
+
+def _model_nodes(model: "OpModel"):
+    """Every expression node an operation reads, for a structural walk."""
+    def walk(node):
+        yield node
+        if isinstance(node, tuple):
+            for part in node[1:]:
+                yield from walk(part)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                yield from walk(item)
+
+    for guard in model.guards:
+        yield from walk(guard)
+    for effect in model.effects:
+        for piece in (effect.value, effect.condition, effect.index,
+                      effect.index2, effect.index3, effect.path):
+            yield from walk(piece)
+    for call in model.calls:
+        for piece in (call.args, call.condition, call.assign_fallbacks):
+            yield from walk(piece)
+    for expr in model.return_exprs:
+        yield from walk(expr)
+
+
 def _lift_condition_opaques(models: tuple[OpModel, ...]) -> None:
     """A helper's condition opaques become the caller's declared inputs.
 
@@ -6185,6 +8583,144 @@ def _tail_call_name(body: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def _documented_call_helper(model: "OpModel") -> "OpModel":
+    """``LowLevelCall.callNoReturn(recipient, amount, data)``, modelled exactly.
+
+    The function's documented behaviour *is* ``recipient.call{value: amount}(data)``
+    returning success instead of bubbling, so the body needs no interpretation.
+    Without it every ``Address.sendValue`` payout -- the standard way a contract
+    sends ether -- is an unmodelled path, and a solvency bug behind one is
+    invisible. The success flag is a declared input, so both branches of the
+    caller's ``if`` are explored.
+    """
+    if model.modelled or model.name != "callNoReturn" or len(model.params) != 3:
+        return model
+    recipient, amount, data = model.params
+    call = _Call(recipient, "call", (("id", data),), None,
+                 value=("id", amount))
+    flag = "__opaque_call_success"
+    return replace(model, modelled=True, unmodelled=(), guards=(),
+                   guard_text=(), effects=(), calls=(call,), ordered=(call,),
+                   opaques=(flag,), opaque_domains=((flag, (False, True)),),
+                   return_expr=("opaque", flag),
+                   return_exprs=(("opaque", flag),))
+
+
+def _library_constants(registry: dict) -> dict[str, dict[str, int]]:
+    """``Lib.NAME`` -> the value a library constant was declared with.
+
+    ``ERC4337Utils.BLOCK_RANGE_FLAG`` is read through its library, so the bare
+    name never appears in the contract's own declarations and the identifier
+    audit would call it unknown. Only a value the model can evaluate is
+    substituted; an immutable initialised from a constructor argument stays a
+    gap rather than a guess.
+    """
+    table: dict[str, dict[str, int]] = {}
+    for name, surface in registry.items():
+        if getattr(surface, "kind", "") != "library":
+            continue
+        inits = dict(getattr(surface, "state_inits", ()) or ())
+        if not inits:
+            continue
+        values, _ = _evaluate_constants(inits)
+        if values:
+            table[name] = values
+    return table
+
+
+def _substitute_library_constants(contract: ContractSurface,
+                                  registry: dict) -> ContractSurface:
+    """``Lib.CONST`` -> ``(value)`` for a constant the model can evaluate."""
+    table = _library_constants(registry)
+    if not table:
+        return contract
+
+    def rewrite(body: str) -> str:
+        for lib, values in table.items():
+            for const, value in values.items():
+                body = _rewrite_outside_strings(
+                    body,
+                    re.compile(rf"\b{re.escape(lib)}\s*\.\s*"
+                               rf"{re.escape(const)}\b(?!\s*\()"),
+                    f"({value})")
+        return body
+
+    return replace(contract, functions=tuple(
+        replace(func, body=rewrite(func.body)) for func in contract.functions))
+
+
+def _qualify_array_member_calls(contract: ContractSurface,
+                                registry: dict) -> ContractSurface:
+    """``ids.f(i)`` -> ``Arrays.f(ids, i)`` when ``ids`` is an array.
+
+    An array value has no members but ``length``, so a method call on one is a
+    library function applied through ``using Lib for T[]``. Naming the library
+    lets the closure merge it; without that the call resolved to nothing and
+    every element read became an opaque scalar.
+    """
+    libraries = {name: surface for name, surface in registry.items()
+                 if getattr(surface, "kind", "") == "library"}
+    if not libraries:
+        return contract
+
+    def rewrite(func) -> str:
+        names = {_param_name(p) for p in func.params
+                 if (p.split() or [""])[0].endswith("]")}
+        names.update(re.findall(
+            r"\b[A-Za-z_]\w*\[\](?:\s+(?:memory|calldata|storage))?\s+"
+            r"([A-Za-z_]\w*)", func.body))
+        if not names:
+            return func.body
+        body = func.body
+        for receiver in sorted(names):
+            for lib_name, surface in libraries.items():
+                for fn in surface.functions:
+                    if fn.declaration_only or not fn.params:
+                        continue
+                    if not (fn.params[0].split() or [""])[0].endswith("]"):
+                        continue
+                    body = _rewrite_outside_strings(
+                        body,
+                        re.compile(rf"\b{re.escape(receiver)}\s*\.\s*"
+                                   rf"{re.escape(fn.name)}\s*\("),
+                        f"{lib_name}.{fn.name}({receiver}, ")
+        return body
+
+    return replace(contract, functions=tuple(
+        replace(func, body=rewrite(func)) for func in contract.functions))
+
+
+def _super_override_functions(contract: ContractSurface,
+                              registry: dict) -> tuple[FunctionSurface, ...]:
+    """The nearest base definition of every function this contract overrides.
+
+    ``super.f()`` runs that body, not the override that shadows it. Bases are
+    walked depth-first in declaration order, which is the linearisation of the
+    single-inheritance chains this resolves; a diamond whose ``super`` lands on
+    a different base keeps the override's own model, which is a declared gap.
+    """
+    if not registry or not contract.bases:
+        return ()
+    own = {f.name for f in contract.functions if not f.declaration_only}
+    found: dict[str, FunctionSurface] = {}
+    queue = list(contract.bases)
+    seen: set[str] = set()
+    while queue:
+        name = queue.pop(0)
+        if name in seen:
+            continue
+        seen.add(name)
+        base = registry.get(name)
+        if base is None:
+            continue
+        for func in base.functions:
+            if func.declaration_only or func.name not in own:
+                continue
+            found.setdefault(func.name, func)
+        queue.extend(base.bases)
+    return tuple(found.values())
+
+
 def synthesize(contract: ContractSurface, *,
                registry: Optional[dict[str, ContractSurface]] = None,
                constants: Optional[dict[str, ContractSurface]] = None,
@@ -6207,9 +8743,35 @@ def synthesize(contract: ContractSurface, *,
         wrap = _version_wraps(solc_version) if solc_version else _wrap_from_pragma(
             contract.pragma)
     contract = _resolve_inheritance(contract, registry or {})
-    merged_libraries = _library_internal_calls(contract, registry or {})
-    contract = _merge_library_helpers(contract, registry or {})
-    contract = _normalise_library_calls(contract, merged_libraries)
+    # Inherited overloads are disambiguated before anything else reads the
+    # functions: a name-keyed model would otherwise run one overload's body for
+    # every call to the name.
+    contract = _disambiguate_inherited_overloads(
+        contract, _struct_index(contract, registry or {}))
+    # ``ids.unsafeMemoryAccess(i)`` names a library function through an array
+    # receiver. Qualifying it here -- before the merge chooses which libraries
+    # to inline -- is what puts ``Arrays`` in the closure; the unqualified
+    # rewrite below then binds the call to its model.
+    contract = _substitute_library_constants(contract, registry or {})
+    contract = _qualify_array_member_calls(contract, registry or {})
+    libraries = {name: surface
+                 for name, surface in (constants or registry or {}).items()
+                 if getattr(surface, "kind", "") == "library"}
+    # A library helper is inlined, so its body may come from any library in the
+    # tree -- not only from the composition registry, which follows calls and
+    # drops a library the contract never links to.
+    merge_registry = {**dict(constants or {}), **dict(registry or {})}
+    own_before_merge = frozenset(func.name for func in contract.functions)
+    # A merged helper may itself call another library's helper
+    # (``Address.sendValue`` -> ``LowLevelCall.callNoReturn``), so the merge runs
+    # to a fixpoint: one round would leave the callee unmodelled and refuse the
+    # caller that named it.
+    for _ in range(8):
+        merged = _merge_library_helpers(contract, merge_registry)
+        if len(merged.functions) == len(contract.functions):
+            break
+        contract = merged
+    contract = _normalise_library_calls(contract, libraries, own_before_merge)
     # One spelling for every call: `f({a: x, b: y})` is `f(x, y)` in the
     # callee's declared order. The rewrite runs before interpretation so the
     # guards, the call order and the coverage ledger all see the same text.
@@ -6225,15 +8787,37 @@ def synthesize(contract: ContractSurface, *,
     # extension spelling is rewritten to the qualified one so a library helper
     # is inlined instead of being read as an external call on a value.
     own_names = frozenset(func.name for func in contract.functions)
-    libraries = {name: surface
-                 for name, surface in (constants or registry or {}).items()
-                 if getattr(surface, "kind", "") == "library"}
-    contract = replace(contract, functions=tuple(
-        replace(f, body=normalise_enum_members(
+    def array_names_in(func) -> frozenset[str]:
+        names = {_param_name(p) for p in func.params
+                 if (p.split() or [""])[0].endswith("]")}
+        names.update(re.findall(
+            r"\b[A-Za-z_]\w*\[\](?:\s+(?:memory|calldata|storage))?\s+"
+            r"([A-Za-z_]\w*)", func.body))
+        return frozenset(names)
+
+    def normalise_body(body: str) -> str:
+        return normalise_enum_members(
             normalise_named_argument_calls(
-                normalise_extension_calls(f.body, libraries, own_names),
-                named_table, refused_named), enum_values))
-        for f in contract.functions))
+                normalise_safe_erc20_positional(
+                    normalise_extension_calls(body, libraries, own_names),
+                    contract, declared, {}),
+                named_table, refused_named), enum_values)
+    def normalise_function(func) -> str:
+        params = {_param_name(p): " ".join(str(p).split()[:-1])
+                  for p in func.params}
+        return normalise_enum_members(
+            normalise_named_argument_calls(
+                normalise_safe_erc20_positional(
+                    normalise_extension_calls(
+                        func.body, libraries, own_names,
+                        _call_site_types(contract, func),
+                        frozenset(lib for lib, _typ in contract.using),
+                        array_names_in(func)),
+                    contract, declared, params),
+                named_table, refused_named), enum_values)
+
+    contract = replace(contract, functions=tuple(
+        replace(f, body=normalise_function(f)) for f in contract.functions))
     if solc_version:
         # An explicit compiler version settles the constructor spelling even
         # for a source with no pragma.
@@ -6250,7 +8834,14 @@ def synthesize(contract: ContractSurface, *,
     # not state the model may move, so it joins the identifier scope and the
     # seed but never ``scalars`` (no invariant or value ledger reads it).
     file_constants = _file_constants(declared, contract)
-    state_names = frozenset(mappings) | frozenset(scalars) | frozenset(file_constants)
+    # Every declared state variable names state, including a struct: its fields
+    # are flattened into the ledger, and a storage pointer that aliases the
+    # whole struct (``LayerZeroConfig storage c = layerZeroConfig``) must
+    # resolve. Leaving the root out made every such alias an unmodelled
+    # statement, and the operations that held them unmodelled with it.
+    state_names = (frozenset(mappings) | frozenset(scalars)
+                   | frozenset(var for var, _typ in contract.state_types)
+                   | frozenset(file_constants))
     events = frozenset(contract.events)
     modifier_bodies = dict(contract.modifier_bodies)
     modifier_param_map = dict(contract.modifier_params)
@@ -6269,38 +8860,74 @@ def synthesize(contract: ContractSurface, *,
     helper_funcs = [f for f in contract.functions
                     if not f.externally_callable and not f.declaration_only
                     and not f.is_constructor]
+    # An ``internal virtual`` declaration is a hook: a derived contract supplies
+    # the body and the model cannot see it. Assuming the call has no effect is
+    # an assumption, so it is recorded as one -- a hook may guard, and an
+    # exploit the model finds behind an unguarded hook is conditional on it.
+    hooks = frozenset(
+        f.name for f in contract.functions
+        if f.declaration_only and not f.externally_callable)
     internal_names: frozenset[str] = frozenset()
     # Declared parameter names per function, so a named-argument call can be
     # read in the callee's order. It is data about the source, not about what
     # is modelled, so it is computed once.
     callee_params = {f.name: tuple(_param_name(p) for p in f.params)
                      for f in contract.functions}
+    # A public function is callable from a helper as well as from an operation
+    # (``mintInternal`` -> ``accrueInterest``). Without it here the helper was
+    # refused and every operation that calls it fell with it -- on Compound
+    # that was all eight ``*Internal`` helpers and every external entry point.
+    public_names = frozenset(
+        f.name for f in contract.functions
+        if f.externally_callable and not f.declaration_only)
     for _ in range(len(helper_funcs) + 1):
-        helpers = [interpret(f, owner_var, internal_names,
-                             structs_index, state_names, events,
-                             bare_call_names={n: callee_params[n]
-                                              for n in internal_names},
-                             modifier_bodies=modifier_bodies,
-                             modifier_params=modifier_param_map,
-                             loop_notes=loop_notes)
+        helpers = [_documented_call_helper(interpret(
+                       f, owner_var, internal_names,
+                       structs_index, state_names, events,
+                       bare_call_names={n: callee_params[n]
+                                        for n in internal_names | hooks
+                                        | public_names},
+                       modifier_bodies=modifier_bodies,
+                       modifier_params=modifier_param_map,
+                       loop_notes=loop_notes))
                    for f in helper_funcs]
         names = frozenset(m.name for m in helpers if m.modelled)
         if names == internal_names:
             break
         internal_names = names
     by_name = {g.name: g for g in helper_funcs}
-    no_effect = frozenset(f.name for f in helper_funcs
-                          if not _body_writes_state(f.body, by_name))
+    no_effect = frozenset(
+        f.name for f in helper_funcs
+        if not _body_writes_state(f.body, by_name)
+        and not re.search(r"\brevert\b", _strip_comments(f.body)))
     internal_names = internal_names | no_effect
     # A public function may call another public function of the same contract
     # (``vote`` -> ``unVote``). The callee is an operation, not a helper, so it
     # is resolved from the same target at execution time; naming it here lets the
     # caller be modelled instead of refused.
-    public_names = frozenset(
-        f.name for f in contract.functions
-        if f.externally_callable and not f.declaration_only)
+    # ``super.f()`` runs the base definition of an overridden ``f``, so that
+    # body is modelled too. Without it a supply extension (OZ's
+    # ERC1155Supply._update calling super._update) refused the whole transfer.
+    super_models: list[OpModel] = []
+    super_funcs = _super_override_functions(contract, registry or {})
+    if super_funcs:
+        super_funcs = tuple(replace(f, body=normalise_function(f))
+                            for f in super_funcs)
+        super_internal = internal_names | frozenset(f.name for f in super_funcs)
+        super_models = [replace(model, name=f"super.{model.name}")
+                        for model in (
+                            interpret(f, owner_var, super_internal, structs_index,
+                                      state_names, events,
+                                      bare_call_names={
+                                          n: callee_params.get(n, ())
+                                          for n in super_internal},
+                                      modifier_bodies=modifier_bodies,
+                                      modifier_params=modifier_param_map,
+                                      loop_notes=loop_notes)
+                            for f in super_funcs)
+                        if model.modelled]
     bare_names = {name: callee_params.get(name, ())
-                  for name in internal_names | public_names}
+                  for name in internal_names | public_names | hooks}
     for func in contract.functions:
         if func.declaration_only:
             if func.externally_callable:
@@ -6321,6 +8948,56 @@ def synthesize(contract: ContractSurface, *,
                     model, modelled=False,
                     unmodelled=tuple(model.unmodelled) + (func.body.strip(),))
             models.append(model)
+
+    # ``super.f()`` is accepted at parse time, so a base body the closure never
+    # modelled would leave the caller modelled and applying nothing -- the
+    # false-clean shape. Name it as the gap it is.
+    super_ready = {model.name[len("super."):] for model in super_models}
+    for index, model in enumerate(models + helpers):
+        if not model.modelled:
+            continue
+        missing = sorted({call.op for call in model.calls
+                          if call.receiver == "super"
+                          and call.op not in super_ready})
+        if not missing:
+            continue
+        gap = replace(model, modelled=False,
+                      unmodelled=tuple(model.unmodelled)
+                      + tuple(f"super.{name}" for name in missing))
+        if index < len(models):
+            models[index] = gap
+        else:
+            helpers[index - len(models)] = gap
+
+    # A bare call is refused when its callee is not modelled. When the callee is
+    # *declared* in the tree -- an inherited or library helper whose body is,
+    # say, inline assembly -- the honest reason is that helper's own gap, not
+    # "the tree does not resolve it". The marker is rewritten where the helper
+    # table is known; the classification layer then names the real construct.
+    helper_gaps = {helper.name: (helper.unmodelled[0] if helper.unmodelled
+                                 else "unmodelled")
+                   for helper in helpers if not helper.modelled}
+    if helper_gaps:
+        marker = "[bare call to a function the tree does not resolve]"
+
+        def explain(text: str) -> str:
+            if marker not in text:
+                return text
+            found = re.search(r"\b([A-Za-z_]\w*)\s*\(", text)
+            name = found.group(1) if found else ""
+            if name not in helper_gaps:
+                return text
+            reason = helper_gaps[name].splitlines()[0][:90].strip()
+            return text.replace(
+                marker,
+                f"[calls {name}, declared but not modelled: {reason}]")
+
+        models = [replace(model,
+                          unmodelled=tuple(explain(u) for u in model.unmodelled))
+                  for model in models]
+        helpers = [replace(helper,
+                           unmodelled=tuple(explain(u) for u in helper.unmodelled))
+                   for helper in helpers]
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
@@ -6346,13 +9023,26 @@ def synthesize(contract: ContractSurface, *,
         tuple(models), tuple(helpers), scalars)
     if stale_spec is not None:
         invariants.append(stale_spec)
+    issuance_spec, issuance, issuance_note = _share_issuance_spec(
+        tuple(models), scalars)
+    if issuance_spec is not None:
+        invariants.append(issuance_spec)
+    accounting_spec, accounting, accounting_note = _vault_accounting_spec(
+        tuple(models), scalars)
+    if accounting_spec is not None:
+        invariants.append(accounting_spec)
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
+    _lift_unmodelled_helper_calls(tuple(models) + tuple(helpers))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
-                               helpers=tuple(helpers), no_effect=no_effect,
+                               helpers=tuple(helpers),
+                               super_helpers=tuple(super_models),
+                               hooks=hooks,
+                               no_effect=no_effect,
                                wrap=wrap, stale_rate=stale,
+                               share_issuance=issuance,
                                array_vars=_looped_state_arrays(contract))
 
     # A declaration's initialiser is part of the deployed state. Seeding it is
@@ -6395,9 +9085,19 @@ def synthesize(contract: ContractSurface, *,
             "named gap: " + ", ".join(unseeded[:6]))
     if stale_note:
         notes.append(stale_note)
+    if issuance_note:
+        notes.append(issuance_note)
+    if accounting_note:
+        notes.append(accounting_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")
+    if hooks:
+        notes.append(
+            f"{len(hooks)} internal hook(s) are declared without a body and are "
+            "assumed to have no effect; a derived contract may guard or write in "
+            "them, so a witness that runs through one is conditional on that: "
+            + ", ".join(sorted(hooks)))
     if declarations:
         notes.append(
             f"{len(declarations)} interface declaration(s) have no body and are not "

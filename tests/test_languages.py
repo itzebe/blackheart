@@ -261,6 +261,24 @@ def test_a_language_with_neither_scanner_nor_model_says_so(tmp_path: Path):
     assert any("no scanner and no model" in r for r in coverage.reasons), coverage.reasons
 
 
+def test_an_allowed_language_is_matched_by_any_spelling(tmp_path: Path):
+    """``--allow-unscanned javascript`` must work, not only the display name.
+
+    The operator names the language the obvious way; a matcher that accepted
+    only the display name silently ignored the exception and blocked the run.
+    """
+    from blackheart.ingest.coverage import assess_coverage
+
+    tree = tmp_path / "js"
+    tree.mkdir()
+    (tree / "token.js").write_text("export class Token {}\n", encoding="utf-8")
+    for spelling in ("javascript", "JavaScript/TypeScript", "js", "ts"):
+        coverage = assess_coverage(str(tree), "solidity",
+                                   allow_unscanned=(spelling,))
+        assert not coverage.blocked, spelling
+        assert coverage.status == "PARTIAL", spelling
+
+
 def test_the_coverage_message_names_the_model_a_tree_can_be_worked_with(tmp_path: Path):
     from blackheart.ingest.coverage import assess_coverage, modelled_languages
 

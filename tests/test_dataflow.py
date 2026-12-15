@@ -112,3 +112,65 @@ def test_a_member_call_carries_its_arguments_into_the_taint():
     assert any(f["function"] == "pull" and f["unprivileged"] for f in flows)
     assert any(f["function"] == "sweep" and f["guarded"] for f in flows)
     assert not any(f["function"] == "burn" for f in flows)
+
+
+def test_access_control_modifiers_are_resolved():
+    """A modifier gate is a guard: by known name (restricted) or by an in-tree
+    body that checks msg.sender (onlyKeeper). A non-auth modifier (nonReentrant)
+    must NOT hide the flow."""
+    source = """
+contract Mods {
+    address public owner;
+    address public keeper;
+    uint256 public value;
+    uint256 private locked;
+
+    modifier restricted() { _; }
+    modifier onlyKeeper() { require(msg.sender == keeper); _; }
+    modifier nonReentrant() { require(locked == 0); locked = 1; _; locked = 0; }
+
+    function a(address n) external restricted { owner = n; }
+    function b(address n) external onlyKeeper { owner = n; }
+    function c(address n) external nonReentrant { owner = n; }
+}
+"""
+    flows = analyse_source({"Mods.sol": source}, contract_name="Mods").to_dict()["flows"]
+    def for_fn(fn):
+        return [f for f in flows if f["function"] == fn and f["sink"] == "owner"]
+    assert for_fn("a") and all(f["guarded"] for f in for_fn("a"))       # known name
+    assert for_fn("b") and all(f["guarded"] for f in for_fn("b"))       # in-tree body
+    assert for_fn("c") and any(f["unprivileged"] for f in for_fn("c"))  # not auth
+
+
+def test_a_guard_helper_gates_its_caller():
+    """A function that calls a guard helper (_checkOwner) is guarded; the helper
+    itself carries the require, so the caller must inherit it."""
+    source = """
+contract Helper {
+    address public owner;
+    function setOwner(address n) external { _checkOwner(); owner = n; }
+    function setOwnerOpen(address n) external { owner = n; }
+    function _checkOwner() internal view { require(msg.sender == owner); }
+}
+"""
+    flows = analyse_source({"Helper.sol": source}, contract_name="Helper").to_dict()["flows"]
+    def for_fn(fn):
+        return [f for f in flows if f["function"] == fn and f["sink"] == "owner"]
+    assert for_fn("setOwner") and all(f["guarded"] for f in for_fn("setOwner"))
+    assert for_fn("setOwnerOpen") and any(f["unprivileged"] for f in for_fn("setOwnerOpen"))
+
+
+def test_tuple_destructuring_is_parsed_not_dropped():
+    """(a, b) = (x, y) - a struct-field swap - must bind both sides, not be
+    left in the unsupported bucket."""
+    source = """
+contract Tuple {
+    struct S { address owner; uint256 amount; }
+    S public s;
+    function set(address o, uint256 a) external { (s.owner, s.amount) = (o, a); }
+}
+"""
+    result = analyse_source({"Tuple.sol": source}, contract_name="Tuple")
+    # The destructuring is parsed rather than dropped; before the fix it landed
+    # in `unsupported` and the field writes were invisible.
+    assert not result.unsupported

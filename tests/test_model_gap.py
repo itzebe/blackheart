@@ -1,0 +1,231 @@
+"""Acceptance bar for the construct-aware model-gap profile and the two
+constructs it drove this pass: the inherited owner slot and the SafeERC20
+library form."""
+from blackheart.ingest.model_coverage import coverage_for_contract
+from blackheart.ingest.model_gap import (
+    classify_statement, profile_coverage, profile_gaps)
+from blackheart.ingest.solidity import scan_source
+from blackheart.ingest.synthesize import (
+    _rewrite_bare_safe_erc20, normalise_safe_erc20_positional, synthesize)
+
+
+def _registry(*files):
+    out = {}
+    for path, text in files:
+        for surface in scan_source(text, path):
+            out[surface.name] = surface
+    return out
+
+
+def _statement_gaps(contract, tree):
+    target, report = synthesize(contract, registry=tree)
+    coverage = coverage_for_contract(contract, report, target, tree=tree)
+    return [g for g in coverage.gaps if g.get("kind") == "statement"], coverage
+
+
+def test_classify_named_constructs():
+    assert classify_statement("guard: unknown identifier(s) owner") == \
+        "unknown-guard-identifier"
+    assert classify_statement("safeTransferFrom(myt, a, b, c)") == \
+        "safeerc20-library-call"
+    assert classify_statement("_mint(to, amount)") == "unresolved-internal-call"
+    assert classify_statement("for (i; i < n; i++) {}") == "unbounded-loop"
+    assert classify_statement("assembly { x := 1 }") == "inline-assembly"
+    assert classify_statement("delete votes[a][b]") == "delete-nested-mapping"
+    assert classify_statement("") == "other"
+
+
+def test_profile_ranks_by_blind_classes_then_frequency():
+    gaps = [
+        {"kind": "statement", "statement": "_mint(a, b)", "function": "f"},
+        {"kind": "statement", "statement": "_burn(a, b)", "function": "f"},
+        {"kind": "statement", "statement": "delete m[a]", "function": "f"},
+        {"kind": "call", "statement": "ignored"},
+    ]
+    profile = profile_gaps(gaps)
+    assert profile.statement_gaps == 3
+    assert profile.gaps[0].construct == "unresolved-internal-call"
+    assert profile.gaps[0].count == 2
+    assert profile.next_construct == "unresolved-internal-call"
+
+
+def test_an_unresolved_only_owner_stays_a_gap():
+    """``Ownable`` is an unresolved dependency (not scanned), so the guard
+    cannot resolve. The operation must fail closed, never fabricate an owner."""
+    source = """
+pragma solidity ^0.8.0;
+contract C is Ownable {
+    uint256 public x;
+    function f() external onlyOwner { x = 1; }
+}
+"""
+    tree = _registry(("C.sol", source))
+    gaps, _ = _statement_gaps(tree["C"], tree)
+    assert gaps, "an unresolved onlyOwner must fail closed"
+
+
+def test_a_base_copy_with_no_base_does_not_fabricate_an_owner():
+    """``Up`` uses ``onlyOwner`` but inherits no base that declares it, so it has
+    no owner slot. Declaring one would fabricate state; it must stay a gap."""
+    source = """
+pragma solidity ^0.8.0;
+contract Up {
+    uint256 public total;
+    function upgrade() external onlyOwner { total = 1; }
+}
+"""
+    tree = _registry(("Up.sol", source))
+    gaps, _ = _statement_gaps(tree["Up"], tree)
+    assert gaps, "an undefined onlyOwner must stay an honest gap"
+
+
+def test_the_safe_erc20_library_form_rewrites_to_the_token_method():
+    source = """
+pragma solidity ^0.8.0;
+library TokenUtils {
+    function safeTransferFrom(address token, address from, address to, uint256 amount) internal {}
+}
+contract Router {
+    function pull(address token, uint256 amount) external {
+        TokenUtils.safeTransferFrom(token, msg.sender, address(this), amount);
+    }
+}
+"""
+    tree = _registry(("x.sol", source))
+    out = normalise_safe_erc20_positional(
+        "TokenUtils.safeTransferFrom(token, msg.sender, address(this), amount);",
+        tree["Router"], tree)
+    assert "TokenUtils.safeTransferFrom" not in out
+    assert "token.transferFrom(msg.sender, address(this), amount)" in out
+
+
+def test_a_bare_safe_transfer_rewrites_to_the_token_method():
+    source = """
+pragma solidity ^0.8.0;
+library TokenUtils {
+    function safeTransfer(address token, address to, uint256 amount) internal {}
+}
+contract Router { function push(address token, uint256 amount) external {} }
+"""
+    tree = _registry(("x.sol", source))
+    out = _rewrite_bare_safe_erc20(
+        "safeTransfer(token, msg.sender, amount);",
+        tree["Router"], tree, {"token": "address", "amount": "uint256"})
+    assert "safeTransfer(" not in out
+    assert "token.transfer(msg.sender, amount)" in out
+
+
+def test_a_guard_whose_owner_is_declared_is_not_a_profile_gap():
+    source = """
+pragma solidity ^0.8.0;
+contract Base {
+    address public owner;
+    modifier onlyOwner() { require(msg.sender == owner); _; }
+}
+contract C is Base {
+    uint256 public total;
+    function f() external onlyOwner { total = 1; }
+    function g() external { _mint(msg.sender, 1); }
+}
+"""
+    tree = _registry(("C.sol", source))
+    _, coverage = _statement_gaps(tree["C"], tree)
+    profile = profile_coverage(coverage)
+    assert "unknown-guard-identifier" not in [g.construct for g in profile.gaps]
+    # ``_mint`` is undefined in the tree, so it is the honest next construct.
+    assert profile.next_construct in ("unresolved-internal-call", "other")
+
+
+# --- constructs the profile used to name, now modelled ----------------------
+
+
+def test_a_file_level_enum_is_in_scope_for_the_contract():
+    """``enum X {..}`` at file scope is imported by name, not declared in the
+    contract; reading only the body left every comparison an unknown read."""
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "enum Status { Pending, Done }\n"
+        "contract Strategy {\n"
+        "  bool public cleared;\n"
+        "  function clear(uint s) external { require(Status(s) == Status.Done);"
+        " cleared = true; }\n"
+        "}\n")
+    contract = scan_source(src, "s.sol")[0]
+    assert ("Status", ("Pending", "Done")) in contract.enums
+    target, _ = synthesize(contract, registry={contract.name: contract})
+    model = target.op_model("clear")
+    assert model is not None and model.modelled, model.unmodelled if model else None
+
+
+def test_nested_mapping_delete_is_a_two_key_write():
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "contract Votes {\n"
+        "  mapping(address => mapping(address => uint256)) public votes;\n"
+        "  function clear(address yt) external { delete votes[yt][msg.sender]; }\n"
+        "}\n")
+    contract = scan_source(src, "v.sol")[0]
+    target, _ = synthesize(contract, registry={contract.name: contract})
+    model = target.op_model("clear")
+    assert model is not None and model.modelled, model.unmodelled if model else None
+    write = model.effects[0]
+    assert (write.kind, write.target, write.index2) == ("assign", "votes", ("sender",))
+    assert write.value == ("num", 0)
+
+
+def test_a_pre_increment_index_is_the_new_key():
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "contract Positions {\n"
+        "  uint256 public nonce;\n"
+        "  mapping(uint256 => uint256) public pos;\n"
+        "  function open(uint256 v) external { pos[++nonce] = v; }\n"
+        "}\n")
+    contract = scan_source(src, "p.sol")[0]
+    target, _ = synthesize(contract, registry={contract.name: contract})
+    model = target.op_model("open")
+    assert model is not None and model.modelled, model.unmodelled if model else None
+    kinds = [(e.kind, e.target) for e in model.effects]
+    assert kinds == [("add", "nonce"), ("assign", "pos")]
+    assert model.effects[1].index == ("id", "nonce")
+
+
+def test_an_assignment_inside_a_call_argument_is_hoisted():
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "contract Debt {\n"
+        "  mapping(uint256 => uint256) public d;\n"
+        "  function repay(uint256 id) external {\n"
+        "    _checkState((d[id] = d[id] - 1) > 0);\n"
+        "  }\n"
+        "  function _checkState(bool ok) internal pure { require(ok); }\n"
+        "}\n")
+    contract = scan_source(src, "d.sol")[0]
+    target, _ = synthesize(contract, registry={contract.name: contract})
+    model = target.op_model("repay")
+    assert model is not None and model.modelled, model.unmodelled if model else None
+    assert [(e.kind, e.target, e.index) for e in model.effects] == [
+        ("assign", "d", ("id", "id"))]
+
+
+def test_a_declared_but_unmodelled_helper_is_named_not_blamed():
+    """The callee exists; its body is assembly. The honest reason is the
+    helper's own gap, not "the tree does not resolve it"."""
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "contract Mathy {\n"
+        "  function scale(uint256 a, uint256 b) external returns (uint256 z) {\n"
+        "    z = mulQ128(a, b);\n"
+        "  }\n"
+        "  function mulQ128(uint256 a, uint256 b) internal pure returns (uint256 z) {\n"
+        "    assembly { z := mul(a, b) }\n"
+        "  }\n"
+        "}\n")
+    contract = scan_source(src, "m.sol")[0]
+    target, report = synthesize(contract, registry={contract.name: contract})
+    coverage = coverage_for_contract(contract, report, target, tree={contract.name: contract})
+    texts = [g["statement"] for g in coverage.gaps if g.get("kind") == "statement"]
+    assert any("declared but not modelled" in t for t in texts), texts
+    assert classify_statement(
+        "z = mulQ128(a, b)  [calls mulQ128, declared but not modelled: assembly]"
+    ) == "unmodelled-helper-call"

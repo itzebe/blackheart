@@ -223,6 +223,37 @@ defect.
   and gates each engine on the **engine resolver**, not on `PATH` — a
   `shutil.which` gate silently skipped every engine test on a host where all of
   them were installed.
+- **Measured on this host (2026-12-15, `engines bootstrap` + live runs)**:
+  the full pin set installs (slither 0.11.3, wake 4.22.2, halmos 0.3.3,
+  echidna 2.4.0, medusa 1.5.1, heimdall 0.9.2, forge 1.10.1, solc 0.8.26) and
+  `tests/test_engines_live.py`, `tests/test_solidity_engines.py`,
+  `tests/test_harnessgen_live.py` and `tests/test_poc_live.py` pass (99 tests):
+  Slither produced 45 normalized findings on `harnesses/dvdf/src`, Medusa
+  produced the `harnesses/adversarial` `property_noValueExtraction`
+  counterexample, and the generated harnesses falsify their target and pass
+  their guarded control. Three wiring defects that made an installed engine
+  unusable were found and fixed by that measurement:
+  1. **One pipeline named one component twice.** The model stage calls a
+     contract `ingest:X` and the engine stage `X`, so no single compatibility
+     record could authorise one pipeline run. Both stages now declare the other
+     spelling as an `ExecutionTarget` alias (`run_engine_stage(aliases=...)`,
+     `EngineAdapter.__init_subclass__`), and an alias still cannot widen a
+     record to a third component (`tests/test_engine_enforcement.py`).
+  2. **Every tree was compiled with the pinned compiler.** Slither was handed
+     solc 0.8.26 for a `pragma solidity ^0.5.16` tree and reported
+     `Invalid solc compilation` — a mis-compile read as a failed scan.
+     `ingest.solc.compiler_for_tree` now resolves the compiler the tree itself
+     declares (manifest pin, then pragmas) and returns **only a binary that
+     satisfies the pragma**, so a legacy tree compiles and an unresolvable one
+     keeps the pinned binary instead of being guessed at.
+  3. **A failed run hid its own reason.** `exit 1 (no parseable artifact)` is
+     now suffixed with the tool's first `Error:` line, so a legacy tree reports
+     `./CToken.sol:16:20: Error: Definition of base has to precede definition of
+     derived contract` rather than an opaque failure.
+  A tree whose sources cannot be compiled as one unit at all (Cream's flat
+  `contracts/` directory at `^0.5.16`) still reports `FAILED` with that
+  compiler diagnostic. It is not silently reported clean, and it is not a scan
+  of nothing.
 - **Not verified here**: a live run of the *agentic* engines (Shannon, Strix,
   PentAGI). They need a model-provider key or a separately running service, and
   an authorized target, so they are an operational step rather than a test-suite

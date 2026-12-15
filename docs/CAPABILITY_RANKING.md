@@ -1,6 +1,6 @@
 # The capability ranking: what to fix first
 
-> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (MODELLED at level 2, target 5), and 12 of 14 capabilities are below target.
+> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (EXECUTED at level 3, target 5), and 12 of 14 capabilities are below target.
 
 Priority is `blocked × distance`: the number of capabilities this one gates, times how far it still has to climb. A capability nothing depends on ranks low even when it is far from done, because closing it would not move the goal.
 
@@ -19,8 +19,8 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 
 | # | capability | level | target | blocks | priority |
 |---|---|---|---|---|---|
-| 1 | `source-model` — Statement model over real third-party source | 2 MODELLED | 5 | 6 | 18 |
-| 2 | `control-synthesis` — Manufacture the guarded control | 2 MODELLED | 5 | 3 | 9 |
+| 1 | `source-model` — Statement model over real third-party source | 3 EXECUTED | 5 | 6 | 12 |
+| 2 | `control-synthesis` — Manufacture the guarded control | 3 EXECUTED | 5 | 3 | 6 |
 | 3 | `contract-selection` — Choose the contract that is actually deployed | 2 MODELLED | 4 | 2 | 4 |
 | 4 | `toolchain-portability` — Install and verify every engine on a clean host | 4 BOUND | 5 | 3 | 3 |
 | 5 | `independent-review` — An independent reviewer that is actually independent | 3 EXECUTED | 5 | 1 | 2 |
@@ -36,20 +36,20 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 
 ### 1. `source-model` — Statement model over real third-party source
 
-- **Now**: level 2 (MODELLED), target 5 (PAYABLE).
-- **Evidence**: whitechain-labs/bridge-contracts @ a9b7a82e (live program, read-only): `Bridge` modelled 6 of 20 operations, 13 of 20 after five constructs, and 18 of 20 after four more (an enum member folds to its declaration index, `new bytes(n)` is a declared input, an unresolvable library guard is a declared input, and a cast receiver is the variable it wraps) -- composed with its 19-contract closure the tree reports 58/75 reachable functions and stays `certify INCOMPLETE`, honestly. The two that remain are `upgradeTo`/`upgradeToAndCall`, whose body delegatecalls through OZ's assembly-backed `ERC1967Utils`.
-- **What is lacking**: an admin-only upgrade path whose body is inline assembly, unbounded loops, `try/catch` in some shapes, and a whole-struct write from a constructor call are unmodelled, so a tree that uses them cannot be certified clean even when its payable logic is simple.
-- **Next**: close the next construct by frequency, one construct per commit, each with a guarded twin and a coverage number that moves.
-- **Acceptance**: a real tree's modelled share rises and no guarded twin fires; `blackheart closure coverage` reports the new construct MODELLED (`tests/test_synthesize.py`, `tests/test_ast_synthesis.py`, `tests/test_model_coverage.py`, `docs/CLOSURE.md`)
+- **Now**: level 3 (EXECUTED), target 5 (PAYABLE).
+- **Evidence**: whitechain-labs/bridge-contracts @ a9b7a82e (live program, read-only): `Bridge` modelled 6 of 20 operations, 18 of 20 after nine constructs (an enum member folds to its declaration index, `new bytes(n)` and an unresolvable library guard are declared inputs, a cast receiver is the variable it wraps), 58/75 reachable functions across the closure, `certify INCOMPLETE` honestly. Cream 2021 (`cream-2021-reentrancy`, a real Compound fork) now models `CToken` 26/26, `CErc20` 35/35, `CEther` 32/32 and `CCollateralCapErc20` 42/42 operations, the tree 105 of 209 functions (from 76); Compound 2021 187 of 262 (from 161), `Comptroller` 41 of 44 operations (from 33), 36 unmodelled statements (from 98); `pipeline --source ... --contract CErc20` derives and runs the model and reports `INCOMPLETE` only on the external calls a single-contract step cannot move. `benchmark run --kind historical` reproduces 2 of 5 real incidents (Euler 2023, Rubixi 2016) on third-party source with 0 false positives. Seven constructs closed this round: a struct literal as a call argument (`mul_(Exp({mantissa: r}), d)`), a merged library body's own bare constant, the post-call return-data check in inline assembly (`doTransferIn`), a nested call argument typed by its callee's declared return, and two *silent wrong models* -- an inherited overload keyed by name (Cream's four `add_` beside `TokenErrorReporter.add_(...,string)`, so one body ran for all) and a tree that declares one name twice (`Exponential` in `PriceOracle/v1PriceOracle.sol` beside the real one, where the last file won) -- and two more, measured on Compound 2021: a struct value chosen at run time (`Double memory ratio = supplyTokens > 0 ? fraction(a, b) : Double({mantissa: 0})`, which sat inside `updateCompSupplyIndex` and took 9 operations down with it, now forked on the condition with the not-taken branch never executed) and a declaration scan that consumed the `;` ending each declaration, so in a run of them every second name lost its type and the overload stayed unselectable (`Exp memory numerator; Exp memory denominator; ratio = div_(numerator, denominator)`).
+- **What is lacking**: a statement the model cannot read still blocks the function that holds it: tuple destructuring from an interface call (`(bool listed, uint cf) = lens.markets(c)`, the largest remaining bucket on Compound), an array-of-contracts local copied from a mapping (`CToken[] memory assets = accountAssets[who]`, which holds `exitMarket` and `getAssetsIn`), an unbounded loop over a caller-sized array (the last three `Comptroller` operations), `try/catch`, and an `sstore`-carrying assembly block. A modelled tree is a bounded over-approximation, never a proof, and `NO_VIOLATION` still names the constructs it did not read.
+- **Next**: close the next construct by frequency -- tuple destructuring from an interface call, as declared inputs with the type's own domain -- one construct per commit, each with a guarded twin and a coverage number that moves.
+- **Acceptance**: a real tree's modelled share rises and no guarded twin fires; `blackheart closure coverage` reports the new construct MODELLED (`tests/test_synthesize.py`, `tests/test_ast_synthesis.py`, `tests/test_model_coverage.py`, `tests/test_struct_literal_argument.py`, `tests/test_inherited_overloads.py`, `tests/test_struct_ternary_local.py`, `docs/CLOSURE.md`)
 - **Blocks**: `cross-contract`, `state-machine-search`, `poc-generation`, `control-synthesis`, `autonomy`, `language-breadth`
 
 ### 2. `control-synthesis` — Manufacture the guarded control
 
-- **Now**: level 2 (MODELLED), target 5 (PAYABLE).
-- **Evidence**: `blackheart/control.py` fetches a pinned patched commit and replays the witness against it; the mission refuses to confirm without a control, and it cannot make one. `recruit run` on whitechain stopped at `no reproduction` rather than inventing a twin.
-- **What is lacking**: a patched twin must already exist upstream or be supplied by the operator, so the loop cannot close on a target with no fix commit.
-- **Next**: synthesise a minimal patch from the invariant family (zero the claim before the payout, add the missing guard, snapshot before the read) and require REPRODUCED on the target and CLEAN on the patch.
-- **Acceptance**: a witness confirmed against a synthesised control, with the patch recorded as evidence (`blackheart/control.py`, `tests/test_control.py`, `docs/CLOSURE.md`)
+- **Now**: level 3 (EXECUTED), target 5 (PAYABLE).
+- **Evidence**: `blackheart patch` derives the missing guard from an `authorization:<slot>` witness and proves it on the model: the target still violates, the patched copy rejects the same witness, the guard evaluates false for the witness actor and true for the slot's holder, and the patched operation still completes for that holder (an unreadable guard reverts for everyone and looks identical to a fix, so the grammar and satisfiability are checked, not assumed). Measured: `PROVEN` on a real tree through the CLI; the solvency fixture's missing debit is refused `NOT_APPLICABLE` rather than masked. `blackheart/control.py` still supplies an upstream patched commit when one exists.
+- **What is lacking**: only the authorization family is derivable, and the patch is a model patch: not a source diff, not bound to a deployment, so a payable claim still needs the patched twin and a PoC on both.
+- **Next**: derive the missing write for a conservation or solvency witness (zero the claim before the payout) and render the patch as a source diff the PoC can run against the target and the patched twin.
+- **Acceptance**: a witness controlled by a derived patch on a deployed target, the patch recorded as evidence (`blackheart/patch.py`, `tests/test_patch.py`, `docs/PATCH.md`)
 - **Blocks**: `poc-generation`, `independent-review`, `autonomy`
 
 ### 3. `contract-selection` — Choose the contract that is actually deployed
@@ -155,8 +155,8 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 
 ## What it takes, in order
 
-1. `source-model` to level 5: close the next construct by frequency, one construct per commit, each with a guarded twin and a coverage number that moves.
-2. `control-synthesis` to level 5: synthesise a minimal patch from the invariant family (zero the claim before the payout, add the missing guard, snapshot before the read) and require REPRODUCED on the target and CLEAN on the patch.
+1. `source-model` to level 5: close the next construct by frequency -- tuple destructuring from an interface call, as declared inputs with the type's own domain -- one construct per commit, each with a guarded twin and a coverage number that moves.
+2. `control-synthesis` to level 5: derive the missing write for a conservation or solvency witness (zero the claim before the payout) and render the patch as a source diff the PoC can run against the target and the patched twin.
 3. `contract-selection` to level 4: derive the target contract from the protocol's own deployment configuration and its proxy, and record why it was chosen.
 4. `toolchain-portability` to level 5: a CI job on a clean runner: install the pins, require `engines doctor` and `tools verify` at 0 missing, run one smoke scan and one smoke PoC.
 5. `independent-review` to level 5: verify one distinct provider with a liveness probe, and make the mission name the missing input instead of silently degrading.

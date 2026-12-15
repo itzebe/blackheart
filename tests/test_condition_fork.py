@@ -86,11 +86,16 @@ def test_a_helper_with_unbound_opaque_inputs_is_forked():
     target, report, model = _model(MODELLED_OPAQUE_HELPER, "bump")
     assert model is not None and model.modelled
     if model.opaques:
-        fork = next((k for k in model.opaques if k.startswith("__fork_cond_bump_")),
-                    None)
-        assert fork is not None
+        # Either bounded-input spelling is honest: ``__fork_cond_`` when the
+        # condition is a helper call that cannot be evaluated, ``__opaque__``
+        # when the call's own return is the input. Both are enumerated by the
+        # certifier and both keep the untaken branch reachable.
+        bounded = next((k for k in model.opaques
+                        if k.startswith("__fork_cond_bump_")
+                        or k.startswith("__opaque__dirty")), None)
+        assert bounded is not None, model.opaques
         domain = next(op.param_domain for op in target.ops() if op.name == "bump")
-        assert fork in domain
+        assert bounded in domain
 
 
 MODULE_CALL = """

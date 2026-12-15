@@ -105,6 +105,13 @@ def _run_control(case: Case, source: Path, scratch: Path) -> tuple[str, Optional
         extra_invariants=case_invariants(case),
         control_source=str(control_src),
         control_contract=case.contract,
+        # A benchmark case is a local source tree measured offline: no live
+        # endpoint is contacted, so the scope gate is satisfied by declaration
+        # rather than left unestablished. Leaving it unset capped every hit at
+        # REPRODUCED and made the strongest verdict untestable.
+        in_scope=True,
+        scope_reference=f"benchmark:{case.id}:local-source",
+        authorization_gate_passed=True,
         write_finding=False,
         write_report=False,
         findings_root=str(scratch / "control_findings"),
@@ -152,6 +159,9 @@ def run_case(case: Case, root: str | Path, *, workdir: Optional[Path] = None) ->
         time_budget=case.time_budget,
         seed=dict(case.setup),
         extra_invariants=case_invariants(case),
+        in_scope=True,
+        scope_reference=f"benchmark:{case.id}:local-source",
+        authorization_gate_passed=True,
         # A benchmark never writes into the findings repository: the run is a
         # measurement, and a scorecard row is not a submission.
         write_finding=False,
@@ -284,6 +294,7 @@ def evidence_payload(scorecard: Scorecard) -> dict:
                 "expect_safe": r.case.expect_safe,
                 "outcome": r.outcome.value,
                 "invariant_id": r.invariant_id,
+                "model_complete": r.model_complete,
                 "reason": r.reason,
             }
             for r in scorecard.results
@@ -331,7 +342,7 @@ def compare_scorecards(baseline: dict, current: "Scorecard") -> list[Regression]
     one-directional so a regression gate cannot be satisfied by deleting a case.
     """
     before = {row.get("id"): row.get("outcome")
-              for row in baseline.get("results", [])}
+              for row in (baseline.get("results") or baseline.get("cases") or [])}
     regressions: list[Regression] = []
     for row in current.results:
         old = before.get(row.case.id)

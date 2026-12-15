@@ -283,7 +283,11 @@ up because its module got bigger.
 programs from the watchlist registry or an operator file, fetches each one's
 *official* policy, decides from that policy alone, materializes the in-scope
 repository read-only, builds the program's own known-issue corpus with
-`preflight`, and runs the existing `mission`. It adds no engine. Four refusals
+`preflight`, and runs the existing `mission`. `--protocol` composes the target's
+call closure into one protocol model before certifying, so a cross-contract call
+is modelled instead of reported as an external gap -- and a wider honest surface
+is reported when the closure carries unmodelled code, never a narrower clean. It
+adds no engine. Four refusals
 are load-bearing: an unreadable policy is `BLOCKED_POLICY`
 (`BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`), a policy that forbids
 automated analysis *of the source* is `BLOCKED_AUTOMATION` (a ban on scanning
@@ -337,6 +341,13 @@ confirmed/reproduced/verified result, else `NOT_FOUND`/`UNMODELLED`/
    `blackheart/mindset.py` (`OPERATOR_AUTHORITY`) and reaches every layer: the role
    prompts, every agent (`agent_lens_block`, `agents/*.md`), and the skills. The
    only thing it cannot override is the safety floor in item 8.
+10. **Pass the pre-report gate before a PoC or a report.** A mechanism-only claim
+    — the contract *can* do X, but no real user's funds are shown lost — is a
+    lead, not a finding. Run the six target-agnostic questions in
+    `skills/finding-triage/SKILL.md` ("The pre-report gate"): documented
+    behaviour, victim path, atomicity, root-cause dedup, privilege, impact — then
+    red-team your own finding and rebut the strongest rejection with a test. If
+    you cannot rebut it, do not submit.
 
 ## A finding is not live until the deployment is
 
@@ -492,7 +503,8 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
-  `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`.
+  `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
+  `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`.
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
@@ -528,6 +540,37 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   Boolean literals are now parsed. Conservation pairs `balanceOf`/`balances`/
   `shares`/`amounts` with `totalSupply`/`totalShares`/`supply`/`total`/
   `totalTokens`. Acceptance bar: `tests/test_model_failclosed.py`.
+- **The model's own backlog is a command.** `blackheart model-gaps <path>`
+  (`blackheart/ingest/model_gap.py`) profiles a tree's unmodelled statements into
+  named constructs, counts them, and ranks them by the objective categories they
+  blind — the answer to "what should I model next, and which bug types am I blind
+  to?". A construct is a lead about the model, never a finding; an unrecognised
+  statement is `other` (blinds every class), never a guess. The largest gap was an
+  inherited `onlyOwner` whose base lives in `lib/`; the **import resolver**
+  (`blackheart/ingest/import_resolve.py`) closes it by following each file's
+  imports into `lib/`/`node_modules` through the project's remappings and reading
+  the *real* base, and names an import that is not on disk as a `DependencyGap`
+  with the fetch command. Measured on the live Alchemix tree: **102 -> 4**
+  unmodelled statements (the 47 owner guards resolve to 0). One construct closed
+  this pass: the **SafeERC20 library form** (`TokenUtils.safeTransferFrom(token, …)`
+  -> `token.transferFrom(…)`, and the bare form the library strip leaves behind).
+  A second pass closed file-scope enums, nested `delete`, index increments and
+  argument writes, leaving four honestly unmodellable statements (two assembly
+  helpers, a parameter-array loop, one `assembly` block).
+  Acceptance bars: `tests/test_model_gap.py`, `tests/test_import_resolve.py`; see
+  `docs/MODEL_GAPS.md`.
+- **A blind region is a target, not a footnote.** `blackheart blindspot --source
+  PATH [--target-code CODE] [--control-code CODE]` (`blackheart/blindspot/`) turns
+  every function the model could not read into a differential target: the selector
+  comes from the function's canonical signature, the arguments from the construct
+  that defeated the model (array lengths for a loop, arbitrary words for assembly,
+  boundaries otherwise), and the same calldata runs against the target and its
+  guarded control through `evm_fuzz.differential_fuzz`. Statuses are `DIVERGENCE`
+  (a lead), `NO_DIVERGENCE` (not found within budget -- never clean), `UNRESOLVED`
+  (no control, so no oracle) and `BLOCKED` (no bytecode); without the two runtime
+  programs it prints the calldata plan and exits 2. It adds no engine and never
+  compiles on its own. Acceptance bar: `tests/test_blindspot.py`; see
+  `docs/BLINDSPOT.md`.
 - **A declaration is readable, a body is not.** Three failures on the live
   whitechain bridge all came from treating a *declaration* as unmodelled code:
   an **enum member** (`IMapper.Kind.Lock`) folds to its declaration index, so
@@ -545,6 +588,30 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   not which declarations are readable. `Bridge` went 13 of 20 operations to 18
   of 20 (the two left are the admin-only UUPS upgrade path). Acceptance bar:
   `tests/test_enum_and_library_calls.py`.
+
+- **The Compound family is fully modelled, and two silent wrong models are gone.**
+  Every lending market in the Compound/Cream lineage computes interest in one
+  statement -- `Exp memory f = mul_(Exp({mantissa: borrowRate}), blockDelta)` --
+  and that shape defeated the model four ways. A **struct literal as a call
+  argument** needed `{` in the tokenizer; a **merged library body's own bare
+  constant** (`expScale`) needed substitution; a **nested call argument** is typed
+  by its callee's declared return (`truncate(mul_(Exp({...}), d))`); and the
+  **post-call return-data check** in inline assembly (`doTransferIn`, SafeERC20's
+  ancestor) is a `require_return` on the call. Cream's `CToken` 26/26, `CErc20`
+  35/35, `CEther` 32/32 and `CCollateralCapErc20` 42/42 operations now model, the
+  tree 103 of 209 functions (from 76); Compound 178 of 262 (from 161).
+  Two of those failures were not gaps but **wrong models**, which are worse: an
+  inherited overload keyed by name (Cream's four `Exponential.add_` beside
+  `TokenErrorReporter.add_(uint,uint,string)`, so one body ran for every call) is
+  now renamed to its signature suffix and each call site names the overload its
+  argument types select (`_disambiguate_inherited_overloads`), and a tree that
+  declares one name twice (Cream's 13-function `Exponential` stub in
+  `PriceOracle/v1PriceOracle.sol` beside the real 49-function one, where the last
+  file won) is resolved by `solidity.tree_registry`, the one rule every reader --
+  synthesiser, coverage ledger, `model-gaps`, `closure coverage` -- now shares.
+  A struct also carries its own type family, so `mul_(Exp,...)` and
+  `mul_(Double,...)` are no longer ambiguous. Acceptance bars:
+  `tests/test_struct_literal_argument.py`, `tests/test_inherited_overloads.py`.
 
 - **Repository ingestion** lives in `blackheart/ingest/` and is driven by
   `blackheart ingest <path>`. The lexer is the default; `blackheart/ingest/ast_surface.py`
@@ -706,6 +773,26 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   the most common DeFi idiom -- now *runs* the callee instead of reading a return
   value from a view, which is what makes the token actually move. Acceptance bar:
   `tests/test_token_interface.py`.
+- **SafeERC20's positional `safeTransfer*` is the token's `transfer*`.**
+  SafeERC20 is `using SafeERC20 for IERC20`, so `token.safeTransferFrom(a, b, c)`
+  is `token.transferFrom(a, b, c)`; the lexer modelled the wrapper as an
+  unresolved external call, so every router that moves a token through SafeERC20
+  stayed `INCOMPLETE`. `normalise_safe_erc20_positional` (`ingest/synthesize.py`)
+  rewrites it only when the receiver's declared type is a token -- the ERC20 core
+  (`transfer` **and** `transferFrom`) and not `safeTransferFrom` itself -- so an
+  ERC721's real `safeTransferFrom(from, to, tokenId)` (the same three arguments)
+  keeps its own method. A type the tree carries is judged by its declarations; a
+  canonical ERC20 name (`IERC20`/`ERC20`/…) that lives only in a skipped vendored
+  dependency is assumed, and an NFT-named type is never rewritten. When such a
+  token is named in code but absent from the tree, `assume_referenced_erc20`
+  composes the canonical ERC20 so the transfer is a resolvable edge (the same
+  narrow assumption `token_interface` already makes). The composition's link
+  inference applies the same normalisation (`infer_calls`), so a cast
+  `IERC20(x).safeTransferFrom` links to the token's `transferFrom` when the token
+  is unambiguous; a token with several in-tree implementations stays an honest
+  `ambiguous` gap, and a cast to an interface with no body (`IWETH`, `IVaultV2`)
+  stays unresolved -- never a guessed implementation. Acceptance bar:
+  `tests/test_safe_erc20_positional.py`.
 - **A pointer parameter is a target, not a quantity.** The alphabet's covering
   set pairs parameters diagonally, so on a composed target it held
   `(receiver=NaiveReceiver, amount=2)` but never `(receiver=NaiveReceiver,
@@ -1221,9 +1308,10 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `denial-of-service`, `reward-manipulation`, `storage-collision`,
   `decimals-mismatch`); each guarded twin differs from its vulnerable twin in
   exactly one method. **All 30 objective categories are modelled** (30
-  vulnerable/guarded pairs, including the three MCP authorization-logic pairs with a
-  live-validation caveat). The gate is enforced in `blackheart doctor` (a *hard*
-  failure, not a setup warning) and in CI (`.github/workflows/ci.yml`), so a new
+  vulnerable/guarded pairs, including the three MCP authorization-logic pairs,
+  which `blackheart mcp fixture` now drives over real HTTP against a loopback
+  server). The gate is enforced in `blackheart doctor` (a *hard* failure, not a
+  setup warning) and in CI (`.github/workflows/ci.yml`), so a new
   category with no model cannot merge silently. Doctrine:
   `mindset.MODEL_DOCTRINE`, "## The model bar" in every agent. Acceptance bars:
   `tests/test_logic_classes.py`, `tests/test_defi_classes.py`.
@@ -1233,7 +1321,12 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `--allow-tool-call`, a bearer token from `$BLACKHEART_MCP_TOKEN` (or
   `--token-env`), and a listed tool with `annotations.readOnlyHint == true`;
   otherwise it is `BLOCKED` before the call. A `PASS` is an observation, never a
-  finding. Acceptance bar: `tests/test_mcp_probe.py`.
+  finding. `blackheart mcp fixture` is the local live validation: a stdlib
+  loopback server with each of the three authorization boundaries (audience,
+  consent, scope) independently vulnerable or guarded, driven through the real
+  OAuth code exchange and a JSON-RPC `tools/call`. The vulnerable server must
+  cross all three and the guarded one none, or the command exits 1. Acceptance
+  bars: `tests/test_mcp_probe.py`, `tests/test_mcp_live.py`.
 - **Coverage-guided corpus fuzzing** lives in `blackheart/fuzz/` and is driven by
   `blackheart fuzz --strategy corpus` (and `blackheart fuzz-bench` for the
   corpus-vs-random ablation). It is the *third* search strategy beside the
@@ -1594,12 +1687,26 @@ close. Register: `docs/ROAD_TO_9.md`.
   match, and a present defence such as SafeERC20 defeats the primitive), so a partial
   hit is `UNTESTABLE`, not a lead. A bounded chain composer joins matched primitives
   (flash-loan -> oracle -> drain) and the plan layer is always **leads, never
-  findings**. `manipulation catalog|match|chains|plan|record|probe`; `pipeline
+  findings**. `manipulation catalog|match|chains|plan|model|record|probe`; `pipeline
   --source --manipulation` attaches the plan (and `--protocol` matches every
   recovered contract). `record` writes each lead as an `UNCONFIRMED` findings
   record (content-derived id); `probe` runs a declarative scenario through the
   gated fork runner (`PASS`/`FAIL`/`BLOCKED`/`INCOMPLETE`) and never invents
-  calldata. Acceptance bar: `tests/test_manipulation.py`; see
+  calldata. `model --source PATH [--control-source PATH]` classifies a real
+  contract into a venue, reads the parameters the source declares, builds the
+  canonical manipulation as a priced scenario and runs it; the guarded twin
+  decides (`LEAD` / `LEAD_UNCONTROLLED` / `CONTROL_ALSO_VULNERABLE` / `NO_LEAD` /
+  `NOT_APPLICABLE` / `INCOMPLETE` / `UNMODELLED`). `erc4626` (first-depositor
+  donation), `constant_product` (sandwich), `lending` (spot-oracle pump; the
+  oracle is resolved from the tree), `orderbook` (front-run; the levels must be
+  declared), `staking` (flash-stake; the rate and total must be declared),
+  `bridge` (message replay; the locked backing must be declared), `perp`
+  (mark-price push; the index price must be declared) and `governance`
+  (flash-loan vote; the quorum and proposal value must be declared) are
+  modelled; an undeclared parameter is `INCOMPLETE`. `pipeline --source --manipulation`
+  attaches the priced model to the stage (`models` protocol, `model` single
+  contract). Acceptance bars:
+  `tests/test_manipulation.py`, `tests/test_manipulation_model.py`; see
   `docs/MANIPULATION.md`.
 - **Metamorphic equivalence** (`blackheart/metamorphic/`, `blackheart metamorphic`)
   — the one engine that needs **no oracle**. It falsifies the assumptions a
@@ -1866,6 +1973,18 @@ close. Register: `docs/ROAD_TO_9.md`.
   write-up's vocabulary and it is reported, not papered over. **A feed that cannot
   be read is `SOURCE_UNAVAILABLE` — a gap with exit 2, never "nothing new".**
   Acceptance bar: `tests/test_tactics.py`; see `docs/TACTICS.md`.
+- **The control is derived when it can be.** `blackheart patch`
+  (`blackheart/patch.py`) manufactures the guarded twin a certificate implies:
+  for an `authorization:<slot>` witness, the operation that wrote the slot must
+  require `msg.sender == <slot>`. `PROVEN` needs four facts -- the target still
+  violates, the patched copy rejects the same witness, the guard evaluates false
+  for the witness actor and true for the slot's holder, and the patched
+  operation still completes for that holder -- because the executor fails closed
+  on a guard it cannot read, which the differential alone cannot tell apart from
+  a fix. Every other violation is `NOT_APPLICABLE` with its reason: a missing
+  debit is a code change, not a precondition. A model patch is never a source
+  diff and never a finding. Acceptance bar: `tests/test_patch.py`; see
+  `docs/PATCH.md`.
 - **The pursuit** (`blackheart/pursuit.py`, `blackheart pursue`) is the loop that
   refuses a terminal negative. Its only statuses are `REPRODUCED`,
   `CERTIFIED_LEAD`, `INCOMPLETE` and `BLOCKED`; `assert_no_negative` (run by
@@ -2098,3 +2217,100 @@ the package has no runtime dependencies). Two rules are load-bearing: a candidat
 is a lead, never a finding, and the **disclosure guard** refuses to write a live
 finding into a tracked, non-ignored path (the repository is public). Acceptance
 bar: `tests/test_engage.py`; see `docs/ENGAGE.md`.
+
+## Sibling access-control asymmetry (`blackheart siblings`)
+
+Most auth bypasses are not clever: a check exists on one path and is missing on
+the next. `blackheart/ingest/guard_asymmetry.py` (`blackheart siblings <path>
+[--json]`) finds that shape in contracts: for each authority state slot written
+by several externally-callable functions, if one writer carries a recognised
+guard (`msg.sender == <slot>`, `_checkOwner`, `hasRole`/`_checkRole`, or a
+signature recover) and another writer of the **same slot** does not, the
+unguarded sibling is a lead -- never a finding. Authority slots only, so a
+guarded `mint` beside an unguarded `transfer` is not noise. It also closes the
+nested-argument guard gap: `_authorizeUpgrade(address(impl));` now resolves its
+guard in `model_coverage._slot_from_body`. Acceptance bars:
+`tests/test_guard_asymmetry.py`, `tests/test_uups_guard_coverage.py`; see
+`docs/SIBLINGS.md`.
+
+## The pipeline carries the scanner leads (`pipeline --source`)
+
+`ingest` reports the scanner leads; `pipeline --source` used to drop them, so the
+same tree could read `NO_VIOLATION` from the pipeline and `unguarded-state-changer`
+from the scanner -- the cleaner verdict was the less honest one. `run_source_pipeline`
+now runs `scan_tree` (default on; `--no-scan-leads` skips it), carries the flags on
+`PipelineResult.leads`, records a `leads` stage, and a `NO_VIOLATION` verdict names
+the leads it did not certify: "... 5 scanner lead(s) remain uncertified by the model
+(sol-flashloan-callback, sol-timestamp-dependence, sol-unguarded-mint); a bounded
+negative is not a clean target." Measured on `harnesses/dvdf/src`: model COMPLETE
+16/16, certifier NO_VIOLATION at depth 3, 5 leads named. Acceptance bar:
+`tests/test_pipeline_leads.py`.
+
+## The share-issuance invariant (`round-trip:share-issuance`)
+
+`synthesize` derives an executable **share-issuance** invariant when a *vault* has a
+share supply scalar (`totalShares`/`totalSupply`) **and** an asset total
+(`totalAssets`) **and** a deposit-like operation. The executor flags a deposit that
+takes a positive amount but leaves the supply unchanged -- the ERC4626 inflation /
+"Unstoppable" shape, where an inflated asset total rounds a small deposit to 0
+shares and keeps the assets. The guard that closes it is `require(shares > 0)`.
+Measured on `tests/fixtures/share_issuance`: the vulnerable twin CERTIFIES
+`round-trip:share-issuance: 2 step(s)` (attacker +1), the guarded twin is
+NO_VIOLATION, on both the lexer and the AST front. A plain token (`mint` raises
+supply) is deliberately **excluded** -- that is the authorization model job, and
+deriving here diluted the guided search on every token in a protocol (the
+regression is pinned by `test_the_portfolio_fallback_finds_a_witness_...`).
+Honest limit: the live `totalAssets() = token.balanceOf(address(this))` spelling is
+not yet a modelled scalar, so the DVDF Unstoppable vault still reports
+NO_VIOLATION; the fixture proves the model. Acceptance bar:
+`tests/test_share_issuance.py`.
+
+## The vault-accounting invariant (`vault-accounting:shares-equal-assets`)
+
+`synthesize` derives an executable equality invariant when a vault has a share
+supply, a stored **asset total** (`totalAssets`/`totalDeposits`, never the `asset`
+token reference) and a `convertToShares`-like view: `convertToShares(totalSupply)
+== totalAssets` whenever shares exist. A donation that raises the asset total
+without issuing shares breaks it -- the DVDF "Unstoppable" denial of service, where
+the next flash loan reverts. Measured on `tests/fixtures/vault_accounting`: the
+vulnerable twin breaks after `deposit(100) -> donate(1000)`, the guarded twin
+rejects the donation and holds, on both the lexer and the AST front.
+
+Two rules are load-bearing. The asset total must be a **quantity**: an early
+derivation matched `asset` (the token reference, an address), which made the AST
+front report a spurious `REPRODUCED` on DVDF -- a false positive caught before it
+was believed, and the reason the match is narrowed to a real total. And the
+equality is **vacuous with no shares**, so a donation to an empty vault is not
+reported. Honest limit: the DVDF `totalAssets() = asset.balanceOf(address(this))`
+spelling is still not modelled -- the immutable `asset` is not linked to the token
+and `totalAssets` is a view, not a scalar -- so DVDF stays `NO_VIOLATION` on both
+fronts. The fixture proves the model; linking the immutable and reading the view
+live balance as a total is the next step. Acceptance bar:
+`tests/test_vault_accounting.py`.
+
+## A false-positive Critical: a cross-contract mint is not a theft
+
+A `STRONGLY_SUPPORTED`/`unrated` finding was submitted as a Critical and rejected:
+the DVDF "Unstoppable" `erc4626:nonzero-shares` witness `mint`s the asset **token**
+to fund a donation into a **different** vault, and the economics counted the minted
+tokens as attacker profit (`value_created` 102, no victim loss) -- a false financial
+impact. The invariant break is real (a DoS), but the "gain" is a mint on a contract
+other than the one whose invariant broke.
+
+The fix is the honest distinction, not a blanket rule: `value.analyse` sets
+`unbacked_value_creation` only when the attacker gain is unbacked (value created
+from nothing), there is no victim/protocol loss and no unbacked liability, and the
+`mint` is on a **different** contract than the invariant. A public `mint` on the
+contract whose invariant broke is a **real** mint bug and stays a financial impact.
+`bounty gate` refuses a candidate whose witness is unbacked value creation (Gate B)
+before eligibility; `mission` passes the flag through and names the impact honestly.
+Measured on the exact DVDF sequence: `unbacked_value_creation=True`; the
+same-contract mint bug keeps `financial_impact_established=True` and is not refused.
+Acceptance bars: `tests/test_value.py`, `tests/test_bounty_gate.py`.
+
+The `vault-accounting` invariant is deliberately narrowed to a **stored** asset
+total: a `balanceOf(this)` **view** total is itself the vulnerable shape, and the
+`erc4626:nonzero-shares` invariant (composed by `protocol.py`) already catches it at
+depth 5 as an unbacked DoS lead. Both fronts model `convertToShares`/`totalAssets`
+and agree; the lexer resolves `asset.balanceOf(this)` through the immutable declared
+type in `state_types`.

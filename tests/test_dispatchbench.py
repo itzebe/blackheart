@@ -270,6 +270,45 @@ def test_known_answer_corpus_declares_a_positive_so_recall_is_measurable():
     assert metrics["false_negatives"] == 0, metrics
 
 
+def test_known_answer_denominator_is_at_least_ten_and_execution_backed():
+    """Recall on one case is a smoke test; ten is a measurement.
+
+    Every positive is the stale-ABI shape across a different compiled fixture,
+    and each one is re-checked here against the interpreter: the phantom
+    selector must behave exactly like an unknown selector. A case whose ground
+    truth the interpreter contradicts is a corpus defect, so the assertion is
+    on the corpus, not on the analyser.
+    """
+    from blackheart.evm import execute
+    from blackheart.testsparker import get_adapter
+    from blackheart.testsparker.dispatch import _CONTROL_SELECTOR, _unhex
+
+    adapter = get_adapter("dispatch")
+    corpus = adapter.known_answer_corpus()
+    positives = [c for c in corpus if c.get("expect_defect")]
+    negatives = [c for c in corpus if c.get("expect_defect") is False]
+    assert len(positives) >= 10, f"recall denominator is {len(positives)}"
+    assert len(negatives) >= 10, f"precision denominator is {len(negatives)}"
+
+    checked = 0
+    for case in positives:
+        if not case["name"].startswith("stale-abi-"):
+            continue
+        raw = _unhex(case["code"])
+        selector = case["abi"][0]
+        from blackheart.deployed import function_selector
+
+        run = execute(raw, calldata=bytes.fromhex(function_selector(selector))
+                      + b"\x00" * 32, gas=900_000)
+        control = execute(raw, calldata=bytes.fromhex(_CONTROL_SELECTOR)
+                          + b"\x00" * 32, gas=900_000)
+        assert run.halt == control.halt
+        assert run.storage_writes == control.storage_writes
+        assert run.return_data == control.return_data
+        checked += 1
+    assert checked >= 10, f"only {checked} stale-ABI cases were execution-checked"
+
+
 def test_cli_reports_precision_and_recall_with_known_answer(tmp_path, capsys):
     import json as _json
 

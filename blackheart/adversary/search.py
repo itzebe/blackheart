@@ -40,7 +40,8 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ..assurance import CertifyConfig, CoverageCertificate, build_alphabet, certify
-from ..invariants.engine import evaluate_invariant
+from ..invariants.engine import evaluate_invariant, sequence_reachable_by_attacker
+from ..models import AttackStep
 from .profiles import AdversaryProfile, Capability
 
 #: How many of its own operations a one-transaction actor can compose. A flash
@@ -335,7 +336,8 @@ def search_for_profile(target: Any, profile: AdversaryProfile, *,
             invariant_id=violation["invariant_id"],
             sequence=sequence,
             length=int(violation.get("length", len(sequence))),
-            reachable_by_attacker=any(s["actor"] == actor for s in sequence),
+            reachable_by_attacker=sequence_reachable_by_attacker(
+                target, [AttackStep(**s) for s in sequence], actor),
             reproducible=broke,
             replay_error=error,
         ))

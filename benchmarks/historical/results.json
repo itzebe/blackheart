@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-13",
+  "generated": "2026-12-15",
   "cases": [
     {
       "id": "dao-2016-reentrancy",
@@ -7,6 +7,7 @@
       "expect_safe": false,
       "outcome": "UNMODELLED",
       "invariant_id": "",
+      "model_complete": false,
       "reason": "model coverage incomplete: 4 reachable item(s) are outside the model; first at : (external: call). A clean search is not a clean target"
     },
     {
@@ -15,6 +16,7 @@
       "expect_safe": false,
       "outcome": "HIT",
       "invariant_id": "EToken:euler-solvency",
+      "model_complete": true,
       "reason": ""
     },
     {
@@ -23,7 +25,8 @@
       "expect_safe": false,
       "outcome": "UNMODELLED",
       "invariant_id": "",
-      "reason": "belief is UNTESTED: 42 claim(s) were never actually tested; an untested claim is not believed; model coverage 168/249 reachable functions, 215 gap(s); a clean search is not a clean target"
+      "model_complete": false,
+      "reason": "model coverage incomplete: 163 reachable item(s) are outside the model; first at CErc20.sol:323 (function: accrueInterest). A clean search is not a clean target"
     },
     {
       "id": "compound-2021-distribution",
@@ -31,15 +34,17 @@
       "expect_safe": false,
       "outcome": "UNMODELLED",
       "invariant_id": "",
-      "reason": "belief is UNTESTED: 25 claim(s) were never actually tested; an untested claim is not believed; model coverage 44/59 reachable functions, 55 gap(s); a clean search is not a clean target"
+      "model_complete": false,
+      "reason": "model coverage incomplete: 178 reachable item(s) are outside the model; first at Comptroller.sol:173 (function: exitMarket). A clean search is not a clean target"
     },
     {
       "id": "dvdf-unstoppable",
       "kind": "training",
       "expect_safe": false,
-      "outcome": "HIT",
-      "invariant_id": "UnstoppableVault:erc4626:nonzero-shares",
-      "reason": ""
+      "outcome": "UNMODELLED",
+      "invariant_id": "",
+      "model_complete": false,
+      "reason": "model coverage incomplete: 1 reachable item(s) are outside the model; first at : (unresolved: onFlashLoan). A clean search is not a clean target"
     },
     {
       "id": "dvdf-erc4626-vulnerable",
@@ -47,6 +52,7 @@
       "expect_safe": false,
       "outcome": "HIT",
       "invariant_id": "VulnerableVault:erc4626:nonzero-shares",
+      "model_complete": true,
       "reason": ""
     },
     {
@@ -55,6 +61,7 @@
       "expect_safe": true,
       "outcome": "CONTROL_CLEAN",
       "invariant_id": "",
+      "model_complete": true,
       "reason": "the patched twin stayed clean"
     },
     {
@@ -63,6 +70,7 @@
       "expect_safe": false,
       "outcome": "HIT",
       "invariant_id": "VulnerableBank:ether:solvency:balanceOf",
+      "model_complete": true,
       "reason": ""
     },
     {
@@ -71,6 +79,7 @@
       "expect_safe": true,
       "outcome": "CONTROL_CLEAN",
       "invariant_id": "",
+      "model_complete": true,
       "reason": "the patched twin stayed clean"
     },
     {
@@ -79,6 +88,7 @@
       "expect_safe": false,
       "outcome": "HIT",
       "invariant_id": "VulnerableRegistry:authorization:owner",
+      "model_complete": true,
       "reason": ""
     },
     {
@@ -87,6 +97,7 @@
       "expect_safe": false,
       "outcome": "HIT",
       "invariant_id": "VulnerableBank:solvency:balanceOf-SolvencyToken",
+      "model_complete": true,
       "reason": ""
     },
     {
@@ -95,6 +106,7 @@
       "expect_safe": true,
       "outcome": "CONTROL_CLEAN",
       "invariant_id": "",
+      "model_complete": true,
       "reason": "the patched twin stayed clean"
     },
     {
@@ -103,6 +115,7 @@
       "expect_safe": false,
       "outcome": "HIT",
       "invariant_id": "authorization:creator",
+      "model_complete": false,
       "reason": ""
     },
     {
@@ -111,6 +124,7 @@
       "expect_safe": false,
       "outcome": "HIT",
       "invariant_id": "VulnerableQueue:ether:solvency:items",
+      "model_complete": true,
       "reason": ""
     },
     {
@@ -119,6 +133,7 @@
       "expect_safe": true,
       "outcome": "CONTROL_CLEAN",
       "invariant_id": "",
+      "model_complete": true,
       "reason": "the patched twin stayed clean"
     }
   ]

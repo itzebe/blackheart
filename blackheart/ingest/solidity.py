@@ -132,9 +132,17 @@ class ContractSurface:
     modifier_params: tuple[tuple[str, tuple[str, ...]], ...] = ()
     #: The ``pragma solidity`` constraint, if the file declares one.
     pragma: str = ""
+    #: Import paths the file names (``@openzeppelin/.../Ownable.sol``). A
+    #: vendored tree holds many copies of one contract name, and the import is
+    #: the only declaration of which copy the source meant.
+    imports: tuple[str, ...] = ()
     #: State variable -> its declared initialiser text, when the declaration
     #: carries one. A mapping or a struct has no literal initial state.
     state_inits: tuple[tuple[str, str], ...] = ()
+    #: ``using Lib for Type;`` directives. The source names the library an
+    #: extension call (``amount.min(x)``) belongs to, so a name two libraries
+    #: both define is not ambiguous when the directive picks one.
+    using: tuple[tuple[str, str], ...] = ()
 
     @property
     def has_access_control(self) -> bool:
@@ -532,8 +540,38 @@ def _scan_file_constants(stripped: str, spans: list[tuple[int, int]]
     return tuple(out)
 
 
+def _file_level_enums(
+    stripped: str, spans: list[tuple[int, int]]
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Enums declared outside every contract, visible to the whole file.
+
+    ``enum MidasRequestStatus { ... }`` at file scope is imported by name, so a
+    contract in the file compares against it without declaring it. Reading only
+    the contract body left every such comparison an unknown identifier.
+    """
+    if not spans:
+        return _scan_enums(stripped, 0, len(stripped))
+    masked = list(stripped)
+    for start, end in spans:
+        for i in range(max(start, 0), min(end + 1, len(masked))):
+            if masked[i] != "\n":
+                masked[i] = " "
+    return _scan_enums("".join(masked), 0, len(masked))
+
+
 def _scan_events(stripped: str, body_start: int, body_end: int) -> tuple[str, ...]:
     return tuple(m.group(1) for m in _EVENT_RE.finditer(stripped[body_start:body_end]))
+
+
+_USING_RE = re.compile(r"\busing\s+([A-Za-z_]\w*)\s+for\s+([^;]+);")
+
+
+def _scan_using(stripped: str, body_start: int,
+                body_end: int) -> tuple[tuple[str, str], ...]:
+    """Each ``using Lib for Type;`` directive, library and type."""
+    return tuple((m.group(1).strip(), m.group(2).strip())
+                 for m in _USING_RE.finditer(stripped[body_start:body_end])
+                 if m.group(1).strip())
 
 
 def _scan_modifier_bodies(stripped: str, body_start: int,
@@ -613,6 +651,74 @@ def _parse_bases(tail: str) -> tuple[str, ...]:
     return tuple(out)
 
 
+_IMPORT_RE = re.compile(
+    r"(?m)^[ \t]*import\s+(?:[^;\"\n]*?\bfrom\s+)?[\"']([^\"']+)[\"']\s*;")
+
+
+_HARNESS_PATH_RE = re.compile(
+    r"(?:^|/)(?:test|tests|snapshots|scripts|mock|mocks|dev)(?:/|$)")
+
+
+def is_harness_path(path: str) -> bool:
+    """True for a test, script, mock or snapshot tree."""
+    posix = (path or "").replace("\\", "/")
+    return bool(_HARNESS_PATH_RE.search(posix)) or posix.endswith(
+        (".t.sol", ".s.sol"))
+
+
+def implementation_score(contract: "ContractSurface") -> tuple:
+    """Rank same-named surfaces: production over harness, bodies over declarations.
+
+    One tree can declare the same name twice -- Cream ships a 13-function
+    ``Exponential`` stub inside ``PriceOracle/v1PriceOracle.sol`` beside the real
+    49-function ``Exponential.sol`` -- and a name-keyed lookup that lets the last
+    file win models the stub. Selecting by completeness is a fact about the
+    declarations, not a guess: the surface with the bodies is the one the code
+    compiles against.
+    """
+    bodies = [f for f in contract.functions if (f.body or "").strip()]
+    return (
+        not is_harness_path(getattr(contract, "path", "")),
+        len(bodies),
+        sum(1 for f in bodies if f.externally_callable),
+        len(contract.state_vars),
+    )
+
+
+def tree_registry(contracts) -> dict:
+    """One surface per name, preferring the declaration that carries the bodies.
+
+    A name can collide across files: an interface stub beside the real contract
+    (the DAO ships a ``contract DAO`` in ``simpleWithdrawTrustee.sol``), or a
+    small copy of a base inside an unrelated file (Cream declares a 13-function
+    ``Exponential`` in ``PriceOracle/v1PriceOracle.sol`` beside the real
+    49-function ``Exponential.sol``). A name-keyed lookup that lets the last file
+    win models the stub and reports a false clean, so every reader -- the
+    synthesiser, the coverage ledger, the model-gap profiler -- selects the same
+    surface by the same rule.
+    """
+    registry: dict = {}
+    for contract in contracts or ():
+        current = registry.get(contract.name)
+        if (current is None
+                or implementation_score(contract) > implementation_score(current)):
+            registry[contract.name] = contract
+    return registry
+
+
+def scan_imports(src: str) -> tuple[str, ...]:
+    """The import paths a file names, in source order.
+
+    Read from the raw text, anchored at a line start so a commented-out import
+    is not one, and string-safe because the path is the literal itself.
+    """
+    seen: list[str] = []
+    for m in _IMPORT_RE.finditer(src):
+        if m.group(1) not in seen:
+            seen.append(m.group(1))
+    return tuple(seen)
+
+
 def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]:
     if not isinstance(src, str):
         # A mapping (``{path: text}``) or a Path here used to fail inside the
@@ -622,6 +728,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
             f"scan_source expects Solidity source text, got {type(src).__name__}; "
             "pass one file's text and its path")
     stripped = strip_noise(src)
+    imports = scan_imports(src)
     pragma_match = re.search(r"pragma\s+solidity\s+([^;]+);", stripped)
     pragma = pragma_match.group(1).strip() if pragma_match else ""
     contracts: list[ContractSurface] = []
@@ -629,6 +736,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
     spans = [(m.start(), _match_brace(stripped, m.end() - 1)) for m in matches]
     file_structs = _scan_file_structs(stripped, spans)
     file_constants = _scan_file_constants(stripped, spans)
+    file_enums = _file_level_enums(stripped, spans)
     for m in matches:
         kind = re.sub(r"\s+", " ", m.group(1))
         name = m.group(2)
@@ -657,13 +765,16 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 structs=_scan_structs(stripped, open_brace + 1, close),
                 file_structs=file_structs,
                 file_constants=file_constants,
-                enums=_scan_enums(stripped, open_brace + 1, close),
+                enums=(*_scan_enums(stripped, open_brace + 1, close),
+                       *file_enums),
                 events=_scan_events(stripped, open_brace + 1, close),
                 modifier_params=_scan_modifier_params(
                     stripped, open_brace + 1, close),
                 modifier_bodies=_scan_modifier_bodies(
                     stripped, open_brace + 1, close),
+                using=_scan_using(stripped, open_brace + 1, close),
                 pragma=pragma,
+                imports=imports,
             )
         )
     if not contracts and (file_constants or file_structs):
@@ -678,7 +789,9 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
             line=1,
             file_structs=file_structs,
             file_constants=file_constants,
+            enums=file_enums,
             pragma=pragma,
+            imports=imports,
         ))
     return tuple(contracts)
 

@@ -378,9 +378,14 @@ class EngineAdapter:
             name = kw.pop("target_component", "") or str(target)
             repository = kw.pop("repository", "")
             commit = kw.pop("commit", "")
+            # One pipeline names one component twice (its model stage calls it
+            # ``ingest:X``, the engine stage ``X``). Both denote the same
+            # contract, so the caller declares the other spelling as an alias
+            # instead of the record having to guess which stage it feeds.
+            aliases = tuple(kw.pop("aliases", ()) or ())
             with guarded(compatibility,
                          ExecutionTarget(name=name, repository=repository,
-                                         commit=commit),
+                                         commit=commit, aliases=aliases),
                          f"{type(self).__name__}.execute_scan"):
                 return original(self, target, *args, **kw)
 

@@ -256,7 +256,9 @@ def test_compiler_ast_passes_include_paths_and_remappings(tmp_path, monkeypatch)
         include_paths=("deps",), remappings=("@oz/=deps/",), max_depth=2,
         write_finding=False, evidence_root=str(tmp_path / "evidence"),
     ))
-    assert seen["include_paths"] == ("deps",)
+    # An include path must be absolute: the compiler stages the tree into a
+    # temp directory, where a relative path resolves against the wrong root.
+    assert seen["include_paths"] == (str((tmp_path / "deps").resolve()),)
     assert seen["remappings"] == ("@oz/=deps/",)
 
 
@@ -846,3 +848,38 @@ def test_an_ast_shaped_call_triggers_composition():
     caster = _surface("Caster", ["IERC20(t).transfer(a, b);"])
     assert _in_tree_call_reason(caster, SimpleNamespace(external_calls=()),
                                 (caster, token)) == ""
+
+
+def test_a_constants_module_is_merged_so_the_ast_model_can_resolve_it():
+    """A file-scope constant is read by an importer that never declares it.
+
+    The AST walk only visits units that produced a compiler artifact, so a
+    constants-only module (Solarity's ``Globals.sol``) was invisible and the
+    identifier audit marked ``stake``/``withdraw``/``claim`` unmodelled on a
+    real tree. The lexer's declaration-only surface is merged in, and the
+    operation that reads the constant is modelled.
+    """
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+    from blackheart.pipeline import _with_declaration_surfaces
+
+    constants = "pragma solidity ^0.8.20;\nuint256 constant PRECISION = 1e18;\n"
+    contract = (
+        "pragma solidity ^0.8.20;\n"
+        "contract Vault {\n"
+        "    uint256 public total;\n"
+        "    function bump(uint256 x) external {\n"
+        "        total = total + (x * PRECISION) / PRECISION;\n"
+        "    }\n"
+        "}\n"
+    )
+    files = {"Globals.sol": constants, "Vault.sol": contract}
+    vault = next(s for s in scan_source(contract, "Vault.sol") if s.name == "Vault")
+
+    alone = synthesize(vault, registry={"Vault": vault})[1]
+    assert "bump" in alone.unmodelled_ops
+
+    merged = _with_declaration_surfaces((vault,), files)
+    assert any(s.kind == "file" and s.file_constants for s in merged)
+    report = synthesize(vault, registry={s.name: s for s in merged})[1]
+    assert "bump" in report.modelled_ops

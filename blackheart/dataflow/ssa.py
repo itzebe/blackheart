@@ -32,11 +32,37 @@ _SENSITIVE_STATE = frozenset({
     "totalSupply", "debt", "collateral", "rewardRate", "reward", "rewards",
 })
 _GUARD_MODIFIERS = ("onlyowner", "onlyadmin", "onlyrole", "onlygovernance",
-                    "auth", "authorized", "requiresauth")
+                    "auth", "authorized", "requiresauth", "restricted",
+                    "onlymanager", "onlykeeper", "onlyoperator", "onlycontroller",
+                    "onlyminter", "onlygovernor", "onlytimelock", "onlyguardian",
+                    "onlyfactory", "onlyvault", "onlypool", "onlyoracle")
+#: A modifier body that performs an access check even when its name is not in
+#: the list above (a project-specific ``onlyKeeper`` with an inline
+#: ``require(msg.sender == keeper)``). Matched against the body with spaces
+#: removed and lower-cased, so it is the shape of a caller check, not a guess.
+_GUARD_BODY_TOKENS = ("msg.sender", "hasrole(", "cancall(", "_checkowner",
+                      "_checkrole", "_checkcancall", "authority")
+
+
+def _modifier_guards(name: str, bodies) -> bool:
+    """True when a modifier name (or, failing that, its in-tree body) is an
+    access control. ``bodies`` is the contract's ``(name, body)`` pairs."""
+    if name.lower().replace("_", "") in _GUARD_MODIFIERS:
+        return True
+    for mod_name, body in bodies:
+        if mod_name == name:
+            lowered = body.replace(" ", "").lower()
+            return any(tok in lowered for tok in _GUARD_BODY_TOKENS)
+    return False
 _BARE_CALL = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _TUPLE_CALL = re.compile(
     r"^\(([^)]*)\)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{([^{}]*)\})?\s*\((.*)\)$", re.S)
+#: ``(a, b) = (x, y)`` / ``(c.borrowable, c.collateralEnabled) = (b, e)`` — a
+#: tuple destructuring from a literal tuple (the struct-field swap). Each side
+#: is a top-level comma list of simple terms; a call on the right is handled by
+#: _TUPLE_CALL above, so only the literal-tuple form lands here.
+_TUPLE_DESTRUCT_RE = re.compile(r"^\(([^()]*)\)\s*=\s*\(([^()]*)\)$", re.S)
 
 
 @dataclass(frozen=True)
@@ -235,8 +261,10 @@ class _Summary:
 
 class _Analyser:
     def __init__(self, contract: ContractSurface, function: FunctionSurface,
-                 param_taint: dict[str, Taint], state_taint: dict[str, Taint]):
+                 param_taint: dict[str, Taint], state_taint: dict[str, Taint],
+                 guarded_names: frozenset[str] = frozenset()):
         self.contract, self.function = contract, function
+        self.guarded_names = guarded_names
         self.state = dict(state_taint)
         self.sources = {
             "msg.sender": "msg.sender", "msg.value": "msg.value",
@@ -258,7 +286,8 @@ class _Analyser:
         self.unsupported: list[str] = []
         self.return_taint = CLEAN
         self.guard = ""
-        self.guarded = any(m.lower().replace("_", "") in _GUARD_MODIFIERS
+        self.guarded = any(_modifier_guards(m.split("(")[0].strip(),
+                           self.contract.modifier_bodies)
                            for m in function.modifiers)
 
     def _define(self, name: str, taint: Taint, uses: Iterable[str],
@@ -307,6 +336,11 @@ class _Analyser:
                            "function": self.function.name, "line": line,
                            "args": [_render(a) for a in args],
                            "arg_taint": arg_taint.label()})
+        # A call to an internal helper that is itself guarded gates this
+        # function too: `close` calls `_requireReceiptOwner`, whose body reverts
+        # for a stranger, so `close` is not an unprivileged entry point.
+        if not receiver and op in self.guarded_names:
+            self.guarded = True
         if op in _CALL_SINKS:
             self._flow(arg_taint, target, _sink_kind(op, receiver), line,
                        snippet, args_text)
@@ -352,9 +386,20 @@ class _Analyser:
                               if part.strip()), "")
             self._call(receiver, op, args_text, line, stmt, assign_to, options_text or "")
             return
+        match = _TUPLE_DESTRUCT_RE.match(stmt)
+        if match:
+            lhs_parts = _split_args(match.group(1))
+            rhs_parts = _split_args(match.group(2))
+            if lhs_parts and len(lhs_parts) == len(rhs_parts):
+                for lhs, rhs in zip(lhs_parts, rhs_parts):
+                    self._simple(f"{lhs.strip()} = {rhs.strip()}", line)
+                return
         match = _CALL_ASSIGN_RE.match(stmt)
         if match:
-            assign_to, receiver, op, args_text = match.groups()
+            assign_to = match.group("target")
+            receiver = match.group("receiver") + (match.group("recvargs") or "")
+            op = match.group("op")
+            args_text = match.group("args")
             self._call(receiver, op, args_text, line, stmt, assign_to,
                        options_text=_options_text(stmt))
             return
@@ -430,8 +475,24 @@ class _Analyser:
 
     def _block(self, text: str) -> None:
         for item in _parse_statements(text):
-            if item[0] == "simple":
+            kind = item[0]
+            if kind == "simple":
                 self._simple(item[1], _line_for(self.function, item[1]))
+                continue
+            # _parse_statements also yields ("unchecked", body) and
+            # ("try", call, try_body, catch_bodies, catch_params). Both are
+            # reachable; analyse them instead of assuming every non-simple
+            # item is a 4-tuple `if` (which crashed on any try/unchecked block).
+            if kind == "unchecked":
+                self._block(item[1])
+                continue
+            if kind == "try":
+                self._block(item[2])
+                for catch_body in item[3]:
+                    self._block(catch_body)
+                continue
+            if kind != "if":
+                self.unsupported.append(f"{kind} block")
                 continue
             _, condition_text, then_text, else_text = item
             try:
@@ -500,10 +561,16 @@ def analyse_source(files: dict[str, str], *, contract_name: str = "",
     for round_index in range(max_rounds):
         result.rounds = round_index + 1
         changed = False
+        # A caller inherits a guarded helper's gate, so recompute the guarded
+        # set each round from the previous summaries (transitive through calls).
+        guarded_names = frozenset(name for (_c, name), s in summaries.items() if s.guarded)
         for contract, function in keys:
+            was_guarded = summaries.get((contract.name, function.name))
             analyser = _Analyser(contract, function, param_taint[(contract, function)],
-                                 state_taint[(contract, function)])
+                                 state_taint[(contract, function)], guarded_names)
             summary = analyser.run()
+            if summary.guarded and not (was_guarded and was_guarded.guarded):
+                changed = True
             summaries[(contract.name, function.name)] = summary
             result.unsupported.extend(analyser.unsupported)
             result.ssa_nodes += summary.nodes
@@ -547,8 +614,13 @@ def analyse_source(files: dict[str, str], *, contract_name: str = "",
                         function.externally_callable or flow.reachable))
     unique: dict[tuple, Flow] = {}
     for flow in result.flows:
+        # `guarded` is deliberately not part of the key: a later fixpoint round
+        # can discover the flow is guarded (a modifier or a guard helper), and
+        # that final verdict must replace the earlier unguarded record instead
+        # of leaving both. The last write for a (function, line, sink, path)
+        # wins, and the guarded set only grows across rounds.
         unique[(flow.contract, flow.function, flow.line, flow.sink, flow.source,
-                flow.path, flow.guarded, flow.reachable)] = flow
+                flow.path, flow.reachable)] = flow
     result.flows = sorted(unique.values(),
                           key=lambda f: (not f.unprivileged, f.contract, f.function,
                                          f.line, f.sink))

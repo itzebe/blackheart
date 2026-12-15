@@ -1,0 +1,271 @@
+"""A construct-aware profile of what the model cannot read.
+
+``coverage_for_contract`` reports *which* statement is unmodelled (file:line),
+but not *what construct* it is, so it cannot say what to model next. This
+classifies every unmodelled statement into a named construct, counts it, and
+maps it to the objective categories it blinds -- the model's own backlog,
+ranked by the bug classes it would unblind.
+
+A construct is a *lead about the model*, never a finding: a gap is code the
+model does not read, so a class it lists is a blind spot, not a claim that a bug
+is there.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Iterable
+
+#: Objective categories (from ``objectives._OBJECTIVE_CATALOG``) a construct
+#: blinds while the model cannot read it. ``("*",)`` blinds every class, so it
+#: ranks first: a model that cannot read the construct is blind to everything
+#: behind it.
+CONSTRUCT_BLINDS: dict[str, tuple[str, ...]] = {
+    "inline-assembly": ("*",),
+    "unknown-guard-identifier": (
+        "access-control", "auth-bypass", "privilege-escalation"),
+    "unresolved-internal-call": (
+        "accounting-manipulation", "asset-theft", "unbacked-debt"),
+    "unmodelled-helper-call": (
+        "accounting-manipulation", "asset-theft", "unbacked-debt"),
+    "safeerc20-library-call": (
+        "asset-theft", "silent-transfer-failure", "accounting-manipulation"),
+    "unbounded-loop": ("denial-of-service", "accounting-manipulation"),
+    "assignment-in-condition": ("accounting-manipulation", "access-control"),
+    "struct-literal-write": ("accounting-manipulation", "state-inconsistency"),
+    "delete-nested-mapping": ("accounting-manipulation", "access-control"),
+    "return-of-unresolved-call": ("accounting-manipulation",),
+    "try-catch": ("accounting-manipulation", "denial-of-service"),
+    "break-continue": ("denial-of-service", "accounting-manipulation"),
+    "other": ("*",),
+}
+
+#: The SafeERC20 wrappers whose *library* form is ``safeTransfer(token, ...)``.
+_SAFE_ERC20 = (
+    "safeTransferFrom", "safeTransfer", "safeApprove", "forceApprove",
+    "safeIncreaseAllowance", "safeDecreaseAllowance")
+
+
+def classify_statement(statement: str) -> str:
+    """Name the construct an unmodelled statement uses, or ``"other"``.
+
+    Conservative by design: a statement whose shape is not recognised is
+    ``"other"`` (which blinds every class), never a guessed construct -- the
+    profile must not overstate what it knows.
+    """
+    s = (statement or "").strip()
+    if not s:
+        return "other"
+    if s.startswith("guard:"):
+        return "unknown-guard-identifier"
+    if s.startswith(_SAFE_ERC20):
+        return "safeerc20-library-call"
+    if "declared but not modelled" in s:
+        return "unmodelled-helper-call"
+    if s.startswith(("for ", "while ", "do ")):
+        return "unbounded-loop"
+    if s.startswith("break") or s.startswith("continue"):
+        return "break-continue"
+    if s.startswith("try ") or " catch " in s:
+        return "try-catch"
+    if "assembly" in s:
+        return "inline-assembly"
+    if s.startswith("return"):
+        return "return-of-unresolved-call"
+    if s.startswith("delete"):
+        return "delete-nested-mapping"
+    if s.startswith("_") and "(" in s:
+        return "unresolved-internal-call"
+    if "[" in s and "=" in s and "(" in s:
+        return "struct-literal-write"
+    return "other"
+
+
+@dataclass(frozen=True)
+class ConstructGap:
+    construct: str
+    count: int
+    blinds: tuple[str, ...]
+    examples: tuple[str, ...]
+    functions: tuple[str, ...]
+
+    def to_dict(self) -> dict:
+        return {
+            "construct": self.construct,
+            "count": self.count,
+            "blinds": list(self.blinds),
+            "examples": list(self.examples),
+            "functions": list(self.functions),
+        }
+
+
+@dataclass(frozen=True)
+class ModelGapProfile:
+    statement_gaps: int
+    functions_modelled: int
+    functions_total: int
+    gaps: tuple[ConstructGap, ...]
+    next_construct: str
+    next_blinds: tuple[str, ...]
+    resolved_dependencies: int = 0
+    dependency_gaps: tuple[dict, ...] = ()
+
+    def verdict_line(self) -> str:
+        if not self.gaps:
+            return "no unmodelled statement in the reachable surface"
+        return (
+            f"{self.statement_gaps} unmodelled statement(s) across "
+            f"{len(self.gaps)} construct(s); model next: {self.next_construct} "
+            f"(unblinds {', '.join(self.next_blinds)})")
+
+    def to_dict(self) -> dict:
+        return {
+            "statement_gaps": self.statement_gaps,
+            "functions_modelled": self.functions_modelled,
+            "functions_total": self.functions_total,
+            "next_construct": self.next_construct,
+            "next_blinds": list(self.next_blinds),
+            "gaps": [g.to_dict() for g in self.gaps],
+            "resolved_dependencies": self.resolved_dependencies,
+            "dependency_gaps": list(self.dependency_gaps),
+        }
+
+
+def profile_gaps(gaps: Iterable[dict], *,
+                 functions: Iterable = (),
+                 dependency_gaps: Iterable = (),
+                 resolved_dependencies: int = 0) -> ModelGapProfile:
+    """Rank a ledger's unmodelled statements by the bug classes they blind."""
+    counts: dict[str, int] = {}
+    examples: dict[str, list[str]] = {}
+    funcs: dict[str, set[str]] = {}
+    total = 0
+    for gap in gaps:
+        if gap.get("kind") != "statement":
+            continue
+        construct = classify_statement(gap.get("statement", ""))
+        counts[construct] = counts.get(construct, 0) + 1
+        total += 1
+        ex = examples.setdefault(construct, [])
+        if len(ex) < 3:
+            ex.append(str(gap.get("statement", ""))[:100])
+        funcs.setdefault(construct, set()).add(str(gap.get("function", "")))
+    rows = [
+        ConstructGap(
+            construct=construct, count=count,
+            blinds=CONSTRUCT_BLINDS.get(construct, ("*",)),
+            examples=tuple(examples[construct]),
+            functions=tuple(sorted(funcs[construct]))[:6])
+        for construct, count in counts.items()
+    ]
+    # Rank by the number of bug classes the construct blinds, then frequency.
+    rows.sort(key=lambda r: (-len(r.blinds), -r.count, r.construct))
+    fn_list = list(functions)
+    modelled = sum(1 for f in fn_list if getattr(f, "status", "") == "MODELLED")
+    dep_dicts = tuple(
+        g.to_dict() if hasattr(g, "to_dict") else dict(g) for g in dependency_gaps)
+    return ModelGapProfile(
+        statement_gaps=total,
+        functions_modelled=modelled,
+        functions_total=len(fn_list),
+        gaps=tuple(rows),
+        next_construct=rows[0].construct if rows else "",
+        next_blinds=rows[0].blinds if rows else (),
+        resolved_dependencies=resolved_dependencies,
+        dependency_gaps=dep_dicts)
+
+
+def profile_coverage(coverage) -> ModelGapProfile:
+    """Profile one contract's coverage ledger."""
+    return profile_gaps(coverage.gaps, functions=coverage.functions)
+
+
+@dataclass(frozen=True)
+class TreeProfile:
+    """One pass over a tree: the ledger, the functions, the registry it used."""
+
+    gaps: tuple[dict, ...]
+    functions: tuple = ()
+    profiled: tuple[str, ...] = ()
+    registry: dict = field(default_factory=dict)
+    dependency_gaps: tuple = ()
+    resolved_dependencies: int = 0
+
+    def profile(self) -> ModelGapProfile:
+        return profile_gaps(self.gaps, functions=self.functions,
+                            dependency_gaps=self.dependency_gaps,
+                            resolved_dependencies=self.resolved_dependencies)
+
+
+def _scan_registry(files: dict[str, str]) -> dict:
+    """One surface per name, preferring the declaration that carries the bodies.
+
+    A tree can declare one name twice -- a stub beside the real contract -- and
+    letting the last file win modelled the stub. ``tree_registry`` is the one
+    rule every reader shares.
+    """
+    from .solidity import scan_source, tree_registry
+
+    return tree_registry(contract for rel, text in files.items()
+                         for contract in scan_source(text, rel))
+
+
+def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
+                        resolve_deps: bool = True) -> TreeProfile:
+    """The raw material behind ``profile_tree``: gaps, functions and the registry.
+
+    Kept separate so a consumer that needs the surfaces (a selector, a parameter
+    list) does not re-run the whole tree and drift from the profile.
+    """
+    from ..control import load_source_tree
+    from .model_coverage import coverage_for_contract
+    from .solidity import scan_source
+    from .synthesize import synthesize
+
+    files = load_source_tree(path)
+    registry = _scan_registry(files)
+    tree_names = sorted(registry)
+    resolved_count = 0
+    dep_gaps: tuple = ()
+    if resolve_deps:
+        try:
+            from .import_resolve import resolve_tree
+            resolved, dep_gaps = resolve_tree(path)
+            for name, resolved_surface in resolved.items():
+                registry.setdefault(name, resolved_surface)
+            resolved_count = len(resolved)
+        except Exception:  # noqa: BLE001 - resolution must not sink the profile
+            dep_gaps = ()
+    names = [contract] if contract else tree_names[:max(limit, 1)]
+    gaps: list[dict] = []
+    functions: list = []
+    profiled: list[str] = []
+    for name in names:
+        surface = registry.get(name)
+        if surface is None:
+            continue
+        try:
+            target, report = synthesize(surface, registry=registry)
+            cov = coverage_for_contract(surface, report, target, tree=registry)
+        except Exception:  # noqa: BLE001 - one contract's failure is not the tree's
+            continue
+        gaps.extend(cov.gaps)
+        functions.extend(cov.functions)
+        profiled.append(name)
+    return TreeProfile(gaps=tuple(gaps), functions=tuple(functions),
+                       profiled=tuple(profiled), registry=registry,
+                       dependency_gaps=tuple(dep_gaps),
+                       resolved_dependencies=resolved_count)
+
+
+def profile_tree(path: str, *, contract: str = "", limit: int = 20,
+                 resolve_deps: bool = True
+                 ) -> tuple[ModelGapProfile, tuple[str, ...]]:
+    """Profile a source tree's unmodelled constructs, bounded at ``limit``.
+
+    With ``resolve_deps`` the tree's imports are followed into ``lib/`` /
+    ``node_modules`` through the project's remappings, so an inherited guard or
+    internal call resolves from the *real* dependency instead of reading as a gap.
+    """
+    detail = profile_tree_detail(path, contract=contract, limit=limit,
+                                 resolve_deps=resolve_deps)
+    return detail.profile(), detail.profiled

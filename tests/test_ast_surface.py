@@ -195,3 +195,58 @@ def test_a_source_unit_resolves_its_own_text_not_a_guessed_order():
     assert vault.path == "src/Vault.sol"
     deposit = next(f for f in vault.functions if f.name == "deposit")
     assert "balanceOf[msg.sender] += amount;" in deposit.body
+
+
+
+def test_a_constants_only_unit_is_surfaced_with_its_file_constants():
+    """Solarity's ``Globals.sol`` declares no contract but importers read it."""
+    source = "pragma solidity ^0.8.20;\n\nuint256 constant PRECISION = 10 ** 25;\n"
+
+    def span(text: str) -> str:
+        start = source.index(text)
+        return f"{start}:{len(text)}:0"
+
+    ast = {
+        "absolutePath": "Globals.sol",
+        "nodes": [
+            {"nodeType": "PragmaDirective", "name": "solidity", "value": "^0.8.20"},
+            {
+                "nodeType": "VariableDeclaration",
+                "name": "PRECISION",
+                "constant": True,
+                "stateVariable": False,
+                "src": span("uint256 constant PRECISION = 10 ** 25;"),
+                "typeDescriptions": {"typeString": "uint256"},
+                "value": {"nodeType": "BinaryOperation", "src": span("10 ** 25")},
+            },
+        ],
+    }
+    surfaces = surfaces_from_ast(ast, {"Globals.sol": source})
+    assert [s.kind for s in surfaces] == ["file"]
+    assert surfaces[0].file_constants == (("PRECISION", "10 ** 25"),)
+    assert surfaces[0].functions == ()
+
+
+def test_an_ast_modifier_carries_its_body_and_the_file_imports():
+    """A guard modifier is what it *does*; a name alone models no guard."""
+    src = ('import "./Guard.sol";\n'
+           'contract Base {\n'
+           '    modifier gated() { _; }\n'
+           '}\n')
+    body = "{ _; }"
+    contract_src = src[src.index("contract"):].rstrip("\n")
+    ast = {"nodeType": "SourceUnit", "nodes": [{
+        "nodeType": "ContractDefinition", "name": "Base",
+        "contractKind": "contract",
+        "src": f"{src.index('contract')}:{len(contract_src)}:0",
+        "baseContracts": [],
+        "nodes": [{
+            "nodeType": "ModifierDefinition", "name": "gated",
+            "src": f"{src.index('modifier')}:{len('modifier gated() ' + body)}:0",
+            "body": {"nodeType": "Block",
+                     "src": f"{src.index(body)}:{len(body)}:0"},
+        }],
+    }]}
+    (base,) = surfaces_from_ast(ast, {"Base.sol": src})
+    assert base.imports == ("./Guard.sol",)
+    assert dict(base.modifier_bodies)["gated"].strip() == "{ _; }"

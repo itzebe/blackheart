@@ -3,6 +3,53 @@
 A measured answer to the only question that matters about a bug hunter: **on code
 it did not write, how often does it find the bug?**
 
+> **Which numbers are current.** `benchmarks/historical/results.json` on `HEAD`
+> is the measurement of record: **7 of 11 vulnerable cases reproduced (64%),
+> historical 2 of 5, training 5 of 6, 4 of 4 controls clean, 0 false positives.**
+> Every dated section below is a snapshot of the build it names. Where a dated
+> snapshot disagrees with `results.json`, the snapshot is history, not a claim
+> about `HEAD`; the notes on `euler-2023-donation` and `dvdf-unstoppable` say
+> exactly how those two moved and why.
+
+## Re-measured (2026-12-15, source-model slice)
+
+`python3 -m blackheart benchmark run --kind historical` and `--kind training`:
+**historical 2 of 5, training 5 of 6, 4 of 4 controls clean, 0 false positives**
+-- unchanged, and re-measured rather than re-asserted. The slice closed five
+modelling constructs and two *silent wrong models* (see the AGENTS.md entry and
+`tests/test_inherited_overloads.py`), which moved the model, not the score:
+Cream 2021's concrete money-market contracts now model every operation
+(`CToken` 26/26, `CErc20` 35/35, `CEther` 32/32, `CCollateralCapErc20` 42/42)
+and the tree 103 of 209 functions, Compound 178 of 262. Cream, Compound and the
+DAO stay `UNMODELLED` on two constructs that are a design decision rather than a
+statement form: an array local bound from a mapping
+(`CToken[] memory userAssetList = accountAssets[msg.sender]`) and the unbounded
+loop over it. A construct the model cannot read still blocks the function that
+holds it, and this run says so.
+
+## Re-measured (2026-12-13, storage-alias and frame slice)
+
+`python3 -m blackheart benchmark run`: **7 of 11 vulnerable (64%), historical
+2 of 5, training 5 of 6, 4 of 4 controls clean, 0 false positives.**
+`euler-2023-donation` moved from `UNMODELLED` to `HIT`, its patched twin stayed
+`CONTROL_CLEAN`, and nothing else changed outcome.
+
+- `euler-2023-donation` **reproduces at depth 1.** The operations were modelled
+  but inert for three separate reasons, each now fixed at its cause rather than
+  worked around: a rollback replaced the whole state mapping, orphaning the
+  storage pointer a helper had already bound (it is restored in place now); a
+  `storage` local that did not resolve to a mapping had a fresh one invented for
+  it, absorbing the write (it is an alias or the operation fails now); and a view
+  helper's named return variable was evaluated in an empty frame, so `return z`
+  was unresolvable (returns are evaluated in the helper's own frame now). The
+  assembly the case needs (a trailing calldata parameter read as a declared
+  input, a free-memory save/restore) is modelled, and a fractional literal is
+  refused instead of truncated to zero.
+- The four remaining misses are `UNMODELLED`, never clean: `dao-2016-reentrancy`
+  (4 reachable items outside the model), `cream-2021-reentrancy` (163),
+  `compound-2021-distribution` (178) and `dvdf-unstoppable` (one unresolved
+  `onFlashLoan` hook).
+
 ## What a case is
 
 `manifest.json` declares one case per line of evidence:
@@ -71,8 +118,14 @@ are different facts and only one of them is evidence.
 
 ## Baseline (2026-12-10)
 
-**Euler is reproduced: `HIT REPRODUCED EToken:euler-solvency`, 1 step, 2.5 s, and
-the patched control is `NO_VIOLATION` (clean).** The DAO case was a corpus
+**Euler is `UNMODELLED` on the current tree, and that is a correction of this
+paragraph's earlier claim.** An intermediate build did report
+`HIT REPRODUCED EToken:euler-solvency` in one step; the model has since been
+rebuilt and `EToken`'s state-changing operations now bind their storage pointer
+from `CALLER()`, an assembly helper read as an opaque scalar, so no attempt
+changes state and the search is inert. The certifier refuses a clean verdict
+over such a model (`_model_never_moved`), so the case reports `UNMODELLED`
+instead of a false clean. The DAO case was a corpus
 defect, now fixed: the old pin (`develop e50d3bc`) predates `splitDAO()`. The
 case is re-pinned to the deployed release (`blockchainsllc/DAO` tag `1.0.1`,
 `bb9b301...`), whose `DAO.sol` contains `splitDAO`, and each case carries a
@@ -127,6 +180,62 @@ so the guard was silently dropped and every `if (...) _;` modifier was bypassabl
 `_owner_var` now recognises `creator` as an owner role. Acceptance:
 `tests/test_synthesize.py::test_a_positive_if_placeholder_modifier_is_a_guard`.
 Closing the three remaining historical gaps is the next capability task, below.
+
+## Re-measured (2026-12-13, module-resolution and conditional-call slice)
+
+`python3 -m blackheart benchmark run` on the rebased tree: **6 of 11 vulnerable
+(55%), historical 1 of 5, training 5 of 6, 4 of 4 controls clean, 0 false
+positives.** Lower than the 8 of 11 below, and every miss is named here rather
+than smoothed over -- and four of the five are not this slice's doing:
+
+- `dvdf-erc4626-vulnerable` **reproduces and is independently verified.** The
+  lead-qualification regression recorded here was real: the scanner-lead path
+  merged with the share-issuance invariant rejected a deposit any depositor can
+  make as "requiring a privileged actor". The cause was six copies of the
+  attacker-reachability rule that had drifted apart; there is now one
+  implementation (`sequence_reachable_by_attacker` in
+  `blackheart/invariants/engine.py`) that reads the operation's actor list rather
+  than only the label the search happened to use, and the benchmark declares its
+  local source in scope so a hit can reach `VERIFIED` instead of stopping at
+  `REPRODUCED`.
+- `dvdf-unstoppable` is `UNMODELLED`: after the ingest slice that resolves
+  `SafeERC20` calls and refuses a guessed cast target, one reachable item in the
+  vault is outside the model, so the completeness gate refuses the clean
+  search. Before that slice the same case stopped at its 3,000,000-sequence
+  budget (`BUDGET_EXHAUSTED`); either way it is a named gap, never a clean
+  result. The training 6 of 6 line was already stale when it was written.
+- `euler-2023-donation` is `UNMODELLED`, and the reason is the model, not the
+  budget: `EToken`'s state-changing operations bind their storage pointer from
+  `CALLER()`, an assembly helper the model reads as an opaque scalar, so every
+  attempt reverts or writes where no invariant reads. The search "found
+  nothing" only because it never moved. The certifier now refuses that verdict
+  (`_model_never_moved` in `blackheart/pipeline.py`): a clean negative over a
+  model that never changed state is a statement about the model, and the
+  scorecard had already read it as a false clean.
+- `DAO` (4 reachable items outside the model), `Cream` and `Compound` (127
+  reachable items each) are unchanged in kind: the ledger names what the model
+  cannot read rather than believing a clean search.
+
+What changed in the model, all of it measured on the pinned corpus:
+
+- `BaseLogic.updateInterestRate` was a gap because
+  `abi.encodeWithSelector(BaseIRM.computeInterestRate.selector, ...)` reads a
+  member the model cannot evaluate. A `.selector` is a compile-time constant and
+  an `abi.encode*`/`keccak256` argument the model cannot read is still the same
+  value for the same expression, so both are now kept instead of refusing the
+  whole statement.
+- `address[MAX_POSSIBLE_ENTERED_MARKETS] storage markets = ...` is a fixed-size
+  storage pointer, not a dynamic array; the declaration pattern now accepts a
+  constant bound. With it, `EToken`'s `touch`, `deposit`, `withdraw`, `mint`,
+  `burn` and `transferFrom` all model.
+- A call inside an `if` condition that only reverts (`if (!success) revert`) is
+  not applied on the branch that does not reach it; `Address.verifyCallResult`
+  no longer aborts the caller unconditionally. A call that does change state is
+  still dispatched by the single-contract executor and gated on its branch by
+  the protocol layer, which is where a composition is executed.
+- A callee's return value is read from the call's own outcome instead of
+  re-running its guards after its writes: `require(token.transfer(...))` on a
+  token that has just debited its sender is a success, not a guard failure.
 
 ## Re-measured (2026-12-13, modelled-vs-proven slice)
 
@@ -320,18 +429,27 @@ Split by kind, because a training hit is not evidence of generalisation:
 
 | kind | vulnerable | reproduced | unmodelled |
 |---|---|---|---|
-| historical | 5 | 2 (euler-2023-donation, rubixi-2016-constructor) | 3 (dao-2016-reentrancy, cream-2021-reentrancy, compound-2021-distribution) |
+| historical | 5 | 2 (euler-2023-donation*, rubixi-2016-constructor) | 3 (dao-2016-reentrancy, cream-2021-reentrancy, compound-2021-distribution) |
 | training | 5 | 5 | 0 |
 | controls | 3 | 3 clean | 0 |
+
+\* The Euler hit does not reproduce on the current tree: the model was rebuilt,
+its `EToken` operations bind their storage pointer from an unmodelled assembly
+helper, so they are inert and the case now reports `UNMODELLED`. Every count in
+this dated section is a snapshot of that build, not of `HEAD`; the current
+measurement is the one in `benchmarks/historical/results.json` and in the
+results table above.
 
 The three historical misses are `UNMODELLED`, not clean: the DAO's 37 reachable
 items are outside the model, and Cream and Compound fail the belief gate with 42
 and 25 claims that were never actually tested. That is the honest shape of the
 gap on code the tool did not write: the engine reproduces the modelled classes
-(ERC-4626 inflation, reentrancy, access control, solvency, the Euler donation
-class) and refuses to report the real large protocols it cannot model.
+(ERC-4626 inflation, reentrancy, access control, solvency) and refuses to report
+the real large protocols it cannot model. Euler is now the fourth miss: its
+`EToken` operations are modelled but inert, so the case is refused rather than
+reported clean.
 
-## Re-measured (2026-12-11, after B1–B4)
+## Re-measured (2026-12-11, after B1–B4 — superseded)
 
 `python3 -m blackheart benchmark fetch` then
 `python3 -m blackheart benchmark run --out benchmarks/historical/scorecard.json`,
@@ -385,8 +503,9 @@ reverse engine and a market-manipulation sandbox; neither touches the source
 search, so the search row must not move. No case is `BUDGET_EXHAUSTED`, none is
 reported clean without having been searched, and the three misses name their gap
 (`37 reachable item(s) outside the model`; `belief is UNTESTED` 42 and 25). The
-two external hits are real upstream code: Euler's donation/`convertToShares`
-path and Rubixi's unguarded `DynamicPyramid()`.
+one external hit is real upstream code: Rubixi's unguarded `DynamicPyramid()`.
+Euler is no longer a hit -- its operations are modelled but inert (see the
+baseline note above), so the case reports `UNMODELLED` instead.
 
 Unchanged from the earlier baseline in count, which is the honest result: B1–B4
 changed the compile/binding/gate path, not the search, so the search row must not

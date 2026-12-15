@@ -257,6 +257,26 @@ def _policy_names_target(policy, identities: set[str]) -> str:
     return ""
 
 
+def _demonstrated_impact(result: PipelineResult) -> str:
+    """The priced witness's impact, honestly -- a lead is named as a lead.
+
+    An unbacked gain (value created from nothing -- a mint) or a bare state change
+    is not a demonstrated financial impact; the text says so rather than dressing
+    it as a theft, so the gate and a reviewer cannot mistake it for a Critical.
+    """
+    economic = getattr(result, "economic", None) or {}
+    if not economic:
+        return str(result.invariant_id or result.status)
+    if not economic.get("financial_impact_established"):
+        reason = ("unbacked value creation from minting"
+                  if economic.get("value_created") else "state change only")
+        return f"no demonstrated financial impact: {reason}"
+    return (f"{result.invariant_id}: attacker +{economic.get('attacker_profit', 0)}, "
+            f"victim -{economic.get('victim_loss', 0)}, "
+            f"protocol -{economic.get('protocol_loss', 0)}, "
+            f"unbacked {economic.get('unbacked_liability', 0)}")
+
+
 def _reproduction_status(result: PipelineResult) -> str:
     """Map the pipeline's own outcome onto the gate's reproduction vocabulary.
 
@@ -730,7 +750,10 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
         severity_criteria=dict(policy.severity_definitions),
         required_impact=str(policy.poc_standard),
         reward_conditions=str(policy.payouts),
-        demonstrated_impact=str(result.invariant_id or result.status),
+        demonstrated_impact=_demonstrated_impact(result),
+        unbacked_value_creation=(
+            (getattr(result, "economic", None) or {}).get("unbacked_value_creation")
+            if getattr(result, "economic", None) else None),
         attacker_prerequisites=["unprivileged caller"],
         reproduction_status=_reproduction_status(result),
         evidence_refs=_evidence_refs(result, evidence_root),

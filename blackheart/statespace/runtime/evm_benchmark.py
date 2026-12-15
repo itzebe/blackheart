@@ -228,7 +228,7 @@ def _verify_like_guided(case_name: str, seq: list, max_operations: int) -> tuple
         VerifyConfig(control_factory=control_factory, in_scope=True,
                      scope_reference=f"local-evm:{case_name}",
                      authorization_gate_passed=True))
-    violation = _as_violation(case_name, seq)
+    violation = _as_violation(case_name, seq, model=model)
     result = verifier.verify(violation, model=model, preconditions_satisfiable=True)
     ci = result.checks.get("control_integrity")
     # ci[0] is True when the secure control *holds* the invariant, i.e. the
@@ -237,7 +237,7 @@ def _verify_like_guided(case_name: str, seq: list, max_operations: int) -> tuple
     return reproduced, result.disposition == "INDEPENDENTLY_VERIFIED", control_rejected
 
 
-def _as_violation(case_name: str, seq: list):
+def _as_violation(case_name: str, seq: list, model: Any = None):
     """Wrap a raw sequence as a Violation so the shared verifier can consume it."""
     from ..explore import Violation, _reachable_by_attacker
 
@@ -246,7 +246,8 @@ def _as_violation(case_name: str, seq: list):
     steps = list(seq)
     return Violation(invariant_id=inv, sequence=steps, minimal_sequence=steps,
                      seed=0, actor_roles=[s.actor for s in steps],
-                     observed={}, reachable_by_attacker=_reachable_by_attacker(steps))
+                     observed={},
+                     reachable_by_attacker=_reachable_by_attacker(steps, model))
 
 
 def run_guided(case_name: str, *, cfg: Optional[ExploreConfig] = None,

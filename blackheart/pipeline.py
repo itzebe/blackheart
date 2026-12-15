@@ -37,8 +37,9 @@ from typing import Any, Callable, Iterator, Optional
 
 from .evidence import EvidenceStore
 from .findings import FindingRecord, FindingRepository, FindingVerdict
-from .ingest.solidity import scan_source
-from .ingest.synthesize import synthesize
+from .ingest.solidity import (implementation_score, is_harness_path,
+                              scan_source, tree_registry)
+from .ingest.synthesize import apply_seed, resolve_imports, synthesize
 from .ingest.verified import (
     VerifiedModel,
     best_contract,
@@ -109,11 +110,20 @@ class PipelineConfig:
     #: supplied. Discovery only selects a genuinely different implementation of the
     #: same interface; when there is none the record names the gap.
     auto_control: bool = True
+    #: Derive the minimal control a witness implies (``blackheart/patch.py``):
+    #: the missing guard, proven by the same witness breaking the target and
+    #: being rejected by the patched copy. A violation no guard can control is
+    #: recorded ``NOT_APPLICABLE`` with its reason, never masked.
+    patch: bool = False
     max_depth: int = 4
     #: Hard cap on sequences the bounded-exhaustive certifier may execute. A
     #: deeper bound needs a larger cap or it truncates and reports INCONCLUSIVE;
     #: the default matches the certifier so a direct caller is unchanged.
     certify_max_sequences: int = 200_000
+    #: Run the scanner's lead rules over the source and carry the leads into the
+    #: result. ``ingest`` reports them; the pipeline must not drop them, so a
+    #: bounded negative is qualified by the leads the model did not certify.
+    scan_leads: bool = True
     #: Wall-clock cap in seconds for a source run (0 = none). When it expires the
     #: run stops between contracts and reports INCOMPLETE with the budget as its
     #: reason; it never returns NO_VIOLATION for work it did not do.
@@ -218,6 +228,7 @@ class PipelineConfig:
             "control_source": self.control_source,
             "control_contract": self.control_contract,
             "auto_control": self.auto_control,
+            "patch": self.patch,
             "control_address": self.control_address.lower(),
             "max_depth": self.max_depth,
             "time_budget": self.time_budget,
@@ -274,6 +285,8 @@ class PipelineResult:
     source_trace: list[dict] = field(default_factory=list)
     dataflow: dict = field(default_factory=dict)
     manipulation: dict = field(default_factory=dict)
+    #: Scanner leads (``CandidateFlag.as_dict()``) the model search did not certify.
+    leads: list[dict] = field(default_factory=list)
     belief: dict = field(default_factory=dict)
     poc: dict = field(default_factory=dict)
     poc_control: dict = field(default_factory=dict)
@@ -282,6 +295,8 @@ class PipelineResult:
     mutation: dict = field(default_factory=dict)
     #: The control-discovery outcome (``assurance.control.AutoControl``).
     auto_control: dict = field(default_factory=dict)
+    #: The derived control (``patch.control_for``) when ``--patch`` was asked.
+    patch: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
     verification: dict = field(default_factory=dict)
     finding_id: str = ""
@@ -366,9 +381,15 @@ class PipelineResult:
                     f"({self.verification.get('disposition', 'no disposition')}). "
                     "No finding was written.")
         if self.status == "NO_VIOLATION":
-            return ("NO VIOLATION within the model bound. This is a bounded negative, "
+            line = ("NO VIOLATION within the model bound. This is a bounded negative, "
                     "not a proof of safety; unmodelled statements and longer "
                     "sequences are outside it.")
+            if self.leads:
+                rules = sorted({str(lead.get("rule") or "lead") for lead in self.leads})
+                shown = ", ".join(rules[:5]) + ("..." if len(rules) > 5 else "")
+                line += (f" {len(self.leads)} scanner lead(s) remain uncertified by the "
+                         f"model ({shown}); a bounded negative is not a clean target.")
+            return line
         if self.status == "BLOCKED":
             return "BLOCKED: " + "; ".join(self.reasons or ["the compatibility gate refused"])
         if self.status == "NOT_VERIFIED":
@@ -419,6 +440,7 @@ class PipelineResult:
             "poc_control": self.poc_control,
             "mutation": self.mutation,
             "auto_control": self.auto_control,
+            "patch": self.patch,
             "economic": self.economic,
             "verification": self.verification,
             "finding_id": self.finding_id,
@@ -469,6 +491,67 @@ def _no_invariant(target: Any) -> str:
         return ""
     return ("no invariant was derived for this target, so the search had nothing "
             "to falsify; an empty invariant set is not a clean result")
+
+
+def _model_never_moved(target: Any, attempts: int = 4) -> str:
+    """The reason a clean search over an inert model is not a clean result.
+
+    Every verdict here is a property of the *model*, so a model whose
+    state-changing operations can never apply certifies nothing: each attempt
+    reverts or writes where no invariant reads. Euler's EToken is the case that
+    exposed this -- its operations bind the storage pointer from ``CALLER()``,
+    an assembly helper the model reads as an opaque scalar, so every
+    state-changing call failed and the depth-2 search "found nothing".
+
+    A legitimate revert is not inertness: an operation refused by one of its own
+    guards was exercised, and its refusal is the modelled behaviour. Only a
+    failure with no guard behind it -- a value the model could not produce --
+    makes the clean search vacuous.
+    """
+    try:
+        from .assurance.certify import build_alphabet
+    except Exception:  # noqa: BLE001 -- an unavailable probe must not fake a verdict
+        return ""
+    try:
+        alphabet = build_alphabet(target, attempts)
+    except Exception:  # noqa: BLE001
+        return ""
+    writers = getattr(target, "state_changing_ops", None)
+    if writers is not None:
+        try:
+            writers = writers()
+        except Exception:  # noqa: BLE001
+            writers = None
+    candidates = [e for e in alphabet if writers is None or e.op in writers]
+    if not candidates:
+        return ""
+    hits = getattr(target, "guard_hits", None)
+    try:
+        for entry in candidates:
+            state = target.reset()
+            before = target.snapshot(state)
+            try:
+                target.guard_hits = {}
+                completed = target.step(state, entry.op, entry.actor,
+                                        dict(entry.params))
+                refused = any(False in seen for seen in
+                              target.guard_hits.get(entry.op, {}).values())
+            except Exception:  # noqa: BLE001 -- a raising attempt is a failure
+                completed, refused = False, False
+            if target.snapshot(state) != before:
+                return ""
+            if not completed and refused:
+                return ""
+    finally:
+        target.guard_hits = hits
+    reason = ("no state-changing operation in the model could apply: every "
+              "attempt failed on a value the model could not produce or wrote "
+              "where no invariant reads, so the clean search is a statement "
+              "about the model, not about the target")
+    last = getattr(target, "last_failure", None)
+    if last:
+        reason += f" (last failure: {last})"
+    return reason
 
 
 def _belief_blocks_clean(result: PipelineResult) -> bool:
@@ -684,10 +767,20 @@ def _include_paths_with_vendored(config: PipelineConfig) -> tuple[str, ...]:
     if root.is_file():
         root = root.parent
     vendored = root / VENDORED_INCLUDE
-    paths = tuple(config.include_paths)
-    if vendored.is_dir() and str(vendored) not in paths:
-        paths += (str(vendored),)
-    return paths
+    # Absolute, against the project root: ``compile_sources`` stages the tree
+    # into a temp directory, so a relative path resolved there is dropped.
+    project = _project_root(config.source_path, config.project_root)
+    paths: list[str] = []
+    for raw in config.include_paths:
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = project / candidate
+        text = str(candidate.resolve())
+        if text not in paths:
+            paths.append(text)
+    if vendored.is_dir() and str(vendored.resolve()) not in paths:
+        paths.append(str(vendored.resolve()))
+    return tuple(paths)
 
 
 def _source_model_binding(result) -> tuple[dict, dict, bool]:
@@ -924,7 +1017,10 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     repository = config.repository or f"sourcify:{config.chain_id}:{config.address.lower()}"
     commit = config.commit or (att.bundle.fingerprint() if att.bundle is not None else "")
     identity = ExecutionTarget(name=f"ingest:{contract.name}",
-                               repository=repository, commit=commit)
+                               repository=repository, commit=commit,
+                               # The engine stage names the same contract without
+                               # the pipeline's own namespace prefix.
+                               aliases=(contract.name,))
     result.target = identity.name
     result.identity = identity.to_dict()
 
@@ -1388,6 +1484,32 @@ def _ast_contracts_from_artifacts(artifacts, files: dict[str, str]):
     return tuple(contracts)
 
 
+def _with_declaration_surfaces(contracts, files: dict[str, str]):
+    """Add the lexer's declaration-only surfaces the AST set cannot carry.
+
+    A module such as Solarity's ``Globals.sol`` declares only file-scope
+    constants, so it produces no compiler artifact and the AST walk never sees
+    it. Its names are still read by every importer, and without them the
+    identifier audit marked ``stake``/``withdraw``/``claim`` unmodelled on a
+    real tree. The lexer reads declarations reliably, so they are merged in;
+    only surfaces that carry no code are added, never a competing body.
+    """
+    from .ingest.solidity import scan_source
+
+    names = {c.name for c in contracts}
+    extra = []
+    for path, text in files.items():
+        if not isinstance(text, str):
+            continue
+        for surface in scan_source(text, path):
+            if surface.kind != "file" or surface.name in names:
+                continue
+            if surface.file_constants or surface.file_structs:
+                names.add(surface.name)
+                extra.append(surface)
+    return tuple(contracts) + tuple(extra)
+
+
 def _ast_contracts(roots: list[dict], files: dict[str, str]):
     from .ingest.ast_surface import surfaces_from_ast
 
@@ -1409,8 +1531,7 @@ def _is_harness_path(path: str) -> bool:
     default selection, so the model was built from test code. The production
     surface is the target; a harness is only a fallback when nothing else exists.
     """
-    posix = path.replace("\\", "/")
-    return bool(_HARNESS_PATH_RE.search(posix)) or posix.endswith((".t.sol", ".s.sol"))
+    return is_harness_path(path)
 
 
 def _impact_line(account: dict) -> str:
@@ -1567,28 +1688,12 @@ def _implementation_score(contract):
     ``contract DAO`` interface in ``simpleWithdrawTrustee.sol`` beside the real
     ``DAO.sol``). Selecting the stub models nothing and reports a false clean.
     """
-    bodies = [f for f in contract.functions if (f.body or "").strip()]
-    return (
-        not _is_harness_path(contract.path),
-        len(bodies),
-        sum(1 for f in bodies if f.externally_callable),
-        len(contract.state_vars),
-    )
+    return implementation_score(contract)
 
 
 def _contract_registry(contracts) -> dict[str, Any]:
-    """One surface per name, preferring an implementation over a stub.
-
-    A name collision across files (an interface stub beside the real contract)
-    must not let the declaration win the lookup the synthesiser and the coverage
-    ledger share.
-    """
-    registry: dict[str, Any] = {}
-    for contract in contracts or ():
-        current = registry.get(contract.name)
-        if current is None or _implementation_score(contract) > _implementation_score(current):
-            registry[contract.name] = contract
-    return registry
+    """One surface per name, preferring an implementation over a stub."""
+    return tree_registry(contracts)
 
 
 def _pick_contract(contracts, name: str = ""):
@@ -1673,6 +1778,42 @@ def _sweep_order(contracts):
         seen.add(c.name)
         ordered.append(c)
     return ordered
+
+
+def _protocol_roots(surfaces):
+    """The composition's roots: ranked, bounded, and named when the cap bites.
+
+    Composing every contract in a large tree does not merely dilute the search,
+    it never finishes -- the composition synthesises each sub-state before the
+    certifier runs, so a tree with a thousand vendored contracts and one
+    protocol spent half an hour before the first sequence. The roots are the
+    ranked production contracts that expose an entry point, capped at
+    ``_MAX_PROTOCOL_COMPOSITION``; what the cap leaves out is returned so the
+    run can report INCOMPLETE instead of a clean result over unexamined code.
+    """
+    # Only a concrete contract is a deployable target: a library's code runs in
+    # its caller and an abstract base runs in the subclass that composes it, so
+    # neither is an unexamined contract when the cap is reached.
+    candidates = [c for c in _sweep_order(_production_contracts(surfaces.values()))
+                  if _has_entry_point(c)
+                  and getattr(c, "kind", "") in ("", "contract")]
+    roots = tuple(c.name for c in candidates[:_MAX_PROTOCOL_COMPOSITION])
+    # A base class is not an unexamined target: its code runs inside the
+    # subclass that composes it, so only an independent contract the cap left
+    # out is a gap worth naming.
+    composed = set(roots)
+    for name in roots:
+        pending = [name]
+        while pending:
+            surface = surfaces.get(pending.pop())
+            for base in getattr(surface, "bases", ()) if surface else ():
+                base_name = str(base).split(".")[-1]
+                if base_name not in composed:
+                    composed.add(base_name)
+                    pending.append(base_name)
+    omitted = tuple(c.name for c in candidates[_MAX_PROTOCOL_COMPOSITION:]
+                    if c.name not in composed)
+    return roots, omitted
 
 
 def _run_source_sweep(config, result, files, contracts, surface_source, ast_reason):
@@ -2005,6 +2146,9 @@ def _run_protocol_source_pipeline(
     # tree, so an unrelated contract cannot inflate the search or the alphabet.
     if roots is None:
         roots = (config.contract_name,) if config.contract_name in surfaces else ()
+    omitted: tuple[str, ...] = ()
+    if not roots:
+        roots, omitted = _protocol_roots(surfaces)
     try:
         if config.compatibility is not None:
             with _guard(config.compatibility, identity):
@@ -2056,7 +2200,9 @@ def _run_protocol_source_pipeline(
                     "repository": identity.repository, "commit": identity.commit},
         "model_coverage": model_coverage,
         "reasons": ([ast_reason] if ast_reason else [])
-        + ([_unresolved_note(report)] if _unresolved_note(report) else []),
+        + ([_unresolved_note(report)] if _unresolved_note(report) else [])
+        + ([f"{len(omitted)} contract(s) with an entry point were not "
+            f"composed: {', '.join(omitted[:5])}"] if omitted else []),
     }
     _stage(result, "coverage",
            "COMPLETE" if model_coverage.get("complete") else "INCOMPLETE",
@@ -2069,7 +2215,9 @@ def _run_protocol_source_pipeline(
            f"{target.name}: {len(modelled)} modelled operation(s) across "
            f"{len(report.contracts)} contract(s) via {surface_source}"
            + (f" ({ast_reason})" if ast_reason else "")
-           + (f" ({_unresolved_note(report)})" if _unresolved_note(report) else ""),
+           + (f" ({_unresolved_note(report)})" if _unresolved_note(report) else "")
+           + (f"; composition rooted at {len(roots)} contract(s), "
+              f"{len(omitted)} more left out" if omitted else ""),
            result.model)
     if not modelled:
         result.status = "UNMODELLED"
@@ -2086,9 +2234,25 @@ def _run_protocol_source_pipeline(
                 report = match_contract(surface, surfaces=all_surfaces)
                 plan = build_plan(report, compose_chains(report))
                 targets.append(plan.to_dict())
+            from .manipulation.model import (
+                contracts_from_source, model_contracts, run_model_targets,
+            )
+
+            control_surfaces = (contracts_from_source(config.control_source)
+                                if config.control_source else None)
+            models = []
+            for name in surfaces:
+                target_model = model_contracts(all_surfaces, contract=name)
+                control = None
+                if control_surfaces is not None:
+                    control = model_contracts(
+                        control_surfaces,
+                        contract=config.control_contract or name)
+                models.append(run_model_targets(target_model, control).to_dict())
             result.manipulation = {
                 "mode": "protocol",
                 "targets": targets,
+                "models": models,
                 "leads": sum(len(t["leads"]) for t in targets),
                 "chains": sum(len(t["chains"]) for t in targets),
             }
@@ -2121,6 +2285,24 @@ def _run_protocol_source_pipeline(
         fallback = _portfolio_fallback(target, config, identity, cert)
         if fallback is not None:
             cert = fallback
+    if cert.broke and config.patch:
+        try:
+            from .patch import control_for
+
+            identity_dict = result.identity or {}
+            # The same local-tree authority the model was built under: a source
+            # run has no third-party record to bind, and the gate still decides.
+            with self_test_authority("source-pipeline-patch"):
+                outcome = control_for(
+                    cert, target,
+                    repository=str(identity_dict.get("repository", "")),
+                    commit=str(identity_dict.get("commit", "")))
+            result.patch = outcome.to_dict()
+            _stage(result, "patch", outcome.status, outcome.reason, result.patch)
+        except Exception as exc:  # noqa: BLE001 - a lead stage must not sink the run
+            result.patch = {"status": "ERROR",
+                            "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "patch", "ERROR", result.patch["detail"])
     if not cert.broke:
         if _belief_blocks_clean(result):
             detail = ("; ".join(result.belief.get("reasons", []))
@@ -2166,6 +2348,16 @@ def _run_protocol_source_pipeline(
             result.status = "INCOMPLETE"
             result.reasons = [empty]
             _stage(result, "certify", "INCOMPLETE", empty)
+            return result
+        if omitted:
+            reason = (
+                f"{len(roots)} contract(s) were composed but {len(omitted)} more "
+                f"expose an entry point and were not (e.g. "
+                f"{', '.join(omitted[:3])}); a clean search is not a clean tree. "
+                "Select one with --contract")
+            result.status = "INCOMPLETE"
+            result.reasons = [reason]
+            _stage(result, "certify", "INCOMPLETE", reason)
             return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "
@@ -2488,7 +2680,10 @@ def _discover_control(config: PipelineConfig, files: dict[str, str],
 def _apply_model_config(target: Any, config: PipelineConfig) -> None:
     """Attach a declared seed and caller invariants to a built target."""
     if config.seed:
-        target.seed = copy.deepcopy(config.seed)
+        # Overlay, never replace: the model already seeds declared initialisers
+        # and inherited constants, and replacing them zeroed a divisor and
+        # dropped the market the case names.
+        apply_seed(target.seed, copy.deepcopy(config.seed))
     if not config.extra_invariants:
         return
     from .ingest.protocol import ProtocolTarget
@@ -2543,6 +2738,22 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.reasons = [str(exc)]
             return result
 
+    if config.scan_leads:
+        # ``ingest`` reports the scanner's leads; the pipeline must not drop them.
+        # A bounded search that found nothing is qualified by the leads it did not
+        # certify, so a ``NO_VIOLATION`` is never read as a clean target.
+        try:
+            from .scan.engine import scan_tree as _scan_tree
+
+            scan_report = _scan_tree(config.source_path)
+            result.leads = [flag.as_dict() for flag in scan_report.flags]
+            _stage(result, "leads",
+                   "LEADS" if result.leads else "NO_LEADS",
+                   f"{len(result.leads)} scanner lead(s) not certified by the model",
+                   {"count": len(result.leads)})
+        except Exception:  # noqa: BLE001 -- a scanner failure is not a clean result
+            result.leads = []
+
     from .ingest import assess_coverage
 
     coverage = assess_coverage(
@@ -2589,7 +2800,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     if config.ast_path:
         try:
             ast_units = _load_ast_units(config.ast_path)
-            contracts = _ast_contracts_units(ast_units, files)
+            contracts = _with_declaration_surfaces(
+                _ast_contracts_units(ast_units, files), files)
         except (OSError, ValueError, TypeError) as exc:
             result.status = "ERROR"
             result.reasons = [f"could not read AST {config.ast_path!r}: {exc}"]
@@ -2614,7 +2826,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             remappings=config.remappings,
             project_root=project_root)
         if compiled.ok:
-            contracts = _ast_contracts_from_artifacts(compiled.artifacts, files)
+            contracts = _with_declaration_surfaces(
+                _ast_contracts_from_artifacts(compiled.artifacts, files), files)
             if contracts:
                 surface_source = "ast"
                 ast_units = sorted(
@@ -2645,6 +2858,20 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
     registry = _contract_registry(contracts)
+    # SafeERC20 moves a token named only in code (``IERC20(underlying)``); when
+    # the interface lives in a vendored dependency the hygiene loader skips, the
+    # receiver resolved to nothing. Compose the canonical token for a standard
+    # ERC20 name the tree references but does not carry, so the transfer is a
+    # resolvable edge and the model actually moves it -- the same narrow
+    # assumption ``ingest/token_interface`` already makes.
+    from .ingest.token_interface import assume_referenced_erc20
+    registry, _token_notes, _token_assumed = assume_referenced_erc20(registry)
+    if _token_notes:
+        _stage(result, "token-assumption", "ASSUMED", "; ".join(_token_notes))
+
+    # A vendored tree declares one name many times; the import graph says which
+    # copy the target inherits, so it overrides the scan-order choice.
+    registry.update(resolve_imports(contract, contracts))
     identity = _source_identity(files, contract, config.source_path)
     result.target = identity.name
     result.identity = identity.to_dict()
@@ -2803,9 +3030,20 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         try:
             from .manipulation import build_plan, compose_chains, match_contract
 
+            from .manipulation.model import (
+                contracts_from_source, model_contracts, run_model_targets,
+            )
+
             report = match_contract(contract, surfaces=(contract,))
             chains = compose_chains(report)
             result.manipulation = build_plan(report, chains).to_dict()
+            control = None
+            if config.control_source:
+                control = model_contracts(
+                    contracts_from_source(config.control_source),
+                    contract=config.control_contract or contract.name)
+            result.manipulation["model"] = run_model_targets(
+                model_contracts((contract,)), control).to_dict()
             _stage(result, "manipulation",
                    "LEADS" if result.manipulation["leads"] else "NO_LEADS",
                    f"{len(result.manipulation['leads'])} lead(s), "
@@ -2836,6 +3074,24 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         fallback = _portfolio_fallback(target, config, identity, cert)
         if fallback is not None:
             cert = fallback
+    if cert.broke and config.patch:
+        try:
+            from .patch import control_for
+
+            identity_dict = result.identity or {}
+            # The same local-tree authority the model was built under: a source
+            # run has no third-party record to bind, and the gate still decides.
+            with self_test_authority("source-pipeline-patch"):
+                outcome = control_for(
+                    cert, target,
+                    repository=str(identity_dict.get("repository", "")),
+                    commit=str(identity_dict.get("commit", "")))
+            result.patch = outcome.to_dict()
+            _stage(result, "patch", outcome.status, outcome.reason, result.patch)
+        except Exception as exc:  # noqa: BLE001 - a lead stage must not sink the run
+            result.patch = {"status": "ERROR",
+                            "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "patch", "ERROR", result.patch["detail"])
     if not cert.broke:
         if _belief_blocks_clean(result):
             detail = ("; ".join(result.belief.get("reasons", []))
@@ -2881,6 +3137,12 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.status = "INCOMPLETE"
             result.reasons = [empty]
             _stage(result, "certify", "INCOMPLETE", empty)
+            return result
+        inert = _model_never_moved(target)
+        if inert:
+            result.status = "INCOMPLETE"
+            result.reasons = [inert]
+            _stage(result, "certify", "INCOMPLETE", inert)
             return result
         result.status = "NO_VIOLATION"
         result.reasons = [f"no violation within depth {config.max_depth} over the "

@@ -65,6 +65,73 @@ the honesty line. The honesty line is fixed:
 > Leads only. Each lead is a hypothesis until its probe runs and produces
 > evidence; a probe that fails is NOT_REPRODUCED, never 'clean'.
 
+## Model: from a protocol to a priced scenario
+
+`manipulation plan` names mechanisms from a contract's text; `market simulate`
+prices a scenario an operator wrote. `manipulation model` joins them: it
+classifies a real contract into a venue, reads the parameters the source
+actually declares, builds the venue's canonical manipulation as a priced
+scenario, and runs it. When a guarded twin is supplied, the same primitive runs
+against it, and the control decides.
+
+```
+blackheart manipulation model --source Vault.sol --control-source SafeVault.sol
+blackheart manipulation model --source src/ --contract Vault --json
+```
+
+Supported classes: `erc4626` (first-depositor donation), `constant_product`
+(sandwich), `lending` (spot-oracle pump), `orderbook` (front-run), `staking`
+(flash-stake), `bridge` (message replay), `perp` (mark-price push) and
+`governance` (flash-loan vote). For lending the oracle is resolved from the
+tree: a `price()` that reads `reserve0`/`reserve1` is a spot oracle (the
+manipulable target); one that returns a stored value is the fixed control.
+`orderbook` (front-run) is modelled when the source declares its levels
+(`askPrices`/`askSizes`/`bidPrices`/`bidSizes`): the attacker buys the cheap
+asks, posts a higher ask, and the victim's buy fills it; a deep flat book is the
+control. `staking` (flash-stake) is modelled when the source declares
+`rewardRate` and `totalStaked`: the attacker lets rewards accrue, stakes a large
+balance without settling, claims the retroactive reward and withdraws; a `stake`
+that calls `updateReward` first is the guarded control. `bridge` (message
+replay) is modelled when the source declares `totalLocked`: the attacker locks,
+relays a message, relays it again, and the vulnerable destination mints the
+replay unbacked; a relay that checks `processed`/`nonce` is the guarded control.
+`perp` (mark-price push) is modelled when the source declares `indexPrice`: the
+attacker pushes the mark, shorts at the inflated mark, lets it revert and
+closes; a venue that prices the position at the index is the guarded control.
+`governance` (flash-loan vote) is modelled when the source declares `quorum`
+and `proposalValue`: the attacker flash-loans the quorum, votes and passes the
+proposal; a governor that snapshots voting power at proposal creation (or uses
+`getPriorVotes`/checkpoints) is the guarded control. Levels, rates, totals,
+backing, prices, quorums and proposal values are runtime data in most
+deployments, so a source that does not declare them is `INCOMPLETE`, never
+guessed, and an ambiguous oracle set (none, or more than one implementation) is
+`INCOMPLETE`.
+
+The parameters come from the source, never from a default: `totalAssets()`
+returning `balanceOf(address(this))` is a donation-inflatable total;
+`VIRTUAL_SHARES`/`VIRTUAL_ASSETS` and a `require(shares > 0)` guard are the
+defences a real vault carries; a pool's `reserve0`/`reserve1`/`FEE_BPS` are read
+only when declared as literals. A parameter the source does not declare is
+`INCOMPLETE` with the missing key named.
+
+| verdict | meaning |
+|---|---|
+| `LEAD` | the target pays and the guarded twin does not |
+| `LEAD_UNCONTROLLED` | the target pays and no control was supplied |
+| `CONTROL_ALSO_VULNERABLE` | both pay, so the model does not discriminate |
+| `NO_LEAD` | the target does not pay under this model -- not "safe" |
+| `NOT_APPLICABLE` | the primitive does not apply (e.g. a stored asset total) |
+| `INCOMPLETE` | a parameter the source does not declare |
+| `UNMODELLED` | not a venue class this layer models |
+
+The model is a lead, never a finding: a `LEAD` says the model discriminates, not
+that the deployed protocol pays.
+
+`pipeline --source PATH --manipulation` attaches the same plan; with `--protocol`
+it matches every recovered contract and, for each one, runs `manipulation model`,
+recording the priced verdict on the stage (`models` for a protocol run, `model`
+for a single-contract run).
+
 ## CLI
 
 ```
@@ -72,6 +139,7 @@ blackheart manipulation catalog [--family F] [--json]
 blackheart manipulation match   --source PATH [--contract NAME] [--json]
 blackheart manipulation chains  --source PATH [--contract NAME] [--max-steps N] [--json]
 blackheart manipulation plan    --source PATH [--contract NAME] [--max-steps N] [--json]
+blackheart manipulation model   --source PATH [--contract NAME] [--control-source PATH] [--json]
 blackheart manipulation record  --source PATH --findings DIR [--repository URL] [--json]
 blackheart manipulation probe   --lead ID [--scenario FILE] [--template] [--render]
                                 [--rpc URL] [--compatibility RECORD] [--json]

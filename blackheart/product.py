@@ -274,7 +274,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "chain-matrix", "pqc", "logic-review",
     ),
     "Ingest & model": (
-        "ingest", "synthesis-metric", "scan", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure",
+        "ingest", "model-gaps", "blindspot", "synthesis-metric", "scan", "siblings", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure",
         "deployed", "deployment", "feasibility", "live-state", "intake", "belief", "ast-synth", "ir", "mine", "svm", "mcp",
         "symbolic-evm", "evm-diff", "evm-fuzz", "evm-exec", "debug", "probe", "poc", "layout", "dvdf",
         "forge-gen", "lang-repro",
@@ -295,7 +295,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     ),
     "Operations": (
         "queue", "schedule", "trigger", "research", "learn", "continuous",
-        "tactics", "pursue",
+        "tactics", "pursue", "patch",
         "improve", "lessons", "provision", "agents", "agents-verify", "models", "environment",
         "conformance", "regress", "adversarial",
     ),

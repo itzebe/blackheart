@@ -248,7 +248,11 @@ the root, so pointing the tool at a test directory still reads it.
 The modelled subset now includes struct fields (flattened to `obj.field`),
 arrays with `push` and `.length`, function-local scalar declarations
 (initialised or zero-initialised; they live in the call frame, never in contract
-state), inherited functions/state from contracts in the same scan, nested
+state), a struct-typed local whose value is chosen at run time
+(`Double memory ratio = supplyTokens > 0 ? fraction(a, b) : Double({mantissa: 0})`
+forks on the condition, and the not-taken branch's call never runs, because
+executing it would compute a value the program never computes),
+inherited functions/state from contracts in the same scan, nested
 `if/else if/else`, and source-ordered `require`/`revert` (a `require` after a
 write reads the written state and rolls the whole call back on failure; a direct
 `revert()` fails the path, and an early `return` stops the writes after it). Statement-level external calls are recorded on the operation and

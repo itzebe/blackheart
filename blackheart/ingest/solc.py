@@ -546,6 +546,57 @@ def _npm_packages(node_modules: Path) -> list[str]:
     return packages
 
 
+def compiler_for_tree(root: str | Path, *, limit: int = 4000) -> str:
+    """The compiler binary a tree's own pragma or manifest requires, or ``""``.
+
+    An external engine handed one pinned compiler mis-compiles every tree written
+    for another version -- Compound a3214f67 is solc 0.5.16, and Slither forced
+    to 0.8.26 reports ``Invalid solc compilation`` rather than a scan. This reads
+    what the tree declares (its manifest pin first, then its pragmas) through the
+    same resolver the compile path uses, so the engine runs the compiler the
+    source asks for. A tree that declares nothing, or needs a version that cannot
+    be resolved, returns ``""``: the caller keeps its configured compiler, and a
+    mis-compile stays visible instead of being papered over with a guess.
+    """
+    base = Path(root).expanduser().resolve()
+    declared = discover_declared_compiler(base)
+    if declared:
+        resolved = _resolve_compiler(declared, ())
+        if resolved is not None:
+            return resolved[1]
+    if not base.is_dir():
+        return ""
+    files: dict[str, str] = {}
+    for path in sorted(base.rglob("*.sol")):
+        if len(files) >= limit:
+            break
+        posix = path.as_posix()
+        if any(part in posix for part in
+               ("/out/", "/cache/", "/lib/", "/node_modules/", "/.git/")):
+            continue
+        try:
+            files[path.relative_to(base).as_posix()] = path.read_text(
+                encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    if not files:
+        return ""
+    # Only a compiler that actually satisfies the pragma is returned: a
+    # fallback binary would compile the tree under the wrong version and the
+    # engine's "invalid compilation" would read as a failed scan.
+    exact = _exact_pragma(files, tuple(files))
+    if exact:
+        return (_versioned_solc(exact) or _install_missing(exact)[0] or "")
+    alternatives = _pragma_alternatives(files, tuple(files))
+    if alternatives:
+        selected = _select_installed(alternatives)
+        if selected:
+            return selected
+        suggestion = _suggest_version(_constraint_text(files, tuple(files)))
+        return _install_missing(suggestion)[0] if suggestion else ""
+    return ""
+
+
 def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], list[str]]:
     """Find include paths, remappings and libs a real project already declares.
 
@@ -580,6 +631,12 @@ def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], lis
         text = f"{prefix}={target_path}" + ("/" if trailing else "")
         if text not in remappings:
             remappings.append(text)
+
+    # ``ingest.deps`` extracts a Hardhat project's packages under ``vendor/npm``;
+    # an include path there makes a bare ``@scope/pkg/...`` import resolvable.
+    vendored = base / "vendor" / "npm"
+    if vendored.is_dir():
+        add_include(vendored)
 
     config_bases = [base, *list(base.parents)[:3]]
     for origin in config_bases:

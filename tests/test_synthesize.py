@@ -16,7 +16,10 @@ import sys
 
 from blackheart.assurance.certify import CertifyConfig, certify
 from blackheart.ingest.solidity import scan_source
-from blackheart.ingest.synthesize import interpret, synthesize
+from blackheart.ingest.synthesize import (
+    _named_call_table, _struct_index, interpret, normalise_extension_calls,
+    normalise_named_argument_calls, normalise_safe_erc20_positional,
+    resolve_imports, synthesize)
 
 VULNERABLE = """
 pragma solidity 0.8.20;
@@ -53,8 +56,8 @@ def _contract(src: str):
     return scan_source(src, "Bank.sol")[0]
 
 
-def _contracts(src: str):
-    return scan_source(src, "Bank.sol")
+def _contracts(src: str, path: str = "Bank.sol"):
+    return scan_source(src, path)
 
 
 def _certify(src: str, depth: int = 3):
@@ -130,6 +133,147 @@ def test_only_modifier_becomes_an_owner_guard():
     func = next(f for f in _contract(GUARDED).functions if f.name == "setOwner")
     model = interpret(func, "owner")
     assert model.guard_text and "msg.sender == owner" in model.guard_text[0]
+
+
+ROLE_GUARDED = """
+pragma solidity 0.8.20;
+contract Mapper {
+    bytes32 public constant MULTISIG_ROLE = keccak256("MULTISIG_ROLE");
+    uint256 public mapCounter;
+    function enableMapping(uint256 mapId) external onlyRole(MULTISIG_ROLE) {
+        mapCounter = mapId;
+    }
+}
+"""
+
+
+def test_a_bodyless_role_modifier_is_a_named_gap_not_an_invented_owner():
+    _, report = synthesize(_contract(ROLE_GUARDED))
+    assert "enableMapping" in report.unmodelled_ops
+    joined = " ".join(report.unmodelled_statements)
+    assert "onlyRole" in joined
+    assert "unknown identifier" not in joined
+    assert "msg.sender == owner" not in joined
+
+
+def test_a_bodyless_only_owner_modifier_guards_the_declared_owner_slot():
+    src = """
+pragma solidity 0.8.20;
+contract Vault is Ownable {
+    address public owner;
+    uint256 public total;
+    function setTotal(uint256 x) external onlyOwner { total = x; }
+}
+"""
+    func = next(f for f in _contract(src).functions if f.name == "setTotal")
+    model = interpret(func, "owner")
+    assert model.guard_text and "msg.sender == owner" in model.guard_text[0]
+    assert not model.unmodelled
+
+
+INTERFACE_STRUCT = """
+pragma solidity 0.8.20;
+interface II { struct Info { uint256 a; address b; } function x() external; }
+contract Store {
+    mapping(uint256 => II.Info) public infos;
+    uint256 public n;
+    function setQualified(uint256 a, address b) external { infos[n] = II.Info({a: a, b: b}); }
+    function setBare(uint256 a, address b) external { infos[n] = Info({a: a, b: b}); }
+    function setPositional(uint256 a, address b) external { infos[n] = II.Info(a, b); }
+}
+"""
+
+
+def test_every_struct_literal_spelling_models():
+    surfaces = _contracts(INTERFACE_STRUCT, "Store.sol")
+    store = next(s for s in surfaces if s.name == "Store")
+    _, report = synthesize(store, registry={s.name: s for s in surfaces})
+    assert report.unmodelled_ops == ()
+    assert set(report.modelled_ops) == {"setQualified", "setBare", "setPositional"}
+
+
+def test_a_struct_literal_keeps_its_named_fields():
+    surfaces = _contracts(INTERFACE_STRUCT, "Store.sol")
+    store = next(s for s in surfaces if s.name == "Store")
+    func = next(f for f in store.functions if f.name == "setQualified")
+    model = interpret(func, "owner", structs=_struct_index(store, {}),
+                      state_names=frozenset(store.state_vars))
+    assert not model.unmodelled
+    assert [e.value[0] for e in model.effects if e.kind == "assign"] == ["struct"]
+
+
+def test_the_extension_rewrite_returns_the_rewritten_body():
+    """It used to call a helper with names it did not have (a ``NameError``)."""
+    lib = scan_source(
+        "pragma solidity 0.8.20; library Math {"
+        " function to18(uint256 a, uint256 d) internal pure returns (uint256)"
+        " { return a; } }", "Math.sol")[0]
+    rewritten = normalise_extension_calls(
+        "x = (a - b).to18(d);", {"Math": lib}, frozenset(),
+        {"a": "uint256", "b": "uint256"}, frozenset({"Math"}))
+    assert rewritten == "x = to18((a - b), d);"
+
+
+def test_a_bare_safe_erc20_wrapper_call_becomes_the_token_method():
+    src = """
+pragma solidity 0.8.20;
+library TokenUtils {
+    function safeTransferFrom(address token, address to, uint256 v) internal {}
+}
+interface IERC20 {
+    function transfer(address, uint256) external returns (bool);
+    function transferFrom(address, address, uint256) external returns (bool);
+    function approve(address, uint256) external returns (bool);
+    function totalSupply() external view returns (uint256);
+    function balanceOf(address) external view returns (uint256);
+}
+contract Payer {
+    IERC20 public token;
+    function pay(address to, uint256 v) external {
+        TokenUtils.safeTransferFrom(address(token), msg.sender, to, v);
+    }
+}
+"""
+    surfaces = _contracts(src, "Payer.sol")
+    payer = next(s for s in surfaces if s.name == "Payer")
+    rewritten = normalise_safe_erc20_positional(
+        "safeTransferFrom(token, from, to, v);", payer,
+        {s.name: s for s in surfaces}, {})
+    assert rewritten == "token.transferFrom(from, to, v);"
+
+
+OVERLOADED_SUPPORTS_INTERFACE = """
+pragma solidity 0.8.20;
+interface I165 { function supportsInterface(bytes4 interfaceId) external view returns (bool); }
+abstract contract ERC1155 {
+    function supportsInterface(bytes4 interfaceId, address account)
+        public view virtual returns (bool) { return true; }
+}
+contract Token is ERC1155 {
+    function check(address a, bytes4 i) external view returns (bool) {
+        return super.supportsInterface({account: a, interfaceId: i});
+    }
+}
+"""
+
+
+def test_a_named_argument_call_selects_its_overload_by_the_written_names():
+    surfaces = _contracts(OVERLOADED_SUPPORTS_INTERFACE, "Token.sol")
+    registry = {s.name: s for s in surfaces}
+    body = "return super.supportsInterface({account: a, interfaceId: i});"
+    rewritten = normalise_named_argument_calls(body, _named_call_table(registry))
+    assert rewritten == "return super.supportsInterface(i, a);"
+    token = registry["Token"]
+    _, report = synthesize(token, registry=registry)
+    assert report.unmodelled_ops == ()
+
+
+def test_a_named_argument_call_that_fits_no_overload_names_the_candidates():
+    refused: list[str] = []
+    body = "call({a: 1, b: 2});"
+    rewritten = normalise_named_argument_calls(body, {"call": (("x",),)}, refused)
+    assert rewritten == body
+    assert "do not match the declared parameters" in refused[0]
 
 
 def test_parameter_domains_are_typed_not_blanket():
@@ -1746,7 +1890,13 @@ def test_a_library_qualified_name_inside_a_string_is_not_rewritten():
 
 
 def test_two_libraries_defining_the_same_name_keep_the_gap():
-    """An ambiguous helper is refused, never guessed at."""
+    """A bare call to two same-named helpers is refused, never guessed at.
+
+    A *qualified* call names its library, so ``Math.sqrt(a)`` resolves even
+    when ``Safe`` also defines ``sqrt`` -- see
+    ``test_a_qualified_call_names_its_library_and_resolves``. The extension
+    spelling carries no library name, so it stays a gap.
+    """
     src = """
 pragma solidity 0.8.20;
 library Math { function sqrt(uint256 y) internal pure returns (uint256) { return y; } }
@@ -1754,7 +1904,7 @@ library Safe { function sqrt(uint256 y) internal pure returns (uint256) { return
 contract Ambiguous {
     uint256 public x;
     uint256 public a;
-    function g() external { x = Math.sqrt(a); }
+    function g() external { x = a.sqrt(); }
 }
 """
     surfaces = {c.name: c for c in _contracts(src)}
@@ -1985,6 +2135,129 @@ def test_a_try_with_a_declared_return_and_a_catch_payload_is_modelled():
     assert state["owner"][1] == "attacker"
 
 
+TRY_RETURN_TO_STATE = """
+pragma solidity 0.8.20;
+interface IOracle { function rate() external returns (uint256); }
+contract Vault {
+    uint256 public stored;
+    function refresh(address oracle) external {
+        try IOracle(oracle).rate() returns (uint256 r) {
+            stored = r;
+        } catch {
+            stored = 0;
+        }
+    }
+}
+"""
+
+
+def test_a_try_return_bound_assigned_to_state_is_modelled():
+    # A try/catch return binding is an opaque input. Assigning it to state
+    # (``stored = r``) must stay modelled: the fail-closed identifier audit used
+    # to flag ``r`` as unknown because opaque bindings were not in scope, so the
+    # whole operation was rejected even though the evaluator resolves ``r`` from
+    # the supplied opaque params.
+    surfaces = {c.name: c for c in _contracts(TRY_RETURN_TO_STATE)}
+    target, report = synthesize(surfaces["Vault"], registry=surfaces)
+    assert "refresh" in report.modelled_ops
+    assert not report.unmodelled_statements
+    model = target.op_model("refresh")
+    assert "r" in model.opaques
+    # Success branch (every opaque == 1): the try body runs and stores ``r``.
+    state = target.reset()
+    ok_params = {"oracle": "0xbeef", **{key: 1 for key in model.opaques}}
+    assert target.step(state, "refresh", "attacker", ok_params)
+    assert state["stored"] == 1
+    # Failure branch (every opaque == 0): the catch body runs and zeroes state.
+    state = target.reset()
+    fail_params = {"oracle": "0xbeef", **{key: 0 for key in model.opaques}}
+    assert target.step(state, "refresh", "attacker", fail_params)
+    assert state["stored"] == 0
+
+
+POSITIONAL_STRUCT_LOCAL = """
+pragma solidity 0.8.20;
+contract StructLocal {
+    struct User { uint256 bal; uint256 debt; bool active; }
+    mapping(address => User) public users;
+    uint256 public total;
+    function viaLocal() external {
+        User memory u = User(3, 4, false);
+        users[msg.sender] = u;
+        total += u.bal;
+    }
+}
+"""
+
+
+def test_a_positional_struct_literal_local_is_modelled():
+    # ``User memory u = User(3, 4, false)`` is a positional struct literal, not
+    # a cast of a capitalised name: the local must bind the struct value so a
+    # later ``u.bal`` reads field ``bal`` instead of becoming ``User(...).bal``
+    # (which the expression parser cannot evaluate).
+    target, report = synthesize(_contract(POSITIONAL_STRUCT_LOCAL))
+    assert "viaLocal" in report.modelled_ops
+    assert not report.unmodelled_statements
+    state = target.reset()
+    assert target.step(state, "viaLocal", "attacker", {})
+    assert state["total"] == 3
+    assert state["users"]["attacker"] == {"bal": 3, "debt": 4, "active": 0}
+
+
+TERNARY_STRUCT = """
+pragma solidity 0.8.20;
+contract TernaryStruct {
+    struct User { uint256 bal; uint256 debt; bool active; }
+    mapping(address => User) public users;
+    function pick(bool c) external {
+        users[msg.sender] = c ? User(1, 2, true) : User(3, 4, false);
+    }
+}
+"""
+
+
+def test_a_ternary_of_struct_literals_assigned_to_state_is_modelled():
+    # ``x = c ? User(..) : User(..)`` is a ternary whose branches are struct
+    # literals: ``parse_expression`` cannot parse a struct literal branch, but
+    # the interpreter evaluates a ternary of struct values. The chosen branch
+    # must land in state, not leave the operation unmodelled.
+    target, report = synthesize(_contract(TERNARY_STRUCT))
+    assert "pick" in report.modelled_ops
+    assert not report.unmodelled_statements
+    state = target.reset()
+    assert target.step(state, "pick", "attacker", {"c": 1})
+    assert state["users"]["attacker"] == {"bal": 1, "debt": 2, "active": 1}
+    state = target.reset()
+    assert target.step(state, "pick", "attacker", {"c": 0})
+    assert state["users"]["attacker"] == {"bal": 3, "debt": 4, "active": 0}
+
+
+DO_WHILE_LOOP = """
+pragma solidity 0.8.20;
+contract DoWhile {
+    uint256 public total;
+    function count(uint256 n) external {
+        uint256 i = 0;
+        do { total += 1; i++; } while (i < n);
+    }
+}
+"""
+
+
+def test_a_do_while_loop_runs_at_least_once_then_while_the_condition_holds():
+    # ``do { BODY } while (cond)`` runs BODY before the condition, so a body-first
+    # loop was never unrolled. It must run once at n=0 and n times at n>0.
+    target, report = synthesize(_contract(DO_WHILE_LOOP))
+    assert "count" in report.modelled_ops
+    assert not report.unmodelled_statements
+    state = target.reset()
+    assert target.step(state, "count", "attacker", {"n": 3})
+    assert state["total"] == 3
+    state = target.reset()
+    assert target.step(state, "count", "attacker", {"n": 0})
+    assert state["total"] == 1
+
+
 def test_an_assembly_block_that_only_reverts_moves_no_state():
     src = """
 pragma solidity 0.8.20;
@@ -2038,3 +2311,750 @@ contract Nested {
     assert state["total"] == 1
     assert target.step(state, "bump", "attacker", {"x": 1, "y": 0})
     assert state["total"] == 101
+
+
+SUPER_CHAIN = """
+pragma solidity 0.8.20;
+contract Base {
+    uint256 public total;
+    function _bump(uint256 x) internal virtual { total += x; }
+}
+contract Derived is Base {
+    uint256 public calls;
+    function _bump(uint256 x) internal override {
+        super._bump(x);
+        calls += 1;
+    }
+    function poke(uint256 x) external { _bump(x); }
+}
+"""
+
+
+def test_super_runs_the_base_definition_not_the_override():
+    surfaces = {c.name: c for c in _contracts(SUPER_CHAIN)}
+    target, report = synthesize(surfaces["Derived"], registry=surfaces)
+    assert "poke" in report.modelled_ops
+    state = target.reset()
+    assert target.step(state, "poke", "attacker", {"x": 3})
+    assert state["total"] == 3, "super._bump must apply the base's effect"
+    assert state["calls"] == 1
+
+
+def test_a_batch_loop_over_array_parameters_unrolls_to_the_arrays_they_carry():
+    src = """
+pragma solidity 0.8.20;
+contract Batch {
+    mapping(address => uint256) public balanceOf;
+    uint256 public total;
+    function mint(address[] calldata to, uint256[] calldata amount) external {
+        require(to.length == amount.length, "LEN");
+        for (uint256 i; i < to.length; ++i) {
+            balanceOf[to[i]] += amount[i];
+            total += amount[i];
+        }
+    }
+}
+"""
+    target, report = synthesize(_contract(src))
+    assert "mint" in report.modelled_ops
+    state = target.reset()
+    assert target.step(state, "mint", "attacker",
+                       {"to": ["0xaa", "0xbb"], "amount": [1, 2]})
+    assert state["balanceOf"] == {"0xaa": 1, "0xbb": 2}
+    assert state["total"] == 3
+
+    # A short ``amount`` array must revert on the length guard, never mint.
+    state = target.reset()
+    assert not target.step(state, "mint", "attacker",
+                           {"to": ["0xaa", "0xbb"], "amount": [1]})
+    assert state["total"] == 0
+
+
+ERC1155_SHAPE = """
+pragma solidity 0.8.20;
+library Arrays {
+    function unsafeMemoryAccess(uint256[] memory arr, uint256 pos)
+        internal pure returns (uint256 res) {
+        assembly { res := mload(add(add(arr, 0x20), mul(pos, 0x20))) }
+    }
+}
+abstract contract Base {
+    using Arrays for uint256[];
+    mapping(uint256 => mapping(address => uint256)) internal _balances;
+    function _update(address from, address to, uint256[] memory ids,
+                     uint256[] memory values) internal virtual {
+        require(ids.length == values.length, "LEN");
+        for (uint256 i = 0; i < ids.length; ++i) {
+            uint256 id = ids.unsafeMemoryAccess(i);
+            uint256 value = values.unsafeMemoryAccess(i);
+            if (from != address(0)) {
+                uint256 fromBalance = _balances[id][from];
+                require(fromBalance >= value, "BAL");
+                _balances[id][from] = fromBalance - value;
+            }
+            if (to != address(0)) { _balances[id][to] += value; }
+        }
+    }
+    function _asSingletonArrays(uint256 element1, uint256 element2)
+        private pure returns (uint256[] memory array1, uint256[] memory array2) {
+        assembly {
+            array1 := mload(0x40)
+            mstore(array1, 1)
+            mstore(add(array1, 0x20), element1)
+            array2 := mload(0x40)
+            mstore(array2, 1)
+            mstore(add(array2, 0x20), element2)
+            mstore(0x40, add(array1, 0x40))
+        }
+    }
+    function _move(address from, address to, uint256 id, uint256 value) internal {
+        (uint256[] memory ids, uint256[] memory values) = _asSingletonArrays(id, value);
+        _update(from, to, ids, values);
+    }
+}
+contract Token is Base {
+    uint256 public moved;
+    function transfer(address to, uint256 id, uint256 value) external {
+        _move(msg.sender, to, id, value);
+        moved += 1;
+    }
+}
+"""
+
+
+def test_an_array_element_read_through_a_library_is_the_element():
+    surfaces = {c.name: c for c in _contracts(ERC1155_SHAPE)}
+    target, report = synthesize(surfaces["Token"], registry=surfaces)
+    helper = target._callables["unsafeMemoryAccess"]
+    assert helper.modelled
+    assert helper.return_exprs == (("index", ("id", "arr"), ("id", "pos")),)
+
+
+def test_a_singleton_array_built_in_assembly_holds_its_element():
+    surfaces = {c.name: c for c in _contracts(ERC1155_SHAPE)}
+    target, report = synthesize(surfaces["Token"], registry=surfaces)
+    helper = target._callables["_asSingletonArrays"]
+    assert helper.modelled
+    assert helper.return_exprs == (
+        ("array", (("id", "element1"),)),
+        ("array", (("id", "element2"),)))
+
+
+def test_the_erc1155_acceptance_shape_moves_balances_and_refuses_overdraw():
+    surfaces = {c.name: c for c in _contracts(ERC1155_SHAPE)}
+    target, report = synthesize(surfaces["Token"], registry=surfaces)
+    assert "transfer" in report.modelled_ops
+    state = target.reset()
+    state["_balances"] = {1: {"0xa": 5}}
+    params = {"to": "0xb", "id": 1, "value": 3}
+    assert target.step(state, "transfer", "0xa", params)
+    assert state["_balances"] == {1: {"0xa": 2, "0xb": 3}}
+    assert state["moved"] == 1
+    state = target.reset()
+    state["_balances"] = {1: {"0xa": 5}}
+    assert not target.step(state, "transfer", "0xa", {"to": "0xb", "id": 1, "value": 9})
+    assert state["_balances"] == {1: {"0xa": 5}}
+
+
+def test_a_super_call_with_no_base_body_stays_a_gap():
+    src = """
+pragma solidity 0.8.20;
+contract Base {
+    uint256 public total;
+    function _bump(uint256 x) internal virtual { total += x; }
+}
+contract Only is Base {
+    function poke(uint256 x) external { super._bump(x); }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    _, report = synthesize(surfaces["Only"], registry={"Only": surfaces["Only"]})
+    assert "poke" in report.unmodelled_ops, (
+        "a super call whose base body was never modelled must not read as clean")
+
+
+# --------------------------------------------------------------------------- #
+# The shapes real token code is written in
+# --------------------------------------------------------------------------- #
+
+def test_a_require_call_with_a_custom_error_is_the_call_not_a_gap():
+    """``require(registry.isVerified(to), Err(to))`` must not read ``Err(to)``
+    as an argument of ``isVerified``."""
+    src = """
+pragma solidity 0.8.20;
+interface IRegistry { function isVerified(address who) external view returns (bool); }
+contract Token {
+    IRegistry public registry;
+    mapping(address => uint256) public balanceOf;
+    error Unverified(address who);
+
+    function move(address to, uint256 amount) external {
+        require(registry.isVerified(to), Unverified(to));
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Token"], registry=surfaces)
+    assert "move" in report.modelled_ops, report.unmodelled_statements
+    move = target._callables["move"]
+    assert [(call.receiver, call.op) for call in move.calls] == [
+        ("registry", "isVerified")]
+
+
+def test_a_declared_hook_is_assumed_effect_free_and_the_report_says_so():
+    src = """
+pragma solidity 0.8.20;
+contract Token {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+
+    function _checkAdmin() internal virtual;
+
+    function mint(address to, uint256 amount) external {
+        _checkAdmin();
+        balanceOf[to] += amount;
+        totalSupply += amount;
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Token"], registry=surfaces)
+    assert "mint" in report.modelled_ops, report.unmodelled_statements
+    assert any("hook" in note and "_checkAdmin" in note for note in report.notes)
+    state = target.reset()
+    assert target.apply_ordered(state, target._callables["mint"], "attacker",
+                                {"to": "attacker", "amount": 5})
+    assert state["balanceOf"]["attacker"] == 5
+
+
+def test_a_struct_state_variable_is_read_by_its_own_name():
+    src = """
+pragma solidity 0.8.20;
+contract Royalty {
+    struct Info { address receiver; uint96 fraction; }
+    Info private _default;
+
+    function royaltyInfo(uint256 price) external view returns (address, uint256) {
+        Info memory info = _default;
+        return (info.receiver, price * info.fraction / 10000);
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    _target, report = synthesize(surfaces["Royalty"], registry=surfaces)
+    assert "royaltyInfo" in report.modelled_ops, report.unmodelled_statements
+
+
+def test_a_library_constant_read_through_its_library_is_resolved():
+    src = """
+pragma solidity 0.8.20;
+library Flags { uint256 internal constant HIGH = 1 << 8; }
+contract User {
+    uint256 public seen;
+
+    function mark(uint256 x) external {
+        seen = x & Flags.HIGH;
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["User"], registry=surfaces)
+    assert "mark" in report.modelled_ops, report.unmodelled_statements
+    state = target.reset()
+    assert target.apply_ordered(state, target._callables["mark"], "attacker",
+                                {"x": 0x1FF})
+    assert state["seen"] == 0x100
+
+
+def test_a_tuple_from_an_opaque_binds_one_input_per_element():
+    src = """
+pragma solidity 0.8.20;
+contract Bridge {
+    uint256 public last;
+
+    function receiveMessage(bytes calldata payload) external {
+        (bytes memory from, uint256 id) = abi.decode(payload, (bytes, uint256));
+        last = id;
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Bridge"], registry=surfaces)
+    assert "receiveMessage" in report.modelled_ops, report.unmodelled_statements
+    message = target._callables["receiveMessage"]
+    assert len(message.opaques) >= 2, message.opaques
+    bindings = {name: 1 for name in message.params}
+    bindings.update({key: 1 for key in message.opaques})
+    state = target.reset()
+    assert target.apply_ordered(state, message, "attacker", bindings)
+    assert state["last"] == 1
+
+
+def test_create2_is_deterministic_in_its_salt():
+    src = """
+pragma solidity 0.8.20;
+contract Factory {
+    mapping(address => mapping(address => address)) public getPair;
+
+    function createPair(address a, address b) external returns (address pair) {
+        require(a != address(0) && b != address(0), "zero");
+        bytes memory bytecode = type(Factory).creationCode;
+        bytes32 salt = keccak256(abi.encodePacked(a, b));
+        assembly { pair := create2(0, add(bytecode, 32), mload(bytecode), salt) }
+        require(getPair[a][b] == address(0), "exists");
+        getPair[a][b] = pair;
+        getPair[b][a] = pair;
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Factory"], registry=surfaces)
+    assert "createPair" in report.modelled_ops, report.unmodelled_statements
+    pair = target._callables["createPair"]
+    bindings = {"a": "0xa", "b": "0xb", "__opaque_value_bytecode": 1}
+
+    first = target.reset()
+    assert target.apply_ordered(first, pair, "attacker", dict(bindings))
+    address = first["getPair"]["0xa"]["0xb"]
+    assert address.startswith("create2:")
+
+    # The same salt names the same contract, so a second deployment collides.
+    second = target.reset()
+    assert target.apply_ordered(second, pair, "attacker", dict(bindings))
+    assert second["getPair"]["0xa"]["0xb"] == address
+    assert not target.apply_ordered(second, pair, "attacker", dict(bindings))
+
+    # A different pair is a different salt, so a different address.
+    third = target.reset()
+    assert target.apply_ordered(third, pair, "attacker",
+                                {"a": "0xa", "b": "0xc",
+                                 "__opaque_value_bytecode": 1})
+    assert third["getPair"]["0xa"]["0xc"] != address
+
+
+def test_send_value_is_a_payout_not_a_gap():
+    """``Address.sendValue`` (via ``LowLevelCall.callNoReturn``) must model the
+    ether leaving, or every payout path is invisible."""
+    src = """
+pragma solidity 0.8.20;
+library LowLevelCall {
+    function callNoReturn(address target, uint256 value, bytes memory data)
+        internal returns (bool success)
+    {
+        assembly ("memory-safe") {
+            success := call(gas(), target, value, add(data, 0x20), mload(data), 0x00, 0x00)
+        }
+    }
+}
+library Address {
+    function sendValue(address payable recipient, uint256 amount) internal {
+        if (address(this).balance < amount) { revert("insufficient"); }
+        if (LowLevelCall.callNoReturn(recipient, amount, "")) {
+            return;
+        } else {
+            revert("failed");
+        }
+    }
+}
+contract Vault {
+    mapping(address => uint256) public credit;
+    uint256 public totalCredit;
+
+    receive() external payable {}
+
+    function deposit() external payable {
+        credit[msg.sender] += msg.value;
+        totalCredit += msg.value;
+    }
+    function withdraw() external {
+        uint256 amount = credit[msg.sender];
+        credit[msg.sender] = 0;
+        totalCredit -= amount;
+        Address.sendValue(payable(msg.sender), amount);
+    }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Vault"], registry=surfaces)
+    assert "withdraw" in report.modelled_ops, report.unmodelled_statements
+    send = target._callables["sendValue"]
+    assert send.modelled, send.unmodelled
+    assert [(call.receiver, call.op) for call in send.calls][:1] == [
+        ("", "callNoReturn")]
+    low = target._callables["callNoReturn"]
+    assert low.modelled, low.unmodelled
+    assert [(call.op, call.value) for call in low.calls] == [
+        ("call", ("id", "value"))]
+
+
+def test_an_ambiguous_same_arity_overload_stays_a_gap():
+    """Arity disambiguates overloads; two same-arity bodies that differ do not."""
+    src = """
+pragma solidity 0.8.20;
+library A { function pick(uint256 x) internal pure returns (uint256) { return x + 1; } }
+library B { function pick(uint256 x) internal pure returns (uint256) { return x + 2; } }
+contract User {
+    uint256 public seen;
+    function use(uint256 x) external { seen = pick(x); }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    _target, report = synthesize(surfaces["User"], registry=surfaces)
+    assert "use" in report.unmodelled_ops, (
+        "two libraries disagreeing on one name must stay a declared gap")
+
+
+BATCH_EXECUTE = """
+pragma solidity 0.8.20;
+contract Exec {
+    uint256 public done;
+    function run(address[] calldata targets, uint256[] calldata values,
+                 bytes[] calldata data) external {
+        for (uint256 i = 0; i < targets.length; ++i) {
+            (bool ok, ) = targets[i].call{value: values[i]}(data[i]);
+            require(ok, "FAIL");
+        }
+        done += 1;
+    }
+}
+"""
+
+
+def test_a_batch_loop_calls_each_target_the_array_names():
+    from blackheart.ingest.semantics import returned
+
+    target, report = synthesize(_contract(BATCH_EXECUTE))
+    assert "run" in report.modelled_ops
+    model = next(m for m in target.op_models() if m.name == "run")
+    params = {"targets": {0: "0xaa", 1: "0xbb"}, "values": {}, "data": {}}
+    seen = []
+
+    def on_call(call, st, ctx):
+        seen.append((call.receiver, call.op))
+        return returned(True)
+
+    state = target.reset()
+    assert target.apply_ordered(state, model, "attacker", params,
+                                on_call=on_call)
+    # The loop is unrolled to a fixed bound, so the tail indexes past the input
+    # and dispatches a zero receiver; the protocol layer gates those on the
+    # loop condition. What this pins is that the two targets the array *names*
+    # are the ones dispatched, in order.
+    assert seen[:2] == [("0xaa", "call"), ("0xbb", "call")]
+    assert state["done"] == 1
+
+    # One target reverting aborts the whole batch: nothing after it runs.
+    state = target.reset()
+    assert not target.apply_ordered(state, model, "attacker", params,
+                                    on_call=lambda c, s, ctx: returned(False))
+    assert state["done"] == 0
+
+
+CONDITIONAL_CALL = """
+pragma solidity 0.8.20;
+contract C {
+    uint256 public hits;
+    address public token;
+    function poke(bool go) external {
+        if (go) { token.call(""); }
+        hits += 1;
+    }
+}
+"""
+
+
+def test_a_conditional_revert_helper_only_fires_on_its_branch():
+    """A call whose only effect is to revert must not abort the untaken branch.
+
+    ``Address.verifyCallResult`` is ``if (!ok) revert``: when the branch that
+    reaches it is not taken, the caller's own writes must survive. A call that
+    *does* change state is over-approximated by the single-contract executor (the
+    protocol layer gates it on the branch, which is where a composition is
+    executed), so this test pins the rule the executor applies.
+    """
+    from blackheart.ingest.semantics import returned
+
+    surfaces = {s.name: s for s in _contracts(VERIFY_SHAPE)}
+    target, report = synthesize(surfaces["C"], registry=surfaces)
+    assert "exec" in report.modelled_ops
+    model = next(m for m in target.op_models() if m.name == "exec")
+    seen = []
+
+    def on_call(call, st, ctx):
+        seen.append(call.op)
+        return returned(True, b"")
+
+    state = target.reset()
+    assert target.apply_ordered(state, model, "attacker",
+                                {"target": "0xdead"}, on_call=on_call)
+    assert seen == ["call"]
+    assert state["done"] == 1
+
+
+VERIFY_SHAPE = """
+pragma solidity 0.8.20;
+library Address {
+    error FailedCall();
+    function verify(bool success, bytes memory returndata) internal pure {
+        if (!success) {
+            if (returndata.length > 0) { assembly { revert(add(returndata, 0x20), mload(returndata)) } }
+            else { revert FailedCall(); }
+        }
+    }
+}
+contract C {
+    uint256 public done;
+    function exec(address target) external {
+        (bool ok, bytes memory data) = target.call("");
+        Address.verify(ok, data);
+        done += 1;
+    }
+}
+"""
+
+
+def test_a_revert_helper_on_the_success_branch_does_not_fire():
+    from blackheart.ingest.semantics import returned
+
+    contracts = {c.name: c for c in _contracts(VERIFY_SHAPE)}
+    target, report = synthesize(contracts["C"], registry=contracts)
+    assert "exec" in report.modelled_ops
+    model = next(m for m in target.op_models() if m.name == "exec")
+
+    state = target.reset()
+    assert target.apply_ordered(state, model, "attacker", {"target": "0xaa"},
+                                on_call=lambda c, s, ctx: returned(True, b""))
+    assert state["done"] == 1
+
+    # A failed call bubbles its revert: the operation does not complete.
+    state = target.reset()
+    assert not target.apply_ordered(
+        state, model, "attacker", {"target": "0xaa"},
+        on_call=lambda c, s, ctx: returned(False, b"boom"))
+    assert state["done"] == 0
+
+
+ENUM_IN_GRANDPARENT = """
+pragma solidity 0.8.20;
+interface IGrand {
+    enum Phase { Idle, Active, Done }
+    function phase() external view returns (Phase);
+}
+interface IParent is IGrand {}
+contract Impl is IParent {
+    uint256 public x;
+    function phase() external pure returns (Phase) { return Phase.Active; }
+    function bump() external { x += uint256(Phase.Done); }
+}
+"""
+
+
+def test_an_enum_member_from_a_base_of_a_base_is_folded():
+    contracts = {c.name: c for c in _contracts(ENUM_IN_GRANDPARENT)}
+    target, report = synthesize(contracts["Impl"], registry=contracts)
+    assert "bump" in report.modelled_ops
+    state = target.reset()
+    assert target.step(state, "bump", "attacker", {})
+    assert state["x"] == 2
+def test_a_qualified_call_names_its_library_and_resolves():
+    """``Math.sqrt(a)`` says which ``sqrt`` runs, so it is not a guess."""
+    src = """
+pragma solidity 0.8.20;
+library Math { function sqrt(uint256 y) internal pure returns (uint256) { return y + 1; } }
+library Safe { function sqrt(uint256 y) internal pure returns (uint256) { return y + 2; } }
+contract Qualified {
+    uint256 public x;
+    uint256 public a;
+    function g() external { x = Math.sqrt(a); }
+}
+"""
+    surfaces = {c.name: c for c in _contracts(src)}
+    target, report = synthesize(surfaces["Qualified"], registry=surfaces)
+    assert "g" in report.modelled_ops, report.unmodelled_ops
+    state = target.reset()
+    state["a"] = 10
+    assert target.step(state, "g", "attacker", {})
+    assert state["x"] == 11
+
+
+OVERLOADED_LIBRARY = """
+pragma solidity 0.8.20;
+library DecimalsConverter {
+    function to18(uint256 amount_, address token_) internal view returns (uint256) {
+        return amount_ * 10;
+    }
+    function to18(uint256 amount_, uint256 baseDecimals_) internal pure returns (uint256) {
+        return amount_ * 2;
+    }
+}
+contract Uses {
+    uint256 public out;
+    function convert(uint256 amount_, uint256 decimals_) external {
+        out = (amount_ + 1).to18(decimals_);
+    }
+}
+"""
+
+
+def test_an_overloaded_library_helper_is_resolved_by_the_argument_type():
+    """Two same-arity ``to18`` helpers must not erase the name.
+
+    A library that overloads a helper (one taking the token, one the decimals)
+    made the whole name ambiguous, so no body was merged and every
+    ``(x).to18(d)`` stayed a bare call to nothing -- 8 statements lost on one
+    real contract. The call site is typed: a ``uint256`` argument cannot be the
+    ``address`` parameter, so the decimals overload is the one that runs.
+    """
+    surfaces = {c.name: c for c in _contracts(OVERLOADED_LIBRARY)}
+    target, report = synthesize(surfaces["Uses"], registry=surfaces)
+    assert "convert" in report.modelled_ops, report.unmodelled_statements
+    state = target.reset()
+    assert target.step(state, "convert", "attacker", {"amount_": 4, "decimals_": 18})
+    assert state["out"] == 10  # (4 + 1) * 2, the decimals overload
+
+
+def test_an_overload_no_argument_can_type_stays_a_gap():
+    """A call the model cannot type picks no body; it never guesses one."""
+    src = OVERLOADED_LIBRARY.replace(
+        "out = (amount_ + 1).to18(decimals_);",
+        "out = (amount_ + 1).to18(unknown_);")
+    surfaces = {c.name: c for c in _contracts(src)}
+    _, report = synthesize(surfaces["Uses"], registry=surfaces)
+    assert "convert" not in report.modelled_ops
+
+
+STORAGE_ALIASES = """
+pragma solidity 0.8.20;
+contract Vault {
+    struct Pool { uint256 balance; }
+    mapping(uint256 => mapping(address => Pool)) public pools;
+    uint256 public total;
+    function credit(uint256 index, address who, uint256 amount) external {
+        mapping(address => Pool) storage byOwner = pools[index];
+        Pool storage pool = byOwner[who];
+        pool.balance += amount;
+        total += amount;
+    }
+}
+"""
+
+
+def test_a_storage_pointer_aliases_the_slot_it_names():
+    """``T storage p = m[k]`` is a reference, and an alias of an alias resolves.
+
+    Reading it as an array copy rejected ``address[] storage a = m[k]``, and
+    requiring the base to be a *state* name rejected ``p = m[k]`` followed by
+    ``d = p[addr]``, so a nested mapping was never writable through the pointer.
+    """
+    target, report = synthesize(_contract(STORAGE_ALIASES))
+    assert "credit" in report.modelled_ops, report.unmodelled_statements
+    state = target.reset()
+    assert target.step(state, "credit", "attacker",
+                       {"index": 1, "who": "0xabc", "amount": 7})
+    assert state["pools"][1]["0xabc"]["balance"] == 7
+    assert state["total"] == 7
+
+
+TYPE_MEMBER = """
+pragma solidity 0.8.20;
+interface IToken { function transfer(address, uint256) external returns (bool); }
+contract Registry {
+    address public consumer;
+    function setConsumer(address value_) external {
+        require(IERC165(value_).supportsInterface(type(IToken).interfaceId), "no");
+        consumer = value_;
+    }
+}
+"""
+
+
+def test_a_type_member_is_a_declared_input_not_a_refused_statement():
+    """``type(I).interfaceId`` is a constant the model cannot compute.
+
+    Refusing the statement lost every interface check -- four of them on one
+    real contract. A fixed zero would be a lie, so the value is a declared
+    input of its own width: every comparison stays satisfiable and no path is
+    hidden.
+    """
+    surfaces = {c.name: c for c in _contracts(TYPE_MEMBER)}
+    target, report = synthesize(surfaces["Registry"], registry=surfaces)
+    assert "setConsumer" in report.modelled_ops, report.unmodelled_statements
+    model = target.op_model("setConsumer")
+    key = next(p for p in model.opaques if "interfaceId" in p)
+    assert dict(model.opaque_domains)[key] == (0, 2 ** 32 - 1)
+
+
+GUARD_A = """
+pragma solidity 0.8.20;
+contract Guard {
+    modifier gated() { _unknown_helper(); _; }
+}
+"""
+
+GUARD_B = """
+pragma solidity 0.8.20;
+contract Guard {
+    modifier gated() { _; }
+}
+"""
+
+BASE_WITH_IMPORT = """
+pragma solidity 0.8.20;
+import "./Guard.sol";
+contract Base is Guard {
+    uint256 public n;
+    function bump() external gated { n = n + 1; }
+}
+"""
+
+BASE_WITHOUT_IMPORT = """
+pragma solidity 0.8.20;
+contract Base is Guard {
+    uint256 public n;
+    function bump() external gated { n = n + 1; }
+}
+"""
+
+
+def _surfaces_by_path(sources):
+    out = []
+    for path, text in sources:
+        out.extend(_contracts(text, path=path))
+    return out
+
+
+def test_an_import_decides_which_same_named_base_the_target_inherits():
+    """A vendored tree declares ``Guard`` twice; the import names the copy."""
+    surfaces = _surfaces_by_path([("b/Guard.sol", GUARD_B),
+                                  ("a/Guard.sol", GUARD_A),
+                                  ("b/Base.sol", BASE_WITH_IMPORT)])
+    base = next(c for c in surfaces if c.name == "Base")
+    resolved = resolve_imports(base, surfaces)
+    assert resolved["Guard"].path == "b/Guard.sol"
+
+
+def test_the_imported_base_is_the_one_that_models_the_function():
+    surfaces = _surfaces_by_path([("b/Guard.sol", GUARD_B),
+                                  ("a/Guard.sol", GUARD_A),
+                                  ("b/Base.sol", BASE_WITH_IMPORT)])
+    base = next(c for c in surfaces if c.name == "Base")
+    naive = {c.name: c for c in surfaces}
+    # Last declaration wins by name, and it is the copy with the unmodelled body.
+    assert naive["Guard"].path == "a/Guard.sol"
+    _target, naive_report = synthesize(base, registry=naive)
+    assert "bump" in naive_report.unmodelled_ops
+    registry = dict(naive)
+    registry.update(resolve_imports(base, surfaces))
+    _target, report = synthesize(base, registry=registry)
+    assert "bump" in report.modelled_ops
+
+
+def test_a_base_name_no_import_decides_is_left_out_rather_than_guessed():
+    surfaces = _surfaces_by_path([("b/Guard.sol", GUARD_B),
+                                  ("a/Guard.sol", GUARD_A),
+                                  ("b/Base.sol", BASE_WITHOUT_IMPORT)])
+    base = next(c for c in surfaces if c.name == "Base")
+    resolved = resolve_imports(base, surfaces)
+    assert "Guard" not in resolved

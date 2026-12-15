@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ..fuzz import CorpusConfig, CoverageGuidedFuzzer
-from ..invariants.engine import FuzzConfig, StatefulFuzzer
+from ..invariants.engine import sequence_reachable_by_attacker, FuzzConfig, StatefulFuzzer
 from ..models import AttackStep
 from ..statespace.adaptive import AdaptiveConfig, AdaptiveExplorer
 from ..statespace.hypotheses import HypothesisGenerator
@@ -467,11 +467,14 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
         found: list[str] = []
         for v in violations:
             norm = _normalise(v, strategy)
-            # The individual strategies hardcode "attacker"; recompute against the
-            # conditioned actor so a model that names its unprivileged role
-            # differently is labelled correctly.
-            norm["reachable_by_attacker"] = any(
-                s.get("actor") == cfg.actor for s in norm["minimal_sequence"])
+            # Recompute against the conditioned actor through the one shared
+            # rule, so a model that names its unprivileged role differently is
+            # labelled correctly and a public-only sequence is never called
+            # privileged just because the search labelled it "victim".
+            norm["reachable_by_attacker"] = sequence_reachable_by_attacker(
+                target,
+                [AttackStep(**s) for s in norm["minimal_sequence"]],
+                cfg.actor)
             _price_once(target, norm, cfg.price_findings)
             key = _dedup_key(norm)
             found.append(norm["invariant_id"])

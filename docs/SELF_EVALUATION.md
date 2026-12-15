@@ -144,24 +144,45 @@ ground truth is execution, and propagation of that ground truth into the test
 expectation, and `precision`/`recall` now printed and included in `--json`.
 
 ```
-adapter=dispatch seed=0 generated=978
-  CONFIRMED_DEFECT: 1
-  NO_SIGNAL: 977
-  precision: 1.00 (1/1)
-  recall: 1.00 (1/1)
-  expected_defects=1 false_positives=0 false_negatives=0
+adapter=dispatch seed=0 generated=1467
+  CONFIRMED_DEFECT: 15
+  NO_SIGNAL: 1452
+  precision: 1.00 (15/15)
+  recall: 1.00 (15/15)
+  expected_defects=15 false_positives=0 false_negatives=0
 ```
 
-**Honest caveat:** recall is 1/1. That is a smoke test that the measurement works,
-not a calibrated recall figure. One positive case cannot tell you how many
-real-world dispatcher defects would be missed.
+**What the denominator is.** The 15 positives are the stale-ABI shape across the
+14 compiled fixtures plus the original case: a signature the compiler never saw,
+declared in the ABI. Each one is checked at corpus-construction time against the
+interpreter — the phantom selector must halt with the same storage writes and
+return data as an unknown selector — and the check is pinned by
+`tests/test_dispatchbench.py::test_known_answer_denominator_is_at_least_ten_and_execution_backed`.
+The 15 negatives are the real ABI selectors of those fixtures (solc defines which
+selectors are entry points) plus two hand-built shapes.
+
+**Honest caveat, restated:** recall is 15/15 for *one defect class across 14
+dispatcher shapes*. It measures that the adapter catches a stale ABI on every
+dispatcher it has a fixture for; it does not measure breadth over defect classes,
+and it says nothing about a real-world dispatcher unlike these fixtures. A
+second, independent positive class is still missing — that is the remaining gap,
+not the denominator.
 
 ### 1.4 Model coverage
 
 `blackheart coverage` → **30/30 objective categories have an executable
 vulnerable/guarded model**; the three MCP classes (`mcp-consent-bypass`,
-`mcp-cross-tenant-disclosure`, `mcp-scope-overreach`) are authorization-logic models
-with a recorded live-validation caveat, so the live flow is not claimed.
+`mcp-token-audience`, `mcp-scope-overreach`) are authorization-logic models, and
+`blackheart mcp fixture` now drives them over real HTTP: a loopback server with
+each boundary independently vulnerable or guarded, the actual OAuth code
+exchange, and a real JSON-RPC `tools/call`. The vulnerable server crosses all
+three boundaries; the guarded one crosses none, and each probe is required to
+fire only on its own boundary.
+
+**Honest caveat:** the server is the repository's own fixture. It proves the
+flow detects the shape in a live protocol exchange; it is not evidence about a
+third-party deployment, which still needs `blackheart mcp study` against an
+authorized endpoint.
 
 ### 1.5 Oracle liveness
 
@@ -224,17 +245,21 @@ Ordered by expected value, not by ease.
    regression is invisible in the noise. *Fix:* a content-addressed baseline of
    `(target, invariant, witness)` triples, diffed on the next run. *Bar:* a
    re-run with one new model reports exactly the new hits.
-4. **Recall is measured on one positive case.** *Fix:* grow the known-answer
-   corpus per adapter until each has ≥ 10 positives and ≥ 10 negatives, with the
-   ground truth recorded per case. *Bar:* `blackheart testsparker --known-answer`
-   prints precision and recall with a denominator ≥ 10.
+4. **Recall is measured on one positive case (closed for the denominator).**
+   *Fix:* grow the known-answer corpus per adapter until each has ≥ 10 positives
+   and ≥ 10 negatives, with the ground truth recorded per case. *Bar:*
+   `blackheart testsparker --known-answer` prints precision and recall with a
+   denominator ≥ 10. *Landed:* 15 positives (the stale-ABI shape across all 14
+   compiled fixtures) and 15 negatives; every positive is re-checked against the
+   interpreter. What remains is a second positive *class*, not more of this one.
 5. **Fuzzing fidelity is a local EVM subset, not a real chain.** *Fix:* route
    `hunt`/`statespace` execution through `anvil`/`revm` when available, keeping the
    local model as the fallback, and label which engine ran. *Bar:* the same
    fixture produces the same verdict on both paths, and the record says which.
-6. **Three MCP categories have no executable model.** *Fix:* a local MCP server
-   fixture with a consent, tenant and scope boundary. *Bar:* `blackheart coverage`
-   reports 30/30.
+6. **Three MCP categories have no executable model (closed).** *Fix:* a local MCP
+   server fixture with a consent, tenant and scope boundary. *Bar:* `blackheart
+   coverage` reports 30/30 and `blackheart mcp fixture` crosses all three
+   boundaries on the vulnerable server and none on the guarded one.
 7. **No symbolic execution.** Bounded enumeration is exponential in depth; a
    solver would reach depth 20 where enumeration reaches 6. *Fix:* a path-condition
    export from the statespace explorer, discharged by an SMT solver when one is
@@ -301,7 +326,8 @@ authorization gate is upstream of every stage.
 - No whole-program taint and no symbolic execution beyond the bounded layer.
   SARIF 2.1.0 and a content-addressed baseline exist for findings
   (`findings sarif`, `baseline`); they do not make the search complete.
-- The known-answer recall denominator is 1.
+- The known-answer recall denominator is 15, but all 15 positives are one defect
+  class (stale ABI) over 14 dispatcher shapes; breadth over classes is unmeasured.
 
 ## 6. Commands used
 
@@ -334,10 +360,10 @@ landed, and what remains.
 | Fuzzing fidelity is a local EVM subset | **Narrowed.** `blackheart evm-exec` routes a message to a real ephemeral anvil node when Foundry is installed, and labels the local fallback with its reason. The coverage fuzzer itself still runs on the local interpreter. | `tests/test_execution_route.py` |
 | No symbolic execution | **Narrowed.** The bounded symbolic layer can now discharge path conditions through optional Z3 (`--smt`); a SAT model is re-checked against the constraints and finite domains. The default remains the bounded solver, and Z3 is not a dependency. | `tests/test_smt.py` |
 | Witness traces are model-level only | **Narrowed.** A certified step maps to contract, function, source line and statement; unmapped steps are explicit. | `tests/test_witness.py`, `pipeline --source` |
-| Recall is measured on one positive case | **Open.** The known-answer denominator is still small. | `docs/DISCOVERY.md` |
+| Recall is measured on one positive case | **Closed for the denominator.** 15 positives and 15 negatives, each positive execution-checked at corpus construction; recall is now per-class over 14 dispatcher shapes, not a single case. A second positive class is still open. | `blackheart testsparker --known-answer`, `tests/test_dispatchbench.py::test_known_answer_denominator_is_at_least_ten_and_execution_backed` |
 | A default source run reported one contract's clean as the tree's | **Closed.** A default `pipeline --source` screens every production contract (bounded at 12, naming the candidates above the cap) and returns the first reproduction, else the first incomplete result; a clean over an unexamined sibling is no longer possible. | `tests/test_pipeline_source.py::test_the_default_run_screens_every_contract_not_just_the_best` |
 | A truncated exhaustive search was reported as NO_VIOLATION | **Closed.** The pipeline carries the certifier's own bound into the verdict; a truncated search is INCOMPLETE, and a bounded portfolio (adaptive/guided/corpus/random) gets one chance to find a witness the enumeration could not reach. | `tests/test_pipeline_source.py::test_pipeline_never_calls_a_truncated_search_clean` |
-| Three MCP categories are authorization-logic only | **Open (live validation).** The logic is modelled and breakable; a live consent/tenant/scope flow is still required. | `blackheart coverage`, `blackheart mcp study` |
+| Three MCP categories are authorization-logic only | **Closed for a local live flow.** `blackheart mcp fixture` runs a loopback server and drives the real OAuth exchange and `tools/call`; the vulnerable server trips all three boundaries, the guarded one trips none. A third-party deployment is still only reachable through `mcp study`. | `blackheart mcp fixture`, `tests/test_mcp_live.py` |
 
 Honest bottom line: the pass improves **finding recall, execution fidelity,
 symbolic depth, debugging traceability and CI usability**. It does not change the

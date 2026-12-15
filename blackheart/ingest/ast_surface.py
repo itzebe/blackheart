@@ -15,10 +15,12 @@ no-op. A source unit with no contract definitions returns an empty tuple.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import re
 from typing import Any, Iterable, Optional
 
-from .solidity import ContractSurface, FunctionSurface
+from .solidity import ContractSurface, FunctionSurface, scan_imports
 
 
 def _source_list(sources: dict[str, str] | Iterable[str] | None) -> list[str]:
@@ -198,12 +200,15 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
 
 def _contract(node: dict, sources: list[str],
               pragma: str = "",
-              paths: Optional[list[str]] = None) -> Optional[ContractSurface]:
+              paths: Optional[list[str]] = None,
+              file_constants: tuple[tuple[str, str], ...] = ()) -> Optional[ContractSurface]:
     if node.get("nodeType") != "ContractDefinition":
         return None
     text = _source_for(sources, _src(node.get("src"))[2])
     name = str(node.get("name") or "")
     state_vars: list[str] = []
+    modifier_bodies: list[tuple[str, str]] = []
+    modifier_params: list[tuple[str, tuple[str, ...]]] = []
     state_types: list[tuple[str, str]] = []
     state_inits: list[tuple[str, str]] = []
     structs: list[tuple[str, tuple[tuple[str, str], ...]]] = []
@@ -242,6 +247,20 @@ def _contract(node: dict, sources: list[str],
             mod = str(child.get("name") or "")
             if mod:
                 modifiers.append(mod)
+                # The body is what a guard modifier *does*; a name alone left
+                # every inherited ``onlyInitializing``/``onlyOwner`` unmodelled.
+                body_node = child.get("body")
+                if isinstance(body_node, dict) and body_node.get("src"):
+                    start, length, _ = _src(body_node.get("src"))
+                    modifier_bodies.append(
+                        (mod, text[start:start + length]))
+                params_node = child.get("parameters") or {}
+                names = tuple(
+                    str(p.get("name") or "")
+                    for p in (params_node.get("parameters") or [])
+                    if isinstance(p, dict)
+                )
+                modifier_params.append((mod, tuple(n for n in names if n)))
         elif kind == "EventDefinition":
             event = str(child.get("name") or "")
             if event:
@@ -267,6 +286,10 @@ def _contract(node: dict, sources: list[str],
         structs=tuple(structs),
         events=tuple(events),
         pragma=pragma,
+        file_constants=file_constants,
+        modifier_bodies=tuple(modifier_bodies),
+        modifier_params=tuple(modifier_params),
+        imports=scan_imports(text),
     )
 
 
@@ -288,9 +311,9 @@ def surfaces_from_ast(
     nodes = ast.get("nodes")
     if not isinstance(nodes, list):
         return ()
-    texts = _source_list(sources)
-    names = (paths if isinstance(paths, str)
-             else [str(p) for p in paths]) if paths is not None else (
+    texts: Any = _source_list(sources)
+    names: list[str] = ([paths] if isinstance(paths, str)
+                        else [str(p) for p in paths]) if paths is not None else (
         [str(k) for k in sorted(sources)] if isinstance(sources, dict) else [])
     # A source-unit AST names its own file. Trust it over a caller-supplied
     # order: the ``src`` offsets are relative to this file, so resolving them
@@ -301,10 +324,11 @@ def surfaces_from_ast(
         # is the tree-relative path the evidence and the control match on.
         texts = sources[unit_path]
         if paths is None:
-            names = unit_path
+            names = [unit_path]
     elif isinstance(sources, dict) and len(sources) == 1:
         texts = next(iter(sources.values()))
-        names = names or unit_path or next(iter(sources))
+        names = names or ([unit_path] if unit_path else []) or [
+            next(iter(sources))]
     pragma = ""
     for node in nodes:
         if (isinstance(node, dict)
@@ -312,11 +336,47 @@ def surfaces_from_ast(
                 and node.get("name") == "solidity"):
             pragma = str(node.get("value") or "")
             break
+    # ``uint256 constant PRECISION = 1e18;`` outside every contract is imported
+    # by name, so an operation that reads it has no declaration in its own file.
+    # Without the table the identifier audit marks every such operation
+    # unmodelled: on a real tree that cost ``stake``/``withdraw``/``claim``.
+    constants: list[tuple[str, str]] = []
+    for node in nodes:
+        if (not isinstance(node, dict)
+                or node.get("nodeType") != "VariableDeclaration"
+                or node.get("stateVariable")
+                or not node.get("constant")):
+            continue
+        name = str(node.get("name") or "")
+        value = node.get("value")
+        if not name or not isinstance(value, dict) or not value.get("src"):
+            continue
+        text = _source_for(texts, _src(node.get("src"))[2])
+        start, length, _ = _src(value.get("src"))
+        init = " ".join(text[start:start + length].split())
+        if init:
+            constants.append((name, init))
+    file_constants = tuple(constants)
+
     out: list[ContractSurface] = []
     for node in nodes:
-        contract = _contract(node, texts, pragma, names)
+        contract = _contract(node, texts, pragma, names, file_constants)
         if contract is not None:
             out.append(contract)
+    if file_constants and not out:
+        # A constants module (Solarity's ``Globals.sol``) declares no contract
+        # but every importer reads its names. The lexer surfaces it too; without
+        # the same surface the AST path could not resolve ``PRECISION``.
+        path = (names[0] if isinstance(names, list) and names else
+                str(ast.get("absolutePath") or "<file>"))
+        out.append(ContractSurface(
+            name=Path(path).stem or "<file>",
+            kind="file",
+            path=path,
+            line=1,
+            file_constants=file_constants,
+            pragma=pragma,
+        ))
     return tuple(out)
 
 

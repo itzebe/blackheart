@@ -7,6 +7,8 @@ without requiring a compiler to be installed.
 
 from __future__ import annotations
 
+import re
+
 import subprocess
 from pathlib import Path
 
@@ -353,3 +355,24 @@ def test_dependency_closure_is_inlined_by_the_name_its_import_writes(tmp_path):
     assert "@pkg/B.sol" in out and "@pkg/C.sol" in out
     assert out["@pkg/C.sol"].startswith("contract C")
     assert inlined == 2
+
+
+def test_a_tree_is_given_a_compiler_its_own_pragma_accepts(tmp_path):
+    """An external engine must not compile a 0.5 tree with a pinned 0.8 binary.
+
+    ``compiler_for_tree`` may return nothing (no satisfying compiler on this
+    host); it must never return a binary that does not satisfy the pragma.
+    """
+    from blackheart.ingest.solc import compiler_for_tree, find_solc
+    import subprocess
+
+    (tmp_path / "Vault.sol").write_text(
+        "pragma solidity ^0.8.0;\ncontract Vault {}\n", encoding="utf-8")
+    resolved = compiler_for_tree(tmp_path)
+    if not resolved:
+        return  # nothing installed that satisfies the pragma: an honest ""
+    out = subprocess.run([resolved, "--version"], capture_output=True, text=True)
+    version = re.search(r"(\d+)\.(\d+)\.(\d+)", out.stdout or out.stderr)
+    assert version, out.stdout + out.stderr
+    assert version.group(1, 2) == ("0", "8"), version.group(0)
+    assert find_solc()
