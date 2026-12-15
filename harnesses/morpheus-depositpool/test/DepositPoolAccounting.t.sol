@@ -14,6 +14,13 @@ interface IDepositPool {
     function withdraw(uint256 rewardPoolIndex, uint256 amount) external;
     function getCurrentUserMultiplier(uint256 rewardPoolIndex, address user) external view returns (uint256);
     function getLatestUserReward(uint256 rewardPoolIndex, address user) external view returns (uint256);
+    function getReferrerMultiplier(uint256 rewardPoolIndex, address referrer) external view returns (uint256);
+    function referrerTiers(uint256 rewardPoolIndex, uint256 i) external view returns (uint256, uint256);
+    function getLatestReferrerReward(uint256 rewardPoolIndex, address referrer) external view returns (uint256);
+    function referrersData(
+        address referrer,
+        uint256 i
+    ) external view returns (uint256 amountStaked, uint256 virtualAmountStaked, uint256 rate, uint256 pending, uint128 lastClaim);
     function rewardPoolsData(uint256 i) external view returns (uint128 lastUpdate, uint256 rate, uint256 totalVirtual);
     function usersData(
         address user,
@@ -110,5 +117,96 @@ contract DepositPoolAccountingTest is Test {
 
         // 6. a newcomer earns nothing for the period before they staked
         assertEq(IDepositPool(POOL).getLatestUserReward(0, attacker), 0, "newcomer credited retroactively");
+    }
+
+    /// @notice A referred stake: the user's +1% is additive on top of the capped lock,
+    /// and the referrer's own weight is the referred amount times its tier multiplier.
+    function test_the_referral_weights_are_counted_once() public {
+        address attacker = address(0xB0B);
+        address referrer = address(0x1111);
+        vm.deal(attacker, 10 ether);
+
+        vm.startPrank(attacker);
+        IStETH(STETH).submit{value: 10 ether}(address(0));
+        uint256 bal = IStETH(STETH).balanceOf(attacker);
+        IStETH(STETH).approve(DISTRIBUTOR, bal);
+
+        (, , uint256 totalVirtualBefore) = IDepositPool(POOL).rewardPoolsData(0);
+        IDepositPool(POOL).stake(0, bal, LOCK_END, referrer);
+        vm.stopPrank();
+
+        (, , uint256 totalVirtualAfter) = IDepositPool(POOL).rewardPoolsData(0);
+        (, uint256 deposited, , , , , uint256 userVirtual, , address setReferrer) = IDepositPool(POOL).usersData(
+            attacker,
+            0
+        );
+        (uint256 refAmount, uint256 refVirtual, , , ) = IDepositPool(POOL).referrersData(referrer, 0);
+        // the tier constant the referrer's weight was computed from (not the derived ratio,
+        // which double-rounds); 10 stETH referred sits in the 2.5 stETH / 5% tier
+        (uint256 tierAmount, uint256 tierMultiplier) = IDepositPool(POOL).referrerTiers(0, 1);
+        assertEq(tierAmount, 25 * 1e17, "unexpected tier 1 threshold");
+        uint256 refMultiplier = IDepositPool(POOL).getReferrerMultiplier(0, referrer);
+        uint256 userMultiplier = IDepositPool(POOL).getCurrentUserMultiplier(0, attacker);
+
+        emit log_named_uint("referred stake", deposited);
+        emit log_named_uint("user multiplier (lock cap + 1%)", userMultiplier);
+        emit log_named_uint("user virtual", userVirtual);
+        emit log_named_uint("referrer amountStaked", refAmount);
+        emit log_named_uint("referrer virtual", refVirtual);
+        emit log_named_uint("referrer tier multiplier", refMultiplier);
+        emit log_named_uint("totalVirtual delta", totalVirtualAfter - totalVirtualBefore);
+
+        assertEq(setReferrer, referrer, "referrer not stored");
+        // the user's 1% bonus is additive to the 10.7x lock cap, not absorbed by it
+        assertEq(userMultiplier, (107 * PRECISION) / 10 + PRECISION / 100, "user bonus not additive");
+        assertEq(userVirtual, (deposited * userMultiplier) / PRECISION, "user weight != deposit * multiplier");
+        // the referrer's weight is the referred amount at its tier, counted once
+        assertEq(refAmount, deposited, "referrer amountStaked != referred deposit");
+        assertEq(refVirtual, (refAmount * tierMultiplier) / PRECISION, "referrer weight != amount * tier");
+        // the denominator moved by exactly both weights
+        assertEq(
+            totalVirtualAfter - totalVirtualBefore,
+            userVirtual + refVirtual,
+            "denominator delta != user weight + referrer weight"
+        );
+    }
+
+    /// @notice Two fresh addresses referring each other: what does the ring's weight
+    /// per unit of capital look like next to an honest long locker?
+    function test_a_mutual_referral_ring_measures_its_weight_per_unit() public {
+        address a = address(0xAAA);
+        address b = address(0xBBB);
+        vm.deal(a, 10 ether);
+        vm.deal(b, 10 ether);
+
+        (, , uint256 totalVirtualBefore) = IDepositPool(POOL).rewardPoolsData(0);
+        uint256 weightBefore = totalVirtualBefore;
+
+        vm.startPrank(a);
+        IStETH(STETH).submit{value: 10 ether}(address(0));
+        uint256 balA = IStETH(STETH).balanceOf(a);
+        IStETH(STETH).approve(DISTRIBUTOR, balA);
+        IDepositPool(POOL).stake(0, balA, LOCK_END, b); // a names b
+        vm.stopPrank();
+
+        vm.startPrank(b);
+        IStETH(STETH).submit{value: 10 ether}(address(0));
+        uint256 balB = IStETH(STETH).balanceOf(b);
+        IStETH(STETH).approve(DISTRIBUTOR, balB);
+        IDepositPool(POOL).stake(0, balB, LOCK_END, a); // b names a
+        vm.stopPrank();
+
+        (, , uint256 totalVirtualAfter) = IDepositPool(POOL).rewardPoolsData(0);
+        uint256 capital = balA + balB;
+        uint256 ringWeight = totalVirtualAfter - weightBefore;
+
+        emit log_named_uint("capital in the ring", capital);
+        emit log_named_uint("weight granted", ringWeight);
+        emit log_named_uint("ring weight per unit (1e25 = 1x)", (ringWeight * PRECISION) / capital);
+        emit log_named_uint("honest 2040 locker per unit", (107 * PRECISION) / 10);
+
+        // documents the size of the asymmetry; the beneficiary here is a second
+        // address the same actor controls, which is the self-referral root cause
+        assertGt((ringWeight * PRECISION) / capital, (107 * PRECISION) / 10, "ring is not above the honest cap");
     }
 }
