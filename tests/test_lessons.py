@@ -349,6 +349,28 @@ def test_the_cli_exits_two_when_no_feed_can_be_read(tmp_path, capsys):
     assert "SOURCE_UNAVAILABLE" in capsys.readouterr().err
 
 
+def test_the_cli_daily_exits_two_when_no_feed_can_be_read(tmp_path, capsys):
+    from blackheart.cli import main
+
+    code = main(["lessons", "daily", "--corpus", str(tmp_path / "c.json"),
+                 "--cache", str(tmp_path / "cache"), "--offline", "--json"])
+
+    assert code == 2
+    assert "SOURCE_UNAVAILABLE" in capsys.readouterr().err
+
+
+def test_daily_with_no_feeds_is_an_empty_but_honest_loop(tmp_path):
+    from blackheart.lessons.daily import daily
+
+    corpus = TacticCorpus.load(str(tmp_path / "c.json"))
+    rep = daily(corpus, cache_dir=str(tmp_path / "cache"))
+
+    assert rep.lessons == 0
+    assert rep.tasks == []
+    assert rep.unavailable == []
+    assert "no unmapped mechanism" in rep.render()
+
+
 def test_the_guide_names_lessons():
     from blackheart.product import COMMAND_GROUPS
 

@@ -79,7 +79,7 @@ CATEGORY_KIND: dict[str, str] = {
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
                             "tick-range-manipulation"),
-    "accounting-manipulation": ("stake-rate-gap",),
+    "accounting-manipulation": ("stake-rate-gap", "liability-drain"),
     "unbacked-debt": ("native-yield-mint", "bridge-remote-credit"),
     "asset-theft": ("native-yield-mint", "bridge-remote-credit"),
     "cross-chain-replay": ("bridge-remote-credit", "bridge-message-spoof",
@@ -225,6 +225,9 @@ KIND_NOTE: dict[str, str] = {
                           "verifies in another",
     "forced-balance": "a vault that uses address(this).balance as total assets, so a "
                       "selfdestruct send inflates the share price",
+    "liability-drain": "a withdraw()/sweep() that pays out the whole balance while a "
+                       "distinct party's accrued fees are still owed, draining funds the "
+                       "treasury could never sweep",
 }
 
 #: Categories whose executable model is an **authorization-logic** model and whose

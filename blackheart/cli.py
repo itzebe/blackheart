@@ -11947,6 +11947,24 @@ def cmd_lessons(args: argparse.Namespace) -> int:
             return 2
         return 0
 
+    if sub == "daily":
+        try:
+            feeds = merged_feeds(tuple(getattr(args, "feed", []) or ()),
+                                 getattr(args, "feeds_file", None) or None)
+        except FeedRefused as exc:
+            print(f"FEED_REFUSED: {exc}", file=sys.stderr)
+            return 2
+        from .lessons.daily import daily
+        rep = daily(corpus, cache_dir=cache_dir, feeds=feeds,
+                    offline=getattr(args, "offline", False),
+                    limit=getattr(args, "limit", None))
+        print(json.dumps(rep.to_dict(), indent=2, sort_keys=True)
+              if args.json else rep.render())
+        if rep.unavailable:
+            print(f"SOURCE_UNAVAILABLE: {', '.join(rep.unavailable)}", file=sys.stderr)
+            return 2
+        return 0
+
     if sub == "scaffold":
         result = scaffold(corpus, args.tactic, out=args.out, force=args.force)
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True)
@@ -13274,6 +13292,18 @@ def build_parser() -> argparse.ArgumentParser:
                           help="cap on entries read from a listing feed")
     les_sync.add_argument("--json", action="store_true", help="render the report as JSON")
 
+    les_daily = lessub.add_parser(
+        "daily", help="the daily loop: learn from the feeds, then name what to build next")
+    les_daily.add_argument("--feed", action="append", default=[],
+                           help="one more https lesson URL (repeatable)")
+    les_daily.add_argument("--feeds-file", default="",
+                           help="a JSON list of feeds (default: ~/.blackheart/feeds.json)")
+    les_daily.add_argument("--offline", action="store_true",
+                           help="read the cache only; a cache miss is SOURCE_UNAVAILABLE")
+    les_daily.add_argument("--limit", type=int, default=None,
+                           help="cap on entries read from a listing feed")
+    les_daily.add_argument("--json", action="store_true", help="render the report as JSON")
+
     les_digest = lessub.add_parser(
         "digest", help="inventory a tree: languages, sinks, gates, chain primitives")
     les_digest.add_argument("root", nargs="?", default=".",
@@ -13338,7 +13368,7 @@ def build_parser() -> argparse.ArgumentParser:
     les_back.add_argument("--scaffolded", default="",
                           help="directory of scaffolds; skip tactics that already have one")
     les_back.add_argument("--json", action="store_true", help="render the tasks as JSON")
-    for les_sub in (les_sync, les_digest, les_plan, les_back, les_reach,
+    for les_sub in (les_sync, les_daily, les_digest, les_plan, les_back, les_reach,
                     les_cert, les_scaffold):
         les_sub.add_argument("--corpus", default="",
                              help="the tactic corpus file (default: ~/.blackheart/tactics.json)")

@@ -30,6 +30,7 @@ from .attack_targets import (
     SafePermitToken,
 )
 from .pq_targets import PQ_MIGRATION_TARGETS, PQ_TARGETS
+from .liability_targets import GuardedTreasuryVault, TreasuryVault
 from .incident_targets import (
     BridgeRemoteCredit,
     GuardedBridgeRemoteCredit,
@@ -1228,6 +1229,21 @@ TARGET_SPECS.extend(
     TargetSpec(name, kind, cls, guarded=name.endswith("-guarded"))
     for name, kind, cls in PQ_MIGRATION_TARGETS
 )
+
+# Balance-vs-liability drain: a withdraw()/sweep() entry point that pays out the
+# whole balance while a distinct party's accrued fees are still owed, so the
+# treasury can never sweep what it was promised. The unprivileged caller is the
+# shape modelled here.
+TARGET_SPECS.extend([
+    TargetSpec("liability-drain", "liability-drain", TreasuryVault),
+    TargetSpec("liability-drain-guarded", "liability-drain", GuardedTreasuryVault,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("liability-drain", "liability-drain-guarded",
+     "the withdraw() entry point pays out the whole balance, including fees owed to a "
+     "distinct treasury, so the treasury's sweep can no longer pay (balance < owed)"),
+])
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
 

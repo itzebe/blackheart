@@ -82,8 +82,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         "a lead is a transfer-shaped dominance of one actor's value vector, not a "
         "difference.",
         "`blackheart metamorphic`; tests/test_metamorphic.py",
-        "Measured 2 of 163 registry pairs (rounding-precision, threshold-signing) "
-        "with 0 of 163 guarded twins firing -- high precision, low recall, because "
+        "Measured 2 of 164 registry pairs (rounding-precision, threshold-signing) "
+        "with 0 of 164 guarded twins firing -- high precision, low recall, because "
         "the corpus was built for the invariant engine's classes. A lead is never a "
         "finding and NO_DIVERGENCE is never a proof of equivalence.",
     ),

@@ -1810,6 +1810,19 @@ close. Register: `docs/ROAD_TO_9.md`.
   the pool's own accounting; the native-yield model proves the source side only
   (the remote bridge leg is not modelled). Acceptance bar:
   `tests/test_incident_targets.py`; see `docs/INCIDENTS.md`.
+- **Balance-vs-liability drain** (`blackheart/invariants/liability_targets.py`,
+  `blackheart differential` / `blackheart coverage`, kind `liability-drain`) — a
+  contract accrues fees it owes a distinct party in a counter
+  (`owed`, `pending`, `accrued`, `liability`) and a `withdraw`/`sweep`/`rescue`
+  pays out the raw `address(this).balance` without decrementing it, so the owed
+  funds move to the caller and the legitimate sweep reverts (`balance < owed`).
+  The vulnerable/guarded pair differs in one method (`_withdraw_amount`: `balance`
+  vs `balance - owed`) and asserts `balance-covers-liability`. Mapped to
+  `accounting-manipulation` as an extra kind, so the primary mapping is unchanged.
+  The model exercises the **unprivileged** public-sweep generalisation (a
+  role-gated instance is a centralization finding, not an unprivileged attack).
+  Skill: `skills/balance-liability-drain/`; doc `docs/LIABILITY.md`. Acceptance
+  bar: `tests/test_liability_targets.py`.
 - **AST-grade synthesis** (`blackheart/ingest/ast_synth.py`, `blackheart ast-synth`) — the
   lexer's brace matcher is no longer the ceiling. `synthesize_ast_units` walks the solc AST
   (blocks, if/else, literal-bound index-free `for` loops with nested bodies, unchecked blocks,
@@ -2114,6 +2127,12 @@ new ways in*, and *digest a whole codebase and try to make it misbehave*.
 `blackheart lessons` composes what exists -- the tactic corpus, the chain matrix,
 the class ledger and the stateful search -- and adds no search engine.
 
+- **`lessons daily`** is the one command an operator runs every day: it composes
+  `sync` (ingest the feeds, map each lesson to a model) and `backlog` (the
+  learned mechanisms with no model, as implementation tasks) and prints what to
+  build next. An unreadable feed is `SOURCE_UNAVAILABLE` (exit 2), never
+  "nothing new"; it adds no engine and never probes a target. Measured live:
+  169 lessons ingested, 117 usable, 52 need a model, 2 build tasks.
 - **`lessons sync`** reads the built-in feeds and any operator feed (`--feed URL`
   or `~/.blackheart/feeds.json`), merges by content fingerprint, and maps each
   lesson to a modelled class. The chain vocabulary in `tactics/extract.py` now
