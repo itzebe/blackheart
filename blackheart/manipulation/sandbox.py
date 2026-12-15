@@ -250,13 +250,40 @@ def _erc4626(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> 
     asset = scenario.state.get("asset", "asset")
     total_assets = int(scenario.state.get("total_assets", 0))
     total_shares = int(scenario.state.get("total_shares", 0))
+    # Defences a real vault may carry, read from its source by the model builder.
+    # A virtual share/asset offset dilutes the donation; a minimum-shares guard
+    # rejects the zero-share deposit the attack needs. Both default to 0 (absent).
+    virtual_shares = int(scenario.state.get("virtual_shares", 0))
+    virtual_assets = int(scenario.state.get("virtual_assets", 0))
+    min_shares = int(scenario.state.get("min_shares", 0))
+
+    def to_shares(amount: int) -> int:
+        denominator = total_assets + virtual_assets
+        if denominator <= 0:
+            return amount
+        return amount * (total_shares + virtual_shares) // denominator
+
+    def to_assets(shares: int) -> int:
+        denominator = total_shares + virtual_shares
+        if denominator <= 0:
+            return 0
+        return shares * (total_assets + virtual_assets) // denominator
+
     for step in scenario.steps:
         if step.kind == "deposit":
             amount = int(step.params.get("amount", 0))
+            shares = to_shares(amount)
+            if min_shares and shares < min_shares:
+                results.append(StepResult(
+                    "deposit",
+                    f"{amount} {asset} would mint {shares} shares, below the "
+                    f"{min_shares}-share minimum",
+                    note="the vault rejects the deposit, so the attack's "
+                         "precondition cannot be established"))
+                continue
             if not ledger.take(asset, amount):
                 results.append(StepResult("deposit", f"attacker lacks {amount} {asset}"))
                 continue
-            shares = amount * total_shares // total_assets if total_assets else amount
             total_assets += amount
             total_shares += shares
             ledger.add("shares", shares)
@@ -275,7 +302,15 @@ def _erc4626(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> 
                 note="the donation raises the share price for whoever holds shares"))
         elif step.kind == "victim_deposit":
             amount = int(step.params.get("amount", 0))
-            shares = amount * total_shares // total_assets if total_assets else amount
+            shares = to_shares(amount)
+            if min_shares and shares < min_shares:
+                results.append(StepResult(
+                    "victim_deposit",
+                    f"victim's {amount} {asset} would mint {shares} shares, below "
+                    f"the {min_shares}-share minimum",
+                    note="the victim's deposit reverts, so the attacker cannot "
+                         "capture it"))
+                continue
             total_assets += amount
             total_shares += shares
             results.append(StepResult(
@@ -286,7 +321,7 @@ def _erc4626(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> 
             if shares <= 0 or shares > ledger.holdings.get("shares", 0):
                 results.append(StepResult("redeem", f"attacker holds no {shares} shares"))
                 continue
-            assets = shares * total_assets // total_shares if total_shares else 0
+            assets = to_assets(shares)
             total_shares -= shares
             total_assets -= assets
             ledger.holdings["shares"] -= shares

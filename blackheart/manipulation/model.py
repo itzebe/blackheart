@@ -1,0 +1,573 @@
+"""Source-derived manipulation models.
+
+``manipulation plan`` names mechanisms from a contract's text; ``market simulate``
+prices a scenario an operator wrote by hand. This module joins them: it
+classifies a real contract into a venue, reads the parameters the source actually
+declares (a virtual-share offset, a minimum-shares guard, a live-balance asset
+total), builds the venue's canonical manipulation as a priced scenario, and runs
+it. When a guarded twin is supplied the same primitive runs against it and the
+control decides.
+
+A priced model verdict is a lead, never a finding: ``PROFITABLE`` on the target
+with ``UNPROFITABLE`` on the control means the model discriminates; it does not
+prove the deployed protocol pays. A parameter the source does not declare is
+``INCOMPLETE``, never guessed.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from ..ingest.solidity import ContractSurface, FunctionSurface, scan_source
+from .sandbox import (
+    INCOMPLETE,
+    PROFITABLE,
+    UNPROFITABLE,
+    Scenario,
+    ScenarioResult,
+    Step,
+    run_scenario,
+)
+
+#: The model discriminated: the target pays and the guarded twin does not.
+LEAD = "LEAD"
+#: The target pays and no control was supplied, so the discrimination is unproven.
+LEAD_UNCONTROLLED = "LEAD_UNCONTROLLED"
+#: The target and the control both pay, so the model proves nothing about the target.
+CONTROL_ALSO_VULNERABLE = "CONTROL_ALSO_VULNERABLE"
+#: The target does not pay under this model. Not "safe" -- a bounded model miss.
+NO_LEAD = "NO_LEAD"
+#: The primitive does not apply to this source (e.g. a stored asset total).
+NOT_APPLICABLE = "NOT_APPLICABLE"
+#: The source is not a venue class this layer can model.
+UNMODELLED = "UNMODELLED"
+
+HONESTY = (
+    "A priced model verdict is a lead, never a finding. PROFITABLE on the target "
+    "with UNPROFITABLE on the control means the model discriminates; it does not "
+    "prove the deployed protocol pays. A parameter the source does not declare is "
+    "INCOMPLETE, never guessed."
+)
+
+ERC4626 = "erc4626"
+CONSTANT_PRODUCT = "constant_product"
+LENDING = "lending"
+ORDERBOOK = "orderbook"
+UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class Parameter:
+    name: str
+    value: int
+    source: str
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "value": self.value, "source": self.source}
+
+
+@dataclass(frozen=True)
+class ModelTarget:
+    contract: str
+    path: str
+    protocol_class: str
+    parameters: tuple[Parameter, ...] = ()
+    defenses: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    detail: str = ""
+
+    @property
+    def modelled(self) -> bool:
+        return self.protocol_class != UNKNOWN and not self.missing
+
+    def to_dict(self) -> dict:
+        return {
+            "contract": self.contract,
+            "path": self.path,
+            "protocol_class": self.protocol_class,
+            "parameters": [p.to_dict() for p in self.parameters],
+            "defenses": list(self.defenses),
+            "missing": list(self.missing),
+            "modelled": self.modelled,
+            "detail": self.detail,
+        }
+
+
+@dataclass(frozen=True)
+class ModelRun:
+    target: ModelTarget
+    primitive: str
+    status: str
+    detail: str
+    scenario: Scenario | None = None
+    result: ScenarioResult | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "target": self.target.to_dict(),
+            "primitive": self.primitive,
+            "status": self.status,
+            "detail": self.detail,
+            "scenario": self.scenario.to_dict() if self.scenario else None,
+            "result": self.result.to_dict() if self.result else None,
+        }
+
+
+@dataclass(frozen=True)
+class ModelResult:
+    target: ModelRun
+    control: ModelRun | None
+    verdict: str
+    honesty: str = HONESTY
+
+    def to_dict(self) -> dict:
+        return {
+            "verdict": self.verdict,
+            "target": self.target.to_dict(),
+            "control": self.control.to_dict() if self.control else None,
+            "honesty": self.honesty,
+        }
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", "", text or "")
+
+
+def _parse_int(text: str) -> int | None:
+    token = (text or "").strip().replace("_", "")
+    if not token:
+        return None
+    try:
+        if "**" in token:
+            base, exponent = token.split("**", 1)
+            return int(base) ** int(exponent)
+        if token.lower().startswith("0x"):
+            return int(token, 16)
+        return int(Decimal(token))
+    except (InvalidOperation, ValueError, ZeroDivisionError):
+        return None
+
+
+def _function(surface: ContractSurface, name: str) -> FunctionSurface | None:
+    for function in surface.functions:
+        if function.name == name:
+            return function
+    return None
+
+
+def _declared(surface: ContractSurface, name: str) -> str | None:
+    for declared_name, value in surface.state_inits:
+        if declared_name == name:
+            return value
+    for declared_name, value in surface.file_constants:
+        if declared_name == name:
+            return value
+    return None
+
+
+def _is_erc4626(surface: ContractSurface) -> bool:
+    names = {f.name for f in surface.functions}
+    has_total = "totalSupply" in names or "totalShares" in names or \
+        "totalSupply" in surface.state_vars or "totalShares" in surface.state_vars
+    return (
+        "deposit" in names
+        and "totalAssets" in names
+        and ("convertToShares" in names or "convertToAssets" in names)
+        and ("withdraw" in names or "redeem" in names)
+        and has_total
+    )
+
+
+def _is_constant_product(surface: ContractSurface) -> bool:
+    names = {f.name for f in surface.functions}
+    return "swap" in names and (
+        "getReserves" in names or "reserve0" in surface.state_vars
+        or "reserve1" in surface.state_vars
+    )
+
+
+def _is_lending(surface: ContractSurface) -> bool:
+    names = {f.name for f in surface.functions}
+    has_collateral = any(n in names for n in (
+        "liquidate", "repay", "depositCollateral", "supplyCollateral", "supply"))
+    return "borrow" in names and has_collateral
+
+
+def _is_orderbook(surface: ContractSurface) -> bool:
+    names = {f.name for f in surface.functions}
+    return "placeOrder" in names or "bids" in surface.state_vars or "asks" in surface.state_vars
+
+
+def classify(
+    contracts: tuple[ContractSurface, ...], contract: str | None = None
+) -> tuple[str, ContractSurface | None, str]:
+    """Detect the venue class structurally, and fail closed on ambiguity."""
+    candidates = [c for c in contracts if contract is None or c.name == contract]
+    if not candidates:
+        return UNKNOWN, None, f"no contract matched {contract!r}"
+    matches_by_class: dict[str, list[ContractSurface]] = {}
+    for protocol_class, detector in (
+        (ERC4626, _is_erc4626),
+        (CONSTANT_PRODUCT, _is_constant_product),
+        (LENDING, _is_lending),
+        (ORDERBOOK, _is_orderbook),
+    ):
+        matches = [c for c in candidates if detector(c)]
+        if matches:
+            matches_by_class[protocol_class] = matches
+    if len(matches_by_class) > 1:
+        classes = ", ".join(sorted(matches_by_class))
+        return UNKNOWN, None, f"ambiguous venue classes ({classes}); pass --contract"
+    if matches_by_class:
+        (protocol_class, matches), = matches_by_class.items()
+        if len(matches) > 1:
+            names = ", ".join(sorted(c.name for c in matches))
+            return UNKNOWN, None, (
+                f"ambiguous {protocol_class} candidates ({names}); pass --contract"
+            )
+        return protocol_class, matches[0], ""
+    names = ", ".join(sorted(c.name for c in candidates))
+    return UNKNOWN, candidates[0], f"no venue class matched ({names})"
+
+
+def extract_erc4626(
+    surface: ContractSurface,
+) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
+    """Read the ERC-4626 model's parameters from the source; refuse to guess."""
+    parameters: list[Parameter] = []
+    defenses: list[str] = []
+    missing: list[str] = []
+
+    total_assets = _function(surface, "totalAssets")
+    live_balance = False
+    if total_assets is None:
+        missing.append("totalAssets")
+    else:
+        live_balance = "balanceOf(address(this))" in _norm(total_assets.body)
+        parameters.append(Parameter(
+            "donation_inflatable", 1 if live_balance else 0, "totalAssets() body"))
+        if not live_balance:
+            defenses.append("stored-total-assets")
+
+    virtual_shares = _parse_int(_declared(surface, "VIRTUAL_SHARES") or "")
+    if virtual_shares:
+        parameters.append(Parameter("virtual_shares", virtual_shares,
+                                    "state_inits:VIRTUAL_SHARES"))
+        defenses.append("virtual-shares")
+    virtual_assets = _parse_int(_declared(surface, "VIRTUAL_ASSETS") or "")
+    if virtual_assets:
+        parameters.append(Parameter("virtual_assets", virtual_assets,
+                                    "state_inits:VIRTUAL_ASSETS"))
+        defenses.append("virtual-assets")
+
+    deposit = _function(surface, "deposit")
+    min_shares = 0
+    if deposit is None:
+        missing.append("deposit")
+    else:
+        body = _norm(deposit.body)
+        if ("require(shares>0" in body or "require(shares!=0" in body
+                or "require(shares>=1" in body):
+            min_shares = 1
+    if min_shares:
+        parameters.append(Parameter("min_shares", min_shares, "deposit() guard"))
+        defenses.append("min-shares")
+
+    if _function(surface, "convertToShares") is None and \
+            _function(surface, "convertToAssets") is None:
+        missing.append("convertToShares|convertToAssets")
+
+    return tuple(parameters), tuple(defenses), tuple(missing)
+
+
+def extract_constant_product(
+    surface: ContractSurface,
+) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
+    """Read a constant-product pool's reserves and fee from declared literals."""
+    parameters: list[Parameter] = []
+    missing: list[str] = []
+    reserve_x = _parse_int(_declared(surface, "reserve0") or _declared(surface, "reserveX") or "")
+    reserve_y = _parse_int(_declared(surface, "reserve1") or _declared(surface, "reserveY") or "")
+    fee_bps = _parse_int(
+        _declared(surface, "FEE_BPS") or _declared(surface, "feeBps")
+        or _declared(surface, "fee") or "")
+    if reserve_x is None:
+        missing.append("reserve0")
+    else:
+        parameters.append(Parameter("reserve_x", reserve_x, "state_inits:reserve0"))
+    if reserve_y is None:
+        missing.append("reserve1")
+    else:
+        parameters.append(Parameter("reserve_y", reserve_y, "state_inits:reserve1"))
+    if fee_bps is None:
+        missing.append("fee_bps")
+    else:
+        parameters.append(Parameter("fee_bps", fee_bps, "state_inits:FEE_BPS"))
+    return tuple(parameters), (), tuple(missing)
+
+
+def _resolve_oracle(
+    contracts: tuple[ContractSurface, ...], market: ContractSurface
+) -> tuple[ContractSurface | None, str]:
+    """Find the one oracle contract in the tree; refuse zero or several."""
+    oracles = []
+    for candidate in contracts:
+        if candidate is market:
+            continue
+        price = _function(candidate, "price")
+        if price is None or price.declaration_only or len(price.params) != 1:
+            continue
+        oracles.append(candidate)
+    if not oracles:
+        return None, "no oracle contract with price(address) in the tree"
+    if len(oracles) > 1:
+        names = ", ".join(sorted(c.name for c in oracles))
+        return None, f"ambiguous oracle contracts ({names})"
+    return oracles[0], ""
+
+
+def extract_lending(
+    surface: ContractSurface, contracts: tuple[ContractSurface, ...]
+) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
+    """Read the market's LTV and the oracle's type/parameters from source."""
+    parameters: list[Parameter] = []
+    defenses: list[str] = []
+    missing: list[str] = []
+
+    ltv_bps = _parse_int(
+        _declared(surface, "LTV_BPS") or _declared(surface, "ltvBps")
+        or _declared(surface, "LTV") or "")
+    if ltv_bps is None:
+        missing.append("ltv_bps")
+    else:
+        parameters.append(Parameter("ltv_bps", ltv_bps, "state_inits:LTV_BPS"))
+
+    oracle, reason = _resolve_oracle(contracts, surface)
+    if oracle is None:
+        missing.append(f"oracle ({reason})" if reason else "oracle")
+        return tuple(parameters), tuple(defenses), tuple(missing)
+
+    price_fn = _function(oracle, "price")
+    body = _norm(price_fn.body) if price_fn else ""
+    spot = any(token in body for token in
+               ("reserve0", "reserve1", "getReserves", "balanceOf"))
+    if spot:
+        defenses.append("spot-oracle")
+        reserve_x = _parse_int(_declared(oracle, "reserve0") or "")
+        reserve_y = _parse_int(_declared(oracle, "reserve1") or "")
+        if reserve_x is None:
+            missing.append("reserve0")
+        else:
+            parameters.append(Parameter("reserve_x", reserve_x,
+                                        f"state_inits:{oracle.name}.reserve0"))
+        if reserve_y is None:
+            missing.append("reserve1")
+        else:
+            parameters.append(Parameter("reserve_y", reserve_y,
+                                        f"state_inits:{oracle.name}.reserve1"))
+        parameters.append(Parameter("oracle_spot", 1, f"{oracle.name}.price() body"))
+    else:
+        defenses.append("fixed-oracle")
+        price = _parse_int(_declared(oracle, "twap") or _declared(oracle, "price") or "")
+        if price is None:
+            missing.append("price")
+        else:
+            parameters.append(Parameter("price", price, f"state_inits:{oracle.name}"))
+        parameters.append(Parameter("oracle_spot", 0, f"{oracle.name}.price() body"))
+    return tuple(parameters), tuple(defenses), tuple(missing)
+
+
+def build_lending_scenario(target: ModelTarget) -> Scenario:
+    parameters = {p.name: p.value for p in target.parameters}
+    spot = bool(parameters.get("oracle_spot", 0))
+    ltv_bps = parameters["ltv_bps"]
+    if spot:
+        reserve_x = parameters["reserve_x"]
+        reserve_y = parameters["reserve_y"]
+        collateral = reserve_x * 10
+        flashloan = reserve_y
+        state = {
+            "oracle": "spot", "price": 10**18, "ltv_bps": ltv_bps,
+            "pool": {"reserve_x": reserve_x, "reserve_y": reserve_y, "fee_bps": 30},
+            "collateral_asset": "x", "debt_asset": "y",
+        }
+    else:
+        collateral = 10**21
+        flashloan = 10**20
+        state = {
+            "oracle": "fixed", "price": parameters.get("price", 10**18),
+            "ltv_bps": ltv_bps, "collateral_asset": "x", "debt_asset": "y",
+        }
+    steps = [
+        Step("supply_collateral", {"amount": collateral}),
+        Step("flashloan", {"asset": "y", "amount": flashloan}),
+    ]
+    if spot:
+        steps.append(Step("swap", {"direction": "y->x", "amount": "all"}))
+    steps.append(Step("borrow", {"amount": collateral * 3 // 2}))
+    return Scenario(
+        venue=LENDING,
+        state=state,
+        holdings={"x": collateral},
+        prices={"x": 1, "y": 1, "collateral": 1},
+        steps=tuple(steps),
+    )
+
+
+def build_constant_product_scenario(target: ModelTarget) -> Scenario:
+    parameters = {p.name: p.value for p in target.parameters}
+    reserve_x = parameters["reserve_x"]
+    reserve_y = parameters["reserve_y"]
+    fee_bps = parameters["fee_bps"]
+    size = max(reserve_x // 10, 1)
+    return Scenario(
+        venue=CONSTANT_PRODUCT,
+        state={"reserve_x": reserve_x, "reserve_y": reserve_y, "fee_bps": fee_bps},
+        holdings={"x": size},
+        prices={"x": 1, "y": 1},
+        steps=(
+            Step("swap", {"direction": "x->y", "amount": "all"}),
+            Step("victim_swap", {"direction": "x->y", "amount": size}),
+            Step("swap", {"direction": "y->x", "amount": "all"}),
+        ),
+    )
+
+
+def model_contracts(
+    contracts: tuple[ContractSurface, ...],
+    contract: str | None = None,
+    path: str = "",
+) -> ModelTarget:
+    protocol_class, surface, reason = classify(contracts, contract)
+    if surface is None:
+        return ModelTarget(contract or "", path, UNKNOWN, detail=reason)
+    if protocol_class == ERC4626:
+        parameters, defenses, missing = extract_erc4626(surface)
+        return ModelTarget(surface.name, surface.path, protocol_class,
+                           parameters, defenses, missing)
+    if protocol_class == CONSTANT_PRODUCT:
+        parameters, defenses, missing = extract_constant_product(surface)
+        return ModelTarget(surface.name, surface.path, protocol_class,
+                           parameters, defenses, missing)
+    if protocol_class == LENDING:
+        parameters, defenses, missing = extract_lending(surface, contracts)
+        return ModelTarget(surface.name, surface.path, protocol_class,
+                           parameters, defenses, missing)
+    detail = reason or f"{protocol_class} is recognised but not modelled yet"
+    return ModelTarget(surface.name, surface.path, protocol_class, detail=detail)
+
+
+def model_source(path: str, contract: str | None = None) -> ModelTarget:
+    root = Path(path)
+    if not root.exists():
+        raise FileNotFoundError(path)
+    files = sorted(root.rglob("*.sol")) if root.is_dir() else [root]
+    contracts: list[ContractSurface] = []
+    for file in files:
+        contracts.extend(scan_source(file.read_text(encoding="utf-8", errors="replace"),
+                                     str(file)))
+    return model_contracts(tuple(contracts), contract, str(path))
+
+
+def build_erc4626_scenario(target: ModelTarget) -> Scenario:
+    parameters = {p.name: p.value for p in target.parameters}
+    return Scenario(
+        venue=ERC4626,
+        state={
+            "asset": "asset",
+            "total_assets": 0,
+            "total_shares": 0,
+            "virtual_shares": parameters.get("virtual_shares", 0),
+            "virtual_assets": parameters.get("virtual_assets", 0),
+            "min_shares": parameters.get("min_shares", 0),
+        },
+        holdings={"asset": 10**19 + 1},
+        prices={"asset": 1},
+        steps=(
+            Step("deposit", {"amount": 1}),
+            Step("donate", {"amount": 10**19}),
+            Step("victim_deposit", {"amount": 10**19}),
+            Step("redeem", {}),
+        ),
+    )
+
+
+def _run_erc4626(target: ModelTarget) -> ModelRun:
+    primitive = "erc4626:first-depositor-donation"
+    if target.missing:
+        return ModelRun(target, primitive, INCOMPLETE,
+                        "missing " + ", ".join(target.missing))
+    parameters = {p.name: p.value for p in target.parameters}
+    if not parameters.get("donation_inflatable", 0):
+        return ModelRun(target, primitive, NOT_APPLICABLE,
+                        "totalAssets() is a stored scalar, so a direct donation does "
+                        "not move the share price")
+    scenario = build_erc4626_scenario(target)
+    result = run_scenario(scenario)
+    return ModelRun(target, primitive, result.verdict,
+                    f"net {result.net} {result.unit}", scenario, result)
+
+
+def _run_constant_product(target: ModelTarget) -> ModelRun:
+    primitive = "constant_product:sandwich"
+    if target.missing:
+        return ModelRun(target, primitive, INCOMPLETE,
+                        "missing " + ", ".join(target.missing))
+    scenario = build_constant_product_scenario(target)
+    result = run_scenario(scenario)
+    return ModelRun(target, primitive, result.verdict,
+                    f"net {result.net} {result.unit}", scenario, result)
+
+
+def _run_lending(target: ModelTarget) -> ModelRun:
+    primitive = "lending:spot-oracle-pump"
+    if target.missing:
+        return ModelRun(target, primitive, INCOMPLETE,
+                        "missing " + ", ".join(target.missing))
+    scenario = build_lending_scenario(target)
+    result = run_scenario(scenario)
+    return ModelRun(target, primitive, result.verdict,
+                    f"net {result.net} {result.unit}", scenario, result)
+
+
+def run_target(target: ModelTarget) -> ModelRun:
+    if target.protocol_class == ERC4626:
+        return _run_erc4626(target)
+    if target.protocol_class == CONSTANT_PRODUCT:
+        return _run_constant_product(target)
+    if target.protocol_class == LENDING:
+        return _run_lending(target)
+    if target.protocol_class == UNKNOWN:
+        return ModelRun(target, "venue", UNMODELLED,
+                        target.detail or "no venue class matched")
+    return ModelRun(target, "venue", UNMODELLED,
+                    target.detail or f"{target.protocol_class} is not modelled yet")
+
+
+def run_model(
+    source: str, contract: str | None = None, control_source: str | None = None
+) -> ModelResult:
+    target_run = run_target(model_source(source, contract))
+    control_run = run_target(model_source(control_source, contract)) if control_source else None
+
+    if target_run.status == PROFITABLE:
+        if control_run is None:
+            verdict = LEAD_UNCONTROLLED
+        elif control_run.status == UNPROFITABLE:
+            verdict = LEAD
+        elif control_run.status == PROFITABLE:
+            verdict = CONTROL_ALSO_VULNERABLE
+        else:
+            verdict = LEAD_UNCONTROLLED
+    elif target_run.status == UNPROFITABLE:
+        verdict = NO_LEAD
+    elif target_run.status == NOT_APPLICABLE:
+        verdict = NOT_APPLICABLE
+    elif target_run.status == INCOMPLETE:
+        verdict = INCOMPLETE
+    else:
+        verdict = UNMODELLED
+    return ModelResult(target_run, control_run, verdict)

@@ -2011,9 +2011,16 @@ def _run_protocol_source_pipeline(
                 report = match_contract(surface, surfaces=all_surfaces)
                 plan = build_plan(report, compose_chains(report))
                 targets.append(plan.to_dict())
+            from .manipulation.model import model_contracts, run_target
+
+            models = [
+                run_target(model_contracts(all_surfaces, contract=name)).to_dict()
+                for name in surfaces
+            ]
             result.manipulation = {
                 "mode": "protocol",
                 "targets": targets,
+                "models": models,
                 "leads": sum(len(t["leads"]) for t in targets),
                 "chains": sum(len(t["chains"]) for t in targets),
             }
@@ -2745,9 +2752,13 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         try:
             from .manipulation import build_plan, compose_chains, match_contract
 
+            from .manipulation.model import model_contracts, run_target
+
             report = match_contract(contract, surfaces=(contract,))
             chains = compose_chains(report)
             result.manipulation = build_plan(report, chains).to_dict()
+            result.manipulation["model"] = run_target(
+                model_contracts((contract,))).to_dict()
             _stage(result, "manipulation",
                    "LEADS" if result.manipulation["leads"] else "NO_LEADS",
                    f"{len(result.manipulation['leads'])} lead(s), "

@@ -1,0 +1,343 @@
+"""The source-derived manipulation model: model a protocol, run it, let the control decide.
+
+Load-bearing properties:
+
+- a vulnerable vault is modelled from its own source and the primitive is PROFITABLE;
+- the guarded twin is UNPROFITABLE under the same primitive, so the verdict is LEAD;
+- the target's defences (virtual shares, min-shares) are read from source, not assumed;
+- a stored asset total is NOT_APPLICABLE, a plain token is UNMODELLED, a missing
+  parameter is INCOMPLETE -- never guessed;
+- a tree with two venue contracts is refused as ambiguous, never guessed.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from blackheart.manipulation.model import (
+    CONTROL_ALSO_VULNERABLE,
+    INCOMPLETE,
+    LEAD,
+    LEAD_UNCONTROLLED,
+    NO_LEAD,
+    NOT_APPLICABLE,
+    UNMODELLED,
+    ModelTarget,
+    model_source,
+    run_model,
+    run_target,
+)
+from blackheart.manipulation.sandbox import (
+    PROFITABLE,
+    UNPROFITABLE,
+    Scenario,
+    Step,
+    run_scenario,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+VULNERABLE = ROOT / "harnesses/erc4626/src/VulnerableVault.sol"
+SAFE = ROOT / "harnesses/erc4626/src/SafeVault.sol"
+
+
+def _write(tmp_path: Path, name: str, body: str) -> Path:
+    path = tmp_path / name
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_the_vulnerable_vault_is_modelled_from_its_own_source():
+    result = run_model(str(VULNERABLE))
+    assert result.target.target.protocol_class == "erc4626"
+    assert result.target.status == PROFITABLE
+    assert result.verdict == LEAD_UNCONTROLLED
+
+
+def test_the_guarded_twin_rejects_the_same_primitive():
+    result = run_model(str(VULNERABLE), control_source=str(SAFE))
+    assert result.target.status == PROFITABLE
+    assert result.control is not None
+    assert result.control.status == UNPROFITABLE
+    assert result.verdict == LEAD
+
+
+def test_the_safe_vault_alone_is_not_a_lead():
+    result = run_model(str(SAFE))
+    assert result.target.status == UNPROFITABLE
+    assert result.verdict == NO_LEAD
+
+
+def test_the_defences_are_read_from_source_not_assumed():
+    target = model_source(str(SAFE))
+    names = {p.name for p in target.parameters}
+    assert {"virtual_shares", "virtual_assets", "min_shares"} <= names
+    assert {"virtual-shares", "virtual-assets", "min-shares"} <= set(target.defenses)
+
+
+def test_a_stored_asset_total_is_not_applicable(tmp_path):
+    source = _write(tmp_path, "StoredVault.sol", """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract StoredVault {
+    uint256 private _totalAssets;
+    uint256 public totalSupply;
+    function totalAssets() public view returns (uint256) { return _totalAssets; }
+    function convertToShares(uint256 a) public view returns (uint256) {
+        return totalSupply == 0 ? a : a * totalSupply / totalAssets();
+    }
+    function convertToAssets(uint256 s) public view returns (uint256) {
+        return totalSupply == 0 ? s : s * totalAssets() / totalSupply;
+    }
+    function deposit(uint256 a) external { _totalAssets += a; totalSupply += a; }
+    function withdraw(uint256 s) external { _totalAssets -= s; totalSupply -= s; }
+}
+""")
+    result = run_model(str(source))
+    assert result.target.status == NOT_APPLICABLE
+    assert result.verdict == NOT_APPLICABLE
+
+
+def test_a_plain_token_is_unmodelled(tmp_path):
+    source = _write(tmp_path, "Token.sol", """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Token {
+    mapping(address => uint256) public balanceOf;
+    function transfer(address to, uint256 amount) external returns (bool) { return true; }
+}
+""")
+    result = run_model(str(source))
+    assert result.verdict == UNMODELLED
+
+
+def test_a_missing_parameter_is_incomplete_not_guessed():
+    run = run_target(ModelTarget("Half", "half.sol", "erc4626", missing=("totalAssets",)))
+    assert run.status == INCOMPLETE
+    assert "totalAssets" in run.detail
+
+
+def test_a_control_that_is_also_vulnerable_is_not_a_lead():
+    result = run_model(str(VULNERABLE), control_source=str(VULNERABLE))
+    assert result.verdict == CONTROL_ALSO_VULNERABLE
+
+
+def test_an_ambiguous_tree_is_refused():
+    result = run_model(str(ROOT / "harnesses/erc4626/src"))
+    assert result.verdict == UNMODELLED
+    assert "ambiguous" in result.target.detail
+
+
+def test_a_tree_with_two_venue_classes_is_refused(tmp_path):
+    _write(tmp_path, "Vault.sol", """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Vault {
+    uint256 public totalSupply;
+    function totalAssets() public view returns (uint256) { return 0; }
+    function convertToShares(uint256 a) public view returns (uint256) { return a; }
+    function deposit(uint256 a) external { totalSupply += a; }
+    function withdraw(uint256 a) external { totalSupply -= a; }
+}
+""")
+    _write(tmp_path, "Pool.sol", """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Pool {
+    uint256 public reserve0 = 1e24;
+    uint256 public reserve1 = 1e24;
+    uint256 public constant FEE_BPS = 30;
+    function getReserves() external view returns (uint256, uint256) { return (reserve0, reserve1); }
+    function swap(uint256 amount, bool xForY) external { }
+}
+""")
+    result = run_model(str(tmp_path))
+    assert result.verdict == UNMODELLED
+    assert "ambiguous venue classes" in result.target.detail
+
+
+def test_the_sandbox_models_virtual_shares_and_min_shares():
+    def scenario(virtual_shares=0, virtual_assets=0, min_shares=0):
+        return Scenario(
+            venue="erc4626",
+            state={"asset": "asset", "total_assets": 0, "total_shares": 0,
+                   "virtual_shares": virtual_shares, "virtual_assets": virtual_assets,
+                   "min_shares": min_shares},
+            holdings={"asset": 10**19 + 1}, prices={"asset": 1},
+            steps=(Step("deposit", {"amount": 1}), Step("donate", {"amount": 10**19}),
+                   Step("victim_deposit", {"amount": 10**19}), Step("redeem", {})),
+        )
+
+    assert run_scenario(scenario()).verdict == PROFITABLE
+    assert run_scenario(scenario(10**18, 1, 1)).verdict == UNPROFITABLE
+
+
+def test_a_constant_product_pool_is_modelled_from_its_own_reserves(tmp_path):
+    source = _write(tmp_path, "Pool.sol", """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Pool {
+    uint256 public reserve0 = 1000000e18;
+    uint256 public reserve1 = 1000000e18;
+    uint256 public constant FEE_BPS = 30;
+    function getReserves() external view returns (uint256, uint256) {
+        return (reserve0, reserve1);
+    }
+    function swap(uint256 amount, bool xForY) external returns (uint256) {
+        if (xForY) { reserve0 += amount; reserve1 -= amount; }
+        else { reserve1 += amount; reserve0 -= amount; }
+        return amount;
+    }
+}
+""")
+    result = run_model(str(source))
+    assert result.target.target.protocol_class == "constant_product"
+    assert result.target.status == PROFITABLE
+    assert result.verdict == LEAD_UNCONTROLLED
+
+
+def test_a_pool_without_declared_reserves_is_incomplete(tmp_path):
+    source = _write(tmp_path, "Pool.sol", """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Pool {
+    uint256 public reserve0;
+    uint256 public reserve1;
+    function getReserves() external view returns (uint256, uint256) {
+        return (reserve0, reserve1);
+    }
+    function swap(uint256 amount, bool xForY) external { }
+}
+""")
+    result = run_model(str(source))
+    assert result.verdict == INCOMPLETE
+
+
+LENDING_MARKET = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+interface IOracle { function price(address a) external view returns (uint256); }
+contract Market {
+    uint256 public constant LTV_BPS = 5_000;
+    IOracle public immutable oracle;
+    mapping(address => uint256) public collateralOf;
+    mapping(address => uint256) public debtOf;
+    constructor(IOracle o) { oracle = o; }
+    function depositCollateral(uint256 a) external { collateralOf[msg.sender] += a; }
+    function borrow(uint256 a) external {
+        uint256 v = collateralOf[msg.sender] * oracle.price(address(0)) / 1e18;
+        require(debtOf[msg.sender] + a <= v * LTV_BPS / 10_000, "undercollateralised");
+        debtOf[msg.sender] += a;
+    }
+}
+"""
+
+SPOT_ORACLE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract SpotOracle {
+    uint256 public reserve0 = 1e20;
+    uint256 public reserve1 = 1e20;
+    function price(address) external view returns (uint256) {
+        return reserve1 * 1e18 / reserve0;
+    }
+}
+"""
+
+FIXED_ORACLE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract FixedOracle {
+    uint256 public twap = 1e18;
+    function price(address) external view returns (uint256) { return twap; }
+}
+"""
+
+
+def _lending_tree(root: Path, name: str, oracle: str) -> Path:
+    tree = root / name
+    tree.mkdir()
+    (tree / "Market.sol").write_text(LENDING_MARKET, encoding="utf-8")
+    (tree / "Oracle.sol").write_text(oracle, encoding="utf-8")
+    return tree
+
+
+def test_a_spot_oracle_market_is_modelled_and_the_fixed_control_rejects(tmp_path):
+    target = _lending_tree(tmp_path, "target", SPOT_ORACLE)
+    control = _lending_tree(tmp_path, "control", FIXED_ORACLE)
+    result = run_model(str(target), control_source=str(control))
+    assert result.target.target.protocol_class == "lending"
+    assert result.target.status == PROFITABLE
+    assert result.control is not None
+    assert result.control.status == UNPROFITABLE
+    assert result.verdict == LEAD
+
+
+def test_a_fixed_oracle_market_alone_is_not_a_lead(tmp_path):
+    fixed = _lending_tree(tmp_path, "fixed", FIXED_ORACLE)
+    result = run_model(str(fixed))
+    assert result.target.status == UNPROFITABLE
+    assert result.verdict == NO_LEAD
+
+
+def test_an_ambiguous_oracle_set_is_incomplete(tmp_path):
+    tree = tmp_path / "both"
+    tree.mkdir()
+    (tree / "Market.sol").write_text(LENDING_MARKET, encoding="utf-8")
+    (tree / "Spot.sol").write_text(SPOT_ORACLE, encoding="utf-8")
+    (tree / "Fixed.sol").write_text(FIXED_ORACLE, encoding="utf-8")
+    result = run_model(str(tree))
+    assert result.verdict == INCOMPLETE
+    assert "oracle" in result.target.detail
+
+
+def test_the_protocol_pipeline_attaches_models_to_the_manipulation_stage():
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(ROOT / "harnesses/erc4626/src"),
+        protocol=True,
+        max_depth=2,
+        manipulation=True,
+    ))
+    models = result.manipulation.get("models")
+    assert models, "the pipeline dropped the manipulation models"
+    by_contract = {m["target"]["contract"]: m for m in models}
+    assert by_contract["VulnerableVault"]["status"] == PROFITABLE
+    assert by_contract["SafeVault"]["status"] == UNPROFITABLE
+
+
+def test_the_single_contract_pipeline_attaches_its_model(tmp_path):
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    (tmp_path / "SimpleVault.sol").write_text("""
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract SimpleVault {
+    uint256 public totalSupply;
+    uint256 private _assets;
+    function totalAssets() public view returns (uint256) { return _assets; }
+    function convertToShares(uint256 a) public view returns (uint256) {
+        return totalSupply == 0 ? a : a * totalSupply / totalAssets();
+    }
+    function deposit(uint256 a) external { _assets += a; totalSupply += a; }
+    function withdraw(uint256 a) external { _assets -= a; totalSupply -= a; }
+}
+""", encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(tmp_path), contract_name="SimpleVault",
+        max_depth=2, manipulation=True))
+    model = result.manipulation.get("model")
+    assert model is not None, "the single-contract pipeline dropped its model"
+    assert model["status"] == NOT_APPLICABLE
+
+
+def test_the_cli_prints_a_lead_and_exits_zero(capsys):
+    from blackheart.cli import main
+
+    code = main(["manipulation", "model", "--source", str(VULNERABLE),
+                 "--control-source", str(SAFE), "--json"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert '"verdict": "LEAD"' in out
+    assert '"status": "PROFITABLE"' in out
+    assert '"status": "UNPROFITABLE"' in out

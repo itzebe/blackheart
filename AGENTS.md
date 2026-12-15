@@ -1594,12 +1594,21 @@ close. Register: `docs/ROAD_TO_9.md`.
   match, and a present defence such as SafeERC20 defeats the primitive), so a partial
   hit is `UNTESTABLE`, not a lead. A bounded chain composer joins matched primitives
   (flash-loan -> oracle -> drain) and the plan layer is always **leads, never
-  findings**. `manipulation catalog|match|chains|plan|record|probe`; `pipeline
+  findings**. `manipulation catalog|match|chains|plan|model|record|probe`; `pipeline
   --source --manipulation` attaches the plan (and `--protocol` matches every
   recovered contract). `record` writes each lead as an `UNCONFIRMED` findings
   record (content-derived id); `probe` runs a declarative scenario through the
   gated fork runner (`PASS`/`FAIL`/`BLOCKED`/`INCOMPLETE`) and never invents
-  calldata. Acceptance bar: `tests/test_manipulation.py`; see
+  calldata. `model --source PATH [--control-source PATH]` classifies a real
+  contract into a venue, reads the parameters the source declares, builds the
+  canonical manipulation as a priced scenario and runs it; the guarded twin
+  decides (`LEAD` / `LEAD_UNCONTROLLED` / `CONTROL_ALSO_VULNERABLE` / `NO_LEAD` /
+  `NOT_APPLICABLE` / `INCOMPLETE` / `UNMODELLED`). `erc4626` (first-depositor
+  donation), `constant_product` (sandwich) and `lending` (spot-oracle pump; the
+  oracle is resolved from the tree) are modelled; `orderbook` is recognised and
+  refused. `pipeline --source --manipulation` attaches the priced model to the
+  stage (`models` protocol, `model` single contract). Acceptance bars:
+  `tests/test_manipulation.py`, `tests/test_manipulation_model.py`; see
   `docs/MANIPULATION.md`.
 - **Metamorphic equivalence** (`blackheart/metamorphic/`, `blackheart metamorphic`)
   — the one engine that needs **no oracle**. It falsifies the assumptions a

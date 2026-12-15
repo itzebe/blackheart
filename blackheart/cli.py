@@ -6317,6 +6317,30 @@ def cmd_manipulation(args: argparse.Namespace) -> int:
     from .manipulation.catalog import MANIPULATION_DOCTRINE
 
     action = getattr(args, "manip_cmd", "catalog")
+    if action == "model":
+        from .manipulation.model import run_model
+
+        try:
+            result = run_model(args.source, args.contract, args.control_source)
+        except FileNotFoundError as exc:
+            print(f"source not found: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(result.to_dict(), indent=2))
+        else:
+            target = result.target
+            print(f"target: {target.target.contract} ({target.target.protocol_class}) "
+                  f"{target.target.path}")
+            print(f"primitive: {target.primitive}")
+            print(f"target status: {target.status}  {target.detail}")
+            if result.control:
+                control = result.control
+                print(f"control: {control.target.contract} "
+                      f"({control.target.protocol_class}) status {control.status}  "
+                      f"{control.detail}")
+            print(f"verdict: {result.verdict}")
+            print(result.honesty)
+        return {"LEAD": 0, "LEAD_UNCONTROLLED": 1, "NO_LEAD": 1}.get(result.verdict, 2)
     if action == "probe":
         return _cmd_manipulation_probe(args)
     if action == "catalog":
@@ -12051,7 +12075,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     mp = sub.add_parser(
         "manipulation",
-        help="how a protocol can be made to release value (catalog, match, chains, plan)",
+        help="how a protocol can be made to release value (catalog, match, chains, plan, model)",
     )
     mpsub = mp.add_subparsers(dest="manip_cmd", required=True)
 
@@ -12060,6 +12084,16 @@ def build_parser() -> argparse.ArgumentParser:
                                          "authorization", "market", "state_machine"))
     mc.add_argument("--json", action="store_true")
     mc.set_defaults(func=cmd_manipulation)
+
+    mmodel = mpsub.add_parser(
+        "model",
+        help="derive a manipulable venue model from source and run it",
+    )
+    mmodel.add_argument("--source", required=True, help="a .sol file or a directory")
+    mmodel.add_argument("--contract", help="the contract to model when a tree is ambiguous")
+    mmodel.add_argument("--control-source", help="the guarded twin to run the same primitive against")
+    mmodel.add_argument("--json", action="store_true")
+    mmodel.set_defaults(func=cmd_manipulation)
 
     mm = mpsub.add_parser("match", help="match the catalog to a source tree")
     mm.add_argument("--source", required=True, help="a .sol file or a directory")
