@@ -201,8 +201,8 @@ def profile_tree(path: str, *, contract: str = "", limit: int = 20,
         try:
             from .import_resolve import resolve_tree
             resolved, dep_gaps = resolve_tree(path)
-            for name, surface in resolved.items():
-                registry.setdefault(name, surface)
+            for name, resolved_surface in resolved.items():
+                registry.setdefault(name, resolved_surface)
             resolved_count = len(resolved)
         except Exception:  # noqa: BLE001 - resolution must not sink the profile
             dep_gaps = ()

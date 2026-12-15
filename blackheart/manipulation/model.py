@@ -21,6 +21,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 
 from ..ingest.solidity import ContractSurface, FunctionSurface, scan_source
 from .sandbox import (
@@ -67,7 +68,7 @@ UNKNOWN = "unknown"
 @dataclass(frozen=True)
 class Parameter:
     name: str
-    value: int
+    value: Any
     source: str
 
     def to_dict(self) -> dict:
