@@ -781,3 +781,68 @@ def test_the_protocol_path_names_the_witness_contract_before_asking_for_a_twin(
     assert seen, "control discovery never ran"
     assert all(name for name in seen), seen
     assert "Vault" in seen
+
+
+def test_unresolved_composition_note_is_surfaced():
+    """A partially-resolved composition must say so in the model line.
+
+    The composition reports unresolved call receivers in ``notes``; before this
+    was wired, the model line named only the surface reason, so an incomplete
+    composition read as a fully-modelled one.
+    """
+    from types import SimpleNamespace
+
+    from blackheart.pipeline import _unresolved_note
+
+    unresolved = SimpleNamespace(
+        notes=("10 call receiver(s) could not be resolved uniquely",))
+    assert _unresolved_note(unresolved) == (
+        "10 call receiver(s) could not be resolved uniquely")
+
+    assert _unresolved_note(SimpleNamespace(notes=())) == ""
+    assert _unresolved_note(SimpleNamespace(notes=("something else",))) == ""
+
+
+
+def _surface(name, bodies, *, params=(), state_types=(), declaration_only=False):
+    from blackheart.ingest.solidity import ContractSurface, FunctionSurface
+
+    fns = tuple(
+        FunctionSurface(contract=name, name=f"f{i}", signature=f"f{i}()",
+                        visibility="external", mutability="nonpayable",
+                        modifiers=(), params=tuple(params), body=body, line=1,
+                        declaration_only=declaration_only)
+        for i, body in enumerate(bodies))
+    return ContractSurface(name=name, path=f"{name}.sol", kind="contract",
+                           line=1, functions=fns,
+                           state_types=tuple(state_types))
+
+
+def test_an_ast_shaped_call_triggers_composition():
+    """A call the AST synthesiser does not list is still a cross-contract edge.
+
+    It keeps no ``external_calls`` and a receiver reached through a parameter is
+    not a state variable, so the trigger used to miss both and the run modelled
+    one contract alone.
+    """
+    from types import SimpleNamespace
+
+    from blackheart.pipeline import _in_tree_call_reason
+
+    escrow = _surface("Escrow", ["balance -= 1;"])
+    iface = _surface("IEscrow", [""], declaration_only=True)
+
+    cast = _surface("Factory", ["IEscrow(escrow).withdraw(1);"])
+    assert "IEscrow" in _in_tree_call_reason(
+        cast, SimpleNamespace(external_calls=()), (cast, escrow, iface))
+
+    holder = _surface("Holder", ["token.pay(1);"],
+                      state_types=(("token", "Escrow"),))
+    assert "Escrow" in _in_tree_call_reason(
+        holder, SimpleNamespace(external_calls=()), (holder, escrow))
+
+    # A bare interface with no concrete sibling is not a composition target.
+    token = _surface("IERC20", [""], declaration_only=True)
+    caster = _surface("Caster", ["IERC20(t).transfer(a, b);"])
+    assert _in_tree_call_reason(caster, SimpleNamespace(external_calls=()),
+                                (caster, token)) == ""
