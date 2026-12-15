@@ -293,3 +293,40 @@ jobs:
               sys.exit("total outage: no source produced a successful observation")
           print("::warning::partial source gaps were reported in the source-gaps issue")
           PY
+
+  morpheus-migration:
+    # Durable companion: detects when Morpheus BuilderSubnets (version 1, emission pool,
+    # collectRewardRate) ships behind the Base BuildersV4 proxy. Read-only JSON-RPC; no
+    # transaction is sent, no target tested, no program contacted.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      BASE_RPC: https://base-rpc.publicnode.com
+      NTFY_TOPIC: morpheus-builder-11d3e290fe0e
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check BuilderSubnets migration
+        id: mig
+        run: |
+          set +e
+          python3 scripts/morpheus_migration_watch.py
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" = "1" ]; then
+            curl -s --max-time 20 -X POST -H "Title: Morpheus BuilderSubnets MIGRATION LIVE - submit PoC" -H "Priority: urgent" -H "Tags: rotating_light" -d "collectRewardRate is live on Base 0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9. Fill foundry/test/PermanentLock.t.sol -> forge test -> security@mor.org." "https://ntfy.sh/$NTFY_TOPIC" || true
+          fi
+          if [ "$code" = "2" ]; then echo "::warning::Base RPC unreadable this cycle"; fi
+      - name: Open or update the migration issue
+        if: steps.mig.outputs.exit_code == '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh label create bounty-watch --color 5319e7 --description "Hourly bounty change intelligence (automated)" 2>/dev/null || true
+          title="Morpheus BuilderSubnets migration LIVE - submit the collectRewardRate PoC"
+          if ! gh issue list --state open --label bounty-watch --search "\"$title\" in:title" --json number --jq '.[0].number' | grep -q .; then
+            gh issue create --title "$title" --label bounty-watch --body "BuilderSubnets (emission-pool, collectRewardRate) is now live behind the Base BuildersV4 proxy 0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9. Next: fill BLOCK/SUBNET/STAKE in foundry/test/PermanentLock.t.sol, run forge test (permanent lock must revert past maxEnd), fill foundry/REPORT.template.md, email the .t.sol to security@mor.org (payable = permanent lock, High). (AI agent, OpenHands.)"
+          fi
