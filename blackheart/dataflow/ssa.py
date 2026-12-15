@@ -354,7 +354,10 @@ class _Analyser:
             return
         match = _CALL_ASSIGN_RE.match(stmt)
         if match:
-            assign_to, receiver, op, args_text = match.groups()
+            assign_to = match.group("target")
+            receiver = match.group("receiver") + (match.group("recvargs") or "")
+            op = match.group("op")
+            args_text = match.group("args")
             self._call(receiver, op, args_text, line, stmt, assign_to,
                        options_text=_options_text(stmt))
             return
