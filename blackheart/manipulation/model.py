@@ -242,7 +242,10 @@ def _is_perp(surface: ContractSurface) -> bool:
     has_close = any(name in names for name in (
         "closePosition", "close", "decreasePosition"))
     has_price = any(key in state for key in (
-        "markPrice", "indexPrice", "fundingRate"))
+        "markPrice", "indexPrice", "fundingRate", "priceFeed", "oracle"))
+    if not has_price:
+        has_price = any(name in names for name in (
+            "getMinPrice", "getMaxPrice", "getPrice", "getPrimaryPrice"))
     return has_open and has_close and has_price
 
 
@@ -599,6 +602,35 @@ def build_bridge_scenario(target: ModelTarget) -> Scenario:
     )
 
 
+def _reachable_body(
+    surface: ContractSurface, start: FunctionSurface, depth: int = 3
+) -> str:
+    """The bodies of ``start`` and the internal functions it reaches, to ``depth``.
+
+    A guard is often one call away (``castVote -> castVoteInternal ->
+    getPriorVotes``); reading only the entry function's body misses it and reads
+    a guarded contract as vulnerable. The walk is bounded so a deep call chain
+    is not followed forever.
+    """
+    seen = {start.name}
+    frontier = [start]
+    text = start.body
+    for _ in range(depth):
+        next_frontier: list[FunctionSurface] = []
+        for fn in frontier:
+            for callee in surface.functions:
+                if callee.name in seen:
+                    continue
+                if re.search(rf"\b{re.escape(callee.name)}\b", fn.body):
+                    seen.add(callee.name)
+                    next_frontier.append(callee)
+                    text += "\n" + callee.body
+        if not next_frontier:
+            break
+        frontier = next_frontier
+    return text
+
+
 def extract_perp(
     surface: ContractSurface,
 ) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
@@ -615,7 +647,10 @@ def extract_perp(
         parameters.append(Parameter("mark_price", mark, "state_inits:markPrice"))
     open_fn = next((f for f in surface.functions if f.name in (
         "openPosition", "open", "increasePosition")), None)
-    guarded = open_fn is not None and "indexPrice" in open_fn.body
+    body = _reachable_body(surface, open_fn) if open_fn is not None else ""
+    index_tokens = ("indexPrice", "priceFeed", "oracle",
+                    "getMinPrice", "getMaxPrice", "getPrice")
+    guarded = any(token in body for token in index_tokens)
     parameters.append(Parameter("guarded", 1 if guarded else 0, "open body"))
     return tuple(parameters), (), tuple(missing)
 
@@ -652,14 +687,7 @@ def extract_governance(
         else:
             parameters.append(Parameter(key, value, f"state_inits:{name}"))
     vote_fn = next((f for f in surface.functions if f.name in ("castVote", "vote")), None)
-    body = vote_fn.body if vote_fn is not None else ""
-    callees = {
-        f.name for f in surface.functions
-        if f is not vote_fn and re.search(rf"\b{re.escape(f.name)}\b", body)
-    }
-    for callee in surface.functions:
-        if callee.name in callees:
-            body += "\n" + callee.body
+    body = _reachable_body(surface, vote_fn) if vote_fn is not None else ""
     guarded = any(
         token in body for token in (
             "getPriorVotes", "snapshot", "checkpoints", "getPastVotes"))

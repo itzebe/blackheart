@@ -709,3 +709,49 @@ def test_a_governor_that_snapshots_through_a_helper_is_guarded(tmp_path):
     assert result.target.target.protocol_class == "governance"
     assert result.target.status == UNPROFITABLE
     assert result.verdict == "NO_LEAD"
+
+
+PERP_ORACLE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Vault {
+    address public priceFeed;
+    function increasePosition(address a, address c, address i, uint256 s, bool l) external { uint256 p = getMinPrice(i); }
+    function decreasePosition(address a, address c, address i, uint256 s, bool l) external { }
+    function getMinPrice(address t) public view returns (uint256) { return 0; }
+    function getMaxPrice(address t) public view returns (uint256) { return 0; }
+}
+"""
+
+
+def test_an_oracle_priced_perp_is_recognised_and_guarded(tmp_path):
+    (tmp_path / "Vault.sol").write_text(PERP_ORACLE, encoding="utf-8")
+    result = run_model(str(tmp_path))
+    assert result.target.target.protocol_class == "perp"
+    assert [p.value for p in result.target.target.parameters if p.name == "guarded"] == [1]
+    assert result.verdict == INCOMPLETE
+
+
+GOVERNANCE_TWO_HOP = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Governor {
+    uint256 public quorum = 1000;
+    uint256 public proposalValue = 10000;
+    mapping(address => uint256) public balances;
+    function propose() external { }
+    function castVote(uint256 id) external { _vote(msg.sender); }
+    function _vote(address a) internal { _snapshot(a); }
+    function _snapshot(address a) internal { uint256 w = getPriorVotes(a); }
+    function getPriorVotes(address a) public view returns (uint256) { return 0; }
+    function execute(uint256 id) external { }
+}
+"""
+
+
+def test_a_governor_that_snapshots_two_calls_deep_is_guarded(tmp_path):
+    (tmp_path / "Governor.sol").write_text(GOVERNANCE_TWO_HOP, encoding="utf-8")
+    result = run_model(str(tmp_path))
+    assert result.target.target.protocol_class == "governance"
+    assert result.target.status == UNPROFITABLE
+    assert result.verdict == "NO_LEAD"
