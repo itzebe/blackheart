@@ -2858,8 +2858,26 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             new_match = re.match(r"^new\s+[\w.]+\s*\[\s*\]\s*\((.*)\)$",
                                  (value_text or "").strip(), re.S)
             if new_match is None:
-                # An array local not initialised with ``new T[](n)`` (an alias or
-                # a copy) is left unmodelled rather than guessed.
+                element = declared[:-2].strip()
+                if _binds_a_contract_array(element, value_text, state_names,
+                                           aliases, structs):
+                    # ``CToken[] memory assets = accountAssets[who]``: the
+                    # element *type* is what a call on ``assets[i]`` resolves,
+                    # and the caller's list length is not in the source, so the
+                    # array is modelled at the model's own bound (``MAX_ARRAY``)
+                    # -- a declared over-approximation, exactly like
+                    # ``new T[](n)`` at that length.
+                    if local_types is not None:
+                        local_types[name] = element
+                    effect = _Effect("assign", name, None,
+                                     ("newarray", ("num", MAX_ARRAY)),
+                                     condition, local=True)
+                    effects.append(effect)
+                    ordered.append(effect)
+                    return False
+                # Any other array local (an alias or a copy of a value array) is
+                # left unmodelled rather than guessed: modelling ``uint[]``
+                # elements as zeros would invent values.
                 unmodelled.append(stmt)
                 return False
             length_text = new_match.group(1).strip() or "0"
@@ -3348,7 +3366,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             part.strip().rsplit(None, 1)[0]
             if len(part.strip().split()) > 1 else ""
             for part in pairs)
-        receiver, receiver_expr = _receiver_parts(m.group("receiver"))
+        receiver, receiver_expr = _receiver_parts(m.group("receiver"), local_types)
         if not receiver and receiver_expr is None:
             unmodelled.append(stmt)
             return False
@@ -3602,8 +3620,14 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             unmodelled.append(stmt)
             return False
         # A path receiver (``slots[i].target``) is resolved through the declared
-        # types later, so the text is kept as it stands.
-        receiver_expr = None
+        # types later, so the text is kept as it stands. An element of a *typed*
+        # array local (``assets[i].f()``) names its element's contract, so the
+        # receiver is that type and the callee is a resolvable edge.
+        typed, typed_expr = _receiver_parts(receiver, local_types)
+        if typed and typed != receiver:
+            receiver, receiver_expr = typed, typed_expr
+        else:
+            receiver_expr = None
         try:
             args = tuple(_parse_arg(arg, opaques, structs=structs) for arg in _split_args(args_text))
             value = _call_value(opts)
@@ -4475,14 +4499,52 @@ def _spend_ether(call: "_Call", state: dict, actor: str, params: dict,
     return True
 
 
-def _receiver_parts(text: str) -> tuple[str, Optional[tuple]]:
+def _binds_a_contract_array(element: str, value_text: Optional[str],
+                            state_names: Optional[frozenset],
+                            aliases: Optional[dict[str, str]],
+                            structs: Optional[dict] = None) -> bool:
+    """Whether ``T[] memory x = <state>`` names an array of *contract* references.
+
+    The elements of a reference array are only ever used as call receivers, and
+    the receiver's declared *type* is what names the code that runs, so binding
+    the array loses nothing. A value array (``uint[]``, ``address[]``) or a
+    struct array is refused: modelling its elements as zeros would invent values.
+    """
+    if not re.fullmatch(r"(?:I[A-Z]\w*|[A-Z]\w*(?:\.[A-Z]\w*)*)", element or ""):
+        return False
+    if structs and element in structs:
+        return False
+    text = (value_text or "").strip()
+    root = re.match(r"[A-Za-z_$]\w*", text)
+    if root is None:
+        return False
+    base = root.group(0)
+    if aliases and base in aliases:
+        return True
+    return bool(state_names and base in state_names)
+
+
+def _receiver_parts(text: str,
+                    local_types: Optional[dict[str, str]] = None
+                    ) -> tuple[str, Optional[tuple]]:
     """A call receiver: a name the model resolves, or an expression it evaluates.
 
     ``targets[i].call(...)`` has no fixed callee -- the address is an element of
     a caller-controlled array. Resolving it at the call (from the frame, through
     the array model) is exact; refusing the statement hid every batch loop, and
     reading the text as a contract name invented one.
+
+    ``assets[i].f()`` is the other case: an element of a *typed* array local. Its
+    address is not the actor's to choose, and the element type is what names the
+    code, so the receiver is that type -- the same rule a cast receiver follows.
     """
+    indexed = re.fullmatch(r"([A-Za-z_]\w*)\s*\[[^\]]*\]", text.strip())
+    if indexed is not None:
+        typ = (local_types or {}).get(indexed.group(1), "")
+        # A value array's element is a value the frame holds, not a type; only a
+        # declared reference type names the code the element runs.
+        if typ and not typ.endswith("[]") and not _PRIMITIVE_TYPE_RE.match(typ):
+            return typ, None
     normal = _normalise_receiver(text)
     if normal:
         return normal, None
