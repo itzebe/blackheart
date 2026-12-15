@@ -119,25 +119,46 @@ RANKING: tuple[CapabilityRank, ...] = (
         "declaration scan that consumed the `;` ending each declaration, so in "
         "a run of them every second name lost its type and the overload stayed "
         "unselectable (`Exp memory numerator; Exp memory denominator; ratio = "
-        "div_(numerator, denominator)`).",
+        "div_(numerator, denominator)`). Five shapes closed this round: a "
+        "nested loop over two caller-sized arrays (each `.length` bound is "
+        "unrolled to the `MAX_ARRAY` elements an array can hold, so the inner "
+        "loop no longer costs `MAX_UNROLL ** 2` statements and `claimComp` "
+        "models), tuple destructuring from a cast interface call "
+        "(`(bool listed, uint cf) = Lens(address(x).comptroller()).markets(x)`, "
+        "which the flat receiver pattern read as a *method* name), a postfix "
+        "increment inside a condition (`require(nonce == nonces[s]++, ...)`, the "
+        "nonce of every `delegateBySig`/`permit`, refused on a call-bearing path "
+        "like `slots[nextSlot()]++` because a hoist would evaluate the index "
+        "twice, which an independent reviewer caught), a *silent wrong model* -- a "
+        "guarded internal call ran unconditionally because the executor applied "
+        "a call's condition only to a revert-only callee, which invented state "
+        "changes -- and a chained SafeMath receiver "
+        "(`(x.mul(1e18)).div(y.mul(k))`), where the flat `[^()]+` pattern "
+        "matched the *inner* `(1e18))` and rewrote the wrong sub-expression "
+        "while losing a closing parenthesis. Measured after them: Compound 2021 "
+        "`Comptroller` 44/46, `Comp` 8/9, tree 408/419 operations (97.4%) with "
+        "11 unmodelled statements (from 36); Cream 2021 961/1110 operations "
+        "(86.6%, 96.9% with the three delegators excluded) and `accrueInterest`, "
+        "`transfer`, `transferFrom` model on every cToken.",
         "a statement the model cannot read still blocks the function that holds "
-        "it: tuple destructuring from an interface call "
-        "(`(bool listed, uint cf) = lens.markets(c)`, the largest remaining "
-        "bucket on Compound), an array-of-contracts local copied from a mapping "
+        "it: an array-of-contracts local copied from a mapping "
         "(`CToken[] memory assets = accountAssets[who]`, which holds `exitMarket` "
-        "and `getAssetsIn`), an unbounded loop over a caller-sized array (the "
-        "last three `Comptroller` operations), `try/catch`, and an "
-        "`sstore`-carrying assembly block. A modelled tree is a bounded "
-        "over-approximation, never a proof, and `NO_VIOLATION` still names the "
-        "constructs it did not read.",
-        "close the next construct by frequency -- tuple destructuring from an "
-        "interface call, as declared inputs with the type's own domain -- one "
+        "and `getAssetsIn`), `try/catch`, a data-dependent `while` (a binary "
+        "search), an `sstore`-carrying assembly block, and a proxy delegator "
+        "whose whole body is `delegateAndReturn()` (Cream's three delegators, "
+        "118 operations, where the logic lives in the implementation the "
+        "delegate address names -- a composition target, not a body to model). "
+        "A modelled tree is a bounded over-approximation, never a proof, and "
+        "`NO_VIOLATION` still names the constructs it did not read.",
+        "close the next construct by frequency -- an array-of-contracts local "
+        "is the largest remaining bucket, then the proxy delegator (resolve the "
+        "delegate address and compose it instead of refusing the body) -- one "
         "construct per commit, each with a guarded twin and a coverage number "
         "that moves.",
         ("tests/test_synthesize.py", "tests/test_ast_synthesis.py",
          "tests/test_model_coverage.py", "tests/test_struct_literal_argument.py",
          "tests/test_inherited_overloads.py", "tests/test_struct_ternary_local.py",
-         "docs/CLOSURE.md"),
+         "tests/test_nested_loops_and_tuple_calls.py", "docs/CLOSURE.md"),
         "a real tree's modelled share rises and no guarded twin fires; "
         "`blackheart closure coverage` reports the new construct MODELLED",
     ),
