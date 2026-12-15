@@ -112,3 +112,31 @@ def test_a_member_call_carries_its_arguments_into_the_taint():
     assert any(f["function"] == "pull" and f["unprivileged"] for f in flows)
     assert any(f["function"] == "sweep" and f["guarded"] for f in flows)
     assert not any(f["function"] == "burn" for f in flows)
+
+
+def test_access_control_modifiers_are_resolved():
+    """A modifier gate is a guard: by known name (restricted) or by an in-tree
+    body that checks msg.sender (onlyKeeper). A non-auth modifier (nonReentrant)
+    must NOT hide the flow."""
+    source = """
+contract Mods {
+    address public owner;
+    address public keeper;
+    uint256 public value;
+    uint256 private locked;
+
+    modifier restricted() { _; }
+    modifier onlyKeeper() { require(msg.sender == keeper); _; }
+    modifier nonReentrant() { require(locked == 0); locked = 1; _; locked = 0; }
+
+    function a(address n) external restricted { owner = n; }
+    function b(address n) external onlyKeeper { owner = n; }
+    function c(address n) external nonReentrant { owner = n; }
+}
+"""
+    flows = analyse_source({"Mods.sol": source}, contract_name="Mods").to_dict()["flows"]
+    def for_fn(fn):
+        return [f for f in flows if f["function"] == fn and f["sink"] == "owner"]
+    assert for_fn("a") and all(f["guarded"] for f in for_fn("a"))       # known name
+    assert for_fn("b") and all(f["guarded"] for f in for_fn("b"))       # in-tree body
+    assert for_fn("c") and any(f["unprivileged"] for f in for_fn("c"))  # not auth

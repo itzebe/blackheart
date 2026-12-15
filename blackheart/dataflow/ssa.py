@@ -32,7 +32,28 @@ _SENSITIVE_STATE = frozenset({
     "totalSupply", "debt", "collateral", "rewardRate", "reward", "rewards",
 })
 _GUARD_MODIFIERS = ("onlyowner", "onlyadmin", "onlyrole", "onlygovernance",
-                    "auth", "authorized", "requiresauth")
+                    "auth", "authorized", "requiresauth", "restricted",
+                    "onlymanager", "onlykeeper", "onlyoperator", "onlycontroller",
+                    "onlyminter", "onlygovernor", "onlytimelock", "onlyguardian",
+                    "onlyfactory", "onlyvault", "onlypool", "onlyoracle")
+#: A modifier body that performs an access check even when its name is not in
+#: the list above (a project-specific ``onlyKeeper`` with an inline
+#: ``require(msg.sender == keeper)``). Matched against the body with spaces
+#: removed and lower-cased, so it is the shape of a caller check, not a guess.
+_GUARD_BODY_TOKENS = ("msg.sender", "hasrole(", "cancall(", "_checkowner",
+                      "_checkrole", "_checkcancall", "authority")
+
+
+def _modifier_guards(name: str, bodies) -> bool:
+    """True when a modifier name (or, failing that, its in-tree body) is an
+    access control. ``bodies`` is the contract's ``(name, body)`` pairs."""
+    if name.lower().replace("_", "") in _GUARD_MODIFIERS:
+        return True
+    for mod_name, body in bodies:
+        if mod_name == name:
+            lowered = body.replace(" ", "").lower()
+            return any(tok in lowered for tok in _GUARD_BODY_TOKENS)
+    return False
 _BARE_CALL = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _TUPLE_CALL = re.compile(
     r"^\(([^)]*)\)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
@@ -258,7 +279,8 @@ class _Analyser:
         self.unsupported: list[str] = []
         self.return_taint = CLEAN
         self.guard = ""
-        self.guarded = any(m.lower().replace("_", "") in _GUARD_MODIFIERS
+        self.guarded = any(_modifier_guards(m.split("(")[0].strip(),
+                           self.contract.modifier_bodies)
                            for m in function.modifiers)
 
     def _define(self, name: str, taint: Taint, uses: Iterable[str],
