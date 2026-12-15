@@ -12,7 +12,7 @@ is there.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable
 
 #: Objective categories (from ``objectives._OBJECTIVE_CATALOG``) a construct
@@ -179,14 +179,29 @@ def profile_coverage(coverage) -> ModelGapProfile:
     return profile_gaps(coverage.gaps, functions=coverage.functions)
 
 
-def profile_tree(path: str, *, contract: str = "", limit: int = 20,
-                 resolve_deps: bool = True
-                 ) -> tuple[ModelGapProfile, tuple[str, ...]]:
-    """Profile a source tree's unmodelled constructs, bounded at ``limit``.
+@dataclass(frozen=True)
+class TreeProfile:
+    """One pass over a tree: the ledger, the functions, the registry it used."""
 
-    With ``resolve_deps`` the tree's imports are followed into ``lib/`` /
-    ``node_modules`` through the project's remappings, so an inherited guard or
-    internal call resolves from the *real* dependency instead of reading as a gap.
+    gaps: tuple[dict, ...]
+    functions: tuple = ()
+    profiled: tuple[str, ...] = ()
+    registry: dict = field(default_factory=dict)
+    dependency_gaps: tuple = ()
+    resolved_dependencies: int = 0
+
+    def profile(self) -> ModelGapProfile:
+        return profile_gaps(self.gaps, functions=self.functions,
+                            dependency_gaps=self.dependency_gaps,
+                            resolved_dependencies=self.resolved_dependencies)
+
+
+def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
+                        resolve_deps: bool = True) -> TreeProfile:
+    """The raw material behind ``profile_tree``: gaps, functions and the registry.
+
+    Kept separate so a consumer that needs the surfaces (a selector, a parameter
+    list) does not re-run the whole tree and drift from the profile.
     """
     from ..control import load_source_tree
     from .model_coverage import coverage_for_contract
@@ -226,6 +241,21 @@ def profile_tree(path: str, *, contract: str = "", limit: int = 20,
         gaps.extend(cov.gaps)
         functions.extend(cov.functions)
         profiled.append(name)
-    return profile_gaps(gaps, functions=functions,
-                        dependency_gaps=dep_gaps,
-                        resolved_dependencies=resolved_count), tuple(profiled)
+    return TreeProfile(gaps=tuple(gaps), functions=tuple(functions),
+                       profiled=tuple(profiled), registry=registry,
+                       dependency_gaps=tuple(dep_gaps),
+                       resolved_dependencies=resolved_count)
+
+
+def profile_tree(path: str, *, contract: str = "", limit: int = 20,
+                 resolve_deps: bool = True
+                 ) -> tuple[ModelGapProfile, tuple[str, ...]]:
+    """Profile a source tree's unmodelled constructs, bounded at ``limit``.
+
+    With ``resolve_deps`` the tree's imports are followed into ``lib/`` /
+    ``node_modules`` through the project's remappings, so an inherited guard or
+    internal call resolves from the *real* dependency instead of reading as a gap.
+    """
+    detail = profile_tree_detail(path, contract=contract, limit=limit,
+                                 resolve_deps=resolve_deps)
+    return detail.profile(), detail.profiled

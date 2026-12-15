@@ -5743,6 +5743,71 @@ def cmd_model_gaps(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_blindspot(args: argparse.Namespace) -> int:
+    """Fuzz the functions the source model could not read, against a control.
+
+    A skipped statement is a blind spot, not a clean result. This turns each
+    blind function into a target: the calldata comes from the function's own
+    signature and the construct that defeated the model, and the differential
+    runs at the bytecode level, where no source model is needed.
+    """
+    from .blindspot import blind_regions, run_campaign, seed_calldatas
+    from .ingest.model_gap import profile_tree_detail
+
+    detail = profile_tree_detail(args.source, contract=args.contract,
+                                 limit=args.limit)
+    regions = blind_regions(args.source, contract=args.contract,
+                            limit=args.limit, detail=detail)
+    calldatas: list[bytes] = []
+    seen: set[bytes] = set()
+    for region in regions:
+        if len(calldatas) >= args.total:
+            break
+        surface = detail.registry.get(region.contract)
+        if surface is None:
+            continue
+        for calldata in seed_calldatas(region, surface, budget=args.budget,
+                                       seed=args.seed):
+            if calldata in seen:
+                continue
+            seen.add(calldata)
+            calldatas.append(calldata)
+            if len(calldatas) >= args.total:
+                break
+
+    def read(value: str) -> bytes:
+        if not value:
+            return b""
+        if Path(value).is_file():
+            return _read_hex(value)
+        text = value[2:] if value.startswith(("0x", "0X")) else value
+        return bytes.fromhex("".join(text.split()))
+
+    try:
+        target, control = read(args.target_code), read(args.control_code)
+    except (OSError, ValueError) as exc:
+        print(f"could not read bytecode: {exc}", file=sys.stderr)
+        return 2
+    result = run_campaign(target, control, regions=regions,
+                          calldatas=calldatas)
+
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(result.verdict_line())
+        for region in regions:
+            print(f"  blind: {region.label()}  [{', '.join(region.constructs)}]")
+        for divergence in result.divergences[:5]:
+            print(f"  divergence ({divergence['kind']}): "
+                  f"{divergence['calldata']}")
+        if result.status in ("UNRESOLVED", "BLOCKED"):
+            print("next: supply --target-code and --control-code (runtime "
+                  "bytecode of the target and its patched twin); the calldata "
+                  "plan above is derived from the blind functions")
+    return {"DIVERGENCE": 0, "NO_BLIND_REGIONS": 0,
+            "NO_DIVERGENCE": 1}.get(result.status, 2)
+
+
 def cmd_interrogate(args: argparse.Namespace) -> int:
     """Derive the claims a codebase makes, then try to break each one.
 
@@ -12624,6 +12689,26 @@ def build_parser() -> argparse.ArgumentParser:
                     help="profile at most this many contracts (default 20)")
     mg.add_argument("--json", action="store_true")
     mg.set_defaults(func=cmd_model_gaps)
+
+    bs = sub.add_parser(
+        "blindspot",
+        help="fuzz the functions the source model cannot read, against a control",
+    )
+    bs.add_argument("--source", required=True, help="the source tree to target")
+    bs.add_argument("--contract", default="", help="restrict to one contract")
+    bs.add_argument("--limit", type=int, default=200,
+                    help="profile at most this many contracts (default 200)")
+    bs.add_argument("--target-code", default="",
+                    help="target runtime bytecode (hex string or file)")
+    bs.add_argument("--control-code", default="",
+                    help="guarded control runtime bytecode (hex string or file)")
+    bs.add_argument("--budget", type=int, default=64,
+                    help="calldata seeds per blind region (default 64)")
+    bs.add_argument("--total", type=int, default=512,
+                    help="cap on the whole calldata plan (default 512)")
+    bs.add_argument("--seed", type=int, default=0)
+    bs.add_argument("--json", action="store_true")
+    bs.set_defaults(func=cmd_blindspot)
 
     ing = sub.add_parser(
         "ingest",

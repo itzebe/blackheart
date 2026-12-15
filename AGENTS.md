@@ -503,7 +503,8 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `docs/RESEARCH_ENGINE.md`, `docs/MULTI_MODEL.md`, `docs/ENGINES.md`,
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
-  `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`.
+  `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
+  `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`.
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
@@ -553,8 +554,23 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   unmodelled statements (the 47 owner guards resolve to 0). One construct closed
   this pass: the **SafeERC20 library form** (`TokenUtils.safeTransferFrom(token, …)`
   -> `token.transferFrom(…)`, and the bare form the library strip leaves behind).
+  A second pass closed file-scope enums, nested `delete`, index increments and
+  argument writes, leaving four honestly unmodellable statements (two assembly
+  helpers, a parameter-array loop, one `assembly` block).
   Acceptance bars: `tests/test_model_gap.py`, `tests/test_import_resolve.py`; see
   `docs/MODEL_GAPS.md`.
+- **A blind region is a target, not a footnote.** `blackheart blindspot --source
+  PATH [--target-code CODE] [--control-code CODE]` (`blackheart/blindspot/`) turns
+  every function the model could not read into a differential target: the selector
+  comes from the function's canonical signature, the arguments from the construct
+  that defeated the model (array lengths for a loop, arbitrary words for assembly,
+  boundaries otherwise), and the same calldata runs against the target and its
+  guarded control through `evm_fuzz.differential_fuzz`. Statuses are `DIVERGENCE`
+  (a lead), `NO_DIVERGENCE` (not found within budget -- never clean), `UNRESOLVED`
+  (no control, so no oracle) and `BLOCKED` (no bytecode); without the two runtime
+  programs it prints the calldata plan and exits 2. It adds no engine and never
+  compiles on its own. Acceptance bar: `tests/test_blindspot.py`; see
+  `docs/BLINDSPOT.md`.
 - **A declaration is readable, a body is not.** Three failures on the live
   whitechain bridge all came from treating a *declaration* as unmodelled code:
   an **enum member** (`IMapper.Kind.Lock`) folds to its declaration index, so
