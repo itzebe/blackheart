@@ -527,6 +527,53 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   (`org.zeppelinos.proxy.implementation`/`.admin`) are detected. Acceptance
   bar: `tests/test_legacy_solidity.py`; see `docs/INGEST.md`,
   `docs/AST_SYNTHESIS.md`.
+- **Five statement shapes real DeFi code is written in, and one silent wrong
+  model.** A nested loop over two caller-sized arrays unrolled each `.length`
+  bound to `MAX_UNROLL`, so the inner loop cost `MAX_UNROLL ** 2` statements and
+  blew the per-function budget (Compound's `claimComp`); an array in the model
+  never holds more than `MAX_ARRAY` elements, so a `.length` bound is now capped
+  there (`_iteration_cap`) and a non-array bound keeps the full `MAX_UNROLL`.
+  Tuple destructuring from a *cast* interface call
+  (`(bool listed, uint cf) = Lens(address(x).comptroller()).markets(x)`) matched
+  the flat `_TUPLE_CALL_ASSIGN_RE`, whose optional one-paren receiver group read
+  the cast as the *method* name, so the statement became "trailing tokens": the
+  balanced `_split_tuple_call` is tried first. A postfix increment inside a
+  condition (`require(nonce == nonces[s]++, ...)`, every `delegateBySig` and
+  `permit`) is hoisted out of the expression rather than refusing the statement,
+  and a *call-bearing* path (`slots[nextSlot()]++`) is refused instead, because a
+  hoist would evaluate the index twice -- an independent reviewer caught that
+  one. A failed guard still aborts the whole operation, so the hoisted write is
+  discarded with the revert (pinned by a test).
+  A **guarded internal call used to run unconditionally**: the executor applied a
+  call's condition only to a revert-only callee and explored every other
+  conditional call both ways, which is right for an external call whose outcome
+  is unknown but *invented state changes* for an internal one whose body is
+  modelled -- the condition is now evaluated for an internal call. And a chained
+  SafeMath receiver (`(x.mul(1e18)).div(y.mul(k))`) was rewritten by a flat
+  `[^()]+` pattern that matched the *inner* `(1e18))` and lost a closing
+  parenthesis, so the interest-rate maths of every Compound fork silently
+  vanished; the receiver is now matched by balance. Measured: Compound 2021
+  `Comptroller` 44/46, tree 408/419 operations (97.4%), 11 unmodelled statements
+  (from 36); Cream 2021 961/1110 (86.6%, 96.9% excluding the three proxy
+  delegators). Acceptance bar: `tests/test_nested_loops_and_tuple_calls.py`.
+- **An array of contract references copied from state is modelled by its element type.**
+  `CToken[] memory assets = accountAssets[who]` is how every Compound fork writes
+  `exitMarket`/`getAssetsIn`; the local was refused because it is not `new T[](n)`, which
+  took the whole function down. It now binds at the model's `MAX_ARRAY` (an array in the
+  model never holds more, and the caller's list length is not in the source: a declared
+  over-approximation, like `new T[](n)` at that length), records the element type, and a
+  call on `assets[i]` resolves to the element's contract -- in the synthesiser *and* in
+  `infer_calls`, which used to see no call at all in an indexed receiver. The ledger marks
+  the edge `LINKED`, and a composed target reports `COMPLETE`. A **value** array (`uint[]`)
+  or a struct array is still refused, because modelling its elements as zeros would invent
+  values. Measured: Compound 2021 3 unmodelled statements and 192/262 functions (from 36
+  and 187). Acceptance bar: `tests/test_contract_array_local.py`.
+- **A remapping travels in `settings.remappings`, never on the solc command line.** solc
+  refuses a remapping in Standard JSON mode ("Import remappings are not accepted on the
+  command line in Standard JSON mode"), so passing it on both made every Foundry project
+  with a remapping look like a compiler failure and drop to the lexer. The remaining
+  blocker on a vendored tree is the remapping's *base path*, not the flag.
+
 - **A modelled operation fails closed.** Before an `OpModel` is accepted,
   `interpret` audits every identifier its effects, guards and call arguments
   read against the function's scope (params, locals, aliases, state names,

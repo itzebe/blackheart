@@ -655,8 +655,8 @@ def _coverage_for_contract(
                         edge, status=MODELLED, kind="getter-read",
                         reason=("read-only getter: a public state variable read "
                                 "cannot change state"))
-                elif edge.callee in receivers or _path_contract(
-                        edge.callee, contract, tree):
+                elif (edge.callee in receivers or edge.callee in tree
+                      or _path_contract(edge.callee, contract, tree)):
                     # The declared type names a contract in this tree: a single
                     # contract cannot move its state, but the composition can, so
                     # the edge is resolvable and says which contract resolves it.
@@ -664,6 +664,7 @@ def _coverage_for_contract(
                     # ``proposals[i].splitData[0].newDAO`` is a ``DAO`` even
                     # though the receiver is not a bare state variable.
                     linked_name = (receivers[edge.callee] if edge.callee in receivers
+                                   else edge.callee if edge.callee in tree
                                    else _path_contract(edge.callee, contract, tree))
                     edge = replace(
                         edge, status=LINKED, kind="link", callee=linked_name,

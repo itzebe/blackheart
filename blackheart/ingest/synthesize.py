@@ -1113,6 +1113,72 @@ _CALL_ASSIGN_LVALUE_RE = re.compile(
     r"(?:\.(?P<member>[A-Za-z_]\w*))?\s*=\s*"
     r"(?P<receiver>" + _RECEIVER_PAT + r")(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
     r"\s*(?:\{[^{}]*\})?\s*\((?P<args>.*)\)$", re.S)
+def _split_tuple_call(stmt: str) -> Optional[tuple[str, str, str, str, str]]:
+    """``(a, b) = Cast(x).method(args)`` with a nested-paren receiver.
+
+    ``_TUPLE_CALL_ASSIGN_RE`` allows one *flat* paren group after the receiver, so
+    ``ComptrollerLensInterface(address(cToken.comptroller)).markets(...)`` -- the
+    Compound lens call, and the shape of every ``IX(addr).view()`` in DeFi --
+    matched nothing and the statement became a gap. The receiver is split from
+    the method by balanced parentheses instead: the last ``(...)`` is the
+    argument list, the identifier before it is the method, and everything to its
+    left is the receiver, however deeply nested.
+    """
+    text = stmt.strip()
+    if not text.startswith("("):
+        return None
+    depth, close = 0, -1
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                close = index
+                break
+    if close < 0:
+        return None
+    targets_text = text[1:close]
+    if "(" in targets_text or ")" in targets_text:
+        return None
+    rest = text[close + 1:].lstrip()
+    if not rest.startswith("="):
+        return None
+    call_text = rest[1:].strip()
+    if not call_text.endswith(")"):
+        return None
+    depth = 0
+    for index in range(len(call_text) - 1, -1, -1):
+        if call_text[index] == ")":
+            depth += 1
+        elif call_text[index] == "(":
+            depth -= 1
+            if depth == 0:
+                start = index
+                break
+    else:
+        return None
+    args_text = call_text[start + 1:-1]
+    head = call_text[:start].rstrip()
+    opts = ""
+    if head.endswith("}"):
+        depth = 0
+        for index in range(len(head) - 1, -1, -1):
+            if head[index] == "}":
+                depth += 1
+            elif head[index] == "{":
+                depth -= 1
+                if depth == 0:
+                    opts = head[index:]
+                    head = head[:index].rstrip()
+                    break
+    match = re.match(r"^(?P<receiver>.+)\.(?P<op>[A-Za-z_]\w*)$", head, re.S)
+    if match is None:
+        return None
+    return (targets_text, match.group("receiver"), match.group("op"), opts,
+            args_text)
+
+
 _TUPLE_CALL_ASSIGN_RE = re.compile(
     r"^\(([^()]*)\)\s*=\s*(?:(" + _RECEIVER_PAT + r")(?:\([^()]*\))?\.)?"
     r"([A-Za-z_]\w*)\s*(\{[^{}]*\})?\s*\((.*)\)$", re.S)
@@ -2538,6 +2604,102 @@ def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
     return True
 
 
+def _parse_with_hoisted_increments(
+        stmt: str, increments: tuple[tuple[str, str], ...],
+        condition: Optional[tuple], guards: list[tuple], guard_text: list[str],
+        effects: list[_Effect], calls: list[_Call],
+        ordered: list[_Effect | _Call], unmodelled: list[str], original: str,
+        **kwargs) -> bool:
+    """Parse a statement whose postfix increments were lifted out of it.
+
+    The statement is parsed into its own lists so the increments land *after*
+    everything it emits; on failure the whole statement is the gap, exactly as
+    before, and a half-parsed condition never leaks a guard.
+    """
+    local_effects: list[_Effect] = []
+    local_calls: list[_Call] = []
+    local_ordered: list[_Effect | _Call] = []
+    local_guards: list[tuple] = []
+    local_guard_text: list[str] = []
+    local_unmodelled: list[str] = []
+    if not _parse_simple(
+            stmt, condition, local_guards, local_guard_text, local_effects,
+            local_calls, local_ordered, local_unmodelled, **kwargs):
+        unmodelled.append(original)
+        return False
+    for path, op in increments:
+        compound = f"{path} {'+=' if op == '++' else '-='} 1"
+        if not _parse_assignment(
+                compound, condition, local_effects, local_ordered,
+                local_unmodelled,
+                opaques=kwargs.get("opaques"),
+                state_names=kwargs.get("state_names"),
+                wrapping=kwargs.get("wrapping"), structs=kwargs.get("structs")):
+            # A statement that is a gap must not move state: the caller's lists
+            # are extended only once every part of it parsed.
+            unmodelled.append(original)
+            return False
+    guards.extend(local_guards)
+    guard_text.extend(local_guard_text)
+    effects.extend(local_effects)
+    calls.extend(local_calls)
+    ordered.extend(local_ordered)
+    return True
+
+
+#: A postfix increment on an lvalue path: ``nonces[signatory]++``.
+_POSTFIX_PATH_RE = re.compile(
+    r"([A-Za-z_]\w*(?:\[[^\[\]]*\]|\.[A-Za-z_]\w*)*)\s*(\+\+|--)")
+
+
+def _inside_string(text: str, position: int) -> bool:
+    """Whether ``position`` sits inside a string literal (quote count is odd)."""
+    quotes = 0
+    index = 0
+    while index < position:
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] in "\"'":
+            quotes += 1
+        index += 1
+    return quotes % 2 == 1
+
+
+def _hoist_postfix(text: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """``require(x == nonces[s]++, "m")`` -> the statement plus the increment.
+
+    A postfix increment reads the old value and writes the new one, so it is not
+    a pure expression the parser can evaluate; leaving it in place made the whole
+    statement a gap. It is stripped and re-emitted after the statement as
+    ``path += 1`` -- a failed ``require`` reverts the whole call, so the two
+    orders are observationally identical, and the nonce the statement advanced is
+    never lost. Compound's ``delegateBySig`` and every EIP-2612 ``permit`` are
+    written this way, so this is the signature-replay surface.
+    """
+    increments: list[tuple[str, str]] = []
+    out = text
+    while True:
+        found = None
+        for candidate in _POSTFIX_PATH_RE.finditer(out):
+            if _inside_string(out, candidate.start()):
+                continue
+            if "(" in candidate.group(1):
+                # ``arr[indexOf(x)]++``: the index expression is evaluated once
+                # in Solidity and twice by a hoist, and a second evaluation can
+                # read state the statement itself changed. The path is not
+                # side-effect free, so the statement stays a gap instead.
+                continue
+            found = candidate
+            break
+        if found is None:
+            break
+        path, op = found.group(1), found.group(2)
+        increments.append((path, op))
+        out = out[:found.start()] + path + out[found.end():]
+    return out, tuple(increments)
+
+
 def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
@@ -2567,6 +2729,17 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         # rule only names a simple identifier.
         op = "+=" if stmt.endswith("++") else "-="
         stmt = f"{stmt[:-2].rstrip()} {op} 1"
+    if not stmt.startswith(("for", "while", "do")):
+        hoisted, increments = _hoist_postfix(stmt)
+        if increments:
+            return _parse_with_hoisted_increments(
+                hoisted, increments, condition, guards, guard_text, effects,
+                calls, ordered, unmodelled, stmt,
+                allow_guard=allow_guard, allow_locals=allow_locals,
+                opaques=opaques, structs=structs, local_types=local_types,
+                aliases=aliases, state_names=state_names,
+                internal_names=internal_names,
+                bare_call_names=bare_call_names, wrapping=wrapping)
     if not stmt or stmt.startswith(_IGNORED) or stmt == "_":
         return False
     m = _SUPER_CALL_RE.match(stmt)
@@ -2685,8 +2858,26 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             new_match = re.match(r"^new\s+[\w.]+\s*\[\s*\]\s*\((.*)\)$",
                                  (value_text or "").strip(), re.S)
             if new_match is None:
-                # An array local not initialised with ``new T[](n)`` (an alias or
-                # a copy) is left unmodelled rather than guessed.
+                element = declared[:-2].strip()
+                if _binds_a_contract_array(element, value_text, state_names,
+                                           aliases, structs):
+                    # ``CToken[] memory assets = accountAssets[who]``: the
+                    # element *type* is what a call on ``assets[i]`` resolves,
+                    # and the caller's list length is not in the source, so the
+                    # array is modelled at the model's own bound (``MAX_ARRAY``)
+                    # -- a declared over-approximation, exactly like
+                    # ``new T[](n)`` at that length.
+                    if local_types is not None:
+                        local_types[name] = element
+                    effect = _Effect("assign", name, None,
+                                     ("newarray", ("num", MAX_ARRAY)),
+                                     condition, local=True)
+                    effects.append(effect)
+                    ordered.append(effect)
+                    return False
+                # Any other array local (an alias or a copy of a value array) is
+                # left unmodelled rather than guessed: modelling ``uint[]``
+                # elements as zeros would invent values.
                 unmodelled.append(stmt)
                 return False
             length_text = new_match.group(1).strip() or "0"
@@ -3175,7 +3366,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             part.strip().rsplit(None, 1)[0]
             if len(part.strip().split()) > 1 else ""
             for part in pairs)
-        receiver, receiver_expr = _receiver_parts(m.group("receiver"))
+        receiver, receiver_expr = _receiver_parts(m.group("receiver"), local_types)
         if not receiver and receiver_expr is None:
             unmodelled.append(stmt)
             return False
@@ -3206,9 +3397,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         calls.append(call)
         ordered.append(call)
         return True
-    m = _TUPLE_CALL_ASSIGN_RE.match(stmt)
-    if m:
-        targets_text, receiver, op, opts, args_text = m.groups()
+    # The balanced splitter is tried first: the regex's optional flat paren
+    # group silently mis-parses a nested cast as the *method*, which turned
+    # ``(bool l, uint cf) = Lens(address(x).comptroller()).markets(y)`` into
+    # "trailing tokens" and dropped the whole statement.
+    groups = _split_tuple_call(stmt)
+    if groups is None:
+        m = _TUPLE_CALL_ASSIGN_RE.match(stmt)
+        groups = m.groups() if m is not None else None
+    if groups:
+        targets_text, receiver, op, opts, args_text = groups
         receiver = receiver or ""
         # ``(bool ok, bytes memory data) = x.call(...)`` declares its targets.
         # The name is the last token; the type adds nothing the model needs.
@@ -3422,8 +3620,14 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             unmodelled.append(stmt)
             return False
         # A path receiver (``slots[i].target``) is resolved through the declared
-        # types later, so the text is kept as it stands.
-        receiver_expr = None
+        # types later, so the text is kept as it stands. An element of a *typed*
+        # array local (``assets[i].f()``) names its element's contract, so the
+        # receiver is that type and the callee is a resolvable edge.
+        typed, typed_expr = _receiver_parts(receiver, local_types)
+        if typed and typed != receiver:
+            receiver, receiver_expr = typed, typed_expr
+        else:
+            receiver_expr = None
         try:
             args = tuple(_parse_arg(arg, opaques, structs=structs) for arg in _split_args(args_text))
             value = _call_value(opts)
@@ -4295,14 +4499,52 @@ def _spend_ether(call: "_Call", state: dict, actor: str, params: dict,
     return True
 
 
-def _receiver_parts(text: str) -> tuple[str, Optional[tuple]]:
+def _binds_a_contract_array(element: str, value_text: Optional[str],
+                            state_names: Optional[frozenset],
+                            aliases: Optional[dict[str, str]],
+                            structs: Optional[dict] = None) -> bool:
+    """Whether ``T[] memory x = <state>`` names an array of *contract* references.
+
+    The elements of a reference array are only ever used as call receivers, and
+    the receiver's declared *type* is what names the code that runs, so binding
+    the array loses nothing. A value array (``uint[]``, ``address[]``) or a
+    struct array is refused: modelling its elements as zeros would invent values.
+    """
+    if not re.fullmatch(r"(?:I[A-Z]\w*|[A-Z]\w*(?:\.[A-Z]\w*)*)", element or ""):
+        return False
+    if structs and element in structs:
+        return False
+    text = (value_text or "").strip()
+    root = re.match(r"[A-Za-z_$]\w*", text)
+    if root is None:
+        return False
+    base = root.group(0)
+    if aliases and base in aliases:
+        return True
+    return bool(state_names and base in state_names)
+
+
+def _receiver_parts(text: str,
+                    local_types: Optional[dict[str, str]] = None
+                    ) -> tuple[str, Optional[tuple]]:
     """A call receiver: a name the model resolves, or an expression it evaluates.
 
     ``targets[i].call(...)`` has no fixed callee -- the address is an element of
     a caller-controlled array. Resolving it at the call (from the frame, through
     the array model) is exact; refusing the statement hid every batch loop, and
     reading the text as a contract name invented one.
+
+    ``assets[i].f()`` is the other case: an element of a *typed* array local. Its
+    address is not the actor's to choose, and the element type is what names the
+    code, so the receiver is that type -- the same rule a cast receiver follows.
     """
+    indexed = re.fullmatch(r"([A-Za-z_]\w*)\s*\[[^\]]*\]", text.strip())
+    if indexed is not None:
+        typ = (local_types or {}).get(indexed.group(1), "")
+        # A value array's element is a value the frame holds, not a type; only a
+        # declared reference type names the code the element runs.
+        if typ and not typ.endswith("[]") and not _PRIMITIVE_TYPE_RE.match(typ):
+            return typ, None
     normal = _normalise_receiver(text)
     if normal:
         return normal, None
@@ -4507,6 +4749,26 @@ def _strip_increment(body: str, var: str) -> str:
     return body
 
 
+def _iteration_cap(bound_text: Optional[str],
+                   safe_bounds: frozenset[str]) -> int:
+    """How many guarded iterations a dynamic loop needs to be exact.
+
+    An array in the model never holds more than ``MAX_ARRAY`` elements, so
+    ``if (k < arr.length)`` is dead for ``k >= MAX_ARRAY``: unrolling a
+    ``.length`` bound further is not more precise, only bigger. A nested loop
+    cost ``MAX_UNROLL ** 2`` statements and blew the per-function loop budget,
+    which is why Compound's ``claimComp`` (an outer loop over markets, an inner
+    loop over holders) kept both loops unmodelled and every operation calling it
+    with them. A bound that is *not* an array length can be any value a caller
+    supplies, so it keeps the full ``MAX_UNROLL``.
+    """
+    if bound_text is None:
+        return MAX_UNROLL
+    if bound_text.endswith(".length"):
+        return MAX_ARRAY
+    return MAX_UNROLL
+
+
 def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
             notes: Optional[list[str]] = None) -> tuple[str, bool]:
     """Unroll a bounded ``for`` loop, or leave it for ``interpret`` to report.
@@ -4592,8 +4854,9 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
                 body = body[:start] + " ".join(iterations) + body[end:]
                 changed = True
                 continue
+            cap = _iteration_cap(init_text, safe_bounds)
             chunks = []
-            for k in range(MAX_UNROLL):
+            for k in range(cap):
                 index = f"({init_text}) - {k}"
                 chunk = _rewrite_continue(_subst_loop_expr(inner.strip(), var, index))
                 if chunk is None:
@@ -4621,8 +4884,9 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
             body = body[:start] + " ".join(iterations) + body[end:]
             changed = True
             continue
+        cap = _iteration_cap(bound_text, safe_bounds)
         chunks = []
-        for k in range(MAX_UNROLL):
+        for k in range(cap):
             chunk = _rewrite_continue(_subst_loop_var(inner.strip(), var, k))
             if chunk is None:
                 return body, changed
@@ -4630,7 +4894,7 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
         if (notes is not None and not bound_text.endswith(".length")
                 and bound_text not in safe_bounds):
             notes.append(
-                f"loop bound `{bound_text}` is unrolled to at most {MAX_UNROLL} "
+                f"loop bound `{bound_text}` is unrolled to at most {cap} "
                 "guarded iterations: a longer loop is under-approximated, not proved")
         body = body[:start] + " ".join(chunks) + body[end:]
         changed = True
@@ -4722,10 +4986,6 @@ def _find_do_while(body: str) -> Optional[tuple[int, int, str, str]]:
             body[open_at + 1:close_brace])
 
 
-_EXTENSION_CALL_RE = re.compile(
-    r"\(\s*(?P<inner>[^()]+?)\s*\)\s*\.\s*(?P<name>[A-Za-z_]\w*)\s*\(")
-
-
 def _library_owner(libraries: dict, name: str,
                    preferred: frozenset = frozenset()) -> Optional[ContractSurface]:
     """The one library that defines ``name`` (no body-less declaration).
@@ -4814,50 +5074,72 @@ def _rewrite_parenthesised_extension(body: str, libraries: dict,
                                      types: Optional[dict],
                                      own_names: frozenset = frozenset(),
                                      preferred: frozenset = frozenset()) -> str:
-    out, cursor = [], 0
-    while True:
-        match = _EXTENSION_CALL_RE.search(body, cursor)
-        if match is None:
+    """``(a - b).to18(d)`` -> ``to18((a - b), d)``, receiver matched by balance.
+
+    The receiver is found by matching its own parenthesis rather than by a flat
+    ``[^()]+`` pattern. The flat pattern could only see a receiver with no
+    nested call, so a chained SafeMath expression --
+    ``(x.mul(1e18)).div(y.mul(k))``, the interest-rate maths of every Compound
+    fork -- either stayed unresolved or, worse, matched the *inner*
+    ``(1e18))`` and rewrote the wrong sub-expression.
+    """
+    if not libraries:
+        return body
+    out: list[str] = []
+    index, size = 0, len(body)
+    while index < size:
+        if body[index] != "(":
+            out.append(body[index])
+            index += 1
+            continue
+        close = _match_paren(body, index)
+        if close < 0 or close >= size:
+            out.append(body[index:])
             break
-        if match.start() > 0 and (body[match.start() - 1].isalnum()
-                                  or body[match.start() - 1] == "_"):
+        match = re.match(r"\s*\.\s*([A-Za-z_]\w*)\s*\(",
+                         body[close + 1:])
+        if match is None:
+            out.append(body[index])
+            index += 1
+            continue
+        if index > 0 and (body[index - 1].isalnum() or body[index - 1] == "_"):
             # ``IERC20Metadata(token).decimals()``: the parenthesis belongs to a
             # cast, so the receiver is a type, not a value expression.
-            out.append(body[cursor:match.end()])
-            cursor = match.end()
+            out.append(body[index])
+            index += 1
             continue
-        owner = (_library_owner(libraries, match.group("name"), preferred)
-                 if match.group("name") not in _NATIVE_MEMBERS else None)
-        close = _match_paren(body, match.end() - 1)
-        if close < 0:
-            out.append(body[cursor:match.end()])
-            cursor = match.end()
+        name = match.group(1)
+        inner = body[index + 1:close].strip()
+        if not inner or name in _NATIVE_MEMBERS:
+            out.append(body[index])
+            index += 1
             continue
-        args = body[match.end():close].strip()
-        call_args = [f"({match.group('inner')})"] + (
-            list(_split_args(args)) if args else [])
+        arg_open = close + match.end()
+        arg_close = _match_paren(body, arg_open)
+        if arg_close <= arg_open:
+            out.append(body[index])
+            index += 1
+            continue
+        args = body[arg_open + 1:arg_close].strip()
+        owner = _library_owner(libraries, name, preferred)
+        call_args = [f"({inner})"] + (list(_split_args(args)) if args else [])
         if owner is None:
             # A method on a *value expression* has no other meaning, so the
             # bare helper call is the honest spelling: unresolved if the tree
             # cannot pick the library, merged if it can.
-            helper = (None if match.group("name") in own_names
-                      else match.group("name"))
+            helper = None if name in own_names else name
         else:
-            helper = _helper_call_name(owner, match.group("name"), call_args,
-                                       types)
+            helper = _helper_call_name(owner, name, call_args, types)
         if helper is None:
-            out.append(body[cursor:match.end()])
-            cursor = match.end()
+            out.append(body[index])
+            index += 1
             continue
         # A library's internal function is *inlined* at the call site, so the
         # model sees a bare helper call -- exactly what ``using Lib for T``
         # means -- and ``_merge_library_helpers`` supplies the body.
-        call = f"{helper}(({match.group('inner')})"
-        call += f", {args})" if args else ")"
-        out.append(body[cursor:match.start()])
-        out.append(call)
-        cursor = close + 1
-    out.append(body[cursor:])
+        out.append(f"{helper}(({inner})")
+        out.append(f", {args})" if args else ")")
+        index = arg_close + 1
     return "".join(out)
 
 
@@ -6163,6 +6445,25 @@ class SynthesizedTarget(Target, PureState):
                     # success path too. Only a revert-only callee is gated here:
                     # any other conditional call stays an over-approximation
                     # (its effect is explored whether or not the branch runs).
+                    try:
+                        passed = bool(_eval(item.condition, candidate, actor,
+                                            params, ctx))
+                    except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                        return fail()
+                    self._record_branch(model.name, index, passed)
+                    if not passed:
+                        continue
+                if (isinstance(item, _Call) and item.condition is not None
+                        and item.receiver in ("", "super")
+                        and not item.branch_value
+                        and not self._is_conditional_revert(item)):
+                    # An *internal* call's body is modelled, so its branch is
+                    # exact: evaluate the condition and skip the callee when it
+                    # is false. The over-approximation above exists because an
+                    # external call's outcome is unknown; applying it here
+                    # executed a guarded helper unconditionally and invented
+                    # state changes (a loop body's ``if (i < n)`` credit landed
+                    # even when the guard was false).
                     try:
                         passed = bool(_eval(item.condition, candidate, actor,
                                             params, ctx))

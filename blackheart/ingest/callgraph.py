@@ -35,8 +35,32 @@ from .synthesize import _strip_comments, normalise_safe_erc20_positional
 _CAST_ARGS = r"(?:\([^();{}]*\)|[^();{}])*"
 _RECEIVER_CALL = re.compile(
     r"(?<!\bmsg\.)(?<!\btx\.)(?<!\bblock\.)"
-    rf"\b([A-Za-z_]\w*)\s*(\({_CAST_ARGS}\))?\s*\.\s*([A-Za-z_]\w*)"
+    rf"\b([A-Za-z_]\w*)\s*(?:\[[^\[\]]{{0,120}}\])?\s*(\({_CAST_ARGS}\))?"
+    r"\s*\.\s*([A-Za-z_]\w*)"
     r"\s*(?:\{[^}]*\})?\s*\(")
+#: ``CToken[] memory assets = accountAssets[who]``: a typed array local whose
+#: element is the contract a call on ``assets[i]`` runs.
+_ARRAY_LOCAL_DECL = re.compile(
+    r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\[\s*\]\s*"
+    r"(?:memory|storage|calldata)\s+([A-Za-z_]\w*)\s*=")
+
+
+def _array_local_element(body: str, name: str, contracts: Mapping[str, "ContractSurface"]) -> str:
+    """The contract an array local's elements run, if the source declares one.
+
+    ``assets[i].f()`` names no fixed callee in its text; the element type does.
+    A value array (``uint[]``) or a type the tree does not carry returns "" so
+    the call keeps today's behaviour -- no invented edge.
+    """
+    for match in _ARRAY_LOCAL_DECL.finditer(body or ""):
+        if match.group(2) != name:
+            continue
+        element = _bare_type(match.group(1))
+        if (element in contracts
+                or any(element in (surface.bases or ()) for surface in contracts.values())):
+            return element
+        return ""
+    return ""
 #: A statement keyword is never a receiver. Without this the greedy argument
 #: group read ``require(IERC165(value_).supportsInterface(...))`` as a call on a
 #: contract named ``require(IERC165(value_)`` -- a gap invented by the parser,
@@ -393,6 +417,18 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                         continue
                     if receiver in _LOW_LEVEL_MEMBERS:
                         continue
+                    if "[" in match.group(0).split(".", 1)[0]:
+                        # ``assets[i].f()``: the element type names the code.
+                        # An untyped array keeps today's behaviour (no edge)
+                        # rather than inventing a callee from the method name.
+                        element = (_array_local_element(func.body, match.group(1),
+                                                        contracts)
+                                   or _element_type((scoped or {}).get(match.group(1), "")))
+                        if not element or not (element in contracts
+                                               or any(element in (surface.bases or ())
+                                                      for surface in contracts.values())):
+                            continue
+                        receiver = element
                     # ``x.send(v)`` and ``payable(x).transfer(v)`` move ether:
                     # no callee code runs, and the model implements the payment.
                     # ``x.value(v)``/``x.gas(g)`` are call options on the call
