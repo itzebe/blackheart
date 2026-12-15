@@ -112,6 +112,9 @@ def _fixture_command(fn):
 def cmd_siblings(args: argparse.Namespace) -> int:
     from blackheart.ingest.guard_asymmetry import scan_tree, scan_vyper_tree
 
+    if not os.path.exists(args.root):
+        print(f"siblings: {args.root} does not exist", file=sys.stderr)
+        return 2
     leads = scan_tree(args.root) + scan_vyper_tree(args.root)
     if args.json:
         print(json.dumps({"root": args.root, "leads": [lead.to_dict() for lead in leads]},
@@ -4918,6 +4921,9 @@ def cmd_scan(args: argparse.Namespace) -> int:
     """
     from .scan import scan_tree
 
+    if not os.path.exists(args.target):
+        print(f"scan: {args.target} does not exist", file=sys.stderr)
+        return 2
     report = scan_tree(
         args.target,
         languages=args.language or None,
@@ -4925,6 +4931,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
         checkpoint=args.checkpoint,
         resume=args.resume,
     )
+    if not report.scanned_languages and not report.coverage:
+        # Nothing was opened: an empty tree is not a clean tree.
+        print("scan: nothing to scan -- no source file for a rule pack "
+              "(this is not a clean result)", file=sys.stderr)
+        return 2
     if args.sarif:
         from .scan.sarif import to_sarif
 

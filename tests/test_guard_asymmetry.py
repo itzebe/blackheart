@@ -289,3 +289,9 @@ def test_a_mapping_membership_guard_counts():
     assert len(leads) == 1
     assert leads[0].unguarded == ("forcePending",)
     assert leads[0].guarded == ("setPending",)
+
+
+def test_a_missing_path_is_refused(tmp_path):
+    from blackheart.cli import main
+
+    assert main(["siblings", str(tmp_path / "gone")]) == 2

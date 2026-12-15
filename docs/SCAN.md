@@ -128,6 +128,17 @@ state?") asked of both languages, gated by the same body check. Measured:
 `WETH.withdraw`), 38 across the deliberately vulnerable `harnesses/` corpus, 1 in
 crvUSD's four Solidity files -- and a `nonReentrant` twin is silent.
 
+Two precision rules keep the Solidity lead honest, and both are measured. The
+body must call out **and then write**: a checks-effects-interactions function
+(state written before the call) is the safe pattern and is not a lead. And a
+function carrying an access modifier (`onlyOwner`, `onlyRole`, `onlyBridge`,
+`initializer`) is not reachable by the unprivileged attacker the rule asks
+about, so it is not a lead either. The trade-off is named: a modifier spelled
+`only*` that gates a *state condition* rather than an actor
+(`onlyWhenPaused`) reads as access control and is a declared false negative --
+`blackheart siblings` still reports the access-control shape separately, and a
+`nonReentrant` twin stays silent either way.
+
 ## Honesty
 
 - A flag is a lead; a clean scan is not a proof of safety.

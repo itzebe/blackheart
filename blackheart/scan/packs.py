@@ -196,18 +196,35 @@ _SOLIDITY: tuple[ScanRule, ...] = (
        question="Can I call this callback directly, without taking a loan?"),
     _r("sol-call-out-no-guard", "callback-reentrancy", "medium", ("Solidity",),
        r"\b(?:external|public)\b(?=[^;\n]*$)",
-       guard=r"nonReentrant|ReentrancyGuard|_status\b|_entered\b|_locked\b|mutex|\bview\b|\bpure\b",
+       # A reentrancy guard, a read-only function, or an access modifier: a
+       # function only an owner/role/bridge can call is not reachable by the
+       # unprivileged attacker this rule asks about. The trade-off is named in
+       # docs/SCAN.md: a modifier named ``only*`` that gates a *state condition*
+       # (``onlyWhenPaused``) is a declared false negative.
+       guard=(r"nonReentrant|ReentrancyGuard|_status\b|_entered\b|_locked\b|mutex"
+              r"|\bview\b|\bpure\b|\bonly[A-Z]\w*|\binitializer\b|\breinitializer\b"),
        guard_lines=2,
-       # A header says nothing about whether the function hands control to a
-       # callee; the body must actually call out. The counterpart of
-       # ``vy-missing-nonreentrant``, so the same question is asked of both
-       # languages instead of only Vyper.
-       body_requires=(r"\.\s*(?:call|delegatecall|staticcall|send|transfer)\s*[\{(]"
-                      r"|\b(?!(?:abi|msg|block|tx|type|super|address|payable|"
-                      r"string|bytes|uint\d*|int\d*|bool)\b\.)"
-                      r"[A-Za-z_]\w*\.[A-Za-z_]\w*\s*\("),
-       rationale="An external function that calls out without a reentrancy guard can be re-entered before state settles.",
-       question="Can the callee re-enter this function and observe stale state?"),
+       # The header says nothing about whether the function hands control to a
+       # callee *and then* keeps writing, which is the shape a re-entrant callee
+       # exploits. The body must call out and a write must follow the call --
+       # checks-effects-interactions is the safe pattern and is not a lead.
+       body_requires=(
+           r"(?:\.\s*(?:call|delegatecall|staticcall|send|transfer|transferFrom)\s*[\{(]"
+           r"|\b(?!(?:abi|msg|block|tx|type|super|address|payable|"
+           r"string|bytes|uint\d*|int\d*|bool)\b\.)"
+           r"[A-Za-z_]\w*\.[A-Za-z_]\w*\s*\()"
+           r"[\s\S]*?"
+           r"(?:[;{}\s](?:self\.)?[A-Za-z_]\w*(?:\s*\[[^\]]*\])?\s*"
+           r"(?:\+|-|\*|/|\||&|<<|>>)?=(?!=)"
+           r"|(?:\+\+|--)\s*(?:self\.)?[A-Za-z_]\w*"
+           r"|\b(?:self\.)?[A-Za-z_]\w*(?:\s*\[[^\]]*\])?\s*(?:\+\+|--)"
+           r"|\bdelete\s+"
+           r"|\.(?:push|pop)\s*\("
+           r"|\b_?(?:mint|burn|set|update|write|store|credit|debit|transferOwnership)"
+           r"[A-Za-z_]*\s*\()"
+       ),
+       rationale="An external function that calls out and keeps writing state without a reentrancy guard can be re-entered between the call and the write.",
+       question="Can the callee re-enter this function and observe or corrupt the state it has not finished writing?"),
     _r("sol-call-value-no-guard", "callback-reentrancy", "high", ("Solidity",),
        r"\.call\s*\{\s*value\s*:",
        guard=r"nonReentrant|ReentrancyGuard",

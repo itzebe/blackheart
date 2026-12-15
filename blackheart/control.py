@@ -87,18 +87,22 @@ _HARNESS_DIRS = frozenset({
 _BUILD_DIRS = frozenset({"out", "lib", "cache", "node_modules", ".git"})
 
 
-def load_source_tree(root: str | Path, *, include_tests: bool = False) -> dict[str, str]:
-    """Read every ``.sol`` file under ``root``, keyed by relative path.
+def load_source_tree(root: str | Path, *, include_tests: bool = False,
+                     suffixes: tuple[str, ...] = (".sol",)) -> dict[str, str]:
+    """Read every source file under ``root``, keyed by relative path.
 
     Build output and vendored dependencies are skipped, and so are harness
     trees unless ``include_tests`` asks for them: the paths are relative to
     ``root``, so pointing the tool at a test directory still reads it.
+    ``suffixes`` defaults to Solidity; a caller that also reads Vyper asks for
+    ``(".sol", ".vy")`` explicitly, so no Solidity-only consumer changes shape.
     """
     base = Path(root)
     if not base.exists():
         return {}
     files: dict[str, str] = {}
-    for path in sorted(base.rglob("*.sol")):
+    found = [path for suffix in suffixes for path in base.rglob(f"*{suffix}")]
+    for path in sorted(found):
         if not path.is_file():
             continue
         relative = path.relative_to(base)

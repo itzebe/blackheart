@@ -330,14 +330,52 @@ def test_the_nonreentrant_rule_needs_an_outbound_call():
     assert [f.function for f in fired] == ["caller"]
 
 
-def test_a_call_out_without_a_reentrancy_guard_is_a_lead():
-    vuln = ('contract C {\n    function f(address t) external {\n'
-            '        t.call("");\n    }\n}\n')
-    guarded = ('contract C {\n    function f(address t) external nonReentrant {\n'
-               '        t.call("");\n    }\n}\n')
+def test_a_call_out_then_a_write_without_a_reentrancy_guard_is_a_lead():
+    vuln = ('contract C {\n    mapping(address => uint256) balance;\n'
+            '    function f(address t) external {\n'
+            '        t.call("");\n        balance[msg.sender] = 0;\n    }\n}\n')
+    guarded = ('contract C {\n    mapping(address => uint256) balance;\n'
+               '    function f(address t) external nonReentrant {\n'
+               '        t.call("");\n        balance[msg.sender] = 0;\n    }\n}\n')
     assert any(f.rule == "sol-call-out-no-guard" for f in scan_text(vuln, "C.sol", "Solidity"))
     assert not any(f.rule == "sol-call-out-no-guard"
                    for f in scan_text(guarded, "C.sol", "Solidity"))
+
+
+def test_an_access_modifier_is_not_a_reentrancy_lead():
+    # The rule asks what an *unprivileged* attacker can do. A function only the
+    # owner (or a role, or the bridge) can call is not reachable by that actor,
+    # so it is not a lead. ``onlyWhenPaused`` is the named false negative.
+    guarded = ('contract C {\n    address public owner;\n    mapping(address => uint256) balance;\n'
+               '    function f(address t) external onlyOwner {\n'
+               '        t.call("");\n        balance[msg.sender] = 0;\n    }\n}\n')
+    assert not any(f.rule == "sol-call-out-no-guard"
+                   for f in scan_text(guarded, "C.sol", "Solidity"))
+
+
+def test_checks_effects_interactions_is_not_a_reentrancy_lead():
+    # The write happens before the call, so a re-entrant callee sees finished
+    # state: the safe pattern, and not a lead. A write *after* the call is.
+    cei = ('contract C {\n    mapping(address => uint256) balance;\n'
+           '    function f(address t) external {\n'
+           '        balance[msg.sender] = 0;\n        t.call("");\n    }\n}\n')
+    after = ('contract C {\n    mapping(address => uint256) balance;\n'
+             '    function f(address t) external {\n'
+             '        t.call("");\n        balance[msg.sender] -= 1;\n    }\n}\n')
+    assert not any(f.rule == "sol-call-out-no-guard" for f in scan_text(cei, "C.sol", "Solidity"))
+    assert any(f.rule == "sol-call-out-no-guard" for f in scan_text(after, "C.sol", "Solidity"))
+
+
+def test_a_missing_scan_path_is_refused_not_reported_clean(tmp_path):
+    from blackheart.cli import main
+
+    assert main(["scan", str(tmp_path / "gone")]) == 2
+
+
+def test_an_empty_tree_is_not_a_clean_scan(tmp_path):
+    from blackheart.cli import main
+
+    assert main(["scan", str(tmp_path)]) == 2
 
 
 def test_a_view_and_a_plain_getter_are_not_reentrancy_leads():
