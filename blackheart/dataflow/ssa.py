@@ -256,8 +256,10 @@ class _Summary:
 
 class _Analyser:
     def __init__(self, contract: ContractSurface, function: FunctionSurface,
-                 param_taint: dict[str, Taint], state_taint: dict[str, Taint]):
+                 param_taint: dict[str, Taint], state_taint: dict[str, Taint],
+                 guarded_names: frozenset[str] = frozenset()):
         self.contract, self.function = contract, function
+        self.guarded_names = guarded_names
         self.state = dict(state_taint)
         self.sources = {
             "msg.sender": "msg.sender", "msg.value": "msg.value",
@@ -329,6 +331,11 @@ class _Analyser:
                            "function": self.function.name, "line": line,
                            "args": [_render(a) for a in args],
                            "arg_taint": arg_taint.label()})
+        # A call to an internal helper that is itself guarded gates this
+        # function too: `close` calls `_requireReceiptOwner`, whose body reverts
+        # for a stranger, so `close` is not an unprivileged entry point.
+        if not receiver and op in self.guarded_names:
+            self.guarded = True
         if op in _CALL_SINKS:
             self._flow(arg_taint, target, _sink_kind(op, receiver), line,
                        snippet, args_text)
@@ -541,10 +548,16 @@ def analyse_source(files: dict[str, str], *, contract_name: str = "",
     for round_index in range(max_rounds):
         result.rounds = round_index + 1
         changed = False
+        # A caller inherits a guarded helper's gate, so recompute the guarded
+        # set each round from the previous summaries (transitive through calls).
+        guarded_names = frozenset(name for (_c, name), s in summaries.items() if s.guarded)
         for contract, function in keys:
+            was_guarded = summaries.get((contract.name, function.name))
             analyser = _Analyser(contract, function, param_taint[(contract, function)],
-                                 state_taint[(contract, function)])
+                                 state_taint[(contract, function)], guarded_names)
             summary = analyser.run()
+            if summary.guarded and not (was_guarded and was_guarded.guarded):
+                changed = True
             summaries[(contract.name, function.name)] = summary
             result.unsupported.extend(analyser.unsupported)
             result.ssa_nodes += summary.nodes
@@ -588,8 +601,13 @@ def analyse_source(files: dict[str, str], *, contract_name: str = "",
                         function.externally_callable or flow.reachable))
     unique: dict[tuple, Flow] = {}
     for flow in result.flows:
+        # `guarded` is deliberately not part of the key: a later fixpoint round
+        # can discover the flow is guarded (a modifier or a guard helper), and
+        # that final verdict must replace the earlier unguarded record instead
+        # of leaving both. The last write for a (function, line, sink, path)
+        # wins, and the guarded set only grows across rounds.
         unique[(flow.contract, flow.function, flow.line, flow.sink, flow.source,
-                flow.path, flow.guarded, flow.reachable)] = flow
+                flow.path, flow.reachable)] = flow
     result.flows = sorted(unique.values(),
                           key=lambda f: (not f.unprivileged, f.contract, f.function,
                                          f.line, f.sink))

@@ -140,3 +140,21 @@ contract Mods {
     assert for_fn("a") and all(f["guarded"] for f in for_fn("a"))       # known name
     assert for_fn("b") and all(f["guarded"] for f in for_fn("b"))       # in-tree body
     assert for_fn("c") and any(f["unprivileged"] for f in for_fn("c"))  # not auth
+
+
+def test_a_guard_helper_gates_its_caller():
+    """A function that calls a guard helper (_checkOwner) is guarded; the helper
+    itself carries the require, so the caller must inherit it."""
+    source = """
+contract Helper {
+    address public owner;
+    function setOwner(address n) external { _checkOwner(); owner = n; }
+    function setOwnerOpen(address n) external { owner = n; }
+    function _checkOwner() internal view { require(msg.sender == owner); }
+}
+"""
+    flows = analyse_source({"Helper.sol": source}, contract_name="Helper").to_dict()["flows"]
+    def for_fn(fn):
+        return [f for f in flows if f["function"] == fn and f["sink"] == "owner"]
+    assert for_fn("setOwner") and all(f["guarded"] for f in for_fn("setOwner"))
+    assert for_fn("setOwnerOpen") and any(f["unprivileged"] for f in for_fn("setOwnerOpen"))
