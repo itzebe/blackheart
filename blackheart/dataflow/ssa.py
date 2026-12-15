@@ -58,6 +58,11 @@ _BARE_CALL = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
 _TUPLE_CALL = re.compile(
     r"^\(([^)]*)\)\s*=\s*([A-Za-z_]\w*)(?:\([^()]*\))?\.([A-Za-z_]\w*)"
     r"\s*(?:\{([^{}]*)\})?\s*\((.*)\)$", re.S)
+#: ``(a, b) = (x, y)`` / ``(c.borrowable, c.collateralEnabled) = (b, e)`` — a
+#: tuple destructuring from a literal tuple (the struct-field swap). Each side
+#: is a top-level comma list of simple terms; a call on the right is handled by
+#: _TUPLE_CALL above, so only the literal-tuple form lands here.
+_TUPLE_DESTRUCT_RE = re.compile(r"^\(([^()]*)\)\s*=\s*\(([^()]*)\)$", re.S)
 
 
 @dataclass(frozen=True)
@@ -381,6 +386,14 @@ class _Analyser:
                               if part.strip()), "")
             self._call(receiver, op, args_text, line, stmt, assign_to, options_text or "")
             return
+        match = _TUPLE_DESTRUCT_RE.match(stmt)
+        if match:
+            lhs_parts = _split_args(match.group(1))
+            rhs_parts = _split_args(match.group(2))
+            if lhs_parts and len(lhs_parts) == len(rhs_parts):
+                for lhs, rhs in zip(lhs_parts, rhs_parts):
+                    self._simple(f"{lhs.strip()} = {rhs.strip()}", line)
+                return
         match = _CALL_ASSIGN_RE.match(stmt)
         if match:
             assign_to = match.group("target")

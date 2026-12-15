@@ -158,3 +158,19 @@ contract Helper {
         return [f for f in flows if f["function"] == fn and f["sink"] == "owner"]
     assert for_fn("setOwner") and all(f["guarded"] for f in for_fn("setOwner"))
     assert for_fn("setOwnerOpen") and any(f["unprivileged"] for f in for_fn("setOwnerOpen"))
+
+
+def test_tuple_destructuring_is_parsed_not_dropped():
+    """(a, b) = (x, y) - a struct-field swap - must bind both sides, not be
+    left in the unsupported bucket."""
+    source = """
+contract Tuple {
+    struct S { address owner; uint256 amount; }
+    S public s;
+    function set(address o, uint256 a) external { (s.owner, s.amount) = (o, a); }
+}
+"""
+    result = analyse_source({"Tuple.sol": source}, contract_name="Tuple")
+    # The destructuring is parsed rather than dropped; before the fix it landed
+    # in `unsupported` and the field writes were invisible.
+    assert not result.unsupported
