@@ -27,14 +27,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ..value.market import walk_levels, Level
 from ..venues.amm import Pool, get_amount_out
 
 PROFITABLE = "PROFITABLE"
 UNPROFITABLE = "UNPROFITABLE"
 INCOMPLETE = "INCOMPLETE"
 
-VENUES = ("constant_product", "erc4626", "lending", "orderbook")
+VENUES = ("constant_product", "erc4626", "lending", "orderbook", "staking", "bridge", "perp")
 
 
 @dataclass(frozen=True)
@@ -250,13 +249,40 @@ def _erc4626(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> 
     asset = scenario.state.get("asset", "asset")
     total_assets = int(scenario.state.get("total_assets", 0))
     total_shares = int(scenario.state.get("total_shares", 0))
+    # Defences a real vault may carry, read from its source by the model builder.
+    # A virtual share/asset offset dilutes the donation; a minimum-shares guard
+    # rejects the zero-share deposit the attack needs. Both default to 0 (absent).
+    virtual_shares = int(scenario.state.get("virtual_shares", 0))
+    virtual_assets = int(scenario.state.get("virtual_assets", 0))
+    min_shares = int(scenario.state.get("min_shares", 0))
+
+    def to_shares(amount: int) -> int:
+        denominator = total_assets + virtual_assets
+        if denominator <= 0:
+            return amount
+        return amount * (total_shares + virtual_shares) // denominator
+
+    def to_assets(shares: int) -> int:
+        denominator = total_shares + virtual_shares
+        if denominator <= 0:
+            return 0
+        return shares * (total_assets + virtual_assets) // denominator
+
     for step in scenario.steps:
         if step.kind == "deposit":
             amount = int(step.params.get("amount", 0))
+            shares = to_shares(amount)
+            if min_shares and shares < min_shares:
+                results.append(StepResult(
+                    "deposit",
+                    f"{amount} {asset} would mint {shares} shares, below the "
+                    f"{min_shares}-share minimum",
+                    note="the vault rejects the deposit, so the attack's "
+                         "precondition cannot be established"))
+                continue
             if not ledger.take(asset, amount):
                 results.append(StepResult("deposit", f"attacker lacks {amount} {asset}"))
                 continue
-            shares = amount * total_shares // total_assets if total_assets else amount
             total_assets += amount
             total_shares += shares
             ledger.add("shares", shares)
@@ -275,7 +301,15 @@ def _erc4626(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> 
                 note="the donation raises the share price for whoever holds shares"))
         elif step.kind == "victim_deposit":
             amount = int(step.params.get("amount", 0))
-            shares = amount * total_shares // total_assets if total_assets else amount
+            shares = to_shares(amount)
+            if min_shares and shares < min_shares:
+                results.append(StepResult(
+                    "victim_deposit",
+                    f"victim's {amount} {asset} would mint {shares} shares, below "
+                    f"the {min_shares}-share minimum",
+                    note="the victim's deposit reverts, so the attacker cannot "
+                         "capture it"))
+                continue
             total_assets += amount
             total_shares += shares
             results.append(StepResult(
@@ -286,7 +320,7 @@ def _erc4626(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> 
             if shares <= 0 or shares > ledger.holdings.get("shares", 0):
                 results.append(StepResult("redeem", f"attacker holds no {shares} shares"))
                 continue
-            assets = shares * total_assets // total_shares if total_shares else 0
+            assets = to_assets(shares)
             total_shares -= shares
             total_assets -= assets
             ledger.holdings["shares"] -= shares
@@ -412,34 +446,279 @@ def _lending(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> 
                  "is returned, so the loss is counted once"))
 
 
+def _consume_book(
+    levels: list[dict], amount: int
+) -> tuple[int, int, list[tuple[dict, int]]]:
+    """Walk a mutable book, reducing what is filled; return the fill and the consumption."""
+    remaining = max(0, amount)
+    filled = 0
+    notional = 0
+    consumed: list[tuple[dict, int]] = []
+    for level in levels:
+        if remaining <= 0:
+            break
+        take = min(remaining, max(0, level["size"]))
+        if take:
+            filled += take
+            notional += take * level["price"]
+            level["size"] -= take
+            remaining -= take
+            consumed.append((level, take))
+    levels[:] = [level for level in levels if level["size"] > 0]
+    return filled, notional, consumed
+
+
 def _orderbook(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """A matching order book: the attacker's ask is filled by the victims' buys.
+
+    ``market_buy``/``market_sell`` consume the book; ``place_ask`` posts the
+    attacker's sell; every ``victim_buy`` is a victim's market buy, and the
+    attacker is credited for each part of it that fills the attacker's ask,
+    across as many victims as the scenario names. The attacker's edge is the
+    price a victim pays above the attacker's cost, so a thin book is profitable
+    and a deep one is not.
+    """
     state = scenario.state
-    asks = [Level(price=int(level["price"]), size=int(level["size"]))
+    asks = [{"price": int(level["price"]), "size": int(level["size"]), "mine": False}
             for level in state.get("asks", [])]
-    bids = [Level(price=int(level["price"]), size=int(level["size"]))
+    bids = [{"price": int(level["price"]), "size": int(level["size"]), "mine": False}
             for level in state.get("bids", [])]
     base, quote = state.get("base", "base"), state.get("quote", "quote")
     for step in scenario.steps:
         if step.kind == "market_buy":
             amount = int(step.params.get("amount", 0))
-            fill = walk_levels(asks, amount)
-            if not ledger.take(quote, fill.notional):
+            filled, notional, _ = _consume_book(asks, amount)
+            if not ledger.take(quote, notional):
                 results.append(StepResult("market_buy", "attacker lacks the quote amount"))
                 continue
-            ledger.add(base, fill.filled)
+            ledger.add(base, filled)
             results.append(StepResult(
-                "market_buy", f"bought {fill.filled} {base} for {fill.notional} {quote}"))
+                "market_buy", f"bought {filled} {base} for {notional} {quote}"))
         elif step.kind == "market_sell":
             amount = int(step.params.get("amount", 0))
-            if not ledger.take(base, amount):
+            filled, notional, _ = _consume_book(bids, amount)
+            if not ledger.take(base, filled):
                 results.append(StepResult("market_sell", "attacker lacks the base amount"))
                 continue
-            fill = walk_levels(bids, amount)
-            ledger.add(quote, fill.notional)
+            ledger.add(quote, notional)
             results.append(StepResult(
-                "market_sell", f"sold {fill.filled} {base} for {fill.notional} {quote}"))
+                "market_sell", f"sold {filled} {base} for {notional} {quote}"))
+        elif step.kind == "place_ask":
+            price = int(step.params.get("price", 0))
+            size = int(step.params.get("size", 0))
+            if price <= 0 or size <= 0:
+                results.append(StepResult("place_ask", "an ask needs a price and a size"))
+                continue
+            if size > ledger.holdings.get(base, 0):
+                results.append(StepResult(
+                    "place_ask", f"attacker holds {ledger.holdings.get(base, 0)} {base}, "
+                    f"cannot post {size}"))
+                continue
+            asks.append({"price": price, "size": size, "mine": True})
+            asks.sort(key=lambda level: level["price"])
+            results.append(StepResult(
+                "place_ask", f"posted {size} {base} at {price} {quote}",
+                note="the base backs the ask; it is sold only if a victim's buy reaches it"))
+        elif step.kind == "victim_buy":
+            amount = int(step.params.get("amount", 0))
+            filled, notional, consumed = _consume_book(asks, amount)
+            results.append(StepResult(
+                "victim_buy", f"victim bought {filled} {base} for {notional} {quote}",
+                note="the victim's purchase moves the book; the attacker pays only for its own fill"))
+            for level, take in consumed:
+                if level.get("mine"):
+                    ledger.holdings[base] = ledger.holdings.get(base, 0) - take
+                    ledger.add(quote, take * level["price"])
+                    results.append(StepResult(
+                        "victim_buy",
+                        f"the victim filled {take} {base} of the attacker's ask "
+                        f"at {level['price']} {quote}"))
         else:
             results.append(StepResult(step.kind, "not modelled by orderbook",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+
+
+def _staking(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """A reward-per-token staking pool, and the flash-stake it invites.
+
+    In the vulnerable contract ``stake`` raises the balance without settling the
+    staker's ``reward_per_token_paid``, so the new balance retroactively earns the
+    rewards accrued before it staked; the guarded contract settles first and the
+    same sequence earns nothing. The reward is priced in the quote asset and the
+    stake is returned, so the attacker's edge is the reward.
+    """
+    state = scenario.state
+    rate = int(state.get("reward_rate", 0))
+    period_finish = int(state.get("period_finish", 0))
+    last_update = int(state.get("last_update_time", 0))
+    rpt_stored = int(state.get("reward_per_token_stored", 0))
+    total = int(state.get("total_staked", 0))
+    balances = dict(state.get("balances", {}))
+    paid = dict(state.get("user_reward_per_token_paid", {}))
+    rewards = dict(state.get("rewards", {}))
+    now = int(state.get("now", last_update))
+    guarded = bool(state.get("guarded", False))
+    base, quote = state.get("base", "base"), state.get("quote", "quote")
+    scale = 10**18
+
+    def last_time() -> int:
+        return min(now, period_finish) if period_finish else now
+
+    def reward_per_token() -> int:
+        if total == 0:
+            return rpt_stored
+        return rpt_stored + (last_time() - last_update) * rate * scale // total
+
+    def earned(actor: str) -> int:
+        return (balances.get(actor, 0) * (reward_per_token() - paid.get(actor, 0))
+                // scale + rewards.get(actor, 0))
+
+    def settle(actor: str) -> None:
+        nonlocal rpt_stored, last_update
+        rpt_stored = reward_per_token()
+        last_update = last_time()
+        rewards[actor] = earned(actor)
+        paid[actor] = rpt_stored
+
+    for step in scenario.steps:
+        if step.kind == "advance_time":
+            now += int(step.params.get("seconds", 0))
+            results.append(StepResult("advance_time", f"advanced to {now}"))
+        elif step.kind == "stake":
+            actor = str(step.params.get("actor", "attacker"))
+            amount = int(step.params.get("amount", 0))
+            if not ledger.take(base, amount):
+                results.append(StepResult("stake", "attacker lacks the stake amount"))
+                continue
+            if guarded:
+                settle(actor)
+            balances[actor] = balances.get(actor, 0) + amount
+            total += amount
+            results.append(StepResult(
+                "stake", f"{actor} staked {amount} {base}",
+                note="the stake is returned on withdraw; the edge is the reward"))
+        elif step.kind == "get_reward":
+            actor = str(step.params.get("actor", "attacker"))
+            settle(actor)
+            reward = rewards.get(actor, 0)
+            rewards[actor] = 0
+            ledger.add(quote, reward)
+            results.append(StepResult("get_reward", f"{actor} claimed {reward} {quote}"))
+        elif step.kind == "withdraw":
+            actor = str(step.params.get("actor", "attacker"))
+            amount = int(step.params.get("amount", 0))
+            settle(actor)
+            balances[actor] = balances.get(actor, 0) - amount
+            total -= amount
+            ledger.add(base, amount)
+            results.append(StepResult("withdraw", f"{actor} withdrew {amount} {base}"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by staking",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+
+
+def _bridge(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """A lock-and-mint bridge, and the message replay it invites.
+
+    ``lock`` backs a message on the source; ``relay`` credits it on the
+    destination. The vulnerable relay mints without checking that the message was
+    already processed (or that the destination supply stays within the source
+    backing), so the attacker relays the same message twice; the guarded relay
+    rejects the replay. The destination credit is the attacker's gain, priced in
+    the quote asset, and the lock is the attacker's capital.
+    """
+    state = scenario.state
+    locked = int(state.get("source_locked", 0))
+    supply = int(state.get("dest_supply", 0))
+    processed = set(state.get("processed", []))
+    guarded = bool(state.get("guarded", False))
+    base, quote = state.get("base", "base"), state.get("quote", "quote")
+    for step in scenario.steps:
+        if step.kind == "lock":
+            amount = int(step.params.get("amount", 0))
+            if not ledger.take(base, amount):
+                results.append(StepResult("lock", "attacker lacks the amount to lock"))
+                continue
+            locked += amount
+            results.append(StepResult("lock", f"locked {amount} {base}"))
+        elif step.kind == "relay":
+            message = str(step.params.get("message", ""))
+            amount = int(step.params.get("amount", 0))
+            if guarded and (message in processed or supply + amount > locked):
+                results.append(StepResult(
+                    "relay", f"message {message} rejected",
+                    note="the guard rejects a replay or an unbacked mint"))
+                continue
+            supply += amount
+            processed.add(message)
+            ledger.add(quote, amount)
+            results.append(StepResult(
+                "relay", f"minted {amount} {quote} for message {message}",
+                note="the destination credits the message"))
+        elif step.kind == "burn":
+            amount = int(step.params.get("amount", 0))
+            if amount > supply:
+                results.append(StepResult("burn", "the destination holds less than the burn"))
+                continue
+            supply -= amount
+            results.append(StepResult("burn", f"burned {amount} {quote}"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by bridge",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+
+
+def _perp(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """A perpetual-futures venue, and the mark-price push it invites.
+
+    ``push`` moves the mark away from the index at the attacker's cost; ``open``
+    takes a position at the mark (vulnerable) or the index (guarded); ``revert``
+    lets the mark return to the index; ``close`` settles the PnL and the funding.
+    The vulnerable venue prices the position at the manipulable mark, so a short
+    opened high and closed low profits; the guarded venue prices at the index, so
+    the same push only costs the attacker.
+    """
+    state = scenario.state
+    mark = int(state.get("mark_price", 0))
+    index = int(state.get("index_price", 0))
+    funding_rate = int(state.get("funding_rate", 0))
+    guarded = bool(state.get("guarded", False))
+    quote = state.get("quote", "quote")
+    position = 0
+    entry = 0
+    funding = 0
+    for step in scenario.steps:
+        if step.kind == "push":
+            delta = int(step.params.get("delta", 0))
+            if not ledger.take(quote, delta):
+                results.append(StepResult("push", "attacker lacks the push cost"))
+                continue
+            mark += delta
+            results.append(StepResult("push", f"mark pushed to {mark}",
+                                      note="the spot impact costs the attacker"))
+        elif step.kind == "open":
+            size = int(step.params.get("size", 0))
+            position = size
+            entry = index if guarded else mark
+            results.append(StepResult("open", f"opened {size} at {entry}",
+                                      note="a guarded venue prices at the index"))
+        elif step.kind == "advance_time":
+            seconds = int(step.params.get("seconds", 0))
+            funding += position * funding_rate * seconds
+            results.append(StepResult("advance_time", f"advanced {seconds}s"))
+        elif step.kind == "revert":
+            mark = index
+            results.append(StepResult("revert", f"mark reverted to {index}"))
+        elif step.kind == "close":
+            price = index if guarded else mark
+            pnl = position * (price - entry)
+            ledger.add(quote, pnl - funding)
+            results.append(StepResult(
+                "close", f"closed at {price}: pnl {pnl}, funding {funding}"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by perp",
                                       note="unmodelled step"))
             ledger.unpriced.add(f"step:{step.kind}")
 
@@ -450,6 +729,9 @@ _REQUIRED_STATE: dict[str, tuple[str, ...]] = {
     "erc4626": (),
     "lending": (),
     "orderbook": ("asks", "bids"),
+    "staking": ("reward_rate", "total_staked"),
+    "bridge": ("source_locked", "dest_supply"),
+    "perp": ("index_price",),
 }
 
 _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
@@ -457,6 +739,9 @@ _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
     "erc4626": _erc4626,
     "lending": _lending,
     "orderbook": _orderbook,
+    "staking": _staking,
+    "bridge": _bridge,
+    "perp": _perp,
 }
 
 

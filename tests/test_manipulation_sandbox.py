@@ -196,7 +196,7 @@ def test_a_scenario_round_trips_through_json_shape():
 
 
 def test_every_venue_is_registered():
-    assert set(VENUES) == {"constant_product", "erc4626", "lending", "orderbook"}
+    assert set(VENUES) == {"constant_product", "erc4626", "lending", "orderbook", "staking", "bridge", "perp"}
     for venue in VENUES:
         result = run_scenario(Scenario(venue=venue, state={}, steps=()))
         assert result.verdict in (UNPROFITABLE, INCOMPLETE)
@@ -245,3 +245,122 @@ def test_the_cli_exits_two_when_the_scenario_file_is_missing(tmp_path):
     from blackheart.cli import main
 
     assert main(["market", "simulate", "--scenario", str(tmp_path / "nope.json")]) == 2
+
+
+def _front_run(deep: bool) -> Scenario:
+    asks = [{"price": 100, "size": 10}, {"price": 101, "size": 10},
+            {"price": 102, "size": 10}]
+    if deep:
+        asks = [{"price": 100, "size": 10}] * 5
+    return Scenario(
+        venue="orderbook",
+        state={"asks": asks, "bids": [{"price": 99, "size": 10}],
+               "base": "base", "quote": "quote"},
+        holdings={"quote": 1000, "base": 0},
+        prices={"base": 100, "quote": 1},
+        steps=(Step("market_buy", {"amount": 10}),
+               Step("place_ask", {"price": 110, "size": 10}),
+               Step("victim_buy", {"amount": 30})),
+    )
+
+
+def test_a_front_run_of_a_victim_buy_is_profitable_on_a_thin_book_only():
+    thin = run_scenario(_front_run(False))
+    deep = run_scenario(_front_run(True))
+    assert thin.verdict == PROFITABLE
+    assert deep.verdict == UNPROFITABLE
+    assert thin.net > 0 >= deep.net
+    filled = [s for s in thin.steps if "attacker's ask" in s.detail]
+    assert filled, "the victim must fill the attacker's ask for the front-run to pay"
+
+
+def test_a_front_run_is_credited_across_two_partial_victim_fills():
+    scenario = Scenario(
+        venue="orderbook",
+        state={"asks": [{"price": 100, "size": 10}, {"price": 101, "size": 10},
+                        {"price": 102, "size": 10}],
+               "bids": [{"price": 99, "size": 10}],
+               "base": "base", "quote": "quote"},
+        holdings={"quote": 1000, "base": 0},
+        prices={"base": 100, "quote": 1},
+        steps=(Step("market_buy", {"amount": 10}),
+               Step("place_ask", {"price": 110, "size": 10}),
+               Step("victim_buy", {"amount": 25}),
+               Step("victim_buy", {"amount": 25})),
+    )
+    result = run_scenario(scenario)
+    fills = [s for s in result.steps if "attacker's ask" in s.detail]
+    assert result.verdict == PROFITABLE
+    assert len(fills) == 2, "both victims' fills of the attacker's ask are credited"
+    assert sum(int(s.detail.split()[3]) for s in fills) == 10
+
+
+def _flash_stake(guarded: bool) -> Scenario:
+    return Scenario(
+        venue="staking",
+        state={"reward_rate": 1, "total_staked": 1000, "period_finish": 1000,
+               "last_update_time": 0, "reward_per_token_stored": 0,
+               "balances": {"victim": 1000},
+               "user_reward_per_token_paid": {"victim": 0},
+               "rewards": {}, "now": 0, "guarded": guarded,
+               "base": "base", "quote": "quote"},
+        holdings={"base": 1_000_000, "quote": 0},
+        prices={"base": 1, "quote": 1},
+        steps=(Step("advance_time", {"seconds": 100}),
+               Step("stake", {"amount": 1_000_000}),
+               Step("get_reward", {}),
+               Step("withdraw", {"amount": 1_000_000})),
+    )
+
+
+def test_a_flash_stake_is_profitable_unless_the_stake_settles_first():
+    vulnerable = run_scenario(_flash_stake(False))
+    guarded = run_scenario(_flash_stake(True))
+    assert vulnerable.verdict == PROFITABLE
+    assert guarded.verdict == UNPROFITABLE
+    assert vulnerable.net > 0 >= guarded.net
+
+
+def _bridge_replay(guarded: bool) -> Scenario:
+    return Scenario(
+        venue="bridge",
+        state={"source_locked": 1000, "dest_supply": 0, "processed": [],
+               "guarded": guarded, "base": "base", "quote": "quote"},
+        holdings={"base": 100, "quote": 0},
+        prices={"base": 1, "quote": 1},
+        steps=(Step("lock", {"amount": 100}),
+               Step("relay", {"message": "m1", "amount": 100}),
+               Step("relay", {"message": "m1", "amount": 100})),
+    )
+
+
+def test_a_bridge_message_replay_mints_unbacked_unless_processed():
+    vulnerable = run_scenario(_bridge_replay(False))
+    guarded = run_scenario(_bridge_replay(True))
+    assert vulnerable.verdict == PROFITABLE
+    assert guarded.verdict == UNPROFITABLE
+    assert vulnerable.net == 100
+    assert guarded.net == 0
+
+
+def _perp_push(guarded: bool) -> Scenario:
+    return Scenario(
+        venue="perp",
+        state={"mark_price": 100, "index_price": 100, "funding_rate": 0,
+               "guarded": guarded, "quote": "quote"},
+        holdings={"quote": 10},
+        prices={"quote": 1},
+        steps=(Step("push", {"delta": 10}),
+               Step("open", {"size": -10}),
+               Step("revert", {}),
+               Step("close", {})),
+    )
+
+
+def test_a_mark_price_push_is_profitable_unless_the_venue_prices_at_the_index():
+    vulnerable = run_scenario(_perp_push(False))
+    guarded = run_scenario(_perp_push(True))
+    assert vulnerable.verdict == PROFITABLE
+    assert guarded.verdict == UNPROFITABLE
+    assert vulnerable.net == 90
+    assert guarded.net == -10
