@@ -418,13 +418,13 @@ def render(report: ChainReport) -> str:
             f"{lead.business_category} ({lead.business_rule})\n"
             f"      {lead.path}:{lead.chain_line}\n      {lead.question}")
     reported = {(c.chain_rule, c.path, c.chain_line) for c in report.compound_leads}
-    for lead in report.chain_leads:
-        if (lead.rule, lead.path, lead.line) in reported:
+    for chain_lead in report.chain_leads:
+        if (chain_lead.rule, chain_lead.path, chain_lead.line) in reported:
             continue
         lines.append(
-            f"  [{lead.severity.upper():8}] {lead.chain:7} {lead.rule} "
-            f"{lead.path}:{lead.line}\n      {lead.rationale}\n"
-            f"      question: {lead.question}")
+            f"  [{chain_lead.severity.upper():8}] {chain_lead.chain:7} "
+            f"{chain_lead.rule} {chain_lead.path}:{chain_lead.line}\n"
+            f"      {chain_lead.rationale}\n      question: {chain_lead.question}")
     if not report.chain_leads:
         lines.append(
             "  NO_LEADS_IN_SCOPE: no chain-specific shape matched in an attributed "

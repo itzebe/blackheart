@@ -312,3 +312,81 @@ def test_a_single_language_vendor_tree_resolves_instead_of_refusing(tmp_path):
     assert language == "solidity"
     assert not any("no scannable source" in e for e in errors), errors
     assert verdicts, errors
+
+
+# A loop bound is a question about who can grow it, not an automatic "undecided":
+# the old blanket UNTESTABLE made every tree with one loop report an untested
+# belief, so no real protocol could ever reach a clean verdict.
+LOOPS_SOL = """
+pragma solidity ^0.8.0;
+
+contract Loops {
+    address public owner;
+    uint256[] public stored;
+    uint256[] private gated;
+
+    modifier onlyOwner() { require(msg.sender == owner, "owner"); _; }
+
+    function overCallerArray(uint256[] calldata items_) external {
+        for (uint256 i = 0; i < items_.length; i++) {
+            stored.push(items_[i]);
+        }
+    }
+
+    function overLiteral() external {
+        for (uint256 i = 0; i < 3; i++) {
+            stored.push(i);
+        }
+    }
+
+    function growOpen(uint256 n) external {
+        for (uint256 i = 0; i < n; i++) {
+            gated.push(i);
+        }
+    }
+
+    function overGated() external onlyOwner {
+        for (uint256 i = 0; i < gated.length; i++) {
+            stored.push(gated[i]);
+        }
+    }
+}
+"""
+
+
+def _termination(verdicts, name):
+    return next(v for v in verdicts if v.claim.key == f"termination:Loops.{name}")
+
+
+def test_a_caller_supplied_loop_bound_is_decided_not_undecided(tmp_path):
+    verdicts, _, _ = interrogate(str(_write(tmp_path, "Loops.sol", LOOPS_SOL)))
+    verdict = _termination(verdicts, "overCallerArray")
+    assert verdict.status == SURVIVED
+    assert "caller pays" in verdict.blind_spot
+
+
+def test_a_literal_loop_bound_is_decided(tmp_path):
+    verdicts, _, _ = interrogate(str(_write(tmp_path, "Loops.sol", LOOPS_SOL)))
+    verdict = _termination(verdicts, "overLiteral")
+    assert verdict.status == SURVIVED
+    assert "fixed iteration count" in verdict.blind_spot
+
+
+def test_a_storage_array_an_unguarded_function_can_grow_stays_untestable(tmp_path):
+    """The third-party DoS is real: the array grows, the cost is unmeasured."""
+    verdicts, _, _ = interrogate(str(_write(tmp_path, "Loops.sol", LOOPS_SOL)))
+    verdict = _termination(verdicts, "overGated")
+    assert verdict.status == UNTESTABLE
+    assert "growOpen" in verdict.blind_spot
+
+
+def test_a_vendored_dependency_makes_no_claims_about_the_target(tmp_path):
+    """A vendored test helper is not the target; it must not poison the ledger."""
+    vendor = tmp_path / "vendor" / "npm" / "@acme" / "contracts"
+    vendor.mkdir(parents=True)
+    (vendor / "Helper.sol").write_text(LOOPS_SOL.replace("contract Loops", "contract Helper"),
+                                       encoding="utf-8")
+    (tmp_path / "Target.sol").write_text(GUARDED_SOL, encoding="utf-8")
+    verdicts, _, _ = interrogate(str(tmp_path), "solidity")
+    assert verdicts
+    assert not [v for v in verdicts if v.claim.subject.startswith("Helper.")]

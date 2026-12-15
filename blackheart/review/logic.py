@@ -25,6 +25,7 @@ stateful search, the certifier and the verifier.
 """
 
 from __future__ import annotations
+from typing import Any
 
 import hashlib
 import json
@@ -246,7 +247,7 @@ def validate_proposals(payload: dict, sent_files: set[str]) -> tuple[
 def review_logic(
     root: str | Path,
     *,
-    router: object = None,
+    router: Any = None,
     complete: Optional[Callable[..., object]] = None,
     data_class: str = "INTERNAL",
     max_files: int = 20,
@@ -281,8 +282,8 @@ def review_logic(
                 f"privacy gate: source is {data_class} and the remote ceiling is "
                 f"{ceiling}; pass --public-source only if the source is public")
             return report
-        caller = lambda p: router.complete(  # noqa: E731
-            p, role="reviewer", data_class=data_class)
+        def caller(p: str) -> Any:
+            return router.complete(p, role="reviewer", data_class=data_class)
     if caller is None:
         report.status = "UNAVAILABLE"
         report.reason = "no model configured; zero-provider mode cannot review logic"

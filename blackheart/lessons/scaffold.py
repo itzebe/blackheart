@@ -108,8 +108,9 @@ def scaffold(corpus: TacticCorpus, tactic_id: str, *, out: str | Path,
         return Scaffold(tactic_id, tactic.name, category, vulnerable, guarded, REFUSED,
                         str(target), "the scaffold already exists (use --force to rewrite)")
     directory.mkdir(parents=True, exist_ok=True)
+    source = tactic.provenance.source if tactic.provenance else "unknown"
     target.write_text(_TEMPLATE.format(
-        name=tactic.name, tactic=tactic.id, source=tactic.provenance.source,
+        name=tactic.name, tactic=tactic.id, source=source,
         mechanism=tactic.mechanism[:300], category=category or "none modelled nearby",
         vulnerable=vulnerable, guarded=guarded), encoding="utf-8")
     return Scaffold(tactic_id, tactic.name, category, vulnerable, guarded, SCAFFOLDED,

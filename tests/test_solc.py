@@ -106,6 +106,10 @@ def test_a_sourcify_version_string_uses_an_installed_compiler(monkeypatch, tmp_p
     import subprocess
     from blackheart.ingest import solc as solc_mod
 
+    # Pin the resolution seam: a host with solc-0.8.20 installed resolves the
+    # version directly, so the fallback this test is about must be forced.
+    monkeypatch.setattr(solc_mod, "_versioned_solc", lambda version: None)
+    monkeypatch.setattr(solc_mod, "_install_missing", lambda version: (None, "off"))
     monkeypatch.setattr(solc_mod, "find_compiler",
                         lambda: ("forge", "/fake/forge"))
     seen = {}

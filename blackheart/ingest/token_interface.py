@@ -78,23 +78,48 @@ def is_erc20_interface(surface: ContractSurface) -> bool:
 
 
 def implemented_by(contracts: dict[str, ContractSurface], interface: str) -> bool:
-    """True when the tree ships a concrete implementation of ``interface``."""
+    """True when the tree ships exactly one concrete implementation.
+
+    Two implementers (``ERC20`` and ``ERC777`` both name ``IERC20``) leave a
+    receiver typed ``IERC20`` with no single code to run, and the interface is
+    then the only promise the source makes -- so it is modelled by the canonical
+    ERC20, the same narrow assumption used when nothing implements it. Treating
+    two candidates as "implemented" left every ``IERC20(pool.token).balanceOf``
+    unresolved: 47 receivers on one real protocol.
+    """
+    found = 0
     for name, surface in contracts.items():
         if name == interface:
             continue
         if interface not in surface.bases:
             continue
         if any(not func.declaration_only for func in surface.functions):
-            return True
-    return False
+            found += 1
+            if found > 1:
+                return False
+    return found == 1
 
 
 def _used_as_type(contracts: dict[str, ContractSurface], interface: str) -> bool:
-    return any(
-        interface in {typ for _name, typ in dict(surface.state_types).items()}
-        for name, surface in contracts.items()
-        if name != interface
-    )
+    """Whether the tree names the interface as a type anywhere.
+
+    A state declaration is the common shape; a parameter and a cast
+    (``IERC20(pool.token).balanceOf(...)``) are the same use, and ignoring them
+    left every interface-typed *cast* unresolved -- 47 unresolved receivers on
+    one real protocol, all of them the canonical token.
+    """
+    cast = re.compile(rf"(?<![A-Za-z0-9_.]){re.escape(interface)}\s*\(")
+    for name, surface in contracts.items():
+        if name == interface:
+            continue
+        if interface in {typ for _name, typ in dict(surface.state_types).items()}:
+            return True
+        for func in surface.functions:
+            if any(interface in decl for decl in func.params):
+                return True
+            if func.body and cast.search(func.body):
+                return True
+    return False
 
 
 def assume_standard_erc20(
@@ -123,9 +148,10 @@ def assume_standard_erc20(
         assumed.append(interface)
         notes.append(
             f"assumed a standard ERC20 implementation for interface {interface} "
-            f"(declared in the tree, never implemented): fee-free and hook-free, "
-            f"with the actors holding a seeded balance rather than a mint; the "
-            f"source is ingest/token_interface.ASSUMED_ERC20_SOURCE"
+            f"(declared in the tree without one implementation a receiver can be "
+            f"resolved to): fee-free and hook-free, with the actors holding a "
+            f"seeded balance rather than a mint; the source is "
+            f"ingest/token_interface.ASSUMED_ERC20_SOURCE"
         )
     return out, notes, tuple(assumed)
 

@@ -173,13 +173,14 @@ def select_version(spec: str, versions: list[str]) -> Optional[str]:
     outside that grammar is unresolved -- never read as "latest".
     """
     wanted = (spec or "").strip()
-    candidates = [v for v in versions if _version_tuple(v) is not None
-                  and not _version_tuple(v)[3]]
+    candidates = [(v, t) for v in versions
+                  if (t := _version_tuple(v)) is not None and not t[3]]
     if not candidates:
         return None
     if wanted in ("", "*", "latest", "x"):
-        return max(candidates, key=_version_tuple)
-    best: Optional[str] = None
+        return max(candidates, key=lambda pair: pair[1])[0]
+    best: Optional[tuple] = None
+    best_name: Optional[str] = None
     for alternative in wanted.split("||"):
         bounds: list[tuple[Optional[tuple], Optional[tuple]]] = []
         for part in alternative.split():
@@ -190,14 +191,13 @@ def select_version(spec: str, versions: list[str]) -> Optional[str]:
             bounds.append(parsed)
         if not bounds:
             continue
-        for version in candidates:
-            value = _version_tuple(version)
+        for version, value in candidates:
             if all((low is None or _cmp(value, low) >= 0)
                    and (high is None or _cmp(value, high) < 0)
                    for low, high in bounds):
-                if best is None or _cmp(value, _version_tuple(best)) > 0:
-                    best = version
-    return best
+                if best is None or _cmp(value, best) > 0:
+                    best, best_name = value, version
+    return best_name
 
 
 def declared_dependencies(root: str | Path, *, include_dev: bool = False
@@ -344,6 +344,12 @@ def vendor_solidity_dependencies(
 
 
 def is_vendored_path(path: str) -> bool:
-    """True for a source that arrived from :func:`vendor_solidity_dependencies`."""
-    posix = (path or "").replace("\\", "/").lstrip("./")
-    return posix.startswith(VENDOR_PREFIX + "/") or posix == VENDOR_PREFIX
+    """True for a source that arrived from :func:`vendor_solidity_dependencies`.
+
+    The marker is matched as a path component pair anywhere in the path, because
+    the scanners hand over absolute paths (``/tmp/target/vendor/npm/...``) as
+    well as root-relative ones, and a prefix-only test missed every absolute one.
+    """
+    parts = (path or "").replace("\\", "/").split("/")
+    return any(parts[i] == "vendor" and parts[i + 1] == "npm"
+               for i in range(len(parts) - 1))

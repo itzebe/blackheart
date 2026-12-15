@@ -851,6 +851,6 @@ def certify_array_lengths(target: Any, config: Optional["CertifyConfig"] = None)
 def _with_note(cert: Any, note: str) -> Any:
     import dataclasses
 
-    if dataclasses.is_dataclass(cert):
+    if dataclasses.is_dataclass(cert) and not isinstance(cert, type):
         return dataclasses.replace(cert, notes=tuple(getattr(cert, "notes", ())) + (note,))
     return cert

@@ -140,7 +140,12 @@ def assess_coverage(
     covered: list[str] = []
     unscanned: list[str] = []
     reasons: list[str] = []
+    # An operator names a language the obvious way (``javascript``), which is
+    # an alias, not the display name or the scanner id; resolve every spelling
+    # through the language registry so the exception is not silently ignored.
     allowed = {a.casefold() for a in allow_unscanned}
+    allowed |= {languages.canonical(a).casefold() for a in allow_unscanned
+                if languages.canonical(a)}
     for language, count in sorted(detected.items()):
         canonical = SCANNER_FOR_LANGUAGE.get(language, language).casefold()
         if canonical == scanned_canonical:

@@ -550,6 +550,12 @@ def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], lis
         if text not in remappings:
             remappings.append(text)
 
+    # ``ingest.deps`` extracts a Hardhat project's packages under ``vendor/npm``;
+    # an include path there makes a bare ``@scope/pkg/...`` import resolvable.
+    vendored = base / "vendor" / "npm"
+    if vendored.is_dir():
+        add_include(vendored)
+
     config_bases = [base, *list(base.parents)[:3]]
     for origin in config_bases:
         config = origin / "foundry.toml"

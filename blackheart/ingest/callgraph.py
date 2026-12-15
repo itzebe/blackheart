@@ -29,10 +29,23 @@ from .synthesize import _strip_comments, normalise_safe_erc20_positional
 #: A call on a receiver. ``msg.sender.call(...)`` is not a call on a known
 #: contract, so the environment prefixes are excluded before the receiver is
 #: read; without that the graph invented a receiver called ``sender``.
+#: A cast receiver may itself contain one level of parentheses
+#: (``Base(address(this)).pay(...)``); without that the call was invisible and
+#: the virtual self-dispatch note disappeared with it.
+_CAST_ARGS = r"(?:\([^();{}]*\)|[^();{}])*"
 _RECEIVER_CALL = re.compile(
     r"(?<!\bmsg\.)(?<!\btx\.)(?<!\bblock\.)"
-    r"\b([A-Za-z_]\w*)\s*(\([^;{}]*\))?\s*\.\s*([A-Za-z_]\w*)"
+    rf"\b([A-Za-z_]\w*)\s*(\({_CAST_ARGS}\))?\s*\.\s*([A-Za-z_]\w*)"
     r"\s*(?:\{[^}]*\})?\s*\(")
+#: A statement keyword is never a receiver. Without this the greedy argument
+#: group read ``require(IERC165(value_).supportsInterface(...))`` as a call on a
+#: contract named ``require(IERC165(value_)`` -- a gap invented by the parser,
+#: not by the code, and 9 of them on one real contract.
+_STATEMENT_KEYWORDS = frozenset({
+    "require", "assert", "if", "else", "while", "for", "return", "emit",
+    "revert", "unchecked", "assembly", "try", "catch", "delete", "new", "do",
+    "break", "continue", "throw", "function", "modifier", "constructor",
+})
 _NEW = re.compile(r"\bnew\s+([A-Za-z_]\w*)\s*\(")
 #: A bare call ``helper(...)`` -- an internal call the protocol link inference
 #: follows so a receiver call inside a helper is attributed to the operation
@@ -318,6 +331,12 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
             declared = (declared_receiver_type(receiver, contracts[caller], contracts)
                         or (receiver if receiver in contracts else ""))
 
+        if declared and declared in contracts and _concrete(contracts[declared]):
+            # A cast to a type the tree implements runs that type's code. The
+            # canonical ERC20 substituted for an unimplemented token interface
+            # arrives exactly here, so ``IERC20(pool.token).balanceOf()`` is a
+            # modelled call instead of an unresolved receiver.
+            return declared, ""
         if declared:
             candidates = sorted(
                 name for name, surface in contracts.items()
@@ -365,6 +384,8 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                 for match in _RECEIVER_CALL.finditer(text):
                     receiver = match.group(1) + (match.group(2) or "")
                     op = match.group(3)
+                    if match.group(1) in _STATEMENT_KEYWORDS:
+                        continue
                     # A cast to an environment type (``payable(msg.sender)``,
                     # ``address(this)``) is not a contract receiver.
                     if (receiver in _IGNORED_RECEIVERS
