@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from blackheart.ingest.ast_surface import surfaces_from_ast
+from blackheart.ingest.synthesize import synthesize
 
 SOURCE = """contract Base {
     address public owner;
@@ -250,3 +251,75 @@ def test_an_ast_modifier_carries_its_body_and_the_file_imports():
     (base,) = surfaces_from_ast(ast, {"Base.sol": src})
     assert base.imports == ("./Guard.sol",)
     assert dict(base.modifier_bodies)["gated"].strip() == "{ _; }"
+
+
+def test_an_ast_modifier_invocation_carries_its_arguments_to_the_model():
+    """A parameterised modifier must bind at the call site, not leak its name.
+
+    ``deposit(..., tokenIn, ...) onlyValidToken(tokenIn)`` was refused with
+    "revert ?: unknown identifier(s) token": the AST front end recorded the
+    modifier *name* and dropped the argument, so the inlined body still spoke of
+    the modifier's own parameter. The lexer front end carried the invocation all
+    along, which is why the same tree modelled on one front and not the other.
+    """
+    src = """contract Pool {
+    address public stableToken;
+    address public yieldToken;
+    uint256 public totalStableToken;
+    modifier onlyValidToken(address token) {
+        if (token != stableToken && token != yieldToken) { revert("bad token"); }
+        _;
+    }
+    function deposit(address tokenIn, uint256 amount) external onlyValidToken(tokenIn) {
+        totalStableToken = amount;
+    }
+}
+"""
+    mod_text = ('modifier onlyValidToken(address token) {\n'
+                '        if (token != stableToken && token != yieldToken) { revert("bad token"); }\n'
+                '        _;\n    }')
+    mod_body = ('{\n        if (token != stableToken && token != yieldToken) '
+                '{ revert("bad token"); }\n        _;\n    }')
+    fn_text = ('function deposit(address tokenIn, uint256 amount) external '
+               'onlyValidToken(tokenIn) {\n        totalStableToken = amount;\n    }')
+    fn_body = '{\n        totalStableToken = amount;\n    }'
+
+    def span(text: str) -> str:
+        return f"{src.index(text)}:{len(text)}:0"
+
+    ast = {"nodeType": "SourceUnit", "nodes": [{
+        "nodeType": "ContractDefinition", "name": "Pool",
+        "contractKind": "contract",
+        "src": span(src[src.index("contract"):].rstrip("\n")),
+        "baseContracts": [],
+        "nodes": [
+            {"nodeType": "VariableDeclaration", "name": "stableToken",
+             "stateVariable": True, "src": span("address public stableToken;"),
+             "typeDescriptions": {"typeString": "address"}},
+            {"nodeType": "VariableDeclaration", "name": "yieldToken",
+             "stateVariable": True, "src": span("address public yieldToken;"),
+             "typeDescriptions": {"typeString": "address"}},
+            {"nodeType": "VariableDeclaration", "name": "totalStableToken",
+             "stateVariable": True, "src": span("uint256 public totalStableToken;"),
+             "typeDescriptions": {"typeString": "uint256"}},
+            {"nodeType": "ModifierDefinition", "name": "onlyValidToken",
+             "src": span(mod_text),
+             "body": {"nodeType": "Block", "src": span(mod_body)},
+             "parameters": {"parameters": [_param("token", "address")]}},
+            {"nodeType": "FunctionDefinition", "name": "deposit",
+             "kind": "function", "visibility": "external",
+             "stateMutability": "nonpayable", "src": span(fn_text),
+             "body": {"nodeType": "Block", "src": span(fn_body)},
+             "parameters": {"parameters": [_param("tokenIn", "address"),
+                                            _param("amount", "uint256")]},
+             "returnParameters": {"parameters": []},
+             "modifiers": [{"modifierName": {"name": "onlyValidToken"},
+                            "arguments": [{"src": span("tokenIn")}]}]},
+        ],
+    }]}
+    (pool,) = surfaces_from_ast(ast, {"Pool.sol": src})
+    deposit = next(f for f in pool.functions if f.name == "deposit")
+    assert deposit.modifier_calls == ("onlyValidToken(tokenIn)",)
+    _target, report = synthesize(pool, registry={"Pool": pool})
+    assert "deposit" in report.modelled_ops
+    assert not report.unmodelled_statements

@@ -152,6 +152,30 @@ def _modifier_names(node: dict) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _modifier_calls(node: dict, text: str) -> tuple[str, ...]:
+    """The modifier invocations as written, arguments included.
+
+    ``synthesize`` binds a modifier's declared parameters to the arguments at the
+    call site. With the name alone the body's ``token`` stayed an unknown
+    identifier and every caller of ``onlyValidToken(tokenIn)`` was refused, so
+    the AST front end must carry the invocation, not just the name.
+    """
+    calls: list[str] = []
+    for mod in node.get("modifiers") or []:
+        if not isinstance(mod, dict):
+            continue
+        name = (mod.get("modifierName") or {}).get("name")
+        if not name:
+            continue
+        args = [_slice(text, arg.get("src")).strip()
+                for arg in (mod.get("arguments") or [])
+                if isinstance(arg, dict)]
+        call = f"{name}({', '.join(args)})" if args else str(name)
+        if call not in calls:
+            calls.append(call)
+    return tuple(calls)
+
+
 def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]:
     if node.get("nodeType") != "FunctionDefinition":
         return None
@@ -190,6 +214,7 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
         visibility=visibility,
         mutability=mutability,
         modifiers=_modifier_names(node),
+        modifier_calls=_modifier_calls(node, text),
         params=params,
         body=_body(text, node),
         line=_line(text, node.get("src")),
