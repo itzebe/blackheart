@@ -922,6 +922,13 @@ class _Call:
     #: array, so it is resolved from the frame at the call, never guessed at
     #: parse time. ``receiver`` is empty while this is set.
     receiver_expr: Optional[tuple] = None
+    #: The call *is* the value of the branch it sits in -- a struct-typed ternary
+    #: (``c ? f(a) : T({..})``) -- so the not-taken branch must not run. An
+    #: ordinary conditional call stays an over-approximation (its effect is
+    #: explored either way), but here running it would compute a value the
+    #: program never computes, and a pure helper that reverts on the other
+    #: branch (``div_`` by zero) would refuse a legal call.
+    branch_value: bool = False
 
     def __post_init__(self) -> None:
         # ``payable(msg.sender).transfer(x)`` pays the actor: a cast around the
@@ -1238,6 +1245,41 @@ def _infer_var_type(text: Optional[str]) -> str:
 _STRUCT_LITERAL_RE = re.compile(
     r"^[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*\s*\(\s*\{(?P<fields>.*)\}\s*\)$",
     re.S)
+
+
+def _split_top_level_ternary(text: str) -> Optional[tuple[str, str, str]]:
+    """``c ? a : b`` -> ``("c", "a", "b")`` at the top level; else ``None``.
+
+    Compound's ``Double memory ratio = supplyTokens > 0 ? fraction(x, y) :
+    Double({mantissa: 0});`` is a struct value chosen at run time, which the
+    value parser cannot fold. Splitting it lets the model fork on the condition
+    and keep the struct instead of refusing the whole operation.
+    """
+    depth = 0
+    quote = ""
+    question = -1
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote and (i == 0 or text[i - 1] != "\\"):
+                quote = ""
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0 and ch == "?" and question < 0:
+            question = i
+        elif depth == 0 and ch == ":" and question >= 0:
+            return (text[:question].strip(), text[question + 1:i].strip(),
+                    text[i + 1:].strip())
+    return None
+
+
+def _conjoin(condition, extra):
+    """``condition && extra`` with the outer condition kept when it is absent."""
+    return extra if condition is None else ("bin", "&&", condition, extra)
 
 
 def _struct_literal_fields(text: str) -> Optional[tuple[tuple[str, str], ...]]:
@@ -2671,6 +2713,57 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                         aliases[name] = value_text.strip()
                     return True
         if not _PRIMITIVE_TYPE_RE.match(type_name):
+            ternary = (_split_top_level_ternary(value_text)
+                       if value_text is not None else None)
+            if ternary is not None and type_name in (structs or {}):
+                # ``T memory x = c ? A : B;`` forks the value on the condition
+                # instead of refusing the operation: each branch is the same
+                # struct-local rule, under its own half of the condition.
+                cond_text, then_text, else_text = ternary
+                try:
+                    cond_node = parse_expression(cond_text)
+                except ValueError:
+                    cond_node = None
+                if cond_node is not None:
+                    branches = []
+                    for text, extra in ((then_text, cond_node),
+                                        (else_text, ("not", cond_node))):
+                        raw_branch = _struct_literal_fields(text)
+                        if raw_branch is not None:
+                            try:
+                                value = ("struct", tuple(
+                                    (field, parse_expression(item))
+                                    for field, item in raw_branch))
+                            except ValueError:
+                                value = None
+                            branches.append((value, None, extra))
+                            continue
+                        call = _call_assignment(
+                            name, text, _conjoin(condition, extra),
+                            internal_names)
+                        if call is None:
+                            call = _external_getter(
+                                name, text, _conjoin(condition, extra))
+                        if call is not None:
+                            call = replace(call, branch_value=True)
+                        fields = (structs or {}).get(type_name)
+                        if call is not None and fields and opaques is not None:
+                            call = replace(call, assign_fallback=_opaque_struct(
+                                name, fields, opaques))
+                        branches.append((None, call, extra))
+                    if all(value is not None or call is not None
+                           for value, call, _ in branches):
+                        for value, call, extra in branches:
+                            if value is not None:
+                                effect = _Effect(
+                                    "assign", name, None, value,
+                                    _conjoin(condition, extra), local=True)
+                                effects.append(effect)
+                                ordered.append(effect)
+                            else:
+                                calls.append(call)
+                                ordered.append(call)
+                        return True
             # A positional struct literal ``User(3, 4, false)`` builds the
             # struct; it must win over the cast branch below, because
             # ``_is_cast_name`` treats any capitalised name as a type
@@ -6062,7 +6155,8 @@ class SynthesizedTarget(Target, PureState):
                     item = replace(item, receiver=resolved,
                                    receiver_expr=None)
                 if (isinstance(item, _Call) and item.condition is not None
-                        and self._is_conditional_revert(item)):
+                        and (item.branch_value
+                             or self._is_conditional_revert(item))):
                     # ``if (!success) revert FailedCall();`` only aborts on the
                     # branch. Dispatching the revert unconditionally made every
                     # caller of ``Address.verifyCallResult`` refuse on the
@@ -7015,8 +7109,11 @@ def _call_site_types(contract: ContractSurface, func,
             types[name] = typ
     for match in re.finditer(
             r"(?:^|[;{}])\s*([A-Za-z_][\w.\[\]()]*)\s+"
-            r"(?:memory\s+|storage\s+|calldata\s+)?([A-Za-z_]\w*)\s*[=;]",
+            r"(?:memory\s+|storage\s+|calldata\s+)?([A-Za-z_]\w*)\s*(?=[=;])",
             func.body):
+        # The terminator is a lookahead: consuming it hid every other
+        # declaration in a run of them (``uint a; Exp memory b; Exp memory c;``
+        # lost ``b``), so an overload the local selected stayed unresolvable.
         types.setdefault(match.group(2), match.group(1))
     return types
 

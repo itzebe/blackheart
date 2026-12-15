@@ -95,12 +95,14 @@ RANKING: tuple[CapabilityRank, ...] = (
         "`certify INCOMPLETE` honestly. Cream 2021 (`cream-2021-reentrancy`, a "
         "real Compound fork) now models `CToken` 26/26, `CErc20` 35/35, "
         "`CEther` 32/32 and `CCollateralCapErc20` 42/42 operations, the tree "
-        "103 of 209 functions (from 76); Compound 2021 178 of 262 (from 161); "
+        "105 of 209 functions (from 76); Compound 2021 187 of 262 (from 161), "
+        "`Comptroller` 41 of 44 operations (from 33), 36 unmodelled statements "
+        "(from 98); "
         "`pipeline --source ... --contract CErc20` derives and runs the model "
         "and reports `INCOMPLETE` only on the external calls a single-contract "
         "step cannot move. `benchmark run --kind historical` reproduces 2 of 5 "
         "real incidents (Euler 2023, Rubixi 2016) on third-party source with 0 "
-        "false positives. Five constructs closed this round: a struct literal as "
+        "false positives. Seven constructs closed this round: a struct literal as "
         "a call argument (`mul_(Exp({mantissa: r}), d)`), a merged library "
         "body's own bare constant, the post-call return-data check in inline "
         "assembly (`doTransferIn`), a nested call argument typed by its "
@@ -109,21 +111,33 @@ RANKING: tuple[CapabilityRank, ...] = (
         "`TokenErrorReporter.add_(...,string)`, so one body ran for all) and a "
         "tree that declares one name twice (`Exponential` in "
         "`PriceOracle/v1PriceOracle.sol` beside the real one, where the last "
-        "file won).",
+        "file won) -- and two more, measured on Compound 2021: a struct value "
+        "chosen at run time (`Double memory ratio = supplyTokens > 0 ? "
+        "fraction(a, b) : Double({mantissa: 0})`, which sat inside "
+        "`updateCompSupplyIndex` and took 9 operations down with it, now forked "
+        "on the condition with the not-taken branch never executed) and a "
+        "declaration scan that consumed the `;` ending each declaration, so in "
+        "a run of them every second name lost its type and the overload stayed "
+        "unselectable (`Exp memory numerator; Exp memory denominator; ratio = "
+        "div_(numerator, denominator)`).",
         "a statement the model cannot read still blocks the function that holds "
         "it: tuple destructuring from an interface call "
         "(`(bool listed, uint cf) = lens.markets(c)`, the largest remaining "
-        "bucket on Compound at 65 statements), an unbounded loop over a "
-        "caller-sized array, `try/catch`, and an `sstore`-carrying assembly "
-        "block. A modelled tree is a bounded over-approximation, never a proof, "
-        "and `NO_VIOLATION` still names the constructs it did not read.",
+        "bucket on Compound), an array-of-contracts local copied from a mapping "
+        "(`CToken[] memory assets = accountAssets[who]`, which holds `exitMarket` "
+        "and `getAssetsIn`), an unbounded loop over a caller-sized array (the "
+        "last three `Comptroller` operations), `try/catch`, and an "
+        "`sstore`-carrying assembly block. A modelled tree is a bounded "
+        "over-approximation, never a proof, and `NO_VIOLATION` still names the "
+        "constructs it did not read.",
         "close the next construct by frequency -- tuple destructuring from an "
         "interface call, as declared inputs with the type's own domain -- one "
         "construct per commit, each with a guarded twin and a coverage number "
         "that moves.",
         ("tests/test_synthesize.py", "tests/test_ast_synthesis.py",
          "tests/test_model_coverage.py", "tests/test_struct_literal_argument.py",
-         "tests/test_inherited_overloads.py", "docs/CLOSURE.md"),
+         "tests/test_inherited_overloads.py", "tests/test_struct_ternary_local.py",
+         "docs/CLOSURE.md"),
         "a real tree's modelled share rises and no guarded twin fires; "
         "`blackheart closure coverage` reports the new construct MODELLED",
     ),
