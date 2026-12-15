@@ -134,3 +134,98 @@ contract C is Base {
     assert "unknown-guard-identifier" not in [g.construct for g in profile.gaps]
     # ``_mint`` is undefined in the tree, so it is the honest next construct.
     assert profile.next_construct in ("unresolved-internal-call", "other")
+
+
+# --- constructs the profile used to name, now modelled ----------------------
+
+
+def test_a_file_level_enum_is_in_scope_for_the_contract():
+    """``enum X {..}`` at file scope is imported by name, not declared in the
+    contract; reading only the body left every comparison an unknown read."""
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "enum Status { Pending, Done }\n"
+        "contract Strategy {\n"
+        "  bool public cleared;\n"
+        "  function clear(uint s) external { require(Status(s) == Status.Done);"
+        " cleared = true; }\n"
+        "}\n")
+    contract = scan_source(src, "s.sol")[0]
+    assert ("Status", ("Pending", "Done")) in contract.enums
+    target, _ = synthesize(contract, registry={contract.name: contract})
+    model = target.op_model("clear")
+    assert model is not None and model.modelled, model.unmodelled if model else None
+
+
+def test_nested_mapping_delete_is_a_two_key_write():
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "contract Votes {\n"
+        "  mapping(address => mapping(address => uint256)) public votes;\n"
+        "  function clear(address yt) external { delete votes[yt][msg.sender]; }\n"
+        "}\n")
+    contract = scan_source(src, "v.sol")[0]
+    target, _ = synthesize(contract, registry={contract.name: contract})
+    model = target.op_model("clear")
+    assert model is not None and model.modelled, model.unmodelled if model else None
+    write = model.effects[0]
+    assert (write.kind, write.target, write.index2) == ("assign", "votes", ("sender",))
+    assert write.value == ("num", 0)
+
+
+def test_a_pre_increment_index_is_the_new_key():
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "contract Positions {\n"
+        "  uint256 public nonce;\n"
+        "  mapping(uint256 => uint256) public pos;\n"
+        "  function open(uint256 v) external { pos[++nonce] = v; }\n"
+        "}\n")
+    contract = scan_source(src, "p.sol")[0]
+    target, _ = synthesize(contract, registry={contract.name: contract})
+    model = target.op_model("open")
+    assert model is not None and model.modelled, model.unmodelled if model else None
+    kinds = [(e.kind, e.target) for e in model.effects]
+    assert kinds == [("add", "nonce"), ("assign", "pos")]
+    assert model.effects[1].index == ("id", "nonce")
+
+
+def test_an_assignment_inside_a_call_argument_is_hoisted():
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "contract Debt {\n"
+        "  mapping(uint256 => uint256) public d;\n"
+        "  function repay(uint256 id) external {\n"
+        "    _checkState((d[id] = d[id] - 1) > 0);\n"
+        "  }\n"
+        "  function _checkState(bool ok) internal pure { require(ok); }\n"
+        "}\n")
+    contract = scan_source(src, "d.sol")[0]
+    target, _ = synthesize(contract, registry={contract.name: contract})
+    model = target.op_model("repay")
+    assert model is not None and model.modelled, model.unmodelled if model else None
+    assert [(e.kind, e.target, e.index) for e in model.effects] == [
+        ("assign", "d", ("id", "id"))]
+
+
+def test_a_declared_but_unmodelled_helper_is_named_not_blamed():
+    """The callee exists; its body is assembly. The honest reason is the
+    helper's own gap, not "the tree does not resolve it"."""
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "contract Mathy {\n"
+        "  function scale(uint256 a, uint256 b) external returns (uint256 z) {\n"
+        "    z = mulQ128(a, b);\n"
+        "  }\n"
+        "  function mulQ128(uint256 a, uint256 b) internal pure returns (uint256 z) {\n"
+        "    assembly { z := mul(a, b) }\n"
+        "  }\n"
+        "}\n")
+    contract = scan_source(src, "m.sol")[0]
+    target, report = synthesize(contract, registry={contract.name: contract})
+    coverage = coverage_for_contract(contract, report, target, tree={contract.name: contract})
+    texts = [g["statement"] for g in coverage.gaps if g.get("kind") == "statement"]
+    assert any("declared but not modelled" in t for t in texts), texts
+    assert classify_statement(
+        "z = mulQ128(a, b)  [calls mulQ128, declared but not modelled: assembly]"
+    ) == "unmodelled-helper-call"

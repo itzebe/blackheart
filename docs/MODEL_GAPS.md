@@ -16,6 +16,7 @@ and *what that costs*.
 |---|---|---|
 | `unknown-guard-identifier` | `guard: unknown identifier(s) owner` | access-control, auth-bypass, privilege-escalation |
 | `unresolved-internal-call` | `_mint(to, amount)` | accounting-manipulation, asset-theft, unbacked-debt |
+| `unmodelled-helper-call` | `x = mulQ128(a, b)` (helper declared, body unmodelled) | accounting-manipulation, asset-theft, unbacked-debt |
 | `safeerc20-library-call` | `safeTransferFrom(token, a, b, c)` | asset-theft, silent-transfer-failure, accounting-manipulation |
 | `unbounded-loop` | `for (i; i < arr.length; i++)` | denial-of-service, accounting-manipulation |
 | `assignment-in-condition` | `require((x = f()) > 0)` | accounting-manipulation, access-control |
@@ -53,15 +54,38 @@ registry. An import that is not on disk is a **named `DependencyGap`** with the
 command that fetches it (`git submodule update --init lib/...`), never a guessed
 contract.
 
-Measured on the live Alchemix tree (119 production contracts, its OZ submodules
-initialised): **102 -> 20** unmodelled statements. The 47 owner guards resolve to
-**0** (read from the real `Ownable`), and `unresolved-internal-call` drops 23 -> 12
-(inherited `_mint`/`_burn`). The remaining backlog is `unresolved-internal-call`
-(12), `other` (4), `delete-nested-mapping` (1), `struct-literal-write` (1),
-`unbounded-loop` (1), `inline-assembly` (1), and **6 named dependency gaps**
-(packages not vendored in that tree). Resolution is on by default for `model-gaps`;
-`resolve_deps=False` reproduces the dependency-blind number, so the profile reflects
-what the model can actually read.
+Measured on the live Alchemix tree (119 production contracts, its OZ and
+`v2-foundry` submodules initialised recursively): **102 -> 4** unmodelled
+statements. The 47 owner guards resolve to **0** (read from the real `Ownable`),
+`unresolved-internal-call` drops 23 -> 0, and the four remaining are the ones
+that are honestly unmodellable: two calls into a helper whose body is **inline
+assembly** (now named `unmodelled-helper-call` with that reason), one loop whose
+bound is a **parameter array's** length, and one `assembly { }` block. Three
+dependency gaps remain, each a package that is not vendored in that tree
+(`permit2`, `chainlink-brownie-contracts`, `vault-v2`), each named with its
+remedy. Resolution is on by default for `model-gaps`; `resolve_deps=False`
+reproduces the dependency-blind number, so the profile reflects what the model can
+actually read.
+
+### The constructs closed in the second pass
+
+- **File-level enums.** `enum Status { Pending, Done }` outside every contract is
+  imported by name; the scanner read only contract bodies, so a comparison against
+  it was an unknown identifier. File-scope enums are now attached to every surface
+  in the file (`_file_level_enums`), so the enum table folds them.
+- **Nested mapping `delete`.** `delete votes[a][b]` is a two-key write to zero; the
+  delete parser now carries `index`/`index2`/`index3` like an assignment.
+- **Increment inside an index.** `pos[++i] = v` is `i += 1; pos[i] = v` and
+  `pos[i++] = v` is the reverse; the rewrite is exact for both spellings, so the
+  key the write uses is the value the source states.
+- **Assignment inside an argument.** `_checkState((d[id] = d[id] - 1) > 0)` hoists
+  the side effect (`d[id] = d[id] - 1`) ahead of the call, which is the evaluation
+  order the language guarantees. A value with its own call is not hoisted (it could
+  reorder a second side effect) and stays a gap.
+- **Truthful helper naming.** A bare call whose callee *is* declared in the tree
+  (an inherited or library helper) is no longer reported as "the tree does not
+  resolve it": it is `unmodelled-helper-call` and carries the helper's own gap
+  (`calls mulQ128, declared but not modelled: assembly { ... }`).
 
 ## Honesty
 

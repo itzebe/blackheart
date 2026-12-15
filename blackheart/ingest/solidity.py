@@ -540,6 +540,25 @@ def _scan_file_constants(stripped: str, spans: list[tuple[int, int]]
     return tuple(out)
 
 
+def _file_level_enums(
+    stripped: str, spans: list[tuple[int, int]]
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Enums declared outside every contract, visible to the whole file.
+
+    ``enum MidasRequestStatus { ... }`` at file scope is imported by name, so a
+    contract in the file compares against it without declaring it. Reading only
+    the contract body left every such comparison an unknown identifier.
+    """
+    if not spans:
+        return _scan_enums(stripped, 0, len(stripped))
+    masked = list(stripped)
+    for start, end in spans:
+        for i in range(max(start, 0), min(end + 1, len(masked))):
+            if masked[i] != "\n":
+                masked[i] = " "
+    return _scan_enums("".join(masked), 0, len(masked))
+
+
 def _scan_events(stripped: str, body_start: int, body_end: int) -> tuple[str, ...]:
     return tuple(m.group(1) for m in _EVENT_RE.finditer(stripped[body_start:body_end]))
 
@@ -666,6 +685,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
     spans = [(m.start(), _match_brace(stripped, m.end() - 1)) for m in matches]
     file_structs = _scan_file_structs(stripped, spans)
     file_constants = _scan_file_constants(stripped, spans)
+    file_enums = _file_level_enums(stripped, spans)
     for m in matches:
         kind = re.sub(r"\s+", " ", m.group(1))
         name = m.group(2)
@@ -694,7 +714,8 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 structs=_scan_structs(stripped, open_brace + 1, close),
                 file_structs=file_structs,
                 file_constants=file_constants,
-                enums=_scan_enums(stripped, open_brace + 1, close),
+                enums=(*_scan_enums(stripped, open_brace + 1, close),
+                       *file_enums),
                 events=_scan_events(stripped, open_brace + 1, close),
                 modifier_params=_scan_modifier_params(
                     stripped, open_brace + 1, close),
@@ -717,6 +738,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
             line=1,
             file_structs=file_structs,
             file_constants=file_constants,
+            enums=file_enums,
             pragma=pragma,
             imports=imports,
         ))

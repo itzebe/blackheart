@@ -25,6 +25,8 @@ CONSTRUCT_BLINDS: dict[str, tuple[str, ...]] = {
         "access-control", "auth-bypass", "privilege-escalation"),
     "unresolved-internal-call": (
         "accounting-manipulation", "asset-theft", "unbacked-debt"),
+    "unmodelled-helper-call": (
+        "accounting-manipulation", "asset-theft", "unbacked-debt"),
     "safeerc20-library-call": (
         "asset-theft", "silent-transfer-failure", "accounting-manipulation"),
     "unbounded-loop": ("denial-of-service", "accounting-manipulation"),
@@ -57,6 +59,8 @@ def classify_statement(statement: str) -> str:
         return "unknown-guard-identifier"
     if s.startswith(_SAFE_ERC20):
         return "safeerc20-library-call"
+    if "declared but not modelled" in s:
+        return "unmodelled-helper-call"
     if s.startswith(("for ", "while ", "do ")):
         return "unbounded-loop"
     if s.startswith("break") or s.startswith("continue"):

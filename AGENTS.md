@@ -549,7 +549,7 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   (`blackheart/ingest/import_resolve.py`) closes it by following each file's
   imports into `lib/`/`node_modules` through the project's remappings and reading
   the *real* base, and names an import that is not on disk as a `DependencyGap`
-  with the fetch command. Measured on the live Alchemix tree: **102 -> 20**
+  with the fetch command. Measured on the live Alchemix tree: **102 -> 4**
   unmodelled statements (the 47 owner guards resolve to 0). One construct closed
   this pass: the **SafeERC20 library form** (`TokenUtils.safeTransferFrom(token, …)`
   -> `token.transferFrom(…)`, and the bare form the library strip leaves behind).

@@ -988,7 +988,12 @@ _ASSIGN_RE = re.compile(
     re.S)
 _UNARY_RE = re.compile(
     r"^(?:(\+\+|--)\s*(" + _LVALUE + r")|(" + _LVALUE + r")\s*(\+\+|--))$")
-_DELETE_RE = re.compile(r"^delete\s+(" + _LVALUE + r")\s*(\[[^\]]+\])?$")
+_DELETE_RE = re.compile(
+    r"^delete\s+(?P<base>[A-Za-z_]\w*)"
+    r"(?:\[(?P<index>[^\]]+)\])?"
+    r"(?:\[(?P<index2>[^\]]+)\])?"
+    r"(?:\.(?P<member>[A-Za-z_]\w*))?"
+    r"(?:\[(?P<index3>[^\]]+)\])?$")
 _PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
 _CALL_STMT_RE = re.compile(
     r"^(.+?)\.([A-Za-z_]\w*)"
@@ -3021,13 +3026,19 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         return True
     m = _DELETE_RE.match(stmt)
     if m:
-        target, index_text = m.groups()
         try:
-            index = parse_expression(index_text[1:-1]) if index_text else None
+            index = (parse_expression(m.group("index"))
+                     if m.group("index") else None)
+            index2 = (parse_expression(m.group("index2"))
+                      if m.group("index2") else None)
+            index3 = (parse_expression(m.group("index3"))
+                      if m.group("index3") else None)
         except ValueError:
             unmodelled.append(stmt)
             return False
-        effect = _Effect("assign", target, index, ("num", 0), condition)
+        effect = _Effect("assign", m.group("base"), index, ("num", 0),
+                         condition, member=m.group("member") or "",
+                         index2=index2, index3=index3)
         effects.append(effect)
         ordered.append(effect)
         return True
@@ -3342,6 +3353,79 @@ def _is_placeholder_block(text: str) -> bool:
     return bool(_PLACEHOLDER_ONLY_RE.match(text.strip()))
 
 
+_INDEX_INC_RE = re.compile(
+    r"\[(\+\+|--)?\s*([A-Za-z_]\w*)\s*(\+\+|--)?\]")
+
+
+def _expand_index_increments(stmt: str) -> list[str]:
+    """``a[++i] = v`` is ``i += 1; a[i] = v``; ``a[i++] = v`` is the reverse.
+
+    The increment is a state change in its own right, so the key it produces
+    depends on it. Reading the bracket as an expression refused the whole
+    statement (``_positions[++_nonce] = StakingPosition(...)``), which left a
+    real write unmodelled. The rewrite is exact for both spellings.
+    """
+    m = _INDEX_INC_RE.search(stmt)
+    if m is None or not (m.group(1) or m.group(3)):
+        return [stmt]
+    name = m.group(2)
+    op = "+=" if (m.group(1) or m.group(3)) == "++" else "-="
+    replaced = stmt[:m.start()] + f"[{name}]" + stmt[m.end():]
+    step = f"{name} {op} 1"
+    if m.group(1):
+        return [step, replaced]
+    # ``a[i++] = i`` reads the *new* ``i`` on the right, which this rewrite
+    # cannot order exactly; leave it a gap rather than guess.
+    if re.search(rf"\b{re.escape(name)}\b", stmt[m.end():]):
+        return [stmt]
+    return [replaced, step]
+
+
+_ARG_ASSIGN_RE = re.compile(
+    r"\(([A-Za-z_]\w*(?:\[[^\[\]]+\])*)\s*=(?![=>])\s*([^();]+)\)")
+
+
+def _expand_argument_assignment(stmt: str) -> list[str]:
+    """``f((x = a - b) > 0)`` is ``x = a - b; f(x > 0)``.
+
+    A side effect inside an argument is evaluated before the call, so hoisting
+    it is exact. The value must have no call or semicolon of its own, or the
+    hoist could reorder a second side effect; such a statement stays a gap.
+    """
+    m = _ARG_ASSIGN_RE.search(stmt)
+    if m is None:
+        return [stmt]
+    # A guard's assignment is part of the guard: hoisting it would weaken
+    # ``require((x = f()) > 0)`` into an unconditional write plus ``require(x > 0)``,
+    # and the guard text the certifier reads would be lost. Guards are modelled
+    # by their own path.
+    callee = re.search(r"([A-Za-z_]\w*)\s*\(\s*$", stmt[:m.start()])
+    if callee and callee.group(1) in ("require", "assert", "revert"):
+        return [stmt]
+    name, value = m.group(1), m.group(2).strip()
+    if not value:
+        return [stmt]
+    replaced = stmt[:m.start()] + f"({name})" + stmt[m.end():]
+    return [f"{name} = {value}", replaced]
+
+
+def _expand_statement(stmt: str) -> list[str]:
+    """Every exact rewrite, to a fixpoint: a statement may carry more than one
+    hoistable side effect."""
+    out: list[str] = []
+    for piece in _expand_index_increments(stmt):
+        current = [piece]
+        for _ in range(4):
+            nxt: list[str] = []
+            for text in current:
+                nxt.extend(_expand_argument_assignment(text))
+            if len(nxt) == len(current):
+                break
+            current = nxt
+        out.extend(current)
+    return out
+
+
 def _parse_block(text: str, condition: Optional[tuple],
                  guards: list[tuple], guard_text: list[str],
                  effects: list[_Effect], calls: list[_Call],
@@ -3370,15 +3454,16 @@ def _parse_block(text: str, condition: Optional[tuple],
                     aliases.pop(decl.group("name"), None)
                 for alias, target in aliases.items():
                     stmt = re.sub(_alias_pattern(alias), target, stmt)
-            if _parse_simple(stmt, condition, guards, guard_text, effects,
-                             calls, ordered, unmodelled,
-                             allow_guard=allow_guards and not wrote,
-                             allow_locals=allow_locals,
-                             opaques=opaques,
-                             structs=structs, local_types=local_types, aliases=aliases, state_names=state_names,
-                             internal_names=internal_names, bare_call_names=bare_names,
-                             wrapping=wrapping):
-                wrote = True
+            for piece in _expand_statement(stmt):
+                if _parse_simple(piece, condition, guards, guard_text, effects,
+                                 calls, ordered, unmodelled,
+                                 allow_guard=allow_guards and not wrote,
+                                 allow_locals=allow_locals,
+                                 opaques=opaques,
+                                 structs=structs, local_types=local_types, aliases=aliases, state_names=state_names,
+                                 internal_names=internal_names, bare_call_names=bare_names,
+                                 wrapping=wrapping):
+                    wrote = True
             continue
         if item[0] == "unchecked":
             if _parse_block(item[1], condition, guards, guard_text, effects,
@@ -8024,6 +8109,36 @@ def synthesize(contract: ContractSurface, *,
             models[index] = gap
         else:
             helpers[index - len(models)] = gap
+
+    # A bare call is refused when its callee is not modelled. When the callee is
+    # *declared* in the tree -- an inherited or library helper whose body is,
+    # say, inline assembly -- the honest reason is that helper's own gap, not
+    # "the tree does not resolve it". The marker is rewritten where the helper
+    # table is known; the classification layer then names the real construct.
+    helper_gaps = {helper.name: (helper.unmodelled[0] if helper.unmodelled
+                                 else "unmodelled")
+                   for helper in helpers if not helper.modelled}
+    if helper_gaps:
+        marker = "[bare call to a function the tree does not resolve]"
+
+        def explain(text: str) -> str:
+            if marker not in text:
+                return text
+            found = re.search(r"\b([A-Za-z_]\w*)\s*\(", text)
+            name = found.group(1) if found else ""
+            if name not in helper_gaps:
+                return text
+            reason = helper_gaps[name].splitlines()[0][:90].strip()
+            return text.replace(
+                marker,
+                f"[calls {name}, declared but not modelled: {reason}]")
+
+        models = [replace(model,
+                          unmodelled=tuple(explain(u) for u in model.unmodelled))
+                  for model in models]
+        helpers = [replace(helper,
+                           unmodelled=tuple(explain(u) for u in helper.unmodelled))
+                   for helper in helpers]
 
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
