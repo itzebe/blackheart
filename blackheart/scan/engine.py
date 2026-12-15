@@ -259,8 +259,161 @@ def _strip_full_line_comments(text: str, language: str) -> str:
     return "".join(lines)
 
 
+_BRACE_LANGUAGES = frozenset({
+    "Solidity", "Rust/Substrate", "Go", "Java", "JavaScript/TypeScript",
+    "C/C++", "C#", "Move", "Cairo", "Kotlin", "Swift", "Scala", "Dart", "PHP",
+    "Zig", "Objective-C",
+})
+_INDENT_LANGUAGES = frozenset({"Python", "Ruby"})
+
+
+def _vyper_body_span(text: str, start: int) -> "str | None":
+    """The body of the Vyper function whose decorator ends at ``start``.
+
+    Vyper declares functions at column 0, so the body ends at the next
+    top-level decorator, ``def`` or comment. An interface stub has no body, and
+    a body is what a "can this be re-entered" question needs.
+    """
+    lines = text[start:].splitlines()
+    i = 0
+    while i < len(lines) and (not lines[i].strip() or lines[i].lstrip().startswith("@")):
+        i += 1
+    if i < len(lines) and lines[i].lstrip().startswith("def "):
+        i += 1
+    body_start = i
+    while i < len(lines):
+        line = lines[i]
+        if line and not line[0].isspace() and (
+            line.startswith("@") or line.startswith("def ") or line.startswith("#")
+        ):
+            break
+        i += 1
+    return "\n".join(lines[body_start:i])
+
+
+def _brace_body(text: str, start: int) -> "str | None":
+    """The brace-delimited body whose opening ``{`` follows ``start``.
+
+    A ``;`` before the first ``{`` means a declaration, not a body (an interface
+    method), which returns ``""`` -- a construct with no body cannot be
+    re-entered. Strings and comments are skipped so a ``}`` inside one does not
+    close the body early.
+    """
+    open_at = text.find("{", start)
+    semi = text.find(";", start)
+    if open_at < 0 or (0 <= semi < open_at):
+        return ""
+    depth = 0
+    i = open_at
+    while i < len(text):
+        ch = text[i]
+        if ch in "\"'":
+            quote = ch
+            i += 1
+            while i < len(text) and text[i] != quote:
+                i += 2 if text[i] == "\\" else 1
+        elif text.startswith("//", i):
+            newline = text.find("\n", i)
+            if newline < 0:
+                return None
+            i = newline
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                return None
+            i = end + 1
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_at:i + 1]
+        i += 1
+    return None
+
+
+def _indent_body(text: str, start: int) -> str:
+    """The indented block of the ``def`` whose header contains ``start``."""
+    newline = text.find("\n", start)
+    if newline < 0:
+        return ""
+    lines = text[newline + 1:].splitlines()
+    i = 0
+    while i < len(lines) and (
+        not lines[i].strip() or lines[i].lstrip().startswith("@")
+    ):
+        i += 1
+    if i < len(lines) and re.match(r"\s*(?:async\s+)?def\s", lines[i]):
+        i += 1
+    body: list[str] = []
+    while i < len(lines):
+        line = lines[i]
+        if line.strip() and not line[0].isspace():
+            break
+        body.append(line)
+        i += 1
+    return "\n".join(body)
+
+
+def _body_span(text: str, start: int, language: str) -> "str | None":
+    """The construct's own body, or ``None`` when the language has no reader.
+
+    ``None`` means "do not filter": a rule is never suppressed because the
+    scanner could not read a body it never claimed to read.
+    """
+    if language == "Vyper":
+        return _vyper_body_span(text, start)
+    if language in _BRACE_LANGUAGES:
+        return _brace_body(text, start)
+    if language in _INDENT_LANGUAGES:
+        return _indent_body(text, start)
+    return None
+
+
+_DECLARATION_RE = re.compile(
+    r"\b(?:function|def|fn|fun|func|sub|method|void)\s+([A-Za-z_]\w*)")
+
+
+def _declared_name(
+    text: str, pos: int, look_back: int = 20, look_ahead: int = 8
+) -> str:
+    """The name of the function whose header (or decorator) contains ``pos``.
+
+    A decorator names the function below it (Vyper's ``@external``), while a
+    wrapped header names it above the visibility keyword (Solidity). The
+    forward scan stops at the first line that is neither blank nor a decorator,
+    so it can never reach the *next* function.
+    """
+    line_start = text.rfind("\n", 0, pos) + 1
+    cursor = line_start
+    for _ in range(look_ahead + 1):
+        line_end = text.find("\n", cursor)
+        if line_end < 0:
+            line_end = len(text)
+        match = _DECLARATION_RE.search(text[cursor:line_end])
+        if match:
+            return match.group(1)
+        stripped = text[cursor:line_end].strip()
+        if stripped and not stripped.startswith("@"):
+            break
+        cursor = line_end + 1
+        if cursor >= len(text):
+            break
+    window_start = line_start
+    for _ in range(look_back):
+        previous = text.rfind("\n", 0, max(0, window_start - 1))
+        if previous < 0:
+            window_start = 0
+            break
+        window_start = previous + 1
+        if _DECLARATION_RE.search(text[window_start:line_start]):
+            break
+    match = _DECLARATION_RE.search(text[window_start:line_start])
+    return match.group(1) if match else ""
+
+
 def _scan_with_rules(
-    text: str, path: str | os.PathLike[str], rules: tuple
+    text: str, path: str | os.PathLike[str], rules: tuple, language: str = ""
 ) -> tuple[list[CandidateFlag], list[SuppressedLead]]:
     """Apply one rule set to one file: the leads, plus the leads a guard dropped."""
     flags: list[CandidateFlag] = []
@@ -284,13 +437,31 @@ def _scan_with_rules(
                         )
                     )
                     continue
+            function = ""
+            if rule.body_requires:
+                body = _body_span(text, match.start(), language)
+                if body is not None and not re.search(
+                    rule.body_requires, body, re.M | re.I
+                ):
+                    suppressed.append(
+                        SuppressedLead(
+                            rule=rule.name,
+                            category=rule.category,
+                            path=str(path),
+                            line=line_no,
+                            guard=rule.body_requires,
+                            evidence=evidence,
+                        )
+                    )
+                    continue
+                function = _declared_name(text, match.start())
             flags.append(
                 CandidateFlag(
                     rule=rule.name,
                     category=rule.category,
                     severity_hint=rule.severity,
                     contract=name,
-                    function="",
+                    function=function,
                     path=str(path),
                     line=line_no,
                     evidence=evidence,
@@ -314,7 +485,7 @@ def scan_text_with_suppressed(
         return _scan_with_rules(text, path, RULES[GENERIC])
     stripped = _strip_full_line_comments(text, language)
     lang_flags, lang_suppressed = _scan_with_rules(
-        stripped, path, RULES.get(language, ())
+        stripped, path, RULES.get(language, ()), language
     )
     gen_flags, gen_suppressed = _scan_with_rules(text, path, RULES[GENERIC])
     return lang_flags + gen_flags, lang_suppressed + gen_suppressed

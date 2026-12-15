@@ -215,3 +215,84 @@ def f(x: uint256):
 '''
     _, report = synthesize_vyper(src, name="Const")
     assert "f" in report.modelled_ops
+
+
+def test_a_constructor_is_not_an_attacker_operation():
+    # ``__init__`` runs at deployment. Modelling it as an operation let an
+    # unprivileged actor "call" the constructor, take the admin slot and break
+    # ``authorization:admin`` -- a false lead on every Vyper contract with a
+    # guarded setter.
+    source = """
+admin: public(address)
+
+@external
+def __init__(admin: address):
+    self.admin = admin
+
+@external
+def set_admin(admin: address):
+    assert msg.sender == self.admin
+    self.admin = admin
+"""
+    target, report = synthesize_vyper(source, name="Policy")
+    assert "__init__" not in report.modelled_ops
+    cert = certify(target, CertifyConfig(max_depth=3, price_findings=False))
+    assert not any(v["invariant_id"] == "authorization:admin"
+                   for v in cert.violations)
+
+
+def test_membership_guards_and_capitalised_booleans_are_lowered():
+    # ``x in [a, b]`` is how Vyper writes an admin set, and the list can hold an
+    # indexed slot; ``True``/``False`` are Vyper spellings. Unlowered, each one
+    # makes the guard unreadable and the operation unmodelled.
+    source = '''
+flag: public(bool)
+admin: public(address)
+emergency: public(address)
+gauge_manager: public(HashMap[address, address])
+
+@external
+def toggle():
+    self.flag = not self.flag
+
+@external
+def set_admin(new_admin: address):
+    assert msg.sender in [self.admin, self.emergency, self.gauge_manager[new_admin]]
+    self.admin = new_admin
+'''
+    surface = vyper_to_surface(source, name="Guard")
+    bodies = {f.name: f.body for f in surface.functions}
+    assert bodies["toggle"].replace(" ", "") == "flag=!flag"
+    assert "msg.sender == gauge_manager[new_admin]" in bodies["set_admin"]
+    assert " in [" not in bodies["set_admin"]
+    _target, report = synthesize_vyper(source, name="Guard")
+    assert {"toggle", "set_admin"} <= set(report.modelled_ops)
+
+
+def test_vyper_call_keywords_are_not_part_of_the_call():
+    source = '''
+@external
+def ping(other: address) -> uint256:
+    return staticcall IPing(other).ping()
+'''
+    surface = vyper_to_surface(source, name="P")
+    body = surface.functions[0].body
+    assert "staticcall" not in body
+    assert "IPing(other).ping()" in body
+
+
+def test_not_in_is_not_mangled_into_a_bang_in():
+    from blackheart.ingest.vyper_synth import vyper_to_surface
+
+    src = (
+        "admins: public(address[2])\n"
+        "x: public(uint256)\n\n"
+        "@external\n"
+        "def f(_a: address):\n"
+        "    assert _a not in self.admins\n"
+        "    assert _a in [self.admins[0], self.admins[1]]\n"
+        "    self.x = 1\n"
+    )
+    contract = vyper_to_surface(src, "T", "T.vy")
+    body = next(f.body for f in contract.functions if f.name == "f")
+    assert "! in" not in body

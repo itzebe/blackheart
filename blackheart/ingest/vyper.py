@@ -204,7 +204,9 @@ def evaluate_vyper(report: VyperSurfaceReport) -> list[VyperFlag]:
             add("vyper-payable-without-guard", "unbacked-debt", "low", fn,
                 f"@payable {fn.name} has no assert",
                 "value is accepted with no guard on how it is credited")
-        if re.search(r"\bself\.(owner|admin)\s*=", fn.body) and "msg.sender" not in fn.body:
+        if (fn.name != "__init__"
+                and re.search(r"\bself\.(owner|admin)\s*=", fn.body)
+                and "msg.sender" not in fn.body):
             add("vyper-unguarded-privileged-write", "access-control", "medium", fn,
                 f"{fn.name} writes self.owner/admin without msg.sender",
                 "any caller may take the privileged slot")

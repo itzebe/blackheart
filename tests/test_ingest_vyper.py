@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -56,6 +57,27 @@ def test_rules_flag_the_unguarded_and_clear_the_guarded_twin():
     assert ("vyper-unguarded-privileged-write", "takeover") not in rules
     assert ("vyper-ownerless-init", "withdraw") in rules
     assert all(f.category for f in flags)
+
+
+def test_a_constructor_assignment_is_not_an_unprivileged_write():
+    # A deployment-time assignment is not reachable by an arbitrary caller, so
+    # it must not read as "any caller may take the privileged slot".
+    sample = '''owner: public(address)
+admin: public(address)
+
+@external
+def __init__(owner: address):
+    self.owner = owner
+    self.admin = owner
+
+@external
+def set_admin(_admin: address):
+    self.admin = _admin
+'''
+    flags = evaluate_vyper(scan_vyper(sample, "c.vy"))
+    rules = {(f.rule, f.function) for f in flags}
+    assert ("vyper-unguarded-privileged-write", "__init__") not in rules
+    assert ("vyper-unguarded-privileged-write", "set_admin") in rules
 
 
 def test_reentrancy_lead_requires_an_external_call():
@@ -144,3 +166,37 @@ def test_cli_ingests_a_vyper_file(tmp_path: Path):
     assert result.returncode == 0, result.stderr
     assert "Vyper surface" in result.stdout
     assert "vyper-missing-nonreentrant" in result.stdout
+
+
+def test_cli_synthesize_models_a_vyper_contract(tmp_path: Path):
+    # ``--synthesize`` used to be accepted and silently ignored for Vyper: the
+    # Vyper branch returned before the shared synthesis block. A model that did
+    # not run must not look like one that did.
+    target = tmp_path / "Vault.vy"
+    target.write_text(SAMPLE, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "ingest", str(target),
+         "--language", "vyper", "--synthesize", "--json"],
+        capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["synthesis"], payload.keys()
+    entry = payload["synthesis"][0]
+    assert entry["contract"] == "Vault"
+    assert entry["modelled_ops"]
+    assert payload["model_coverage"]["Vault"]["complete"] is False
+
+
+def test_cli_exec_is_refused_for_vyper(tmp_path: Path):
+    # Foundry execution renders a Solidity test; refusing is honest, silently
+    # ignoring the flag is not.
+    target = tmp_path / "Vault.vy"
+    target.write_text(SAMPLE, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "ingest", str(target),
+         "--language", "vyper", "--synthesize", "--exec"],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 2
+    assert "not supported for --language vyper" in result.stderr
