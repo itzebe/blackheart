@@ -652,8 +652,16 @@ def extract_governance(
         else:
             parameters.append(Parameter(key, value, f"state_inits:{name}"))
     vote_fn = next((f for f in surface.functions if f.name in ("castVote", "vote")), None)
-    guarded = vote_fn is not None and any(
-        token in vote_fn.body for token in (
+    body = vote_fn.body if vote_fn is not None else ""
+    callees = {
+        f.name for f in surface.functions
+        if f is not vote_fn and re.search(rf"\b{re.escape(f.name)}\b", body)
+    }
+    for callee in surface.functions:
+        if callee.name in callees:
+            body += "\n" + callee.body
+    guarded = any(
+        token in body for token in (
             "getPriorVotes", "snapshot", "checkpoints", "getPastVotes"))
     parameters.append(Parameter("guarded", 1 if guarded else 0, "vote body"))
     return tuple(parameters), (), tuple(missing)

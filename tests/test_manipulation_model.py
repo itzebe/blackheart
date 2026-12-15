@@ -685,3 +685,27 @@ def test_a_governor_without_a_declared_quorum_is_incomplete(tmp_path):
     assert result.target.target.protocol_class == "governance"
     assert result.verdict == INCOMPLETE
     assert "quorum" in result.target.detail
+
+
+GOVERNANCE_INDIRECT = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Governor {
+    uint256 public quorum = 1000;
+    uint256 public proposalValue = 10000;
+    mapping(address => uint256) public balances;
+    function propose() external { }
+    function castVote(uint256 id) external { castVoteInternal(msg.sender); }
+    function castVoteInternal(address a) internal { uint256 w = getPriorVotes(a); }
+    function getPriorVotes(address a) public view returns (uint256) { return 0; }
+    function execute(uint256 id) external { }
+}
+"""
+
+
+def test_a_governor_that_snapshots_through_a_helper_is_guarded(tmp_path):
+    (tmp_path / "Governor.sol").write_text(GOVERNANCE_INDIRECT, encoding="utf-8")
+    result = run_model(str(tmp_path))
+    assert result.target.target.protocol_class == "governance"
+    assert result.target.status == UNPROFITABLE
+    assert result.verdict == "NO_LEAD"
