@@ -4,12 +4,35 @@ A measured answer to the only question that matters about a bug hunter: **on cod
 it did not write, how often does it find the bug?**
 
 > **Which numbers are current.** `benchmarks/historical/results.json` on `HEAD`
-> is the measurement of record: **6 of 11 vulnerable cases reproduced (55%),
-> historical 1 of 5, training 5 of 6, 4 of 4 controls clean, 0 false positives.**
+> is the measurement of record: **7 of 11 vulnerable cases reproduced (64%),
+> historical 2 of 5, training 5 of 6, 4 of 4 controls clean, 0 false positives.**
 > Every dated section below is a snapshot of the build it names. Where a dated
 > snapshot disagrees with `results.json`, the snapshot is history, not a claim
 > about `HEAD`; the notes on `euler-2023-donation` and `dvdf-unstoppable` say
 > exactly how those two moved and why.
+
+## Re-measured (2026-12-13, storage-alias and frame slice)
+
+`python3 -m blackheart benchmark run`: **7 of 11 vulnerable (64%), historical
+2 of 5, training 5 of 6, 4 of 4 controls clean, 0 false positives.**
+`euler-2023-donation` moved from `UNMODELLED` to `HIT`, its patched twin stayed
+`CONTROL_CLEAN`, and nothing else changed outcome.
+
+- `euler-2023-donation` **reproduces at depth 1.** The operations were modelled
+  but inert for three separate reasons, each now fixed at its cause rather than
+  worked around: a rollback replaced the whole state mapping, orphaning the
+  storage pointer a helper had already bound (it is restored in place now); a
+  `storage` local that did not resolve to a mapping had a fresh one invented for
+  it, absorbing the write (it is an alias or the operation fails now); and a view
+  helper's named return variable was evaluated in an empty frame, so `return z`
+  was unresolvable (returns are evaluated in the helper's own frame now). The
+  assembly the case needs (a trailing calldata parameter read as a declared
+  input, a free-memory save/restore) is modelled, and a fractional literal is
+  refused instead of truncated to zero.
+- The four remaining misses are `UNMODELLED`, never clean: `dao-2016-reentrancy`
+  (4 reachable items outside the model), `cream-2021-reentrancy` (163),
+  `compound-2021-distribution` (178) and `dvdf-unstoppable` (one unresolved
+  `onFlashLoan` hook).
 
 ## What a case is
 
