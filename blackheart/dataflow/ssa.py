@@ -433,8 +433,24 @@ class _Analyser:
 
     def _block(self, text: str) -> None:
         for item in _parse_statements(text):
-            if item[0] == "simple":
+            kind = item[0]
+            if kind == "simple":
                 self._simple(item[1], _line_for(self.function, item[1]))
+                continue
+            # _parse_statements also yields ("unchecked", body) and
+            # ("try", call, try_body, catch_bodies, catch_params). Both are
+            # reachable; analyse them instead of assuming every non-simple
+            # item is a 4-tuple `if` (which crashed on any try/unchecked block).
+            if kind == "unchecked":
+                self._block(item[1])
+                continue
+            if kind == "try":
+                self._block(item[2])
+                for catch_body in item[3]:
+                    self._block(catch_body)
+                continue
+            if kind != "if":
+                self.unsupported.append(f"{kind} block")
                 continue
             _, condition_text, then_text, else_text = item
             try:
