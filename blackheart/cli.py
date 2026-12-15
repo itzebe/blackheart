@@ -110,9 +110,9 @@ def _fixture_command(fn):
 
 
 def cmd_siblings(args: argparse.Namespace) -> int:
-    from blackheart.ingest.guard_asymmetry import scan_tree
+    from blackheart.ingest.guard_asymmetry import scan_tree, scan_vyper_tree
 
-    leads = scan_tree(args.root)
+    leads = scan_tree(args.root) + scan_vyper_tree(args.root)
     if args.json:
         print(json.dumps({"root": args.root, "leads": [lead.to_dict() for lead in leads]},
                          indent=2))
@@ -3983,6 +3983,9 @@ def cmd_completeness(args: argparse.Namespace) -> int:
     from .completeness import LeadLedger, applicable_categories, assess
     from .ingest import assess_coverage, detect_language, evaluate
 
+    if not os.path.exists(args.path):
+        print(f"completeness: path not found: {args.path}", file=sys.stderr)
+        return 2
     language = getattr(args, "language", "auto")
     if language == "auto":
         language = detect_language(args.path)
@@ -5280,6 +5283,93 @@ def cmd_synthesis_metric(args: argparse.Namespace) -> int:
     return 0
 
 
+def _synthesise_surface(report, *, args: argparse.Namespace, registry=None):
+    """Synthesise every contract in a surface and (optionally) certify it.
+
+    Shared by the Solidity and Vyper front ends so ``--synthesize`` means the
+    same thing for both: a contract whose body cannot be modelled is a named
+    coverage gap, never a silent no-op.
+    """
+    from .assurance.certify import CertifyConfig, certify
+    from .ingest.model_coverage import coverage_for_contract
+    from .ingest.solidity import tree_registry
+    from .ingest.synthesize import synthesize
+    from .toolchain.enforce import self_test_authority
+
+    results: list[tuple] = []
+    coverage: dict[str, dict] = {}
+    symbolic: list[dict] = []
+    if registry is None:
+        registry = tree_registry(report.contracts)
+    with self_test_authority("ingest-synth"):
+        for contract in report.contracts:
+            target, srep = synthesize(
+                contract, registry=registry,
+                solc_version=getattr(args, "solc_version", ""))
+            coverage[contract.name] = coverage_for_contract(
+                contract, srep, target, tree=registry).to_dict()
+            if not getattr(args, "synthesize", False):
+                continue
+            if not target.ops():
+                continue
+            cert = certify(target, CertifyConfig(max_depth=args.depth, price_findings=False))
+            results.append((srep, cert))
+            if getattr(args, "symbolic", False):
+                from .symbolic.executor import from_op_models, reachable_operations
+
+                sym_ops, sym_unsupported = from_op_models(target.op_models())
+                domains: dict[str, tuple[int, int]] = {}
+                values: dict[str, tuple] = {}
+                for spec in target.ops():
+                    for name, vals in spec.param_domain.items():
+                        if vals and all(isinstance(v, int) for v in vals):
+                            lo, hi = min(vals), max(vals)
+                            if name in domains:
+                                lo = min(lo, domains[name][0])
+                                hi = max(hi, domains[name][1])
+                            domains[name] = (lo, hi)
+                        else:
+                            values[name] = tuple(vals)
+                import contextlib
+
+                from .symbolic.smt import use_smt
+
+                smt_context = (use_smt(True) if getattr(args, "smt", False)
+                               else contextlib.nullcontext())
+                with smt_context:
+                    reach = reachable_operations(
+                        sym_ops, domains=domains, values=values,
+                        max_depth=getattr(args, "symbolic_depth", 0) or args.depth,
+                        max_paths=args.symbolic_paths,
+                    )
+                symbolic.append({
+                    "contract": contract.name,
+                    **reach.to_dict(),
+                    "conversion_unsupported": sym_unsupported,
+                })
+    return results, coverage, symbolic
+
+
+def _render_model_coverage(coverage: dict[str, dict]) -> str:
+    from .ingest.model_coverage import render_gap
+
+    lines = ["## Model coverage", ""]
+    for name, cov in coverage.items():
+        lines.append(f"### `{name}`")
+        lines.append("")
+        lines.append(f"- complete: {cov.get('complete')}")
+        summary = cov.get("summary", {})
+        lines.append(
+            f"- reachable functions: {summary.get('modelled_functions', 0)}/"
+            f"{summary.get('reachable_functions', 0)} modelled")
+        for gap in (cov.get("gaps") or [])[:10]:
+            lines.append(f"- gap: {render_gap(gap)}")
+        for note in (cov.get("notes") or [])[:5]:
+            lines.append(f"- note: {note}")
+        lines.append("")
+    return "\n".join(lines)
+
+
 def cmd_ingest(args: argparse.Namespace) -> int:
     """Ingest a Solidity file or repo and emit the attack surface and candidate leads.
 
@@ -5477,6 +5567,36 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                    "language_coverage": coverage.to_dict()}
         text = "\n\n".join(render_vyper_markdown(r, f) for r, f in pairs) \
             or f"no .vy files found under {args.path!r}"
+        unsupported = [flag for flag, on in (
+            ("--exec", getattr(args, "exec", False)),
+            ("--ir", getattr(args, "ir", False)),
+            ("--compile", getattr(args, "compile", False)),
+        ) if on]
+        if unsupported:
+            print(
+                f"ingest {' '.join(unsupported)} is not supported for --language "
+                "vyper: the model is certified locally, while Foundry execution, "
+                "IR and compilation require Solidity",
+                file=sys.stderr,
+            )
+            return 2
+        if getattr(args, "synthesize", False) or getattr(args, "coverage", False):
+            from .ingest.report import render_synthesis, synthesis_as_dict
+            from .ingest.solidity import tree_registry
+
+            surface_report, _unresolved, _leads = _ingest_vyper(args.path)
+            results, model_coverage, symbolic = _synthesise_surface(
+                surface_report, args=args,
+                registry=tree_registry(surface_report.contracts))
+            payload["model_coverage"] = model_coverage
+            if getattr(args, "synthesize", False):
+                payload["synthesis"] = synthesis_as_dict(results)
+                text = text + "\n" + render_synthesis(results)
+            else:
+                text = text + "\n" + _render_model_coverage(model_coverage)
+            if symbolic:
+                payload["symbolic_reachability"] = symbolic
+                text = text + "\n" + _render_symbolic_reachability(symbolic)
         if args.json:
             text = json.dumps(payload, indent=2)
         if args.out:
@@ -5530,16 +5650,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         text += "\n## Not read\n\n" + "\n".join(f"- {n}" for n in not_read) + "\n"
 
     if getattr(args, "synthesize", False) or getattr(args, "coverage", False):
-        from .assurance.certify import CertifyConfig, certify
-        from .ingest.model_coverage import coverage_for_contract, render_gap
         from .ingest.report import render_synthesis, synthesis_as_dict
         from .ingest.solidity import tree_registry
-        from .ingest.synthesize import synthesize
-        from .toolchain.enforce import self_test_authority
 
-        results = []
-        coverage: dict[str, dict] = {}
-        symbolic: list[dict] = []
         registry = tree_registry(report.contracts)
         if language == "solidity" and Path(args.path).is_file():
             # A file is an entry point: its import closure holds the libraries
@@ -5551,52 +5664,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 closure_report = None
             if closure_report is not None:
                 registry = tree_registry(closure_report.contracts)
-        with self_test_authority("ingest-synth"):
-            for contract in report.contracts:
-                target, srep = synthesize(
-                    contract, registry=registry,
-                    solc_version=getattr(args, "solc_version", ""))
-                coverage[contract.name] = coverage_for_contract(
-                    contract, srep, target, tree=registry).to_dict()
-                if not getattr(args, "synthesize", False):
-                    continue
-                if not target.ops():
-                    continue
-                cert = certify(target, CertifyConfig(max_depth=args.depth, price_findings=False))
-                results.append((srep, cert))
-                if getattr(args, "symbolic", False):
-                    from .symbolic.executor import from_op_models, reachable_operations
-
-                    sym_ops, sym_unsupported = from_op_models(target.op_models())
-                    domains: dict[str, tuple[int, int]] = {}
-                    values: dict[str, tuple] = {}
-                    for spec in target.ops():
-                        for name, vals in spec.param_domain.items():
-                            if vals and all(isinstance(v, int) for v in vals):
-                                lo, hi = min(vals), max(vals)
-                                if name in domains:
-                                    lo = min(lo, domains[name][0])
-                                    hi = max(hi, domains[name][1])
-                                domains[name] = (lo, hi)
-                            else:
-                                values[name] = tuple(vals)
-                    import contextlib
-
-                    from .symbolic.smt import use_smt
-
-                    smt_context = (use_smt(True) if getattr(args, "smt", False)
-                                   else contextlib.nullcontext())
-                    with smt_context:
-                        reach = reachable_operations(
-                            sym_ops, domains=domains, values=values,
-                            max_depth=getattr(args, "symbolic_depth", 0) or args.depth,
-                            max_paths=args.symbolic_paths,
-                        )
-                    symbolic.append({
-                        "contract": contract.name,
-                        **reach.to_dict(),
-                        "conversion_unsupported": sym_unsupported,
-                    })
+        results, coverage, symbolic = _synthesise_surface(
+            report, args=args, registry=registry)
         payload["model_coverage"] = coverage
         if getattr(args, "synthesize", False):
             payload["synthesis"] = synthesis_as_dict(results)
@@ -5644,21 +5713,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                     lines.append(f"- `{name}`: {ex.get('status')} — {ex.get('detail', '')}")
                 text = text + "\n" + "\n".join(lines) + "\n"
         else:
-            lines = ["## Model coverage", ""]
-            for name, cov in coverage.items():
-                lines.append(f"### `{name}`")
-                lines.append("")
-                lines.append(f"- complete: {cov.get('complete')}")
-                summary = cov.get("summary", {})
-                lines.append(
-                    f"- reachable functions: {summary.get('modelled_functions', 0)}/"
-                    f"{summary.get('reachable_functions', 0)} modelled")
-                for gap in (cov.get("gaps") or [])[:10]:
-                    lines.append(f"- gap: {render_gap(gap)}")
-                for note in (cov.get("notes") or [])[:5]:
-                    lines.append(f"- note: {note}")
-                lines.append("")
-            text = text + "\n" + "\n".join(lines)
+            text = text + "\n" + _render_model_coverage(coverage)
         if symbolic:
             payload["symbolic_reachability"] = symbolic
             text = text + "\n" + _render_symbolic_reachability(symbolic)

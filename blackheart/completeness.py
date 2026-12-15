@@ -199,6 +199,13 @@ def model_dimension(model_coverage: object) -> Dimension:
     """From ``ingest.ModelCoverage`` (or its ``to_dict``)."""
     available = bool(_get(model_coverage, "available", True))
     gaps = list(_get(model_coverage, "gaps", ()) or ())
+    summary = _get(model_coverage, "summary", {}) or {}
+    reachable = summary.get("reachable_functions") if isinstance(summary, dict) else None
+    # No reachable item is not "everything modelled": a missing or empty target
+    # (a mistyped path) used to close this dimension on nothing at all.
+    if available and reachable == 0:
+        return _dimension(
+            "model", OPEN, "no reachable model item was read (nothing to model)")
     if available and not gaps:
         return _dimension("model", CLOSED, "every reachable model item is modelled")
     if not available:

@@ -1133,3 +1133,20 @@ def test_cli_execution_opens_on_an_unreadable_record(tmp_path, capsys):
     assert payload["verdict"] == "INCOMPLETE"
     assert dims["execution"]["status"] == OPEN
     assert "unreadable-record" in dims["execution"]["evidence"]
+
+
+def test_a_missing_path_is_refused_not_reported_clean(tmp_path):
+    # A mistyped path used to produce a report whose model dimension read CLOSED
+    # on an empty model. A path that does not exist is a refusal, not a result.
+    from blackheart.cli import main
+
+    assert main(["completeness", str(tmp_path / "Controller.vy")]) == 2
+
+
+def test_an_empty_model_is_not_a_closed_model():
+    from blackheart.completeness import model_dimension
+
+    dim = model_dimension(
+        {"available": True, "gaps": [], "summary": {"reachable_functions": 0}})
+    assert dim.status == OPEN
+    assert "nothing to model" in dim.evidence

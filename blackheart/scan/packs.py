@@ -25,6 +25,7 @@ def _r(
     pattern: str,
     guard: str = "",
     guard_lines: int = 0,
+    body_requires: str = "",
     rationale: str = "",
     question: str = "",
 ) -> ScanRule:
@@ -36,6 +37,7 @@ def _r(
         pattern=pattern,
         guard=guard,
         guard_lines=guard_lines,
+        body_requires=body_requires,
         rationale=rationale,
         question=question,
     )
@@ -192,6 +194,20 @@ _SOLIDITY: tuple[ScanRule, ...] = (
        guard_lines=3,
        rationale="A flash-loan callback with no caller check lets anyone invoke the lender's logic directly.",
        question="Can I call this callback directly, without taking a loan?"),
+    _r("sol-call-out-no-guard", "callback-reentrancy", "medium", ("Solidity",),
+       r"\b(?:external|public)\b(?=[^;\n]*$)",
+       guard=r"nonReentrant|ReentrancyGuard|_status\b|_entered\b|_locked\b|mutex|\bview\b|\bpure\b",
+       guard_lines=2,
+       # A header says nothing about whether the function hands control to a
+       # callee; the body must actually call out. The counterpart of
+       # ``vy-missing-nonreentrant``, so the same question is asked of both
+       # languages instead of only Vyper.
+       body_requires=(r"\.\s*(?:call|delegatecall|staticcall|send|transfer)\s*[\{(]"
+                      r"|\b(?!(?:abi|msg|block|tx|type|super|address|payable|"
+                      r"string|bytes|uint\d*|int\d*|bool)\b\.)"
+                      r"[A-Za-z_]\w*\.[A-Za-z_]\w*\s*\("),
+       rationale="An external function that calls out without a reentrancy guard can be re-entered before state settles.",
+       question="Can the callee re-enter this function and observe stale state?"),
     _r("sol-call-value-no-guard", "callback-reentrancy", "high", ("Solidity",),
        r"\.call\s*\{\s*value\s*:",
        guard=r"nonReentrant|ReentrancyGuard",
@@ -207,9 +223,17 @@ _SOLIDITY: tuple[ScanRule, ...] = (
 _VYPER: tuple[ScanRule, ...] = (
     _r("vy-missing-nonreentrant", "callback-reentrancy", "medium", ("Vyper",),
        r"^\s*@external\b",
-       guard=r"@nonreentrant",
+       # A view cannot be re-entered into a state change, and a guarded function
+       # already says so.
+       guard=r"@nonreentrant|@view|@pure",
        guard_lines=3,
-       rationale="An external function without @nonreentrant can be re-entered before state settles.",
+       # Only a function that hands control to something it does not own can be
+       # re-entered; an interface stub or a pure setter cannot. Without this the
+       # rule fired on every ``@external`` (842 leads on crvUSD, 270 of them in
+       # ``interfaces/``).
+       body_requires=(r"raw_call\s*\(|\bsend\s*\(|\bextcall\b|\bstaticcall\b"
+                      r"|(?<![\w.])(?!self\.)[A-Za-z_]\w*\.[A-Za-z_]\w*\s*\("),
+       rationale="An external function that calls out without @nonreentrant can be re-entered before state settles.",
        question="Can the callee re-enter this external function and observe stale state?"),
     _r("vy-raw-call", "cross-contract", "medium", ("Vyper",),
        r"\braw_call\s*\(",

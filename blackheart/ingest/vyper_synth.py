@@ -51,31 +51,71 @@ def _solidity_params(raw: str) -> tuple[str, ...]:
     return tuple(params)
 
 
-_NOT_IN_LIST_RE = re.compile(r"^(.+?)\s+not\s+in\s+\[([^\]]*)\]$")
-_IN_LIST_RE = re.compile(r"^(.+?)\s+in\s+\[([^\]]*)\]$")
+def _find_bracket(text: str, start: int) -> int:
+    """Index of the ``]`` that closes the ``[`` at ``start`` (nested aware)."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "[":
+            depth += 1
+        elif text[i] == "]":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+_IN_EXPR_RE = re.compile(r"(?P<lhs>[A-Za-z_][\w.\[\]]*)\s+(?P<neg>not\s+)?in\s+\[")
+
+
+def _expand_in_list(text: str) -> str:
+    """Lower every ``x in [a, b]`` / ``x not in [a, b]`` to equality chains.
+
+    Vyper uses the membership form for authorization (``msg.sender in [admin,
+    emergency_admin]``), so an unexpanded one loses the guard. The list may hold
+    an indexed expression (``gauge_manager[_gauge]``), so the closing bracket is
+    matched by depth, not by the first ``]``.
+    """
+    pos = 0
+    while True:
+        match = _IN_EXPR_RE.search(text, pos)
+        if match is None:
+            return text
+        # ``for x in [a, b]`` is a loop, not a membership test.
+        if text[max(0, match.start() - 6):match.start()].strip().endswith("for"):
+            pos = match.end()
+            continue
+        close = _find_bracket(text, match.end() - 1)
+        if close < 0:
+            return text
+        items = _split_top(text[match.end():close])
+        if not items:
+            pos = match.end()
+            continue
+        lhs = match.group("lhs")
+        negated = bool(match.group("neg"))
+        joiner = " and " if negated else " or "
+        op = "!=" if negated else "=="
+        replacement = "(" + joiner.join(f"{lhs} {op} {item}" for item in items) + ")"
+        text = text[:match.start()] + replacement + text[close + 1:]
+        pos = match.start() + len(replacement)
+
+
+
+_NOT_IN = "\x00not_in\x00"
 
 
 def _bool_ops(text: str) -> str:
-    """Vyper boolean operators -> the Solidity spelling the model parses."""
+    """Vyper boolean operators -> the Solidity spelling the model parses.
+
+    ``not in`` is protected first: lowering ``not`` alone turned ``x not in
+    admin_list`` into ``x ! in admin_list``, an expression the model then read as
+    something else instead of the honest "unmodelled".
+    """
+    text = re.sub(r"\bnot\s+in\b", _NOT_IN, text)
     text = re.sub(r"\band\b", "&&", text)
     text = re.sub(r"\bor\b", "||", text)
     text = re.sub(r"\bnot\b", "!", text)
-    return text
-
-
-def _expand_in_list(condition: str) -> str:
-    """Lower Vyper ``x not in [a, b]`` / ``x in [a, b]`` and ``and``/``or``."""
-    text = condition.strip()
-    match = _NOT_IN_LIST_RE.match(text)
-    if match:
-        lhs, items = match.group(1).strip(), _split_top(match.group(2))
-        text = "(" + " and ".join(f"{lhs} != {it}" for it in items) + ")"
-    else:
-        match = _IN_LIST_RE.match(text)
-        if match:
-            lhs, items = match.group(1).strip(), _split_top(match.group(2))
-            text = "(" + " or ".join(f"{lhs} == {it}" for it in items) + ")"
-    return _bool_ops(text)
+    return text.replace(_NOT_IN, "not in")
 
 
 def _strip_assert(line: str) -> Optional[str]:
@@ -83,7 +123,7 @@ def _strip_assert(line: str) -> Optional[str]:
     if not match:
         return None
     condition = _split_top(match.group(1))[0]
-    return f"require({_expand_in_list(condition)})"
+    return f"require({_bool_ops(_expand_in_list(condition))})"
 
 
 _UNSAFE_RE = re.compile(r"\bunsafe_(add|sub|mul|div)\(")
@@ -288,7 +328,8 @@ def _constant_values(source: str) -> dict[str, str]:
     return values
 
 
-def _to_solidity_body(body: str, constants: Optional[dict[str, str]] = None) -> str:
+def _to_solidity_body(body: str, constants: Optional[dict[str, str]] = None,
+                      state_rename: Optional[dict[str, str]] = None) -> str:
     lines: list[tuple[int, str]] = []
     for raw in _logical_lines(body):
         if not raw.strip() or raw.strip().startswith("#"):
@@ -300,13 +341,23 @@ def _to_solidity_body(body: str, constants: Optional[dict[str, str]] = None) -> 
                 text = re.sub(rf"\b{re.escape(cname)}\b", cvalue, text)
         if text in ("pass", "..."):
             continue
-        if re.match(r"log\s+[A-Za-z_]\w*\s*\(", text):
-            continue  # a Vyper event has no state effect; the interpreter cannot read it
+        if re.match(r"log\s+[A-Za-z_][\w.]*\s*\(", text):
+            continue  # a Vyper event (``log Foo(...)`` or ``log IFoo.Foo(...)``) has no state effect
+        if state_rename:
+            for old, new in state_rename.items():
+                text = re.sub(rf"\bself\.{re.escape(old)}\b", new, text)
         text = re.sub(r"\bself\.", "", text)
         # A bare ``self`` in Vyper is the contract address (``address(this)``);
         # it must not be erased, or a ``x not in [self, ...]`` guard loses a check.
         text = re.sub(r"\bself\b", "address(this)", text)
         text = _lower_builtins(text)
+        # ``staticcall``/``extcall`` say how Vyper calls, not what the callee
+        # does; the model treats both as the call itself.
+        text = re.sub(r"\b(?:staticcall|extcall)\s+", "", text)
+        text = re.sub(r"\bTrue\b", "true", text)
+        text = re.sub(r"\bFalse\b", "false", text)
+        text = _expand_in_list(text)
+        text = _bool_ops(text)
         # Vyper's ``default_return_value=True`` is a call hint for tokens that
         # return no data; it is not an argument the call takes.
         text = re.sub(r",\s*default_return_value\s*=\s*[^,)]*", "", text)
@@ -331,7 +382,8 @@ def _to_solidity_body(body: str, constants: Optional[dict[str, str]] = None) -> 
 
 
 def _function(fn: VyperFunction, contract: str,
-              constants: Optional[dict[str, str]] = None) -> FunctionSurface:
+              constants: Optional[dict[str, str]] = None,
+              state_rename: Optional[dict[str, str]] = None) -> FunctionSurface:
     decorators = set(fn.decorators)
     visibility = "external" if fn.external else "internal"
     if "@view" in decorators or "@pure" in decorators:
@@ -350,8 +402,12 @@ def _function(fn: VyperFunction, contract: str,
         mutability=mutability,
         modifiers=modifiers,
         params=params,
-        body=_to_solidity_body(fn.body, constants),
+        body=_to_solidity_body(fn.body, constants, state_rename),
         line=fn.line,
+        # A Vyper ``__init__`` runs at deployment, never for a later caller, so
+        # it is not an attacker entry. Modelling it as one let an unprivileged
+        # actor "call" the constructor and take the admin slot.
+        is_constructor=(fn.name == "__init__"),
     )
 
 
@@ -359,8 +415,6 @@ def vyper_to_surface(source: str, name: str = "Vyper", path: str = "<vyper>") ->
     """Recover a ``ContractSurface`` from Vyper source without guessing."""
     report = scan_vyper(source, path)
     constants = _constant_values(source)
-    functions = tuple(_function(fn, name, constants) for fn in report.functions)
-    modifiers = ("nonreentrant",) if any(f.nonreentrant for f in report.functions) else ()
     state_vars = list(report.state_vars)
     # ``implements: ERC20`` supplies totalSupply/balanceOf/allowance without a
     # declaration in this file. Without the supply scalar the conservation
@@ -369,6 +423,19 @@ def vyper_to_surface(source: str, name: str = "Vyper", path: str = "<vyper>") ->
         for inherited in ("totalSupply", "balanceOf", "allowance"):
             if inherited not in state_vars:
                 state_vars.append(inherited)
+    # ``self.x`` becomes a bare ``x``. When a parameter is also named ``x``
+    # (``def set_admin(admin: address): self.admin = admin``), the guard
+    # ``msg.sender == self.admin`` would then read the *argument*, and an
+    # unprivileged caller could satisfy it. Rename the state slot so the two
+    # stay distinct; the slot is one name for the whole contract.
+    param_names = {part.split()[-1]
+                   for fn in report.functions
+                   for part in _solidity_params(fn.params) if part.split()}
+    state_rename = {n: f"{n}__state" for n in sorted(set(state_vars) & param_names)}
+    functions = tuple(_function(fn, name, constants, state_rename)
+                      for fn in report.functions)
+    modifiers = ("nonreentrant",) if any(f.nonreentrant for f in report.functions) else ()
+    state_vars = [state_rename.get(var, var) for var in state_vars]
     return ContractSurface(
         name=name,
         kind="contract",

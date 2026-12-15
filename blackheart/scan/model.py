@@ -44,6 +44,10 @@ class ScanRule:
     pattern: str
     guard: str = ""
     guard_lines: int = 0
+    #: The matched construct's own function body must also match this, or the
+    #: lead is suppressed. A decorator alone says nothing about whether the
+    #: function can hand control to a callee.
+    body_requires: str = ""
     rationale: str = ""
     question: str = ""
 
