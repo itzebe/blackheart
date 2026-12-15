@@ -1606,8 +1606,9 @@ close. Register: `docs/ROAD_TO_9.md`.
   `NOT_APPLICABLE` / `INCOMPLETE` / `UNMODELLED`). `erc4626` (first-depositor
   donation), `constant_product` (sandwich), `lending` (spot-oracle pump; the
   oracle is resolved from the tree), `orderbook` (front-run; the levels must be
-  declared) and `staking` (flash-stake; the rate and total must be declared) are
-  modelled; an undeclared parameter is `INCOMPLETE`. `pipeline --source --manipulation`
+  declared), `staking` (flash-stake; the rate and total must be declared) and
+  `bridge` (message replay; the locked backing must be declared) are modelled;
+  an undeclared parameter is `INCOMPLETE`. `pipeline --source --manipulation`
   attaches the priced model to the stage (`models` protocol, `model` single
   contract). Acceptance bars:
   `tests/test_manipulation.py`, `tests/test_manipulation_model.py`; see

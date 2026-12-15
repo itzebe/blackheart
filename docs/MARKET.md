@@ -57,6 +57,7 @@ profitable proves nothing.
 | `lending` | `supply_collateral`, `flashloan`, `swap`, `borrow`, `repay`, `withdraw_collateral` | LTV, a spot oracle that moves with the pool, a fixed-oracle control, flash-loan repayment, and liquidation that seizes the collateral |
 | `orderbook` | `market_buy`, `market_sell`, `place_ask`, `victim_buy` | the book is consumed; the attacker's ask is filled only by the part of the victim's buy that reaches it |
 | `staking` | `advance_time`, `stake`, `get_reward`, `withdraw` | a reward-per-token pool; a `stake` that does not settle the staker's paid rate lets a new balance earn the rewards accrued before it staked |
+| `bridge` | `lock`, `relay`, `burn` | a lock-and-mint bridge; a relay that does not check `processed` (or the source backing) mints a replayed message unbacked |
 
 ## The honesty rules
 

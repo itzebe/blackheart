@@ -58,6 +58,7 @@ CONSTANT_PRODUCT = "constant_product"
 LENDING = "lending"
 ORDERBOOK = "orderbook"
 STAKING = "staking"
+BRIDGE = "bridge"
 UNKNOWN = "unknown"
 
 
@@ -219,6 +220,17 @@ def _is_staking(surface: ContractSurface) -> bool:
                 "rewardRate", "reward_rate", "rewardPerTokenStored")))
 
 
+def _is_bridge(surface: ContractSurface) -> bool:
+    names = {f.name for f in surface.functions}
+    state = set(surface.state_vars)
+    has_lock = any(name in names for name in ("lock", "deposit", "sendMessage"))
+    has_relay = any(name in names for name in (
+        "relay", "execute", "receive", "mint", "release", "processMessage"))
+    has_nonce = any(key in state for key in (
+        "processed", "nonce", "consumed", "used", "processedMessages"))
+    return has_lock and has_relay and has_nonce
+
+
 def classify(
     contracts: tuple[ContractSurface, ...], contract: str | None = None
 ) -> tuple[str, ContractSurface | None, str]:
@@ -233,6 +245,7 @@ def classify(
         (LENDING, _is_lending),
         (ORDERBOOK, _is_orderbook),
         (STAKING, _is_staking),
+        (BRIDGE, _is_bridge),
     ):
         matches = [c for c in candidates if detector(c)]
         if matches:
@@ -519,6 +532,45 @@ def build_staking_scenario(target: ModelTarget) -> Scenario:
     )
 
 
+def extract_bridge(
+    surface: ContractSurface,
+) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
+    parameters: list[Parameter] = []
+    missing: list[str] = []
+    locked = _declared_int(surface, "totalLocked")
+    if locked is None:
+        missing.append("total_locked")
+    else:
+        parameters.append(Parameter("total_locked", locked, "state_inits:totalLocked"))
+    relay = next((f for f in surface.functions if f.name in (
+        "relay", "execute", "receive", "processMessage")), None)
+    guarded = relay is not None and any(
+        token in relay.body for token in (
+            "processed", "nonce", "consumed", "used"))
+    parameters.append(Parameter("guarded", 1 if guarded else 0, "relay body"))
+    if locked is not None:
+        parameters.append(Parameter("amount", max(int(locked) // 10, 1),
+                                    "attacker lock"))
+    return tuple(parameters), (), tuple(missing)
+
+
+def build_bridge_scenario(target: ModelTarget) -> Scenario:
+    parameters = {p.name: p.value for p in target.parameters}
+    amount = int(parameters["amount"])
+    return Scenario(
+        venue=BRIDGE,
+        state={"source_locked": int(parameters["total_locked"]),
+               "dest_supply": 0, "processed": [],
+               "guarded": bool(parameters["guarded"]),
+               "base": "base", "quote": "quote"},
+        holdings={"base": amount, "quote": 0},
+        prices={"base": 1, "quote": 1},
+        steps=(Step("lock", {"amount": amount}),
+               Step("relay", {"message": "m1", "amount": amount}),
+               Step("relay", {"message": "m1", "amount": amount})),
+    )
+
+
 def build_lending_scenario(target: ModelTarget) -> Scenario:
     parameters = {p.name: p.value for p in target.parameters}
     spot = bool(parameters.get("oracle_spot", 0))
@@ -601,6 +653,10 @@ def model_contracts(
                            parameters, defenses, missing)
     if protocol_class == STAKING:
         parameters, defenses, missing = extract_staking(surface)
+        return ModelTarget(surface.name, surface.path, protocol_class,
+                           parameters, defenses, missing)
+    if protocol_class == BRIDGE:
+        parameters, defenses, missing = extract_bridge(surface)
         return ModelTarget(surface.name, surface.path, protocol_class,
                            parameters, defenses, missing)
     detail = reason or f"{protocol_class} is recognised but not modelled yet"
@@ -710,6 +766,19 @@ def _run_staking(target: ModelTarget) -> ModelRun:
                     f"net {result.net} {result.unit}", scenario, result)
 
 
+def _run_bridge(target: ModelTarget) -> ModelRun:
+    primitive = "bridge:message-replay"
+    if target.missing:
+        return ModelRun(
+            target, primitive, INCOMPLETE,
+            "missing " + ", ".join(target.missing)
+            + " (the locked backing is runtime data unless declared)")
+    scenario = build_bridge_scenario(target)
+    result = run_scenario(scenario)
+    return ModelRun(target, primitive, result.verdict,
+                    f"net {result.net} {result.unit}", scenario, result)
+
+
 def run_target(target: ModelTarget) -> ModelRun:
     if target.protocol_class == ERC4626:
         return _run_erc4626(target)
@@ -721,6 +790,8 @@ def run_target(target: ModelTarget) -> ModelRun:
         return _run_orderbook(target)
     if target.protocol_class == STAKING:
         return _run_staking(target)
+    if target.protocol_class == BRIDGE:
+        return _run_bridge(target)
     if target.protocol_class == UNKNOWN:
         return ModelRun(target, "venue", UNMODELLED,
                         target.detail or "no venue class matched")

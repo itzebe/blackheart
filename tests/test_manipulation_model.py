@@ -503,3 +503,57 @@ def test_a_staking_pool_without_declared_rate_is_incomplete(tmp_path):
     assert result.target.target.protocol_class == "staking"
     assert result.verdict == INCOMPLETE
     assert "reward_rate" in result.target.detail
+
+
+BRIDGE_VULNERABLE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Bridge {
+    uint256 public totalLocked = 1000;
+    mapping(bytes32 => bool) public processed;
+    function lock(uint256 amount) external { totalLocked += amount; }
+    function relay(bytes32 message, uint256 amount) external { }
+}
+"""
+
+BRIDGE_GUARDED = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Bridge {
+    uint256 public totalLocked = 1000;
+    mapping(bytes32 => bool) public processed;
+    function lock(uint256 amount) external { totalLocked += amount; }
+    function relay(bytes32 message, uint256 amount) external { require(!processed[message]); processed[message] = true; }
+}
+"""
+
+
+def test_a_bridge_replay_is_modelled_and_the_processed_guard_rejects(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "Bridge.sol").write_text(BRIDGE_VULNERABLE, encoding="utf-8")
+    control = tmp_path / "control"
+    control.mkdir()
+    (control / "Bridge.sol").write_text(BRIDGE_GUARDED, encoding="utf-8")
+    result = run_model(str(target), control_source=str(control))
+    assert result.target.target.protocol_class == "bridge"
+    assert result.target.status == PROFITABLE
+    assert result.control is not None
+    assert result.control.status == UNPROFITABLE
+    assert result.verdict == LEAD
+
+
+def test_a_bridge_without_declared_backing_is_incomplete(tmp_path):
+    (tmp_path / "Bridge.sol").write_text(
+        "pragma solidity ^0.8.20;\n"
+        "contract Bridge {\n"
+        "    uint256 public totalLocked;\n"
+        "    mapping(bytes32 => bool) public processed;\n"
+        "    function lock(uint256 a) external { totalLocked += a; }\n"
+        "    function relay(bytes32 m, uint256 a) external { }\n"
+        "}\n",
+        encoding="utf-8")
+    result = run_model(str(tmp_path))
+    assert result.target.target.protocol_class == "bridge"
+    assert result.verdict == INCOMPLETE
+    assert "total_locked" in result.target.detail

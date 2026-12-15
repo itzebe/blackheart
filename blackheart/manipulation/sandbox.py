@@ -33,7 +33,7 @@ PROFITABLE = "PROFITABLE"
 UNPROFITABLE = "UNPROFITABLE"
 INCOMPLETE = "INCOMPLETE"
 
-VENUES = ("constant_product", "erc4626", "lending", "orderbook", "staking")
+VENUES = ("constant_product", "erc4626", "lending", "orderbook", "staking", "bridge")
 
 
 @dataclass(frozen=True)
@@ -619,6 +619,57 @@ def _staking(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> 
             ledger.unpriced.add(f"step:{step.kind}")
 
 
+def _bridge(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """A lock-and-mint bridge, and the message replay it invites.
+
+    ``lock`` backs a message on the source; ``relay`` credits it on the
+    destination. The vulnerable relay mints without checking that the message was
+    already processed (or that the destination supply stays within the source
+    backing), so the attacker relays the same message twice; the guarded relay
+    rejects the replay. The destination credit is the attacker's gain, priced in
+    the quote asset, and the lock is the attacker's capital.
+    """
+    state = scenario.state
+    locked = int(state.get("source_locked", 0))
+    supply = int(state.get("dest_supply", 0))
+    processed = set(state.get("processed", []))
+    guarded = bool(state.get("guarded", False))
+    base, quote = state.get("base", "base"), state.get("quote", "quote")
+    for step in scenario.steps:
+        if step.kind == "lock":
+            amount = int(step.params.get("amount", 0))
+            if not ledger.take(base, amount):
+                results.append(StepResult("lock", "attacker lacks the amount to lock"))
+                continue
+            locked += amount
+            results.append(StepResult("lock", f"locked {amount} {base}"))
+        elif step.kind == "relay":
+            message = str(step.params.get("message", ""))
+            amount = int(step.params.get("amount", 0))
+            if guarded and (message in processed or supply + amount > locked):
+                results.append(StepResult(
+                    "relay", f"message {message} rejected",
+                    note="the guard rejects a replay or an unbacked mint"))
+                continue
+            supply += amount
+            processed.add(message)
+            ledger.add(quote, amount)
+            results.append(StepResult(
+                "relay", f"minted {amount} {quote} for message {message}",
+                note="the destination credits the message"))
+        elif step.kind == "burn":
+            amount = int(step.params.get("amount", 0))
+            if amount > supply:
+                results.append(StepResult("burn", "the destination holds less than the burn"))
+                continue
+            supply -= amount
+            results.append(StepResult("burn", f"burned {amount} {quote}"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by bridge",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+
+
 #: State keys a venue cannot run without. A scenario missing one is incomplete.
 _REQUIRED_STATE: dict[str, tuple[str, ...]] = {
     "constant_product": ("reserve_x", "reserve_y"),
@@ -626,6 +677,7 @@ _REQUIRED_STATE: dict[str, tuple[str, ...]] = {
     "lending": (),
     "orderbook": ("asks", "bids"),
     "staking": ("reward_rate", "total_staked"),
+    "bridge": ("source_locked", "dest_supply"),
 }
 
 _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
@@ -634,6 +686,7 @@ _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
     "lending": _lending,
     "orderbook": _orderbook,
     "staking": _staking,
+    "bridge": _bridge,
 }
 
 
