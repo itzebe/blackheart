@@ -234,6 +234,29 @@ def _is_bridge(surface: ContractSurface) -> bool:
     return has_lock and has_relay and has_nonce
 
 
+def _is_mapper_bridge(surface: ContractSurface) -> bool:
+    """A deposit/withdraw bridge that routes a message through a mapper.
+
+    The whitechain shape: ``bridgeTokens``/``receiveTokens`` over a mapper and
+    an ECDSA/daily-limit guard, rather than the ``lock``/``relay`` lock-and-mint
+    names the primary detector expects.
+    """
+    names = {f.name for f in surface.functions}
+    state = set(surface.state_vars)
+    has_bridge = any(name in names for name in (
+        "bridgeTokens", "bridge", "sendTokens", "transferTokens"))
+    has_receive = any(name in names for name in (
+        "receiveTokens", "receive", "releaseTokens", "mintTokens"))
+    has_guard = (
+        any(key in state for key in (
+            "dailyLimit", "totalLocked", "processed", "nonce", "mapper",
+            "Mapper", "mapId"))
+        or any(name in names for name in (
+            "setDailyLimit", "_checkAndUpdateDailyLimit", "_validateECDSA"))
+    )
+    return has_bridge and has_receive and has_guard
+
+
 def _is_perp(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
     state = set(surface.state_vars)
@@ -275,6 +298,7 @@ def classify(
         (ORDERBOOK, _is_orderbook),
         (STAKING, _is_staking),
         (BRIDGE, _is_bridge),
+        (BRIDGE, _is_mapper_bridge),
         (PERP, _is_perp),
         (GOVERNANCE, _is_governance),
     ):
@@ -573,11 +597,19 @@ def extract_bridge(
         missing.append("total_locked")
     else:
         parameters.append(Parameter("total_locked", locked, "state_inits:totalLocked"))
-    relay = next((f for f in surface.functions if f.name in (
-        "relay", "execute", "receive", "processMessage")), None)
-    guarded = relay is not None and any(
-        token in relay.body for token in (
-            "processed", "nonce", "consumed", "used"))
+    relay = None
+    for preferred in (
+        ("bridgeTokens", "bridge", "sendTokens", "transferTokens"),
+        ("relay", "execute", "processMessage"),
+        ("receive", "mint", "release"),
+    ):
+        relay = next((f for f in surface.functions if f.name in preferred), None)
+        if relay is not None:
+            break
+    body = _reachable_body(surface, relay) if relay is not None else ""
+    guarded = any(token in body for token in (
+        "processed", "nonce", "consumed", "used",
+        "_validateECDSA", "_checkAndUpdateDailyLimit", "dailyLimit", "mapId"))
     parameters.append(Parameter("guarded", 1 if guarded else 0, "relay body"))
     if locked is not None:
         parameters.append(Parameter("amount", max(int(locked) // 10, 1),
