@@ -59,6 +59,7 @@ profitable proves nothing.
 | `staking` | `advance_time`, `stake`, `get_reward`, `withdraw` | a reward-per-token pool; a `stake` that does not settle the staker's paid rate lets a new balance earn the rewards accrued before it staked |
 | `bridge` | `lock`, `relay`, `burn` | a lock-and-mint bridge; a relay that does not check `processed` (or the source backing) mints a replayed message unbacked |
 | `perp` | `push`, `open`, `advance_time`, `revert`, `close` | a perpetual venue; a position priced at the manipulable mark (not the index) lets a mark push profit; an index-priced venue is the control |
+| `governance` | `propose`, `flash_loan`, `vote`, `execute`, `repay` | a token-vote governor; a `vote` that reads the live balance lets a flash loan pass a proposal, while a snapshot governor rejects it |
 
 ## The honesty rules
 

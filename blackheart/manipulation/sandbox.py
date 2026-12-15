@@ -33,7 +33,7 @@ PROFITABLE = "PROFITABLE"
 UNPROFITABLE = "UNPROFITABLE"
 INCOMPLETE = "INCOMPLETE"
 
-VENUES = ("constant_product", "erc4626", "lending", "orderbook", "staking", "bridge", "perp")
+VENUES = ("constant_product", "erc4626", "lending", "orderbook", "staking", "bridge", "perp", "governance")
 
 
 @dataclass(frozen=True)
@@ -723,6 +723,59 @@ def _perp(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> Non
             ledger.unpriced.add(f"step:{step.kind}")
 
 
+def _governance(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """A token-vote governor, and the flash-loan vote it invites.
+
+    ``propose`` records the voting power a guarded governor will use;
+    ``flash_loan`` borrows the tokens that carry the vote; ``vote`` counts the
+    live balance in the vulnerable governor and the snapshot in the guarded one;
+    ``execute`` pays the proposal's value when the vote passes. The attacker
+    repays the loan, so the edge is the proposal value a flash loan can pass.
+    """
+    state = scenario.state
+    balances = dict(state.get("balances", {}))
+    snapshot: dict[str, int] | None = dict(state["snapshot"]) if state.get("snapshot") else None
+    for_votes = int(state.get("for_votes", 0))
+    quorum = int(state.get("quorum", 0))
+    proposal_value = int(state.get("proposal_value", 0))
+    guarded = bool(state.get("guarded", False))
+    quote = state.get("quote", "quote")
+    executed = False
+    for step in scenario.steps:
+        if step.kind == "propose":
+            if guarded:
+                snapshot = dict(balances)
+            results.append(StepResult("propose", "proposal created",
+                                      note="a guarded governor snapshots the voting power here"))
+        elif step.kind == "flash_loan":
+            amount = int(step.params.get("amount", 0))
+            balances["attacker"] = balances.get("attacker", 0) + amount
+            results.append(StepResult("flash_loan", f"borrowed {amount} {quote}"))
+        elif step.kind == "vote":
+            weight = (snapshot.get("attacker", 0) if snapshot is not None
+                      else balances.get("attacker", 0))
+            for_votes += weight
+            results.append(StepResult("vote", f"voted with {weight} {quote}",
+                                      note="a guarded governor uses the snapshot, not the live balance"))
+        elif step.kind == "execute":
+            if for_votes >= quorum and not executed:
+                ledger.add(quote, proposal_value)
+                executed = True
+                results.append(StepResult(
+                    "execute", f"proposal passed, gained {proposal_value} {quote}"))
+            else:
+                results.append(StepResult(
+                    "execute", f"proposal failed ({for_votes} < {quorum})"))
+        elif step.kind == "repay":
+            amount = int(step.params.get("amount", 0))
+            balances["attacker"] = balances.get("attacker", 0) - amount
+            results.append(StepResult("repay", f"repaid {amount} {quote}"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by governance",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+
+
 #: State keys a venue cannot run without. A scenario missing one is incomplete.
 _REQUIRED_STATE: dict[str, tuple[str, ...]] = {
     "constant_product": ("reserve_x", "reserve_y"),
@@ -732,6 +785,7 @@ _REQUIRED_STATE: dict[str, tuple[str, ...]] = {
     "staking": ("reward_rate", "total_staked"),
     "bridge": ("source_locked", "dest_supply"),
     "perp": ("index_price",),
+    "governance": ("quorum", "proposal_value"),
 }
 
 _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
@@ -742,6 +796,7 @@ _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
     "staking": _staking,
     "bridge": _bridge,
     "perp": _perp,
+    "governance": _governance,
 }
 
 

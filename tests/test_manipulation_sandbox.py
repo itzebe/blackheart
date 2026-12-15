@@ -196,7 +196,7 @@ def test_a_scenario_round_trips_through_json_shape():
 
 
 def test_every_venue_is_registered():
-    assert set(VENUES) == {"constant_product", "erc4626", "lending", "orderbook", "staking", "bridge", "perp"}
+    assert set(VENUES) == {"constant_product", "erc4626", "lending", "orderbook", "staking", "bridge", "perp", "governance"}
     for venue in VENUES:
         result = run_scenario(Scenario(venue=venue, state={}, steps=()))
         assert result.verdict in (UNPROFITABLE, INCOMPLETE)
@@ -364,3 +364,27 @@ def test_a_mark_price_push_is_profitable_unless_the_venue_prices_at_the_index():
     assert guarded.verdict == UNPROFITABLE
     assert vulnerable.net == 90
     assert guarded.net == -10
+
+
+def _governance_vote(guarded: bool) -> Scenario:
+    return Scenario(
+        venue="governance",
+        state={"balances": {}, "quorum": 1000, "proposal_value": 10000,
+               "guarded": guarded, "quote": "quote"},
+        holdings={"quote": 0},
+        prices={"quote": 1},
+        steps=(Step("propose", {}),
+               Step("flash_loan", {"amount": 1000}),
+               Step("vote", {}),
+               Step("execute", {}),
+               Step("repay", {"amount": 1000})),
+    )
+
+
+def test_a_flash_loan_vote_passes_unless_the_governor_snapshots():
+    vulnerable = run_scenario(_governance_vote(False))
+    guarded = run_scenario(_governance_vote(True))
+    assert vulnerable.verdict == PROFITABLE
+    assert guarded.verdict == UNPROFITABLE
+    assert vulnerable.net == 10000
+    assert guarded.net == 0
