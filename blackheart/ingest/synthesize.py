@@ -2096,6 +2096,74 @@ def _legacy_effect_fields(path: tuple[tuple[str, Any], ...]) -> Optional[tuple]:
     return None
 
 
+def _split_ternary_text(text: str):
+    """Split ``cond ? then : else`` at top level; None if not a ternary.
+
+    Brackets are tracked so a ``?``/``:`` inside a call or index does not split.
+    Nested ternaries in the ``then`` branch are balanced by counting ``?``.
+    """
+    text = text.strip()
+    depth = 0
+    q = -1
+    for i, ch in enumerate(text):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "?" and depth == 0:
+            q = i
+            break
+    if q == -1:
+        return None
+    depth = 0
+    nested = 0
+    colon = -1
+    for i in range(q + 1, len(text)):
+        ch = text[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0 and ch == "?":
+            nested += 1
+        elif depth == 0 and ch == ":":
+            if nested == 0:
+                colon = i
+                break
+            nested -= 1
+    if colon == -1:
+        return None
+    return text[:q].strip(), text[q + 1:colon].strip(), text[colon + 1:].strip()
+
+
+def _struct_ternary(text: str, opaques, structs):
+    """``cond ? A : B`` whose branch is a struct literal -> a value node.
+
+    ``parse_expression`` cannot parse a struct literal as a branch, but the
+    interpreter evaluates a ``("ternary", cond, then, else)`` node whose branches
+    are struct values. Build it here when at least one branch is a struct
+    literal (a scalar-only ternary is already handled by ``parse_expression``).
+    """
+    parts = _split_ternary_text(text)
+    if parts is None:
+        return None
+    cond_text, then_text, else_text = parts
+    try:
+        cond = parse_expression(cond_text)
+    except ValueError:
+        return None
+    branches = []
+    for branch_text in (then_text, else_text):
+        branch = _struct_value(branch_text, structs)
+        if branch is None:
+            try:
+                branch = _parse_arg(branch_text, opaques, structs=structs)
+            except ValueError:
+                return None
+        branches.append(branch)
+    return ("ternary", cond, branches[0], branches[1])
+
+
 def _parse_assignment(stmt: str, condition: Optional[tuple],
                       effects: list[_Effect], ordered: list[_Effect | _Call],
                       unmodelled: list[str], *, opaques: Optional[dict[str, tuple]],
@@ -2157,8 +2225,13 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
         else:
             value = _parse_arg(value_text, opaques, structs=structs)
     except ValueError:
-        unmodelled.append(stmt)
-        return False
+        # A ternary whose branch is a struct literal (``c ? A(..) : B(..)``) is
+        # not an expression ``parse_expression`` knows; build it from branches.
+        value = (_struct_ternary(value_text, opaques, structs)
+                 if value_text else None)
+        if value is None:
+            unmodelled.append(stmt)
+            return False
     targets = [*reversed(chained), lhs]
     kind = {"=": "assign", "+=": "add", "-=": "sub", "*=": "mul",
             "/=": "div", "%=": "mod"}[op]
@@ -2524,6 +2597,27 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                         aliases[name] = value_text.strip()
                     return True
         if not _PRIMITIVE_TYPE_RE.match(type_name):
+            # A positional struct literal ``User(3, 4, false)`` builds the
+            # struct; it must win over the cast branch below, because
+            # ``_is_cast_name`` treats any capitalised name as a type
+            # conversion and would alias the local to the literal text, so a
+            # later ``u.bal`` became ``User(3, 4, false).bal`` (unmodelled).
+            positional = (_positional_struct_fields(value_text, structs)
+                          if value_text is not None
+                          and type_name in (structs or {}) else None)
+            if positional is not None:
+                try:
+                    struct_local = ("struct", tuple(
+                        (field, parse_expression(value))
+                        for field, value in positional))
+                except ValueError:
+                    struct_local = None
+                if struct_local is not None:
+                    effect = _Effect("assign", name, None, struct_local,
+                                     condition, local=True)
+                    effects.append(effect)
+                    ordered.append(effect)
+                    return True
             # ``DAO dao = DAO(msg.sender)``: a contract-typed cast is identity,
             # so the local holds the cast expression and a call on it reaches
             # that address (the DAO calling itself through the caller).
@@ -5306,7 +5400,7 @@ def interpret(func: FunctionSurface, owner_var: str,
             [*(_param_name(p) for p in func.params),
              *(_param_name(r) for r in func.returns),
              *local_types, *aliases, *state_names, *internal_names,
-             *assigned, *(bare_call_names or ())]
+             *assigned, *(bare_call_names or ()), *opaques]
         )
         problems = _audit_refs((effects, guards, calls), scope)
         if problems:

@@ -2135,6 +2135,103 @@ def test_a_try_with_a_declared_return_and_a_catch_payload_is_modelled():
     assert state["owner"][1] == "attacker"
 
 
+TRY_RETURN_TO_STATE = """
+pragma solidity 0.8.20;
+interface IOracle { function rate() external returns (uint256); }
+contract Vault {
+    uint256 public stored;
+    function refresh(address oracle) external {
+        try IOracle(oracle).rate() returns (uint256 r) {
+            stored = r;
+        } catch {
+            stored = 0;
+        }
+    }
+}
+"""
+
+
+def test_a_try_return_bound_assigned_to_state_is_modelled():
+    # A try/catch return binding is an opaque input. Assigning it to state
+    # (``stored = r``) must stay modelled: the fail-closed identifier audit used
+    # to flag ``r`` as unknown because opaque bindings were not in scope, so the
+    # whole operation was rejected even though the evaluator resolves ``r`` from
+    # the supplied opaque params.
+    surfaces = {c.name: c for c in _contracts(TRY_RETURN_TO_STATE)}
+    target, report = synthesize(surfaces["Vault"], registry=surfaces)
+    assert "refresh" in report.modelled_ops
+    assert not report.unmodelled_statements
+    model = target.op_model("refresh")
+    assert "r" in model.opaques
+    # Success branch (every opaque == 1): the try body runs and stores ``r``.
+    state = target.reset()
+    ok_params = {"oracle": "0xbeef", **{key: 1 for key in model.opaques}}
+    assert target.step(state, "refresh", "attacker", ok_params)
+    assert state["stored"] == 1
+    # Failure branch (every opaque == 0): the catch body runs and zeroes state.
+    state = target.reset()
+    fail_params = {"oracle": "0xbeef", **{key: 0 for key in model.opaques}}
+    assert target.step(state, "refresh", "attacker", fail_params)
+    assert state["stored"] == 0
+
+
+POSITIONAL_STRUCT_LOCAL = """
+pragma solidity 0.8.20;
+contract StructLocal {
+    struct User { uint256 bal; uint256 debt; bool active; }
+    mapping(address => User) public users;
+    uint256 public total;
+    function viaLocal() external {
+        User memory u = User(3, 4, false);
+        users[msg.sender] = u;
+        total += u.bal;
+    }
+}
+"""
+
+
+def test_a_positional_struct_literal_local_is_modelled():
+    # ``User memory u = User(3, 4, false)`` is a positional struct literal, not
+    # a cast of a capitalised name: the local must bind the struct value so a
+    # later ``u.bal`` reads field ``bal`` instead of becoming ``User(...).bal``
+    # (which the expression parser cannot evaluate).
+    target, report = synthesize(_contract(POSITIONAL_STRUCT_LOCAL))
+    assert "viaLocal" in report.modelled_ops
+    assert not report.unmodelled_statements
+    state = target.reset()
+    assert target.step(state, "viaLocal", "attacker", {})
+    assert state["total"] == 3
+    assert state["users"]["attacker"] == {"bal": 3, "debt": 4, "active": 0}
+
+
+TERNARY_STRUCT = """
+pragma solidity 0.8.20;
+contract TernaryStruct {
+    struct User { uint256 bal; uint256 debt; bool active; }
+    mapping(address => User) public users;
+    function pick(bool c) external {
+        users[msg.sender] = c ? User(1, 2, true) : User(3, 4, false);
+    }
+}
+"""
+
+
+def test_a_ternary_of_struct_literals_assigned_to_state_is_modelled():
+    # ``x = c ? User(..) : User(..)`` is a ternary whose branches are struct
+    # literals: ``parse_expression`` cannot parse a struct literal branch, but
+    # the interpreter evaluates a ternary of struct values. The chosen branch
+    # must land in state, not leave the operation unmodelled.
+    target, report = synthesize(_contract(TERNARY_STRUCT))
+    assert "pick" in report.modelled_ops
+    assert not report.unmodelled_statements
+    state = target.reset()
+    assert target.step(state, "pick", "attacker", {"c": 1})
+    assert state["users"]["attacker"] == {"bal": 1, "debt": 2, "active": 1}
+    state = target.reset()
+    assert target.step(state, "pick", "attacker", {"c": 0})
+    assert state["users"]["attacker"] == {"bal": 3, "debt": 4, "active": 0}
+
+
 def test_an_assembly_block_that_only_reverts_moves_no_state():
     src = """
 pragma solidity 0.8.20;
