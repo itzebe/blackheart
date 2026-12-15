@@ -1419,26 +1419,25 @@ _CANONICAL_TOKEN_PARAMS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _named_call_table(registry: dict) -> dict[str, tuple[str, ...]]:
-    """Callee -> declared parameter names, for the whole tree.
+def _named_call_table(registry: dict) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """Callee -> every declared parameter list, for the whole tree.
 
-    A bare name that two contracts declare with different parameters is
-    ambiguous and left out, so an ambiguous name is never rewritten.
+    An overloaded name keeps every signature: the written names are what select
+    the overload, and a call whose names fit exactly one of them is not
+    ambiguous. It used to keep one signature and drop the name on a second,
+    so ``supportsInterface({account, interfaceId})`` (ERC1155's two-parameter
+    overload) was refused because the table happened to hold the one-parameter
+    declaration.
     """
-    table: dict[str, tuple[str, ...]] = {}
-    ambiguous: set[str] = set()
+    table: dict[str, list[tuple[str, ...]]] = {}
     for surface in registry.values():
         for func in getattr(surface, "functions", ()):
             names = tuple(_param_name(p) for p in func.params)
-            table[f"{surface.name}.{func.name}"] = names
-            if func.name in ambiguous:
-                continue
-            if func.name in table and table[func.name] != names:
-                ambiguous.add(func.name)
-                table.pop(func.name, None)
-                continue
-            table[func.name] = names
-    return table
+            table.setdefault(f"{surface.name}.{func.name}", []).append(names)
+            bucket = table.setdefault(func.name, [])
+            if names not in bucket:
+                bucket.append(names)
+    return {name: tuple(sigs) for name, sigs in table.items()}
 
 
 _CALL_NAMED_RE = re.compile(
@@ -1446,15 +1445,38 @@ _CALL_NAMED_RE = re.compile(
     r"(?P<block>\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})\s*\)")
 
 
-def _rewrite_named_call(match: re.Match, table: dict[str, tuple[str, ...]]
-                        ) -> tuple[str, Optional[str]]:
+def _rewrite_named_call(
+        match: re.Match, table: dict[str, tuple[tuple[str, ...], ...]]
+        ) -> tuple[str, Optional[str]]:
     """One ``op({...})`` -> ``op(a, b)`` in the callee's order; why when refused."""
     op, block = match.group("op"), match.group("block")
     pairs = named_argument_pairs(block)
     if pairs is None:
         return match.group(0), None
     written = [name for name, _ in pairs]
-    names = table.get(op)
+    signatures = table.get(op)
+    names = None
+    if signatures is not None:
+        matches = [sig for sig in signatures
+                   if sorted(sig) == sorted(written)
+                   or ("amount" in sig
+                       and sorted(sig) == sorted(
+                           {"value": "amount"}.get(n, n) for n in written))]
+        if len(matches) == 1:
+            names = matches[0]
+        elif not matches:
+            candidates = sorted(set(signatures))
+            if len(candidates) == 1:
+                return match.group(0), (
+                    f"{op}({{...}}): the named arguments {written} do not match "
+                    f"the declared parameters {list(candidates[0])}")
+            return match.group(0), (
+                f"{op}({{...}}): the named arguments {written} do not match any "
+                f"declared parameter list {candidates}")
+        else:
+            return match.group(0), (
+                f"{op}({{...}}): the named arguments {written} fit more than "
+                f"one overload {sorted(set(matches))}")
     target_op = op
     if op in _SAFE_ERC20_ALIAS:
         # SafeERC20 is `using ... for IERC20`, so its first parameter is the
@@ -1551,8 +1573,9 @@ def normalise_enum_members(body: str, values: dict[str, int]) -> str:
     return body
 
 
-def normalise_named_argument_calls(body: str, table: dict[str, tuple[str, ...]],
-                                   refused: Optional[list[str]] = None) -> str:
+def normalise_named_argument_calls(
+        body: str, table: dict[str, tuple[tuple[str, ...], ...]],
+        refused: Optional[list[str]] = None) -> str:
     """Rewrite every resolvable named-argument call in ``body`` to positional.
 
     The rewrite runs on the function text before interpretation, so the guards,
@@ -5362,6 +5385,25 @@ class SynthesizedTarget(Target, PureState):
 
     def op_model(self, name: str) -> Optional[OpModel]:
         return self._op_models.get(name)
+
+    def with_guard(self, op: str, guard: tuple, text: str = "") -> "SynthesizedTarget":
+        """A copy of this target whose ``op`` requires ``guard`` first.
+
+        The minimal control a certificate implies: the witness must still break
+        this target and must not break the copy. It changes the model, never the
+        source -- a source-level control is ``blackheart/control.py``'s job.
+        """
+        import copy as _copy
+
+        clone = _copy.deepcopy(self)
+        model = clone._op_models.get(op)
+        if model is None:
+            raise KeyError(op)
+        patched = replace(model, guards=tuple(model.guards) + (guard,),
+                          guard_text=tuple(model.guard_text) + (text,))
+        clone._op_models[op] = patched
+        clone._callables[op] = patched
+        return clone
 
     def fresh_instance(self) -> "SynthesizedTarget":
         """A new target with the same surface and no shared mutable state.

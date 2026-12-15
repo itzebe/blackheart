@@ -109,6 +109,11 @@ class PipelineConfig:
     #: supplied. Discovery only selects a genuinely different implementation of the
     #: same interface; when there is none the record names the gap.
     auto_control: bool = True
+    #: Derive the minimal control a witness implies (``blackheart/patch.py``):
+    #: the missing guard, proven by the same witness breaking the target and
+    #: being rejected by the patched copy. A violation no guard can control is
+    #: recorded ``NOT_APPLICABLE`` with its reason, never masked.
+    patch: bool = False
     max_depth: int = 4
     #: Hard cap on sequences the bounded-exhaustive certifier may execute. A
     #: deeper bound needs a larger cap or it truncates and reports INCONCLUSIVE;
@@ -222,6 +227,7 @@ class PipelineConfig:
             "control_source": self.control_source,
             "control_contract": self.control_contract,
             "auto_control": self.auto_control,
+            "patch": self.patch,
             "control_address": self.control_address.lower(),
             "max_depth": self.max_depth,
             "time_budget": self.time_budget,
@@ -288,6 +294,8 @@ class PipelineResult:
     mutation: dict = field(default_factory=dict)
     #: The control-discovery outcome (``assurance.control.AutoControl``).
     auto_control: dict = field(default_factory=dict)
+    #: The derived control (``patch.control_for``) when ``--patch`` was asked.
+    patch: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
     verification: dict = field(default_factory=dict)
     finding_id: str = ""
@@ -431,6 +439,7 @@ class PipelineResult:
             "poc_control": self.poc_control,
             "mutation": self.mutation,
             "auto_control": self.auto_control,
+            "patch": self.patch,
             "economic": self.economic,
             "verification": self.verification,
             "finding_id": self.finding_id,
@@ -2182,6 +2191,24 @@ def _run_protocol_source_pipeline(
         fallback = _portfolio_fallback(target, config, identity, cert)
         if fallback is not None:
             cert = fallback
+    if cert.broke and config.patch:
+        try:
+            from .patch import control_for
+
+            identity_dict = result.identity or {}
+            # The same local-tree authority the model was built under: a source
+            # run has no third-party record to bind, and the gate still decides.
+            with self_test_authority("source-pipeline-patch"):
+                outcome = control_for(
+                    cert, target,
+                    repository=str(identity_dict.get("repository", "")),
+                    commit=str(identity_dict.get("commit", "")))
+            result.patch = outcome.to_dict()
+            _stage(result, "patch", outcome.status, outcome.reason, result.patch)
+        except Exception as exc:  # noqa: BLE001 - a lead stage must not sink the run
+            result.patch = {"status": "ERROR",
+                            "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "patch", "ERROR", result.patch["detail"])
     if not cert.broke:
         if _belief_blocks_clean(result):
             detail = ("; ".join(result.belief.get("reasons", []))
@@ -2940,6 +2967,24 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         fallback = _portfolio_fallback(target, config, identity, cert)
         if fallback is not None:
             cert = fallback
+    if cert.broke and config.patch:
+        try:
+            from .patch import control_for
+
+            identity_dict = result.identity or {}
+            # The same local-tree authority the model was built under: a source
+            # run has no third-party record to bind, and the gate still decides.
+            with self_test_authority("source-pipeline-patch"):
+                outcome = control_for(
+                    cert, target,
+                    repository=str(identity_dict.get("repository", "")),
+                    commit=str(identity_dict.get("commit", "")))
+            result.patch = outcome.to_dict()
+            _stage(result, "patch", outcome.status, outcome.reason, result.patch)
+        except Exception as exc:  # noqa: BLE001 - a lead stage must not sink the run
+            result.patch = {"status": "ERROR",
+                            "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "patch", "ERROR", result.patch["detail"])
     if not cert.broke:
         if _belief_blocks_clean(result):
             detail = ("; ".join(result.belief.get("reasons", []))

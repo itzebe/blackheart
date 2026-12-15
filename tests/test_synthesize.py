@@ -17,8 +17,9 @@ import sys
 from blackheart.assurance.certify import CertifyConfig, certify
 from blackheart.ingest.solidity import scan_source
 from blackheart.ingest.synthesize import (
-    _struct_index, interpret, normalise_extension_calls,
-    normalise_safe_erc20_positional, resolve_imports, synthesize)
+    _named_call_table, _struct_index, interpret, normalise_extension_calls,
+    normalise_named_argument_calls, normalise_safe_erc20_positional,
+    resolve_imports, synthesize)
 
 VULNERABLE = """
 pragma solidity 0.8.20;
@@ -239,6 +240,40 @@ contract Payer {
         "safeTransferFrom(token, from, to, v);", payer,
         {s.name: s for s in surfaces}, {})
     assert rewritten == "token.transferFrom(from, to, v);"
+
+
+OVERLOADED_SUPPORTS_INTERFACE = """
+pragma solidity 0.8.20;
+interface I165 { function supportsInterface(bytes4 interfaceId) external view returns (bool); }
+abstract contract ERC1155 {
+    function supportsInterface(bytes4 interfaceId, address account)
+        public view virtual returns (bool) { return true; }
+}
+contract Token is ERC1155 {
+    function check(address a, bytes4 i) external view returns (bool) {
+        return super.supportsInterface({account: a, interfaceId: i});
+    }
+}
+"""
+
+
+def test_a_named_argument_call_selects_its_overload_by_the_written_names():
+    surfaces = _contracts(OVERLOADED_SUPPORTS_INTERFACE, "Token.sol")
+    registry = {s.name: s for s in surfaces}
+    body = "return super.supportsInterface({account: a, interfaceId: i});"
+    rewritten = normalise_named_argument_calls(body, _named_call_table(registry))
+    assert rewritten == "return super.supportsInterface(i, a);"
+    token = registry["Token"]
+    _, report = synthesize(token, registry=registry)
+    assert report.unmodelled_ops == ()
+
+
+def test_a_named_argument_call_that_fits_no_overload_names_the_candidates():
+    refused: list[str] = []
+    body = "call({a: 1, b: 2});"
+    rewritten = normalise_named_argument_calls(body, {"call": (("x",),)}, refused)
+    assert rewritten == body
+    assert "do not match the declared parameters" in refused[0]
 
 
 def test_parameter_domains_are_typed_not_blanket():

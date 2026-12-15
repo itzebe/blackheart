@@ -10516,6 +10516,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         control_source=getattr(args, "control_source", "") or "",
         control_contract=getattr(args, "control_contract", "") or "",
         auto_control=not getattr(args, "no_auto_control", False),
+        patch=getattr(args, "patch", False),
         scan_leads=getattr(args, "scan_leads", True),
         control_address=args.control_address or "",
         max_depth=args.max_depth,
@@ -11436,6 +11437,34 @@ def cmd_pursue(args: argparse.Namespace) -> int:
         for action in result.next_actions:
             print(f"  next [{action.cost}] {action.action}\n        because {action.why}")
     return 0 if result.status in ("REPRODUCED", "CERTIFIED_LEAD") else 1
+
+
+def cmd_patch(args: argparse.Namespace) -> int:
+    """Derive the minimal control a certified witness implies, and prove it."""
+    from .assurance.certify import CertifyConfig, certify
+    from .ingest.source_model import derive_model_target, source_authority
+    from .patch import control_for
+
+    with source_authority():
+        try:
+            derived = derive_model_target(args.source, contract=args.contract or "")
+        except Exception as exc:  # noqa: BLE001 - no model is a status, not a crash
+            print(f"no model: {exc}")
+            return 2
+        cert = certify(derived.target, CertifyConfig(max_depth=args.depth))
+        result = control_for(cert, derived.target, repository="blackheart")
+    if args.out:
+        Path(args.out).write_text(json.dumps(result.to_dict(), indent=2) + "\n",
+                                  encoding="utf-8")
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    else:
+        print(f"{result.status}: {result.reason}")
+        if result.patch is not None:
+            print(f"  {result.patch.operation}: require({result.patch.condition})")
+            print(f"  because {result.patch.detail}")
+        print(f"  witness invariant: {result.invariant or '(none)'}")
+    return {"PROVEN": 0, "BLOCKED": 2}.get(result.status, 1)
 
 
 def cmd_improve(args: argparse.Namespace) -> int:
@@ -14425,6 +14454,17 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--json", action="store_true")
     ps.set_defaults(func=cmd_pursue)
 
+    pt = sub.add_parser(
+        "patch",
+        help="derive the minimal control a certified witness implies, and prove it")
+    pt.add_argument("--source", required=True, help="a local source tree or file")
+    pt.add_argument("--contract", default="", help="a single root contract")
+    pt.add_argument("--depth", type=int, default=3,
+                    help="bounded-exhaustive search depth for the witness")
+    pt.add_argument("--out", default="", help="write the result JSON here")
+    pt.add_argument("--json", action="store_true")
+    pt.set_defaults(func=cmd_patch)
+
     ln = sub.add_parser("learn", help="self-improvement: benchmark and adopt a strategy")
     lns = ln.add_subparsers(dest="sub", required=True)
     lb = lns.add_parser("bench", help="baseline vs surface-aware benchmark")
@@ -15248,6 +15288,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --source, a guarded source tree/file for the control")
     pl.add_argument("--control-contract", default="",
                     help="with --control-source, the guarded contract to use")
+    pl.add_argument("--patch", action="store_true",
+                    help="derive the minimal control a witness implies, and prove it")
     pl.add_argument("--no-auto-control", action="store_true",
                     help="do not look for a guarded twin in the target's own tree; "
                          "supply --control-source instead")

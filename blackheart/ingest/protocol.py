@@ -194,6 +194,34 @@ class ProtocolTarget(Target, PureState):
         #: targets and links never change after construction.
         self._watchers: Optional[tuple[str, ...]] = None
 
+    def op_model(self, name: str):
+        """The sub-target model a namespaced ``Contract.op`` names."""
+        contract, _, op = name.rpartition(".")
+        target = self.targets.get(contract)
+        if target is None or not op:
+            return None
+        return target.op_model(op)
+
+    def with_guard(self, name: str, guard: tuple, text: str = "") -> "ProtocolTarget":
+        """A copy whose namespaced ``Contract.op`` requires ``guard`` first.
+
+        The minimal control for a composed witness: only the sub-target changes,
+        so every other contract and link stays exactly as it was.
+        """
+        contract, _, op = name.rpartition(".")
+        target = self.targets.get(contract)
+        if target is None or not op:
+            raise KeyError(name)
+        clone = ProtocolTarget(
+            {**self.targets, contract: target.with_guard(op, guard, text)},
+            links=self.links, name=self.name, assumed=self.assumed,
+            roots=self.roots)
+        clone.seed = dict(self.seed)
+        clone.extra_invariants = list(self.extra_invariants)
+        clone.reentrancy_limit = self.reentrancy_limit
+        clone.model_coverage = dict(self.model_coverage)
+        return clone
+
     def _implementation_ancestors(self) -> set[str]:
         """Base contracts of a named root: implementation, not deployments.
 

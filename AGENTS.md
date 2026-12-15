@@ -1917,6 +1917,18 @@ close. Register: `docs/ROAD_TO_9.md`.
   write-up's vocabulary and it is reported, not papered over. **A feed that cannot
   be read is `SOURCE_UNAVAILABLE` — a gap with exit 2, never "nothing new".**
   Acceptance bar: `tests/test_tactics.py`; see `docs/TACTICS.md`.
+- **The control is derived when it can be.** `blackheart patch`
+  (`blackheart/patch.py`) manufactures the guarded twin a certificate implies:
+  for an `authorization:<slot>` witness, the operation that wrote the slot must
+  require `msg.sender == <slot>`. `PROVEN` needs four facts -- the target still
+  violates, the patched copy rejects the same witness, the guard evaluates false
+  for the witness actor and true for the slot's holder, and the patched
+  operation still completes for that holder -- because the executor fails closed
+  on a guard it cannot read, which the differential alone cannot tell apart from
+  a fix. Every other violation is `NOT_APPLICABLE` with its reason: a missing
+  debit is a code change, not a precondition. A model patch is never a source
+  diff and never a finding. Acceptance bar: `tests/test_patch.py`; see
+  `docs/PATCH.md`.
 - **The pursuit** (`blackheart/pursuit.py`, `blackheart pursue`) is the loop that
   refuses a terminal negative. Its only statuses are `REPRODUCED`,
   `CERTIFIED_LEAD`, `INCOMPLETE` and `BLOCKED`; `assert_no_negative` (run by

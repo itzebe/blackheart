@@ -110,19 +110,27 @@ RANKING: tuple[CapabilityRank, ...] = (
     CapabilityRank(
         "control-synthesis",
         "Manufacture the guarded control",
-        2, 5,
+        3, 5,
         ("poc-generation", "independent-review", "autonomy"),
-        "`blackheart/control.py` fetches a pinned patched commit and replays the "
-        "witness against it; the mission refuses to confirm without a control, "
-        "and it cannot make one. `recruit run` on whitechain stopped at "
-        "`no reproduction` rather than inventing a twin.",
-        "a patched twin must already exist upstream or be supplied by the "
-        "operator, so the loop cannot close on a target with no fix commit.",
-        "synthesise a minimal patch from the invariant family (zero the claim "
-        "before the payout, add the missing guard, snapshot before the read) "
-        "and require REPRODUCED on the target and CLEAN on the patch.",
-        ("blackheart/control.py", "tests/test_control.py", "docs/CLOSURE.md"),
-        "a witness confirmed against a synthesised control, with the patch "
+        "`blackheart patch` derives the missing guard from an "
+        "`authorization:<slot>` witness and proves it on the model: the target "
+        "still violates, the patched copy rejects the same witness, the guard "
+        "evaluates false for the witness actor and true for the slot's holder, "
+        "and the patched operation still completes for that holder (an "
+        "unreadable guard reverts for everyone and looks identical to a fix, so "
+        "the grammar and satisfiability are checked, not assumed). Measured: "
+        "`PROVEN` on a real tree through the CLI; the solvency fixture's "
+        "missing debit is refused `NOT_APPLICABLE` rather than masked. "
+        "`blackheart/control.py` still supplies an upstream patched commit when "
+        "one exists.",
+        "only the authorization family is derivable, and the patch is a model "
+        "patch: not a source diff, not bound to a deployment, so a payable claim "
+        "still needs the patched twin and a PoC on both.",
+        "derive the missing write for a conservation or solvency witness (zero "
+        "the claim before the payout) and render the patch as a source diff the "
+        "PoC can run against the target and the patched twin.",
+        ("blackheart/patch.py", "tests/test_patch.py", "docs/PATCH.md"),
+        "a witness controlled by a derived patch on a deployed target, the patch "
         "recorded as evidence",
     ),
     CapabilityRank(
