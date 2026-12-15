@@ -218,7 +218,6 @@ def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
     """
     from ..control import load_source_tree
     from .model_coverage import coverage_for_contract
-    from .solidity import scan_source
     from .synthesize import synthesize
 
     files = load_source_tree(path)

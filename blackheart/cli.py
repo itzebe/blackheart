@@ -3927,7 +3927,7 @@ def _ingest_with_imports(entry: str | Path) -> object:
         files, [entry_rel], remaps, root, include)
     if not closure:
         return ingest(entry), tuple(unresolved)
-    from .ingest.solidity import SurfaceReport, scan_source, tree_registry
+    from .ingest.solidity import SurfaceReport, scan_source
 
     contracts = []
     for rel in closure:

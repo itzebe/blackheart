@@ -411,7 +411,7 @@ def _coverage_for_contract(
     # An *effect-free* helper (a ``pure`` library written in assembly) applies no
     # state change at all, so it too is resolved: its return value is a bounded
     # opaque input, and the caller is not a gap.
-    no_effect = getattr(target, "_no_effect", frozenset())
+    no_effect: frozenset[str] = getattr(target, "_no_effect", frozenset())
     resolved_helpers: set[str] = set()
     for name, model in helpers.items():
         if not getattr(model, "modelled", False) and name not in no_effect:
