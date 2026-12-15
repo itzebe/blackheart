@@ -544,14 +544,16 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   named constructs, counts them, and ranks them by the objective categories they
   blind — the answer to "what should I model next, and which bug types am I blind
   to?". A construct is a lead about the model, never a finding; an unrecognised
-  statement is `other` (blinds every class), never a guess. One construct closed
+  statement is `other` (blinds every class), never a guess. The largest gap was an
+  inherited `onlyOwner` whose base lives in `lib/`; the **import resolver**
+  (`blackheart/ingest/import_resolve.py`) closes it by following each file's
+  imports into `lib/`/`node_modules` through the project's remappings and reading
+  the *real* base, and names an import that is not on disk as a `DependencyGap`
+  with the fetch command. Measured on the live Alchemix tree: **102 -> 20**
+  unmodelled statements (the 47 owner guards resolve to 0). One construct closed
   this pass: the **SafeERC20 library form** (`TokenUtils.safeTransferFrom(token, …)`
-  -> `token.transferFrom(…)`, and the bare form the library strip leaves behind),
-  measured 102 -> 82 unmodelled statements on the live Alchemix tree. The largest
-  remaining construct is `unknown-guard-identifier` (47): `AlchemistGate is Ownable`
-  but `Ownable` is an unresolved dependency, so the guard must fail closed — the
-  profile names it so the operator vendors the dependency rather than the model
-  fabricating a slot. Acceptance bar: `tests/test_model_gap.py`; see
+  -> `token.transferFrom(…)`, and the bare form the library strip leaves behind).
+  Acceptance bars: `tests/test_model_gap.py`, `tests/test_import_resolve.py`; see
   `docs/MODEL_GAPS.md`.
 - **A declaration is readable, a body is not.** Three failures on the live
   whitechain bridge all came from treating a *declaration* as unmodelled code:

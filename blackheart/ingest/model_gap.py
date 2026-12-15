@@ -102,6 +102,8 @@ class ModelGapProfile:
     gaps: tuple[ConstructGap, ...]
     next_construct: str
     next_blinds: tuple[str, ...]
+    resolved_dependencies: int = 0
+    dependency_gaps: tuple[dict, ...] = ()
 
     def verdict_line(self) -> str:
         if not self.gaps:
@@ -119,11 +121,15 @@ class ModelGapProfile:
             "next_construct": self.next_construct,
             "next_blinds": list(self.next_blinds),
             "gaps": [g.to_dict() for g in self.gaps],
+            "resolved_dependencies": self.resolved_dependencies,
+            "dependency_gaps": list(self.dependency_gaps),
         }
 
 
 def profile_gaps(gaps: Iterable[dict], *,
-                 functions: Iterable = ()) -> ModelGapProfile:
+                 functions: Iterable = (),
+                 dependency_gaps: Iterable = (),
+                 resolved_dependencies: int = 0) -> ModelGapProfile:
     """Rank a ledger's unmodelled statements by the bug classes they blind."""
     counts: dict[str, int] = {}
     examples: dict[str, list[str]] = {}
@@ -151,13 +157,17 @@ def profile_gaps(gaps: Iterable[dict], *,
     rows.sort(key=lambda r: (-len(r.blinds), -r.count, r.construct))
     fn_list = list(functions)
     modelled = sum(1 for f in fn_list if getattr(f, "status", "") == "MODELLED")
+    dep_dicts = tuple(
+        g.to_dict() if hasattr(g, "to_dict") else dict(g) for g in dependency_gaps)
     return ModelGapProfile(
         statement_gaps=total,
         functions_modelled=modelled,
         functions_total=len(fn_list),
         gaps=tuple(rows),
         next_construct=rows[0].construct if rows else "",
-        next_blinds=rows[0].blinds if rows else ())
+        next_blinds=rows[0].blinds if rows else (),
+        resolved_dependencies=resolved_dependencies,
+        dependency_gaps=dep_dicts)
 
 
 def profile_coverage(coverage) -> ModelGapProfile:
@@ -165,9 +175,15 @@ def profile_coverage(coverage) -> ModelGapProfile:
     return profile_gaps(coverage.gaps, functions=coverage.functions)
 
 
-def profile_tree(path: str, *, contract: str = "", limit: int = 20
+def profile_tree(path: str, *, contract: str = "", limit: int = 20,
+                 resolve_deps: bool = True
                  ) -> tuple[ModelGapProfile, tuple[str, ...]]:
-    """Profile a source tree's unmodelled constructs, bounded at ``limit``."""
+    """Profile a source tree's unmodelled constructs, bounded at ``limit``.
+
+    With ``resolve_deps`` the tree's imports are followed into ``lib/`` /
+    ``node_modules`` through the project's remappings, so an inherited guard or
+    internal call resolves from the *real* dependency instead of reading as a gap.
+    """
     from ..control import load_source_tree
     from .model_coverage import coverage_for_contract
     from .solidity import scan_source
@@ -178,7 +194,19 @@ def profile_tree(path: str, *, contract: str = "", limit: int = 20
     for rel, text in files.items():
         for scanned in scan_source(text, rel):
             registry[scanned.name] = scanned
-    names = [contract] if contract else sorted(registry)[:max(limit, 1)]
+    tree_names = sorted(registry)
+    resolved_count = 0
+    dep_gaps: tuple = ()
+    if resolve_deps:
+        try:
+            from .import_resolve import resolve_tree
+            resolved, dep_gaps = resolve_tree(path)
+            for name, surface in resolved.items():
+                registry.setdefault(name, surface)
+            resolved_count = len(resolved)
+        except Exception:  # noqa: BLE001 - resolution must not sink the profile
+            dep_gaps = ()
+    names = [contract] if contract else tree_names[:max(limit, 1)]
     gaps: list[dict] = []
     functions: list = []
     profiled: list[str] = []
@@ -194,4 +222,6 @@ def profile_tree(path: str, *, contract: str = "", limit: int = 20
         gaps.extend(cov.gaps)
         functions.extend(cov.functions)
         profiled.append(name)
-    return profile_gaps(gaps, functions=functions), tuple(profiled)
+    return profile_gaps(gaps, functions=functions,
+                        dependency_gaps=dep_gaps,
+                        resolved_dependencies=resolved_count), tuple(profiled)

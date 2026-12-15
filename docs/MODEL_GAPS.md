@@ -40,22 +40,28 @@ it. `inline-assembly` and `other` blind every class and rank first.
   method — is the same wrapper; an ERC721's own `safeTransferFrom` takes `wanted`
   arguments, not `wanted + 1`, so it is never rewritten.
 
-## The top gap is a dependency, not a model bug
+## The resolver closes the inherited-guard gap -- by reading the real base
 
-On the live Alchemix tree the largest construct is `unknown-guard-identifier`
-(47 statements), which blinds authorization. It is **not** a missing construct:
-`AlchemistGate is Ownable` but `Ownable` is an **unresolved dependency** (not
-vendored, not scanned), so the guard genuinely cannot resolve and must fail closed
-— exactly what `tests/test_deps_vendor.py` pins. The profile names it so the
-operator resolves the **dependency** (vendor `Ownable`), rather than the model
-fabricating an owner slot it cannot prove exists. A base copy that uses `onlyOwner`
-without inheriting its declaration is the same honest gap.
+The largest construct was `unknown-guard-identifier` (47 statements): an inherited
+`onlyOwner` whose base (`Ownable`) is skipped by the source-tree hygiene. The fix
+is not to fabricate an owner slot -- it is to **read the dependency**. The
+**import resolver** (`blackheart/ingest/import_resolve.py`) follows each file's
+imports into `lib/` / `node_modules` through the project's remappings (explicit
+`remappings.txt` / `foundry.toml`, plus the Foundry-inferred `@openzeppelin/...`
+mappings), scans the *real* base and adds its contracts to the resolution
+registry. An import that is not on disk is a **named `DependencyGap`** with the
+command that fetches it (`git submodule update --init lib/...`), never a guessed
+contract.
 
-Measured on the live Alchemix tree (119 production contracts): **102 → 82**
-unmodelled statements (−20%) from the SafeERC20 library form. The remaining
-backlog is `unknown-guard-identifier` (47, an unresolved dependency),
-`unresolved-internal-call` (23, inherited `_mint`/`_burn`), `other` (8),
-`safeerc20-library-call` (3, non-positional forms), and `unbounded-loop` (1).
+Measured on the live Alchemix tree (119 production contracts, its OZ submodules
+initialised): **102 -> 20** unmodelled statements. The 47 owner guards resolve to
+**0** (read from the real `Ownable`), and `unresolved-internal-call` drops 23 -> 12
+(inherited `_mint`/`_burn`). The remaining backlog is `unresolved-internal-call`
+(12), `other` (4), `delete-nested-mapping` (1), `struct-literal-write` (1),
+`unbounded-loop` (1), `inline-assembly` (1), and **6 named dependency gaps**
+(packages not vendored in that tree). Resolution is on by default for `model-gaps`;
+`resolve_deps=False` reproduces the dependency-blind number, so the profile reflects
+what the model can actually read.
 
 ## Honesty
 

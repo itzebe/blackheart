@@ -5727,6 +5727,14 @@ def cmd_model_gaps(args: argparse.Namespace) -> int:
     print(profile.verdict_line())
     print(f"profiled {len(profiled)} contract(s); functions modelled "
           f"{profile.functions_modelled}/{profile.functions_total}")
+    if profile.resolved_dependencies or profile.dependency_gaps:
+        print(f"resolved {profile.resolved_dependencies} dependency contract(s) "
+              f"from lib/node_modules; {len(profile.dependency_gaps)} import(s) "
+              f"still unresolved")
+    for dep in profile.dependency_gaps:
+        print(f"  dependency gap: {dep.get('import', '')} "
+              f"(imported by {dep.get('imported_by', '')})")
+        print(f"        remedy: {dep.get('remedy', '')}")
     for gap in profile.gaps:
         print(f"  {gap.count:4d}  {gap.construct:26s} blinds: "
               f"{', '.join(gap.blinds)}")
