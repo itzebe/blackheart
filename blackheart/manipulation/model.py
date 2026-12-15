@@ -57,6 +57,7 @@ ERC4626 = "erc4626"
 CONSTANT_PRODUCT = "constant_product"
 LENDING = "lending"
 ORDERBOOK = "orderbook"
+STAKING = "staking"
 UNKNOWN = "unknown"
 
 
@@ -210,6 +211,14 @@ def _is_orderbook(surface: ContractSurface) -> bool:
     return has_book and has_trade
 
 
+def _is_staking(surface: ContractSurface) -> bool:
+    names = {f.name for f in surface.functions}
+    state = set(surface.state_vars)
+    return ("stake" in names and "withdraw" in names
+            and any(key in state for key in (
+                "rewardRate", "reward_rate", "rewardPerTokenStored")))
+
+
 def classify(
     contracts: tuple[ContractSurface, ...], contract: str | None = None
 ) -> tuple[str, ContractSurface | None, str]:
@@ -223,6 +232,7 @@ def classify(
         (CONSTANT_PRODUCT, _is_constant_product),
         (LENDING, _is_lending),
         (ORDERBOOK, _is_orderbook),
+        (STAKING, _is_staking),
     ):
         matches = [c for c in candidates if detector(c)]
         if matches:
@@ -447,6 +457,68 @@ def build_orderbook_scenario(target: ModelTarget) -> Scenario:
     )
 
 
+def _declared_int(surface: ContractSurface, name: str) -> int | None:
+    for state_name, value in surface.state_inits:
+        if state_name == name:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def extract_staking(
+    surface: ContractSurface,
+) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
+    parameters: list[Parameter] = []
+    missing: list[str] = []
+    for key, name in (("reward_rate", "rewardRate"), ("total_staked", "totalStaked")):
+        value = _declared_int(surface, name)
+        if value is None:
+            missing.append(key)
+        else:
+            parameters.append(Parameter(key, value, f"state_inits:{name}"))
+    stake = next((f for f in surface.functions if f.name == "stake"), None)
+    guarded = stake is not None and any(
+        token in stake.body for token in ("updateReward", "_updateReward"))
+    parameters.append(Parameter("guarded", 1 if guarded else 0, "stake body"))
+    total = next((p.value for p in parameters if p.name == "total_staked"), None)
+    if total is not None:
+        parameters.append(Parameter("stake_amount", max(int(total) * 1000, 1),
+                                    "attacker capital"))
+    return tuple(parameters), (), tuple(missing)
+
+
+def build_staking_scenario(target: ModelTarget) -> Scenario:
+    parameters = {p.name: p.value for p in target.parameters}
+    total = int(parameters["total_staked"])
+    return Scenario(
+        venue=STAKING,
+        state={
+            "reward_rate": int(parameters["reward_rate"]),
+            "total_staked": total,
+            "period_finish": 1000,
+            "last_update_time": 0,
+            "reward_per_token_stored": 0,
+            "balances": {"victim": total},
+            "user_reward_per_token_paid": {"victim": 0},
+            "rewards": {},
+            "now": 0,
+            "guarded": bool(parameters["guarded"]),
+            "base": "base",
+            "quote": "quote",
+        },
+        holdings={"base": int(parameters["stake_amount"]), "quote": 0},
+        prices={"base": 1, "quote": 1},
+        steps=(
+            Step("advance_time", {"seconds": 100}),
+            Step("stake", {"amount": int(parameters["stake_amount"])}),
+            Step("get_reward", {}),
+            Step("withdraw", {"amount": int(parameters["stake_amount"])}),
+        ),
+    )
+
+
 def build_lending_scenario(target: ModelTarget) -> Scenario:
     parameters = {p.name: p.value for p in target.parameters}
     spot = bool(parameters.get("oracle_spot", 0))
@@ -525,6 +597,10 @@ def model_contracts(
                            parameters, defenses, missing)
     if protocol_class == ORDERBOOK:
         parameters, defenses, missing = extract_orderbook(surface)
+        return ModelTarget(surface.name, surface.path, protocol_class,
+                           parameters, defenses, missing)
+    if protocol_class == STAKING:
+        parameters, defenses, missing = extract_staking(surface)
         return ModelTarget(surface.name, surface.path, protocol_class,
                            parameters, defenses, missing)
     detail = reason or f"{protocol_class} is recognised but not modelled yet"
@@ -621,6 +697,19 @@ def _run_orderbook(target: ModelTarget) -> ModelRun:
                     f"net {result.net} {result.unit}", scenario, result)
 
 
+def _run_staking(target: ModelTarget) -> ModelRun:
+    primitive = "staking:flash-stake"
+    if target.missing:
+        return ModelRun(
+            target, primitive, INCOMPLETE,
+            "missing " + ", ".join(target.missing)
+            + " (the reward rate and total staked are runtime data unless declared)")
+    scenario = build_staking_scenario(target)
+    result = run_scenario(scenario)
+    return ModelRun(target, primitive, result.verdict,
+                    f"net {result.net} {result.unit}", scenario, result)
+
+
 def run_target(target: ModelTarget) -> ModelRun:
     if target.protocol_class == ERC4626:
         return _run_erc4626(target)
@@ -630,6 +719,8 @@ def run_target(target: ModelTarget) -> ModelRun:
         return _run_lending(target)
     if target.protocol_class == ORDERBOOK:
         return _run_orderbook(target)
+    if target.protocol_class == STAKING:
+        return _run_staking(target)
     if target.protocol_class == UNKNOWN:
         return ModelRun(target, "venue", UNMODELLED,
                         target.detail or "no venue class matched")

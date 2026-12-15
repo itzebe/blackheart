@@ -27,14 +27,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ..value.market import walk_levels, Level
 from ..venues.amm import Pool, get_amount_out
 
 PROFITABLE = "PROFITABLE"
 UNPROFITABLE = "UNPROFITABLE"
 INCOMPLETE = "INCOMPLETE"
 
-VENUES = ("constant_product", "erc4626", "lending", "orderbook")
+VENUES = ("constant_product", "erc4626", "lending", "orderbook", "staking")
 
 
 @dataclass(frozen=True)
@@ -448,48 +447,47 @@ def _lending(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> 
 
 
 def _consume_book(
-    levels: list[Level], amount: int
-) -> tuple[int, int, list[Level], list[tuple[Level, int]]]:
-    """Walk a book, removing what is filled; return the fill and the remainder."""
+    levels: list[dict], amount: int
+) -> tuple[int, int, list[tuple[dict, int]]]:
+    """Walk a mutable book, reducing what is filled; return the fill and the consumption."""
     remaining = max(0, amount)
     filled = 0
     notional = 0
-    left: list[Level] = []
-    consumed: list[tuple[Level, int]] = []
-    for index, level in enumerate(levels):
+    consumed: list[tuple[dict, int]] = []
+    for level in levels:
         if remaining <= 0:
-            left.extend(levels[index:])
             break
-        take = min(remaining, max(0, level.size))
-        filled += take
-        notional += take * max(0, level.price)
-        remaining -= take
-        consumed.append((level, take))
-        if take < level.size:
-            left.append(Level(level.price, level.size - take))
-    return filled, notional, left, consumed
+        take = min(remaining, max(0, level["size"]))
+        if take:
+            filled += take
+            notional += take * level["price"]
+            level["size"] -= take
+            remaining -= take
+            consumed.append((level, take))
+    levels[:] = [level for level in levels if level["size"] > 0]
+    return filled, notional, consumed
 
 
 def _orderbook(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
-    """A matching order book: the attacker's ask is filled by the victim's buy.
+    """A matching order book: the attacker's ask is filled by the victims' buys.
 
     ``market_buy``/``market_sell`` consume the book; ``place_ask`` posts the
-    attacker's sell; ``victim_buy`` is the victim's market buy, and the attacker
-    is credited only for the part of it that fills the attacker's ask. The
-    attacker's edge is the price the victim pays above the attacker's cost, so a
-    thin book is profitable and a deep one is not.
+    attacker's sell; every ``victim_buy`` is a victim's market buy, and the
+    attacker is credited for each part of it that fills the attacker's ask,
+    across as many victims as the scenario names. The attacker's edge is the
+    price a victim pays above the attacker's cost, so a thin book is profitable
+    and a deep one is not.
     """
     state = scenario.state
-    asks = [Level(price=int(level["price"]), size=int(level["size"]))
+    asks = [{"price": int(level["price"]), "size": int(level["size"]), "mine": False}
             for level in state.get("asks", [])]
-    bids = [Level(price=int(level["price"]), size=int(level["size"]))
+    bids = [{"price": int(level["price"]), "size": int(level["size"]), "mine": False}
             for level in state.get("bids", [])]
     base, quote = state.get("base", "base"), state.get("quote", "quote")
-    attacker_ask: Level | None = None
     for step in scenario.steps:
         if step.kind == "market_buy":
             amount = int(step.params.get("amount", 0))
-            filled, notional, asks, _ = _consume_book(asks, amount)
+            filled, notional, _ = _consume_book(asks, amount)
             if not ledger.take(quote, notional):
                 results.append(StepResult("market_buy", "attacker lacks the quote amount"))
                 continue
@@ -498,7 +496,7 @@ def _orderbook(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -
                 "market_buy", f"bought {filled} {base} for {notional} {quote}"))
         elif step.kind == "market_sell":
             amount = int(step.params.get("amount", 0))
-            filled, notional, bids, _ = _consume_book(bids, amount)
+            filled, notional, _ = _consume_book(bids, amount)
             if not ledger.take(base, filled):
                 results.append(StepResult("market_sell", "attacker lacks the base amount"))
                 continue
@@ -516,28 +514,107 @@ def _orderbook(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -
                     "place_ask", f"attacker holds {ledger.holdings.get(base, 0)} {base}, "
                     f"cannot post {size}"))
                 continue
-            attacker_ask = Level(price, size)
-            asks = sorted(asks + [attacker_ask], key=lambda level: level.price)
+            asks.append({"price": price, "size": size, "mine": True})
+            asks.sort(key=lambda level: level["price"])
             results.append(StepResult(
                 "place_ask", f"posted {size} {base} at {price} {quote}",
-                note="the base backs the ask; it is sold only if the victim's buy reaches it"))
+                note="the base backs the ask; it is sold only if a victim's buy reaches it"))
         elif step.kind == "victim_buy":
             amount = int(step.params.get("amount", 0))
-            filled, notional, asks, consumed = _consume_book(asks, amount)
+            filled, notional, consumed = _consume_book(asks, amount)
             results.append(StepResult(
                 "victim_buy", f"victim bought {filled} {base} for {notional} {quote}",
                 note="the victim's purchase moves the book; the attacker pays only for its own fill"))
-            if attacker_ask is not None:
-                for level, take in consumed:
-                    if level is attacker_ask:
-                        ledger.holdings[base] = ledger.holdings.get(base, 0) - take
-                        ledger.add(quote, take * level.price)
-                        results.append(StepResult(
-                            "victim_buy",
-                            f"the victim filled {take} {base} of the attacker's ask "
-                            f"at {level.price} {quote}"))
+            for level, take in consumed:
+                if level.get("mine"):
+                    ledger.holdings[base] = ledger.holdings.get(base, 0) - take
+                    ledger.add(quote, take * level["price"])
+                    results.append(StepResult(
+                        "victim_buy",
+                        f"the victim filled {take} {base} of the attacker's ask "
+                        f"at {level['price']} {quote}"))
         else:
             results.append(StepResult(step.kind, "not modelled by orderbook",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+
+
+def _staking(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """A reward-per-token staking pool, and the flash-stake it invites.
+
+    In the vulnerable contract ``stake`` raises the balance without settling the
+    staker's ``reward_per_token_paid``, so the new balance retroactively earns the
+    rewards accrued before it staked; the guarded contract settles first and the
+    same sequence earns nothing. The reward is priced in the quote asset and the
+    stake is returned, so the attacker's edge is the reward.
+    """
+    state = scenario.state
+    rate = int(state.get("reward_rate", 0))
+    period_finish = int(state.get("period_finish", 0))
+    last_update = int(state.get("last_update_time", 0))
+    rpt_stored = int(state.get("reward_per_token_stored", 0))
+    total = int(state.get("total_staked", 0))
+    balances = dict(state.get("balances", {}))
+    paid = dict(state.get("user_reward_per_token_paid", {}))
+    rewards = dict(state.get("rewards", {}))
+    now = int(state.get("now", last_update))
+    guarded = bool(state.get("guarded", False))
+    base, quote = state.get("base", "base"), state.get("quote", "quote")
+    scale = 10**18
+
+    def last_time() -> int:
+        return min(now, period_finish) if period_finish else now
+
+    def reward_per_token() -> int:
+        if total == 0:
+            return rpt_stored
+        return rpt_stored + (last_time() - last_update) * rate * scale // total
+
+    def earned(actor: str) -> int:
+        return (balances.get(actor, 0) * (reward_per_token() - paid.get(actor, 0))
+                // scale + rewards.get(actor, 0))
+
+    def settle(actor: str) -> None:
+        nonlocal rpt_stored, last_update
+        rpt_stored = reward_per_token()
+        last_update = last_time()
+        rewards[actor] = earned(actor)
+        paid[actor] = rpt_stored
+
+    for step in scenario.steps:
+        if step.kind == "advance_time":
+            now += int(step.params.get("seconds", 0))
+            results.append(StepResult("advance_time", f"advanced to {now}"))
+        elif step.kind == "stake":
+            actor = str(step.params.get("actor", "attacker"))
+            amount = int(step.params.get("amount", 0))
+            if not ledger.take(base, amount):
+                results.append(StepResult("stake", "attacker lacks the stake amount"))
+                continue
+            if guarded:
+                settle(actor)
+            balances[actor] = balances.get(actor, 0) + amount
+            total += amount
+            results.append(StepResult(
+                "stake", f"{actor} staked {amount} {base}",
+                note="the stake is returned on withdraw; the edge is the reward"))
+        elif step.kind == "get_reward":
+            actor = str(step.params.get("actor", "attacker"))
+            settle(actor)
+            reward = rewards.get(actor, 0)
+            rewards[actor] = 0
+            ledger.add(quote, reward)
+            results.append(StepResult("get_reward", f"{actor} claimed {reward} {quote}"))
+        elif step.kind == "withdraw":
+            actor = str(step.params.get("actor", "attacker"))
+            amount = int(step.params.get("amount", 0))
+            settle(actor)
+            balances[actor] = balances.get(actor, 0) - amount
+            total -= amount
+            ledger.add(base, amount)
+            results.append(StepResult("withdraw", f"{actor} withdrew {amount} {base}"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by staking",
                                       note="unmodelled step"))
             ledger.unpriced.add(f"step:{step.kind}")
 
@@ -548,6 +625,7 @@ _REQUIRED_STATE: dict[str, tuple[str, ...]] = {
     "erc4626": (),
     "lending": (),
     "orderbook": ("asks", "bids"),
+    "staking": ("reward_rate", "total_staked"),
 }
 
 _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
@@ -555,6 +633,7 @@ _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
     "erc4626": _erc4626,
     "lending": _lending,
     "orderbook": _orderbook,
+    "staking": _staking,
 }
 
 

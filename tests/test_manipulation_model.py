@@ -443,3 +443,63 @@ def test_a_control_tree_with_one_venue_is_picked_without_a_contract_flag(tmp_pat
     assert result.control is not None
     assert result.control.target.contract == "SafeVault"
     assert result.verdict == LEAD
+
+
+STAKING_VULNERABLE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Pool {
+    uint256 public rewardRate = 1;
+    uint256 public totalStaked = 1000;
+    mapping(address => uint256) public balances;
+    function stake(uint256 amount) external { balances[msg.sender] += amount; totalStaked += amount; }
+    function withdraw(uint256 amount) external { balances[msg.sender] -= amount; totalStaked -= amount; }
+    function getReward() external { }
+}
+"""
+
+STAKING_GUARDED = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Pool {
+    uint256 public rewardRate = 1;
+    uint256 public totalStaked = 1000;
+    mapping(address => uint256) public balances;
+    function stake(uint256 amount) external { updateReward(msg.sender); balances[msg.sender] += amount; totalStaked += amount; }
+    function withdraw(uint256 amount) external { updateReward(msg.sender); balances[msg.sender] -= amount; totalStaked -= amount; }
+    function updateReward(address account) internal { }
+    function getReward() external { }
+}
+"""
+
+
+def test_a_flash_stake_is_modelled_and_the_guarded_stake_rejects(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "Pool.sol").write_text(STAKING_VULNERABLE, encoding="utf-8")
+    control = tmp_path / "control"
+    control.mkdir()
+    (control / "Pool.sol").write_text(STAKING_GUARDED, encoding="utf-8")
+    result = run_model(str(target), control_source=str(control))
+    assert result.target.target.protocol_class == "staking"
+    assert result.target.status == PROFITABLE
+    assert result.control is not None
+    assert result.control.status == UNPROFITABLE
+    assert result.verdict == LEAD
+
+
+def test_a_staking_pool_without_declared_rate_is_incomplete(tmp_path):
+    (tmp_path / "Pool.sol").write_text(
+        "pragma solidity ^0.8.20;\n"
+        "contract Pool {\n"
+        "    uint256 public rewardRate;\n"
+        "    uint256 public totalStaked;\n"
+        "    mapping(address => uint256) public balances;\n"
+        "    function stake(uint256 a) external { balances[msg.sender] += a; }\n"
+        "    function withdraw(uint256 a) external { balances[msg.sender] -= a; }\n"
+        "}\n",
+        encoding="utf-8")
+    result = run_model(str(tmp_path))
+    assert result.target.target.protocol_class == "staking"
+    assert result.verdict == INCOMPLETE
+    assert "reward_rate" in result.target.detail
