@@ -81,10 +81,10 @@ blackheart manipulation model --source src/ --contract Vault --json
 
 Supported classes: `erc4626` (first-depositor donation), `constant_product`
 (sandwich), `lending` (spot-oracle pump), `orderbook` (front-run), `staking`
-(flash-stake), `bridge` (message replay) and `perp` (mark-price push). For
-lending the oracle is resolved from the tree: a `price()` that reads
-`reserve0`/`reserve1` is a spot oracle (the manipulable target); one that
-returns a stored value is the fixed control.
+(flash-stake), `bridge` (message replay), `perp` (mark-price push) and
+`governance` (flash-loan vote). For lending the oracle is resolved from the
+tree: a `price()` that reads `reserve0`/`reserve1` is a spot oracle (the
+manipulable target); one that returns a stored value is the fixed control.
 `orderbook` (front-run) is modelled when the source declares its levels
 (`askPrices`/`askSizes`/`bidPrices`/`bidSizes`): the attacker buys the cheap
 asks, posts a higher ask, and the victim's buy fills it; a deep flat book is the
@@ -98,9 +98,14 @@ replay unbacked; a relay that checks `processed`/`nonce` is the guarded control.
 `perp` (mark-price push) is modelled when the source declares `indexPrice`: the
 attacker pushes the mark, shorts at the inflated mark, lets it revert and
 closes; a venue that prices the position at the index is the guarded control.
-Levels, rates, totals, backing and prices are runtime data in most deployments,
-so a source that does not declare them is `INCOMPLETE`, never guessed, and an
-ambiguous oracle set (none, or more than one implementation) is `INCOMPLETE`.
+`governance` (flash-loan vote) is modelled when the source declares `quorum`
+and `proposalValue`: the attacker flash-loans the quorum, votes and passes the
+proposal; a governor that snapshots voting power at proposal creation (or uses
+`getPriorVotes`/checkpoints) is the guarded control. Levels, rates, totals,
+backing, prices, quorums and proposal values are runtime data in most
+deployments, so a source that does not declare them is `INCOMPLETE`, never
+guessed, and an ambiguous oracle set (none, or more than one implementation) is
+`INCOMPLETE`.
 
 The parameters come from the source, never from a default: `totalAssets()`
 returning `balanceOf(address(this))` is a donation-inflatable total;
