@@ -1318,6 +1318,19 @@ def _composition_surfaces(
     return _source_contracts(files), surface_source
 
 
+def _unresolved_note(report: Any) -> str:
+    """The composition's unresolved-link warning, as a model-stage clause.
+
+    A call the composition cannot resolve is a gap, never a no-op. The model
+    line carried only the surface reason, so a partially-resolved composition
+    read as a fully-modelled one; the count is surfaced here instead.
+    """
+    for note in getattr(report, "notes", ()) or ():
+        if "could not be resolved" in str(note):
+            return str(note)
+    return ""
+
+
 def _source_text_for(source_path: str, files: dict[str, str]) -> str:
     if source_path in files:
         return files[source_path]
@@ -1455,6 +1468,43 @@ def _declared_token_reason(contract, contracts) -> str:
     return ""
 
 
+def _declared_receiver_types(contract, by_name: dict[str, Any]) -> dict[str, str]:
+    """Receiver name -> the in-tree contract its declared type resolves to.
+
+    A call's receiver is often a parameter (``function f(IEscrow escrow)``) or a
+    state variable, so both are read. An interface declared in the tree resolves
+    to the one implementation beside it (``IEscrow`` -> ``Escrow``), which is what
+    the composition links against; the interface itself is a declaration and
+    models nothing.
+    """
+    declared: dict[str, str] = {}
+    for name, typ in getattr(contract, "state_types", ()) or ():
+        declared.setdefault(str(name), str(typ))
+    for fn in getattr(contract, "functions", ()) or ():
+        for raw in getattr(fn, "params", ()) or ():
+            words = [w for w in str(raw).replace(",", " ").split()
+                     if w not in ("memory", "calldata", "storage", "payable",
+                                  "indexed")]
+            if len(words) >= 2:
+                declared.setdefault(words[-1], " ".join(words[:-1]))
+
+    resolved: dict[str, str] = {}
+    for name, typ in declared.items():
+        base = typ.split("[", 1)[0].strip()
+        if base not in by_name:
+            continue
+        surface = by_name[base]
+        if getattr(surface, "declaration_only", False) or not any(
+                (getattr(f, "body", "") or "").strip()
+                for f in getattr(surface, "functions", ()) or ()):
+            concrete = base[1:] if base.startswith("I") else base
+            if concrete in by_name and concrete != base:
+                resolved[name] = concrete
+                continue
+        resolved[name] = base
+    return resolved
+
+
 def _in_tree_call_reason(contract, report, contracts) -> str:
     """Why a contract that calls a sibling contract must be composed.
 
@@ -1463,16 +1513,50 @@ def _in_tree_call_reason(contract, report, contracts) -> str:
     over a model where the token never moves. If the receiver's declared type is
     a contract in the same tree, the composition can model it and the
     single-contract search cannot.
+
+    The receiver is read from the model's recorded external calls when it has
+    them, and from the function bodies otherwise: an AST synthesiser indexes the
+    statements but does not keep a call list, and a call via a function parameter
+    or a cast (``IEscrow(escrow).withdraw(...)``) is not a state variable. Both
+    forms are in-tree edges, so both are detected rather than one being assumed.
     """
     by_name = {getattr(c, "name", ""): c for c in contracts or ()}
-    types = dict(getattr(contract, "state_types", ()) or ())
+    resolved = _declared_receiver_types(contract, by_name)
     for call in getattr(report, "external_calls", ()) or ():
         _, _, rhs = str(call).partition("->")
         receiver = rhs.split(".", 1)[0].strip()
-        typ = types.get(receiver)
+        typ = resolved.get(receiver)
         if typ and typ in by_name and typ != getattr(contract, "name", ""):
-            return (f"composed with in-tree contract {typ} (state variable "
+            return (f"composed with in-tree contract {typ} (receiver "
                     f"{receiver}) so the external call's effects are modelled")
+
+    bodies = " ".join(str(getattr(fn, "body", "") or "")
+                      for fn in getattr(contract, "functions", ()) or ())
+    if not bodies:
+        return ""
+    for name, typ in resolved.items():
+        if typ in by_name and typ != contract.name and re.search(
+                rf"\b{re.escape(name)}\s*\.", bodies):
+            return (f"composed with in-tree contract {typ} (receiver "
+                    f"{name}) so the external call's effects are modelled")
+
+    def _modelled(surface: Any) -> bool:
+        return any((getattr(fn, "body", "") or "").strip()
+                   and not getattr(fn, "declaration_only", False)
+                   for fn in getattr(surface, "functions", ()) or ())
+
+    # A cast names a type, and only a type with an implementation beside it is
+    # something the composition can model; a bare interface with no concrete
+    # sibling (an external ERC20, say) must not trigger a composition that
+    # cannot model it either.
+    for typ, surface in by_name.items():
+        if typ == contract.name or len(typ) < 2:
+            continue
+        concrete = (_modelled(surface) or
+                    (typ.startswith("I") and _modelled(by_name.get(typ[1:], None))))
+        if concrete and re.search(rf"\b{re.escape(typ)}\s*\(", bodies):
+            return (f"composed with in-tree contract {typ} (a receiver of that "
+                    f"type is used in the source) so its effects are modelled")
     return ""
 
 
@@ -1971,7 +2055,8 @@ def _run_protocol_source_pipeline(
                     "surface_source": surface_source,
                     "repository": identity.repository, "commit": identity.commit},
         "model_coverage": model_coverage,
-        "reasons": [ast_reason] if ast_reason else [],
+        "reasons": ([ast_reason] if ast_reason else [])
+        + ([_unresolved_note(report)] if _unresolved_note(report) else []),
     }
     _stage(result, "coverage",
            "COMPLETE" if model_coverage.get("complete") else "INCOMPLETE",
@@ -1983,7 +2068,9 @@ def _run_protocol_source_pipeline(
     _stage(result, "model", model_status,
            f"{target.name}: {len(modelled)} modelled operation(s) across "
            f"{len(report.contracts)} contract(s) via {surface_source}"
-           + (f" ({ast_reason})" if ast_reason else ""), result.model)
+           + (f" ({ast_reason})" if ast_reason else "")
+           + (f" ({_unresolved_note(report)})" if _unresolved_note(report) else ""),
+           result.model)
     if not modelled:
         result.status = "UNMODELLED"
         result.reasons = ["no externally callable operation could be modelled"]
@@ -2636,8 +2723,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             contracts, chosen_surface["source"], files)
         return _run_protocol_source_pipeline(
             config, result, files, composition_contracts, composition_source,
-            "; ".join(x for x in (ast_reason, surface_note) if x) + "; "
-            + "; ".join(reasons),
+            "; ".join(x for x in (ast_reason, surface_note, *reasons) if x),
             roots=(contract.name,))
 
     from .ingest.model_coverage import coverage_for_contract

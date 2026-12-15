@@ -520,6 +520,32 @@ def _resolve_compiler(requested: str, entry_files: Iterable[str]) -> Optional[tu
     return find_compiler()
 
 
+def _npm_packages(node_modules: Path) -> list[str]:
+    """Installed package ids under a ``node_modules`` directory.
+
+    A scoped package (``@scope/name``) is one id, so its remapping is a single
+    prefix that matches the import the source actually writes.
+    """
+    packages: list[str] = []
+    try:
+        entries = sorted(node_modules.iterdir())
+    except OSError:
+        return packages
+    for entry in entries:
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        if entry.name.startswith("@"):
+            try:
+                scoped = sorted(entry.iterdir())
+            except OSError:
+                continue
+            packages.extend(f"{entry.name}/{child.name}" for child in scoped
+                            if child.is_dir() and not child.name.startswith("."))
+        else:
+            packages.append(entry.name)
+    return packages
+
+
 def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], list[str]]:
     """Find include paths, remappings and libs a real project already declares.
 
@@ -546,6 +572,11 @@ def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], lis
         trailing = target.endswith(("/", "\\"))
         if not target_path.is_absolute():
             target_path = (origin / target_path).resolve()
+        # A remapping whose target does not exist resolves nothing and hides a
+        # dependency that is installed elsewhere (a stale ``lib/`` entry
+        # shadowing ``node_modules``), so only a real directory is emitted.
+        if not target_path.is_dir():
+            return
         text = f"{prefix}={target_path}" + ("/" if trailing else "")
         if text not in remappings:
             remappings.append(text)
@@ -594,6 +625,23 @@ def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], lis
     for origin in [base, *base.parents]:
         add_include(origin / "node_modules")
         add_include(origin / "lib")
+
+    # An npm dependency lives under ``node_modules`` and is imported by its
+    # package specifier (``@openzeppelin/contracts-upgradeable/...``). Without a
+    # remapping the compiler looks for a literal ``@openzeppelin`` directory and
+    # the import is unresolved, which put every Hardhat/npm project on the lexer.
+    # A remapping the project declares itself wins.
+    declared = {r.split("=", 1)[0] for r in remappings if "=" in r}
+    for entry in list(include):
+        node_modules = Path(entry)
+        if node_modules.name != "node_modules":
+            continue
+        for package in _npm_packages(node_modules):
+            prefix = package + "/"
+            if prefix in declared:
+                continue
+            add_remapping(prefix, str(node_modules / package) + "/", node_modules)
+            declared.add(prefix)
     return include, remappings, libs
 
 
@@ -829,8 +877,9 @@ def _solc_remappings(
     """Keep only remappings the compiler still needs and can resolve.
 
     A dependency already reachable through an include path is left to that path;
-    an absolute remapping target outside the temporary project is not portable.
-    An internal target is rewritten into the temporary project's ``src`` tree.
+    a remapping whose target does not exist is dropped, because it can only
+    shadow a dependency that does. An absolute target is kept absolute: the
+    compiler resolves it against the tree that was written.
     """
     out: list[str] = []
     for remap in remappings:
@@ -841,15 +890,102 @@ def _solc_remappings(
             continue
         trailing = target.endswith("/")
         path = Path(target).expanduser()
-        if project_root is not None and path.is_absolute():
-            try:
-                rel = path.resolve().relative_to(project_root.resolve())
-                target = "src/" + rel.as_posix()
-            except (OSError, ValueError):
-                if not path.exists():
-                    continue
-        out.append(f"{prefix}={target}" + ("/" if trailing and not target.endswith("/") else ""))
+        if path.is_absolute():
+            # The target must name the dependency tree that actually exists, so
+            # it stays absolute. Rewriting it under ``src/`` made solc look for
+            # ``src/lib/...`` while the dependency was copied to ``lib/...``, so
+            # every project that declared a remapping failed to compile and fell
+            # back to the lexer.
+            if not path.exists():
+                continue
+            target = str(path.resolve())
+        out.append(f"{prefix}={target}"
+                   + ("/" if trailing and not target.endswith("/") else ""))
     return out
+
+
+_IMPORT_SPEC_RE = re.compile(r"""import\s+(?:[^;'"]*?\bfrom\s+)?["']([^"']+)["']""")
+
+
+def _inline_dependency_sources(
+    sources: dict[str, str],
+    *,
+    remap_pairs: Iterable[str],
+    roots: Iterable[str],
+    origins: dict[str, Path] | None = None,
+) -> tuple[dict[str, str], int]:
+    """Inline every imported file under the spec that names it.
+
+    solc's standard-JSON reader resolves a remapped import from disk only when
+    the target sits under an allowed path, which failed for the ordinary Foundry
+    ``lib/`` and npm ``node_modules`` layout: the compile reported the
+    dependency "not found" though it was present, and every real project fell
+    back to the lexer. Inlining makes resolution exact -- the compiler finds
+    ``sources[spec]`` before it searches a path, so no remapping is needed and
+    none can shadow a dependency.
+
+    A relative import is resolved against the file the importer was read from,
+    not against the name it was given: an inlined ``@scope/pkg/A.sol`` importing
+    ``./B.sol`` must find the ``B.sol`` next to the dependency on disk.
+    """
+    pairs: list[tuple[str, str]] = []
+    for raw in remap_pairs:
+        if "=" in str(raw):
+            prefix, target = str(raw).split("=", 1)
+            pairs.append((prefix, target))
+    search = [str(Path(r)) for r in roots]
+    locations = dict(origins or {})
+
+    def lookup(spec: str, importer: str) -> Optional[Path]:
+        if spec.startswith("."):
+            base = locations.get(importer)
+            if base is not None:
+                candidate = (base.parent / spec)
+                if candidate.is_file():
+                    return candidate
+            name = posixpath.normpath(
+                posixpath.join(posixpath.dirname(importer), spec))
+            for root in search:
+                candidate = Path(root) / name
+                if candidate.is_file():
+                    return candidate
+            return None
+        for prefix, target in pairs:
+            if spec.startswith(prefix):
+                candidate = Path(target + spec[len(prefix):])
+                if candidate.is_file():
+                    return candidate
+        for root in search:
+            candidate = Path(root) / spec
+            if candidate.is_file():
+                return candidate
+        return None
+
+    pending: list[tuple[str, str]] = []
+    for name, text in list(sources.items()):
+        for spec in _IMPORT_SPEC_RE.findall(text):
+            pending.append((name, spec))
+    inlined = 0
+    while pending:
+        importer, spec = pending.pop()
+        name = (posixpath.normpath(
+            posixpath.join(posixpath.dirname(importer), spec))
+            if spec.startswith(".") else spec)
+        if name in sources:
+            continue
+        path = lookup(spec, importer)
+        if path is None:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        sources[name] = text
+        locations[name] = path
+        inlined += 1
+        for nested in _IMPORT_SPEC_RE.findall(text):
+            pending.append((name, nested))
+    return sources, inlined
 
 
 def compile_sources(
@@ -994,10 +1130,23 @@ def compile_sources(
                 for candidate in (target, os.path.realpath(target)):
                     if candidate and candidate not in allowed:
                         allowed.append(candidate)
-            sources = {
-                str(p.relative_to(root)): p.read_text(encoding="utf-8", errors="replace")
-                for p in src.rglob("*.sol")
-            }
+            sources: dict[str, str] = {}
+            origins: dict[str, Path] = {}
+            for written in src.rglob("*.sol"):
+                key = str(written.relative_to(root))
+                sources[key] = written.read_text(encoding="utf-8", errors="replace")
+                origins[key] = written
+            # The import closure is inlined under the name each import writes,
+            # so the compiler resolves every dependency by source name instead of
+            # searching a path -- the search failed for a standard Foundry ``lib``
+            # or npm ``node_modules`` layout even when the file was present.
+            sources, _inlined = _inline_dependency_sources(
+                sources,
+                remap_pairs=[*remaps, *solc_remaps],
+                roots=[str(project) if project else str(root),
+                       *includes, str(root)],
+                origins=origins,
+            )
             # storageLayout is a 0.6.0+ output; asking an older compiler for it
             # is a warning at best, so the request follows the same era rules.
             outputs = STANDARD_JSON_OUTPUTS if version >= (0, 6, 0) else (
@@ -1007,7 +1156,9 @@ def compile_sources(
                 base_path=str(root) if base_path else "",
                 include_paths=includes if include_path else [],
                 allow_paths=allowed,
-                remappings=solc_remaps,
+                # Every dependency is inlined under the name its import writes,
+                # so a remapping would only rename a source the compiler has.
+                remappings=[],
                 optimizer=optimizer, optimizer_runs=optimizer_runs,
                 evm_version=evm_version, outputs=outputs,
                 timeout=timeout, runner=runner,
