@@ -64,6 +64,75 @@ PERP = "perp"
 GOVERNANCE = "governance"
 UNKNOWN = "unknown"
 
+# A venue is recognised by the *shape* it exposes, not one project's spelling of
+# it. Each role lists the names a contract may use; a match on any synonym is a
+# match, so the model is not tied to the first codebase it was written against.
+SYNONYMS: dict[str, dict[str, tuple[str, ...]]] = {
+    ERC4626: {
+        "deposit": ("deposit", "mint", "put", "supply", "stake"),
+        "withdraw": ("withdraw", "redeem", "take", "unstake", "burn"),
+        "total_assets": ("totalAssets", "totalDeposits", "totalUnderlying",
+                         "assetTotal", "totalAsset", "totalPooled"),
+        "total_supply": ("totalSupply", "totalShares", "shareSupply",
+                         "totalShare", "shares"),
+        "convert": ("convertToShares", "convertToAssets", "previewDeposit",
+                    "previewRedeem"),
+    },
+    CONSTANT_PRODUCT: {
+        "swap": ("swap", "trade", "exchange"),
+        "reserves": ("getReserves", "reserve0", "reserve1", "reserves",
+                     "reserveA", "reserveB"),
+    },
+    LENDING: {
+        "borrow": ("borrow", "borrowAsset", "takeLoan"),
+        "collateral": ("liquidate", "repay", "depositCollateral",
+                       "supplyCollateral", "supply", "addCollateral"),
+    },
+    ORDERBOOK: {
+        "place": ("placeOrder", "place", "submitOrder", "createOrder"),
+        "trade": ("market_buy", "market_sell", "buy", "sell", "match", "fill"),
+        "book": ("asks", "bids", "askPrices", "bidPrices", "orders"),
+    },
+    STAKING: {
+        "stake": ("stake", "deposit", "lock", "bond"),
+        "withdraw": ("withdraw", "unstake", "unlock", "redeem", "claim"),
+        "rate": ("rewardRate", "reward_rate", "rewardPerTokenStored",
+                 "rewardPerBlock", "emissionRate"),
+    },
+    BRIDGE: {
+        "send": ("lock", "deposit", "sendMessage", "bridgeTokens", "bridge",
+                 "sendTokens", "transferTokens", "sendCrossChain", "send"),
+        "receive": ("relay", "execute", "receive", "mint", "release",
+                    "processMessage", "receiveTokens", "releaseTokens",
+                    "mintTokens", "finalize"),
+        "nonce": ("processed", "nonce", "consumed", "used", "processedMessages",
+                  "usedHashes", "dailyLimits", "mapId", "dailyLimit"),
+        "source_locked": ("totalLocked", "locked", "reserve", "collateral",
+                          "lockedAmount", "sourceLocked", "totalLiquidity"),
+        "dest_supply": ("destSupply", "remoteSupply", "minted", "bridgedSupply",
+                        "destMinted", "totalBridged"),
+    },
+    PERP: {
+        "open": ("openPosition", "open", "increasePosition", "long", "short"),
+        "close": ("closePosition", "close", "decreasePosition", "settle"),
+        "price": ("markPrice", "indexPrice", "fundingRate", "priceFeed",
+                  "oracle", "getMinPrice", "getMaxPrice", "getPrice"),
+        "index_price": ("indexPrice", "oraclePrice", "indexPx", "index"),
+        "funding_rate": ("fundingRate", "funding_rate", "funding"),
+        "mark_price": ("markPrice", "mark_price", "mark"),
+    },
+    GOVERNANCE: {
+        "propose": ("propose", "createProposal", "submitProposal",
+                    "proposeProposal"),
+        "vote": ("castVote", "vote", "castVoteBySig", "castVoteWithReason"),
+        "execute": ("execute", "queue", "run", "executeProposal"),
+        "power": ("quorum", "quorumVotes", "votingPower", "totalSupply", "votes"),
+        "quorum": ("quorum", "quorumVotes", "minQuorum", "quorumThreshold"),
+        "proposal_value": ("proposalValue", "proposalAmount", "value",
+                           "transferAmount"),
+    },
+}
+
 
 @dataclass(frozen=True)
 class Parameter:
@@ -174,113 +243,144 @@ def _declared(surface: ContractSurface, name: str) -> str | None:
     return None
 
 
+def _has_role(names: set[str], venue: str, role: str) -> bool:
+    return any(name in names for name in SYNONYMS[venue].get(role, ()))
+
+
+def _state_role(state: set[str], venue: str, role: str) -> bool:
+    return any(key in state for key in SYNONYMS[venue].get(role, ()))
+
+
+def _declared_role(
+    surface: ContractSurface, venue: str, role: str
+) -> tuple[str | None, str | None]:
+    for name in SYNONYMS[venue].get(role, ()):
+        value = _declared(surface, name)
+        if value is not None:
+            return value, name
+    return None, None
+
+
+def _declared_role_int(
+    surface: ContractSurface, venue: str, role: str
+) -> tuple[int | None, str | None]:
+    for name in SYNONYMS[venue].get(role, ()):
+        value = _declared(surface, name)
+        if value is not None:
+            parsed = _parse_int(value)
+            if parsed is not None:
+                return parsed, name
+    return None, None
+
+
 def _is_erc4626(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
-    has_total = "totalSupply" in names or "totalShares" in names or \
-        "totalSupply" in surface.state_vars or "totalShares" in surface.state_vars
+    # The share total is usually inherited (an ERC4626 base inherits ERC20), so it
+    # is not required here: totalAssets + a convert view + deposit/withdraw are
+    # the cues a plain token does not expose.
     return (
-        "deposit" in names
-        and "totalAssets" in names
-        and ("convertToShares" in names or "convertToAssets" in names)
-        and ("withdraw" in names or "redeem" in names)
-        and has_total
+        _has_role(names, ERC4626, "deposit")
+        and _has_role(names, ERC4626, "total_assets")
+        and _has_role(names, ERC4626, "convert")
+        and _has_role(names, ERC4626, "withdraw")
     )
 
 
 def _is_constant_product(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
-    return "swap" in names and (
-        "getReserves" in names or "reserve0" in surface.state_vars
-        or "reserve1" in surface.state_vars
+    state = set(surface.state_vars)
+    return _has_role(names, CONSTANT_PRODUCT, "swap") and (
+        _has_role(names, CONSTANT_PRODUCT, "reserves")
+        or _state_role(state, CONSTANT_PRODUCT, "reserves")
     )
 
 
 def _is_lending(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
-    has_collateral = any(n in names for n in (
-        "liquidate", "repay", "depositCollateral", "supplyCollateral", "supply"))
-    return "borrow" in names and has_collateral
+    return (
+        _has_role(names, LENDING, "borrow")
+        and _has_role(names, LENDING, "collateral")
+    )
 
 
 def _is_orderbook(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
     state = set(surface.state_vars)
     has_book = (
-        "placeOrder" in names
-        or any(key in state for key in ("asks", "bids", "askPrices", "bidPrices"))
-        or "asks" in names or "bids" in names
+        _has_role(names, ORDERBOOK, "place")
+        or _state_role(state, ORDERBOOK, "book")
+        or _has_role(names, ORDERBOOK, "book")
     )
-    has_trade = any(name in names for name in (
-        "market_buy", "market_sell", "buy", "sell", "placeOrder"))
+    has_trade = _has_role(names, ORDERBOOK, "trade")
     return has_book and has_trade
 
 
 def _is_staking(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
     state = set(surface.state_vars)
-    return ("stake" in names and "withdraw" in names
-            and any(key in state for key in (
-                "rewardRate", "reward_rate", "rewardPerTokenStored")))
+    return (
+        _has_role(names, STAKING, "stake")
+        and _has_role(names, STAKING, "withdraw")
+        and _state_role(state, STAKING, "rate")
+    )
 
 
 def _is_bridge(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
     state = set(surface.state_vars)
-    has_lock = any(name in names for name in ("lock", "deposit", "sendMessage"))
-    has_relay = any(name in names for name in (
-        "relay", "execute", "receive", "mint", "release", "processMessage"))
-    has_nonce = any(key in state for key in (
-        "processed", "nonce", "consumed", "used", "processedMessages"))
-    return has_lock and has_relay and has_nonce
+    return (
+        _has_role(names, BRIDGE, "send")
+        and _has_role(names, BRIDGE, "receive")
+        and _state_role(state, BRIDGE, "nonce")
+    )
 
 
 def _is_mapper_bridge(surface: ContractSurface) -> bool:
-    """A deposit/withdraw bridge that routes a message through a mapper.
+    """A bridge that routes a message through a mapper, with no nonce state.
 
     The whitechain shape: ``bridgeTokens``/``receiveTokens`` over a mapper and
-    an ECDSA/daily-limit guard, rather than the ``lock``/``relay`` lock-and-mint
-    names the primary detector expects.
+    an ECDSA/daily-limit guard. It differs from ``_is_bridge`` only in that the
+    replay guard lives in a function (a daily limit, a signature) rather than a
+    ``processed``/``nonce`` state variable.
     """
     names = {f.name for f in surface.functions}
     state = set(surface.state_vars)
-    has_bridge = any(name in names for name in (
-        "bridgeTokens", "bridge", "sendTokens", "transferTokens"))
-    has_receive = any(name in names for name in (
-        "receiveTokens", "receive", "releaseTokens", "mintTokens"))
     has_guard = (
-        any(key in state for key in (
-            "dailyLimit", "totalLocked", "processed", "nonce", "mapper",
-            "Mapper", "mapId"))
+        _state_role(state, BRIDGE, "nonce")
         or any(name in names for name in (
             "setDailyLimit", "_checkAndUpdateDailyLimit", "_validateECDSA"))
     )
-    return has_bridge and has_receive and has_guard
+    return (
+        _has_role(names, BRIDGE, "send")
+        and _has_role(names, BRIDGE, "receive")
+        and has_guard
+    )
 
 
 def _is_perp(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
     state = set(surface.state_vars)
-    has_open = any(name in names for name in (
-        "openPosition", "open", "increasePosition"))
-    has_close = any(name in names for name in (
-        "closePosition", "close", "decreasePosition"))
-    has_price = any(key in state for key in (
-        "markPrice", "indexPrice", "fundingRate", "priceFeed", "oracle"))
-    if not has_price:
-        has_price = any(name in names for name in (
-            "getMinPrice", "getMaxPrice", "getPrice", "getPrimaryPrice"))
-    return has_open and has_close and has_price
+    has_price = (
+        _state_role(state, PERP, "price")
+        or _has_role(names, PERP, "price")
+    )
+    return (
+        _has_role(names, PERP, "open")
+        and _has_role(names, PERP, "close")
+        and has_price
+    )
 
 
 def _is_governance(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
     state = set(surface.state_vars)
-    has_propose = "propose" in names
-    has_vote = any(name in names for name in ("castVote", "vote"))
-    has_execute = "execute" in names
-    has_power = any(key in state for key in (
-        "quorum", "quorumVotes", "votingPower", "totalSupply"))
-    return has_propose and has_vote and has_execute and has_power
+    return (
+        _has_role(names, GOVERNANCE, "propose")
+        and _has_role(names, GOVERNANCE, "vote")
+        and _has_role(names, GOVERNANCE, "execute")
+        and (_state_role(state, GOVERNANCE, "power")
+             or _has_role(names, GOVERNANCE, "power"))
+    )
 
 
 def classify(
@@ -302,9 +402,12 @@ def classify(
         (PERP, _is_perp),
         (GOVERNANCE, _is_governance),
     ):
-        matches = [c for c in candidates if detector(c)]
-        if matches:
-            matches_by_class[protocol_class] = matches
+        for candidate in candidates:
+            if not detector(candidate):
+                continue
+            bucket = matches_by_class.setdefault(protocol_class, [])
+            if all(candidate is not seen for seen in bucket):
+                bucket.append(candidate)
     if len(matches_by_class) > 1:
         classes = ", ".join(sorted(matches_by_class))
         return UNKNOWN, None, f"ambiguous venue classes ({classes}); pass --contract"
@@ -592,24 +695,26 @@ def extract_bridge(
 ) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
     parameters: list[Parameter] = []
     missing: list[str] = []
-    locked = _declared_int(surface, "totalLocked")
+    locked, _ = _declared_role_int(surface, BRIDGE, "source_locked")
     if locked is None:
         missing.append("total_locked")
     else:
         parameters.append(Parameter("total_locked", locked, "state_inits:totalLocked"))
     relay = None
     for preferred in (
-        ("bridgeTokens", "bridge", "sendTokens", "transferTokens"),
-        ("relay", "execute", "processMessage"),
-        ("receive", "mint", "release"),
+        ("bridgeTokens", "bridge", "sendTokens", "transferTokens", "sendCrossChain",
+         "send"),
+        ("relay", "execute", "processMessage", "sendMessage"),
+        ("receive", "mint", "release", "receiveTokens", "releaseTokens",
+         "mintTokens", "finalize"),
     ):
         relay = next((f for f in surface.functions if f.name in preferred), None)
         if relay is not None:
             break
     body = _reachable_body(surface, relay) if relay is not None else ""
-    guarded = any(token in body for token in (
-        "processed", "nonce", "consumed", "used",
-        "_validateECDSA", "_checkAndUpdateDailyLimit", "dailyLimit", "mapId"))
+    guard_tokens = tuple(SYNONYMS[BRIDGE]["nonce"]) + (
+        "_validateECDSA", "_checkAndUpdateDailyLimit", "setDailyLimit")
+    guarded = any(token in body for token in guard_tokens)
     parameters.append(Parameter("guarded", 1 if guarded else 0, "relay body"))
     if locked is not None:
         parameters.append(Parameter("amount", max(int(locked) // 10, 1),
@@ -668,19 +773,19 @@ def extract_perp(
 ) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
     parameters: list[Parameter] = []
     missing: list[str] = []
-    for key, name in (("index_price", "indexPrice"), ("funding_rate", "fundingRate")):
-        value = _declared_int(surface, name)
+    for key, role in (("index_price", "index_price"), ("funding_rate", "funding_rate")):
+        value, _ = _declared_role_int(surface, PERP, role)
         if value is None:
             missing.append(key)
         else:
-            parameters.append(Parameter(key, value, f"state_inits:{name}"))
-    mark = _declared_int(surface, "markPrice")
+            parameters.append(Parameter(key, value, f"state_inits:{key}"))
+    mark, _ = _declared_role_int(surface, PERP, "mark_price")
     if mark is not None:
         parameters.append(Parameter("mark_price", mark, "state_inits:markPrice"))
-    open_fn = next((f for f in surface.functions if f.name in (
-        "openPosition", "open", "increasePosition")), None)
+    open_fn = next(
+        (f for f in surface.functions if _has_role({f.name}, PERP, "open")), None)
     body = _reachable_body(surface, open_fn) if open_fn is not None else ""
-    index_tokens = ("indexPrice", "priceFeed", "oracle",
+    index_tokens = ("indexPrice", "oraclePrice", "priceFeed", "oracle",
                     "getMinPrice", "getMaxPrice", "getPrice")
     guarded = any(token in body for token in index_tokens)
     parameters.append(Parameter("guarded", 1 if guarded else 0, "open body"))
@@ -712,13 +817,14 @@ def extract_governance(
 ) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
     parameters: list[Parameter] = []
     missing: list[str] = []
-    for key, name in (("quorum", "quorum"), ("proposal_value", "proposalValue")):
-        value = _declared_int(surface, name)
+    for key, role in (("quorum", "quorum"), ("proposal_value", "proposal_value")):
+        value, _ = _declared_role_int(surface, GOVERNANCE, role)
         if value is None:
             missing.append(key)
         else:
-            parameters.append(Parameter(key, value, f"state_inits:{name}"))
-    vote_fn = next((f for f in surface.functions if f.name in ("castVote", "vote")), None)
+            parameters.append(Parameter(key, value, f"state_inits:{key}"))
+    vote_fn = next(
+        (f for f in surface.functions if _has_role({f.name}, GOVERNANCE, "vote")), None)
     body = _reachable_body(surface, vote_fn) if vote_fn is not None else ""
     guarded = any(
         token in body for token in (

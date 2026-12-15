@@ -763,6 +763,7 @@ pragma solidity ^0.8.20;
 contract Bridge {
     uint256 public totalLocked = 1000;
     uint256 public destSupply = 0;
+    uint256 public dailyLimit = 500;
     function depositTokens(uint256 a) external { totalLocked += a; }
     function bridgeTokens(uint256 a) external { destSupply += a; }
     function receiveTokens(uint256 a) external { totalLocked += a; }
@@ -775,6 +776,7 @@ pragma solidity ^0.8.20;
 contract Bridge {
     uint256 public totalLocked = 1000;
     uint256 public destSupply = 0;
+    uint256 public dailyLimit = 500;
     function depositTokens(uint256 a) external { totalLocked += a; }
     function bridgeTokens(uint256 a) external { _checkAndUpdateDailyLimit(a); destSupply += a; }
     function _checkAndUpdateDailyLimit(uint256 a) internal { }
@@ -794,3 +796,23 @@ def test_a_mapper_bridge_is_recognised_and_the_daily_limit_guards_it(tmp_path):
     assert result.control is not None
     assert result.control.status == UNPROFITABLE
     assert result.verdict == LEAD
+
+
+RENAMED_BRIDGE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Bridge {
+    uint256 public totalLiquidity = 1000;
+    uint256 public destMinted = 0;
+    mapping(bytes32 => bool) public processed;
+    function send(uint256 a) external { destMinted += a; }
+    function release(uint256 a) external { totalLiquidity += a; }
+}
+"""
+
+
+def test_a_renamed_bridge_is_recognised_from_the_shape(tmp_path):
+    (tmp_path / "Bridge.sol").write_text(RENAMED_BRIDGE, encoding="utf-8")
+    result = run_model(str(tmp_path))
+    assert result.target.target.protocol_class == "bridge"
+    assert result.target.status == PROFITABLE
