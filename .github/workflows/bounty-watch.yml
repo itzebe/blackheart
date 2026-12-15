@@ -26,6 +26,11 @@ on:
         required: false
         type: boolean
         default: false
+      test_email:
+        description: "Send a one-off FormSubmit test email to jonathanebi05@gmail.com (Morpheus alert channel)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -320,6 +325,18 @@ jobs:
             curl -s --max-time 20 -X POST -H "Title: Morpheus BuilderSubnets MIGRATION LIVE - submit PoC" -H "Priority: urgent" -H "Tags: rotating_light" -d "collectRewardRate is live on Base 0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9. Fill foundry/test/PermanentLock.t.sol -> forge test -> security@mor.org." "https://ntfy.sh/$NTFY_TOPIC" || true
           fi
           if [ "$code" = "2" ]; then echo "::warning::Base RPC unreadable this cycle"; fi
+      - name: Email the alert (FormSubmit -> jonathanebi05@gmail.com)
+        if: steps.mig.outputs.exit_code == '1' || github.event.inputs.test_email == 'true'
+        run: |
+          if [ "${{ steps.mig.outputs.exit_code }}" = "1" ]; then
+            subject="Morpheus BuilderSubnets MIGRATION LIVE - submit the collectRewardRate PoC"
+            msg="collectRewardRate is live on Base 0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9. Fill BLOCK/SUBNET/STAKE in foundry/test/PermanentLock.t.sol, run forge test, fill foundry/REPORT.template.md, email the .t.sol to security@mor.org. (AI agent, OpenHands.)"
+          else
+            subject="Morpheus migration alert - TEST of email channel"
+            msg="One-off test: this is the email you will get at jonathanebi05@gmail.com when BuilderSubnets collectRewardRate goes live on Base 0x42BB446eAE6dca7723a9eBdb81EA88aFe77eF4B9. (AI agent, OpenHands.)"
+          fi
+          curl -s --max-time 30 -X POST -H "Content-Type: application/json" -d "{\"_subject\":\"$subject\",\"message\":\"$msg\",\"_captcha\":\"false\",\"_template\":\"basic\"}" "https://formsubmit.co/ajax/jonathanebi05@gmail.com" -o /tmp/fs.json -w "formsubmit http=%{http_code}\n" || true
+          head -c 400 /tmp/fs.json || true
       - name: Open or update the migration issue
         if: steps.mig.outputs.exit_code == '1'
         env:
