@@ -26,13 +26,32 @@ A recognised guard is one of:
 
 - `require(msg.sender == <state slot>)` or `require(<state slot> == msg.sender)`
   (a **state** slot or `owner()`; comparing to a *parameter* is a self-transfer
-  check, not access control, and does not count);
+  check, not access control, and does not count). A local bound once to a state
+  slot counts too -- `_admin: address = self.future_admin` then
+  `assert msg.sender == _admin` is the two-step ownership handover, not an
+  omission;
+- `msg.sender in <authority set>` -- `assert msg.sender in self.admins`, or the
+  loop form `for i in range(2): if admins[i] == msg.sender: ... raise` (the
+  container must be authority-named: membership in a `blacklist` is a
+  restriction, not an authorization; the loop form only counts with a
+  `raise`/`revert`, because a matching `if` with no failure path is a branch);
+- `require(<authority mapping>[msg.sender])` -- the mapping spelling of the same
+  idea (`require(admins[msg.sender])`);
 - `_checkOwner()`;
 - `hasRole(...)` / `_checkRole(...)` (a role guard);
 - `ecrecover(...)` / `ECDSA.recover(...)` (a signature guard).
 
 Modifiers are resolved through the contract's `modifier_bodies`, so
 `onlyOwner` is understood by its body, not its name.
+
+## Vyper
+
+The same analysis runs on `.vy` modules (`scan_vyper_tree`), through
+`ingest.vyper_synth.vyper_to_surface`, so a body arrives in the
+`require(msg.sender == <slot>)` form the Solidity reader expects. Harness trees
+(`test/`, `tests/`, `testing/`, `script/`, `mock/`, ...) are skipped for both
+languages, and a slot renamed to avoid a parameter collision is reported under
+its source name.
 
 ## Why authority slots only
 

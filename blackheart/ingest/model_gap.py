@@ -13,6 +13,7 @@ is there.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Iterable
 
 #: Objective categories (from ``objectives._OBJECTIVE_CATALOG``) a construct
@@ -204,9 +205,31 @@ def _scan_registry(files: dict[str, str]) -> dict:
     rule every reader shares.
     """
     from .solidity import scan_source, tree_registry
+    from .vyper_synth import vyper_to_surface
 
-    return tree_registry(contract for rel, text in files.items()
-                         for contract in scan_source(text, rel))
+    surfaces = []
+    skipped: list[str] = []
+    for rel, text in files.items():
+        if rel.lower().endswith(".vy"):
+            # A Vyper module has no ``contract`` keyword for the Solidity lexer
+            # to read, so without this the whole Vyper tree profiled as empty --
+            # "no unmodelled statement" from a file that was never opened.
+            try:
+                surface = vyper_to_surface(text, name=Path(rel).stem, path=rel)
+            except Exception as exc:  # noqa: BLE001 - a bad module is a gap
+                # Never silent: a module that could not be read is a named gap,
+                # not a file that quietly vanished from the profile.
+                skipped.append(f"{rel}: {type(exc).__name__}: {exc}")
+                continue
+            if surface.functions:
+                surfaces.append(surface)
+            continue
+        surfaces.extend(scan_source(text, rel))
+    if skipped:
+        import sys
+        print("model-gaps: unreadable module(s): " + "; ".join(skipped[:5]),
+              file=sys.stderr)
+    return tree_registry(surfaces)
 
 
 def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
@@ -221,7 +244,7 @@ def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
     from .solidity import scan_source
     from .synthesize import synthesize
 
-    files = load_source_tree(path)
+    files = load_source_tree(path, suffixes=(".sol", ".vy"))
     registry = _scan_registry(files)
     tree_names = sorted(registry)
     resolved_count = 0

@@ -105,6 +105,40 @@ few lines around it) suppresses the lead. `yaml.load(..., Loader=SafeLoader)`,
 twin per language, so a rule that starts firing on the safe form fails the
 suite.
 
+A rule may also carry **`body_requires`**: the construct's own function body must
+match it, or the lead is suppressed. `vy-missing-nonreentrant` uses it because a
+decorator says nothing about whether a function can hand control to a callee --
+an interface stub, a getter or a plain setter cannot be re-entered, and a `@view`
+cannot be re-entered into a state change. Without the body check the rule fired
+on every `@external`: **842 leads on crvUSD**, 270 of them in `interfaces/`.
+With it, 92 remain, each a state-changing function that actually calls out
+without `@nonreentrant`, and the lead names the function.
+
+The body reader is not Vyper-only. `_body_span` takes the language: Vyper ends a
+body at the next column-0 decorator/`def`/comment, a brace language (Solidity,
+Rust, Go, Java, JavaScript/TypeScript, C/C++, C#, Move, Cairo, Kotlin, Swift,
+Scala, Dart, PHP, Zig, Objective-C) matches the brace that follows the header
+with strings and comments skipped, and Python/Ruby end at the first dedent. A
+language with no reader returns `None`, which means **do not filter** -- a rule
+is never suppressed because the scanner could not read a body it never claimed
+to read. `sol-call-out-no-guard` is the Solidity counterpart of the Vyper rule:
+the same question ("can the callee re-enter this function and observe stale
+state?") asked of both languages, gated by the same body check. Measured:
+0 leads in `tests/fixtures`, 6 in solmate (its unguarded ERC4626 entry points and
+`WETH.withdraw`), 38 across the deliberately vulnerable `harnesses/` corpus, 1 in
+crvUSD's four Solidity files -- and a `nonReentrant` twin is silent.
+
+Two precision rules keep the Solidity lead honest, and both are measured. The
+body must call out **and then write**: a checks-effects-interactions function
+(state written before the call) is the safe pattern and is not a lead. And a
+function carrying an access modifier (`onlyOwner`, `onlyRole`, `onlyBridge`,
+`initializer`) is not reachable by the unprivileged attacker the rule asks
+about, so it is not a lead either. The trade-off is named: a modifier spelled
+`only*` that gates a *state condition* rather than an actor
+(`onlyWhenPaused`) reads as access control and is a declared false negative --
+`blackheart siblings` still reports the access-control shape separately, and a
+`nonReentrant` twin stays silent either way.
+
 ## Honesty
 
 - A flag is a lead; a clean scan is not a proof of safety.

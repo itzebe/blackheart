@@ -415,10 +415,12 @@ def compile_standard_json(
         cmd += ["--include-path", include]
     if allow_paths:
         cmd += ["--allow-paths", ",".join(allow_paths)]
-    # Remappings travel in ``settings.remappings``. solc refuses them on the
-    # command line in Standard JSON mode ("Import remappings are not accepted on
-    # the command line in Standard JSON mode"), which made every Foundry project
-    # with a remapping look like a compiler failure and drop to the lexer.
+    # Remappings belong in the standard-JSON ``settings`` block (supplied by
+    # ``standard_json_input``), never on the command line: solc refuses
+    # ``--remappings`` together with ``--standard-json`` ("Import remappings are
+    # not accepted on the command line in Standard JSON mode"). Passing them here
+    # failed every project that declares one, which forced the lexer fallback.
+
     try:
         proc = invoke(cmd, input=json.dumps(payload_in), cwd=str(cwd) if cwd else None,
                       capture_output=True, text=True, timeout=timeout)

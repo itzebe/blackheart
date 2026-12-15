@@ -113,6 +113,15 @@ For each contract it builds a `Target` whose operations are the contract's own
 externally callable functions, derives conservation invariants, and runs the
 bounded-exhaustive certifier on it.
 
+Vyper takes the same path: `ingest X.vy --language vyper --synthesize` translates
+the module into the same `ContractSurface` and certifies it, with an unmodelled
+body reported as a named coverage gap. `--exec`, `--ir` and `--compile` are
+Solidity-only and are refused (exit 2) for a Vyper target rather than silently
+ignored. Two translation rules keep the model honest: a Vyper `__init__` is not
+an operation (it runs at deployment, so it is never an attacker entry), and a
+parameter that shares a state variable's name is kept distinct from it, so
+`msg.sender == self.admin` cannot be satisfied by the `admin` argument.
+
 Two rules keep it honest:
 
 - **Only what it can read.** A tiny interpreter handles assignment, compound

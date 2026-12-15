@@ -134,18 +134,21 @@ def test_discover_compile_inputs_reads_foundry_remappings_and_node_modules(tmp_p
     root = tmp_path / "packages" / "core"
     (root / "lib").mkdir(parents=True)
     (root / "node_modules").mkdir()
-    (root.parent / "node_modules").mkdir()
+    (root.parent / "node_modules" / "@oz").mkdir(parents=True)
     (root / "foundry.toml").write_text(
         '[profile.default]\n'
         'libs = ["lib"]\n'
         'allow_paths = ["../node_modules"]\n'
-        'remappings = ["@oz/=../node_modules/@oz/"]\n',
+        'remappings = ["@oz/=../node_modules/@oz/", "@gone/=../node_modules/gone/"]\n',
         encoding="utf-8",
     )
     includes, remappings, libs = discover_compile_inputs(root)
     assert str((root / "lib").resolve()) in includes
     assert str((root.parent / "node_modules").resolve()) in includes
     assert f"@oz/={root.parent / 'node_modules' / '@oz'}/" in remappings
+    # A remapping to a directory that does not exist resolves nothing and would
+    # shadow a dependency installed elsewhere, so it is not emitted.
+    assert not any(r.startswith("@gone/=") for r in remappings)
     assert str((root / "lib").resolve()) in libs
 
 
@@ -196,37 +199,33 @@ def test_a_missing_import_is_named_from_the_compiler(tmp_path):
     assert "not found" in outcome.reason
 
 
-def test_explicit_include_paths_and_remappings_reach_solc(tmp_path):
-    """A remapping travels in ``settings.remappings``, never on the command line.
-
-    solc refuses a remapping on the command line in Standard JSON mode ("Import
-    remappings are not accepted on the command line in Standard JSON mode"), so
-    passing it in both places made every Foundry project with a remapping look
-    like a compiler failure and drop to the lexer.
-    """
+def test_an_explicit_remapping_resolves_its_dependency_into_the_build(tmp_path):
+    # The standard-json backend inlines every dependency under the name its
+    # import writes, so the compiler needs no remapping of its own -- but the
+    # remapping still has to resolve the import to the file on disk.
     compiler = tmp_path / "solc"
     compiler.write_text("#!/bin/sh\n", encoding="utf-8")
     include = tmp_path / "deps"
     include.mkdir()
+    (include / "Dep.sol").write_text("contract Dep {}", encoding="utf-8")
     seen = {}
 
     def runner(cmd, **kwargs):
         seen["cmd"] = cmd
-        seen["payload"] = json.loads(kwargs.get("input") or "{}")
+        seen["input"] = json.loads(kwargs.get("input") or "{}")
         payload = {"contracts": {"src/A.sol:A": {
             "abi": [], "bin": "6000", "bin-runtime": "6001"}}}
         return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
 
-    compile_sources(
-        {"A.sol": "contract A {}"}, compiler=str(compiler),
+    outcome = compile_sources(
+        {"A.sol": 'import "@oz/Dep.sol"; contract A {}'}, compiler=str(compiler),
         entry_files=("A.sol",), include_paths=(str(include),),
         remappings=("@oz/=deps/",), project_root=tmp_path, runner=runner,
     )
+    assert outcome.status == "OK", outcome.reason
     cmd = seen["cmd"]
     assert "--include-path" in cmd and str(include.resolve()) in cmd
-    remaps = seen["payload"]["settings"]["remappings"]
-    assert any(item.startswith("@oz/=") and item.endswith("deps/") for item in remaps)
-    assert not any(item.startswith("@oz/=") for item in cmd)
+    assert any(path.endswith("@oz/Dep.sol") for path in seen["input"]["sources"])
 
 
 def test_an_exact_pragma_selects_the_installed_version(monkeypatch, tmp_path):

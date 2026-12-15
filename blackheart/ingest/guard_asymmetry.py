@@ -17,7 +17,7 @@ non-authority slot (``balances`` written by a guarded ``mint`` and an unguarded
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable
 
@@ -38,7 +38,8 @@ _WRITE_OP = r"(?:(?:<<|>>|[+\-*/%&|^])?=(?!=)|\+\+|--)"
 #: Build output / vendored trees and harness trees, skipped like every reader.
 _SKIP_DIRS = {
     ".git", "node_modules", "lib", "out", "cache", "artifacts", "build",
-    "vendor", "test", "tests", "script", "scripts", "mock", "mocks", "snapshots", "dev",
+    "vendor", "test", "tests", "testing", "script", "scripts", "mock", "mocks",
+    "snapshots", "dev",
 }
 _SKIP_SUFFIX = (".t.sol", ".s.sol")
 
@@ -89,21 +90,96 @@ def _modifier_body(contract: ContractSurface, name: str) -> str:
     return ""
 
 
+_ALIAS_RE = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*(?:self\.)?([A-Za-z_]\w*)\s*;")
+
+
+def _aliases(text: str, state_vars: set[str]) -> dict[str, tuple[str, int]]:
+    """Locals bound once to a state slot (``_admin: address = self.future_admin``).
+
+    The two-step ownership handover checks ``msg.sender == _admin``, so the guard
+    is real but names a local. A name assigned more than once is not trusted as
+    an alias -- the later value may be anything.
+    """
+    seen: dict[str, int] = {}
+    for m in _ALIAS_RE.finditer(text):
+        seen[m.group(1)] = seen.get(m.group(1), 0) + 1
+    out: dict[str, tuple[str, int]] = {}
+    for m in _ALIAS_RE.finditer(text):
+        name, src = m.group(1), m.group(2)
+        if name in state_vars or seen[name] != 1:
+            continue
+        if src in state_vars or src == "owner":
+            out[name] = (src, m.start())
+    return out
+
+
 def _owner_slot(text: str, state_vars: set[str]) -> "str | None":
     """The state slot a ``require(msg.sender == <slot>)`` guard checks, if any.
 
-    Only a **state** slot (or ``owner()``) counts: comparing ``msg.sender`` to a
-    parameter (a self-transfer check) is not access control.
+    Only a **state** slot (or ``owner()``), directly or through a local alias
+    bound earlier, counts: comparing ``msg.sender`` to a parameter (a
+    self-transfer check) is not access control.
     """
     ident = r"([A-Za-z_]\w*)(?:\s*\(\s*\))?"
-    for m in re.finditer(rf"require\s*\(\s*msg\.sender\s*==\s*{ident}", text):
+    aliases = _aliases(text, state_vars)
+    for pattern in (rf"require\s*\(\s*msg\.sender\s*==\s*{ident}",
+                    rf"require\s*\(\s*{ident}\s*==\s*msg\.sender"):
+        for m in re.finditer(pattern, text):
+            name = m.group(1)
+            if name in state_vars or name == "owner":
+                return name
+            bound = aliases.get(name)
+            if bound and bound[1] < m.start():
+                return bound[0]
+    return None
+
+
+_MEMBERSHIP_MAP_RE = re.compile(
+    r"(?:require|assert)\s*\(\s*([A-Za-z_]\w*)\s*\[\s*msg\.sender\s*\]"
+)
+_MEMBERSHIP_IN_RE = re.compile(
+    r"(?:require|assert)\s*\(\s*msg\.sender\s+in\s+([A-Za-z_]\w*)")
+_MEMBERSHIP_INDEX_RE = re.compile(
+    r"if\s*\(?\s*([A-Za-z_]\w*)\s*\[\s*[A-Za-z_0-9]+\s*\]\s*==\s*msg\.sender")
+
+
+def _membership_guard(text: str, state_vars: set[str]) -> "str | None":
+    """``assert msg.sender in self.admins`` (or the loop form) over an authority set.
+
+    The container must be authority-named: membership in a ``blacklist`` is a
+    restriction, not an authorization, and must not excuse an unguarded writer.
+    """
+    aliases = _aliases(text, state_vars)
+    for m in _MEMBERSHIP_MAP_RE.finditer(text):
         name = m.group(1)
-        if name in state_vars or name == "owner":
-            return name
-    for m in re.finditer(rf"require\s*\(\s*{ident}\s*==\s*msg\.sender", text):
+        target = name if name in state_vars else (aliases.get(name) or (name,))[0]
+        if AUTHORITY_SLOT_RE.search(target):
+            return target
+    for m in _MEMBERSHIP_IN_RE.finditer(text):
         name = m.group(1)
-        if name in state_vars or name == "owner":
-            return name
+        target = name
+        if name not in state_vars:
+            bound = aliases.get(name)
+            if not bound or bound[1] > m.start():
+                continue
+            target = bound[0]
+        if AUTHORITY_SLOT_RE.search(target):
+            return target
+    # The loop form only guards if the loop can fail the caller: ``for ...: if
+    # admins[i] == msg.sender: ... ; raise``. A matching ``if`` with no revert
+    # is a branch, not an authorization.
+    if not re.search(r"\braise\b|\brevert\b", text):
+        return None
+    for m in _MEMBERSHIP_INDEX_RE.finditer(text):
+        name = m.group(1)
+        target = name
+        if name not in state_vars:
+            bound = aliases.get(name)
+            if not bound or bound[1] > m.start():
+                continue
+            target = bound[0]
+        if AUTHORITY_SLOT_RE.search(target):
+            return target
     return None
 
 
@@ -111,6 +187,8 @@ def _guard_kind(text: str, state_vars: set[str]) -> "str | None":
     """The access-control guard a body/modifier checks, or ``None``."""
     if _owner_slot(text, state_vars):
         return "owner"
+    if _membership_guard(text, state_vars):
+        return "membership"
     if re.search(r"\b_checkOwner\s*\(", text):
         return "owner"
     if re.search(r"\b(?:hasRole|_checkRole)\s*\(", text):
@@ -213,4 +291,40 @@ def scan_tree(root: str | Path) -> list[GuardAsymmetry]:
             if contract.kind != "contract":
                 continue
             leads.extend(find_contract_asymmetries(contract))
+    return leads
+
+
+def iter_vyper_files(root: str | Path) -> Iterable[Path]:
+    """Every production ``.vy`` under ``root`` (build/vendor/harness trees skipped)."""
+    base = Path(root)
+    if base.is_file():
+        yield base
+        return
+    for path in sorted(base.rglob("*.vy")):
+        if set(path.parts) & _SKIP_DIRS:
+            continue
+        yield path
+
+
+def scan_vyper_tree(root: str | Path) -> list[GuardAsymmetry]:
+    """Find guard asymmetries in every production Vyper module under ``root``.
+
+    The Vyper front end reuses :func:`blackheart.ingest.vyper_synth.vyper_to_surface`,
+    so a body reaches the same ``require(msg.sender == <slot>)`` form the Solidity
+    reader sees. A slot renamed to dodge a parameter collision is reported under
+    its source name.
+    """
+    from .vyper_synth import vyper_to_surface
+
+    base = Path(root)
+    leads: list[GuardAsymmetry] = []
+    for path in iter_vyper_files(base):
+        rel = str(path.relative_to(base)) if base.is_dir() else path.name
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        contract = vyper_to_surface(text, name=path.stem, path=rel)
+        for lead in find_contract_asymmetries(contract):
+            leads.append(replace(lead, slot=lead.slot.removesuffix("__state")))
     return leads

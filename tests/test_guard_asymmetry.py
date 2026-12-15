@@ -135,3 +135,163 @@ def test_scan_tree_finds_a_lead_in_a_file(tmp_path):
     leads = scan_tree(tmp_path)
     assert len(leads) == 1
     assert leads[0].path == "src/V.sol"
+
+
+def test_a_guard_through_a_local_alias_counts(tmp_path):
+    # ``address o = owner; require(msg.sender == o);`` is a real guard; reading
+    # only the identifier's name made every two-step handover look unguarded.
+    src = """
+pragma solidity ^0.8.19;
+contract A {
+    address public owner;
+    address public admin;
+    function setAdmin(address n) external { address o = owner; require(msg.sender == o); admin = n; }
+    function setAdmin2(address n) external { require(msg.sender == owner); admin = n; }
+}
+"""
+    (tmp_path / "A.sol").write_text(src)
+    assert scan_tree(tmp_path) == []
+
+
+_VYPER_VULN = """
+admin: public(address)
+fee: public(uint256)
+
+@external
+def set_admin(_a: address):
+    assert msg.sender == self.admin
+    self.admin = _a
+
+@external
+def set_admin_unsafe(_a: address):
+    self.admin = _a
+"""
+
+_VYPER_TWO_STEP = """
+admin: public(address)
+future_admin: public(address)
+
+@external
+def commit_transfer_ownership(_a: address):
+    assert msg.sender == self.admin
+    self.future_admin = _a
+
+@external
+def accept_transfer_ownership():
+    _admin: address = self.future_admin
+    assert msg.sender == _admin
+    self.admin = _admin
+    self.future_admin = empty(address)
+"""
+
+
+def test_vyper_siblings_are_scanned(tmp_path):
+    from blackheart.ingest.guard_asymmetry import scan_vyper_tree
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "V.vy").write_text(_VYPER_VULN)
+    leads = scan_vyper_tree(tmp_path)
+    assert len(leads) == 1
+    assert leads[0].slot == "admin"
+    assert leads[0].unguarded == ("set_admin_unsafe",)
+    assert leads[0].guarded == ("set_admin",)
+
+
+def test_a_vyper_two_step_handover_is_not_a_lead(tmp_path):
+    from blackheart.ingest.guard_asymmetry import scan_vyper_tree
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "V.vy").write_text(_VYPER_TWO_STEP)
+    assert scan_vyper_tree(tmp_path) == []
+
+
+_MEMBERSHIP = """
+admins: public(address[2])
+pending_admin: public(address)
+
+@external
+def request_admin_change(_a: address):
+    admin_list: address[2] = self.admins
+    for i in range(2):
+        if admin_list[i] == msg.sender:
+            self.pending_admin = _a
+            return
+    raise
+
+@external
+def revoke_admin_change():
+    assert msg.sender in self.admins
+    self.pending_admin = empty(address)
+
+@external
+def force_admin_change(_a: address):
+    self.pending_admin = _a
+"""
+
+
+def test_membership_guards_count_and_a_real_omission_is_still_reported(tmp_path):
+    from blackheart.ingest.guard_asymmetry import scan_vyper_tree
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "P.vy").write_text(_MEMBERSHIP)
+    leads = scan_vyper_tree(tmp_path)
+    assert len(leads) == 1
+    assert leads[0].unguarded == ("force_admin_change",)
+    assert set(leads[0].guarded) == {"request_admin_change", "revoke_admin_change"}
+    assert "membership" in leads[0].guard_kinds
+
+
+_LOOP_WITHOUT_REVERT = """
+admins: public(address[2])
+pending_admin: public(address)
+
+@external
+def touches_admin(_a: address):
+    for i in range(2):
+        if admins[i] == msg.sender:
+            pending_admin = _a
+            return
+
+@external
+def set_pending(_a: address):
+    assert msg.sender in self.admins
+    pending_admin = _a
+"""
+
+
+def test_a_matching_loop_without_a_revert_is_not_trusted_as_a_guard(tmp_path):
+    # ``for ...: if admins[i] == msg.sender: ...`` with no ``raise`` is a branch,
+    # not an authorization, so the writer is not excused (a lead, never a finding).
+    from blackheart.ingest.guard_asymmetry import scan_vyper_tree
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "P.vy").write_text(_LOOP_WITHOUT_REVERT)
+    leads = scan_vyper_tree(tmp_path)
+    assert len(leads) == 1
+    assert leads[0].unguarded == ("touches_admin",)
+
+
+_MAPPING_GUARD = """
+pragma solidity ^0.8.19;
+contract M {
+    mapping(address => bool) public admins;
+    address public pending_admin;
+    function setPending(address a) external { require(admins[msg.sender], "no"); pending_admin = a; }
+    function forcePending(address a) external { pending_admin = a; }
+}
+"""
+
+
+def test_a_mapping_membership_guard_counts():
+    # ``require(admins[msg.sender])`` is the mapping spelling of "is an admin";
+    # without it the guard is invisible and the guarded writer reads as a lead.
+    leads = _leads(_MAPPING_GUARD)
+    assert len(leads) == 1
+    assert leads[0].unguarded == ("forcePending",)
+    assert leads[0].guarded == ("setPending",)
+
+
+def test_a_missing_path_is_refused(tmp_path):
+    from blackheart.cli import main
+
+    assert main(["siblings", str(tmp_path / "gone")]) == 2

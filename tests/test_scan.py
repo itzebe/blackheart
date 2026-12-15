@@ -64,8 +64,8 @@ TWINS = [
      "contract C { function f(address payable x) external nonReentrant { x.call{value: 1}(\"\"); } }\n",
      "sol-call-value-no-guard", "sol-call-value-no-guard"),
     ("Vyper", "a.vy",
-     "@external\ndef f():\n    self.x = 1\n",
-     "@external\n@nonreentrant\ndef f():\n    self.x = 1\n",
+     "@external\ndef f():\n    self.x = 1\n    tkn.transfer(msg.sender, 1)\n",
+     "@external\n@nonreentrant\ndef f():\n    self.x = 1\n    tkn.transfer(msg.sender, 1)\n",
      "vy-missing-nonreentrant", "vy-missing-nonreentrant"),
     ("Move", "a.move",
      "public(friend) fun f() {}\n",
@@ -314,3 +314,88 @@ def test_cli_sarif_stdout(tmp_path: Path):
     data = json.loads(result.stdout)
     assert data["version"] == "2.1.0"
     assert data["runs"][0]["results"][0]["properties"]["lead"] is True
+
+
+def test_the_nonreentrant_rule_needs_an_outbound_call():
+    # A decorator alone says nothing: a getter or a plain setter cannot be
+    # re-entered into a state change. The rule fired on every ``@external``
+    # (842 leads on crvUSD, 270 in interfaces/) before the body was read.
+    text = (
+        "@external\ndef getter() -> uint256:\n    return self.x\n\n"
+        "@external\ndef mover():\n    self.x = 1\n\n"
+        "@external\ndef caller():\n    self.x = 1\n    tkn.transfer(msg.sender, 1)\n"
+    )
+    fired = [f for f in scan_text(text, "a.vy", "Vyper")
+             if f.rule == "vy-missing-nonreentrant"]
+    assert [f.function for f in fired] == ["caller"]
+
+
+def test_a_call_out_then_a_write_without_a_reentrancy_guard_is_a_lead():
+    vuln = ('contract C {\n    mapping(address => uint256) balance;\n'
+            '    function f(address t) external {\n'
+            '        t.call("");\n        balance[msg.sender] = 0;\n    }\n}\n')
+    guarded = ('contract C {\n    mapping(address => uint256) balance;\n'
+               '    function f(address t) external nonReentrant {\n'
+               '        t.call("");\n        balance[msg.sender] = 0;\n    }\n}\n')
+    assert any(f.rule == "sol-call-out-no-guard" for f in scan_text(vuln, "C.sol", "Solidity"))
+    assert not any(f.rule == "sol-call-out-no-guard"
+                   for f in scan_text(guarded, "C.sol", "Solidity"))
+
+
+def test_an_access_modifier_is_not_a_reentrancy_lead():
+    # The rule asks what an *unprivileged* attacker can do. A function only the
+    # owner (or a role, or the bridge) can call is not reachable by that actor,
+    # so it is not a lead. ``onlyWhenPaused`` is the named false negative.
+    guarded = ('contract C {\n    address public owner;\n    mapping(address => uint256) balance;\n'
+               '    function f(address t) external onlyOwner {\n'
+               '        t.call("");\n        balance[msg.sender] = 0;\n    }\n}\n')
+    assert not any(f.rule == "sol-call-out-no-guard"
+                   for f in scan_text(guarded, "C.sol", "Solidity"))
+
+
+def test_checks_effects_interactions_is_not_a_reentrancy_lead():
+    # The write happens before the call, so a re-entrant callee sees finished
+    # state: the safe pattern, and not a lead. A write *after* the call is.
+    cei = ('contract C {\n    mapping(address => uint256) balance;\n'
+           '    function f(address t) external {\n'
+           '        balance[msg.sender] = 0;\n        t.call("");\n    }\n}\n')
+    after = ('contract C {\n    mapping(address => uint256) balance;\n'
+             '    function f(address t) external {\n'
+             '        t.call("");\n        balance[msg.sender] -= 1;\n    }\n}\n')
+    assert not any(f.rule == "sol-call-out-no-guard" for f in scan_text(cei, "C.sol", "Solidity"))
+    assert any(f.rule == "sol-call-out-no-guard" for f in scan_text(after, "C.sol", "Solidity"))
+
+
+def test_a_missing_scan_path_is_refused_not_reported_clean(tmp_path):
+    from blackheart.cli import main
+
+    assert main(["scan", str(tmp_path / "gone")]) == 2
+
+
+def test_an_empty_tree_is_not_a_clean_scan(tmp_path):
+    from blackheart.cli import main
+
+    assert main(["scan", str(tmp_path)]) == 2
+
+
+def test_a_view_and_a_plain_getter_are_not_reentrancy_leads():
+    view = ('contract C {\n    function f(address t) external view returns (bool) {\n'
+            '        (bool ok,) = t.staticcall("");\n        return ok;\n    }\n}\n')
+    getter = "contract C {\n    uint256 public x;\n    function f() external returns (uint256) {\n        return x;\n    }\n}\n"
+    assert not any(f.rule == "sol-call-out-no-guard" for f in scan_text(view, "C.sol", "Solidity"))
+    assert not any(f.rule == "sol-call-out-no-guard" for f in scan_text(getter, "C.sol", "Solidity"))
+
+
+def test_the_body_check_reads_every_language():
+    # The mechanism is not Vyper-only: a brace language and an indented one get
+    # the same function-body filter, and a language with no reader is never
+    # filtered (a rule is not suppressed for a body nobody claimed to read).
+    from blackheart.scan.engine import _body_span
+
+    sol = 'contract C {\n    function f() external {\n        token.transfer(a, b);\n    }\n}\n'
+    assert "token.transfer" in _body_span(sol, sol.index("external"), "Solidity")
+    rs = "impl V {\n    fn f(&self) {\n        transfer(a);\n    }\n}\n"
+    assert "transfer" in _body_span(rs, rs.index("fn f"), "Rust/Substrate")
+    py = "class C:\n    def f(self):\n        transfer(a)\n"
+    assert "transfer" in _body_span(py, py.index("def f"), "Python")
+    assert _body_span(py, py.index("def f"), "Elixir") is None

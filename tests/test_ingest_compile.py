@@ -301,6 +301,62 @@ def test_no_compiler_at_all_is_blocked_and_names_the_reason(monkeypatch):
     assert outcome.artifacts == {}
 
 
+def test_standard_json_keeps_remappings_out_of_argv():
+    """solc refuses ``--remappings`` with ``--standard-json``.
+
+    Passing them on the command line failed every project that declared one
+    ("Import remappings are not accepted on the command line in Standard JSON
+    mode"), which forced the lexer; they belong in the settings block only.
+    """
+    import json
+
+    from blackheart.ingest.compile import compile_standard_json
+
+    seen = {}
+
+    class _Done:
+        returncode = 0
+        stdout = '{"contracts": {}, "sources": {}}'
+        stderr = ""
+
+    def runner(cmd, **kwargs):
+        seen["cmd"] = list(cmd)
+        seen["input"] = kwargs.get("input")
+        return _Done()
+
+    compile_standard_json({"A.sol": "contract A {}"}, "solc",
+                          remappings=["@pkg/=/deps/pkg/"], runner=runner)
+
+    assert "--remappings" not in seen["cmd"]
+    assert not any("@pkg/" in arg for arg in seen["cmd"])
+    assert json.loads(seen["input"])["settings"]["remappings"] == ["@pkg/=/deps/pkg/"]
+
+
+def test_dependency_closure_is_inlined_by_the_name_its_import_writes(tmp_path):
+    """A dependency is reached through its own import spec, not a path search.
+
+    The standard-JSON reader reported a present dependency "not found" for a
+    ``lib``/``node_modules`` layout, so the closure is inlined under the spec and
+    a relative import inside the dependency resolves next to it on disk.
+    """
+    from blackheart.ingest.solc import _inline_dependency_sources
+
+    pkg = tmp_path / "deps" / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "B.sol").write_text('import "./C.sol";\ncontract B {}')
+    (pkg / "C.sol").write_text('contract C {}\n')
+    sources = {"src/A.sol": 'import "@pkg/B.sol";\ncontract A {}'}
+    origins = {"src/A.sol": tmp_path / "src" / "A.sol"}
+
+    out, inlined = _inline_dependency_sources(
+        dict(sources), remap_pairs=[f"@pkg/={pkg}/"], roots=[str(tmp_path)],
+        origins=origins)
+
+    assert "@pkg/B.sol" in out and "@pkg/C.sol" in out
+    assert out["@pkg/C.sol"].startswith("contract C")
+    assert inlined == 2
+
+
 def test_a_tree_is_given_a_compiler_its_own_pragma_accepts(tmp_path):
     """An external engine must not compile a 0.5 tree with a pinned 0.8 binary.
 

@@ -864,7 +864,276 @@
         "Previously identified Base target families: BuildersV4, BuildersTreasuryV2, RewardPool, FeeConfig and the Distribution library.",
         "Revalidate the current official scope and deployed addresses before any action."
       ],
-      "known_issues": [],
+      "known_issues": [
+        {
+          "id": "MOR-KI-001",
+          "summary": "DepositPool: Expired claim lock carried forward on re-lock",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claim lock",
+            "re-lock"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-002",
+          "summary": "DepositPool: Self-referral",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "self-referral"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-003",
+          "summary": "DepositPool: Referrer tier thresholds stored at wrong decimals",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "referrer tier"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-004",
+          "summary": "DepositPool/Distributor: Stake inside the distribution throttle window shares the pending interval",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "throttle"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-005",
+          "summary": "Distributor: Pool yield measured from aToken balance; a donation shifts emission share",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "atoken balance",
+            "donation"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-006",
+          "summary": "Distributor: One stale Chainlink feed reverts the price update for every pool",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "stale",
+            "chainlink"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-007",
+          "summary": "Distributor: External call before the state write in yield withdraw",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "yield withdraw"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-008",
+          "summary": "L1SenderV2: claim() reverts after the LayerZero V1 default send version change",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "l1senderv2",
+            "layerzero"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-022",
+          "summary": "DepositPool: Raised reward weight kept after the claim lock ends",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "reward weight"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-023",
+          "summary": "DepositPool: Stake or withdraw on a locked position restarts the claim lock",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "restarts the claim lock"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-024",
+          "summary": "DepositPool: claimFor callable by any address when a claim receiver is set",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claimfor"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-030",
+          "summary": "DepositPool: Claim sender whitelisted by the staker chooses the claim receiver",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claim sender"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-009",
+          "summary": "SessionRouter: Provider self-dealing session",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "self-dealing"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-010",
+          "summary": "SessionRouter: Session close can revert for some provider contracts",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "session close"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-011",
+          "summary": "SessionRouter: Direct-payment close charges the user more than the provider receives",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "direct-payment"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-012",
+          "summary": "SessionRouter: claimForProvider reverts on same-day late close",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claimforprovider"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-013",
+          "summary": "SessionRouter: Provider approval not bound to the approved user",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "provider approval"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-014",
+          "summary": "SessionRouter: Provider receipt stats not range-checked",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "receipt stats"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-015",
+          "summary": "SessionRouter: Direct payouts counted in providersTotalClaimed",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "providerstotalclaimed"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-017",
+          "summary": "ProviderRegistry: Restake does not reset the provider reward limiter",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "restake"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-018",
+          "summary": "SessionRouter: Same stake cycled through many sessions per UTC day",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "cycled"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-025",
+          "summary": "SessionRouter: Provider signature expiry not enforced",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "signature expiry"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-026",
+          "summary": "ModelRegistry: Model cannot be deregistered while another provider's bid is active",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "deregistered"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-031",
+          "summary": "SessionRouter: Session close reverts while the funding account cannot pay the provider",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "funding account"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        }
+      ],
       "focus": [
         "BuildersV4",
         "BuildersTreasuryV2",
@@ -873,7 +1142,7 @@
         "Distribution"
       ],
       "value_class": "high",
-      "notes": "Repository config contains testnet chain ids; no verified mainnet contract inventory recorded."
+      "notes": "Policy verified 2026-12-15 from the Docs repo (Bug Bounty Program v3, effective 2026-11-17): submission is by email to security@mor.org only, and a report needs a Foundry PoC on a mainnet fork pinned to a block, asserting the loss, with no vm.store/etch/mockCall on Morpheus or oracle addresses. Only the Appendix A addresses are in scope. Repo==deployed confirmed on Base: BuildersV4 impl 0x18faef31 (Sourcify exact_match, source identical to feature/v4-builders), BuildersTreasuryV2 impl 0xe71eb0b6, RewardPool impl 0x4de9d52a."
     },
     {
       "slug": "opensea",
@@ -2552,6 +2821,190 @@
       ],
       "value_class": "low",
       "notes": "Verified 2026-12-13. Web/mobile scope only; no repository."
+    },
+    {
+      "slug": "curve",
+      "name": "Curve Finance",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://docs.curve.finance/user/security/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "Payout table, scope, disclosure policy, exclusions and eligibility"
+        },
+        {
+          "url": "https://docs.curve.finance/developer/deployments",
+          "kind": "scope",
+          "official": true,
+          "note": "Official mainnet deployment inventory used for the contract fingerprints"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "curvefi/stableswap-ng",
+          "role": "Stableswap-NG Vyper pools",
+          "provenance": "https://github.com/curvefi/stableswap-ng"
+        },
+        {
+          "repo": "curvefi/tricrypto-ng",
+          "role": "Tricrypto-NG Vyper pools",
+          "provenance": "https://github.com/curvefi/tricrypto-ng"
+        },
+        {
+          "repo": "curvefi/curve-stablecoin",
+          "role": "crvUSD stablecoin, LLAMMA AMM and lending (curve_stablecoin/lending)",
+          "provenance": "https://github.com/curvefi/curve-stablecoin"
+        },
+        {
+          "repo": "curvefi/curve-router-ng",
+          "role": "Vyper router used by the UI",
+          "provenance": "https://github.com/curvefi/curve-router-ng"
+        }
+      ],
+      "contracts": [
+        {
+          "key": "crvusd",
+          "chain_id": 1,
+          "address": "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E",
+          "name": "crvUSD stablecoin",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "stableswap-ng-factory",
+          "chain_id": 1,
+          "address": "0x6A8cbed756804B16E05E741eDaBd5cB544AE21bf",
+          "name": "Stableswap-NG factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "tricrypto-ng-factory",
+          "chain_id": 1,
+          "address": "0x0c0e5f2ff0ff18a3be9b835635039256dc4b4963",
+          "name": "Tricrypto-NG factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "crvusd-controller-factory",
+          "chain_id": 1,
+          "address": "0xC9332fdCB1C491Dcc683bAe86Fe3cb70360738BC",
+          "name": "crvUSD Controller factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "crvusd-amm-implementation",
+          "chain_id": 1,
+          "address": "0x2B7e624bdb839975d56D8428d9f6A4cf1160D3e9",
+          "name": "crvUSD LLAMMA implementation",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "llamalend-v2-lending-factory",
+          "chain_id": 1,
+          "address": "0x8f6B56EC5ddF1F2691a1059f1D3cd97Ac9EaB0bd",
+          "name": "Llamalend V2 lending factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        }
+      ],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Direct program: reports go by email to security@curve.finance (confirmed on the official page); no platform intermediary.",
+          "AI-agent permission is not stated on the policy page.",
+          "Operator participation gate is closed by default; monitoring and source review only."
+        ]
+      },
+      "restrictions": [
+        "Scope is stated qualitatively: issues that can lead to substantial loss of money, critical bugs such as a broken liveness condition, or irreversible loss of funds.",
+        "Excluded: already known vulnerabilities, and front-end bugs that do not lead to a smart-contract vulnerability.",
+        "Eligibility: first reporter only; the reporter must be able to verify a signature from the same address; enough detail to reproduce.",
+        "Report to security@curve.finance, the address the official page states.",
+        "Payout is a likelihood x severity table topping out at $250,000 (Almost Certain / High); it is not a severity-class promise."
+      ],
+      "known_issues": [],
+      "focus": [
+        "stableswap-ng",
+        "tricrypto-ng",
+        "crvusd",
+        "llamalend",
+        "vyper",
+        "amm-math",
+        "oracle",
+        "liquidation",
+        "reentrancy"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-15 from the official docs page (HTML and its LLM-friendly .md). Contract families named for research focus; the policy itself states scope qualitatively. Repositories and deployment inventory verified the same day."
+    },
+    {
+      "slug": "flexa",
+      "name": "Flexa",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://flexa.co/security/bug-bounty-program",
+          "kind": "program",
+          "official": true,
+          "note": "Rewards, scope, disclosure, terms and safe harbour"
+        },
+        {
+          "url": "https://flexa.co/security",
+          "kind": "security-policy",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Direct program: reports go by email to security@flexa.co.",
+          "AI-agent permission is not stated on the policy page.",
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Primary scope: Flexa-owned user experiences on flexa.co (including app.flexa.co and pay.flexa.co), flexa.app and flexa.link.",
+        "Secondary scope: Flexa backend services and the Capacity dApp at app.flexa.network that could conceivably result in exploitation of user accounts.",
+        "Out of scope: the five Ethereum contracts the page lists as no longer covered (0x12f208476F64De6e6f933E55069Ba9596D818e08, 0x455a3B78Cfe4B88268DBee2119eB06fB1d3F1f61, 0x4a57E687b9126435a9B19E4A802113e266AdeBde, 0x706D7F8B3445D8Dfc790C524E3990ef014e7C578, 0xfF20817765cB7f73d4bde2e66e067E58D11095C2).",
+        "Out of scope: third-party contracts built on Flexa, vulnerabilities requiring ownership of an admin key, and testnets or staging servers (unless the bug also affects the platform).",
+        "Test only with accounts you own; do not interact with other users' accounts; do not disrupt systems or destroy data.",
+        "No verified public repository is recorded; scope is deployed web/backend services, so this is service testing, not source review."
+      ],
+      "known_issues": [],
+      "focus": [
+        "payments",
+        "payment-flows",
+        "capacity-dapp",
+        "backend",
+        "authentication",
+        "account-takeover"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-15 from the official page. Rewards $500-$150,000 priced by severity and exploitability, with no fixed severity table. The old Ethereum contracts are explicitly out of scope."
     }
   ]
 }
