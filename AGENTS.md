@@ -539,6 +539,20 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   Boolean literals are now parsed. Conservation pairs `balanceOf`/`balances`/
   `shares`/`amounts` with `totalSupply`/`totalShares`/`supply`/`total`/
   `totalTokens`. Acceptance bar: `tests/test_model_failclosed.py`.
+- **The model's own backlog is a command.** `blackheart model-gaps <path>`
+  (`blackheart/ingest/model_gap.py`) profiles a tree's unmodelled statements into
+  named constructs, counts them, and ranks them by the objective categories they
+  blind — the answer to "what should I model next, and which bug types am I blind
+  to?". A construct is a lead about the model, never a finding; an unrecognised
+  statement is `other` (blinds every class), never a guess. One construct closed
+  this pass: the **SafeERC20 library form** (`TokenUtils.safeTransferFrom(token, …)`
+  -> `token.transferFrom(…)`, and the bare form the library strip leaves behind),
+  measured 102 -> 82 unmodelled statements on the live Alchemix tree. The largest
+  remaining construct is `unknown-guard-identifier` (47): `AlchemistGate is Ownable`
+  but `Ownable` is an unresolved dependency, so the guard must fail closed — the
+  profile names it so the operator vendors the dependency rather than the model
+  fabricating a slot. Acceptance bar: `tests/test_model_gap.py`; see
+  `docs/MODEL_GAPS.md`.
 - **A declaration is readable, a body is not.** Three failures on the live
   whitechain bridge all came from treating a *declaration* as unmodelled code:
   an **enum member** (`IMapper.Kind.Lock`) folds to its declaration index, so

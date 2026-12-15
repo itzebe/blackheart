@@ -5714,6 +5714,27 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 1 if report.errors else 0
 
 
+def cmd_model_gaps(args: argparse.Namespace) -> int:
+    """Rank a tree's unmodelled constructs by the bug classes they blind."""
+    from .ingest.model_gap import profile_tree
+
+    profile, profiled = profile_tree(
+        args.path, contract=args.contract, limit=args.limit)
+    if args.json:
+        print(json.dumps({"profiled": list(profiled), **profile.to_dict()},
+                         indent=2))
+        return 0
+    print(profile.verdict_line())
+    print(f"profiled {len(profiled)} contract(s); functions modelled "
+          f"{profile.functions_modelled}/{profile.functions_total}")
+    for gap in profile.gaps:
+        print(f"  {gap.count:4d}  {gap.construct:26s} blinds: "
+              f"{', '.join(gap.blinds)}")
+        if gap.examples:
+            print(f"        e.g. {gap.examples[0]}")
+    return 0
+
+
 def cmd_interrogate(args: argparse.Namespace) -> int:
     """Derive the claims a codebase makes, then try to break each one.
 
@@ -12518,6 +12539,17 @@ def build_parser() -> argparse.ArgumentParser:
     dfl.add_argument("--json", action="store_true")
     dfl.add_argument("--out")
     dfl.set_defaults(func=cmd_dataflow)
+
+    mg = sub.add_parser(
+        "model-gaps",
+        help="rank the model's unmodelled constructs by the bug classes they blind",
+    )
+    mg.add_argument("path", help="a source tree to profile")
+    mg.add_argument("--contract", default="", help="profile one contract")
+    mg.add_argument("--limit", type=int, default=20,
+                    help="profile at most this many contracts (default 20)")
+    mg.add_argument("--json", action="store_true")
+    mg.set_defaults(func=cmd_model_gaps)
 
     ing = sub.add_parser(
         "ingest",

@@ -4139,6 +4139,17 @@ def _safe_erc20_token(type_name: str, contracts: dict) -> bool:
     return name in _CANONICAL_TOKEN_TYPES
 
 
+def _resolve_token_type(expr: str, contract, contracts: dict,
+                        params: Optional[dict[str, str]]) -> str:
+    """The declared type of an expression, unwrapping a cast."""
+    from .callgraph import _split_cast, declared_receiver_type
+    expr = (expr or "").strip()
+    cast_type, inner = _split_cast(expr)
+    if inner:
+        return cast_type
+    return declared_receiver_type(expr, contract, contracts, params)
+
+
 def normalise_safe_erc20_positional(body: str, contract, contracts: dict,
                                     params: Optional[dict[str, str]] = None
                                     ) -> str:
@@ -4155,7 +4166,6 @@ def normalise_safe_erc20_positional(body: str, contract, contracts: dict,
     """
     if not any(name in body for name in _SAFE_ERC20_ALIAS):
         return body
-    from .callgraph import _split_cast, declared_receiver_type
     out, cursor = [], 0
     while True:
         match = _SAFE_ERC20_POSITIONAL_RE.search(body, cursor)
@@ -4178,20 +4188,93 @@ def normalise_safe_erc20_positional(body: str, contract, contracts: dict,
         args_text = body[match.end():close]
         target = _SAFE_ERC20_ALIAS[op][0]
         wanted = len(_SAFE_ERC20_ALIAS[op][1])
-        cast_type, inner = _split_cast(recv)
-        declared = cast_type if inner else declared_receiver_type(
-            recv, contract, contracts, params)
+        declared = _resolve_token_type(recv, contract, contracts, params)
         named = args_text.lstrip().startswith("{")
-        if (not named and declared
-                and _safe_erc20_token(declared, contracts)
-                and len(_split_args(args_text)) == wanted):
+        args = _split_args(args_text)
+        if named:
+            out.append(body[cursor:match.end()])
+            cursor = match.end()
+        elif declared and _safe_erc20_token(declared, contracts) and len(args) == wanted:
+            # ``token.safeTransferFrom(...)`` -> ``token.transferFrom(...)``
             out.append(body[cursor:match.start()])
             out.append(f"{recv}.{target}(")
+            cursor = match.end()
+        elif len(args) == wanted + 1 and not (
+                declared and _safe_erc20_token(declared, contracts)):
+            # ``Lib.safeTransferFrom(token, a, b, c)`` -> ``token.transferFrom(a, b, c)``.
+            # The wrapper's first argument is the token; the receiver is a
+            # utility library, not a token (else the branch above caught it).
+            first = args[0].strip()
+            first_type = _resolve_token_type(first, contract, contracts, params)
+            recv_is_library = (
+                recv in contracts
+                and getattr(contracts[recv], "kind", "") == "library")
+            if recv_is_library or (
+                    first_type and _safe_erc20_token(first_type, contracts)):
+                rest = ", ".join(arg.strip() for arg in args[1:])
+                out.append(body[cursor:match.start()])
+                out.append(f"{first}.{target}({rest})")
+                cursor = close + 1
+                continue
+            out.append(body[cursor:match.end()])
             cursor = match.end()
         else:
             out.append(body[cursor:match.end()])
             cursor = match.end()
     out.append(body[cursor:])
+    return _rewrite_bare_safe_erc20("".join(out), contract, contracts, params)
+
+
+_SAFE_ERC20_BARE_RE = re.compile(
+    r"(?<![\w.])(?P<op>safeTransferFrom|safeTransfer|forceApprove|safeApprove)\s*\(")
+
+
+def _rewrite_bare_safe_erc20(text: str, contract, contracts: dict,
+                             params: Optional[dict[str, str]]) -> str:
+    """``safeTransferFrom(token, a, b, c)`` -> ``token.transferFrom(a, b, c)``.
+
+    ``_normalise_library_calls`` strips the ``Lib.`` prefix, so the SafeERC20
+    library wrapper (``TokenUtils.safeTransferFrom(token, ...)``) becomes a bare
+    call whose first argument is the token. Rewrite only when the argument count
+    is the wrapper's -- one more than the token method -- and the first argument
+    is an address or a token, so a contract's own ``safeTransferFrom`` (an
+    ERC721 takes ``wanted`` arguments, not ``wanted + 1``) is untouched.
+    """
+    out, cursor = [], 0
+    while True:
+        match = _SAFE_ERC20_BARE_RE.search(text, cursor)
+        if match is None:
+            break
+        op = match.group("op")
+        target = _SAFE_ERC20_ALIAS[op][0]
+        wanted = len(_SAFE_ERC20_ALIAS[op][1])
+        depth, close = 0, -1
+        for i in range(match.end() - 1, len(text)):
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    close = i
+                    break
+        if close < 0:
+            out.append(text[cursor:match.end()])
+            cursor = match.end()
+            continue
+        args = _split_args(text[match.end():close])
+        if len(args) == wanted + 1:
+            first = args[0].strip()
+            first_type = _resolve_token_type(first, contract, contracts, params)
+            if first_type and (first_type == "address"
+                               or _safe_erc20_token(first_type, contracts)):
+                rest = ", ".join(arg.strip() for arg in args[1:])
+                out.append(text[cursor:match.start()])
+                out.append(f"{first}.{target}({rest})")
+                cursor = close + 1
+                continue
+        out.append(text[cursor:match.end()])
+        cursor = match.end()
+    out.append(text[cursor:])
     return "".join(out)
 
 
@@ -5853,28 +5936,29 @@ def _struct_index(contract: ContractSurface,
 def _state_shape(contract: ContractSurface) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Flatten struct fields and classify arrays/mappings, without guessing."""
     structs = dict(contract.structs)
+    mappings: list[str] = []
+    scalars: list[str] = []
     if not contract.state_types:
-        mappings = []
         for var in contract.state_vars:
             if any(re.search(rf"\b{re.escape(var)}\s*\[", f.body)
                    for f in contract.functions):
                 mappings.append(var)
-        return tuple(mappings), tuple(v for v in contract.state_vars if v not in mappings)
-    mappings: list[str] = []
-    scalars: list[str] = []
-    for var, typ in contract.state_types:
-        typ = typ.strip()
-        if typ.startswith("mapping") or typ.endswith("]"):
-            mappings.append(var)
-        elif typ in structs:
-            for fname, ftype in structs[typ]:
-                key = f"{var}.{fname}"
-                if ftype.startswith("mapping") or ftype.endswith("]"):
-                    mappings.append(key)
-                else:
-                    scalars.append(key)
-        else:
-            scalars.append(var)
+            else:
+                scalars.append(var)
+    else:
+        for var, typ in contract.state_types:
+            typ = typ.strip()
+            if typ.startswith("mapping") or typ.endswith("]"):
+                mappings.append(var)
+            elif typ in structs:
+                for fname, ftype in structs[typ]:
+                    key = f"{var}.{fname}"
+                    if ftype.startswith("mapping") or ftype.endswith("]"):
+                        mappings.append(key)
+                    else:
+                        scalars.append(key)
+            else:
+                scalars.append(var)
     return tuple(mappings), tuple(scalars)
 
 
