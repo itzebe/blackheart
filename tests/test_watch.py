@@ -324,7 +324,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 50
+    assert len(targets) == 52
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -349,6 +349,17 @@ def test_packaged_registry_is_complete_and_independent():
     assert dokan.research_only
     cdn77 = next(t for t in targets if t.slug == "cdn77")
     assert cdn77.program_status == "CLOSED"
+    # A direct-email program is recorded with its verified repository and
+    # deployment inventory, not with an invented platform.
+    curve = next(t for t in targets if t.slug == "curve")
+    assert curve.platforms == ("direct",)
+    assert any(r.repo == "curvefi/curve-stablecoin" for r in curve.repos)
+    assert len(curve.contracts) == 6
+    # A program whose old contracts are out of scope records them as a
+    # restriction and does not fingerprint them as monitored deployments.
+    flexa = next(t for t in targets if t.slug == "flexa")
+    assert flexa.contracts == ()
+    assert any("no longer covered" in r for r in flexa.restrictions)
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):

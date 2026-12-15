@@ -58,26 +58,26 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-43 independent records, in four groups:
+52 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
-| B | 10 | DeFi and Web3 |
-| C | 15 | additional programs |
+| B | 11 | DeFi and Web3 |
+| C | 23 | additional programs |
 | D | 11 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **52 policy URLs**, **30 repositories**, **32 contracts** across
-5 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1). Six records have a
-named known-issue exclusion. Six have **no public program** and say so rather
-than inventing one.
+Recorded sources: **63 policy URLs**, **34 repositories**, **38 contracts** across
+6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Six records
+have a named known-issue exclusion. Six have **no public program** and say so
+rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 37 of 43 have an official policy URL; the 6 without one are named in the
+- 46 of 52 have an official policy URL; the 6 without one are named in the
   registry (`NO_PUBLIC_PROGRAM_FOUND`).
-- 18 of 43 have a verified repository; 25 are named gaps.
-- 5 of 43 have a verified contract inventory; 38 are named gaps. A target with no
+- 19 of 52 have a verified repository; 33 are named gaps.
+- 6 of 52 have a verified contract inventory; 46 are named gaps. A target with no
   recorded address is not claimed to be covered.
 
 Every record carries its own `eligibility`, `restrictions`, `known_issues`,

@@ -2552,6 +2552,190 @@
       ],
       "value_class": "low",
       "notes": "Verified 2026-12-13. Web/mobile scope only; no repository."
+    },
+    {
+      "slug": "curve",
+      "name": "Curve Finance",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://docs.curve.finance/user/security/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "Payout table, scope, disclosure policy, exclusions and eligibility"
+        },
+        {
+          "url": "https://docs.curve.finance/developer/deployments",
+          "kind": "scope",
+          "official": true,
+          "note": "Official mainnet deployment inventory used for the contract fingerprints"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "curvefi/stableswap-ng",
+          "role": "Stableswap-NG Vyper pools",
+          "provenance": "https://github.com/curvefi/stableswap-ng"
+        },
+        {
+          "repo": "curvefi/tricrypto-ng",
+          "role": "Tricrypto-NG Vyper pools",
+          "provenance": "https://github.com/curvefi/tricrypto-ng"
+        },
+        {
+          "repo": "curvefi/curve-stablecoin",
+          "role": "crvUSD stablecoin, LLAMMA AMM and lending (curve_stablecoin/lending)",
+          "provenance": "https://github.com/curvefi/curve-stablecoin"
+        },
+        {
+          "repo": "curvefi/curve-router-ng",
+          "role": "Vyper router used by the UI",
+          "provenance": "https://github.com/curvefi/curve-router-ng"
+        }
+      ],
+      "contracts": [
+        {
+          "key": "crvusd",
+          "chain_id": 1,
+          "address": "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E",
+          "name": "crvUSD stablecoin",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "stableswap-ng-factory",
+          "chain_id": 1,
+          "address": "0x6A8cbed756804B16E05E741eDaBd5cB544AE21bf",
+          "name": "Stableswap-NG factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "tricrypto-ng-factory",
+          "chain_id": 1,
+          "address": "0x0c0e5f2ff0ff18a3be9b835635039256dc4b4963",
+          "name": "Tricrypto-NG factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "crvusd-controller-factory",
+          "chain_id": 1,
+          "address": "0xC9332fdCB1C491Dcc683bAe86Fe3cb70360738BC",
+          "name": "crvUSD Controller factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "crvusd-amm-implementation",
+          "chain_id": 1,
+          "address": "0x2B7e624bdb839975d56D8428d9f6A4cf1160D3e9",
+          "name": "crvUSD LLAMMA implementation",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "llamalend-v2-lending-factory",
+          "chain_id": 1,
+          "address": "0x8f6B56EC5ddF1F2691a1059f1D3cd97Ac9EaB0bd",
+          "name": "Llamalend V2 lending factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        }
+      ],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Direct program: reports go by email to security@curve.finance (confirmed on the official page); no platform intermediary.",
+          "AI-agent permission is not stated on the policy page.",
+          "Operator participation gate is closed by default; monitoring and source review only."
+        ]
+      },
+      "restrictions": [
+        "Scope is stated qualitatively: issues that can lead to substantial loss of money, critical bugs such as a broken liveness condition, or irreversible loss of funds.",
+        "Excluded: already known vulnerabilities, and front-end bugs that do not lead to a smart-contract vulnerability.",
+        "Eligibility: first reporter only; the reporter must be able to verify a signature from the same address; enough detail to reproduce.",
+        "Report to security@curve.finance, the address the official page states.",
+        "Payout is a likelihood x severity table topping out at $250,000 (Almost Certain / High); it is not a severity-class promise."
+      ],
+      "known_issues": [],
+      "focus": [
+        "stableswap-ng",
+        "tricrypto-ng",
+        "crvusd",
+        "llamalend",
+        "vyper",
+        "amm-math",
+        "oracle",
+        "liquidation",
+        "reentrancy"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-15 from the official docs page (HTML and its LLM-friendly .md). Contract families named for research focus; the policy itself states scope qualitatively. Repositories and deployment inventory verified the same day."
+    },
+    {
+      "slug": "flexa",
+      "name": "Flexa",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://flexa.co/security/bug-bounty-program",
+          "kind": "program",
+          "official": true,
+          "note": "Rewards, scope, disclosure, terms and safe harbour"
+        },
+        {
+          "url": "https://flexa.co/security",
+          "kind": "security-policy",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Direct program: reports go by email to security@flexa.co.",
+          "AI-agent permission is not stated on the policy page.",
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Primary scope: Flexa-owned user experiences on flexa.co (including app.flexa.co and pay.flexa.co), flexa.app and flexa.link.",
+        "Secondary scope: Flexa backend services and the Capacity dApp at app.flexa.network that could conceivably result in exploitation of user accounts.",
+        "Out of scope: the five Ethereum contracts the page lists as no longer covered (0x12f208476F64De6e6f933E55069Ba9596D818e08, 0x455a3B78Cfe4B88268DBee2119eB06fB1d3F1f61, 0x4a57E687b9126435a9B19E4A802113e266AdeBde, 0x706D7F8B3445D8Dfc790C524E3990ef014e7C578, 0xfF20817765cB7f73d4bde2e66e067E58D11095C2).",
+        "Out of scope: third-party contracts built on Flexa, vulnerabilities requiring ownership of an admin key, and testnets or staging servers (unless the bug also affects the platform).",
+        "Test only with accounts you own; do not interact with other users' accounts; do not disrupt systems or destroy data.",
+        "No verified public repository is recorded; scope is deployed web/backend services, so this is service testing, not source review."
+      ],
+      "known_issues": [],
+      "focus": [
+        "payments",
+        "payment-flows",
+        "capacity-dapp",
+        "backend",
+        "authentication",
+        "account-takeover"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-15 from the official page. Rewards $500-$150,000 priced by severity and exploitability, with no fixed severity table. The old Ethereum contracts are explicitly out of scope."
     }
   ]
 }
