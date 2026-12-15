@@ -38,6 +38,7 @@ from blackheart.watch.fetch import (
 )
 from blackheart.watch.notify import EmailConfig, send_email
 from blackheart.watch.registry import (
+    KNOWN_ISSUE_STATUSES,
     ContractRef,
     Eligibility,
     KnownIssue,
@@ -956,3 +957,18 @@ def test_source_bundle_parses_compiler_settings():
     assert bundle.optimizer is True
     assert bundle.optimizer_runs == 200
     assert bundle.evm_version == "paris"
+
+
+def test_the_morpheus_known_issue_corpus_is_encoded():
+    # The program's own known-issue list is a mandatory input: a candidate that
+    # restates an entry is closed with its ID. The corpus lives with the target
+    # so the watch cycle and the gate read the same list.
+    targets = load_registry()
+    target = next(t for t in targets if t.slug == "morpheus")
+    ids = {k.id for k in target.known_issues}
+    assert {"MOR-KI-001", "MOR-KI-005", "MOR-KI-024", "MOR-KI-031"} <= ids
+    assert len(ids) >= 24
+    for issue in target.known_issues:
+        assert issue.do_not_report is True
+        assert issue.status in KNOWN_ISSUE_STATUSES
+        assert issue.keywords

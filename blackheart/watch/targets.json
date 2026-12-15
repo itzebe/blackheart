@@ -864,7 +864,276 @@
         "Previously identified Base target families: BuildersV4, BuildersTreasuryV2, RewardPool, FeeConfig and the Distribution library.",
         "Revalidate the current official scope and deployed addresses before any action."
       ],
-      "known_issues": [],
+      "known_issues": [
+        {
+          "id": "MOR-KI-001",
+          "summary": "DepositPool: Expired claim lock carried forward on re-lock",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claim lock",
+            "re-lock"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-002",
+          "summary": "DepositPool: Self-referral",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "self-referral"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-003",
+          "summary": "DepositPool: Referrer tier thresholds stored at wrong decimals",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "referrer tier"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-004",
+          "summary": "DepositPool/Distributor: Stake inside the distribution throttle window shares the pending interval",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "throttle"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-005",
+          "summary": "Distributor: Pool yield measured from aToken balance; a donation shifts emission share",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "atoken balance",
+            "donation"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-006",
+          "summary": "Distributor: One stale Chainlink feed reverts the price update for every pool",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "stale",
+            "chainlink"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-007",
+          "summary": "Distributor: External call before the state write in yield withdraw",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "yield withdraw"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-008",
+          "summary": "L1SenderV2: claim() reverts after the LayerZero V1 default send version change",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "l1senderv2",
+            "layerzero"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-022",
+          "summary": "DepositPool: Raised reward weight kept after the claim lock ends",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "reward weight"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-023",
+          "summary": "DepositPool: Stake or withdraw on a locked position restarts the claim lock",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "restarts the claim lock"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-024",
+          "summary": "DepositPool: claimFor callable by any address when a claim receiver is set",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claimfor"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-030",
+          "summary": "DepositPool: Claim sender whitelisted by the staker chooses the claim receiver",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claim sender"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-009",
+          "summary": "SessionRouter: Provider self-dealing session",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "self-dealing"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-010",
+          "summary": "SessionRouter: Session close can revert for some provider contracts",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "session close"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-011",
+          "summary": "SessionRouter: Direct-payment close charges the user more than the provider receives",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "direct-payment"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-012",
+          "summary": "SessionRouter: claimForProvider reverts on same-day late close",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claimforprovider"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-013",
+          "summary": "SessionRouter: Provider approval not bound to the approved user",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "provider approval"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-014",
+          "summary": "SessionRouter: Provider receipt stats not range-checked",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "receipt stats"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-015",
+          "summary": "SessionRouter: Direct payouts counted in providersTotalClaimed",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "providerstotalclaimed"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-017",
+          "summary": "ProviderRegistry: Restake does not reset the provider reward limiter",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "restake"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-018",
+          "summary": "SessionRouter: Same stake cycled through many sessions per UTC day",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "cycled"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-025",
+          "summary": "SessionRouter: Provider signature expiry not enforced",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "signature expiry"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-026",
+          "summary": "ModelRegistry: Model cannot be deregistered while another provider's bid is active",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "deregistered"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-031",
+          "summary": "SessionRouter: Session close reverts while the funding account cannot pay the provider",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "funding account"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        }
+      ],
       "focus": [
         "BuildersV4",
         "BuildersTreasuryV2",
@@ -873,7 +1142,7 @@
         "Distribution"
       ],
       "value_class": "high",
-      "notes": "Repository config contains testnet chain ids; no verified mainnet contract inventory recorded."
+      "notes": "Policy verified 2026-12-15 from the Docs repo (Bug Bounty Program v3, effective 2026-11-17): submission is by email to security@mor.org only, and a report needs a Foundry PoC on a mainnet fork pinned to a block, asserting the loss, with no vm.store/etch/mockCall on Morpheus or oracle addresses. Only the Appendix A addresses are in scope. Repo==deployed confirmed on Base: BuildersV4 impl 0x18faef31 (Sourcify exact_match, source identical to feature/v4-builders), BuildersTreasuryV2 impl 0xe71eb0b6, RewardPool impl 0x4de9d52a."
     },
     {
       "slug": "opensea",
