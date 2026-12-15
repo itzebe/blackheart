@@ -245,3 +245,30 @@ def test_the_cli_exits_two_when_the_scenario_file_is_missing(tmp_path):
     from blackheart.cli import main
 
     assert main(["market", "simulate", "--scenario", str(tmp_path / "nope.json")]) == 2
+
+
+def _front_run(deep: bool) -> Scenario:
+    asks = [{"price": 100, "size": 10}, {"price": 101, "size": 10},
+            {"price": 102, "size": 10}]
+    if deep:
+        asks = [{"price": 100, "size": 10}] * 5
+    return Scenario(
+        venue="orderbook",
+        state={"asks": asks, "bids": [{"price": 99, "size": 10}],
+               "base": "base", "quote": "quote"},
+        holdings={"quote": 1000, "base": 0},
+        prices={"base": 100, "quote": 1},
+        steps=(Step("market_buy", {"amount": 10}),
+               Step("place_ask", {"price": 110, "size": 10}),
+               Step("victim_buy", {"amount": 30})),
+    )
+
+
+def test_a_front_run_of_a_victim_buy_is_profitable_on_a_thin_book_only():
+    thin = run_scenario(_front_run(False))
+    deep = run_scenario(_front_run(True))
+    assert thin.verdict == PROFITABLE
+    assert deep.verdict == UNPROFITABLE
+    assert thin.net > 0 >= deep.net
+    filled = [s for s in thin.steps if "attacker's ask" in s.detail]
+    assert filled, "the victim must fill the attacker's ask for the front-run to pay"

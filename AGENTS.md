@@ -1604,9 +1604,9 @@ close. Register: `docs/ROAD_TO_9.md`.
   canonical manipulation as a priced scenario and runs it; the guarded twin
   decides (`LEAD` / `LEAD_UNCONTROLLED` / `CONTROL_ALSO_VULNERABLE` / `NO_LEAD` /
   `NOT_APPLICABLE` / `INCOMPLETE` / `UNMODELLED`). `erc4626` (first-depositor
-  donation), `constant_product` (sandwich) and `lending` (spot-oracle pump; the
-  oracle is resolved from the tree) are modelled; `orderbook` is recognised but
-  refused (the sandbox has no matching engine). `pipeline --source --manipulation`
+  donation), `constant_product` (sandwich), `lending` (spot-oracle pump; the
+  oracle is resolved from the tree) and `orderbook` (front-run; the levels must
+  be declared, else `INCOMPLETE`) are modelled. `pipeline --source --manipulation`
   attaches the priced model to the stage (`models` protocol, `model` single
   contract). Acceptance bars:
   `tests/test_manipulation.py`, `tests/test_manipulation_model.py`; see

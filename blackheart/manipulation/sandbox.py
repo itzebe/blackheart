@@ -447,32 +447,95 @@ def _lending(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> 
                  "is returned, so the loss is counted once"))
 
 
+def _consume_book(
+    levels: list[Level], amount: int
+) -> tuple[int, int, list[Level], list[tuple[Level, int]]]:
+    """Walk a book, removing what is filled; return the fill and the remainder."""
+    remaining = max(0, amount)
+    filled = 0
+    notional = 0
+    left: list[Level] = []
+    consumed: list[tuple[Level, int]] = []
+    for index, level in enumerate(levels):
+        if remaining <= 0:
+            left.extend(levels[index:])
+            break
+        take = min(remaining, max(0, level.size))
+        filled += take
+        notional += take * max(0, level.price)
+        remaining -= take
+        consumed.append((level, take))
+        if take < level.size:
+            left.append(Level(level.price, level.size - take))
+    return filled, notional, left, consumed
+
+
 def _orderbook(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """A matching order book: the attacker's ask is filled by the victim's buy.
+
+    ``market_buy``/``market_sell`` consume the book; ``place_ask`` posts the
+    attacker's sell; ``victim_buy`` is the victim's market buy, and the attacker
+    is credited only for the part of it that fills the attacker's ask. The
+    attacker's edge is the price the victim pays above the attacker's cost, so a
+    thin book is profitable and a deep one is not.
+    """
     state = scenario.state
     asks = [Level(price=int(level["price"]), size=int(level["size"]))
             for level in state.get("asks", [])]
     bids = [Level(price=int(level["price"]), size=int(level["size"]))
             for level in state.get("bids", [])]
     base, quote = state.get("base", "base"), state.get("quote", "quote")
+    attacker_ask: Level | None = None
     for step in scenario.steps:
         if step.kind == "market_buy":
             amount = int(step.params.get("amount", 0))
-            fill = walk_levels(asks, amount)
-            if not ledger.take(quote, fill.notional):
+            filled, notional, asks, _ = _consume_book(asks, amount)
+            if not ledger.take(quote, notional):
                 results.append(StepResult("market_buy", "attacker lacks the quote amount"))
                 continue
-            ledger.add(base, fill.filled)
+            ledger.add(base, filled)
             results.append(StepResult(
-                "market_buy", f"bought {fill.filled} {base} for {fill.notional} {quote}"))
+                "market_buy", f"bought {filled} {base} for {notional} {quote}"))
         elif step.kind == "market_sell":
             amount = int(step.params.get("amount", 0))
-            if not ledger.take(base, amount):
+            filled, notional, bids, _ = _consume_book(bids, amount)
+            if not ledger.take(base, filled):
                 results.append(StepResult("market_sell", "attacker lacks the base amount"))
                 continue
-            fill = walk_levels(bids, amount)
-            ledger.add(quote, fill.notional)
+            ledger.add(quote, notional)
             results.append(StepResult(
-                "market_sell", f"sold {fill.filled} {base} for {fill.notional} {quote}"))
+                "market_sell", f"sold {filled} {base} for {notional} {quote}"))
+        elif step.kind == "place_ask":
+            price = int(step.params.get("price", 0))
+            size = int(step.params.get("size", 0))
+            if price <= 0 or size <= 0:
+                results.append(StepResult("place_ask", "an ask needs a price and a size"))
+                continue
+            if size > ledger.holdings.get(base, 0):
+                results.append(StepResult(
+                    "place_ask", f"attacker holds {ledger.holdings.get(base, 0)} {base}, "
+                    f"cannot post {size}"))
+                continue
+            attacker_ask = Level(price, size)
+            asks = sorted(asks + [attacker_ask], key=lambda level: level.price)
+            results.append(StepResult(
+                "place_ask", f"posted {size} {base} at {price} {quote}",
+                note="the base backs the ask; it is sold only if the victim's buy reaches it"))
+        elif step.kind == "victim_buy":
+            amount = int(step.params.get("amount", 0))
+            filled, notional, asks, consumed = _consume_book(asks, amount)
+            results.append(StepResult(
+                "victim_buy", f"victim bought {filled} {base} for {notional} {quote}",
+                note="the victim's purchase moves the book; the attacker pays only for its own fill"))
+            if attacker_ask is not None:
+                for level, take in consumed:
+                    if level is attacker_ask:
+                        ledger.holdings[base] = ledger.holdings.get(base, 0) - take
+                        ledger.add(quote, take * level.price)
+                        results.append(StepResult(
+                            "victim_buy",
+                            f"the victim filled {take} {base} of the attacker's ask "
+                            f"at {level.price} {quote}"))
         else:
             results.append(StepResult(step.kind, "not modelled by orderbook",
                                       note="unmodelled step"))

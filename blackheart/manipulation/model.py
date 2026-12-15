@@ -16,6 +16,7 @@ prove the deployed protocol pays. A parameter the source does not declare is
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -388,6 +389,64 @@ def extract_lending(
     return tuple(parameters), tuple(defenses), tuple(missing)
 
 
+def _declared_array(surface: ContractSurface, name: str) -> tuple[int, ...] | None:
+    for state_name, value in surface.state_inits:
+        if state_name != name:
+            continue
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(parsed, list) or not parsed:
+            return None
+        try:
+            return tuple(int(item) for item in parsed)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def extract_orderbook(
+    surface: ContractSurface,
+) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
+    """Read the book's levels from a declared array; runtime levels are missing."""
+    parameters: list[Parameter] = []
+    missing: list[str] = []
+    for key, name in (("ask_prices", "askPrices"), ("ask_sizes", "askSizes"),
+                      ("bid_prices", "bidPrices"), ("bid_sizes", "bidSizes")):
+        values = _declared_array(surface, name)
+        if values is None:
+            missing.append(key)
+        else:
+            parameters.append(Parameter(key, values, f"state_inits:{name}"))
+    return tuple(parameters), (), tuple(missing)
+
+
+def build_orderbook_scenario(target: ModelTarget) -> Scenario:
+    parameters = {p.name: p.value for p in target.parameters}
+    asks = [
+        {"price": int(price), "size": int(size)}
+        for price, size in zip(parameters["ask_prices"], parameters["ask_sizes"])
+    ]
+    bids = [
+        {"price": int(price), "size": int(size)}
+        for price, size in zip(parameters["bid_prices"], parameters["bid_sizes"])
+    ]
+    first_price = asks[0]["price"]
+    first_size = asks[0]["size"]
+    return Scenario(
+        venue=ORDERBOOK,
+        state={"asks": asks, "bids": bids, "base": "base", "quote": "quote"},
+        holdings={"quote": first_price * first_size, "base": 0},
+        prices={"base": first_price, "quote": 1},
+        steps=(
+            Step("market_buy", {"amount": first_size}),
+            Step("place_ask", {"price": first_price * 11 // 10, "size": first_size}),
+            Step("victim_buy", {"amount": first_size * 3}),
+        ),
+    )
+
+
 def build_lending_scenario(target: ModelTarget) -> Scenario:
     parameters = {p.name: p.value for p in target.parameters}
     spot = bool(parameters.get("oracle_spot", 0))
@@ -462,6 +521,10 @@ def model_contracts(
                            parameters, defenses, missing)
     if protocol_class == LENDING:
         parameters, defenses, missing = extract_lending(surface, contracts)
+        return ModelTarget(surface.name, surface.path, protocol_class,
+                           parameters, defenses, missing)
+    if protocol_class == ORDERBOOK:
+        parameters, defenses, missing = extract_orderbook(surface)
         return ModelTarget(surface.name, surface.path, protocol_class,
                            parameters, defenses, missing)
     detail = reason or f"{protocol_class} is recognised but not modelled yet"
@@ -546,12 +609,16 @@ def _run_lending(target: ModelTarget) -> ModelRun:
 
 
 def _run_orderbook(target: ModelTarget) -> ModelRun:
-    return ModelRun(
-        target, "orderbook:front-run", UNMODELLED,
-        "the sandbox's order book is a static walk-the-book model with no "
-        "matching engine; a profitable order-book attack needs order placement "
-        "or matching, which is not modelled here. Price an operator-declared "
-        "scenario with `market simulate --model orderbook`.")
+    primitive = "orderbook:front-run"
+    if target.missing:
+        return ModelRun(
+            target, primitive, INCOMPLETE,
+            "missing " + ", ".join(target.missing)
+            + " (order-book levels are runtime data unless declared)")
+    scenario = build_orderbook_scenario(target)
+    result = run_scenario(scenario)
+    return ModelRun(target, primitive, result.verdict,
+                    f"net {result.net} {result.unit}", scenario, result)
 
 
 def run_target(target: ModelTarget) -> ModelRun:

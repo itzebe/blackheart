@@ -80,14 +80,15 @@ blackheart manipulation model --source src/ --contract Vault --json
 ```
 
 Supported classes: `erc4626` (first-depositor donation), `constant_product`
-(sandwich) and `lending` (spot-oracle pump). For lending the oracle is resolved
-from the tree: a `price()` that reads `reserve0`/`reserve1` is a spot oracle
-(the manipulable target); one that returns a stored value is the fixed control.
-`orderbook` is recognised but refused as `UNMODELLED`: the sandbox's order book
-is a static walk-the-book model with no matching engine, so a profitable
-order-book attack (order placement or matching) is not modelled; price an
-operator-declared scenario with `market simulate --model orderbook` instead.
-A recognised-but-unmodelled class is never guessed, and an ambiguous oracle set
+(sandwich), `lending` (spot-oracle pump) and `orderbook` (front-run). For
+lending the oracle is resolved from the tree: a `price()` that reads
+`reserve0`/`reserve1` is a spot oracle (the manipulable target); one that
+returns a stored value is the fixed control.
+`orderbook` (front-run) is modelled when the source declares its levels
+(`askPrices`/`askSizes`/`bidPrices`/`bidSizes`): the attacker buys the cheap
+asks, posts a higher ask, and the victim's buy fills it; a deep flat book is the
+control. Levels are runtime data in most deployments, so a source that does not
+declare them is `INCOMPLETE`, never guessed, and an ambiguous oracle set
 (none, or more than one implementation) is `INCOMPLETE`.
 
 The parameters come from the source, never from a default: `totalAssets()`

@@ -55,7 +55,7 @@ profitable proves nothing.
 | `constant_product` | `swap`, `victim_swap`, `donate` | Uniswap-V2-style reserves with a basis-point fee; a victim swap moves the price and is not the attacker's value |
 | `erc4626` | `deposit`, `donate`, `victim_deposit`, `redeem` | integer share accounting; the first-depositor donation, and why a mature vault is immune. Optional `virtual_shares`/`virtual_assets`/`min_shares` state model a defended vault, so the same scenario is `UNPROFITABLE` on it |
 | `lending` | `supply_collateral`, `flashloan`, `swap`, `borrow`, `repay`, `withdraw_collateral` | LTV, a spot oracle that moves with the pool, a fixed-oracle control, flash-loan repayment, and liquidation that seizes the collateral |
-| `orderbook` | `market_buy`, `market_sell` | asks for buys and bids for sells, so a round trip pays the spread |
+| `orderbook` | `market_buy`, `market_sell`, `place_ask`, `victim_buy` | the book is consumed; the attacker's ask is filled only by the part of the victim's buy that reaches it |
 
 ## The honesty rules
 
