@@ -12,6 +12,7 @@ Load-bearing properties:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from blackheart.manipulation.model import (
@@ -301,9 +302,9 @@ def test_the_protocol_pipeline_attaches_models_to_the_manipulation_stage():
     ))
     models = result.manipulation.get("models")
     assert models, "the pipeline dropped the manipulation models"
-    by_contract = {m["target"]["contract"]: m for m in models}
-    assert by_contract["VulnerableVault"]["status"] == PROFITABLE
-    assert by_contract["SafeVault"]["status"] == UNPROFITABLE
+    by_contract = {m["target"]["target"]["contract"]: m for m in models}
+    assert by_contract["VulnerableVault"]["target"]["status"] == PROFITABLE
+    assert by_contract["SafeVault"]["target"]["status"] == UNPROFITABLE
 
 
 def test_the_single_contract_pipeline_attaches_its_model(tmp_path):
@@ -328,7 +329,7 @@ contract SimpleVault {
         max_depth=2, manipulation=True))
     model = result.manipulation.get("model")
     assert model is not None, "the single-contract pipeline dropped its model"
-    assert model["status"] == NOT_APPLICABLE
+    assert model["target"]["status"] == NOT_APPLICABLE
 
 
 def test_the_cli_prints_a_lead_and_exits_zero(capsys):
@@ -341,3 +342,33 @@ def test_the_cli_prints_a_lead_and_exits_zero(capsys):
     assert '"verdict": "LEAD"' in out
     assert '"status": "PROFITABLE"' in out
     assert '"status": "UNPROFITABLE"' in out
+
+
+def test_the_control_contract_selects_the_twin_in_a_shared_tree(capsys):
+    from blackheart.cli import main
+
+    code = main(["manipulation", "model", "--source", str(VULNERABLE),
+                 "--control-source", str(ROOT / "harnesses/erc4626/src"),
+                 "--control-contract", "SafeVault", "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["control"]["target"]["contract"] == "SafeVault"
+    assert payload["control"]["status"] == "UNPROFITABLE"
+    assert payload["verdict"] == "LEAD"
+
+
+def test_the_protocol_pipeline_uses_the_control_to_reach_a_lead():
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(ROOT / "harnesses/erc4626/src"),
+        protocol=True,
+        control_source=str(ROOT / "harnesses/erc4626/src/SafeVault.sol"),
+        control_contract="SafeVault",
+        max_depth=2,
+        manipulation=True,
+    ))
+    models = {m["target"]["target"]["contract"]: m for m in result.manipulation["models"]}
+    assert models["VulnerableVault"]["target"]["status"] == PROFITABLE
+    assert models["VulnerableVault"]["control"]["status"] == UNPROFITABLE
+    assert models["VulnerableVault"]["verdict"] == LEAD

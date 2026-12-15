@@ -460,7 +460,7 @@ def model_contracts(
     return ModelTarget(surface.name, surface.path, protocol_class, detail=detail)
 
 
-def model_source(path: str, contract: str | None = None) -> ModelTarget:
+def contracts_from_source(path: str) -> tuple[ContractSurface, ...]:
     root = Path(path)
     if not root.exists():
         raise FileNotFoundError(path)
@@ -469,7 +469,11 @@ def model_source(path: str, contract: str | None = None) -> ModelTarget:
     for file in files:
         contracts.extend(scan_source(file.read_text(encoding="utf-8", errors="replace"),
                                      str(file)))
-    return model_contracts(tuple(contracts), contract, str(path))
+    return tuple(contracts)
+
+
+def model_source(path: str, contract: str | None = None) -> ModelTarget:
+    return model_contracts(contracts_from_source(path), contract, str(path))
 
 
 def build_erc4626_scenario(target: ModelTarget) -> Scenario:
@@ -547,12 +551,11 @@ def run_target(target: ModelTarget) -> ModelRun:
                     target.detail or f"{target.protocol_class} is not modelled yet")
 
 
-def run_model(
-    source: str, contract: str | None = None, control_source: str | None = None
+def run_model_targets(
+    target: ModelTarget, control: ModelTarget | None = None
 ) -> ModelResult:
-    target_run = run_target(model_source(source, contract))
-    control_run = run_target(model_source(control_source, contract)) if control_source else None
-
+    target_run = run_target(target)
+    control_run = run_target(control) if control is not None else None
     if target_run.status == PROFITABLE:
         if control_run is None:
             verdict = LEAD_UNCONTROLLED
@@ -571,3 +574,16 @@ def run_model(
     else:
         verdict = UNMODELLED
     return ModelResult(target_run, control_run, verdict)
+
+
+def run_model(
+    source: str,
+    contract: str | None = None,
+    control_source: str | None = None,
+    control_contract: str | None = None,
+) -> ModelResult:
+    target = model_source(source, contract)
+    control = None
+    if control_source:
+        control = model_source(control_source, control_contract or contract)
+    return run_model_targets(target, control)

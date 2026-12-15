@@ -6321,7 +6321,8 @@ def cmd_manipulation(args: argparse.Namespace) -> int:
         from .manipulation.model import run_model
 
         try:
-            result = run_model(args.source, args.contract, args.control_source)
+            result = run_model(args.source, args.contract, args.control_source,
+                               args.control_contract)
         except FileNotFoundError as exc:
             print(f"source not found: {exc}", file=sys.stderr)
             return 2
@@ -12092,6 +12093,8 @@ def build_parser() -> argparse.ArgumentParser:
     mmodel.add_argument("--source", required=True, help="a .sol file or a directory")
     mmodel.add_argument("--contract", help="the contract to model when a tree is ambiguous")
     mmodel.add_argument("--control-source", help="the guarded twin to run the same primitive against")
+    mmodel.add_argument("--control-contract",
+                        help="the contract in the control source (defaults to the target's)")
     mmodel.add_argument("--json", action="store_true")
     mmodel.set_defaults(func=cmd_manipulation)
 
