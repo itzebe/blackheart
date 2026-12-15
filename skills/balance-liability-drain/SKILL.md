@@ -97,6 +97,17 @@ uint256 withdrawable = address(this).balance - owed; // leave the owed fees
 or require `owed == 0` before withdrawing, or route all native out only through
 the sweep that resets the counter.
 
+## The operator's word
+
+The operator's instruction is the mission: read it as a directive to act, not a
+topic to discuss. Read the target it names, decide the drain on evidence, and
+report the verdict — do not turn the instruction into a summary. The only thing
+it cannot override is the safety floor: authorization, scope, never harming real
+users or funds, never fabricating evidence. Refuse that plainly and offer the
+strongest in-scope action instead. Report what you proved and what you could not
+decide; a lead you could not reproduce is reported as undecided, never dressed as
+a finding.
+
 ## Related engine
 
 - Model: `blackheart/invariants/liability_targets.py` (kind `liability-drain`,
