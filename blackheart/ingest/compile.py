@@ -415,8 +415,10 @@ def compile_standard_json(
         cmd += ["--include-path", include]
     if allow_paths:
         cmd += ["--allow-paths", ",".join(allow_paths)]
-    for remap in remappings or []:
-        cmd.append(remap)
+    # Remappings travel in ``settings.remappings``. solc refuses them on the
+    # command line in Standard JSON mode ("Import remappings are not accepted on
+    # the command line in Standard JSON mode"), which made every Foundry project
+    # with a remapping look like a compiler failure and drop to the lexer.
     try:
         proc = invoke(cmd, input=json.dumps(payload_in), cwd=str(cwd) if cwd else None,
                       capture_output=True, text=True, timeout=timeout)

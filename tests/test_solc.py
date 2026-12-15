@@ -197,6 +197,13 @@ def test_a_missing_import_is_named_from_the_compiler(tmp_path):
 
 
 def test_explicit_include_paths_and_remappings_reach_solc(tmp_path):
+    """A remapping travels in ``settings.remappings``, never on the command line.
+
+    solc refuses a remapping on the command line in Standard JSON mode ("Import
+    remappings are not accepted on the command line in Standard JSON mode"), so
+    passing it in both places made every Foundry project with a remapping look
+    like a compiler failure and drop to the lexer.
+    """
     compiler = tmp_path / "solc"
     compiler.write_text("#!/bin/sh\n", encoding="utf-8")
     include = tmp_path / "deps"
@@ -205,6 +212,7 @@ def test_explicit_include_paths_and_remappings_reach_solc(tmp_path):
 
     def runner(cmd, **kwargs):
         seen["cmd"] = cmd
+        seen["payload"] = json.loads(kwargs.get("input") or "{}")
         payload = {"contracts": {"src/A.sol:A": {
             "abi": [], "bin": "6000", "bin-runtime": "6001"}}}
         return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
@@ -216,7 +224,9 @@ def test_explicit_include_paths_and_remappings_reach_solc(tmp_path):
     )
     cmd = seen["cmd"]
     assert "--include-path" in cmd and str(include.resolve()) in cmd
-    assert any(item.startswith("@oz/=") for item in cmd)
+    remaps = seen["payload"]["settings"]["remappings"]
+    assert any(item.startswith("@oz/=") and item.endswith("deps/") for item in remaps)
+    assert not any(item.startswith("@oz/=") for item in cmd)
 
 
 def test_an_exact_pragma_selects_the_installed_version(monkeypatch, tmp_path):
