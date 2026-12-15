@@ -16,7 +16,9 @@ import sys
 
 from blackheart.assurance.certify import CertifyConfig, certify
 from blackheart.ingest.solidity import scan_source
-from blackheart.ingest.synthesize import interpret, resolve_imports, synthesize
+from blackheart.ingest.synthesize import (
+    _struct_index, interpret, normalise_extension_calls,
+    normalise_safe_erc20_positional, resolve_imports, synthesize)
 
 VULNERABLE = """
 pragma solidity 0.8.20;
@@ -166,6 +168,77 @@ contract Vault is Ownable {
     model = interpret(func, "owner")
     assert model.guard_text and "msg.sender == owner" in model.guard_text[0]
     assert not model.unmodelled
+
+
+INTERFACE_STRUCT = """
+pragma solidity 0.8.20;
+interface II { struct Info { uint256 a; address b; } function x() external; }
+contract Store {
+    mapping(uint256 => II.Info) public infos;
+    uint256 public n;
+    function setQualified(uint256 a, address b) external { infos[n] = II.Info({a: a, b: b}); }
+    function setBare(uint256 a, address b) external { infos[n] = Info({a: a, b: b}); }
+    function setPositional(uint256 a, address b) external { infos[n] = II.Info(a, b); }
+}
+"""
+
+
+def test_every_struct_literal_spelling_models():
+    surfaces = _contracts(INTERFACE_STRUCT, "Store.sol")
+    store = next(s for s in surfaces if s.name == "Store")
+    _, report = synthesize(store, registry={s.name: s for s in surfaces})
+    assert report.unmodelled_ops == ()
+    assert set(report.modelled_ops) == {"setQualified", "setBare", "setPositional"}
+
+
+def test_a_struct_literal_keeps_its_named_fields():
+    surfaces = _contracts(INTERFACE_STRUCT, "Store.sol")
+    store = next(s for s in surfaces if s.name == "Store")
+    func = next(f for f in store.functions if f.name == "setQualified")
+    model = interpret(func, "owner", structs=_struct_index(store, {}),
+                      state_names=frozenset(store.state_vars))
+    assert not model.unmodelled
+    assert [e.value[0] for e in model.effects if e.kind == "assign"] == ["struct"]
+
+
+def test_the_extension_rewrite_returns_the_rewritten_body():
+    """It used to call a helper with names it did not have (a ``NameError``)."""
+    lib = scan_source(
+        "pragma solidity 0.8.20; library Math {"
+        " function to18(uint256 a, uint256 d) internal pure returns (uint256)"
+        " { return a; } }", "Math.sol")[0]
+    rewritten = normalise_extension_calls(
+        "x = (a - b).to18(d);", {"Math": lib}, frozenset(),
+        {"a": "uint256", "b": "uint256"}, frozenset({"Math"}))
+    assert rewritten == "x = to18((a - b), d);"
+
+
+def test_a_bare_safe_erc20_wrapper_call_becomes_the_token_method():
+    src = """
+pragma solidity 0.8.20;
+library TokenUtils {
+    function safeTransferFrom(address token, address to, uint256 v) internal {}
+}
+interface IERC20 {
+    function transfer(address, uint256) external returns (bool);
+    function transferFrom(address, address, uint256) external returns (bool);
+    function approve(address, uint256) external returns (bool);
+    function totalSupply() external view returns (uint256);
+    function balanceOf(address) external view returns (uint256);
+}
+contract Payer {
+    IERC20 public token;
+    function pay(address to, uint256 v) external {
+        TokenUtils.safeTransferFrom(address(token), msg.sender, to, v);
+    }
+}
+"""
+    surfaces = _contracts(src, "Payer.sol")
+    payer = next(s for s in surfaces if s.name == "Payer")
+    rewritten = normalise_safe_erc20_positional(
+        "safeTransferFrom(token, from, to, v);", payer,
+        {s.name: s for s in surfaces}, {})
+    assert rewritten == "token.transferFrom(from, to, v);"
 
 
 def test_parameter_domains_are_typed_not_blanket():

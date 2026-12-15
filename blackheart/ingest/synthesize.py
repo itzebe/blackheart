@@ -1193,7 +1193,8 @@ def _struct_literal_fields(text: str) -> Optional[tuple[tuple[str, str], ...]]:
     return tuple(fields)
 
 
-_POSITIONAL_STRUCT_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
+_POSITIONAL_STRUCT_RE = re.compile(
+    r"^([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*\((.*)\)$", re.S)
 
 
 def _positional_struct_fields(
@@ -3018,6 +3019,15 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         ordered.append(effect)
         return True
     m = _CALL_ASSIGN_LVALUE_RE.match(stmt)
+    if m and m.group("args").lstrip().startswith("{"):
+        # ``x = T({a: 1})`` is a struct literal in the value position, not a
+        # call into an lvalue. The qualified spelling ``I.T({...})`` matched
+        # here and its named block was read as call arguments, so every
+        # interface-qualified struct write was unmodelled while the bare
+        # spelling was modelled.
+        return _parse_assignment(
+            stmt, condition, effects, ordered, unmodelled, opaques=opaques,
+            state_names=state_names, wrapping=wrapping, structs=structs)
     if m:
         base = m.group("base")
         index_text = m.group("index")
@@ -4381,10 +4391,13 @@ def normalise_safe_erc20_positional(body: str, contract, contracts: dict,
         else:
             out.append(body[cursor:match.end()])
             cursor = match.end()
-    if not out:
-        return body
-    out.append(body[cursor:])
-    return "".join(out)
+    if out:
+        out.append(body[cursor:])
+        body = "".join(out)
+    # ``_normalise_library_calls`` strips ``TokenUtils.``, leaving the wrapper's
+    # bare spelling ``safeTransferFrom(token, a, b, c)``, which has no receiver
+    # for the pattern above to anchor on.
+    return _rewrite_bare_safe_erc20(body, contract, contracts, params)
 
 #: ``value.min(x)`` where ``value`` is a declared elementary type.
 _IDENTIFIER_EXTENSION_RE = re.compile(
@@ -4449,7 +4462,7 @@ def _rewrite_identifier_extension(body: str, libraries: dict,
     if not out:
         return body
     out.append(body[cursor:])
-    return _rewrite_bare_safe_erc20("".join(out), contract, contracts, params)
+    return "".join(out)
 
 
 _SAFE_ERC20_BARE_RE = re.compile(

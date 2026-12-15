@@ -13,7 +13,7 @@ is there.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Iterable
 
 #: Objective categories (from ``objectives._OBJECTIVE_CATALOG``) a construct
 #: blinds while the model cannot read it. ``("*",)`` blinds every class, so it
@@ -176,8 +176,8 @@ def profile_tree(path: str, *, contract: str = "", limit: int = 20
     files = load_source_tree(path)
     registry: dict = {}
     for rel, text in files.items():
-        for surface in scan_source(text, rel):
-            registry[surface.name] = surface
+        for scanned in scan_source(text, rel):
+            registry[scanned.name] = scanned
     names = [contract] if contract else sorted(registry)[:max(limit, 1)]
     gaps: list[dict] = []
     functions: list = []
