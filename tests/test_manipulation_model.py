@@ -626,3 +626,62 @@ def test_a_perp_without_a_declared_index_price_is_incomplete(tmp_path):
     assert result.target.target.protocol_class == "perp"
     assert result.verdict == INCOMPLETE
     assert "index_price" in result.target.detail
+
+
+GOVERNANCE_VULNERABLE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Governor {
+    uint256 public quorum = 1000;
+    uint256 public proposalValue = 10000;
+    mapping(address => uint256) public balances;
+    function propose() external { }
+    function castVote(uint256 id) external { uint256 w = balances[msg.sender]; }
+    function execute(uint256 id) external { }
+}
+"""
+
+GOVERNANCE_GUARDED = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Governor {
+    uint256 public quorum = 1000;
+    uint256 public proposalValue = 10000;
+    mapping(address => uint256) public balances;
+    function propose() external { }
+    function castVote(uint256 id) external { uint256 w = getPriorVotes(msg.sender); }
+    function getPriorVotes(address a) public view returns (uint256) { return 0; }
+    function execute(uint256 id) external { }
+}
+"""
+
+
+def test_a_flash_loan_vote_is_modelled_and_the_snapshot_governor_rejects(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "Governor.sol").write_text(GOVERNANCE_VULNERABLE, encoding="utf-8")
+    control = tmp_path / "control"
+    control.mkdir()
+    (control / "Governor.sol").write_text(GOVERNANCE_GUARDED, encoding="utf-8")
+    result = run_model(str(target), control_source=str(control))
+    assert result.target.target.protocol_class == "governance"
+    assert result.target.status == PROFITABLE
+    assert result.control is not None
+    assert result.control.status == UNPROFITABLE
+    assert result.verdict == LEAD
+
+
+def test_a_governor_without_a_declared_quorum_is_incomplete(tmp_path):
+    (tmp_path / "Governor.sol").write_text(
+        "pragma solidity ^0.8.20;\n"
+        "contract Governor {\n"
+        "    uint256 public quorum;\n"
+        "    function propose() external { }\n"
+        "    function castVote(uint256 i) external { }\n"
+        "    function execute(uint256 i) external { }\n"
+        "}\n",
+        encoding="utf-8")
+    result = run_model(str(tmp_path))
+    assert result.target.target.protocol_class == "governance"
+    assert result.verdict == INCOMPLETE
+    assert "quorum" in result.target.detail

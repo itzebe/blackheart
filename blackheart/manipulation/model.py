@@ -21,6 +21,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Any
 
 from ..ingest.solidity import ContractSurface, FunctionSurface, scan_source
 from .sandbox import (
@@ -60,13 +61,14 @@ ORDERBOOK = "orderbook"
 STAKING = "staking"
 BRIDGE = "bridge"
 PERP = "perp"
+GOVERNANCE = "governance"
 UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True)
 class Parameter:
     name: str
-    value: int
+    value: Any
     source: str
 
     def to_dict(self) -> dict:
@@ -244,6 +246,17 @@ def _is_perp(surface: ContractSurface) -> bool:
     return has_open and has_close and has_price
 
 
+def _is_governance(surface: ContractSurface) -> bool:
+    names = {f.name for f in surface.functions}
+    state = set(surface.state_vars)
+    has_propose = "propose" in names
+    has_vote = any(name in names for name in ("castVote", "vote"))
+    has_execute = "execute" in names
+    has_power = any(key in state for key in (
+        "quorum", "quorumVotes", "votingPower", "totalSupply"))
+    return has_propose and has_vote and has_execute and has_power
+
+
 def classify(
     contracts: tuple[ContractSurface, ...], contract: str | None = None
 ) -> tuple[str, ContractSurface | None, str]:
@@ -260,6 +273,7 @@ def classify(
         (STAKING, _is_staking),
         (BRIDGE, _is_bridge),
         (PERP, _is_perp),
+        (GOVERNANCE, _is_governance),
     ):
         matches = [c for c in candidates if detector(c)]
         if matches:
@@ -626,6 +640,44 @@ def build_perp_scenario(target: ModelTarget) -> Scenario:
     )
 
 
+def extract_governance(
+    surface: ContractSurface,
+) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
+    parameters: list[Parameter] = []
+    missing: list[str] = []
+    for key, name in (("quorum", "quorum"), ("proposal_value", "proposalValue")):
+        value = _declared_int(surface, name)
+        if value is None:
+            missing.append(key)
+        else:
+            parameters.append(Parameter(key, value, f"state_inits:{name}"))
+    vote_fn = next((f for f in surface.functions if f.name in ("castVote", "vote")), None)
+    guarded = vote_fn is not None and any(
+        token in vote_fn.body for token in (
+            "getPriorVotes", "snapshot", "checkpoints", "getPastVotes"))
+    parameters.append(Parameter("guarded", 1 if guarded else 0, "vote body"))
+    return tuple(parameters), (), tuple(missing)
+
+
+def build_governance_scenario(target: ModelTarget) -> Scenario:
+    parameters = {p.name: p.value for p in target.parameters}
+    quorum = int(parameters["quorum"])
+    return Scenario(
+        venue=GOVERNANCE,
+        state={"balances": {}, "quorum": quorum,
+               "proposal_value": int(parameters["proposal_value"]),
+               "guarded": bool(parameters["guarded"]),
+               "quote": "quote"},
+        holdings={"quote": 0},
+        prices={"quote": 1},
+        steps=(Step("propose", {}),
+               Step("flash_loan", {"amount": quorum}),
+               Step("vote", {}),
+               Step("execute", {}),
+               Step("repay", {"amount": quorum})),
+    )
+
+
 def build_lending_scenario(target: ModelTarget) -> Scenario:
     parameters = {p.name: p.value for p in target.parameters}
     spot = bool(parameters.get("oracle_spot", 0))
@@ -716,6 +768,10 @@ def model_contracts(
                            parameters, defenses, missing)
     if protocol_class == PERP:
         parameters, defenses, missing = extract_perp(surface)
+        return ModelTarget(surface.name, surface.path, protocol_class,
+                           parameters, defenses, missing)
+    if protocol_class == GOVERNANCE:
+        parameters, defenses, missing = extract_governance(surface)
         return ModelTarget(surface.name, surface.path, protocol_class,
                            parameters, defenses, missing)
     detail = reason or f"{protocol_class} is recognised but not modelled yet"
@@ -851,6 +907,19 @@ def _run_perp(target: ModelTarget) -> ModelRun:
                     f"net {result.net} {result.unit}", scenario, result)
 
 
+def _run_governance(target: ModelTarget) -> ModelRun:
+    primitive = "governance:flash-loan-vote"
+    if target.missing:
+        return ModelRun(
+            target, primitive, INCOMPLETE,
+            "missing " + ", ".join(target.missing)
+            + " (the quorum and proposal value are runtime data unless declared)")
+    scenario = build_governance_scenario(target)
+    result = run_scenario(scenario)
+    return ModelRun(target, primitive, result.verdict,
+                    f"net {result.net} {result.unit}", scenario, result)
+
+
 def run_target(target: ModelTarget) -> ModelRun:
     if target.protocol_class == ERC4626:
         return _run_erc4626(target)
@@ -866,6 +935,8 @@ def run_target(target: ModelTarget) -> ModelRun:
         return _run_bridge(target)
     if target.protocol_class == PERP:
         return _run_perp(target)
+    if target.protocol_class == GOVERNANCE:
+        return _run_governance(target)
     if target.protocol_class == UNKNOWN:
         return ModelRun(target, "venue", UNMODELLED,
                         target.detail or "no venue class matched")
