@@ -557,3 +557,17 @@ def test_a_bridge_without_declared_backing_is_incomplete(tmp_path):
     assert result.target.target.protocol_class == "bridge"
     assert result.verdict == INCOMPLETE
     assert "total_locked" in result.target.detail
+
+
+def test_the_protocol_pipeline_surfaces_a_bridge_and_a_staking_pool(tmp_path):
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    (tmp_path / "Bridge.sol").write_text(BRIDGE_VULNERABLE, encoding="utf-8")
+    (tmp_path / "Pool.sol").write_text(STAKING_VULNERABLE, encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(tmp_path), protocol=True, max_depth=2, manipulation=True))
+    models = {m["target"]["target"]["contract"]: m for m in result.manipulation["models"]}
+    assert models["Bridge"]["target"]["target"]["protocol_class"] == "bridge"
+    assert models["Bridge"]["target"]["status"] == PROFITABLE
+    assert models["Pool"]["target"]["target"]["protocol_class"] == "staking"
+    assert models["Pool"]["target"]["status"] == PROFITABLE
