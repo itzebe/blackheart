@@ -210,12 +210,42 @@ def test_an_assignment_inside_a_call_argument_is_hoisted():
 
 def test_a_declared_but_unmodelled_helper_is_named_not_blamed():
     """The callee exists; its body is assembly. The honest reason is the
-    helper's own gap, not "the tree does not resolve it"."""
+    helper's own gap, not "the tree does not resolve it". The helper writes
+    state, so its caller stays a gap and the blame lands on the helper."""
+    src = (
+        "pragma solidity ^0.8.0;\n"
+        "contract Store {\n"
+        "  uint256 public x;\n"
+        "  function set(uint256 v) external { _write(v); }\n"
+        "  function _write(uint256 v) internal {\n"
+        "    assembly { sstore(0, v) }\n"
+        "  }\n"
+        "}\n")
+    contract = scan_source(src, "m.sol")[0]
+    target, report = synthesize(contract, registry={contract.name: contract})
+    coverage = coverage_for_contract(contract, report, target, tree={contract.name: contract})
+    helper_gaps = [g for g in coverage.gaps
+                   if g.get("kind") == "function" and g.get("name") == "_write"]
+    assert helper_gaps, [g for g in coverage.gaps][:5]
+    edges = [g for g in coverage.gaps if g.get("kind") == "internal"]
+    assert any("_write" in str(g) for g in edges), edges
+    assert classify_statement(
+        "z = mulQ128(a, b)  [calls mulQ128, declared but not modelled: assembly]"
+    ) == "unmodelled-helper-call"
+
+
+def test_an_effect_free_helper_is_a_value_not_a_refused_caller():
+    """A ``pure`` helper written in assembly cannot change state, so its return
+    value is the only thing the model cannot know: a bounded opaque input. The
+    caller stays modelled -- the alternative refused 24 operations for one
+    ``decodeUint`` -- while a state-changing helper still refuses its caller
+    (the test above)."""
     src = (
         "pragma solidity ^0.8.0;\n"
         "contract Mathy {\n"
-        "  function scale(uint256 a, uint256 b) external returns (uint256 z) {\n"
-        "    z = mulQ128(a, b);\n"
+        "  uint256 public last;\n"
+        "  function scale(uint256 a, uint256 b) external {\n"
+        "    last = mulQ128(a, b);\n"
         "  }\n"
         "  function mulQ128(uint256 a, uint256 b) internal pure returns (uint256 z) {\n"
         "    assembly { z := mul(a, b) }\n"
@@ -223,9 +253,6 @@ def test_a_declared_but_unmodelled_helper_is_named_not_blamed():
         "}\n")
     contract = scan_source(src, "m.sol")[0]
     target, report = synthesize(contract, registry={contract.name: contract})
+    assert "scale" in report.modelled_ops
     coverage = coverage_for_contract(contract, report, target, tree={contract.name: contract})
-    texts = [g["statement"] for g in coverage.gaps if g.get("kind") == "statement"]
-    assert any("declared but not modelled" in t for t in texts), texts
-    assert classify_statement(
-        "z = mulQ128(a, b)  [calls mulQ128, declared but not modelled: assembly]"
-    ) == "unmodelled-helper-call"
+    assert not [g for g in coverage.gaps if g.get("function") == "scale"], coverage.gaps
