@@ -38,7 +38,7 @@ from typing import Any, Callable, Iterator, Optional
 from .evidence import EvidenceStore
 from .findings import FindingRecord, FindingRepository, FindingVerdict
 from .ingest.solidity import scan_source
-from .ingest.synthesize import resolve_imports, synthesize
+from .ingest.synthesize import apply_seed, resolve_imports, synthesize
 from .ingest.verified import (
     VerifiedModel,
     best_contract,
@@ -543,10 +543,14 @@ def _model_never_moved(target: Any, attempts: int = 4) -> str:
                 return ""
     finally:
         target.guard_hits = hits
-    return ("no state-changing operation in the model could apply: every attempt "
-            "failed on a value the model could not produce or wrote where no "
-            "invariant reads, so the clean search is a statement about the "
-            "model, not about the target")
+    reason = ("no state-changing operation in the model could apply: every "
+              "attempt failed on a value the model could not produce or wrote "
+              "where no invariant reads, so the clean search is a statement "
+              "about the model, not about the target")
+    last = getattr(target, "last_failure", None)
+    if last:
+        reason += f" (last failure: {last})"
+    return reason
 
 
 def _belief_blocks_clean(result: PipelineResult) -> bool:
@@ -2602,7 +2606,10 @@ def _discover_control(config: PipelineConfig, files: dict[str, str],
 def _apply_model_config(target: Any, config: PipelineConfig) -> None:
     """Attach a declared seed and caller invariants to a built target."""
     if config.seed:
-        target.seed = copy.deepcopy(config.seed)
+        # Overlay, never replace: the model already seeds declared initialisers
+        # and inherited constants, and replacing them zeroed a divisor and
+        # dropped the market the case names.
+        apply_seed(target.seed, copy.deepcopy(config.seed))
     if not config.extra_invariants:
         return
     from .ingest.protocol import ProtocolTarget

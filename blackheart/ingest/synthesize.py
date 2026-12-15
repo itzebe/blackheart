@@ -209,7 +209,14 @@ def _number(text: str, multiplier: int = 1) -> int:
     if text[:2].lower() == "0x":
         return int(text, 16) * multiplier
     if "e" in text.lower() or "." in text:
-        return int(Decimal(text) * multiplier)
+        # ``1.5 ether`` scales to an exact integer through the unit suffix. A
+        # bare fraction (``0.23`` in ``uint32(0.23 * 4_000_000_000)``) has no
+        # exact integer in this parser: truncating it to 0 silently seeded the
+        # wrong value, so it is refused and named as an unseeded constant.
+        value = Decimal(text) * multiplier
+        if value != value.to_integral_value():
+            raise ValueError(f"fractional literal {text!r} has no exact integer")
+        return int(value)
     return int(text) * multiplier
 
 
@@ -613,10 +620,23 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                     elif key not in bound and domain:
                         bound[key] = domain[0]
                 trial = copy.deepcopy(state)
-                if target.apply_ordered(trial, helper, actor, bound):
+                frame: dict = {}
+                if target.apply_ordered(trial, helper, actor, bound,
+                                        frame_out=frame):
+                    # The body's own frame holds its named return variables;
+                    # the caller's locals must not shadow them, and an empty
+                    # frame would leave a ``return z`` unresolvable.
                     return _eval_function_values(
                         helper, trial, actor, bound,
-                        {**ctx, "locals": {}})[0]
+                        {**ctx, "locals": dict(frame)})[0]
+            if helper is not None and not helper.modelled:
+                # A pure helper the model cannot read (fixed-point ``rpow`` in
+                # assembly) returns a value the certifier must choose. Reading a
+                # declared input keeps the arithmetic reachable without guessing
+                # the result.
+                key = f"__opaque_value_{name}"
+                if key in params:
+                    return params[key]
             raise ValueError(f"unknown function {name!r}")
         values = tuple(_eval(arg, state, actor, params, ctx) for arg in args)
         bound = dict(zip(model.params, values))
@@ -957,6 +977,10 @@ class OpModel:
     #: Names the body declares as locals. A call's return assigned to one of
     #: these binds in the frame; writing it to ``state`` would invent a slot.
     locals: tuple[str, ...] = ()
+    #: Locals whose declared type is a struct: they start as an empty mapping,
+    #: so a field write has somewhere to land and a memory struct passed to a
+    #: helper is shared by reference, as Solidity shares it.
+    local_structs: tuple[str, ...] = ()
     #: Parameters used as a local-array length or a dynamic loop bound. Their
     #: domain is capped to the array bound so a loop is never unrolled short.
     bounded_params: frozenset[str] = frozenset()
@@ -1137,6 +1161,21 @@ _REVERT_RE = re.compile(r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*\s*\(.*\))?$", re.S)
 #: contract bubbles a caught revert. With no stateful opcode in the block, the
 #: revert is all it does, so the path ends and no write survives it.
 _ASSEMBLY_RE = re.compile(r"^assembly\b")
+#: ``msgSender := shr(96, calldataload(sub(calldatasize(), 40)))`` reads an
+#: address the caller appended to the calldata -- the proxy pattern Euler and
+#: other module systems use. The value is an address the caller chose, so the
+#: model treats it as a declared input rather than guessing one.
+_ASM_TRAILING_PARAM_RE = re.compile(
+    r"^(?:let\s+)?(?P<target>[A-Za-z_]\w*)\s*:=\s*shr\s*\(\s*96\s*,\s*"
+    r"calldataload\s*\(\s*sub\s*\(\s*calldatasize\s*\(\s*\)\s*,\s*\d+\s*\)\s*\)"
+    r"\s*\)$", re.S)
+#: ``origFreeMemPtr := mload(0x40)`` / ``mstore(0x40, origFreeMemPtr)`` save and
+#: restore the free-memory pointer. It is not contract state, so neither moves
+#: anything the invariant search reads.
+_ASM_FREEMEM_LOAD_RE = re.compile(
+    r"^(?:let\s+)?(?P<target>[A-Za-z_]\w*)\s*:=\s*mload\s*\(\s*0x40\s*\)$", re.S)
+_ASM_FREEMEM_STORE_RE = re.compile(r"^mstore\s*\(\s*0x40\s*,", re.S)
+_ASM_LOCAL_DECL_RE = re.compile(r"^let\s+(?P<target>[A-Za-z_]\w*)\s*:=\s*(?P<value>.+)$", re.S)
 _ASSEMBLY_REVERT_RE = re.compile(r"\brevert\s*\(")
 _ASSEMBLY_STATEFUL_RE = re.compile(
     r"\b(?:sstore|call|delegatecall|callcode|create|create2|selfdestruct|log[0-4])\s*\(")
@@ -2247,6 +2286,73 @@ def _strip_comments(text: str) -> str:
     return "".join(out)
 
 
+def _asm_block_body(stmt: str) -> Optional[str]:
+    """The statements inside ``assembly { ... }``, or ``None`` if unbraced."""
+    match = re.fullmatch(r"assembly\s*(?:\([^)]*\))?\s*\{(?P<body>.*)\}\s*",
+                         stmt, re.S)
+    return match.group("body") if match else None
+
+
+def _asm_is_pure_revert(body: str) -> bool:
+    """A block whose only statements revert, e.g. ``assembly { revert(0, 0) }``.
+
+    A ``revert`` inside a branch, or beside any other opcode, is conditional.
+    Reading the whole block as an unconditional revert decides a guard the model
+    cannot see and hides every write behind it -- ``RPow.rpow`` is assembly with
+    a guard revert, and it returns a value.
+    """
+    lines = [line.strip() for line in re.split(r"[;\n]", body) if line.strip()]
+    return bool(lines) and all(re.match(r"^revert\s*\(", line) for line in lines)
+
+
+def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
+                     unmodelled: list, opaques: Optional[dict],
+                     state_names: Optional[frozenset]) -> bool:
+    """Model an assembly block made only of the two recognised state-free shapes.
+
+    A trailing-parameter read is an address the caller appended to the calldata,
+    so it becomes a declared input. A free-memory-pointer save/restore moves no
+    contract state. Any other opcode in the block refuses the whole block, so a
+    ``sload`` or ``sstore`` can never slip through as inert.
+    """
+    # The statement text is whitespace-collapsed, so a second assignment starts
+    # after whitespace rather than on its own line.
+    lines = [line.strip() for line in re.split(
+        r"[;\n]|\s+(?=[A-Za-z_$]\w*\s*:=)", body or "") if line.strip()]
+    if not lines:
+        return False
+    pending: list[tuple] = []
+    for line in lines:
+        if _ASM_FREEMEM_STORE_RE.match(line):
+            continue
+        if _ASM_FREEMEM_LOAD_RE.match(line):
+            pending.append(("assign", _ASM_FREEMEM_LOAD_RE.match(line).group("target"),
+                            None, ("num", 0), True))
+            continue
+        match = _ASM_TRAILING_PARAM_RE.match(line)
+        if match is not None:
+            value = _opaque_assignment(match.group("target"), opaques, "address")
+            if value is None:
+                return False
+            pending.append(("assign", match.group("target"), None, value, True))
+            continue
+        match = _ASM_LOCAL_DECL_RE.match(line)
+        if match is not None:
+            inner = _ASM_TRAILING_PARAM_RE.match(f"x := {match.group('value')}")
+            if inner is not None:
+                value = _opaque_assignment(match.group("target"), opaques, "address")
+                if value is None:
+                    return False
+                pending.append(("assign", match.group("target"), None, value, True))
+                continue
+        return False
+    for kind, target, _index, value, local in pending:
+        effect = _Effect(kind, target, None, value, condition, local=local)
+        effects.append(effect)
+        ordered.append(effect)
+    return True
+
+
 def _parse_simple(stmt: str, condition: Optional[tuple],
                   guards: list[tuple], guard_text: list[str],
                   effects: list[_Effect], calls: list[_Call],
@@ -2310,12 +2416,19 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             ordered.append(effect)
             return True
     if _ASSEMBLY_RE.match(stmt):
-        if (_ASSEMBLY_REVERT_RE.search(stmt)
-                and not _ASSEMBLY_STATEFUL_RE.search(stmt)):
+        block = _asm_block_body(stmt)
+        if block is not None and _asm_is_pure_revert(block):
             effect = _Effect("revert", "", None, ("num", 1), condition)
             effects.append(effect)
             ordered.append(effect)
             return True
+        if block is not None and _ASSEMBLY_STATEFUL_RE.search(block) is None:
+            # Only the two recognised, state-free shapes are modelled: a read of
+            # an address the caller appended to calldata, and a save/restore of
+            # the free-memory pointer. Anything else stays unmodelled.
+            if _model_asm_block(block, condition, effects, ordered, unmodelled,
+                                opaques, state_names):
+                return False
         unmodelled.append(stmt)
         return False
     if stmt == "return" or stmt.startswith("return "):
@@ -2794,9 +2907,13 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     m = _TUPLE_LOWLEVEL_CALL_RE.match(stmt)
     if m:
         # ``(bool ok, )`` declares a type with the name; the model needs the name.
-        targets = tuple(target.split()[-1]
-                        for target in _split_args(m.group("targets"))
-                        if target and target != "_")
+        pairs = [part for part in _split_args(m.group("targets"))
+                 if part and part.strip() not in ("_", "")]
+        targets = tuple(part.split()[-1] for part in pairs)
+        target_types = tuple(
+            part.strip().rsplit(None, 1)[0]
+            if len(part.strip().split()) > 1 else ""
+            for part in pairs)
         receiver, receiver_expr = _receiver_parts(m.group("receiver"))
         if not receiver and receiver_expr is None:
             unmodelled.append(stmt)
@@ -2810,9 +2927,17 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         except ValueError:
             unmodelled.append(stmt)
             return False
+        # A low-level call the model cannot link returns values the callee
+        # chose: each target is a bounded declared input, so a guard that reads
+        # them (``if (!success || data.length < 32)``) stays reachable.
+        fallbacks: tuple[tuple, ...] = ()
+        if opaques is not None:
+            fallbacks = tuple(
+                _opaque_assignment(target, opaques, typ) if target else ()
+                for target, typ in zip(targets, target_types))
         call = _Call(receiver, m.group("op"), args, condition,
                      assign_targets=targets, value=value,
-                     receiver_expr=receiver_expr)
+                     assign_fallbacks=fallbacks, receiver_expr=receiver_expr)
         if local_types is not None:
             for target in targets:
                 if state_names is None or target not in state_names:
@@ -2844,7 +2969,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             unmodelled.append(stmt)
             return False
         fallbacks: tuple[tuple, ...] = ()
-        if receiver == "" and opaques is not None:
+        if opaques is not None:
             fallbacks = tuple(
                 _opaque_assignment(target, opaques, typ) if target else ()
                 for target, typ in zip(targets, target_types))
@@ -3159,6 +3284,10 @@ def _opaque_domain(typ: str) -> list[Any]:
             if match.group(1):
                 return [0, 1, 2 ** width - 1]
             return [-2 ** (width - 1), 0, 2 ** (width - 1) - 1]
+    if head in ("bytes", "string") or re.fullmatch(r"bytes\d+", head):
+        # A callee's return data is unknown: the model explores an empty return
+        # and a full 32-byte word, so ``data.length`` guards are both reachable.
+        return [b"", bytes(32)]
     return [0, 1, 10 ** 18]
 
 
@@ -5183,6 +5312,22 @@ def interpret(func: FunctionSurface, owner_var: str,
         if problems:
             unmodelled.extend(problems)
 
+    # A named return variable is in scope for the whole body, and Solidity
+    # zero-initialises it. Without it the body cannot read the value it fills
+    # (Euler's ``loadAssetCache`` passes its ``assetCache`` to a helper).
+    for decl in func.returns:
+        parts = decl.split()
+        if len(parts) < 2:
+            continue
+        local_types.setdefault(parts[-1], decl)
+    # A ``storage`` local is an alias for a state slot, not a value struct: if
+    # it did not resolve to the seeded mapping there is nowhere to write, and
+    # inventing a fresh one would report a write the state never took.
+    local_structs = tuple(
+        name for name, decl in local_types.items()
+        if decl and decl.split()[0] in (structs or {})
+        and "storage" not in decl.split())
+
     return OpModel(
         name=func.name,
         params=params,
@@ -5205,6 +5350,7 @@ def interpret(func: FunctionSurface, owner_var: str,
         opaques=tuple(opaques),
         opaque_domains=tuple(opaques.items()),
         locals=tuple(local_types),
+        local_structs=local_structs,
         bounded_params=bounded,
     )
 
@@ -5297,6 +5443,21 @@ def apply_seed(state: dict, seed: dict) -> None:
             state[key] = copy.deepcopy(value)
 
 
+def _restore_in_place(target: dict, snapshot: dict) -> None:
+    """Roll ``target`` back to ``snapshot``, keeping the identity of every
+    mapping present in both, so a storage pointer bound before the rollback
+    still aliases the state it was bound to."""
+    for key in list(target):
+        if key not in snapshot:
+            del target[key]
+    for key, value in snapshot.items():
+        current = target.get(key)
+        if isinstance(current, dict) and isinstance(value, dict):
+            _restore_in_place(current, value)
+        else:
+            target[key] = copy.deepcopy(value)
+
+
 class SynthesizedTarget(Target, PureState):
     """A Target whose operations are a contract's own external functions."""
 
@@ -5315,6 +5476,9 @@ class SynthesizedTarget(Target, PureState):
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
+        #: Why the last attempted operation could not apply, innermost first.
+        #: The clean-search report names it instead of a generic refusal.
+        self.last_failure: Optional[str] = None
         #: Internal/private helpers, resolvable as inlined calls but never
         #: offered to the certifier as operations of their own.
         self._helpers = {m.name: m for m in helpers}
@@ -5535,7 +5699,8 @@ class SynthesizedTarget(Target, PureState):
                       params: dict[str, Any], *,
                       on_call: Optional[Any] = None,
                       on_view: Optional[Any] = None,
-                      _stack: Optional[set[str]] = None) -> bool:
+                      _stack: Optional[set[str]] = None,
+                      frame_out: Optional[dict] = None) -> bool:
         """Apply guards and source-ordered effects, delegating calls.
 
         ``on_call(call, caller_state)`` handles an external call; an internal
@@ -5563,15 +5728,20 @@ class SynthesizedTarget(Target, PureState):
         snapshot = copy.deepcopy(state)
 
         def fail() -> bool:
-            state.clear()
-            state.update(snapshot)
+            # Restore in place. Replacing the whole mapping would orphan every
+            # storage pointer a helper already returned (Euler binds
+            # ``assetStorage`` once and writes through it), so a rolled-back
+            # helper would silently redirect later writes into a dead copy.
+            _restore_in_place(state, snapshot)
             return False
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
                "all_helpers": self._callables, "target": self,
                "on_view": on_view, "wrap": self._wrap, "legacy": self._wrap,
                # Declared locals live in the frame: a call's return assigned to
                # one must not be written to the contract's state.
-               "locals": {name: 0 for name in model.locals},
+               "locals": {name: ({} if name in model.local_structs else 0)
+                          for name in model.locals},
+               "struct_locals": frozenset(model.local_structs),
                # The frame's bindings, so a call handler can resolve a receiver
                # that is a parameter (`_pay(address to)` calls `to`).
                "params": params}
@@ -5589,8 +5759,12 @@ class SynthesizedTarget(Target, PureState):
                     passed = bool(_eval(guard, state, actor, params, ctx))
                     self._record_guard(model.name, guard_index, passed)
                     if not passed:
+                        self.last_failure = (
+                            f"{model.name}: guard {guard_index} refused")
                         return fail()
-                except (ValueError, TypeError, KeyError):
+                except (ValueError, TypeError, KeyError) as exc:
+                    self.last_failure = (
+                        f"{model.name}: guard {guard_index} raised {exc!r}")
                     return fail()
             candidate = state
             items = model.ordered or (tuple(model.effects) + tuple(model.calls))
@@ -5623,6 +5797,10 @@ class SynthesizedTarget(Target, PureState):
                     if item.receiver in ("", "super"):
                         if not self._apply_internal(candidate, item, actor, params,
                                                     ctx, on_call, on_view, stack):
+                            if self.last_failure is None:
+                                self.last_failure = (
+                                    f"{model.name}: step {index} call {item.op} "
+                                    "could not be modelled")
                             return fail()
                     elif on_call is not None:
                         result = on_call(item, candidate, ctx)
@@ -5695,6 +5873,20 @@ class SynthesizedTarget(Target, PureState):
                         # An unlinked getter's return is a bounded input.
                         ctx.setdefault("locals", {})[item.assign_to] = _eval(
                             item.assign_fallback, candidate, actor, params, ctx)
+                    elif item.assign_fallbacks:
+                        # An unlinked call's tuple result is a bounded input per
+                        # target: ``(bool ok, bytes memory data) = t.staticcall``
+                        # binds both, so the guard that reads them stays reachable.
+                        locals_ = ctx.setdefault("locals", {})
+                        try:
+                            values = tuple(
+                                _eval(fb, candidate, actor, params, ctx) if fb else 0
+                                for fb in item.assign_fallbacks)
+                        except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                            return fail()
+                        for target, value in zip(item.assign_targets, values):
+                            if target:
+                                locals_[target] = value
                     elif item.require_return:
                         # An external call with no link is unmodelled: never
                         # treat an unknown outcome as success.
@@ -5710,10 +5902,20 @@ class SynthesizedTarget(Target, PureState):
                     if item.kind == "halt":
                         break
                     if item.kind == "revert":
+                        self.last_failure = f"{model.name}: step {index} reverts"
                         return fail()
                     self._apply(candidate, item, actor, params, ctx)
-                except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+                    self.last_failure = (
+                        f"{model.name}: step {index} "
+                        f"{getattr(item, 'kind', '')} {getattr(item, 'target', '')} "
+                        f"raised {exc!r}")
                     return fail()
+            if frame_out is not None:
+                # The callee's final locals hold its return variables; without
+                # them a helper that returns a local (Euler's ``dirty``) has no
+                # value the caller can read.
+                frame_out.update(ctx.get("locals") or {})
             return True
         finally:
             stack.discard(model.name)
@@ -5803,10 +6005,11 @@ class SynthesizedTarget(Target, PureState):
                     bound[plain] = params[key]
         if "__reenter__" in params:
             bound["__reenter__"] = params["__reenter__"]
+        frame: dict = {}
         if model.effects or model.calls:
             if not self.apply_ordered(state, model, actor, bound,
                                       on_call=on_call, on_view=on_view,
-                                      _stack=stack):
+                                      _stack=stack, frame_out=frame):
                 # A view/pure helper cannot change state; if it cannot run,
                 # its return is a bounded input, never an assumed success.
                 if model.mutability not in ("view", "pure", "constant"):
@@ -5832,7 +6035,8 @@ class SynthesizedTarget(Target, PureState):
                 # A helper's returns are evaluated in its own frame: the
                 # caller's zero-initialised locals must not shadow them.
                 values = _eval_function_values(
-                    model, state, actor, bound, {**ctx, "locals": {}})
+                    model, state, actor, {**bound, **frame},
+                    {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 if not call.assign_fallbacks:
                     return False
@@ -5857,7 +6061,8 @@ class SynthesizedTarget(Target, PureState):
         if call.assign_to:
             try:
                 value = _eval_function(
-                    model, state, actor, bound, {**ctx, "locals": {}})
+                    model, state, actor, {**bound, **frame},
+                    {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 if call.assign_fallback is None:
                     return False
@@ -5872,7 +6077,8 @@ class SynthesizedTarget(Target, PureState):
         elif call.assign_lvalue is not None:
             try:
                 value = _eval_function(
-                    model, state, actor, bound, {**ctx, "locals": {}})
+                    model, state, actor, {**bound, **frame},
+                    {**ctx, "locals": {}})
                 self._write_lvalue(state, call.assign_lvalue, value, actor, bound, ctx)
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 return False
@@ -6172,11 +6378,22 @@ class SynthesizedTarget(Target, PureState):
         if effect.local or effect.target in locals_:
             root = locals_.get(effect.target)
             if not isinstance(root, dict):
+                if effect.target not in ctx.get("struct_locals", ()):
+                    # A storage pointer that did not resolve to a mapping (an
+                    # opaque the model could not bind) has nowhere to write.
+                    # Inventing a fresh mapping would report the write applied
+                    # while the state never moved -- a false clean.
+                    raise ValueError(
+                        f"storage alias {effect.target!r} did not resolve to a "
+                        "mapping")
                 root = {}
                 locals_[effect.target] = root
         else:
             root = state.get(effect.target)
             if not isinstance(root, dict):
+                if effect.target in state:
+                    raise ValueError(
+                        f"{effect.target!r} holds a value, not a mapping")
                 root = {}
                 state[effect.target] = root
         container = root
@@ -6894,6 +7111,10 @@ def _resolve_inheritance(contract: ContractSurface,
         return contract
     functions: dict[str, FunctionSurface] = {}
     state_types: dict[str, str] = {}
+    # An inherited ``constant`` keeps its declared initialiser. Dropping it left
+    # the slot at zero, so ``RESERVE_FEE_SCALE * INTERNAL_DEBT_PRECISION``
+    # became a division by zero and every fee computation read as an abort.
+    state_inits: dict[str, str] = {}
     modifiers: list[str] = []
     structs: dict[str, tuple[tuple[str, str], ...]] = {}
     events: list[str] = []
@@ -6910,6 +7131,8 @@ def _resolve_inheritance(contract: ContractSurface,
             state_types.setdefault(var, typ)
         for var in base.state_vars:
             state_types.setdefault(var, "uint256")
+        for var, text in (base.state_inits or ()):
+            state_inits.setdefault(var, text)
         for mod in base.modifiers_defined:
             if mod not in modifiers:
                 modifiers.append(mod)
@@ -6928,6 +7151,8 @@ def _resolve_inheritance(contract: ContractSurface,
         state_types[var] = typ
     for var in contract.state_vars:
         state_types.setdefault(var, "uint256")
+    for var, text in (contract.state_inits or ()):
+        state_inits[var] = text
     for mod in contract.modifiers_defined:
         if mod not in modifiers:
             modifiers.append(mod)
@@ -6946,6 +7171,7 @@ def _resolve_inheritance(contract: ContractSurface,
         functions=tuple(functions.values()),
         state_vars=tuple(var for var, _typ in merged_types),
         state_types=merged_types,
+        state_inits=tuple(state_inits.items()),
         modifiers_defined=tuple(modifiers),
         structs=tuple(structs.items()),
         events=tuple(events),
@@ -7588,6 +7814,61 @@ def _condition_calls(node) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _lift_unmodelled_helper_calls(models: tuple[OpModel, ...]) -> None:
+    """A pure helper the model cannot read becomes a declared input.
+
+    ``rpow`` (fixed-point exponentiation in assembly) has no interpreted body,
+    so an operation that multiplies by it would otherwise abort on an unknown
+    function. The certifier explores the return instead. The walk closes over
+    the call graph: a modelled helper that calls an unreadable one hands the
+    input up to whoever calls it.
+    """
+    by_name = {model.name: model for model in models}
+    changed = True
+    while changed:
+        changed = False
+        for model in models:
+            seen = set(model.opaques)
+            wanted: list[str] = []
+            for node in _model_nodes(model):
+                if isinstance(node, tuple) and node[:1] == ("call",):
+                    callee = by_name.get(node[1])
+                    if callee is not None and not callee.modelled:
+                        wanted.append(f"__opaque_value_{node[1]}")
+            for key in wanted:
+                if key in seen:
+                    continue
+                seen.add(key)
+                domain = (0, 1, 10 ** 18)
+                model.opaques = model.opaques + (key,)
+                model.opaque_domains = model.opaque_domains + ((key, domain),)
+                changed = True
+
+
+def _model_nodes(model: "OpModel"):
+    """Every expression node an operation reads, for a structural walk."""
+    def walk(node):
+        yield node
+        if isinstance(node, tuple):
+            for part in node[1:]:
+                yield from walk(part)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                yield from walk(item)
+
+    for guard in model.guards:
+        yield from walk(guard)
+    for effect in model.effects:
+        for field in (effect.value, effect.condition, effect.index,
+                      effect.index2, effect.index3, effect.path):
+            yield from walk(field)
+    for call in model.calls:
+        for field in (call.args, call.condition, call.assign_fallbacks):
+            yield from walk(field)
+    for expr in model.return_exprs:
+        yield from walk(expr)
+
+
 def _lift_condition_opaques(models: tuple[OpModel, ...]) -> None:
     """A helper's condition opaques become the caller's declared inputs.
 
@@ -8175,6 +8456,7 @@ def synthesize(contract: ContractSurface, *,
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
+    _lift_unmodelled_helper_calls(tuple(models) + tuple(helpers))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
                                helpers=tuple(helpers),

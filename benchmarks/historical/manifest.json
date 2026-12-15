@@ -63,7 +63,12 @@
               }
             },
             "totalBalances": 100,
-            "reserveBalance": 0
+            "reserveBalance": 0,
+            "totalBorrows": 0,
+            "interestAccumulator": 1000000000000000000000000000,
+            "lastInterestAccumulatorUpdate": 0,
+            "interestRate": 0,
+            "underlyingDecimalsScaler": 1
           },
           "victim": {
             "underlying": "victim",
@@ -73,7 +78,12 @@
               }
             },
             "totalBalances": 100,
-            "reserveBalance": 0
+            "reserveBalance": 0,
+            "totalBorrows": 0,
+            "interestAccumulator": 1000000000000000000000000000,
+            "lastInterestAccumulatorUpdate": 0,
+            "interestRate": 0,
+            "underlyingDecimalsScaler": 1
           },
           "admin": {
             "underlying": "victim",
@@ -83,7 +93,12 @@
               }
             },
             "totalBalances": 100,
-            "reserveBalance": 0
+            "reserveBalance": 0,
+            "totalBorrows": 0,
+            "interestAccumulator": 1000000000000000000000000000,
+            "lastInterestAccumulatorUpdate": 0,
+            "interestRate": 0,
+            "underlyingDecimalsScaler": 1
           }
         },
         "accountLookup": {
@@ -108,8 +123,8 @@
       },
       "invariant": {
         "id": "euler-solvency",
-        "balances": "assetStorage.users",
-        "supply": "assetStorage.totalBalances"
+        "balances": "eTokenLookup.attacker.users",
+        "supply": "eTokenLookup.attacker.totalBalances"
       },
       "control_patch": [
         {
