@@ -4318,6 +4318,39 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
     """
     changed = False
     for _ in range(MAX_LOOPS_PER_FUNCTION):
+        dofound = _find_do_while(body)
+        if dofound is not None:
+            start, end, cond, inner = dofound
+            variable = _WHILE_VAR_RE.search(f"while ({cond})")
+            if variable is None:
+                break
+            var = variable.group(1)
+            inner = _strip_increment(inner, var)
+            # ``do { BODY } while (cond)`` runs BODY once, then BODY again while
+            # ``cond`` holds. The first pass is unconditional; each later pass is
+            # guarded by ``cond`` evaluated at that iteration's index.
+            first = _rewrite_continue(_subst_loop_var(inner.strip(), var, 0))
+            if first is None:
+                return body, changed
+            iterations = [first]
+            for k in range(1, MAX_UNROLL):
+                chunk = _rewrite_continue(_subst_loop_var(inner.strip(), var, k))
+                if chunk is None:
+                    return body, changed
+                guard = _subst_loop_var(cond, var, k)
+                iterations.append(f"if ({guard}) {{ {chunk} }}")
+            bound_text = _loop_bound(cond)
+            if (notes is not None
+                    and (bound_text is None
+                         or not re.fullmatch(r"\d+", bound_text)
+                         or int(bound_text) > MAX_UNROLL)):
+                notes.append(
+                    f"do/while condition `{cond}` is unrolled to at most "
+                    f"{MAX_UNROLL} iterations: a longer loop is "
+                    "under-approximated, not proved")
+            body = body[:start] + " ".join(iterations) + body[end:]
+            changed = True
+            continue
         found = _find_loop(body)
         if found is None:
             break
@@ -4438,6 +4471,51 @@ def _find_loop(body: str) -> Optional[tuple[int, int, str, str, str]]:
         return None
     return (match.start(), close_brace + 1,
             body[match.end():close], body[open_at + 1:close_brace], match.group(1))
+
+
+def _find_do_while(body: str) -> Optional[tuple[int, int, str, str]]:
+    """The first ``do { ... } while (cond);`` as ``(start, end, cond, inner)``.
+
+    A ``do``/``while`` runs its body at least once *before* the condition, so
+    ``_find_loop`` (which wants ``while (...) { ... }``) never matches it and the
+    whole loop stayed unmodelled. The body-first shape is recovered here.
+    """
+    match = re.search(r"\bdo\s*\{", body)
+    if match is None:
+        return None
+    open_at = match.end() - 1
+    depth, close_brace = 0, -1
+    for i in range(open_at, len(body)):
+        if body[i] == "{":
+            depth += 1
+        elif body[i] == "}":
+            depth -= 1
+            if depth == 0:
+                close_brace = i
+                break
+    if close_brace < 0:
+        return None
+    tail = re.match(r"\s*while\s*\(", body[close_brace + 1:])
+    if tail is None:
+        return None
+    cond_open = close_brace + 1 + tail.end() - 1
+    depth, cond_close = 0, -1
+    for i in range(cond_open, len(body)):
+        if body[i] == "(":
+            depth += 1
+        elif body[i] == ")":
+            depth -= 1
+            if depth == 0:
+                cond_close = i
+                break
+    if cond_close < 0:
+        return None
+    end = cond_close + 1
+    semi = re.match(r"\s*;", body[end:])
+    if semi is not None:
+        end += semi.end()
+    return (match.start(), end, body[cond_open + 1:cond_close],
+            body[open_at + 1:close_brace])
 
 
 _EXTENSION_CALL_RE = re.compile(

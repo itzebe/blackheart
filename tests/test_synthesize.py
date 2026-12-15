@@ -2232,6 +2232,32 @@ def test_a_ternary_of_struct_literals_assigned_to_state_is_modelled():
     assert state["users"]["attacker"] == {"bal": 3, "debt": 4, "active": 0}
 
 
+DO_WHILE_LOOP = """
+pragma solidity 0.8.20;
+contract DoWhile {
+    uint256 public total;
+    function count(uint256 n) external {
+        uint256 i = 0;
+        do { total += 1; i++; } while (i < n);
+    }
+}
+"""
+
+
+def test_a_do_while_loop_runs_at_least_once_then_while_the_condition_holds():
+    # ``do { BODY } while (cond)`` runs BODY before the condition, so a body-first
+    # loop was never unrolled. It must run once at n=0 and n times at n>0.
+    target, report = synthesize(_contract(DO_WHILE_LOOP))
+    assert "count" in report.modelled_ops
+    assert not report.unmodelled_statements
+    state = target.reset()
+    assert target.step(state, "count", "attacker", {"n": 3})
+    assert state["total"] == 3
+    state = target.reset()
+    assert target.step(state, "count", "attacker", {"n": 0})
+    assert state["total"] == 1
+
+
 def test_an_assembly_block_that_only_reverts_moves_no_state():
     src = """
 pragma solidity 0.8.20;
