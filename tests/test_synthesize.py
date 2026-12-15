@@ -1876,6 +1876,49 @@ def test_a_library_call_resolves_to_its_merged_helper():
     assert state["x"] == 20
 
 
+def test_an_effect_free_library_helper_does_not_refuse_its_caller():
+    """A ``pure`` helper written in assembly is a value, not a hole.
+
+    The bit-packing helper every fee setter calls is ``internal pure`` with an
+    ``assembly`` body. The body scan cannot follow assembly and reported it as
+    writing state, so the helper was a gap and every caller of it was refused --
+    24 operations lost to one ``decodeUint``. A ``pure`` declaration is the
+    compiler's own guarantee that the body changes no state, so the helper is
+    effect-free and its *return value* is the only thing the model cannot know:
+    a bounded opaque input, never an assumed constant.
+    """
+    src = """
+pragma solidity 0.8.20;
+library BitLib {
+    function decodeUint(bytes32 word, uint256 offset, uint256 length)
+        internal pure returns (uint256 result) {
+        assembly { result := and(shr(offset, word), sub(shl(length, 1), 1)) }
+    }
+}
+contract Fees {
+    using BitLib for bytes32;
+    bytes32 private _miscData;
+    uint256 public ratio;
+    function setRatio(uint256 newRatio) external {
+        _updateMiscData(newRatio, 0, 30);
+        ratio = newRatio;
+    }
+    function _updateMiscData(uint256 newValue, uint256 offset, uint256 length)
+        private returns (uint256 oldValue) {
+        oldValue = _miscData.decodeUint(offset, length);
+        _miscData = bytes32(newValue);
+    }
+}
+"""
+    surfaces = {surface.name: surface for surface in _contracts(src, "Fees.sol")}
+    target, report = synthesize(surfaces["Fees"], registry=surfaces)
+    assert "setRatio" in report.modelled_ops
+    assert not [op for op in report.unmodelled_ops if op.startswith("setRatio")]
+    state = target.reset()
+    assert target.step(state, "setRatio", "attacker", {"newRatio": 7})
+    assert state["ratio"] == 7
+
+
 def test_a_library_qualified_name_inside_a_string_is_not_rewritten():
     src = LIBRARY_MATH.replace(
         "function g() external { x = Math.sqrt(a); }",

@@ -6343,7 +6343,14 @@ class SynthesizedTarget(Target, PureState):
         if model is None or not model.modelled:
             if call.op in self._hooks:
                 return True
-            if call.op in self._no_effect:
+            # An effect-free helper applies no change. Its *return value* is
+            # still a value the caller may use, so the no-op short-circuit only
+            # applies when nothing is bound from the call: a
+            # ``(address who,) = helper()`` must reach the opaque binding below,
+            # or the local it names is never set and every effect using it fails.
+            if (call.op in self._no_effect
+                    and not call.assign_fallbacks
+                    and call.assign_fallback is None):
                 return True
             # An unmodelled helper with no state effects is a pure unknown:
             # its return values are bounded inputs, never assumed constants.
@@ -8880,13 +8887,28 @@ def synthesize(contract: ContractSurface, *,
     public_names = frozenset(
         f.name for f in contract.functions
         if f.externally_callable and not f.declaration_only)
+    by_name = {g.name: g for g in helper_funcs}
+    # A ``pure`` declaration is the compiler's own guarantee that the body reads
+    # and writes no state -- including one written in ``assembly``, which the body
+    # scan cannot follow and therefore refuses pessimistically. Such a helper is
+    # effect-free: no change at the call point, and its return value is a bounded
+    # opaque input, never an assumed constant. It is computed before the fixpoint
+    # so a caller's ``x = decodeUint(...)`` resolves in the first pass instead of
+    # being refused by a marker that was written when the helper looked dirty.
+    # A ``view`` helper is left alone -- it reads state, so a condition on it
+    # stays a fork the search must explore.
+    no_effect = frozenset(
+        f.name for f in helper_funcs
+        if f.mutability == "pure"
+        or (not _body_writes_state(f.body, by_name)
+            and not re.search(r"\brevert\b", _strip_comments(f.body))))
     for _ in range(len(helper_funcs) + 1):
         helpers = [_documented_call_helper(interpret(
                        f, owner_var, internal_names,
                        structs_index, state_names, events,
                        bare_call_names={n: callee_params[n]
                                         for n in internal_names | hooks
-                                        | public_names},
+                                        | public_names | no_effect},
                        modifier_bodies=modifier_bodies,
                        modifier_params=modifier_param_map,
                        loop_notes=loop_notes))
@@ -8895,11 +8917,6 @@ def synthesize(contract: ContractSurface, *,
         if names == internal_names:
             break
         internal_names = names
-    by_name = {g.name: g for g in helper_funcs}
-    no_effect = frozenset(
-        f.name for f in helper_funcs
-        if not _body_writes_state(f.body, by_name)
-        and not re.search(r"\brevert\b", _strip_comments(f.body)))
     internal_names = internal_names | no_effect
     # A public function may call another public function of the same contract
     # (``vote`` -> ``unVote``). The callee is an operation, not a helper, so it

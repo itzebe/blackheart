@@ -408,9 +408,13 @@ def _coverage_for_contract(
     # overload keeps its own body, while a call site is read here from the
     # original source, where the name is still bare. Both spellings resolve to
     # the same helper, or every overloaded helper read as a gap.
+    # An *effect-free* helper (a ``pure`` library written in assembly) applies no
+    # state change at all, so it too is resolved: its return value is a bounded
+    # opaque input, and the caller is not a gap.
+    no_effect = getattr(target, "_no_effect", frozenset())
     resolved_helpers: set[str] = set()
     for name, model in helpers.items():
-        if not getattr(model, "modelled", False):
+        if not getattr(model, "modelled", False) and name not in no_effect:
             continue
         resolved_helpers.add(name)
         if name not in helper_surfaces:
