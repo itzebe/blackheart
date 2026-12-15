@@ -2948,7 +2948,7 @@
         "reentrancy"
       ],
       "value_class": "high",
-      "notes": "Verified 2026-12-15 from the official docs page (HTML and its LLM-friendly .md). Contract families named for research focus; the policy itself states scope qualitatively. Repositories and deployment inventory verified the same day."
+      "notes": "Verified 2026-12-15 from the official docs page (HTML and its LLM-friendly .md). Contract families named for research focus; the policy itself states scope qualitatively. Repositories and deployment inventory verified the same day. Pass 1 (2026-12-15) on crvUSD @ 7ac1752: 94 .vy files, 16.1k production lines. scan_tree: 260 leads -- 123 vy-timestamp-dependence, 92 vy-missing-nonreentrant, 27 vy-raw-call, 3 vy-create-forwarder, and every high-signal rule fired only on the two Solidity files in price_oracles/v2 (ChainlinkEMA.sol, WstGBPFxOracle.sol). Both were read in full and found sound: ChainlinkEMA stops a lookback at a phase boundary (round 1 of the phase), re-reads decimals only on a phase change, bounds the walk at MAX_LOOKBACK and takes rounds only from Chainlink, so a permissionless price_w() cannot move it; WstGBPFxOracle caps growth at 0.25%/day over at most 7 days, resets the anchor only to the capped rate, serves the cached rate while the issuer's NAV is paused, and any under-report is clearable by a permissionless price_w(). ingest/model-gaps: 192 of 241 functions modelled, 25 unmodelled statements in 4 constructs (struct-literal-write 9, unbounded-loop 7, other 5, return-of-unresolved-call 4). No finding. Unread: controller.vy (1598), AMM.vy (1691), lending/Vault.vy (641), stabilizer/PegKeeperV2.vy (447)."
     },
     {
       "slug": "flexa",
