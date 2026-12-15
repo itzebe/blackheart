@@ -590,7 +590,7 @@
         "mapper"
       ],
       "value_class": "high",
-      "notes": "Bridge contract addresses are supplied by deployment environment variables, not committed; no verified address inventory recorded."
+      "notes": "Bridge contract addresses are supplied by deployment environment variables, not committed; no verified address inventory recorded.\n\n2026-12-15 (fork-proven, live-exploitability disproven): Bridge._validateECDSA does not bind originTokenAddress or mapId, so two deposit mappings sharing (originChainId,targetChainId,targetTokenAddress) accept the same signature. Proven on a mainnet fork with the real contracts and real WBTC/USDT (Collision.t.sol: a signature for a WBTC deposit was accepted for a USDT deposit; replay of the same hash still blocked). LIVE: Bridge 0x94C9d55F064980ED1faf0ABB42f3548700619039, Mapper 0x81250edf514CB5918dc57858010dfC67b5125770 on Ethereum (mapCounter 6) and Whitechain 1875 (mapCounter 8); every (chains,targetToken) triple is unique on both sides, so no colliding pair exists and the gap is LATENT, not payable. Payout is relayer-gated (receiveTokens onlyRole(RELAYER_ROLE)); the deposit side moves only the user's own funds. Defence-in-depth / Low: a future mapping to an already-mapped target token would make it exploitable."
     },
     {
       "slug": "ticko",
@@ -760,7 +760,7 @@
         "signature"
       ],
       "value_class": "high",
-      "notes": "Policy verified 2026-12-13 (docs.across.to). Read-only pass on across-protocol/contracts @ de7476c. After the model fixes (multi-line bases, struct-typed inputs, parenthesised ternaries, struct-literal side effects) SpokePool coverage is 40/56 reachable functions (was 29/56) and the whole fill path is modelled and searched: fillRelay, fillRelayWithUpdatedDeposit, executeSlowRelayLeaf, deposit, fillV3Relay, claimRelayerRefund, speedUpV3Deposit. No witness; the pipeline reports INCOMPLETE MODEL COVERAGE, never clean. Remaining SpokePool gaps are admin-only entry points, multicall/tryMulticall (delegatecall), and the V5 abi.decode paths. HubPool stays 23/42 because executeRootBundle delegatecalls into an admin-set adapter, which the model refuses to simulate by design."
+      "notes": "Policy verified 2026-12-13 (docs.across.to). Read-only pass on across-protocol/contracts @ de7476c. After the model fixes (multi-line bases, struct-typed inputs, parenthesised ternaries, struct-literal side effects) SpokePool coverage is 40/56 reachable functions (was 29/56) and the whole fill path is modelled and searched: fillRelay, fillRelayWithUpdatedDeposit, executeSlowRelayLeaf, deposit, fillV3Relay, claimRelayerRefund, speedUpV3Deposit. No witness; the pipeline reports INCOMPLETE MODEL COVERAGE, never clean. Remaining SpokePool gaps are admin-only entry points, multicall/tryMulticall (delegatecall), and the V5 abi.decode paths. HubPool stays 23/42 because executeRootBundle delegatecalls into an admin-set adapter, which the model refuses to simulate by design.\n\n2026-12-15 (source audit, candidate UNCONFIRMED): in contracts/periphery/mintburn/HyperCoreFlowExecutor.sol the signed quote field maxBpsToSponsor is enforced in _executeSimpleTransferFlow (l.516) and _fallbackHyperEVMFlow (l.910) but IGNORED in the swap path (_initiateSwapFlow l.630 / _calcAllowableAmtsSwapFlow l.1078 / _calcSwapFlowSendAmounts l.1113): isSponsored = maxBpsToSponsor > 0, and min=max=full feeless amount, so a 1% cap sponsors up to 100% of the shortfall, withdrawn from the donation box in finalizeSwapFlows (l.774). A maxBpsToSponsor=0 quote still draws up to maxUserSlippageBps from the donation box. Partial caps are real (tests use 100/250/500 bps). Exploit: a HyperCore trader fills the bot's resting limit order at its worst price (suggestedDiscountBps+feePpm), and the donation box reimburses the same discount again — protocol pays twice, repeatable, Medium. limitOrderOut is bot-supplied (trusted) and the rate is admin-bounded, so this is a contract inconsistency, not a proven drain; fix = thread maxBpsToSponsor into the swap-path amount calculation. Artifact: research/private/across-2026-12-15/FINDING_sponsorship_cap.md\n\nPoC (local, no funds): test/evm/foundry/local/SponsorshipCapPoC.t.sol PASSES — signed 1% cap -> swap path asks the donation box for 10x the cap (100e8 vs 10e8); maxBpsToSponsor=0 quote still asks 95e8. Artifact + test + output in research/private/across-2026-12-15/.\n\nEnd-to-end PoC (local, no funds): SponsorshipCapE2E.t.sol PASSES on the repo's HyperCore simulator — executeFlow (swap path) -> finalizeSwapFlows(10% shortfall) withdraws 100e8 of the final token from the donation box for a 1% (10e8) signed cap. Artifact + test + output in research/private/across-2026-12-15/.\n\nSubmission prepared 2026-12-15 (not sent): official policy captured (docs.across.to/introduction/bug-bounty, sha256 b80d4939...), known-issue screen NOVEL, deployment bound (HyperCoreFlowExecutor 0x4276... on HyperEVM chain 999 is byte-identical to commit 00eaf9a outside its immutables), independent review CONFIRM (groq/openai/gpt-oss-120b); bounty gate = A_SUBMISSION_READY / PAYABLE. Artifacts in research/private/across-2026-12-15/.\n\nRETRACTED 2026-12-15: the maxBpsToSponsor swap-path finding was DISPROVEN. The cap is enforced at initiation: estSlippagePpm (limit price deviation from 1:1 + extra fees) must be <= maxBpsToSponsor, else the flow falls back to a simple transfer (HyperCoreFlowExecutor.sol l.686-708). The limit order sits at spot*(1-discount-fee), so the worst fill leaves a shortfall <= the cap (1e8 spent against a 10e8 cap at 10 bps discount; a 1 bp cap never initialises a swap). The earlier '10x' PoC fed finalizeSwapFlows an impossible 90% fill. Gate: D_INVALID_OR_DISPROVEN. See research/private/across-2026-12-15/DISPROOF_sponsorship_cap.md.\n\nNEW FINDING 2026-12-15 (A_SUBMISSION_READY / PAYABLE, High): counterfactual deposit clones can be drained. CounterfactualDeposit.execute verifies the merkle proof and delegatecalls the implementation with no used-leaf check (deployed dispatcher 0x116e1f29...27C7 has 1 DELEGATECALL and 0 SSTORE/SLOAD), and CounterfactualDepositCCTP pays dp.executionFee from the clone's balance while the submitter chooses sd.amount. A submitter executes the same leaf repeatedly with a fresh signed quote for a small amount, taking the fee each time (PoC: 1000 USDC clone -> 900 USDC to the attacker, 90 USDC bridged). Deployed: v3 dispatcher 0x116e1f29...27C7 + CCTP impl 0xA45F9f1c...944b (srcPeriphery 0xc611D7c3...3555), v4 dispatcher 0xD4FdB093...71E2 + impl 0x26cc007E...10cD, chain 999. Source 00eaf9a byte-identical after immutables; independent review CONFIRM (groq/gpt-oss-120b); known-issue screen NOVEL. Artifacts: research/private/across-counterfactual-2026-12-15/. Fix: require amount == clone balance and/or a used-leaf flag.\n\nSUBMITTED 2026-12-15 to bugs@across.to (single evidence pack EVIDENCE_PACK_counterfactual_fee_drain.pdf, 9 pages). Gate A_SUBMISSION_READY/PAYABLE/High re-run from the record alone (known_issue_check NOVEL persisted); scoreboard event SUBMITTED recorded and the outcome ledger verifies (1 event, chain ok). Awaiting triage; retest on any fix; record ACCEPTED/PAID/REJECTED when known."
     },
     {
       "slug": "bnb",
@@ -1709,13 +1709,14 @@
       ],
       "eligibility": {
         "ai_agent_allowed": "unknown",
-        "participation_authorized": false,
-        "platform_participation_allowed": false,
+        "participation_authorized": true,
+        "platform_participation_allowed": true,
         "nigeria_eligible": "unknown",
         "kyc_required": "unknown",
         "notes": [
-          "HackenProof program; platform participation is excluded by the operator.",
-          "AI-agent permission not stated."
+          "HackenProof gate LIFTED by the operator on 2026-12-15 (directive: 'lift the gate and report'). Participation authorized for reporting the source-review finding.",
+          "AI-agent permission not stated.",
+          "Layer3 program page is Cloudflare/login-gated; exact submission fee / reputation threshold not verified (platform defaults: free submission, no point gate unless the program enables them)."
         ]
       },
       "restrictions": [
@@ -3005,6 +3006,187 @@
       ],
       "value_class": "high",
       "notes": "Verified 2026-12-15 from the official page. Rewards $500-$150,000 priced by severity and exploitability, with no fixed severity table. The old Ethereum contracts are explicitly out of scope."
+    },
+    {
+      "slug": "chainport",
+      "name": "ChainPort",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.chainport.io/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "Reward tiers, payout asset, eligibility, known issues and scope."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only.",
+          "Tiers: Low up to $100, Medium up to $500, High up to $2,000, Critical up to $5,000; severity follows the OWASP risk rating.",
+          "Payment method confirmed in policy: 'Stable tokens or an equivalent amount in PORTX tokens'; a pull request with a valid fix can raise the payout.",
+          "AI-agent participation is not addressed by the policy; it remains unknown, not permitted."
+        ]
+      },
+      "restrictions": [
+        "Scope: app.chainport.io and ChainPort.io including sub-domains and the related mainnet environment.",
+        "Out of scope: freshly deployed WIP test environments, third-party sites/apps not directly linked to a ChainPort exploit, physical attacks, game-theoretic issues, outdated/unpatched browsers, and issues that are not thoroughly investigated or cannot be reproduced.",
+        "The first reporter of a valid issue is rewarded; the team may reward the first few within 7-14 days of the initial report.",
+        "Report against current mainnet behaviour; issues already being fixed in the next version are excluded."
+      ],
+      "known_issues": [],
+      "focus": [
+        "bridge",
+        "locked-funds-release",
+        "access-control",
+        "upgradeability",
+        "front-end",
+        "api"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-15. Cross-chain bridge (wrapped-asset bridging on 25+ chains). The locked-fund release path is the first place to look, but the policy page publishes no repository or contract address.\n\n2026-12-15 research (operator-authorized, read-only): verified Ethereum bridge ChainportBridgeEth 0x931a22bb... and Validator 0x5C80AE9c...; proved a signature-padding replay in the release path (one signed withdrawal releases twice) with a local Foundry PoC on the verified sources. The deployed bridge holds 0 tokens and its signatureValidator is an EOA, the live vault implementation is closed-source, and the class is known (Trail of Bits 2023-02 fix review) and fixed in ChainportMainBridge via nonce tracking, so the finding is VALID_NOT_PAYABLE. Recorded as chainport-signature-padding-replay (UNCONFIRMED); no live funded deployment of this code was found.\n\n2026-12-15 follow-up (decisive): the api.chainport.io/api/meta snapshot in the docs lists 37 contracts on 29 chains; every Ethereum mainnet entry (0x5d3a13fb, 0x853c3555, 0x19836bf1, 0xd7908494) returns 0 bytes of code, the Polygon 74-function bridge (0xa15dd2dc) is 0 bytes, and the residual 'vaults' are EOAs holding dust (1.1 ETH, 18 USDT, 96 USDC, 140 USDC on Polygon). The current ABI exposes bridgeWithdraw with functionNameToNonce/amountsPerNonce, not releaseTokens, so the vulnerable function is not deployed anywhere. ChainPort is a dead protocol: no funded deployment of the bug exists, and the live API returns 500. C_VALID_NOT_PAYABLE stands."
+    },
+    {
+      "slug": "dex-cr",
+      "name": "Dex.CR",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://dex.cr/bounties",
+          "kind": "program",
+          "official": true,
+          "note": "Bounty tiers, in/out of scope, qualifying-report rules, submission and payout asset."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "false",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only.",
+          "Tiers: Critical/High $2,000-$8,000, Medium $100-$250, Low $30-$80 per finding.",
+          "Payment method confirmed in policy: 'BTC, XMR, ETH, stablecoins: any asset we support. No account or KYC required to get paid.' Paid once the fix ships.",
+          "First response within 48h; target fix time for critical issues 7 days.",
+          "AI-agent participation is not addressed by the policy; it remains unknown, not permitted."
+        ]
+      },
+      "restrictions": [
+        "In scope: dex.cr and all subdomains, swap creation and execution flows, public API endpoints and backend services, smart-contract interactions, payment processing and wallet-address validation.",
+        "Out of scope: social engineering/phishing, DoS/DDoS, physical security testing, third-party services or dependencies, issues requiring unlikely user interaction.",
+        "First valid report per unique vulnerability wins; duplicates do not qualify; no public disclosure before a fix ships; do not touch other users' swaps.",
+        "Reports by email with [BOUNTY] in the subject; PGP encryption offered for exploit details."
+      ],
+      "known_issues": [],
+      "focus": [
+        "smart-contract",
+        "api",
+        "payment-manipulation",
+        "wallet-address-validation",
+        "xss"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-15. Instant crypto exchange (web, public API and on-chain swaps); no public source repository is published, so a source review needs the operator to point at one. Payout asset is confirmed and needs no account or KYC.\n\n2026-12-15 research (operator-authorized, read-only): reviewed the public API and SPA - CORS is fixed-origin (not reflected), CSP/HSTS/XFO present, quote math consistent (fee + network fee), split installments sum to toAmount, validation rejects junk, no source maps. Created one PENDING_DEPOSIT swap (no funds sent) to inspect installments. No vulnerability found. Observations only: TO-side fromAmount is over-precise for BTC (19 dp), and a 1-sat quote and one swap GET timed out (availability not probed further - DoS is out of scope).\n\n2026-12-15 deeper review (read-only, no funds): 156 market rates verified against the ticker table (0 inconsistencies); every buy-side implied price is 0.25-1.5% ABOVE market (spread, no external arbitrage); quote validation rejects 0/negative/NaN/Infinity/comma amounts and non-exact symbols; create is a strict schema (unknown keys rejected: toAmount/feeBps/status/quotedRate/fromAmount/depositAddress) and validates payout/refund addresses per chain; deposit addresses are unique per swap and per chain (BTC bc1q, BCH cashaddr, LTC ltc1, XMR, ETH 0x); no swap listing endpoint and IDs are unguessable; side TO/FROM arithmetic reconciles exactly (gross - fee - networkFee). BSC (BNB, USDT_BEP20) and TRON (TRX, USDT_TRC20) create returns 500 while their quotes work, and SOL/TRON quotes return 503 - a provider outage, an availability defect, not attacker profit. Remaining untested surface is the funded lifecycle (underpayment crediting, PAID_LATE rate lock), which needs a real deposit.\n\n2026-12-15 (closes the last hypothesis, no deposit): the shipped SPA bundle (assets/index-CkR7CqQd.js) proves the crediting model. The server records metadata.observedDepositAmount and metadata.payoutRequotedAt; a short deposit is surfaced as a partial ('you're still X short — send the remainder to lock this quote'), waits for the remainder, and on expiry is refunded (refund reasons below_minimum / fee_exceeds_deposit / partial_unrefundable / no_refund_address / erc20_gas_not_recoverable); an overpayment is re-quoted upward. Swap statuses are PENDING_DEPOSIT / PENDING_SETTLEMENT / COMPLETED / EXPIRED / CANCELLED (PARTIAL/PAID_OVER/PAID_LATE are merchant-payment only). Crediting is receipt-based, not quote-based: the underpayment and PAID_LATE rate-lock hypotheses are DISPROVEN, and a funded 19.5-vs-20 test would prove nothing. Admin API (/api/admin/*) returns 401 without the session cookie; no client write endpoint exists for a swap."
+    },
+    {
+      "slug": "beyondmemory",
+      "name": "BeyondMemory",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://beyondmemory.io/security",
+          "kind": "program",
+          "official": true,
+          "note": "In/out of scope, rules of engagement, safe harbour and the severity table."
+        },
+        {
+          "url": "https://beyondmemory.io/.well-known/security.txt",
+          "kind": "security-policy",
+          "official": true,
+          "note": "RFC 9116 machine-readable policy; contact info@beyondmemory.io."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only.",
+          "Discretionary rewards, CVSS v3.1: up to $5,000 Critical (9.0-10.0), $2,000 High (7.0-8.9), $750 Medium (4.0-6.9), $250 Low (0.1-3.9).",
+          "Payment currency/method is NOT stated in the policy; confirm it with the program before starting any work.",
+          "AI-agent participation is not addressed by the policy; it remains unknown, not permitted."
+        ]
+      },
+      "restrictions": [
+        "In scope: only https://beyondmemory.io and https://www.beyondmemory.io (the public marketing website).",
+        "Out of scope: every other host/subdomain, the product, application, customer portal, APIs, staging/development/internal infrastructure, and all third-party providers (Web3Forms, hCaptcha, Cloudflare, email/DNS).",
+        "Out of scope: DoS/volumetric/brute-force testing; missing headers or cookie flags without a working exploit; clickjacking without a state-changing action; self-XSS; scanner output without manual validation and a PoC; email spoofing/SPF/DKIM/DMARC without impact; TLS cipher findings without an exploit; third-party CVE reports without an in-scope PoC (90-day grace after disclosure); version disclosure and tabnabbing.",
+        "Reports go by email to info@beyondmemory.io; on a static marketing site most reports are expected to be informational."
+      ],
+      "known_issues": [],
+      "focus": [
+        "xss",
+        "ssrf",
+        "rce",
+        "information-disclosure",
+        "open-redirect"
+      ],
+      "value_class": "medium",
+      "notes": "Verified 2026-12-15. Marketing-website-only disclosure program with discretionary rewards; no repository and no deployed contract. Payout currency is not published - confirm the method before starting.\n\n2026-12-15 research (operator-authorized, read-only): static Next.js marketing site; CSP is report-only, HSTS/XFO/nosniff/permissions-policy present, the form posts to api.web3forms.com behind hCaptcha; no source maps, no .env, no query reflection. No vulnerability found. The report-only CSP is informational only, and the program requires a PoC for any report."
+    },
+    {
+      "slug": "algonexus",
+      "name": "AlgoNexus",
+      "group": "C",
+      "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+      "platforms": [],
+      "policy_urls": [],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "No official bounty policy page was found; the tiers below come from an operator-supplied listing, not from the program.",
+          "Operator listing: Critical $2,000-$5,000, High $750-$2,000, Medium $200-$750, Low $50-$200; payment method NOT stated.",
+          "Probed algonexus.io/.xyz/.com/.org/.net/.finance/.gg and HackerOne, Immunefi, HackenProof, Code4rena, Cantina and Sherlock - no matching program."
+        ]
+      },
+      "restrictions": [
+        "No testing until an official policy is located and verified; nothing in this record is an authorization."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "low",
+      "notes": "Unverified 2026-12-15. Only an operator-supplied listing exists: no official page, no scope and no payment method. Bookmark only - do not hunt.\n\n2026-12-15: work cannot start - no official policy, scope or payment method exists; the operator listing alone is not an authorization source. Blocked until an official program page is found."
     }
   ]
 }

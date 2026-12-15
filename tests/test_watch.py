@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 52
+    assert len(targets) == 56
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -361,6 +361,22 @@ def test_packaged_registry_is_complete_and_independent():
     flexa = next(t for t in targets if t.slug == "flexa")
     assert flexa.contracts == ()
     assert any("no longer covered" in r for r in flexa.restrictions)
+    # Operator-supplied programs keep their payout facts, and an unverified
+    # listing is a named gap rather than an invented program.
+    dex_cr = next(t for t in targets if t.slug == "dex-cr")
+    assert dex_cr.program_status == "ACTIVE"
+    assert dex_cr.eligibility.kyc_required == "false"
+    assert any("No account or KYC" in n for n in dex_cr.eligibility.notes)
+    chainport = next(t for t in targets if t.slug == "chainport")
+    assert any("PORTX" in n for n in chainport.eligibility.notes)
+    beyondmemory = next(t for t in targets if t.slug == "beyondmemory")
+    assert {p.url for p in beyondmemory.policy_urls} >= {
+        "https://beyondmemory.io/security",
+        "https://beyondmemory.io/.well-known/security.txt",
+    }
+    algonexus = next(t for t in targets if t.slug == "algonexus")
+    assert algonexus.program_status == "NO_PUBLIC_PROGRAM_FOUND"
+    assert algonexus.policy_urls == () and algonexus.research_only
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):
