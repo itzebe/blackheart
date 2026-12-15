@@ -48,7 +48,7 @@ jobs:
             --workdir "$RUNNER_TEMP/ed" \
             --out "$RUNNER_TEMP/ed/out" $EXTRA
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: leads
