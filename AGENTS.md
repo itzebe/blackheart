@@ -556,6 +556,24 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `Comptroller` 44/46, tree 408/419 operations (97.4%), 11 unmodelled statements
   (from 36); Cream 2021 961/1110 (86.6%, 96.9% excluding the three proxy
   delegators). Acceptance bar: `tests/test_nested_loops_and_tuple_calls.py`.
+- **An array of contract references copied from state is modelled by its element type.**
+  `CToken[] memory assets = accountAssets[who]` is how every Compound fork writes
+  `exitMarket`/`getAssetsIn`; the local was refused because it is not `new T[](n)`, which
+  took the whole function down. It now binds at the model's `MAX_ARRAY` (an array in the
+  model never holds more, and the caller's list length is not in the source: a declared
+  over-approximation, like `new T[](n)` at that length), records the element type, and a
+  call on `assets[i]` resolves to the element's contract -- in the synthesiser *and* in
+  `infer_calls`, which used to see no call at all in an indexed receiver. The ledger marks
+  the edge `LINKED`, and a composed target reports `COMPLETE`. A **value** array (`uint[]`)
+  or a struct array is still refused, because modelling its elements as zeros would invent
+  values. Measured: Compound 2021 3 unmodelled statements and 192/262 functions (from 36
+  and 187). Acceptance bar: `tests/test_contract_array_local.py`.
+- **A remapping travels in `settings.remappings`, never on the solc command line.** solc
+  refuses a remapping in Standard JSON mode ("Import remappings are not accepted on the
+  command line in Standard JSON mode"), so passing it on both made every Foundry project
+  with a remapping look like a compiler failure and drop to the lexer. The remaining
+  blocker on a vendored tree is the remapping's *base path*, not the flag.
+
 - **A modelled operation fails closed.** Before an `OpModel` is accepted,
   `interpret` audits every identifier its effects, guards and call arguments
   read against the function's scope (params, locals, aliases, state names,
