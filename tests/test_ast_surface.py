@@ -323,3 +323,54 @@ def test_an_ast_modifier_invocation_carries_its_arguments_to_the_model():
     _target, report = synthesize(pool, registry={"Pool": pool})
     assert "deposit" in report.modelled_ops
     assert not report.unmodelled_statements
+
+
+def test_an_ast_named_return_parameter_keeps_its_name():
+    """``returns (uint256 amount)`` declares a local the body writes.
+
+    With the type alone the model had no local ``amount``, so the assignment that
+    fills it read an unknown identifier and the whole function was refused --
+    on the real f(x) pool that was every operation built on a struct-returning
+    helper. The surface must carry the declaration exactly as the lexer does.
+    """
+    ast = {"absolutePath": "Bank.sol", "nodeType": "SourceUnit",
+           "nodes": [{
+               "nodeType": "ContractDefinition", "name": "Bank",
+               "contractKind": "contract", "baseContracts": [],
+               "nodes": [{
+                   "nodeType": "FunctionDefinition", "name": "withdraw",
+                   "kind": "function", "visibility": "external",
+                   "stateMutability": "nonpayable",
+                   "src": _span("function ownerOf(address who)"),
+                   "parameters": {"parameters": [_param("amount", "uint256")]},
+                   "returnParameters": {"parameters": [_param("left", "uint256")]},
+                   "modifiers": [],
+                   "body": {"nodeType": "Block", "statements": []}}]}]}
+    surface = surfaces_from_ast(ast, [SOURCE], paths=["Bank.sol"])[0]
+    (func,) = surface.functions
+    assert func.returns == ("uint256 left",)
+
+
+def test_an_ast_struct_return_type_is_spelled_like_the_lexer():
+    """``struct Pool.Info`` is ``Info`` in the surface's vocabulary.
+
+    The struct index is keyed by the bare name, so a qualified spelling made
+    every literal of that type unreadable and the operation unmodelled.
+    """
+    ast = {"absolutePath": "Bank.sol", "nodeType": "SourceUnit",
+           "nodes": [{
+               "nodeType": "ContractDefinition", "name": "Bank",
+               "contractKind": "contract", "baseContracts": [],
+               "nodes": [{
+                   "nodeType": "FunctionDefinition", "name": "withdraw",
+                   "kind": "function", "visibility": "external",
+                   "stateMutability": "nonpayable",
+                   "src": _span("function ownerOf(address who)"),
+                   "parameters": {"parameters": [_param("amount", "uint256")]},
+                   "returnParameters": {"parameters": [
+                       _param("op", "struct Bank.Info")]},
+                   "modifiers": [],
+                   "body": {"nodeType": "Block", "statements": []}}]}]}
+    surface = surfaces_from_ast(ast, [SOURCE], paths=["Bank.sol"])[0]
+    (func,) = surface.functions
+    assert func.returns == ("Info op",)

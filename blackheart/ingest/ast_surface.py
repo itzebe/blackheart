@@ -96,6 +96,8 @@ def _line(text: str, src: Any) -> int:
 
 
 _CONTRACT_TYPE = re.compile(r"^(?:contract|interface|library)\s+(\w+)")
+#: ``struct Pool.Info`` / ``enum Kind`` -- the lexer spells both by the bare name.
+_USER_TYPE = re.compile(r"^(?:struct|enum)\s+(\w+)(?:\.(\w+))?$")
 _LOCATION_SUFFIX = re.compile(r"\s+(?:storage\s+(?:pointer|ref)|memory|calldata)$")
 
 
@@ -118,7 +120,14 @@ def _type_string(node: dict) -> str:
         return ""
     text = _LOCATION_SUFFIX.sub("", str(value))
     match = _CONTRACT_TYPE.match(text)
-    return match.group(1) if match else text
+    if match:
+        return match.group(1)
+    # ``struct Pool.Info`` is ``Info`` in the lexer's vocabulary; two front ends
+    # that spell a struct differently make the struct index miss every literal.
+    user = _USER_TYPE.match(text)
+    if user:
+        return user.group(2) or user.group(1)
+    return text
 
 
 def _param(node: dict) -> str:
@@ -191,7 +200,11 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
     params = tuple(_param(p) for p in (params_node.get("parameters") or [])
                    if isinstance(p, dict))
     returns_node = node.get("returnParameters") or {}
-    returns = tuple(_type_string(p) for p in (returns_node.get("parameters") or [])
+    # A named return parameter (``returns (uint256 amount)``) is a declared local
+    # the body writes, so the surface must carry its name exactly as the lexer
+    # does; with the type alone the implicit return read an identifier that does
+    # not exist and the whole function was refused.
+    returns = tuple(_param(p) for p in (returns_node.get("parameters") or [])
                     if isinstance(p, dict))
     visibility = str(node.get("visibility") or "public")
     raw = _slice(text, node.get("src")) or ""
