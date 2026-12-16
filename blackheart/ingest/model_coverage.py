@@ -1579,7 +1579,7 @@ def protocol_coverage(targets: dict[str, Any],
             receiver = str(item.get("receiver", ""))
             op = str(item.get("callee_op", ""))
             caller_surface = getattr(targets.get(caller), "contract", None)
-            fns = ()
+            fns: list = []
             if caller_surface is not None:
                 fns = [f for f in caller_surface.functions
                        if f.name == item.get("caller_op")]
