@@ -145,6 +145,28 @@ def cmd_tools_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tools_provision(args: argparse.Namespace) -> int:
+    from .toolchain.provision import apply_provision, plan_provision
+
+    plan = plan_provision(args.source)
+    result = apply_provision(plan, install=args.install)
+    if args.json:
+        print(json.dumps({"plan": plan.to_dict(), "result": result}, indent=2))
+    else:
+        print(f"provision {plan.status}: {plan.source}  languages={plan.languages}")
+        for s in plan.steps:
+            mark = "OK" if s.installed else ("-" if s.installed is None else "MISSING")
+            kind = s.spec.kind if s.spec else "manual"
+            print(f"  {mark:7} {s.tool or '?':24} {s.language:20} {kind}")
+        if result["commands"]:
+            print("\nmissing (install with --install, or by hand):")
+            for c in result["commands"]:
+                print(f"  [{c['kind']}] {c['command']}")
+        for note in plan.notes:
+            print(f"note: {note}")
+    return 0 if plan.status == "READY" else 2
+
+
 def cmd_tools_run(args: argparse.Namespace) -> int:
     """Drive a live tool against an AUTHORIZED asset and record the result.
 
@@ -12253,6 +12275,18 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--evidence-dir", default="research/private/tools/evidence",
                     help="evidence store directory")
     tr.set_defaults(func=cmd_tools_run)
+
+    tprov = tsub.add_parser(
+        "provision",
+        help="detect a stack and provision the verified tools it needs (fail-closed)",
+    )
+    tprov.add_argument("--source", required=True,
+                       help="the contract/codebase tree to provision for")
+    tprov.add_argument("--install", action="store_true",
+                       help="install missing tools via their official package managers (a "
+                            "supply-chain action; manual/install.sh recipes are only reported)")
+    tprov.add_argument("--json", action="store_true")
+    tprov.set_defaults(func=cmd_tools_provision)
 
     dep = sub.add_parser(
         "deployed",
