@@ -90,6 +90,11 @@ class CrewConfig:
     scope_reference: str = ""
     compatibility: object = None
     audit_path: str = ""
+    #: Verifier engine override. ``"evmworld"`` makes the verify unit run a bytecode
+    #: reproduction spec on blackheart's own EVM -- a distinct engine from the
+    #: declarative model, so a reproduction is an independent verification.
+    engine: str = ""
+    repro_spec: object = None
 
     def __post_init__(self) -> None:
         if bool(self.target) == bool(self.source):
@@ -126,6 +131,7 @@ class CrewConfig:
             "authorization_gate_passed": self.authorization_gate_passed,
             "scope_reference": self.scope_reference,
             "audit_path": self.audit_path,
+            "engine": self.engine,
         }
 
 
