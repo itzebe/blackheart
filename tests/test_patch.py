@@ -301,15 +301,15 @@ contract Bank {
     assert "contract Bank {" not in renamed
 
 
-def test_a_name_inside_a_string_is_not_renamed_and_the_copy_is_refused():
-    import pytest
-
+def test_a_name_inside_a_string_is_not_renamed_but_the_code_is():
     from blackheart.patch import rename_declarations
 
-    with pytest.raises(ValueError):
-        rename_declarations(
-            'contract Bank { function n() external pure returns (string memory) '
-            '{ return "Bank"; } }')
+    renamed, names = rename_declarations(
+        'contract Bank { function n() external pure returns (string memory) '
+        '{ return "Bank"; } }')
+    assert names == ["BankControl"]
+    assert "contract BankControl {" in renamed
+    assert 'return "Bank";' in renamed  # the string literal is left alone
 
 
 def test_a_proven_patch_renders_into_a_control_tree(tmp_path):
