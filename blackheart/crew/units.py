@@ -368,17 +368,71 @@ def _verify_source(spec: UnitSpec, ctx: UnitContext, outcome: UnitOutcome,
     return findings
 
 
+_EVM_SKIP_DIRS = {"lib", "node_modules", "build", "out", "artifacts", "target", "dist",
+                  "coverage", ".git", "test", "tests", "script", "scripts", "mock",
+                  "mocks", "snapshots", "dev", "cache", "solver", "sdk", "frontend",
+                  "backend", "subgraphs", "metadata", "deployments", "docs", "migrations"}
+_EVM_EXTS = {".sol", ".vy"}
+_CODE_EXTS = {".rs", ".go", ".ts", ".js", ".py", ".move", ".cairo", ".java", ".cs",
+              ".php", ".rb", ".kt", ".swift", ".scala", ".dart", ".ex", ".exs", ".pl",
+              ".lua", ".zig", ".m", ".mm", ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp",
+              ".fc", ".tact", ".func"}
+
+
+def _evm_target(config) -> tuple[bool, str]:
+    """Is this crew target an EVM (Solidity/Vyper) source tree, not merely one that
+    *contains* an EVM file?
+
+    evmworld runs EVM bytecode, so its cross-check only applies to an EVM target. A
+    registry target is a declarative model with no bytecode; a tree with no EVM files
+    is not EVM; and a mixed tree where a non-EVM production language outnumbers EVM is
+    refused too -- the cross-check would verify an EVM contract that is not what the
+    crew is actually about. Point --source at the EVM contracts instead.
+    """
+    if not config.source:
+        return False, ("--engine evmworld needs --source of a Solidity/Vyper tree, "
+                       "not a registry --target (a declarative model has no bytecode)")
+    import os
+    evm = non_evm = 0
+    for root, dirs, files in os.walk(config.source):
+        dirs[:] = [d for d in dirs
+                   if d.lower() not in _EVM_SKIP_DIRS and not d.startswith(".")]
+        for name in files:
+            ext = os.path.splitext(name)[1].lower()
+            if ext in _EVM_EXTS:
+                evm += 1
+            elif ext in _CODE_EXTS:
+                non_evm += 1
+    if evm == 0:
+        return False, ("source has no Solidity/Vyper production files; evmworld only "
+                       "runs EVM bytecode")
+    if non_evm > evm:
+        return False, (f"source has {evm} EVM file(s) but {non_evm} non-EVM code file(s); "
+                       "evmworld applies to an EVM-first tree -- point --source at the "
+                       "EVM contracts")
+    return True, f"{evm} EVM file(s), {non_evm} non-EVM"
+
+
 def _verify_evmworld(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
     """Cross-check a bytecode reproduction spec on evmworld (a distinct engine).
 
     The declarative-model producer and the bytecode interpreter are different
     semantics, so a reproduction here is an independent verification -- not a
-    re-run of the same engine.
+    re-run of the same engine. evmworld runs EVM bytecode, so the target must be an
+    EVM (Solidity/Vyper) source tree; anything else is refused.
     """
     from .. import semantics as sem
     from ..evm_repro import reproduce
 
     config = ctx.config
+    evm, why = _evm_target(config)
+    if not evm:
+        return UnitOutcome(
+            unit=spec.name, role=spec.role.value, engine=spec.engine,
+            status="BLOCKED",
+            summary=f"evmworld is an EVM bytecode interpreter; {why}",
+            verdict="UNVERIFIED", depends_on=spec.depends_on,
+        )
     if not config.repro_spec:
         return UnitOutcome(
             unit=spec.name, role=spec.role.value, engine=spec.engine,
