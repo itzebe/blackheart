@@ -1395,6 +1395,22 @@ def _positional_struct_fields(
     return tuple(zip(names, args))
 
 
+#: An unqualified struct literal, ``Foo({a: 1})``; ``Lib.Foo({..})`` is skipped
+#: because its declared name carries the qualifier.
+_STRUCT_LITERAL_CALL_RE = re.compile(r"(?<![.\w])([A-Za-z_]\w*)\s*\(\s*\{")
+
+
+def _undeclared_struct_literal(text: str,
+                               structs: Optional[dict]) -> Optional[str]:
+    """The type of the first struct literal the tree does not declare, if any."""
+    if structs is None:
+        return None
+    for match in _STRUCT_LITERAL_CALL_RE.finditer(text):
+        if match.group(1) not in structs:
+            return match.group(1)
+    return None
+
+
 def _struct_value(text: str, structs: Optional[dict]) -> Optional[tuple]:
     """A struct literal in either spelling, as the interpreter's value node."""
     fields = _struct_literal_fields(text)
@@ -2724,6 +2740,12 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     raw = stmt
     stmt = _lower_legacy(_strip_comments(stmt))
     stmt = " ".join(stmt.split())
+    if _undeclared_struct_literal(stmt, structs) is not None:
+        # ``mul_(Unknown({mantissa: x}), b)`` names a struct nobody declares, so
+        # the statement is unreadable -- not an argument the model may bind. Left
+        # alone it was an opaque value, and the operation read as modelled.
+        unmodelled.append(stmt)
+        return False
     if stmt.endswith(("++", "--")) and ("[" in stmt or "." in stmt):
         # ``proposals[id].votes++`` is ``+= 1`` on a complex lvalue; the unary
         # rule only names a simple identifier.
@@ -9203,6 +9225,28 @@ def synthesize(contract: ContractSurface, *,
         if f.mutability == "pure"
         or (not _body_writes_state(f.body, by_name)
             and not re.search(r"\brevert\b", _strip_comments(f.body))))
+    # An overloaded helper is modelled under a signature-suffixed name, while the
+    # call site writes the bare name (``newRawColl = _scaleUp(a, b)``). If every
+    # overload is effect-free the bare name is effect-free too -- whichever one
+    # runs, it changes nothing. If any overload can change state the bare call
+    # stays a gap, because the model cannot yet tell which body it reaches.
+    # ``helper_funcs`` already carries the disambiguated name, so the bare name is
+    # the model name with its own signature suffix removed (``_scaleUp``, never
+    # the ``__init``-style name, which has no suffix to strip).
+    overloads_by_name: dict[str, list] = {}
+    for func in helper_funcs:
+        suffix = _overload_suffix(func)
+        bare = func.name[:-len(suffix)] if suffix and func.name.endswith(suffix) else func.name
+        overloads_by_name.setdefault(bare, []).append(func)
+    bare_effect_free = frozenset(
+        name for name, group in overloads_by_name.items()
+        if len(group) > 1 and all(func.name in no_effect for func in group))
+    for name, group in overloads_by_name.items():
+        if name not in callee_params and group[0].name in callee_params:
+            # A named-argument call to an overloaded helper is read in the first
+            # overload's order: the model cannot yet tell which body it reaches.
+            callee_params[name] = callee_params[group[0].name]
+    no_effect = no_effect | bare_effect_free
     for _ in range(len(helper_funcs) + 1):
         helpers = [_documented_call_helper(interpret(
                        f, owner_var, internal_names,

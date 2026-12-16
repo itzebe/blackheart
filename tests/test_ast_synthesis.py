@@ -68,6 +68,11 @@ def _expr(source: str, text: str) -> dict:
             "expression": {}}
 
 
+def _expr_at(source: str, text: str, index: int) -> dict:
+    return {"nodeType": "ExpressionStatement", "src": _span_at(source, text, index),
+            "expression": {}}
+
+
 def _if(source: str) -> dict:
     return {
         "nodeType": "IfStatement",
@@ -791,3 +796,117 @@ def test_a_block_comment_before_a_statement_is_not_a_no_op():
     target, report = synthesize(surface)
     op = target._op_models["bump"]
     assert [effect.kind for effect in op.effects] == ["add"], report.unmodelled_statements
+
+
+def _span_at(source: str, text: str, index: int) -> str:
+    start = source.index(text)
+    return f"{start}:{len(text)}:{index}"
+
+
+def test_each_ast_unit_is_sliced_against_its_own_file():
+    """A unit's ``src`` index is a position in the compilation, not in our list.
+
+    Units arrive sorted by path; the compiler numbers its sources in its own
+    order. Resolving a unit's text by that index against the sorted list handed
+    the unit another file's text, every statement slice came back empty, and the
+    operation was refused as ``if ()`` -- the single-contract AST path silently
+    lost the statements of every unit whose index did not match its position.
+    """
+    zero = "contract Z { uint256 public n; function bump() external { n += 1; } }"
+    one = ("contract B {\n    address public token;\n"
+           "    function send() external { token.call(\"\"); }\n}")
+    ast_zero = {"absolutePath": "Z.sol", "nodeType": "SourceUnit",
+                "src": _span_at(zero, zero, 0), "nodes": [{
+                    "nodeType": "ContractDefinition", "name": "Z",
+                    "contractKind": "contract",
+                    "src": _span_at(zero, zero, 0),
+                    "baseContracts": [],
+                    "nodes": [
+                        {"nodeType": "VariableDeclaration", "name": "n",
+                         "stateVariable": True, "src": _span_at(zero, "uint256 public n;", 0),
+                         "typeDescriptions": {"typeString": "uint256"}},
+                        {"nodeType": "FunctionDefinition", "name": "bump",
+                         "kind": "function", "visibility": "external",
+                         "stateMutability": "nonpayable",
+                         "src": _span_at(zero, "function bump() external { n += 1; }", 0),
+                         "parameters": {"parameters": []},
+                         "returnParameters": {"parameters": []},
+                         "modifiers": [],
+                         "body": {"nodeType": "Block", "statements": [
+                             _expr_at(zero, "n += 1;", 0)]}},
+                    ]}]}
+    call_text = 'token.call("");'
+    ast_one = {"absolutePath": "B.sol", "nodeType": "SourceUnit",
+               "src": _span_at(one, one, 1), "nodes": [{
+                   "nodeType": "ContractDefinition", "name": "B",
+                   "contractKind": "contract",
+                   "src": _span_at(one, one, 1),
+                   "baseContracts": [],
+                   "nodes": [
+                       {"nodeType": "VariableDeclaration", "name": "token",
+                        "stateVariable": True,
+                        "src": _span_at(one, "address public token;", 1),
+                        "typeDescriptions": {"typeString": "address"}},
+                       {"nodeType": "FunctionDefinition", "name": "send",
+                        "kind": "function", "visibility": "external",
+                        "stateMutability": "nonpayable",
+                        "src": _span_at(one, 'function send() external { token.call(""); }', 1),
+                        "parameters": {"parameters": []},
+                        "returnParameters": {"parameters": []},
+                        "modifiers": [],
+                        "body": {"nodeType": "Block", "statements": [
+                            _expr_at(one, call_text, 1)]}},
+                   ]}]}
+    files = {"Z.sol": zero, "B.sol": one}
+    # Sorted by path, ``B.sol`` comes first -- the position the compiler gave ``Z``.
+    target, report = synthesize_ast_units(
+        sorted([("Z.sol", ast_zero), ("B.sol", ast_one)]), files,
+        contract_name="B")
+    assert not report.unmodelled_statements, report.unmodelled_statements
+    assert "send" in report.modelled_ops
+    assert [call.op for call in target._op_models["send"].calls] == ["call"]
+
+
+def test_a_named_return_parameter_is_a_local_the_body_writes():
+    """The AST path models a body that fills a named return parameter.
+
+    The surface used to carry the return *type* only, so ``left = ...`` wrote an
+    identifier the model had never declared and the whole operation was refused.
+    """
+    src = ("contract Bank {\n"
+           "    mapping(address => uint256) public balanceOf;\n"
+           "    function withdraw(uint256 amount) external returns (uint256 left) {\n"
+           "        balanceOf[msg.sender] -= amount;\n"
+           "        left = balanceOf[msg.sender];\n"
+           "    }\n"
+           "}")
+    ast = {"absolutePath": "Bank.sol", "nodeType": "SourceUnit",
+           "src": _span_at(src, src, 0), "nodes": [{
+               "nodeType": "ContractDefinition", "name": "Bank",
+               "contractKind": "contract", "baseContracts": [],
+               "src": _span_at(src, src, 0),
+               "nodes": [
+                   {"nodeType": "VariableDeclaration", "name": "balanceOf",
+                    "stateVariable": True,
+                    "src": _span_at(src, "mapping(address => uint256) public balanceOf;", 0),
+                    "typeDescriptions": {"typeString": "mapping(address => uint256)"}},
+                   {"nodeType": "FunctionDefinition", "name": "withdraw",
+                    "kind": "function", "visibility": "external",
+                    "stateMutability": "nonpayable",
+                    "src": _span_at(
+                        src,
+                        "function withdraw(uint256 amount) external returns (uint256 left) {\n"
+                        "        balanceOf[msg.sender] -= amount;\n"
+                        "        left = balanceOf[msg.sender];\n"
+                        "    }", 0),
+                    "parameters": {"parameters": [_param("amount", "uint256")]},
+                    "returnParameters": {"parameters": [_param("left", "uint256")]},
+                    "modifiers": [],
+                    "body": {"nodeType": "Block", "statements": [
+                        _expr_at(src, "balanceOf[msg.sender] -= amount;", 0),
+                        _expr_at(src, "left = balanceOf[msg.sender];", 0)]}},
+               ]}]}
+    target, report = synthesize_ast_units(
+        [("Bank.sol", ast)], {"Bank.sol": src}, contract_name="Bank")
+    assert not report.unmodelled_statements, report.unmodelled_statements
+    assert "withdraw" in report.modelled_ops

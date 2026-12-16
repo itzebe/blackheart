@@ -3101,3 +3101,77 @@ def test_a_base_name_no_import_decides_is_left_out_rather_than_guessed():
     base = next(c for c in surfaces if c.name == "Base")
     resolved = resolve_imports(base, surfaces)
     assert "Guard" not in resolved
+
+
+def test_an_overloaded_effect_free_helper_is_not_a_hole_for_its_caller():
+    """A call site writes the bare name, so an all-pure overload set is pure.
+
+    ``_scaleUp`` exists twice (``uint256`` and ``int256``), so the model merges
+    each body under a signature-suffixed name. The call site writes
+    ``newRawColl = _scaleUp(newRawColl, scalingFactor)``, and the bare name was
+    resolved against the *suffixed* table only -- so every such assignment read
+    "a function the tree does not resolve" and refused its caller. On the real
+    f(x) pool that was nine operations: ``PoolManager.operate``, ``rebalance``,
+    ``redeem``, ``harvest``, ``_handleRepay`` and four in ``ShortPoolManager``.
+    Whichever overload runs changes nothing, so the bare name is effect-free and
+    its return value is a bounded opaque input.
+    """
+    src = """
+pragma solidity 0.8.20;
+contract Pool {
+    uint256 public rawColl;
+    uint256 public debt;
+    function deposit(uint256 amount) external {
+        rawColl = _scaleUp(amount, 2);
+        debt = _scaleDown(amount, 2);
+    }
+    function _scaleUp(uint256 value, uint256 scale) internal pure returns (uint256) {
+        return (value * scale) / 1e18;
+    }
+    function _scaleUp(int256 value, uint256 scale) internal pure returns (int256) {
+        return (value * int256(scale)) / 1e18;
+    }
+    function _scaleDown(uint256 value, uint256 scale) internal pure returns (uint256) {
+        return (value * 1e18) / scale;
+    }
+    function _scaleDown(int256 value, uint256 scale) internal pure returns (int256) {
+        return (value * 1e18) / int256(scale);
+    }
+}
+"""
+    surfaces = {surface.name: surface for surface in _contracts(src, "Pool.sol")}
+    target, report = synthesize(surfaces["Pool"], registry=surfaces)
+    assert "deposit" in report.modelled_ops
+    assert not [op for op in report.unmodelled_ops if op.startswith("deposit")]
+    assert "_scaleUp" in target._no_effect and "_scaleDown" in target._no_effect
+    state = target.reset()
+    assert target.step(state, "deposit", "attacker", {"amount": 4})
+
+
+def test_an_overload_set_with_one_state_changing_body_stays_a_gap():
+    """The bare name is effect-free only when *every* overload is.
+
+    A call the model cannot type could reach the dirty overload, so it must stay
+    a gap rather than be assumed harmless.
+    """
+    src = """
+pragma solidity 0.8.20;
+contract Pool {
+    uint256 public total;
+    function deposit(uint256 amount) external {
+        total = _scale(amount, 2);
+    }
+    function _scale(uint256 value, uint256 scale) internal pure returns (uint256) {
+        return value * scale;
+    }
+    function _scale(uint256 value, uint256 scale, bool flag) internal returns (uint256) {
+        total = value;
+        return value;
+    }
+}
+"""
+    surfaces = {surface.name: surface for surface in _contracts(src, "Pool.sol")}
+    target, report = synthesize(surfaces["Pool"], registry=surfaces)
+    assert "_scale" not in target._no_effect
+    dirty = target._helpers["_scale__uint256_uint256_bool"]
+    assert dirty.modelled and any(e.kind == "assign" for e in dirty.effects)

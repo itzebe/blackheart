@@ -81,8 +81,16 @@ def _stmt_text(text: str, node: dict) -> str:
     return _code(text, node.get("src")).strip().rstrip(";").strip()
 
 
-def _index_nodes(ast: Any, texts: list[str]) -> dict[tuple[str, str], tuple[dict, str]]:
-    """Map ``(contract, signature)`` to its AST node and source text."""
+def _index_nodes(ast: Any, texts: list[str], *,
+                 text: Optional[str] = None) -> dict[tuple[str, str], tuple[dict, str]]:
+    """Map ``(contract, signature)`` to its AST node and source text.
+
+    ``text`` is the unit's own file. A unit AST's ``src`` offsets are relative to
+    *that* file, and its ``src`` index is a position in the compilation's global
+    source list -- so resolving the text by index against a caller's list hands a
+    unit another file's text whenever the two orders differ, and every statement
+    slice comes back empty.
+    """
     if not isinstance(ast, dict):
         return {}
     if "AST" in ast and isinstance(ast["AST"], dict):
@@ -104,8 +112,9 @@ def _index_nodes(ast: Any, texts: list[str]) -> dict[tuple[str, str], tuple[dict
             node_name = str(child.get("name") or
                             ("fallback" if kind == "function" else kind))
             sig = _signature(node_name, params)
-            index[(name, sig)] = (
-                child, _source_for(texts, _src(child.get("src"))[2]))
+            source = text if text is not None else _source_for(
+                texts, _src(child.get("src"))[2])
+            index[(name, sig)] = (child, source)
     return index
 
 
@@ -429,25 +438,31 @@ def synthesize_ast_units(
 ) -> tuple[SynthesizedTarget, SynthesisReport]:
     """Synthesise a target from AST units, using the AST statement structure.
 
-    ``units`` is ``(source_path, ast)`` in the compilation's source order. A unit
-    with a path is sliced against the ordered text list; an unnamed unit against
-    ``files``. The surface, inheritance resolution, invariants and target are the
-    existing ones; only the statement walk is AST-grade.
+    ``units`` is ``(source_path, ast)``. A unit with a path is sliced against its
+    own file; an unnamed unit against ``files``. The surface, inheritance
+    resolution, invariants and target are the existing ones; only the statement
+    walk is AST-grade.
     """
     from .ast_surface import surfaces_from_ast
 
     units = list(units)
-    named = [(path, ast) for path, ast in units if path]
-    texts = [_text_for(path, files) for path, _ in named] if named else list(files.values())
     surfaces: list[ContractSurface] = []
     index: dict[tuple[str, str], tuple[dict, str]] = {}
-    paths = [path for path, _ in named] if named else list(files)
     for path, ast in units:
-        source_arg = texts if (named and path) else (
-            list(files.values()) if not named else files)
-        surfaces.extend(surfaces_from_ast(ast, source_arg, paths=paths))
-        index.update(_index_nodes(
-            ast, source_arg if isinstance(source_arg, list) else list(files.values())))
+        if path:
+            # One unit AST is one file: slice it against its own text. Resolving
+            # by the ``src`` index against a positional list gave a unit another
+            # file's text whenever solc's source order differed from the
+            # caller's, and every statement of that unit was unmodelled.
+            unit_text = _text_for(path, files)
+            unit_key = str(ast.get("absolutePath") or path)
+            surfaces.extend(surfaces_from_ast(
+                ast, {unit_key: unit_text}, paths=[path]))
+            index.update(_index_nodes(ast, [unit_text], text=unit_text))
+            continue
+        texts = list(files.values())
+        surfaces.extend(surfaces_from_ast(ast, texts))
+        index.update(_index_nodes(ast, texts))
     if not surfaces:
         raise ValueError("the AST has no contract definitions")
 
