@@ -77,3 +77,14 @@ pass; the rule is the reusable check for it.
   prove the proof system sound.
 - It found no novel payable vulnerability. The unbounded-allocation defect is the
   public PR #6 duplicate; the formal gate returns `C_VALID_NOT_PAYABLE`.
+
+## 5. A reproduced node DoS: `MsgSimplifiedBlock.AbeDecode` unbounded `txCount`
+
+`harnesses/abelian-simplifiedblock/` (an external module that `replace`s abec) calls
+`wire.MsgSimplifiedBlock.AbeDecode` with `txCount = 2^50` and observes
+`runtime error: makeslice: len out of range`. `MsgBlockAbe.BtcDecode` and
+`MsgPrunedBlock.BtcDecode` enforce `maxTxPerBlockAbe`; `MsgSimplifiedBlock` does not.
+It is reached via the authenticated `submitsimplifiedblock` RPC. The formal gate
+returns `B_POTENTIALLY_PAYABLE`, `NOVEL` (not in abec PR #6/#9); the only blocker is
+independent reproduction (no live node). It is privilege-gated (RPC auth), so Medium/Low,
+not Critical.
