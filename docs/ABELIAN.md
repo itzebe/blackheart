@@ -81,10 +81,13 @@ pass; the rule is the reusable check for it.
 ## 5. A reproduced node DoS: `MsgSimplifiedBlock.AbeDecode` unbounded `txCount`
 
 `harnesses/abelian-simplifiedblock/` (an external module that `replace`s abec) calls
-`wire.MsgSimplifiedBlock.AbeDecode` with `txCount = 2^50` and observes
+`wire.MsgSimplifiedBlock.AbeDecode` with `txCount = 2^50`; the standalone process dies with
 `runtime error: makeslice: len out of range`. `MsgBlockAbe.BtcDecode` and
 `MsgPrunedBlock.BtcDecode` enforce `maxTxPerBlockAbe`; `MsgSimplifiedBlock` does not.
-It is reached via the authenticated `submitsimplifiedblock` RPC. The formal gate
-returns `B_POTENTIALLY_PAYABLE`, `NOVEL` (not in abec PR #6/#9); the only blocker is
-independent reproduction (no live node). It is privilege-gated (RPC auth), so Medium/Low,
-not Critical.
+
+Reached via the authenticated `submitsimplifiedblock` RPC. Against a live isolated `abecd`
+v3.3.0 (simnet, no peers) the `2^50` panic is **recovered by `net/http`** (the node survives; the
+RPC fails), so the fatal path is the **OOM**: a `txCount` under `maxAlloc` but whose `32*txCount`
+exceeds RAM (e.g. `2^40` -> 32 TB) triggers a fatal out-of-memory kill. The formal gate returns
+`B_POTENTIALLY_PAYABLE`, `NOVEL` (not in abec PR #6/#9); the only blocker is independent
+reproduction. It is privilege-gated (RPC auth), so Medium/Low, not Critical.
