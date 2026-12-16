@@ -10634,6 +10634,48 @@ def cmd_driver(args: argparse.Namespace) -> int:
         1 if result.decision == "NO_DECISION" else 0)
 
 
+def cmd_delta_audit(args: argparse.Namespace) -> int:
+    """Attack the change: delta surface -> model -> certify -> value -> residual.
+
+    The changed files/functions since ``--since`` are reported first, then the
+    existing source pipeline runs and its verdict is read into the shared
+    pursuit residual. No new engine; a stopped run names what it could not see.
+    """
+    from .delta_audit import delta_audit
+
+    try:
+        r = delta_audit(
+            args.source,
+            base_ref=args.since,
+            contract=args.contract,
+            control_source=args.control_source,
+            control_contract=args.control_contract,
+            protocol=args.protocol,
+            depth=args.depth,
+            profile=args.profile,
+            actor=args.actor,
+            time_budget=args.time_budget,
+        )
+    except Exception as exc:  # noqa: BLE001 - reported, never a false clean
+        print(f"delta-audit failed: {exc}", file=sys.stderr)
+        return 2
+    payload = r.to_dict()
+    if args.out:
+        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(r.line())
+        for note in r.notes:
+            print(f"  - {note}")
+        funcs = r.delta.get("functions") or []
+        if funcs:
+            print("  changed functions: " + ", ".join(funcs))
+        for a in r.next_actions:
+            print(f"  next: {a.action} [{a.cost}] -- {a.why}")
+    return 0 if r.status in ("REPRODUCED", "CERTIFIED_LEAD") else 2
+
+
 def cmd_pipeline(args: argparse.Namespace) -> int:
     """Close the loop: verified deployment -> model -> price -> verify -> finding.
 
@@ -15637,6 +15679,30 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --source, record an explicit partial-coverage exception "
                          "for LANG (repeatable)")
     pl.set_defaults(func=cmd_pipeline)
+
+    da = sub.add_parser(
+        "delta-audit",
+        help="attack the change: model -> certify -> value over a git delta or fresh tree",
+    )
+    da.add_argument("--source", required=True, help="a local source tree or file")
+    da.add_argument("--since", default="",
+                    help="git ref of the last audited state; the changed files/functions "
+                         "are the delta surface (default: cold audit of the whole tree)")
+    da.add_argument("--contract", default="", help="a single root contract")
+    da.add_argument("--protocol", action="store_true",
+                    help="compose every recovered contract into one protocol target")
+    da.add_argument("--control-source", default="", help="the guarded twin tree")
+    da.add_argument("--control-contract", default="", help="the guarded twin contract")
+    da.add_argument("--depth", type=int, default=4,
+                    help="bounded-exhaustive certifier depth over the source model")
+    da.add_argument("--profile", default="", choices=[""] + sorted(_ADVERSARY_PROFILES),
+                    help="condition the certifier with an adversary profile")
+    da.add_argument("--actor", default="", help="the actor the profile represents")
+    da.add_argument("--time-budget", type=float, default=0.0,
+                    help="wall-clock seconds for the source run (0 = no budget)")
+    da.add_argument("--out", default="", help="write the result JSON here")
+    da.add_argument("--json", action="store_true")
+    da.set_defaults(func=cmd_delta_audit)
 
     bm = sub.add_parser(
         "benchmark",
