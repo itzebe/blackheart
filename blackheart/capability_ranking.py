@@ -426,14 +426,26 @@ RANKING: tuple[CapabilityRank, ...] = (
         "bundle still binds `EXACT` (inferred `via_ir=true`, `bytecodeHash=none`, "
         "runs=1000000) -- so a bundle that recorded none no longer degrades to "
         "`STALE_SOURCE`. `FindingRecord` refuses `CONFIRMED` for an address "
-        "target without a runtime-bound truth record.",
-        "a byte-identical bind is not yet a PAYABLE finding -- the bound model "
-        "has not reproduced a witness through the policy gate.",
-        "carry a bound runtime into a reproduced witness and the policy gate "
-        "(the PAYABLE rung): the byte-identical bind is the BOUND rung, not a "
-        "finding.",
+        "target without a runtime-bound truth record. The BOUND->PAYABLE chain is "
+        "proven by test: a real source-model witness (status `REPRODUCED`, not a "
+        "stubbed witness) plus a bound deployment record plus an independent-model "
+        "review reaches `PAYABLE` / `A_SUBMISSION_READY` "
+        "(`tests/test_mission.py::test_a_real_source_witness_bound_and_reviewed_"
+        "reaches_payable`). The fix: `_reproduction_status` treats an "
+        "evidence-gated `CONFIRMED` record as reproduced -- a source run is "
+        "`REPRODUCED`, not `VERIFIED`, so `result.confirmed` was False even after "
+        "the record was confirmed and the gate never reached PAYABLE.",
+        "the chain to PAYABLE is proven on a fixture with a supplied bound record "
+        "and an injected reviewer; a real payout still needs a real in-scope "
+        "target -- a byte-identical bind to a live address, a certified witness "
+        "from its source, and a distinct verified reviewer -- which is the "
+        "research mission, not a wiring gap.",
+        "run the proven chain on a real target: `deployment bind` a live address "
+        "byte-identically, model its source, find a witness, `mission --review` "
+        "with a distinct provider, gate.",
         ("tests/test_deployment_binding.py", "tests/test_equivalence.py",
-         "tests/test_verified_pipeline.py", "docs/CLOSURE.md"),
+         "tests/test_verified_pipeline.py", "tests/test_mission.py",
+         "docs/CLOSURE.md"),
         "an address target reaches `CONFIRMED` only through a runtime-bound "
         "truth record, with `RECOMPILE_FAILED`/`STALE_SOURCE`/`UNKNOWN` refused",
     ),

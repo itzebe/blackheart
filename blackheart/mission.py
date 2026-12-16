@@ -286,7 +286,14 @@ def _reproduction_status(result: PipelineResult) -> str:
     """
     if not result.invariant_id and not (result.poc or {}).get("status"):
         return ""
-    if result.confirmed:
+    # A record the evidence gate has CONFIRMED is reproduced, whatever the run's
+    # pipeline status was. A source run that produced a witness is REPRODUCED
+    # (model-level), not VERIFIED, so ``result.confirmed`` (which also requires
+    # VERIFIED) was False even after ``_bind_record_to_deployment``/``_apply_review``
+    # confirmed the record -- and the gate never reached PAYABLE. The record's own
+    # evidence-gated status is the authoritative signal.
+    from .findings import FindingVerdict
+    if result.finding_status == FindingVerdict.CONFIRMED.value:
         return "CONFIRMED"
     status = str((result.poc or {}).get("status") or "").strip().upper()
     return {
