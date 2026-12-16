@@ -1,0 +1,118 @@
+"""``blackheart delta-audit`` -- attack the change, not the whole protocol.
+
+The delta surface (changed files/functions since a git ref) is computed, the
+existing source pipeline runs over the tree, and the result is read into the
+shared pursuit residual. These tests pin: the delta is real (cold vs git),
+the pipeline's verdict flows through unchanged, and a delta-audit can never
+report a negative ("clean"/"safe") -- ``assert_no_negative`` is enforced.
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from blackheart.delta_audit import (
+    DeltaAuditResult,
+    compute_delta,
+    delta_audit,
+)
+from blackheart.pursuit import PursuitContractError
+
+HERE = Path(__file__).parent
+REPO = HERE.parent
+FIXTURE = HERE / "fixtures" / "share_issuance" / "VulnerableVault.sol"
+
+
+def _git(d: str, *args: str) -> str:
+    return subprocess.check_output(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        cwd=d, text=True,
+    ).strip()
+
+
+def test_cold_delta_enumerates_the_tree():
+    surf = compute_delta(str(FIXTURE.parent), base_ref="")
+    assert surf.cold is True
+    assert any("VulnerableVault.sol" in f for f in surf.files)
+    assert surf.functions == ()
+    assert "cold audit" in surf.detail
+
+
+def test_git_delta_finds_the_changed_file_and_function():
+    with tempfile.TemporaryDirectory() as d:
+        _git(d, "init", "-q")
+        sol = Path(d) / "Vault.sol"
+        sol.write_text(
+            "contract V {\n"
+            "    uint x;\n"
+            "    function deposit(uint a) public {\n"
+            "        x = a;\n"
+            "    }\n"
+            "}\n"
+        )
+        _git(d, "add", "-A")
+        _git(d, "commit", "-q", "-m", "v1")
+        base = _git(d, "rev-parse", "HEAD")
+
+        # Change the function signature (the line carries `function deposit`).
+        sol.write_text(
+            "contract V {\n"
+            "    uint x;\n"
+            "    function deposit(uint a) public payable {\n"
+            "        x = a;\n"
+            "    }\n"
+            "}\n"
+        )
+
+        surf = compute_delta(d, base_ref=base)
+        assert surf.cold is False
+        assert any("Vault.sol" in f for f in surf.files)
+        assert "deposit" in surf.functions
+        assert "changed" in surf.detail
+
+
+def test_no_change_since_ref_is_reported_not_a_clean():
+    with tempfile.TemporaryDirectory() as d:
+        _git(d, "init", "-q")
+        (Path(d) / "A.sol").write_text("contract A { function f() public {} }\n")
+        _git(d, "add", "-A")
+        _git(d, "commit", "-q", "-m", "v1")
+        head = _git(d, "rev-parse", "HEAD")
+        surf = compute_delta(d, base_ref=head)
+        assert surf.cold is False
+        assert surf.files == ()
+        assert "no change" in surf.detail
+
+
+def test_delta_audit_reproduces_a_vulnerable_fixture():
+    r = delta_audit(
+        str(FIXTURE),
+        contract="VulnerableVault",
+        depth=3,
+        time_budget=60.0,
+    )
+    # The share-issuance fixture breaks its invariant under the certifier.
+    assert r.status in ("CERTIFIED_LEAD", "REPRODUCED"), r.status
+    assert r.residual is not None
+    payload = r.to_dict()
+    assert "delta" in payload and "pipeline" in payload and "residual" in payload
+    assert payload["pipeline"]["status"]  # the pipeline's own verdict travelled
+
+
+def test_a_delta_audit_cannot_report_a_negative():
+    with pytest.raises(PursuitContractError):
+        DeltaAuditResult(target="x", status="CLEAN")
+
+
+def test_the_cli_registers_delta_audit():
+    out = subprocess.run(
+        [sys.executable, "-m", "blackheart", "delta-audit", "--help"],
+        cwd=str(REPO), capture_output=True, text=True, timeout=120,
+    )
+    assert out.returncode == 0, out.stderr[-400:]
+    assert "blackheart delta-audit" in out.stdout
+    assert "--since" in out.stdout and "--source" in out.stdout
