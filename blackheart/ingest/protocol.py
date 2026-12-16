@@ -225,18 +225,21 @@ class ProtocolTarget(Target, PureState):
         clone.model_coverage = dict(self.model_coverage)
         return clone
 
-    def with_effect(self, name: str, effect: Any, text: str = "") -> "ProtocolTarget":
-        """A copy whose namespaced ``Contract.op`` also performs ``effect``.
+    def with_effect(self, name: str, effect: Any, *,
+                    before_call: bool = True) -> "ProtocolTarget":
+        """A copy whose namespaced ``Contract.op`` performs ``effect`` first.
 
-        The minimal control for a solvency witness: only the sub-target changes,
-        so every other contract and link stays exactly as it was.
+        The minimal control for a composed solvency witness: the claim is
+        debited before the payout in the one sub-target that pays, so every
+        other contract and link stays exactly as it was.
         """
         contract, _, op = name.rpartition(".")
         target = self.targets.get(contract)
         if target is None or not op:
             raise KeyError(name)
         clone = ProtocolTarget(
-            {**self.targets, contract: target.with_effect(op, effect, text)},
+            {**self.targets,
+             contract: target.with_effect(op, effect, before_call=before_call)},
             links=self.links, name=self.name, assumed=self.assumed,
             roots=self.roots)
         clone.seed = dict(self.seed)

@@ -30,6 +30,13 @@ from .attack_targets import (
     SafePermitToken,
 )
 from .pq_targets import PQ_MIGRATION_TARGETS, PQ_TARGETS
+from .liability_targets import GuardedTreasuryVault, TreasuryVault
+from ..financial.targets import (
+    GuardedMechanismFeedback,
+    GuardedValuationInconsistency,
+    MechanismFeedback,
+    ValuationInconsistency,
+)
 from .incident_targets import (
     BridgeRemoteCredit,
     GuardedBridgeRemoteCredit,
@@ -1180,6 +1187,32 @@ TARGET_SPECS.extend([
                GuardedBridgeRemoteCredit, guarded=True),
 ])
 
+# The financial-model class: a correct implementation of an inconsistent model.
+# ``valuation-inconsistency`` pays for an asset at one rate and books it at
+# another (Hylo); ``mechanism-feedback`` liquidates into the pool that prices the
+# collateral (Omnipair). Both need no code defect at all.
+TARGET_SPECS.extend([
+    TargetSpec("valuation-inconsistency", "valuation-inconsistency",
+               ValuationInconsistency),
+    TargetSpec("valuation-inconsistency-guarded", "valuation-inconsistency",
+               GuardedValuationInconsistency, guarded=True),
+    TargetSpec("mechanism-feedback", "mechanism-feedback", MechanismFeedback),
+    TargetSpec("mechanism-feedback-guarded", "mechanism-feedback",
+               GuardedMechanismFeedback, guarded=True),
+])
+
+DIFFERENTIAL_PAIRS.extend([
+    ("valuation-inconsistency", "valuation-inconsistency-guarded",
+     "the pool credits a claim at the valuation it books the asset and pays it out "
+     "at a different one, so a round trip returns more of the asset than it brought "
+     "and the existing holders' claim is diluted (the Hylo shape: no stale price, no "
+     "market move, no code defect)"),
+    ("mechanism-feedback", "mechanism-feedback-guarded",
+     "the liquidation values the collateral and executes the sale into the pool whose "
+     "reserves price it, so the mechanism moves the price it settles at and liquidates "
+     "a position the external price never made unsafe (the Omnipair shape)"),
+])
+
 DIFFERENTIAL_PAIRS.extend([
     ("stake-rate-gap", "stake-rate-gap-guarded",
      "a share claim credited at the rate the protocol last stored, while the live "
@@ -1228,6 +1261,52 @@ TARGET_SPECS.extend(
     TargetSpec(name, kind, cls, guarded=name.endswith("-guarded"))
     for name, kind, cls in PQ_MIGRATION_TARGETS
 )
+
+# Balance-vs-liability drain: a withdraw()/sweep() entry point that pays out the
+# whole balance while a distinct party's accrued fees are still owed, so the
+# treasury can never sweep what it was promised. The unprivileged caller is the
+# shape modelled here.
+TARGET_SPECS.extend([
+    TargetSpec("liability-drain", "liability-drain", TreasuryVault),
+    TargetSpec("liability-drain-guarded", "liability-drain", GuardedTreasuryVault,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("liability-drain", "liability-drain-guarded",
+     "the withdraw() entry point pays out the whole balance, including fees owed to a "
+     "distinct treasury, so the treasury's sweep can no longer pay (balance < owed)"),
+])
+
+# Two 2026 exploit shapes: collateral credited without the asset arriving (Drift,
+# "fabricated collateral") and a reward paid on gross volume with no cost (Drift,
+# "artificial trading"). Registered from one import so the model, its control and
+# the catalogue entry cannot drift apart.
+from .incident_2026_targets import (  # noqa: E402 -- after TargetSpec
+    FabricatedCollateral,
+    GuardedFabricatedCollateral,
+    GuardedWashTradeReward,
+    WashTradeReward,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("fabricated-collateral", "fabricated-collateral",
+               FabricatedCollateral),
+    TargetSpec("fabricated-collateral-guarded", "fabricated-collateral",
+               GuardedFabricatedCollateral, guarded=True),
+    TargetSpec("wash-trade-reward", "wash-trade-reward", WashTradeReward),
+    TargetSpec("wash-trade-reward-guarded", "wash-trade-reward",
+               GuardedWashTradeReward, guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("fabricated-collateral", "fabricated-collateral-guarded",
+     "a deposit credits collateral without the asset arriving, so the account "
+     "borrows real cash against collateral that does not exist and the market "
+     "lends more than it holds (the Drift fabricated-collateral shape)"),
+    ("wash-trade-reward", "wash-trade-reward-guarded",
+     "a reward is paid on gross trading volume with no cost, so a wash trade "
+     "farms a reward that no real economic activity backs (the Drift "
+     "artificial-trading shape)"),
+])
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
 

@@ -488,7 +488,8 @@ def test_the_known_vulnerable_models_are_detected():
             report = run_metamorphic(make_target(vulnerable))
         if report.verdict == LEAD:
             detected.add(vulnerable)
-    assert {"rounding-precision", "threshold-signing"} <= detected
+    assert {"rounding-precision", "threshold-signing",
+            "valuation-inconsistency"} <= detected
 
 
 # --------------------------------------------------------------------------- #

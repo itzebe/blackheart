@@ -58,6 +58,19 @@ and ancestor `node_modules`/`lib` directories automatically, selects the exact
 `solc-<version>` a `pragma solidity 0.8.16;` requires when it is installed, and
 names the compiler's own unresolved-import diagnostic on failure.
 
+The in-engine compile (`ingest --compile`, `deployment bind`, `ingest --synthesize
+--compiler-ast`) takes the tree's **own pin** first: `foundry.toml`'s
+`solc = "0.8.28"` (any profile, `[profile.default]` preferred), then the
+closure's pragmas, then the default binary — but only when the default satisfies
+the pragmas, so two compiles of the same source agree. A vendored tree whose
+`--source` is a subdirectory of its project (`vendor/src` under
+`vendor/remappings.txt`) compiles the **whole project** into the standard-JSON
+input, keyed relative to the project root with the target subtree as the entry
+files, so a `lib/...` import resolves from the input itself rather than from an
+include path solc is not allowed to read. Measured on
+`harnesses/twyne-aave-wrapper/vendor/src`: `INCOMPLETE` with 0 artifacts before,
+`OK` with 66 artifacts and an AST for every one after.
+
 `--ast` accepts a raw source-unit AST, a solc `--combined-json` payload, a
 Foundry build-info file (`output.sources[*].ast`), or a build-info directory. The AST path uses the
 compiler's resolved parameter and return types, struct fields, modifier names,

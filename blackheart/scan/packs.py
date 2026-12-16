@@ -49,6 +49,24 @@ def _r(
 # ---------------------------------------------------------------------------
 
 _SOLIDITY: tuple[ScanRule, ...] = (
+    _r("sol-fabricated-collateral", "unbacked-debt", "high", ("Solidity",),
+       r"collateral\s*\[[^\]]*\]\s*\+=",
+       guard=r"transferFrom|safeTransferFrom|\.transfer\s*\(|balanceOf",
+       guard_lines=3,
+       rationale="A collateral credit that does not move the asset in lets an account "
+                 "borrow against collateral the market never received (a phantom / "
+                 "attested / IOU deposit); the debt is real and the backing is not.",
+       question="Does this collateral write require the asset to actually arrive, or "
+                "can I credit collateral from nothing and borrow against it?"),
+    _r("sol-wash-trade-reward", "reward-manipulation", "medium", ("Solidity",),
+       r"\bvolume\s*\[[^\]]*\]\s*\+=",
+       guard=r"fee|feeRate|fee_rate|feeBps|fee_bps|\.fee\b",
+       guard_lines=3,
+       rationale="A reward accrued on gross volume with no cost lets a wash trade "
+                 "(net-zero exposure) farm a reward that no real activity backs; the "
+                 "reward exceeds the fees paid.",
+       question="Is the reward based on volume a round trip can inflate for free, or "
+                "on cost/exposure I actually bear?"),
     _r("sol-tx-origin", "auth-bypass", "medium", ("Solidity",),
        r"\btx\.origin\b",
        rationale="tx.origin authorizes the transaction's origin, not the caller; a phishing contract can relay the call.",

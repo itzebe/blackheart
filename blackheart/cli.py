@@ -2244,7 +2244,6 @@ def cmd_deployment(args: argparse.Namespace) -> int:
         include_paths=args.include_path, remappings=args.remapping,
         equivalence=getattr(args, "equivalence", True),
         local_source=local_source,
-        source_root=(args.source if getattr(args, "source", "") else ""),
     )
     if args.out:
         write_binding(binding, args.out)
@@ -5395,6 +5394,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         unread_sources,
     )
 
+    if getattr(args, "fetch_deps", False):
+        from .ingest.fetch_deps import fetch_dependencies
+        print(fetch_dependencies(args.path).render(), file=sys.stderr)
+
     language = getattr(args, "language", "auto")
     if language == "auto":
         language = detect_language(args.path)
@@ -5784,14 +5787,21 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 def cmd_model_gaps(args: argparse.Namespace) -> int:
     """Rank a tree's unmodelled constructs by the bug classes they blind."""
-    from .ingest.model_gap import profile_tree
+    from .ingest.model_gap import profile_tree_detail
 
-    profile, profiled = profile_tree(
-        args.path, contract=args.contract, limit=args.limit)
+    detail = profile_tree_detail(
+        args.path, contract=args.contract, limit=args.limit,
+        fetch_deps=getattr(args, "fetch_deps", False))
+    profile, profiled = detail.profile(), detail.profiled
+    report = detail.fetch_report
     if args.json:
-        print(json.dumps({"profiled": list(profiled), **profile.to_dict()},
-                         indent=2))
+        payload = {"profiled": list(profiled), **profile.to_dict()}
+        if report is not None:
+            payload["dependencies"] = report.to_dict()
+        print(json.dumps(payload, indent=2))
         return 0
+    if report is not None:
+        print(report.render())
     print(profile.verdict_line())
     print(f"profiled {len(profiled)} contract(s); functions modelled "
           f"{profile.functions_modelled}/{profile.functions_total}")
@@ -6306,6 +6316,92 @@ def cmd_intake(args: argparse.Namespace) -> int:
             print(f"  - {reason}")
         print(f"  skipped dirs: {len(result.skipped_dirs)}")
     return 0 if result.status in ("COMPLETE", "PARTIAL") else 2
+
+
+def cmd_financial(args: argparse.Namespace) -> int:
+    """The financial-model class: list it, detect its shape, price a declared model."""
+    from pathlib import Path
+
+    from .financial import (FINANCIAL_CLASSES, detect_financial_model, stress_model)
+
+    action = getattr(args, "financial_cmd", "")
+    if action == "classes":
+        payload = [{
+            "kind": c.kind, "title": c.title, "question": c.question,
+            "model_defect": c.model_defect, "signals": list(c.signals),
+            "needs_code_bug": c.needs_code_bug,
+            "market_move_required": c.market_move_required,
+            "invariant": c.invariant, "honest_limit": c.honest_limit,
+            "reference": c.reference,
+        } for c in FINANCIAL_CLASSES]
+        if getattr(args, "json", False):
+            print(json.dumps(payload, indent=2))
+            return 0
+        for item in FINANCIAL_CLASSES:
+            print(f"{item.kind}: {item.title}")
+            print(f"  question: {item.question}")
+            print(f"  model defect: {item.model_defect}")
+            print(f"  invariant: {item.invariant}")
+            print(f"  market move required: {item.market_move_required}")
+            print(f"  code bug required: {'yes' if item.needs_code_bug else 'no'}")
+            print(f"  signals: {'; '.join(item.signals)}")
+            print(f"  limit: {item.honest_limit}")
+            if item.reference:
+                print(f"  reference: {item.reference}")
+        return 0
+
+    if action == "detect":
+        from .control import load_source_tree
+
+        root = Path(args.path)
+        if root.is_file():
+            files = {str(root): root.read_text(encoding="utf-8", errors="replace")}
+        elif root.is_dir():
+            files = load_source_tree(root)
+        else:
+            print(f"no such path: {args.path}", file=sys.stderr)
+            return 2
+        leads = []
+        for name, text in sorted(files.items()):
+            leads.extend(detect_financial_model(text, str(name)))
+        payload = [lead.to_dict() for lead in leads]
+        if getattr(args, "json", False):
+            print(json.dumps({"leads": payload, "files_read": len(files)}, indent=2))
+            return 0
+        for lead in leads:
+            print(lead.render())
+        print(f"{len(leads)} financial-model lead(s) from {len(files)} source file(s); "
+              "a lead is not a finding -- run `blackheart financial stress` on the model "
+              "and prove it with a reproduction")
+        return 0
+
+    if action == "stress":
+        spec: dict[str, object] = {}
+        if args.model:
+            try:
+                raw = (sys.stdin.read() if args.model == "-"
+                       else Path(args.model).read_text(encoding="utf-8"))
+                spec = json.loads(raw)
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"cannot read the model: {exc}", file=sys.stderr)
+                return 2
+        if args.kind:
+            spec["model"] = args.kind
+        for key in ("pay_rate", "book_rate", "capital"):
+            value = getattr(args, key)
+            if value is not None:
+                spec[key] = value
+        if args.loops:
+            spec["loops"] = args.loops
+        result = stress_model(spec)
+        if getattr(args, "json", False):
+            print(json.dumps(result.to_dict(), indent=2))
+        else:
+            print(result.render())
+        return 0 if result.verdict != "INCOMPLETE" else 2
+
+    print("usage: blackheart financial {classes,detect,stress}", file=sys.stderr)
+    return 2
 
 
 def _cmd_manipulation_probe(args: argparse.Namespace) -> int:
@@ -10425,6 +10521,9 @@ def cmd_mission(args: argparse.Namespace) -> int:
         protocol=getattr(args, "protocol", True),
         control_source=args.control_source or "",
         control_contract=args.control_contract or "",
+        patch=bool(getattr(args, "patch", False)),
+        derive_control=bool(getattr(args, "derive_control", False)),
+        auto_control=not bool(getattr(args, "no_auto_control", False)),
         write_finding=not args.no_finding,
         findings_root=args.findings,
         evidence_root=args.evidence,
@@ -10681,6 +10780,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         remappings=tuple(getattr(args, "remapping", []) or ()),
         control_source=getattr(args, "control_source", "") or "",
         control_contract=getattr(args, "control_contract", "") or "",
+        derive_control=bool(getattr(args, "derive_control", False)),
         auto_control=not getattr(args, "no_auto_control", False),
         patch=getattr(args, "patch", False),
         scan_leads=getattr(args, "scan_leads", True),
@@ -10710,6 +10810,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         mutation_classes=tuple(getattr(args, "mutation_class", []) or ()),
         dataflow=getattr(args, "dataflow", False),
         manipulation=getattr(args, "manipulation", False),
+        financial=getattr(args, "financial", False),
         constructor_args=constructor_args,
         proxy=getattr(args, "proxy", False),
         fork_repro_spec=getattr(args, "fork_repro", "") or "",
@@ -11607,6 +11708,24 @@ def cmd_pursue(args: argparse.Namespace) -> int:
     return 0 if result.status in ("REPRODUCED", "CERTIFIED_LEAD") else 1
 
 
+def _patched_contract(derived, operation: str):
+    """The surface whose body the rendered patch lands in.
+
+    A composed target names its operation ``Contract.function``; the body lives
+    in that contract's own surface, not in the composition.
+    """
+    target = getattr(derived, "target", None)
+    owner = operation.rpartition(".")[0]
+    contract = getattr(target, "contract", None)
+    if owner and getattr(contract, "name", "") != owner:
+        sub = (getattr(target, "targets", None) or {}).get(owner)
+        if getattr(sub, "contract", None) is not None:
+            return sub.contract
+    if contract is None:
+        raise ValueError(f"the model records no contract surface for {operation!r}")
+    return contract
+
+
 def cmd_patch(args: argparse.Namespace) -> int:
     """Derive the minimal control a certified witness implies, and prove it."""
     from .assurance.certify import CertifyConfig, certify
@@ -11622,6 +11741,27 @@ def cmd_patch(args: argparse.Namespace) -> int:
         cert = certify(derived.target, CertifyConfig(
             max_depth=args.depth, max_sequences=args.max_sequences))
         result = control_for(cert, derived.target, repository="blackheart")
+        if result.proven and args.write_control:
+            # The control the PoC runs is this tree, not a supplied twin: the
+            # proven precondition is rendered into the target's own source.
+            from .patch import render_control
+
+            contract = _patched_contract(derived, result.patch.operation)
+            try:
+                result.source = render_control(
+                    result.patch, contract, source_root=args.source,
+                    out_dir=args.write_control)
+            except (OSError, ValueError) as exc:
+                result.status = "BLOCKED"
+                result.reason = (f"the patch was proven on the model but could not "
+                                 f"be rendered as source: {exc}")
+        if result.patch is None and not cert.exhaustive:
+            # A truncated search is not a target with no witness: the composed
+            # alphabet needs a large budget, and saying "no witness" would read
+            # as a negative it did not establish.
+            result.reason = (f"{result.reason} -- the search was truncated "
+                             f"({cert.truncated_reason or 'budget'}); raise "
+                             f"--max-sequences to look further")
     if args.out:
         Path(args.out).write_text(json.dumps(result.to_dict(), indent=2) + "\n",
                                   encoding="utf-8")
@@ -11630,11 +11770,16 @@ def cmd_patch(args: argparse.Namespace) -> int:
     else:
         print(f"{result.status}: {result.reason}")
         if result.patch is not None:
-            if result.patch.strategy == "solvency-debit":
-                print(f"  {result.patch.operation}: {result.patch.statement}")
-            else:
-                print(f"  {result.patch.operation}: require({result.patch.condition})")
+            rendered = (result.patch.condition
+                        if result.patch.strategy == "debit-before-payout"
+                        else f"require({result.patch.condition})")
+            print(f"  {result.patch.operation}: {rendered}")
             print(f"  because {result.patch.detail}")
+        if result.source is not None:
+            print(f"  control source: {result.source.path}:{result.source.line} "
+                  f"({result.source.statement})")
+            if args.write_control:
+                print(f"  control tree: {args.write_control}")
         print(f"  witness invariant: {result.invariant or '(none)'}")
     return {"PROVEN": 0, "BLOCKED": 2}.get(result.status, 1)
 
@@ -11949,6 +12094,24 @@ def cmd_lessons(args: argparse.Namespace) -> int:
         if report.unavailable:
             print(f"SOURCE_UNAVAILABLE: {', '.join(r.feed for r in report.unavailable)}",
                   file=sys.stderr)
+            return 2
+        return 0
+
+    if sub == "daily":
+        try:
+            feeds = merged_feeds(tuple(getattr(args, "feed", []) or ()),
+                                 getattr(args, "feeds_file", None) or None)
+        except FeedRefused as exc:
+            print(f"FEED_REFUSED: {exc}", file=sys.stderr)
+            return 2
+        from .lessons.daily import daily
+        rep = daily(corpus, cache_dir=cache_dir, feeds=feeds,
+                    offline=getattr(args, "offline", False),
+                    limit=getattr(args, "limit", None))
+        print(json.dumps(rep.to_dict(), indent=2, sort_keys=True)
+              if args.json else rep.render())
+        if rep.unavailable:
+            print(f"SOURCE_UNAVAILABLE: {', '.join(rep.unavailable)}", file=sys.stderr)
             return 2
         return 0
 
@@ -12288,6 +12451,34 @@ def build_parser() -> argparse.ArgumentParser:
     it.add_argument("--allow-unscanned", action="append", default=[], metavar="LANG")
     it.add_argument("--skip-dir", action="append", default=[], metavar="NAME")
     it.set_defaults(func=cmd_intake)
+
+    fin = sub.add_parser(
+        "financial",
+        help="the financial-model class: exploits a code review cannot see",
+    )
+    finsub = fin.add_subparsers(dest="financial_cmd", required=True)
+
+    fc = finsub.add_parser("classes", help="list the financial-model classes and their pairs")
+    fc.add_argument("--json", action="store_true")
+    fc.set_defaults(func=cmd_financial)
+
+    fd = finsub.add_parser("detect", help="find the shape in real source (a lead)")
+    fd.add_argument("path", help="a .sol file or a directory")
+    fd.add_argument("--json", action="store_true")
+    fd.set_defaults(func=cmd_financial)
+
+    fs = finsub.add_parser(
+        "stress",
+        help="price a declared financial model with the external price held constant",
+    )
+    fs.add_argument("--model", help="a JSON file declaring the model, or '-' for stdin")
+    fs.add_argument("--pay-rate", type=float)
+    fs.add_argument("--book-rate", type=float)
+    fs.add_argument("--capital", type=float)
+    fs.add_argument("--loops", type=int, default=1)
+    fs.add_argument("--kind", choices=("dual-valuation", "liquidation-feedback"))
+    fs.add_argument("--json", action="store_true")
+    fs.set_defaults(func=cmd_financial)
 
     mp = sub.add_parser(
         "manipulation",
@@ -12761,6 +12952,9 @@ def build_parser() -> argparse.ArgumentParser:
     mg.add_argument("--contract", default="", help="profile one contract")
     mg.add_argument("--limit", type=int, default=20,
                     help="profile at most this many contracts (default 20)")
+    mg.add_argument("--fetch-deps", action="store_true",
+                    help="materialise the tree's pinned git submodules (https-only) "
+                         "before profiling, so inherited bases resolve for real")
     mg.add_argument("--json", action="store_true")
     mg.set_defaults(func=cmd_model_gaps)
 
@@ -12797,6 +12991,9 @@ def build_parser() -> argparse.ArgumentParser:
                      metavar="LANG",
                      help="record an explicit partial-coverage exception for LANG "
                           "(repeatable; never a clean-coverage claim)")
+    ing.add_argument("--fetch-deps", action="store_true",
+                     help="materialise the tree's pinned git submodules (https-only) "
+                          "before scanning, so inherited bases resolve for real")
     ing.add_argument("--out", help="write surface.md (or surface.json) into this directory")
     ing.add_argument("--synthesize", action="store_true",
                      help="build an executable model from each contract and certify it")
@@ -13279,6 +13476,18 @@ def build_parser() -> argparse.ArgumentParser:
                           help="cap on entries read from a listing feed")
     les_sync.add_argument("--json", action="store_true", help="render the report as JSON")
 
+    les_daily = lessub.add_parser(
+        "daily", help="the daily loop: learn from the feeds, then name what to build next")
+    les_daily.add_argument("--feed", action="append", default=[],
+                           help="one more https lesson URL (repeatable)")
+    les_daily.add_argument("--feeds-file", default="",
+                           help="a JSON list of feeds (default: ~/.blackheart/feeds.json)")
+    les_daily.add_argument("--offline", action="store_true",
+                           help="read the cache only; a cache miss is SOURCE_UNAVAILABLE")
+    les_daily.add_argument("--limit", type=int, default=None,
+                           help="cap on entries read from a listing feed")
+    les_daily.add_argument("--json", action="store_true", help="render the report as JSON")
+
     les_digest = lessub.add_parser(
         "digest", help="inventory a tree: languages, sinks, gates, chain primitives")
     les_digest.add_argument("root", nargs="?", default=".",
@@ -13343,7 +13552,7 @@ def build_parser() -> argparse.ArgumentParser:
     les_back.add_argument("--scaffolded", default="",
                           help="directory of scaffolds; skip tactics that already have one")
     les_back.add_argument("--json", action="store_true", help="render the tasks as JSON")
-    for les_sub in (les_sync, les_digest, les_plan, les_back, les_reach,
+    for les_sub in (les_sync, les_daily, les_digest, les_plan, les_back, les_reach,
                     les_cert, les_scaffold):
         les_sub.add_argument("--corpus", default="",
                              help="the tactic corpus file (default: ~/.blackheart/tactics.json)")
@@ -14663,11 +14872,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="derive the minimal control a certified witness implies, and prove it")
     pt.add_argument("--source", required=True, help="a local source tree or file")
     pt.add_argument("--contract", default="", help="a single root contract")
-    pt.add_argument("--depth", type=int, default=4,
+    pt.add_argument("--depth", type=int, default=3,
                     help="bounded-exhaustive search depth for the witness")
     pt.add_argument("--max-sequences", type=int, default=1_000_000,
-                    help="hard cap on sequences executed while searching")
+                    help="sequence budget; a truncated search says so instead "
+                         "of reading as 'no witness'")
     pt.add_argument("--out", default="", help="write the result JSON here")
+    pt.add_argument("--write-control", default="",
+                    help="render the proven patch into the target's source and "
+                         "write the patched tree here, so a PoC runs a derived "
+                         "control instead of a supplied twin")
     pt.add_argument("--json", action="store_true")
     pt.set_defaults(func=cmd_patch)
 
@@ -15351,6 +15565,13 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--in-scope", action="store_true")
     ms.add_argument("--authorized", action="store_true")
     ms.add_argument("--scope-reference", default="")
+    ms.add_argument("--patch", action="store_true",
+                    help="derive the minimal control the witness implies and prove it")
+    ms.add_argument("--derive-control", action="store_true",
+                    help="render a proven patch into the control the PoC runs "
+                         "against, so the mission needs no guarded twin supplied")
+    ms.add_argument("--no-auto-control", action="store_true",
+                    help="do not look for a guarded twin in the target's own tree")
     ms.add_argument("--poc", dest="poc", action="store_true", default=True,
                     help="render and run a Foundry PoC for the witness (default)")
     ms.add_argument("--no-poc", dest="poc", action="store_false",
@@ -15496,6 +15717,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --control-source, the guarded contract to use")
     pl.add_argument("--patch", action="store_true",
                     help="derive the minimal control a witness implies, and prove it")
+    pl.add_argument("--derive-control", action="store_true",
+                    help="render a proven patch into a control tree and run the PoC "
+                         "against it, so no guarded twin has to be supplied")
     pl.add_argument("--no-auto-control", action="store_true",
                     help="do not look for a guarded twin in the target's own tree; "
                          "supply --control-source instead")
@@ -15604,6 +15828,10 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--manipulation", action="store_true",
                     help="with --source, add manipulation-ideation leads "
                          "(how the protocol can be made to release value)")
+    pl.add_argument("--financial", action="store_true",
+                    help="with --source, add financial-model leads (an asset valued "
+                         "two ways, a mechanism that moves the price it settles at) "
+                         "and name the numbers `financial stress` needs")
     pl.add_argument("--scan-leads", dest="scan_leads", action="store_true", default=True,
                     help="with --source, run the scanner's lead rules and carry them "
                          "into the result (default)")

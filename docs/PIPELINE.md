@@ -70,7 +70,15 @@ from its own file is merged into the PoC's sources, so its control test is
 rendered and executed: the run records a `poc-control` stage and
 `PipelineResult.poc_control` with the twin's own status (`FAIL` is the required
 answer), and `MISSION.md` prints it. Without a twin nothing is invented — the
-record says the control is absent, and a reviewer can only reject. A local run
+record says the control is absent, and a reviewer can only reject.
+
+`--patch --derive-control` removes the last hand step: when `patch` proves the
+witness needs a precondition the target lacks, the pipeline renders that
+precondition into a copy of the target's own source, records the copy as the
+control (`control DERIVED`) and runs both tests. A guarded twin already in the
+tree is still preferred (`control-derived SKIPPED` names it), because a second
+implementation is stronger evidence than a patched copy. Nothing is derived from
+a patch that is not `PROVEN`. A local run
 still cannot establish on-chain scope or authorization, so the strongest honest
 status is `REPRODUCED` unless `--in-scope --authorized` are also supplied. That
 is not a missing feature: an unauthorized local reproduction must not be upgraded
@@ -101,8 +109,13 @@ bounded `__reenter__` parameter and the drain is found; the model line says so.
 
 The source trace names the **owning contract** of each step, not the composed
 target. `--poc` renders a multi-contract Foundry test that deploys each called
-contract and routes each step to its contract; only the four supported invariant
-forms render, and an unsupported form is reported, never invented.
+contract and routes each step to its contract; only the supported invariant
+forms render (`conservation:`, `authorization:`, `solvency:`, `ether:solvency:`,
+`bounded:` and `round-trip:share-issuance`), and an unsupported form is reported,
+never invented. A `round-trip:share-issuance` witness asserts that every
+positive-amount deposit issued at least one share, so the ERC4626
+inflation/"Unstoppable" class reaches a real forge run instead of stopping at a
+rendered string.
 
 ### Strict verification
 

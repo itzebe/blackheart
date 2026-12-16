@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace as _replace
 
 from . import store_paths
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
@@ -105,6 +106,8 @@ class PipelineConfig:
     remappings: tuple[str, ...] = ()
     control_address: str = ""
     control_source: str = ""
+    #: Derive the guarded twin from a proven patch when no control was supplied.
+    derive_control: bool = False
     control_contract: str = ""
     #: Look for a guarded twin in the target's own tree when no control was
     #: supplied. Discovery only selects a genuinely different implementation of the
@@ -192,6 +195,10 @@ class PipelineConfig:
     #: Add manipulation-ideation leads (how the protocol can be made to release
     #: value) to the source run. A lead stage, never a finding.
     manipulation: bool = False
+    #: Add financial-model leads (an asset valued two ways, a mechanism that
+    #: moves the price it settles at) to the source run, each naming the numbers
+    #: a ``financial stress`` run needs. A lead stage, never a finding.
+    financial: bool = False
     #: Constructor arguments and a proxy deployment for the source PoC.
     constructor_args: list = field(default_factory=list)
     proxy: bool = False
@@ -251,6 +258,7 @@ class PipelineConfig:
             "mutation_classes": list(self.mutation_classes),
             "dataflow": self.dataflow,
             "manipulation": self.manipulation,
+            "financial": self.financial,
             "constructor_args": list(self.constructor_args),
             "proxy": self.proxy,
             "fork_repro_spec": self.fork_repro_spec,
@@ -285,6 +293,7 @@ class PipelineResult:
     source_trace: list[dict] = field(default_factory=list)
     dataflow: dict = field(default_factory=dict)
     manipulation: dict = field(default_factory=dict)
+    financial: dict = field(default_factory=dict)
     #: Scanner leads (``CandidateFlag.as_dict()``) the model search did not certify.
     leads: list[dict] = field(default_factory=list)
     belief: dict = field(default_factory=dict)
@@ -436,6 +445,7 @@ class PipelineResult:
             "source_trace": list(self.source_trace),
             "dataflow": self.dataflow,
             "manipulation": self.manipulation,
+            "financial": self.financial,
             "poc": self.poc,
             "poc_control": self.poc_control,
             "mutation": self.mutation,
@@ -597,11 +607,130 @@ def _poc_sources_with_control(files: dict[str, str], surfaces: dict[str, Any],
     if not control_name or control_name in surfaces or not control_source:
         return files, surfaces
     twin_files = _read_source_files(control_source)
+    if any(key in files for key in twin_files):
+        # A derived control is the target's own file with one statement added,
+        # so the two trees share a path. Re-key the twin under ``control/`` or
+        # the merge would replace the target with its control and the PoC would
+        # deploy the patched code twice.
+        twin_files = {f"control/{key}": text for key, text in twin_files.items()}
     merged_files = {**files, **twin_files}
     merged = dict(surfaces)
     for twin in _source_contracts(twin_files):
         merged.setdefault(twin.name, twin)
     return merged_files, merged
+
+
+#: The suffix ``patch.render_control`` appends to every declaration it copies.
+_CONTROL_SUFFIX = __import__("re").compile(r"Control\b")
+
+
+def _control_declares(control_ids, invariant_id: str, control_name: str) -> bool:
+    """Whether the control declares the target's invariant, possibly renamed.
+
+    A derived control is the target contract with one precondition added and a
+    ``Control`` suffix on its name, so its invariant id carries the control's
+    name as a prefix. The kind and subject after that prefix are what must
+    match; a *different* contract in the control tree declaring the same shape
+    is not the control, so the prefix has to be the control's own name.
+    """
+    if invariant_id in control_ids:
+        return True
+    for control_id in control_ids:
+        if _CONTROL_SUFFIX.sub("", control_id) == invariant_id:
+            return True
+    return False
+
+
+def _control_provenance(result: Any) -> str:
+    """Say where the control came from: derived from a proof, or supplied."""
+    for stage in result.stages:
+        if getattr(stage, "stage", "") == "control-derived" and \
+                getattr(stage, "status", "") == "RENDERED":
+            return "derived from the proven patch"
+    return "supplied explicitly"
+
+
+def _patched_contract(target: Any, operation: str, contracts: tuple) -> Any:
+    """The surface whose body a rendered patch lands in.
+
+    A composed target names its operation ``Contract.function`` and keeps the
+    body in that sub-target; a single-contract model names the function alone and
+    keeps it in ``target.contract``. The tree's own surfaces are the fallback.
+    """
+    owner = operation.rpartition(".")[0]
+    contract = getattr(target, "contract", None)
+    if owner and getattr(contract, "name", "") != owner:
+        sub = (getattr(target, "targets", None) or {}).get(owner)
+        if getattr(sub, "contract", None) is not None:
+            return sub.contract
+    if contract is not None:
+        return contract
+    if owner:
+        found = next((c for c in contracts if getattr(c, "name", "") == owner), None)
+        if found is not None:
+            return found
+    return None
+
+
+def _derive_control(result: Any, target: Any, contracts: tuple,
+                    config: "PipelineConfig") -> bool:
+    """Render a proven patch into a control tree and point the run at it.
+
+    ``patch`` proves the witness is specific to a missing precondition; this
+    turns that proof into the twin the PoC needs, so the chain runs without a
+    supplied control. It only fires on ``PROVEN``: a patch that could not be
+    proven is not a control, and a rendered one nobody proved would be a guess.
+    """
+    patch_stage = result.patch or {}
+    if patch_stage.get("status") != "PROVEN" or not patch_stage.get("patch"):
+        return False
+    found = (result.auto_control or {}).get("status") == "FOUND"
+    if found:
+        # An independent implementation of the same interface is the stronger
+        # control; a patch of the same code is the fallback when none exists.
+        _stage(result, "control-derived", "SKIPPED",
+               f"the tree carries a guarded twin "
+               f"({(result.auto_control or {}).get('contract')!r}), which is the "
+               "control this witness is verified against")
+        return False
+    if not config.source_path:
+        return False
+    from .patch import Patch, render_control
+
+    fields = patch_stage["patch"]
+    patch = Patch(strategy=fields.get("strategy", ""),
+                  invariant=fields.get("invariant", ""),
+                  operation=fields.get("operation", ""),
+                  condition=fields.get("condition", ""),
+                  detail=fields.get("detail", ""))
+    contract = _patched_contract(target, patch.operation, contracts)
+    if contract is None:
+        reason = (f"the proven patch names {patch.operation!r}, which is not a "
+                  "contract in this tree, so no control could be rendered")
+        result.reasons.append(reason)
+        _stage(result, "control-derived", "BLOCKED", reason)
+        return False
+    out_dir = Path(tempfile.mkdtemp(prefix="blackheart-control-")) / "tree"
+    try:
+        rendered = render_control(patch, contract,
+                                  source_root=config.source_path,
+                                  out_dir=out_dir)
+    except Exception as exc:  # noqa: BLE001 - a derived control must not sink the run
+        reason = (f"the proven patch could not be rendered as a control: "
+                  f"{type(exc).__name__}: {exc}")
+        result.reasons.append(reason)
+        _stage(result, "control-derived", "BLOCKED", reason)
+        return False
+    config.control_source = str(out_dir)
+    config.control_contract = rendered.control_contract
+    _stage(result, "control", "DERIVED",
+           f"{rendered.control_contract} is the target's own source with the "
+           f"proven patch applied ({out_dir})")
+    _stage(result, "control-derived", "RENDERED",
+           f"{rendered.statement} at {Path(rendered.path).name}:{rendered.line} "
+           f"in {rendered.control_contract} ({out_dir})",
+           rendered.to_dict())
+    return True
 
 
 def _control_stage_detail(status: str, detail: str) -> str:
@@ -1105,12 +1234,21 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     # 3b. Source-level Foundry PoC ---------------------------------------- #
     if config.run_poc:
         report = model.report
+        # An explicitly supplied guarded twin is rendered into the PoC, so the
+        # reviewer gets an *executed* control instead of an assertion about one.
+        # Without it the twin's rejection is never run and a REJECT follows.
+        control_name = config.control_contract or ""
+        poc_files = source_files(att)
+        if control_name and config.control_source:
+            twin_files = _read_source_files(config.control_source)
+            poc_files = {**poc_files, **twin_files}
         candidate = render_source_poc(
-            source_files(att), model.contract or contract.name,
+            poc_files, model.contract or contract.name,
             report.path if report is not None else "", steps, invariant_id,
             constructor_args=config.constructor_args,
             deployed_address=config.address if config.rpc else "",
             proxy=config.proxy,
+            control_name=control_name,
         )
         if not candidate.rendered:
             result.poc = candidate.to_dict()
@@ -1164,7 +1302,8 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
     control_factory = None
     if control_model is not None and control_model.target is not None:
         control_invariants = {i.inv_id for i in control_model.target.invariants()}
-        if invariant_id in control_invariants:
+        if _control_declares(control_invariants, invariant_id,
+                             control_contract.name):
             control_factory = control_model.target.fresh_instance
         else:
             control_reason = (f"control model does not declare {invariant_id}; "
@@ -1682,18 +1821,24 @@ def _in_tree_call_reason(contract, report, contracts) -> str:
 
 
 def _surface_preference(ast_report, ast_cov, lex_report, lex_cov) -> str:
-    """Which surface's model to keep: the one that models more, then the tighter ledger.
+    """Which surface's model to keep: the one that covers more of the contract.
 
-    A gap count alone is not a fair comparison between the two surfaces. They
-    disagree about what a gap is -- an AST that resolves an in-tree callee reports
-    a statement gap where the lexer reports an external edge -- and only modelled
-    operations are searchable. So a surface that models more of the contract wins,
-    equal coverage is broken by the smaller gap ledger, and an exact tie keeps the
-    compiler AST, which carries the dependency sources with it.
+    Neither a raw modelled count nor a raw gap count is a fair comparison: the
+    two surfaces disagree about what a gap is (an AST that resolves an in-tree
+    callee reports a statement gap where the lexer reports an external edge),
+    and a front that models five more operations while leaving eight more
+    reachable items unread is the *less* complete model of the contract. The
+    share of the contract inside the model -- ``modelled / (modelled + gaps)``
+    -- normalises both counts, so a bigger ledger cannot buy a win on volume
+    alone. An exact tie keeps the compiler AST, which carries the dependency
+    sources with it.
     """
 
     def score(report, cov):
-        return (len(getattr(report, "modelled_ops", ()) or ()), -len(cov.gaps))
+        modelled = len(getattr(report, "modelled_ops", ()) or ())
+        gaps = len(cov.gaps)
+        total = modelled + gaps
+        return (modelled / total if total else 0.0, modelled)
 
     return "lexer" if score(lex_report, lex_cov) > score(ast_report, ast_cov) else "ast"
 
@@ -2241,6 +2386,34 @@ def _run_protocol_source_pipeline(
         result.reasons = ["no externally callable operation could be modelled"]
         return result
 
+    if config.financial:
+        try:
+            from .financial import STRESS_MODEL_FOR, detect_surface
+            from .financial.stress import FINANCIAL_MODELS, stress_model
+
+            found: list[dict] = []
+            for name, surface in surfaces.items():
+                for pattern in detect_surface(surface):
+                    lead = pattern.to_dict()
+                    # The numbers a price needs are the operator's to declare, so
+                    # the lead names exactly which ones are missing rather than
+                    # inventing a rate the source does not state.
+                    lead["needs"] = list(stress_model(
+                        {"model": STRESS_MODEL_FOR[pattern.kind]}).missing)
+                    found.append(lead)
+            result.financial = {
+                "leads": found,
+                "models": list(FINANCIAL_MODELS),
+                "contracts_read": len(surfaces),
+            }
+            _stage(result, "financial", "LEADS" if found else "NO_LEADS",
+                   f"{len(found)} financial-model lead(s) across "
+                   f"{len(surfaces)} contract(s)", result.financial)
+        except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+            result.financial = {"status": "ERROR",
+                                "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "financial", "ERROR", result.financial["detail"])
+
     if config.manipulation:
         try:
             from .manipulation import build_plan, compose_chains, match_contract
@@ -2320,6 +2493,8 @@ def _run_protocol_source_pipeline(
             result.patch = {"status": "ERROR",
                             "detail": f"{type(exc).__name__}: {exc}"}
             _stage(result, "patch", "ERROR", result.patch["detail"])
+    if config.derive_control and not config.control_source:
+        _derive_control(result, target, tuple(contracts), config)
     if not cert.broke:
         if _belief_blocks_clean(result):
             detail = ("; ".join(result.belief.get("reasons", []))
@@ -2447,7 +2622,9 @@ def _run_protocol_source_pipeline(
             except Exception as exc:  # noqa: BLE001
                 control_reason = f"control synthesis failed: {type(exc).__name__}: {exc}"
             else:
-                if invariant_id in {i.inv_id for i in control_target.invariants()}:
+                if _control_declares(
+                        {i.inv_id for i in control_target.invariants()},
+                        invariant_id, control_contract_name):
                     control_factory = control_target.fresh_instance
                 else:
                     control_reason = (f"control does not declare {invariant_id}; "
@@ -2483,8 +2660,9 @@ def _run_protocol_source_pipeline(
                     "the PoC; the control test is not rendered")
             elif control_name:
                 result.reasons.append(
-                    f"control twin {control_name!r} supplied explicitly and "
-                    "rendered into the PoC; the guarded twin must reject it")
+                    f"control twin {control_name!r} "
+                    f"{_control_provenance(result)} and rendered into the PoC; "
+                    "the guarded twin must reject it")
             candidate = render_protocol_poc(
                 poc_files, poc_surfaces, steps, invariant_id,
                 control_name=control_name)
@@ -3113,6 +3291,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.patch = {"status": "ERROR",
                             "detail": f"{type(exc).__name__}: {exc}"}
             _stage(result, "patch", "ERROR", result.patch["detail"])
+    if config.derive_control and not config.control_source:
+        _derive_control(result, target, tuple(contracts), config)
     if not cert.broke:
         if _belief_blocks_clean(result):
             detail = ("; ".join(result.belief.get("reasons", []))
@@ -3216,13 +3396,28 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             control_reason = "the control source has no matching contract"
         else:
             try:
-                control_target, _ = synthesize(
-                    control_contract, registry=_contract_registry(control_contracts))
+                from .ingest.protocol import ProtocolTarget, build_protocol
+
+                if isinstance(target, ProtocolTarget):
+                    # The target is a composition, so its control must be one
+                    # too: a single-contract synthesis declares no cross-contract
+                    # invariant and could never match the composed id.
+                    control_target, _ = build_protocol(
+                        _contract_registry(control_contracts),
+                        infer_links=config.protocol_infer_links,
+                        name="protocol-control",
+                        roots=(control_contract.name,))
+                else:
+                    control_target, _ = synthesize(
+                        control_contract,
+                        registry=_contract_registry(control_contracts))
                 _apply_model_config(control_target, config)
             except Exception as exc:  # noqa: BLE001
                 control_reason = f"control synthesis failed: {type(exc).__name__}: {exc}"
             else:
-                if invariant_id in {i.inv_id for i in control_target.invariants()}:
+                if _control_declares(
+                        {i.inv_id for i in control_target.invariants()},
+                        invariant_id, control_contract_name):
                     control_factory = control_target.fresh_instance
                 else:
                     control_reason = (f"control does not declare {invariant_id}; "

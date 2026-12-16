@@ -1268,6 +1268,12 @@ _ASM_FREEMEM_LOAD_RE = re.compile(
 _ASM_FREEMEM_STORE_RE = re.compile(r"^mstore\s*\(\s*0x40\s*,", re.S)
 _ASM_LOCAL_DECL_RE = re.compile(r"^let\s+(?P<target>[A-Za-z_]\w*)\s*:=\s*(?P<value>.+)$", re.S)
 _ASSEMBLY_REVERT_RE = re.compile(r"\brevert\s*\(")
+#: ``sstore(<name>, <value>)`` / ``sstore(<name>.slot, <value>)``: a state write
+#: whose slot the source names. A literal slot (``sstore(0, x)``) is a slot the
+#: model cannot map to a variable, so it refuses the block instead of guessing.
+_ASM_SSTORE_RE = re.compile(
+    r"^sstore\s*\(\s*(?P<slot>[A-Za-z_$][\w$.]*)\s*,\s*(?P<value>.+?)\s*\)$",
+    re.S)
 _ASSEMBLY_STATEFUL_RE = re.compile(
     r"\b(?:sstore|call|delegatecall|callcode|create|create2|selfdestruct|log[0-4])\s*\(")
 _PRIMITIVE_TYPE_RE = re.compile(
@@ -1393,6 +1399,22 @@ def _positional_struct_fields(
     if len(args) != len(names):
         return None
     return tuple(zip(names, args))
+
+
+#: An unqualified struct literal, ``Foo({a: 1})``; ``Lib.Foo({..})`` is skipped
+#: because its declared name carries the qualifier.
+_STRUCT_LITERAL_CALL_RE = re.compile(r"(?<![.\w])([A-Za-z_]\w*)\s*\(\s*\{")
+
+
+def _undeclared_struct_literal(text: str,
+                               structs: Optional[dict]) -> Optional[str]:
+    """The type of the first struct literal the tree does not declare, if any."""
+    if structs is None:
+        return None
+    for match in _STRUCT_LITERAL_CALL_RE.finditer(text):
+        if match.group(1) not in structs:
+            return match.group(1)
+    return None
 
 
 def _struct_value(text: str, structs: Optional[dict]) -> Optional[tuple]:
@@ -2559,12 +2581,15 @@ def _model_returndata_check(body: str, condition: tuple, effects: list,
 def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
                      unmodelled: list, opaques: Optional[dict],
                      state_names: Optional[frozenset]) -> bool:
-    """Model an assembly block made only of the two recognised state-free shapes.
+    """Model an assembly block made only of the recognised shapes.
 
     A trailing-parameter read is an address the caller appended to the calldata,
     so it becomes a declared input. A free-memory-pointer save/restore moves no
-    contract state. Any other opcode in the block refuses the whole block, so a
-    ``sload`` or ``sstore`` can never slip through as inert.
+    contract state. ``sstore(<stateName>, <value>)`` writes the variable the
+    source names, which is how a modern contract stores a packed slot or a proxy
+    implementation address. Any other opcode in the block refuses the whole
+    block, so an ``sload`` or a literal-slot ``sstore`` can never slip through as
+    inert.
     """
     # The statement text is whitespace-collapsed, so a second assignment starts
     # after whitespace rather than on its own line.
@@ -2579,6 +2604,21 @@ def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
         if _ASM_FREEMEM_LOAD_RE.match(line):
             pending.append(("assign", _ASM_FREEMEM_LOAD_RE.match(line).group("target"),
                             None, ("num", 0), True))
+            continue
+        match = _ASM_SSTORE_RE.match(line)
+        if match is not None:
+            slot = match.group("slot").strip()
+            if slot.endswith(".slot"):
+                slot = slot[: -len(".slot")].strip()
+            # Only a declared state variable: a literal slot is unreadable, and
+            # a mapping/array element is not a slot name.
+            if state_names is None or slot not in state_names or "." in slot:
+                return False
+            try:
+                value = _parse_value(match.group("value"))
+            except ValueError:
+                return False
+            pending.append(("assign", slot, None, value, False))
             continue
         match = _ASM_TRAILING_PARAM_RE.match(line)
         if match is not None:
@@ -2724,6 +2764,12 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     raw = stmt
     stmt = _lower_legacy(_strip_comments(stmt))
     stmt = " ".join(stmt.split())
+    if _undeclared_struct_literal(stmt, structs) is not None:
+        # ``mul_(Unknown({mantissa: x}), b)`` names a struct nobody declares, so
+        # the statement is unreadable -- not an argument the model may bind. Left
+        # alone it was an opaque value, and the operation read as modelled.
+        unmodelled.append(stmt)
+        return False
     if stmt.endswith(("++", "--")) and ("[" in stmt or "." in stmt):
         # ``proposals[id].votes++`` is ``+= 1`` on a complex lvalue; the unary
         # rule only names a simple identifier.
@@ -2783,11 +2829,12 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         if block is not None and _model_returndata_check(
                 block, condition, effects, ordered, calls, state_names):
             return False
-        if block is not None and _ASSEMBLY_STATEFUL_RE.search(block) is None:
-            # Only the recognised, state-free shapes are modelled: a read of an
-            # address the caller appended to calldata, a save/restore of the
-            # free-memory pointer, and the return-data check above. Anything
-            # else stays unmodelled.
+        if block is not None:
+            # The recognised shapes: a read of an address the caller appended to
+            # calldata, a save/restore of the free-memory pointer, the return-data
+            # check above, and ``sstore`` of a *named* state variable. Every other
+            # opcode refuses the block inside ``_model_asm_block``, so a
+            # literal-slot ``sstore`` or a ``call`` cannot pass as inert.
             if _model_asm_block(block, condition, effects, ordered, unmodelled,
                                 opaques, state_names):
                 return False
@@ -6330,13 +6377,16 @@ class SynthesizedTarget(Target, PureState):
         clone._callables[op] = patched
         return clone
 
-    def with_effect(self, op: str, effect: "_Effect", text: str = "") -> "SynthesizedTarget":
-        """A copy of this target whose ``op`` also performs ``effect``.
+    def with_effect(self, op: str, effect: Any, *,
+                    before_call: bool = True) -> "SynthesizedTarget":
+        """A copy of this target whose ``op`` performs ``effect`` before it pays.
 
-        The minimal control a *solvency* or *conservation* witness implies: the
-        debit the operation should have performed before paying out
-        (``balanceOf[msg.sender] -= amount``). It changes the model, never the
-        source -- a source-level control is ``blackheart/control.py``'s job.
+        The minimal control a solvency witness implies: the claim is debited
+        before the payout, so a re-entrant call reads the zeroed claim. The
+        effect goes in *front of the first external call*, not in front of the
+        operation -- a debit before the read of ``amount`` would leave the
+        payout with nothing to send and look like a fix for the wrong reason.
+        It changes the model, never the source.
         """
         import copy as _copy
 
@@ -6344,18 +6394,16 @@ class SynthesizedTarget(Target, PureState):
         model = clone._op_models.get(op)
         if model is None:
             raise KeyError(op)
-        ordered = list(model.ordered or (tuple(model.effects) + tuple(model.calls)))
-        # The debit must land before the funds leave: insert it just before the
-        # first value-moving call, else append.
-        insert_at = len(ordered)
-        for i, item in enumerate(ordered):
-            if isinstance(item, _Call) and item.op in (
-                    "transfer", "transferFrom", "call", "send"):
-                insert_at = i
-                break
-        ordered.insert(insert_at, effect)
-        patched = replace(model, effects=tuple(model.effects) + (effect,),
-                          ordered=tuple(ordered))
+        items = tuple(model.ordered)
+        if items:
+            call_at = next((i for i, item in enumerate(items)
+                            if isinstance(item, _Call)), len(items))
+            position = call_at if before_call else len(items)
+            patched = replace(model, ordered=items[:position] + (effect,)
+                              + items[position:],
+                              effects=tuple(model.effects) + (effect,))
+        else:
+            patched = replace(model, effects=(effect,) + tuple(model.effects))
         clone._op_models[op] = patched
         clone._callables[op] = patched
         return clone
@@ -7226,6 +7274,43 @@ def _owner_var(contract: ContractSurface) -> str:
         if candidate in contract.state_vars:
             return candidate
     return "owner"
+
+
+#: ``X.delegatecall(...)`` -- the slot the contract delegates to.
+_DELEGATE_RECEIVER_RE = re.compile(r"([A-Za-z_]\w*)\s*\.\s*delegatecall\s*\(")
+#: ``sload(X)`` / ``sload(X.slot)`` -- the slot an assembly delegator loads.
+_SLOAD_SLOT_RE = re.compile(r"sload\s*\(\s*([A-Za-z_]\w*)\s*(?:\.slot)?\s*\)")
+#: ``delegatecall(gas(), X, ...)`` -- the target is the second argument.
+_DELEGATECALL_ARG_RE = re.compile(
+    r"delegatecall\s*\(\s*[^,()]+\([^()]*\)\s*,\s*([A-Za-z_]\w*)\s*,")
+
+
+def _delegation_slots(contract: ContractSurface) -> tuple[str, ...]:
+    """The state slots this contract delegates execution to.
+
+    A proxy runs the implementation's code against its *own* storage, so the
+    slot it delegates to is a trust root: an unprivileged actor that writes it
+    chooses the code every later call executes. Both real spellings name the
+    slot -- ``implementation.delegatecall(...)`` and the assembly form
+    ``delegatecall(gas(), sload(implementation.slot), ...)`` -- so the slot is
+    read from the source, never guessed from a variable name alone.
+    """
+    declared = {var for var, _typ in contract.state_types}
+    found: set[str] = set()
+    for func in contract.functions:
+        body = func.body or ""
+        if "delegatecall" not in body:
+            continue
+        for match in _DELEGATE_RECEIVER_RE.finditer(body):
+            if match.group(1) in declared:
+                found.add(match.group(1))
+        for match in _SLOAD_SLOT_RE.finditer(body):
+            if match.group(1) in declared:
+                found.add(match.group(1))
+        for match in _DELEGATECALL_ARG_RE.finditer(body):
+            if match.group(1) in declared:
+                found.add(match.group(1))
+    return tuple(sorted(found))
 
 
 def _struct_index(contract: ContractSurface,
@@ -8590,7 +8675,9 @@ def _make_ether_solvency(mapping: str, field: str = ""):
 
 
 def _authorization_invariants(owner_var: str,
-                              scalars: tuple[str, ...]) -> list[InvariantSpec]:
+                              scalars: tuple[str, ...],
+                              delegation: Optional[dict[str, int]] = None
+                              ) -> list[InvariantSpec]:
     """The owner slot is a trust root: an unprivileged call must not move it.
 
     The reset state uses :data:`OWNER_SENTINEL`, which is deliberately not an
@@ -8598,14 +8685,26 @@ def _authorization_invariants(owner_var: str,
     while an ``onlyOwner`` path stays unreachable for the unprivileged actors
     the model explores.
     """
-    if owner_var not in scalars:
-        return []
-    return [InvariantSpec(
-        f"authorization:{owner_var}",
-        f"{owner_var} only changes through an authorized operation",
-        lambda state: state.get(owner_var) == OWNER_SENTINEL,
-        severity_if_broken="high",
-    )]
+    specs: list[InvariantSpec] = []
+    if owner_var in scalars:
+        specs.append(InvariantSpec(
+            f"authorization:{owner_var}",
+            f"{owner_var} only changes through an authorized operation",
+            lambda state: state.get(owner_var) == OWNER_SENTINEL,
+            severity_if_broken="high",
+        ))
+    # A slot the contract delegates to is a second trust root: writing it
+    # chooses the code every later call runs. The expected value is the one the
+    # reset state carries (the declaration's initialiser, else zero), so a
+    # proxy that starts at the zero address is not accused of anything.
+    for slot, expected in sorted((delegation or {}).items()):
+        specs.append(InvariantSpec(
+            f"authorization:{slot}",
+            f"{slot} only changes through an authorized operation",
+            (lambda name, value: lambda state: state.get(name) == value)(slot, expected),
+            severity_if_broken="critical",
+        ))
+    return specs
 
 
 def _make_conservation(mapping: str, total: str):
@@ -9250,6 +9349,28 @@ def synthesize(contract: ContractSurface, *,
         if f.mutability == "pure"
         or (not _body_writes_state(f.body, by_name)
             and not re.search(r"\brevert\b", _strip_comments(f.body))))
+    # An overloaded helper is modelled under a signature-suffixed name, while the
+    # call site writes the bare name (``newRawColl = _scaleUp(a, b)``). If every
+    # overload is effect-free the bare name is effect-free too -- whichever one
+    # runs, it changes nothing. If any overload can change state the bare call
+    # stays a gap, because the model cannot yet tell which body it reaches.
+    # ``helper_funcs`` already carries the disambiguated name, so the bare name is
+    # the model name with its own signature suffix removed (``_scaleUp``, never
+    # the ``__init``-style name, which has no suffix to strip).
+    overloads_by_name: dict[str, list] = {}
+    for func in helper_funcs:
+        suffix = _overload_suffix(func)
+        bare = func.name[:-len(suffix)] if suffix and func.name.endswith(suffix) else func.name
+        overloads_by_name.setdefault(bare, []).append(func)
+    bare_effect_free = frozenset(
+        name for name, group in overloads_by_name.items()
+        if len(group) > 1 and all(func.name in no_effect for func in group))
+    for name, group in overloads_by_name.items():
+        if name not in callee_params and group[0].name in callee_params:
+            # A named-argument call to an overloaded helper is read in the first
+            # overload's order: the model cannot yet tell which body it reaches.
+            callee_params[name] = callee_params[group[0].name]
+    no_effect = no_effect | bare_effect_free
     for _ in range(len(helper_funcs) + 1):
         helpers = [_documented_call_helper(interpret(
                        f, owner_var, internal_names,
@@ -9364,8 +9485,19 @@ def synthesize(contract: ContractSurface, *,
                            unmodelled=tuple(explain(u) for u in helper.unmodelled))
                    for helper in helpers]
 
+    # The reset state's own values, so a delegation invariant compares against
+    # the state the certifier starts from rather than an invented constant.
+    seeded_preview, _unseeded_preview = _seed_declared_state(contract, scalars)
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
-    invariants.extend(_authorization_invariants(owner_var, scalars))
+    # Only a slot some operation can write can break, and only a slot the
+    # contract *delegates to* is a trust root: a plugin registry that anyone may
+    # extend writes a slot it never delegates through, and is not accused.
+    written = {effect.target for model in models for effect in model.effects
+               if effect.kind == "assign" and not effect.local}
+    delegated = {slot: seeded_preview.get(slot, 0)
+                 for slot in _delegation_slots(contract)
+                 if slot in scalars and slot in written}
+    invariants.extend(_authorization_invariants(owner_var, scalars, delegated))
     if _models_use_ether(tuple(models)):
         # A *credit* by a payable operation is what makes a ledger an ether
         # claim. A payable ``claim`` that zeroes a token reward ledger is not a

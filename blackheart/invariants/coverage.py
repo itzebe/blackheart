@@ -78,10 +78,14 @@ CATEGORY_KIND: dict[str, str] = {
 #: mapping is never replaced, so no existing claim is weakened.
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
-                            "tick-range-manipulation"),
-    "accounting-manipulation": ("stake-rate-gap",),
-    "unbacked-debt": ("native-yield-mint", "bridge-remote-credit"),
-    "asset-theft": ("native-yield-mint", "bridge-remote-credit"),
+                            "tick-range-manipulation", "mechanism-feedback"),
+    "accounting-manipulation": ("stake-rate-gap", "liability-drain",
+                                "fabricated-collateral",
+                                "valuation-inconsistency", "mechanism-feedback"),
+    "unbacked-debt": ("native-yield-mint", "bridge-remote-credit",
+                      "fabricated-collateral", "valuation-inconsistency"),
+    "asset-theft": ("native-yield-mint", "bridge-remote-credit",
+                    "valuation-inconsistency", "mechanism-feedback"),
     "cross-chain-replay": ("bridge-remote-credit", "bridge-message-spoof",
                            "pq-verifier-domain"),
     "replay-forgery": ("aa-paymaster-replay", "pq-rotation"),
@@ -91,6 +95,8 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "access-control": ("eip7702-delegation-drain",),
     "callback-reentrancy": ("transient-guard-reentry",),
     "state-inconsistency": ("transient-guard-reentry",),
+    # 2026: a reward paid on gross volume with no cost (Drift, "artificial trading").
+    "reward-manipulation": ("wash-trade-reward",),
 }
 
 # A representative note per kind: what the model actually demonstrates. This keeps
@@ -183,6 +189,16 @@ KIND_NOTE: dict[str, str] = {
                       "at the stale price and the existing holders absorb the difference "
                       "(the hyUSD / Hylo shape); the share price falls and the stale "
                       "credit is recorded",
+    "valuation-inconsistency": "a pool credits a claim at one valuation of the asset "
+                               "and pays it out at another, so a round trip returns more "
+                               "of the asset than it brought and the existing holders "
+                               "absorb the difference (the Hylo shape); no stale price "
+                               "and no market move is required, and the code is correct",
+    "mechanism-feedback": "a liquidation values the collateral and executes the sale "
+                          "into the pool whose reserves price it, so the mechanism moves "
+                          "the price it settles at and liquidates a position the external "
+                          "price never made unsafe (the Omnipair shape); the LP is marked "
+                          "against a price the mechanism moved",
     "native-yield-mint": "a native-yield module mints supply no reserve asset backs and "
                          "the bridge credits the destination for it, so tokens that never "
                          "existed leave the chain (the ApeChain shape); supply and bridged "
@@ -225,6 +241,21 @@ KIND_NOTE: dict[str, str] = {
                           "verifies in another",
     "forced-balance": "a vault that uses address(this).balance as total assets, so a "
                       "selfdestruct send inflates the share price",
+    "liability-drain": "a withdraw()/sweep() that pays out the whole balance while a "
+                       "distinct party's accrued fees are still owed, draining funds the "
+                       "treasury could never sweep",
+    "fabricated-collateral": "collateral credited without the asset actually arriving "
+                             "(a phantom / attested / IOU asset, or a deposit whose "
+                             "transfer moved nothing), so an account borrows real cash "
+                             "against a position the market never held and its real "
+                             "cash goes negative -- the Drift (April 2026) "
+                             "fabricated-collateral shape; distinct from oracle "
+                             "manipulation (the price is honest) and from "
+                             "double-counted collateral (it never existed)",
+    "wash-trade-reward": "a reward paid on gross trading volume with no cost, so a "
+                         "wash trade (net-zero exposure) farms a reward that no real "
+                         "economic activity backs; the reward exceeds the fees paid -- "
+                         "the Drift (April 2026) artificial-trading shape",
 }
 
 #: Categories whose executable model is an **authorization-logic** model and whose

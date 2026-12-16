@@ -58,26 +58,26 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-52 independent records, in four groups:
+56 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
-| B | 11 | DeFi and Web3 |
-| C | 23 | additional programs |
+| B | 13 | DeFi and Web3 |
+| C | 25 | additional programs |
 | D | 11 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **63 policy URLs**, **34 repositories**, **38 contracts** across
-6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Six records
-have a named known-issue exclusion. Six have **no public program** and say so
+Recorded sources: **67 policy URLs**, **34 repositories**, **38 contracts** across
+6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Seven records
+have a named known-issue exclusion. Seven have **no public program** and say so
 rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 46 of 52 have an official policy URL; the 6 without one are named in the
+- 49 of 56 have an official policy URL; the 7 without one are named in the
   registry (`NO_PUBLIC_PROGRAM_FOUND`).
-- 19 of 52 have a verified repository; 33 are named gaps.
-- 6 of 52 have a verified contract inventory; 46 are named gaps. A target with no
+- 19 of 56 have a verified repository; 37 are named gaps.
+- 6 of 56 have a verified contract inventory; 50 are named gaps. A target with no
   recorded address is not claimed to be covered.
 
 Every record carries its own `eligibility`, `restrictions`, `known_issues`,
@@ -211,10 +211,10 @@ A target is actionable only when **all** of these are recorded true:
 3. `eligibility.platform_participation_allowed` — the operator participates on
    the platform (HackerOne, Immunefi, HackenProof, Bugcrowd, …).
 
-Current state: **none of the 43 records is permitted**. HackerOne and Immunefi
+Current state: **none of the 54 records is permitted**. HackerOne and Immunefi
 platforms are excluded by the operator's standing preference; Safe is `CLOSED`
 (prior research recorded it closed until 2026-12-01); Ticko is `TESTNET_ONLY`;
-six records have no public program. A policy sentence that appears to allow AI
+seven records have no public program. A policy sentence that appears to allow AI
 agents is surfaced as a **review signal** and never flips a gate automatically.
 
 ## Known-issue exclusions
@@ -332,8 +332,8 @@ first observations, not changes.
 
 | # | requirement | evidence |
 | --- | --- | --- |
-| 1 | every target has an independent record | 43 records; `blackheart watch targets --write research/bounty-monitor/targets`; `tests/test_watch.py::test_packaged_registry_is_complete_and_independent` |
-| 2 | official policies and scope recorded | 52 policy URLs; snapshots under `state/snapshots/policy/`; `test_first_cycle_baselines_and_reports_failure` |
+| 1 | every target has an independent record | 54 records; `blackheart watch targets --write research/bounty-monitor/targets`; `tests/test_watch.py::test_packaged_registry_is_complete_and_independent` |
+| 2 | official policies and scope recorded | 63 policy URLs; snapshots under `state/snapshots/policy/`; `test_first_cycle_baselines_and_reports_failure` |
 | 3 | a real repository change is detected and deduplicated | real Spotify Backstage `HEAD moved` event in cycle 8; local test `test_repo_change_is_not_deployment_evidence`; dedupe `test_second_cycle_deduplicates_and_survives_restart` |
 | 4 | a deployed-contract observation is compared to a baseline | 32 contracts fingerprinted; 31 verified source bundles captured; Safe singleton matches the official `codeHash`; a real two-version source diff is archived (`research/bounty-monitor/evidence/2026-11-21-real-source-diff-demo.md`); `test_contract_bytecode_change_is_a_deployment_change` |
 | 5 | source changes distinguished from deployments | `deployment_evidence: false` on every repo event; `test_repo_change_is_not_deployment_evidence`; a deployment change carries a real Sourcify delta (`test_deployment_change_carries_a_verified_source_diff`), and unchanged code never re-fetches (`test_source_is_not_refetched_when_nothing_moved`) |
