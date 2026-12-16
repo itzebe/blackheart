@@ -202,6 +202,70 @@ def local_attestation(chain_id: int, address: str, files: dict[str, str],
                        reason="the source is the operator's local tree")
 
 
+_INFER_VIA_IR = (True, False)
+_INFER_BYTECODE_HASH = ("none", "ipfs")
+_INFER_OPTIMIZER = ((True, 1000000), (True, 200), (False, None))
+
+
+def _inference_candidates(base_settings: dict) -> list[dict]:
+    """Bounded, ordered compiler-setting candidates for a byte-identical bind.
+
+    Only settings that change bytecode are varied; a value the bundle or caller
+    already pinned is honoured. The order tries a via-ir / ``bytecodeHash: none``
+    build (Permit2) and the Sourcify default first.
+    """
+    base = dict(base_settings or {})
+    via_known = base.get("via_ir") is not None
+    hash_known = bool(str(base.get("bytecode_hash") or ""))
+    opt_known = base.get("optimizer") is not None
+    if via_known and hash_known and opt_known:
+        return []
+    via_vals = (base["via_ir"],) if via_known else _INFER_VIA_IR
+    hash_vals = (base["bytecode_hash"],) if hash_known else _INFER_BYTECODE_HASH
+    opt_vals: tuple[tuple[bool, Optional[int]], ...]
+    if opt_known:
+        if base["optimizer"]:
+            runs = base.get("optimizer_runs")
+            opt_vals = (((True, runs),) if runs is not None
+                        else ((True, 1000000), (True, 200)))
+        else:
+            opt_vals = ((False, None),)
+    else:
+        opt_vals = _INFER_OPTIMIZER
+    out: list[dict] = []
+    for via in via_vals:
+        for bhash in hash_vals:
+            for opt, runs in opt_vals:
+                cand = {**base, "via_ir": via, "bytecode_hash": bhash,
+                        "optimizer": opt}
+                if runs is None:
+                    cand.pop("optimizer_runs", None)
+                else:
+                    cand["optimizer_runs"] = runs
+                out.append(cand)
+    return out
+
+
+def infer_compile_settings(base_settings: dict, probe: Any, *,
+                           max_attempts: int = 8) -> tuple[Optional[dict], Any]:
+    """Return ``(settings, report)`` for the first byte-identical recompile.
+
+    ``probe(settings)`` returns the equivalence report when the candidate binds
+    byte-identically (``EXACT``) and ``None`` otherwise. A verified bundle does
+    not always record its ``compilerSettings``; rather than degrade to
+    ``METADATA_ONLY``/``STALE_SOURCE``, try a small ordered matrix over the
+    settings that change bytecode. Honest: if none reproduces the runtime within
+    ``max_attempts``, returns ``(None, None)`` and the caller keeps its degrade.
+    """
+    for index, candidate in enumerate(_inference_candidates(base_settings)):
+        if index >= max_attempts:
+            break
+        result = probe(candidate)
+        if result is not None:
+            return candidate, result
+    return None, None
+
+
 def _binding_and_equivalence(
     files: dict[str, str],
     runtime: bytes,
@@ -238,6 +302,25 @@ def _binding_and_equivalence(
     binding = dict(report.binding or {})
     if not binding:
         binding = {"status": report.status, "detail": report.detail}
+    status = str(binding.get("status") or report.status)
+    if status not in ("EXACT", "METADATA_ONLY"):
+        def probe(candidate: dict) -> Any:
+            rep = check_equivalence(
+                files, runtime, compiler=compiler, include_paths=include_paths,
+                remappings=remappings, project_root=project_root,
+                chain_id=chain_id, contract_address=contract_address, **candidate)
+            got = str((rep.binding or {}).get("status") or rep.status)
+            return rep if got == "EXACT" else None
+
+        won, exact = infer_compile_settings(settings, probe)
+        if won is not None:
+            report = exact
+            binding = dict(report.binding or {}) or {
+                "status": report.status, "detail": report.detail}
+            binding["compile_settings"] = {
+                key: won[key] for key in
+                ("optimizer", "optimizer_runs", "via_ir", "evm_version",
+                 "bytecode_hash") if key in won}
     return binding, report
 
 

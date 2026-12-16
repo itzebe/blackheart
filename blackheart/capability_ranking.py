@@ -419,12 +419,16 @@ RANKING: tuple[CapabilityRank, ...] = (
         "the bundle to a project so a nested import resolves, and honours "
         "`bytecode_hash = \"none\"` -- a byte-for-byte proof from the verified "
         "metadata, not a metadata-stripped approximation, with no local "
-        "checkout. `FindingRecord` refuses `CONFIRMED` for an address target "
-        "without a runtime-bound truth record.",
+        "checkout. When the bundle records no `compilerSettings`, the bind "
+        "searches a bounded matrix over the settings that change bytecode "
+        "(`via_ir` x `metadata.bytecodeHash` x optimizer/runs) for a "
+        "byte-identical recompile -- measured: a settings-stripped Permit2 "
+        "bundle still binds `EXACT` (inferred `via_ir=true`, `bytecodeHash=none`, "
+        "runs=1000000) -- so a bundle that recorded none no longer degrades to "
+        "`STALE_SOURCE`. `FindingRecord` refuses `CONFIRMED` for an address "
+        "target without a runtime-bound truth record.",
         "a byte-identical bind is not yet a PAYABLE finding -- the bound model "
-        "has not reproduced a witness through the policy gate -- and a build "
-        "whose compilation settings the verified bundle does not record still "
-        "degrades to `METADATA_ONLY` or `STALE_SOURCE`.",
+        "has not reproduced a witness through the policy gate.",
         "carry a bound runtime into a reproduced witness and the policy gate "
         "(the PAYABLE rung): the byte-identical bind is the BOUND rung, not a "
         "finding.",
