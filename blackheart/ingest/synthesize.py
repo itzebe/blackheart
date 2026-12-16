@@ -3024,6 +3024,19 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                     effects.append(effect)
                     ordered.append(effect)
                     return False
+                if element in (structs or {}) and value_text is None:
+                    # ``EulerBatchItemResponse[] memory response;``: a declared
+                    # array of structs, later assigned ``new ...``. Bind it at
+                    # MAX_ARRAY with the element type recorded, so ``response[i]``
+                    # is an element of that struct rather than a refused shape.
+                    if local_types is not None:
+                        local_types[name] = element
+                    effect = _Effect("assign", name, None,
+                                     ("newarray", ("num", MAX_ARRAY)),
+                                     condition, local=True)
+                    effects.append(effect)
+                    ordered.append(effect)
+                    return False
                 # Any other array local (an alias or a copy of a value array) is
                 # left unmodelled rather than guessed: modelling ``uint[]``
                 # elements as zeros would invent values.
