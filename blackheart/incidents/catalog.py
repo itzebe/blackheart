@@ -471,6 +471,37 @@ INCIDENTS: tuple[Incident, ...] = (
         "mcp-scope", "mcp-scope-guarded", "", "",
         "authorization logic only; live-validation caveat",
     ),
+    # -- 2026 ---------------------------------------------------------------- #
+    Incident(
+        "drift-2026-fabricated-collateral",
+        "Drift Protocol (fabricated collateral)", 2026, "unbacked-debt",
+        "historical",
+        "collateral is credited to an account without the asset actually arriving, "
+        "so the account borrows real cash against a position the market never held "
+        "and the market lends out more than it holds",
+        "fabricated-collateral", "fabricated-collateral-guarded", "", "",
+        "models the collateral-credit and the borrow; the off-chain attestation or "
+        "compromised-admin path that fed the phantom collateral is not modelled",
+    ),
+    Incident(
+        "drift-2026-wash-trade", "Drift Protocol (artificial trading)", 2026,
+        "reward-manipulation", "historical",
+        "a reward is paid on gross trading volume with no cost, so a wash trade "
+        "farms a reward that no real economic activity backs",
+        "wash-trade-reward", "wash-trade-reward-guarded", "", "",
+        "models the reward-vs-cost gate; a specific deployment's volume formula is "
+        "not modelled",
+    ),
+    Incident(
+        "moonwell-2026", "Moonwell (inflated collateral)", 2026,
+        "oracle-manipulation", "historical",
+        "collateral is priced off a manipulable spot source, so an attacker "
+        "inflates the value, borrows beyond the real collateral, and leaves the "
+        "market with bad debt",
+        "lending-oracle", "lending-oracle-guarded", "", "",
+        "models a borrow priced by a manipulable oracle; the exact feed wiring of a "
+        "deployment is not modelled",
+    ),
 )
 
 _BY_ID = {incident.id: incident for incident in INCIDENTS}

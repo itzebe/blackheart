@@ -79,8 +79,9 @@ CATEGORY_KIND: dict[str, str] = {
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
                             "tick-range-manipulation"),
-    "accounting-manipulation": ("stake-rate-gap", "liability-drain"),
-    "unbacked-debt": ("native-yield-mint", "bridge-remote-credit"),
+    "accounting-manipulation": ("stake-rate-gap", "liability-drain", "fabricated-collateral"),
+    "unbacked-debt": ("native-yield-mint", "bridge-remote-credit",
+                      "fabricated-collateral"),
     "asset-theft": ("native-yield-mint", "bridge-remote-credit"),
     "cross-chain-replay": ("bridge-remote-credit", "bridge-message-spoof",
                            "pq-verifier-domain"),
@@ -91,6 +92,8 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "access-control": ("eip7702-delegation-drain",),
     "callback-reentrancy": ("transient-guard-reentry",),
     "state-inconsistency": ("transient-guard-reentry",),
+    # 2026: a reward paid on gross volume with no cost (Drift, "artificial trading").
+    "reward-manipulation": ("wash-trade-reward",),
 }
 
 # A representative note per kind: what the model actually demonstrates. This keeps
@@ -228,6 +231,18 @@ KIND_NOTE: dict[str, str] = {
     "liability-drain": "a withdraw()/sweep() that pays out the whole balance while a "
                        "distinct party's accrued fees are still owed, draining funds the "
                        "treasury could never sweep",
+    "fabricated-collateral": "collateral credited without the asset actually arriving "
+                             "(a phantom / attested / IOU asset, or a deposit whose "
+                             "transfer moved nothing), so an account borrows real cash "
+                             "against a position the market never held and its real "
+                             "cash goes negative -- the Drift (April 2026) "
+                             "fabricated-collateral shape; distinct from oracle "
+                             "manipulation (the price is honest) and from "
+                             "double-counted collateral (it never existed)",
+    "wash-trade-reward": "a reward paid on gross trading volume with no cost, so a "
+                         "wash trade (net-zero exposure) farms a reward that no real "
+                         "economic activity backs; the reward exceeds the fees paid -- "
+                         "the Drift (April 2026) artificial-trading shape",
 }
 
 #: Categories whose executable model is an **authorization-logic** model and whose
