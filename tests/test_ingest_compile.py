@@ -409,11 +409,18 @@ def test_a_vendored_tree_compiles_with_the_remappings_beside_its_config(tmp_path
 
     monkeypatch.setattr(compile_module, "find_compiler", lambda: ("solc", "/fake/solc"))
     monkeypatch.setattr(compile_module, "compile_standard_json", fake_compile)
+    # The tree's pragma (0.8.20) is resolved to an *installed* compiler; fake that
+    # resolution too, so the test needs no real 0.8.20 solc on the host (CI has
+    # none). This is about the remapping/inlining passthrough, not compiler choice.
+    import blackheart.ingest.solc as solc_module
+    monkeypatch.setattr(
+        solc_module, "resolve_compiler_for_tree",
+        lambda root, files, subset=(): (("solc", "/fake/solc"), ""))
 
     outcome = compile_module.compile_project(
         project / "src", compatibility=self_test_record(),
         target_component="vendor", repository="blackheart")
-    assert outcome.status == "INCOMPLETE"  # no artifacts from the fake: fail closed
+    assert outcome.status == "INCOMPLETE", outcome.reason  # no artifacts: fail closed
     # The remapping is keyed the way the source map is keyed -- relative to the
     # project root -- so solc resolves ``@oz/src/T.sol`` from the input itself.
     remappings = captured["remappings"]
