@@ -59,11 +59,18 @@ def test_evmworld_and_statespace_are_distinct_semantics():
     assert semantics.distinct_semantics("statespace", "evmworld") is True
 
 
+_EVM_SOURCE = "tests/fixtures/solvency"  # a real Solidity tree (so evmworld applies)
+
+
+def _verify_with(**kwargs):
+    config = CrewConfig(**kwargs)
+    return _verify(UnitSpec(name="verify", role=UnitRole.VERIFY, engine="evmworld"),
+                   UnitContext(config=config))
+
+
 def test_crew_engine_evmworld_records_a_distinct_engine_verification():
-    config = CrewConfig(source="unused-by-the-evmworld-cross-check",
-                        engine="evmworld", repro_spec=_bank_spec(_VULN_BANK))
-    out = _verify(UnitSpec(name="verify", role=UnitRole.VERIFY, engine="evmworld"),
-                  UnitContext(config=config))
+    out = _verify_with(source=_EVM_SOURCE, engine="evmworld",
+                       repro_spec=_bank_spec(_VULN_BANK))
     assert out.verdict == "VERIFIED"
     finding = out.payload[0]
     assert finding["disposition"] == "INDEPENDENTLY_VERIFIED"
@@ -72,8 +79,23 @@ def test_crew_engine_evmworld_records_a_distinct_engine_verification():
     assert finding["independence"]["distinct"] is True
 
 
-def test_crew_evmworld_without_spec_is_unverified():
-    config = CrewConfig(source="x", engine="evmworld")
-    out = _verify(UnitSpec(name="verify", role=UnitRole.VERIFY, engine="evmworld"),
-                  UnitContext(config=config))
+def test_crew_evmworld_refuses_a_non_evm_target():
+    # evmworld runs EVM bytecode; a registry target is a declarative model, not bytecode.
+    out = _verify_with(target="bank", engine="evmworld", repro_spec=_bank_spec(_VULN_BANK))
     assert out.verdict == "UNVERIFIED"
+    assert out.status == "BLOCKED"
+    assert "EVM" in out.summary
+
+
+def test_crew_evmworld_refuses_a_non_evm_source(tmp_path):
+    (tmp_path / "main.go").write_text("package main\nfunc main() {}\n")
+    out = _verify_with(source=str(tmp_path), engine="evmworld",
+                       repro_spec=_bank_spec(_VULN_BANK))
+    assert out.verdict == "UNVERIFIED"
+    assert out.status == "BLOCKED"
+
+
+def test_crew_evmworld_without_spec_is_unverified():
+    out = _verify_with(source=_EVM_SOURCE, engine="evmworld")
+    assert out.verdict == "UNVERIFIED"
+    assert out.status == "BLOCKED"
