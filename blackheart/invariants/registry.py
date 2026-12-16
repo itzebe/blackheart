@@ -1245,6 +1245,37 @@ DIFFERENTIAL_PAIRS.extend([
      "distinct treasury, so the treasury's sweep can no longer pay (balance < owed)"),
 ])
 
+# Two 2026 exploit shapes: collateral credited without the asset arriving (Drift,
+# "fabricated collateral") and a reward paid on gross volume with no cost (Drift,
+# "artificial trading"). Registered from one import so the model, its control and
+# the catalogue entry cannot drift apart.
+from .incident_2026_targets import (  # noqa: E402 -- after TargetSpec
+    FabricatedCollateral,
+    GuardedFabricatedCollateral,
+    GuardedWashTradeReward,
+    WashTradeReward,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("fabricated-collateral", "fabricated-collateral",
+               FabricatedCollateral),
+    TargetSpec("fabricated-collateral-guarded", "fabricated-collateral",
+               GuardedFabricatedCollateral, guarded=True),
+    TargetSpec("wash-trade-reward", "wash-trade-reward", WashTradeReward),
+    TargetSpec("wash-trade-reward-guarded", "wash-trade-reward",
+               GuardedWashTradeReward, guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("fabricated-collateral", "fabricated-collateral-guarded",
+     "a deposit credits collateral without the asset arriving, so the account "
+     "borrows real cash against collateral that does not exist and the market "
+     "lends more than it holds (the Drift fabricated-collateral shape)"),
+    ("wash-trade-reward", "wash-trade-reward-guarded",
+     "a reward is paid on gross trading volume with no cost, so a wash trade "
+     "farms a reward that no real economic activity backs (the Drift "
+     "artificial-trading shape)"),
+])
+
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
 
 
