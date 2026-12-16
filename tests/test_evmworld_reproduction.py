@@ -95,6 +95,26 @@ def test_crew_evmworld_refuses_a_non_evm_source(tmp_path):
     assert out.status == "BLOCKED"
 
 
+def test_crew_evmworld_refuses_a_tree_where_non_evm_dominates(tmp_path):
+    (tmp_path / "Bank.sol").write_text("contract Bank {}\n")
+    for i in range(5):
+        (tmp_path / f"m{i}.go").write_text("package main\n")
+    out = _verify_with(source=str(tmp_path), engine="evmworld",
+                       repro_spec=_bank_spec(_VULN_BANK))
+    assert out.verdict == "UNVERIFIED"
+    assert out.status == "BLOCKED"
+    assert "non-EVM" in out.summary
+
+
+def test_crew_evmworld_allows_an_evm_dominant_mixed_tree(tmp_path):
+    for i in range(3):
+        (tmp_path / f"C{i}.sol").write_text("contract C {}\n")
+    (tmp_path / "tool.go").write_text("package main\n")
+    out = _verify_with(source=str(tmp_path), engine="evmworld",
+                       repro_spec=_bank_spec(_VULN_BANK))
+    assert out.verdict == "VERIFIED"
+
+
 def test_crew_evmworld_without_spec_is_unverified():
     out = _verify_with(source=_EVM_SOURCE, engine="evmworld")
     assert out.verdict == "UNVERIFIED"
