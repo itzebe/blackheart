@@ -101,3 +101,18 @@ the fuzzer feeds **correctly-sized** random scripts (the three valid sizes) and 
 
 Measured: **4000 iterations, 0 known (makeslice/OOM), 0 novel panics** — the parser validates before
 allocating and returns errors on malformed content. No unauthenticated P2P node crash found here.
+
+### Live, contained fatal-OOM crash (2026-12-16)
+
+Reproduced on `abecd` 3.3.0 (simnet, no peers), with the node run under an address-space cap so only
+the node dies (`prlimit --as=4294967296 -- abecd --simnet ...`). A single authenticated
+`submitsimplifiedblock` with `txCount = 2^33` (a **canonical** 0xff varint > 2^32; a non-canonical
+encoding like `2^28` is rejected by `ReadVarInt` before the allocation) makes the node die:
+
+```
+runtime: out of memory: cannot allocate 274877906944-byte block
+fatal error: out of memory
+... wire.(*MsgSimplifiedBlock).AbeDecode ... wire/msgblock.go:238
+```
+
+A fatal `throw`, not a recoverable `net/http` panic — a real node crash from one RPC call.
