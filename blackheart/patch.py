@@ -484,7 +484,8 @@ def patch_source_text(text: str, operation: str, statement: str,
         opened = _body_open(text, offsets[index] + match.start())
         if opened < 0:
             continue
-        indent = re.match(r"[ \t]*", lines[index]).group(0) + "    "
+        indent_match = re.match(r"[ \t]*", lines[index])
+        indent = (indent_match.group(0) if indent_match else "") + "    "
         insertion = f"\n{indent}{statement}"
         patched = text[:opened] + insertion + text[opened:]
         landed = text.count("\n", 0, opened) + 2

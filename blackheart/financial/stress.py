@@ -25,7 +25,7 @@ the declared numbers, not about a deployment. A model missing a number is
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Mapping
 
 SCALE = 1000

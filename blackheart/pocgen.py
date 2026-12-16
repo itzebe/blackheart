@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .ingest.synthesize import _ISSUING_OP_NAME
 from .models import AttackStep
 from .symbolic.poc_runner import PocRunOutcome, run_poc_text
 from .toolchain.enforce import CompatibilityRecord
@@ -172,8 +173,6 @@ def ether_claim_shape(files: dict[str, str], contract: str,
         return "array", claim[0], fields
     return "unknown", "", ()
 
-
-from .ingest.synthesize import _ISSUING_OP_NAME
 
 #: The share-supply scalars the round-trip invariant is derived over. Kept in
 #: step with ``ingest.synthesize._share_issuance_check``.
