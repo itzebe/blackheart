@@ -5394,6 +5394,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         unread_sources,
     )
 
+    if getattr(args, "fetch_deps", False):
+        from .ingest.fetch_deps import fetch_dependencies
+        print(fetch_dependencies(args.path).render(), file=sys.stderr)
+
     language = getattr(args, "language", "auto")
     if language == "auto":
         language = detect_language(args.path)
@@ -5783,14 +5787,21 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 def cmd_model_gaps(args: argparse.Namespace) -> int:
     """Rank a tree's unmodelled constructs by the bug classes they blind."""
-    from .ingest.model_gap import profile_tree
+    from .ingest.model_gap import profile_tree_detail
 
-    profile, profiled = profile_tree(
-        args.path, contract=args.contract, limit=args.limit)
+    detail = profile_tree_detail(
+        args.path, contract=args.contract, limit=args.limit,
+        fetch_deps=getattr(args, "fetch_deps", False))
+    profile, profiled = detail.profile(), detail.profiled
+    report = detail.fetch_report
     if args.json:
-        print(json.dumps({"profiled": list(profiled), **profile.to_dict()},
-                         indent=2))
+        payload = {"profiled": list(profiled), **profile.to_dict()}
+        if report is not None:
+            payload["dependencies"] = report.to_dict()
+        print(json.dumps(payload, indent=2))
         return 0
+    if report is not None:
+        print(report.render())
     print(profile.verdict_line())
     print(f"profiled {len(profiled)} contract(s); functions modelled "
           f"{profile.functions_modelled}/{profile.functions_total}")
@@ -12941,6 +12952,9 @@ def build_parser() -> argparse.ArgumentParser:
     mg.add_argument("--contract", default="", help="profile one contract")
     mg.add_argument("--limit", type=int, default=20,
                     help="profile at most this many contracts (default 20)")
+    mg.add_argument("--fetch-deps", action="store_true",
+                    help="materialise the tree's pinned git submodules (https-only) "
+                         "before profiling, so inherited bases resolve for real")
     mg.add_argument("--json", action="store_true")
     mg.set_defaults(func=cmd_model_gaps)
 
@@ -12977,6 +12991,9 @@ def build_parser() -> argparse.ArgumentParser:
                      metavar="LANG",
                      help="record an explicit partial-coverage exception for LANG "
                           "(repeatable; never a clean-coverage claim)")
+    ing.add_argument("--fetch-deps", action="store_true",
+                     help="materialise the tree's pinned git submodules (https-only) "
+                          "before scanning, so inherited bases resolve for real")
     ing.add_argument("--out", help="write surface.md (or surface.json) into this directory")
     ing.add_argument("--synthesize", action="store_true",
                      help="build an executable model from each contract and certify it")
