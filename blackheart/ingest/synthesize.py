@@ -1299,6 +1299,15 @@ _ASM_FORWARDER_RE = re.compile(
 _ASM_IF_EQ_REVERT_RE = re.compile(
     r"^(?P<pre>.*?)if\s+eq\s*\(\s*(?P<var>[A-Za-z_$]\w*)\s*,\s*0\s*\)\s*"
     r"\{\s*revert\s*\([^}]*\)\s*\}\s*$", re.S)
+#: ``let r := delegatecall(gas(), m, ...) ... switch r case 0 { revert } default
+#: { return }`` -- a proxy dispatch (Euler's ``dispatch``). The delegate is a
+#: module the model cannot name, so the call is opaque and the switch is the same
+#: conditional revert: a failed dispatch fails the operation.
+_ASM_DELEGATE_FORWARD_RE = re.compile(
+    r"let\s+(?P<result>[A-Za-z_$]\w*)\s*:=\s*delegatecall\s*\(\s*gas\s*\(\s*\)\s*,\s*"
+    r"(?P<target>[A-Za-z_$]\w*)\s*,.*?switch\s+(?P=result)\s+"
+    r"case\s+0\s*\{\s*revert\s*\((?:[^()]|\([^()]*\))*\)\s*\}\s+"
+    r"default\s*\{\s*return\s*\((?:[^()]|\([^()]*\))*\)\s*\}", re.S)
 _PRIMITIVE_TYPE_RE = re.compile(
     r"^(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string|var)$")
 
@@ -2632,6 +2641,39 @@ def _model_forwarder_result(body: str, condition: Optional[tuple], effects: list
     return True
 
 
+def _model_dispatch_result(body: str, condition: Optional[tuple], effects: list,
+                           ordered: list, calls: list,
+                           opaques: Optional[dict]) -> bool:
+    """``let r := delegatecall(gas(), m, ...) ... switch r case 0 { revert } default
+    { return }`` -> a delegatecall to ``m`` then ``revert if !r``.
+
+    A proxy dispatch: the delegate ``m`` is a module the model cannot name, so the
+    call is recorded as an opaque delegatecall (its success ``r`` a declared
+    input) and the switch is the conditional revert. Only this shape is taken;
+    any other stateful opcode still refuses.
+    """
+    match = _ASM_DELEGATE_FORWARD_RE.search(body or "")
+    if match is None or condition is not None or opaques is None:
+        return False
+    other = _ASM_DELEGATE_FORWARD_RE.sub("", body or "")
+    if re.search(r"\b(?:sstore|sload|call|callcode|create|create2|selfdestruct|log[0-4])\s*\(",
+                 other):
+        return False
+    target, result = match.group("target"), match.group("result")
+    fallback = _opaque_assignment(result, opaques, "bool")
+    if fallback is None:
+        return False
+    call = _Call(target, "delegatecall", (), condition,
+                 assign_targets=(result,), assign_fallbacks=(fallback,),
+                 receiver_expr=("id", target))
+    calls.append(call)
+    ordered.append(call)
+    effect = _Effect("revert", "", None, ("num", 1), ("not", ("id", result)))
+    effects.append(effect)
+    ordered.append(effect)
+    return True
+
+
 def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
                      unmodelled: list, opaques: Optional[dict],
                      state_names: Optional[frozenset]) -> bool:
@@ -2882,6 +2924,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             return True
         if block is not None and _model_returndata_check(
                 block, condition, effects, ordered, calls, state_names):
+            return False
+        if block is not None and _model_dispatch_result(
+                block, condition, effects, ordered, calls, opaques):
             return False
         if block is not None and _model_forwarder_result(
                 block, condition, effects, ordered):
