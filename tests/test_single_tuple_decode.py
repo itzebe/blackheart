@@ -27,3 +27,16 @@ def test_a_single_target_scalar_decode_binds_a_declared_input():
     }"""
     target, report = synthesize(scan_source(src, "E.sol")[0])
     assert report.unmodelled_statements == ()
+
+
+def test_a_single_target_array_decode_binds_a_declared_input():
+    src = """contract E {
+      struct AssetLiquidity { uint a; uint b; }
+      function detailedLiquidity(address account) external returns (AssetLiquidity[] memory assets) {
+        bytes memory result = abi.encode(account);
+        (assets) = abi.decode(result, (AssetLiquidity[]));
+      }
+    }"""
+    target, report = synthesize(scan_source(src, "E.sol")[0])
+    assert report.unmodelled_statements == ()
+    assert "detailedLiquidity" in report.modelled_ops
