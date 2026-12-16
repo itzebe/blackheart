@@ -126,8 +126,8 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 ### 11. `language-breadth` — Depth outside Solidity
 
 - **Now**: level 2 (MODELLED), target 3 (EXECUTED).
-- **Evidence**: 23 code languages scanned by a fail-closed rule pack, 11 derive a model, 2 are replay-only and 10 are leads-only; every tier is read from one registry.
-- **What is lacking**: only Solidity is deep. Rust/Anchor, Go and Vyper are modelled at authorization/accounting level; the rest is a lead or a narrow two-account token shape.
+- **Evidence**: 23 code languages scanned by a fail-closed rule pack, 11 derive a model, 2 are replay-only and 10 are leads-only; every tier is read from one registry. The Go pack gained four deserialization/verification rules, each with a guarded twin: an unbounded VarInt handed to `make` (a remote panic/OOM), a layout chosen by input length with no type tag, a discarded deserialize error, and a discarded signature/proof verify. The Go scanner now recovers a body after an `interface{}`/`struct{}` return type instead of reading the empty type as the body.
+- **What is lacking**: only Solidity is deep. Rust/Anchor, Go and Vyper are modelled at authorization/accounting level; the Go rules are leads, not an executable model, and the rest is a lead or a narrow two-account token shape.
 - **Next**: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
 - **Acceptance**: a non-Solidity target reaches `REPRODUCED` on its own source (`tests/test_languages.py`, `docs/LANGUAGES.md`)
 
