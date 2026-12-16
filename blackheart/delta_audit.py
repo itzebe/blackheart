@@ -237,6 +237,8 @@ class DeltaAuditResult:
     confirmed: bool = False
     invariant_id: str = ""
     pipeline: dict = field(default_factory=dict)
+    #: Whether the certified witness / scanner leads sit in the changed surface.
+    delta_hits: dict = field(default_factory=dict)
     residual: Optional[Residual] = None
     next_actions: tuple[NextAction, ...] = ()
     seconds: float = 0.0
@@ -257,6 +259,7 @@ class DeltaAuditResult:
             "confirmed": self.confirmed,
             "invariant_id": self.invariant_id,
             "pipeline": self.pipeline,
+            "delta_hits": self.delta_hits,
             "residual": self.residual.to_dict() if self.residual else None,
             "next_actions": [a.to_dict() for a in self.next_actions],
             "seconds": round(self.seconds, 3),
@@ -276,10 +279,64 @@ class DeltaAuditResult:
         return f"{self.status} on {self.target}: {kind}; next: {first}"
 
 
+def _attribute_to_delta(payload: dict, surface: DeltaSurface) -> dict:
+    """Which of the result's scanner leads / witness sit in the changed surface.
+
+    This is what turns the delta from "reported first" into a *filter on the
+    verdict*: a witness on the changed code is delta-implicated; a witness
+    elsewhere is a pre-existing lead, named as such rather than sold as the
+    change's fault. A cold run returns ``cold: True`` and attributes nothing.
+    """
+    leads = payload.get("leads") or []
+    if surface.cold or not surface.files:
+        return {
+            "cold": surface.cold, "implicated": False, "witness_in_delta": False,
+            "leads_in_delta": 0, "leads_total": len(leads),
+            "matched_files": [], "matched_functions": [],
+        }
+    names = {Path(f).name for f in surface.files if f}
+    funcs = set(surface.functions)
+    trace = payload.get("source_trace") or []
+    matched_files: set[str] = set()
+    matched_funcs: set[str] = set()
+    leads_in_delta = 0
+    for lead in leads:
+        fn = str(lead.get("function") or "")
+        loc = str(lead.get("location") or "")
+        fname = next((n for n in names if n and n in loc), None)
+        if fname or (fn and fn in funcs):
+            leads_in_delta += 1
+            if fname:
+                matched_files.add(fname)
+            if fn and fn in funcs:
+                matched_funcs.add(fn)
+    witness_in_delta = False
+    for step in trace:
+        f = str(step.get("file") or "")
+        fn = str(step.get("function") or "")
+        fname = next((n for n in names if n and n in f), None)
+        if fname or (fn and fn in funcs):
+            witness_in_delta = True
+            if fname:
+                matched_files.add(fname)
+            if fn and fn in funcs:
+                matched_funcs.add(fn)
+    return {
+        "cold": False,
+        "implicated": bool(witness_in_delta or leads_in_delta),
+        "witness_in_delta": witness_in_delta,
+        "leads_in_delta": leads_in_delta,
+        "leads_total": len(leads),
+        "matched_files": sorted(matched_files),
+        "matched_functions": sorted(matched_funcs),
+    }
+
+
 def delta_audit(
     source: str,
     *,
     base_ref: str = "",
+    require_delta: bool = False,
     contract: str = "",
     control_source: str = "",
     control_contract: str = "",
@@ -303,6 +360,42 @@ def delta_audit(
 
     surface = compute_delta(source, base_ref)
     notes.append(surface.detail)
+
+    # --require-delta: a whole-tree run cannot masquerade as a delta.
+    if require_delta and (surface.cold or not surface.files):
+        residual = Residual(
+            kind="NO_DELTA",
+            detail=("no delta surface: --require-delta refuses a cold whole-tree "
+                    "audit; pass --since REF of the last audited state"),
+            next_actions=(NextAction(
+                action="pass --since REF (the last audited commit or tag)",
+                why="a delta-audit attacks the change; without a delta it is a "
+                    "cold whole-tree audit",
+                cost="cheap", rank=1),),
+        )
+        return DeltaAuditResult(
+            target=source, base_ref=base_ref, delta=surface.to_dict(),
+            status="BLOCKED", pipeline_status="NO_DELTA", residual=residual,
+            next_actions=residual.next_actions, seconds=time.time() - started,
+            notes=notes,
+        )
+
+    # A resolved ref with no change is nothing to audit -- not a whole-tree run.
+    if not surface.cold and not surface.files:
+        residual = Residual(
+            kind="NO_WITNESS",
+            detail=f"no change since {base_ref}; nothing to delta-audit",
+            next_actions=(NextAction(
+                action="audit a change, or drop --require-delta to audit the whole tree",
+                why="the working tree matches the base ref", cost="cheap", rank=1),),
+        )
+        return DeltaAuditResult(
+            target=source, base_ref=base_ref, delta=surface.to_dict(),
+            status="INCOMPLETE", pipeline_status="NO_CHANGE", residual=residual,
+            next_actions=residual.next_actions, seconds=time.time() - started,
+            notes=notes,
+        )
+
     if surface.cold:
         notes.append("cold audit: whole tree (slower, lower yield than a delta)")
     else:
@@ -349,6 +442,18 @@ def delta_audit(
     residual = residual_for(payload, notes=notes)
     status = _STATUS_MAP.get(str(result.status).upper(), "INCOMPLETE")
 
+    # Attribute the verdict to the change: is the witness/lead in the delta?
+    hits = _attribute_to_delta(payload, surface)
+    if not surface.cold:
+        if hits["witness_in_delta"]:
+            notes.append("delta-implicated: the certified witness is in the changed surface")
+        elif hits["leads_in_delta"]:
+            notes.append(f"delta-adjacent: {hits['leads_in_delta']}/"
+                         f"{hits['leads_total']} scanner lead(s) are in the changed surface")
+        else:
+            notes.append("the verdict is OUTSIDE the delta: a pre-existing "
+                         "witness/lead, not from the change")
+
     return DeltaAuditResult(
         target=source,
         base_ref=base_ref,
@@ -358,6 +463,7 @@ def delta_audit(
         confirmed=bool(getattr(result, "confirmed", False)),
         invariant_id=str(getattr(result, "invariant_id", "") or ""),
         pipeline=payload,
+        delta_hits=hits,
         residual=residual,
         next_actions=residual.next_actions,
         seconds=time.time() - started,

@@ -1104,6 +1104,20 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   opt-in because a fresh instance of the same engine is a re-run, not an
   independent engine. Acceptance bars: `tests/test_protocol_pipeline.py`,
   `tests/test_verification_independence.py`.
+- **Delta-audit** (`blackheart/delta_audit.py`, `blackheart delta-audit`) is the
+  "attack the change, not the whole protocol" loop: a mature protocol is the
+  survivor of audits, so the yield is in the delta. It computes the changed
+  files/functions since a git ref (`--since`; the same diff logic as
+  `watch/source`, plus git hunk-context function attribution) and runs the
+  existing source pipeline over the tree, reading the verdict into the shared
+  pursuit residual (`residual_for` / `assert_no_negative`). It adds no engine.
+  The delta is *information, not a gate* — the certifier still reasons over the
+  whole model, but the verdict is **attributed** to the change (`delta_hits`:
+  witness/leads on the changed surface vs outside it). `--require-delta` refuses
+  a cold whole-tree run (`NO_DELTA`, exit 2) and a no-change run is `INCOMPLETE`
+  (`NO_CHANGE`), never a silent whole-tree audit. Universal: the pipeline
+  dispatches the language, so any supported stack uses the same loop. Acceptance
+  bar: `tests/test_delta_audit.py`; see `docs/DELTA_AUDIT.md`.
 - **Universal hunt** lives in `blackheart/hunt/` and is driven by `blackheart hunt`.
   It is the single composition of every engine, in the order the doctrine requires
   (recall → search → certify → verify → order → remember), and introduces **no new
