@@ -271,8 +271,7 @@ def _contract(node: dict, sources: list[str],
                 state_types.append((var, _type_string(child)))
                 value = child.get("value")
                 if isinstance(value, dict) and value.get("src"):
-                    start, length, _ = _src(value.get("src"))
-                    init = text[start:start + length].strip()
+                    init = _slice(text, value.get("src")).strip()
                     if init:
                         state_inits.append((var, init))
         elif kind == "StructDefinition":
@@ -289,9 +288,8 @@ def _contract(node: dict, sources: list[str],
                 # every inherited ``onlyInitializing``/``onlyOwner`` unmodelled.
                 body_node = child.get("body")
                 if isinstance(body_node, dict) and body_node.get("src"):
-                    start, length, _ = _src(body_node.get("src"))
                     modifier_bodies.append(
-                        (mod, text[start:start + length]))
+                        (mod, _slice(text, body_node.get("src"))))
                 params_node = child.get("parameters") or {}
                 names = tuple(
                     str(p.get("name") or "")
@@ -390,8 +388,7 @@ def surfaces_from_ast(
         if not name or not isinstance(value, dict) or not value.get("src"):
             continue
         text = _source_for(texts, _src(node.get("src"))[2])
-        start, length, _ = _src(value.get("src"))
-        init = " ".join(text[start:start + length].split())
+        init = " ".join(_slice(text, value.get("src")).split())
         if init:
             constants.append((name, init))
     file_constants = tuple(constants)
