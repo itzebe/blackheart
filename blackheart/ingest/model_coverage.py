@@ -1475,6 +1475,37 @@ def protocol_coverage(targets: dict[str, Any],
         for item in paths
     ]
 
+    # A proxy delegator's forwarder body (`function mint(...) { delegateAndReturn(); }`)
+    # is a stub, not a gap: the delegate link runs the implementation's modelled
+    # body in the delegator's own storage. Credit the forwarder and its statements
+    # when the link reaches a modelled operation.
+    delegated: dict[tuple[str, str], str] = {}
+    for link in links:
+        if not getattr(link, "delegate", False):
+            continue
+        callee = targets.get(link.callee)
+        model = callee.op_model(link.callee_op) if callee is not None else None
+        if model is not None and model.modelled:
+            delegated[(link.caller, link.caller_op)] = f"{link.callee}.{link.callee_op}"
+    if delegated:
+        functions = [
+            replace(item, status=MODELLED,
+                    reason=("proxy delegator: runs the modelled "
+                            f"{delegated[(item.contract, item.name)]} in this "
+                            "contract's storage"))
+            if item.status == UNMODELLED and (item.contract, item.name) in delegated
+            else item
+            for item in functions
+        ]
+        statements = [
+            replace(item, status=MODELLED,
+                    reason=("statement of a proxy delegator forwarder: it runs "
+                            "the modelled implementation in this storage"))
+            if item.status == UNMODELLED and (item.contract, item.function) in delegated
+            else item
+            for item in statements
+        ]
+
     link_by_key: dict[tuple[str, str, str], Any] = {}
     for link in links:
         link_by_key[(link.caller, link.caller_op, link.callee_op)] = link

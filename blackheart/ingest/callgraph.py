@@ -311,6 +311,63 @@ def _known_ops(contracts: dict[str, ContractSurface]) -> dict[str, set[str]]:
             if _concrete(surface)}
 
 
+def _ops_with_bases(name: str, contracts: dict[str, ContractSurface]) -> set[str]:
+    """A contract's externally-callable op names, following its base chain.
+
+    ``CErc20Delegate`` declares only ``_becomeImplementation``/``_resign``; the
+    ``mint`` a delegator forwards to it lives in ``CErc20``/``CToken``. A
+    delegator's delegate must be judged by the ops it inherits, not only the ones
+    it declares.
+    """
+    ops: set[str] = set()
+    seen: set[str] = set()
+    stack = [name]
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        surface = contracts.get(current)
+        if surface is None:
+            continue
+        ops.update(f.name for f in surface.functions
+                   if f.externally_callable and not f.declaration_only)
+        stack.extend(surface.bases)
+    return ops
+
+
+def _resolve_delegate(caller: str, op: str,
+                      contracts: dict[str, ContractSurface]) -> tuple[str, str]:
+    """Resolve the implementation a delegator forwards its calldata to.
+
+    A Compound-style delegator holds its implementation in an ``address`` slot set
+    in the constructor, so no declared type names the contract. Two signals, in
+    order: the ``<X>Delegator`` -> ``<X>Delegate`` convention, then the unique
+    concrete contract implementing the delegator's whole forwarded interface.
+    Anything but one answer is an explicit gap -- never a guessed implementation.
+    """
+    surface = contracts.get(caller)
+    if surface is None:
+        return "", "delegator is not in the tree"
+    if caller.endswith("Delegator"):
+        candidate = caller[:-len("Delegator")] + "Delegate"
+        if (candidate in contracts and _concrete(contracts[candidate])
+                and op in _ops_with_bases(candidate, contracts)):
+            return candidate, ""
+    forwarded = {f.name for f in surface.functions if f.externally_callable}
+    candidates = sorted(
+        n for n, s in contracts.items()
+        if n != caller and _concrete(s) and not n.endswith("Delegator")
+        and op in _ops_with_bases(n, contracts)
+        and forwarded and forwarded <= _ops_with_bases(n, contracts))
+    if len(candidates) == 1:
+        return candidates[0], ""
+    if candidates:
+        return "", (f"delegator {caller} has {len(candidates)} candidate "
+                    f"implementations: {', '.join(candidates)}")
+    return "", f"no implementation in the tree forwards {caller}'s interface"
+
+
 def _transitive_bodies(body: str, bodies: dict[str, str]) -> list[str]:
     """The function body plus the bodies of the internal helpers it calls.
 
@@ -429,8 +486,15 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                         # false edge; link the same-named function so the
                         # delegator's entry points compose the real body.
                         target, reason = resolve(caller, receiver, func.name)
+                        if not target:
+                            # The delegate is held in an opaque ``address`` slot
+                            # (a Compound-style delegator sets it in the
+                            # constructor), so no declared type names it. Resolve
+                            # it by the delegator's own identity.
+                            target, reason = _resolve_delegate(
+                                caller, func.name, contracts)
                         if (target and target != caller
-                                and func.name in known_ops.get(target, ())):
+                                and func.name in _ops_with_bases(target, contracts)):
                             key = (caller, func.name, target, func.name)
                             if key not in seen:
                                 seen.add(key)
