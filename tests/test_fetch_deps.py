@@ -13,6 +13,7 @@ present submodule is never touched.
 
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -115,3 +116,60 @@ def test_profile_tree_fetch_deps_materialises_and_reports(tmp_path):
     assert detail.fetch_report is None
     report = fetch_dependencies(target, allow_local=True)
     assert report.to_dict()["fetched"] == 1
+
+
+# --- npm dependencies (node_modules), where most Foundry projects keep OZ -----
+
+def _fake_npm(calls, rc=0):
+    def run(args, cwd, timeout=600):
+        calls.append((list(args), Path(cwd)))
+        if rc == 0:
+            nm = Path(cwd) / "node_modules" / "@openzeppelin"
+            nm.mkdir(parents=True, exist_ok=True)
+            (nm / "Ownable.sol").write_text("// ownable")
+        return subprocess.CompletedProcess(args, rc, "", "" if rc == 0 else "boom")
+    return run
+
+
+def test_a_package_json_project_installs_node_modules(tmp_path):
+    (tmp_path / "package.json").write_text(
+        '{"dependencies": {"@openzeppelin/contracts": "5.1.0"}}')
+    calls = []
+    report = fetch_dependencies(tmp_path, npm_runner=_fake_npm(calls))
+    npm = [r for r in report.results if r.path == "node_modules"]
+    assert npm and npm[0].status == "fetched"
+    assert (tmp_path / "node_modules" / "@openzeppelin" / "Ownable.sol").is_file()
+    args, _cwd = calls[0]
+    assert "--ignore-scripts" in args, "a dependency lifecycle script must never run"
+    assert "--registry=https://registry.npmjs.org" in args, "official registry only"
+
+
+def test_node_modules_present_is_not_reinstalled(tmp_path):
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "x").write_text("x")
+
+    def boom(*a, **k):
+        raise AssertionError("npm must not run when node_modules is present")
+
+    report = fetch_dependencies(tmp_path, npm_runner=boom)
+    npm = [r for r in report.results if r.path == "node_modules"]
+    assert npm and npm[0].status == "present"
+
+
+def test_a_project_without_package_json_runs_no_npm(tmp_path):
+    def boom(*a, **k):
+        raise AssertionError("npm must not run without package.json")
+
+    report = fetch_dependencies(tmp_path, npm_runner=boom)
+    assert not any(r.path == "node_modules" for r in report.results)
+
+
+def test_npm_absent_is_a_named_gap(tmp_path, monkeypatch):
+    (tmp_path / "package.json").write_text("{}")
+    import blackheart.ingest.fetch_deps as fetch_mod
+    monkeypatch.setattr(fetch_mod.shutil, "which", lambda name: None)
+    report = fetch_dependencies(tmp_path)  # npm_runner None -> probe real npm
+    npm = [r for r in report.results if r.path == "node_modules"]
+    assert npm and npm[0].status == "failed"
+    assert "npm is not installed" in npm[0].detail
