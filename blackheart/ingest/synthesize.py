@@ -3465,8 +3465,15 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             for part in pairs)
         receiver, receiver_expr = _receiver_parts(m.group("receiver"), local_types)
         if not receiver and receiver_expr is None:
-            unmodelled.append(stmt)
-            return False
+            # A low-level call to an address produced by a call -- ``address(
+            # Iface(address(cToken.comptroller()))).call(...)`` -- sends to an
+            # address the model cannot name. Its outcome is opaque anyway, so the
+            # target is a bounded declared input; a *high-level* call still needs
+            # a name and stays a gap.
+            receiver_expr = _lowlevel_receiver_expr(m.group("receiver"), opaques)
+            if receiver_expr is None:
+                unmodelled.append(stmt)
+                return False
         try:
             # ``abi.encode*`` calldata is an opaque input the certifier
             # explores, never interpreted bytes.
@@ -4683,6 +4690,39 @@ def _normalise_receiver(text: str) -> str:
         # A zero-argument accessor of the actor (``_msgSender()`` and friends).
         return "msg.sender" if "sender" in inner.lower() else ""
     return ""
+
+
+def _lowlevel_receiver_expr(text: str,
+                            opaques: Optional[dict]) -> Optional[tuple]:
+    """The address a low-level call sends to, when its receiver is a call.
+
+    ``address(Iface(address(cToken.comptroller()))).call(...)`` sends to the
+    address ``cToken.comptroller()`` returns, which the model cannot name (there
+    is no view resolver for it). A low-level call's outcome is opaque anyway, so
+    the target is a bounded declared input (an address), not a gap. Only a *call*
+    receiver is taken; a high-level call still needs a name and stays a gap.
+    """
+    inner = text.strip()
+    for _ in range(8):
+        cast = re.fullmatch(
+            r"(?:payable|address|u?int\d*|bytes\d*|I[A-Za-z0-9_]*"
+            r"|[A-Z][A-Za-z0-9_]*)\s*\((.*)\)", inner, re.S)
+        if cast is None:
+            break
+        inner = cast.group(1).strip()
+    try:
+        expr = parse_expression(inner)
+    except ValueError:
+        return None
+    if not (isinstance(expr, tuple) and expr[0] in ("mcall", "call")):
+        return None
+    if opaques is None:
+        return None
+    key = "__opaque_call_target"
+    while key in opaques:
+        key += "_"
+    opaques[key] = (0, 2 ** 160 - 1)
+    return ("opaque", key)
 
 
 def _call_value(opts: Optional[str]) -> Optional[tuple]:
