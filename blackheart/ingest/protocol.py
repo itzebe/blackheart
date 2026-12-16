@@ -1242,6 +1242,14 @@ class ProtocolTarget(Target, PureState):
                     continue
                 if (contract, func, link.callee, link.callee_op) in self._fired:
                     continue
+                callee_target = self.targets.get(link.callee)
+                if (link.delegate and callee_target is not None
+                        and model is callee_target.op_model(link.callee_op)):
+                    # A proxy delegator's forwarder op IS the delegate's body
+                    # (injected in build_protocol and applied above); the link is
+                    # the delegation itself, not a call the body makes, so it must
+                    # not run a second time.
+                    continue
                 result = self._execute_link(link, state, actor, params)
                 if not result.returned:
                     state.clear()
@@ -1537,6 +1545,27 @@ def build_protocol(
         elif (not any(m.name == link.callee_op for m in targets[link.callee].op_models())
               and link.callee_op not in targets[link.callee].contract.state_vars):
             notes.append(f"link callee {link.callee}.{link.callee_op} is not modelled")
+    # A proxy delegator's forwarder body (`function mint(...) { delegateAndReturn(); }`)
+    # is a stub, so its own op is unmodelled. The delegate link runs the
+    # implementation's body in the delegator's storage, so give the forwarder the
+    # delegate's model -- the composition then searches it instead of refusing it.
+    # Only the same-named forwarder is taken: the delegator shares the
+    # implementation's storage layout, so its effects apply unchanged.
+    for link in selected:
+        if not link.delegate or link.caller_op != link.callee_op:
+            continue
+        caller_t = targets.get(link.caller)
+        callee_t = targets.get(link.callee)
+        if caller_t is None or callee_t is None:
+            continue
+        if caller_t.op_model(link.caller_op) is not None and \
+                caller_t.op_model(link.caller_op).modelled:
+            continue  # the caller already models this op; the link is a real call
+        model = callee_t.op_model(link.callee_op)
+        if model is None or not model.modelled:
+            continue
+        caller_t._op_models[link.caller_op] = model
+
     from .model_coverage import protocol_coverage
 
     coverage = protocol_coverage(targets, selected, graph, tree=all_contracts)

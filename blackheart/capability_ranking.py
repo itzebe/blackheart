@@ -188,28 +188,37 @@ RANKING: tuple[CapabilityRank, ...] = (
         "`DeclarationError`), and the AST/lexer choice was made on the raw "
         "modelled count, so a front with 5 more operations and 8 more reachable "
         "gaps won. The choice is now `modelled / (modelled + gaps)`, which "
-        "picked the AST (43/46) over the lexer (48/59) on that tree.",
+        "picked the AST (43/46) over the lexer (48/59) on that tree. A proxy "
+        "delegator is now composed: a body that is `delegateAndReturn()` "
+        "(`implementation.delegatecall(msg.data)`) resolves its delegate by the "
+        "`<X>Delegator`->`<X>Delegate` convention or the unique contract "
+        "implementing its whole interface, and the forwarder runs the "
+        "implementation's body against the delegator's storage -- measured on "
+        "Cream 2021, the three delegators' 84 `msg.data` forwarders move from "
+        "UNMODELLED to MODELLED (84 functions, 84 statements, 84 call edges; gaps "
+        "1620->1368) and the guarded twin keeps its credit where the vulnerable "
+        "one zeroes it. An ambiguous delegate (two implementations, no convention) "
+        "stays a named gap.",
         "a statement the model cannot read still blocks the function that holds "
-        "it: a proxy delegator whose whole body is `delegateAndReturn()` "
-        "(Cream's three delegators, 118 operations and all 55 of that tree's "
-        "remaining statements, where the logic lives in the implementation the "
-        "delegate address names -- a composition target that needs the storage "
-        "binding, not a body to model), an `sstore`-carrying assembly block "
-        "(Compound's last 3), `try/catch`, and a data-dependent `while` (a binary "
-        "search). A modelled tree is a bounded over-approximation, never a proof, "
-        "and `NO_VIOLATION` still names the constructs it did not read.",
-        "resolve the proxy delegator's delegate address and compose it with the "
-        "implementation's storage instead of refusing the body -- one construct "
-        "per commit, each with a guarded twin and a coverage number that moves. "
-        "Reaching the target needs a witness on real third-party source that a "
-        "distinct engine re-runs and a guarded twin rejects (rung 4), then a "
-        "policy-gated `PAYABLE` determination (rung 5): the fixture chain for "
-        "both exists and is measured, and what is missing is a real target's "
-        "certified witness, not another module.",
+        "it: an `sstore`-carrying assembly block (Compound's last 3), `try/catch`, "
+        "a data-dependent `while` (a binary search), and a delegator's own "
+        "admin/fallback (`_setImplementation`, `fallback`) that forwards encoded "
+        "data rather than a same-named `msg.data` call. A modelled tree is a "
+        "bounded over-approximation, never a proof, and `NO_VIOLATION` still names "
+        "the constructs it did not read.",
+        "compose the remaining constructs -- an `sstore`-carrying assembly block, "
+        "`try/catch`, a data-dependent `while` -- one per commit, each with a "
+        "guarded twin and a coverage number that moves. Reaching the target needs "
+        "a witness on real third-party source that a distinct engine re-runs and a "
+        "guarded twin rejects (rung 4), then a policy-gated `PAYABLE` "
+        "determination (rung 5): the fixture chain for both exists and is "
+        "measured, and what is missing is a real target's certified witness, not "
+        "another module.",
         ("tests/test_synthesize.py", "tests/test_ast_synthesis.py",
          "tests/test_model_coverage.py", "tests/test_struct_literal_argument.py",
          "tests/test_inherited_overloads.py", "tests/test_struct_ternary_local.py",
-         "tests/test_nested_loops_and_tuple_calls.py", "docs/CLOSURE.md"),
+         "tests/test_nested_loops_and_tuple_calls.py",
+         "tests/test_delegator_composition.py", "docs/CLOSURE.md"),
         "a real tree's modelled share rises and no guarded twin fires; "
         "`blackheart closure coverage` reports the new construct MODELLED",
     ),
