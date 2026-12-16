@@ -188,16 +188,16 @@ PROVIDERS: list[ProviderSpec] = [
         name="gemini",
         base_url="https://generativelanguage.googleapis.com/v1beta/openai",
         env_key="GEMINI_API_KEY",
-        default_model="gemini-3.6-flash",
+        default_model="gemini-3.5-flash",
         model_env_key="BLACKHEART_GEMINI_MODEL",
         env_keys=("Gemini_API_KEY", "GEMINI_API_KEY_A", "GEMINI_API_KEY_B"),
-        fallback_models=("gemini-3.6-flash", "gemini-3.8-flash"),
+        fallback_models=("gemini-3.5-flash-lite", "gemini-flash-lite-latest"),
         free_tier_note=(
             "Google AI Studio offers a free tier for several Gemini models with "
             "daily request limits; the OpenAI-compatibility endpoint is beta."
         ),
         data_terms_url="https://ai.google.dev/gemini-api/terms",
-        verified_on="2026-11-24",
+        verified_on="2026-12-15",
     ),
     ProviderSpec(
         name="nvidia-nim",
