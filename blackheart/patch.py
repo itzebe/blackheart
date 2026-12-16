@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from .ingest.synthesize import SynthesizedTarget, _eval
+from .ingest.synthesize import SynthesizedTarget, _Effect, _eval
 from .invariants.engine import run_sequence
 from .models import AttackStep
 from .toolchain.enforce import CompatibilityError, CompatibilityRecord
@@ -40,11 +40,16 @@ class Patch:
     guard: tuple = field(repr=False, default=())
     slot: str = ""
     detail: str = ""
+    #: For a solvency control: the debit effect ``(kind, mapping, index, value)``
+    #: the operation was missing (``("sub", "balanceOf", ("sender",), ("id","amount"))``).
+    effect: tuple = field(repr=False, default=())
+    #: The source line the control inserts, so a PoC can render it.
+    statement: str = ""
 
     def to_dict(self) -> dict:
         return {"strategy": self.strategy, "invariant": self.invariant,
                 "operation": self.operation, "condition": self.condition,
-                "detail": self.detail}
+                "detail": self.detail, "statement": self.statement}
 
 
 @dataclass
@@ -70,15 +75,16 @@ class PatchResult:
 
 
 def witness_from_certificate(certificate: Any) -> tuple[list[AttackStep], str]:
-    """The first authorization witness in a certificate, as steps and invariant.
+    """The first controllable witness in a certificate, as steps and invariant.
 
-    Only an authorization violation has a mechanically derivable precondition;
-    a conservation witness is left for the source-level control rather than
-    patched with a guard that would only suppress it.
+    Two families have a mechanically derivable control: an ``authorization:<slot>``
+    violation (add the caller guard) and a ``solvency:<mapping>`` violation (add
+    the missing debit of the claim before the payout). A token ``conservation``
+    witness is left for the source-level control.
     """
     for entry in getattr(certificate, "violations", ()):
         invariant = str(entry.get("invariant_id", ""))
-        if "authorization:" not in invariant:
+        if "authorization:" not in invariant and "solvency:" not in invariant:
             continue
         steps = [AttackStep(**step) for step in entry.get("minimal_sequence", ())]
         if steps:
@@ -88,9 +94,36 @@ def witness_from_certificate(certificate: Any) -> tuple[list[AttackStep], str]:
 
 def synthesise_patch(target: Any, steps: list[AttackStep],
                      invariant: str) -> Optional[Patch]:
-    """The guard the witness shows was missing, or ``None`` when none applies."""
-    if "authorization:" not in invariant or not steps:
+    """The control the witness shows was missing, or ``None`` when none applies.
+
+    An ``authorization:<slot>`` witness yields the missing caller guard; a
+    ``solvency:<mapping>`` witness yields the missing debit of the claim before
+    the payout. Anything else is not mechanically controllable.
+    """
+    if not steps:
         return None
+    if "authorization:" in invariant:
+        return _synthesise_guard(target, steps, invariant)
+    if "solvency:" in invariant:
+        return _synthesise_debit(target, steps, invariant)
+    return None
+
+
+def _expr_text(expr: Any) -> str:
+    """Render a model expression tuple as the source line a PoC would insert."""
+    if isinstance(expr, tuple):
+        if len(expr) == 2 and expr[0] == "id":
+            return str(expr[1])
+        if len(expr) == 2 and expr[0] == "num":
+            return str(expr[1])
+        if expr and expr[0] == "sender":
+            return "msg.sender"
+    return str(expr)
+
+
+def _synthesise_guard(target: Any, steps: list[AttackStep],
+                      invariant: str) -> Optional[Patch]:
+    """The missing caller guard for an ``authorization:<slot>`` witness."""
     # ``owner`` on a single contract, ``Access:authorization:owner`` composed.
     slot = invariant.split("authorization:", 1)[1]
     for step in steps:
@@ -113,6 +146,52 @@ def synthesise_patch(target: Any, steps: list[AttackStep],
             guard=("bin", "==", ("sender",), ("id", slot)), slot=slot,
             detail=(f"{step.actor} calls {step.action} and writes {slot} without "
                     f"an owner check; the patch requires {condition}"))
+    return None
+
+
+def _synthesise_debit(target: Any, steps: list[AttackStep],
+                      invariant: str) -> Optional[Patch]:
+    """The missing debit for a ``solvency:<mapping>`` witness.
+
+    The claim mapping is named in the invariant (``Contract:solvency:balanceOf-
+    Token``). The offending operation pays out and debits an aggregate
+    (``totalAssets -= amount``) but not the per-actor claim; the control debits
+    the claim for the caller by the same amount, before the funds leave.
+    """
+    if "solvency:" not in invariant:
+        return None
+    rest = invariant.split("solvency:", 1)[1]
+    mapping = rest.split("-", 1)[0].strip()
+    if not mapping:
+        return None
+    for step in reversed(steps):
+        model = getattr(target, "op_model", lambda _name: None)(step.action)
+        if model is None or not getattr(model, "modelled", False):
+            continue
+        effects = list(model.effects)
+        # If the operation already debits the claim for the caller, it is not the
+        # offending operation: the missing write is elsewhere.
+        if any(e.kind in ("sub", "assign") and e.target == mapping for e in effects):
+            continue
+        # The amount is the one an existing aggregate debit uses, else the amount
+        # of the payout call.
+        amount = next((e.value for e in effects
+                       if e.kind == "sub" and e.target != mapping and e.value), None)
+        if amount is None:
+            for call in model.calls:
+                if call.op in ("transfer", "send", "call") and len(call.args) >= 2:
+                    amount = call.args[-1]
+                    break
+        if amount is None:
+            continue
+        statement = f"{mapping}[msg.sender] -= {_expr_text(amount)};"
+        return Patch(
+            strategy="solvency-debit", invariant=invariant,
+            operation=step.action, condition="",
+            effect=("sub", mapping, ("sender",), amount), statement=statement,
+            detail=(f"{step.action} pays out without debiting the claim "
+                    f"{mapping}[msg.sender]; the patch debits it by the same "
+                    f"amount before the payout"))
     return None
 
 
@@ -192,6 +271,10 @@ def prove_patch(
     if offending is None:
         return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
                            reason="the witness does not use the patched operation")
+    if patch.strategy == "solvency-debit":
+        return _prove_debit(target, patch, steps, offending,
+                            compatibility=compatibility,
+                            repository=repository, commit=commit)
     complaint = _guard_is_a_caller_condition(target, patch, offending)
     if complaint:
         return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
@@ -224,6 +307,74 @@ def prove_patch(
                        "the witness did not reproduce on the target")
 
 
+def _claim_value(state: Any, contract: str, mapping: str, actor: str) -> Optional[int]:
+    """The claim ``mapping[actor]`` in a run's final state, or ``None``."""
+    scope = state
+    if contract and isinstance(state, dict) and contract in state:
+        scope = state[contract]
+    if not isinstance(scope, dict):
+        return None
+    table = scope.get(mapping)
+    if isinstance(table, dict):
+        try:
+            return int(table.get(actor, 0) or 0)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _prove_debit(target: Any, patch: Patch, steps: list[AttackStep],
+                 offending: AttackStep, *,
+                 compatibility: Optional[CompatibilityRecord],
+                 repository: str = "", commit: str = "") -> PatchResult:
+    """Prove a derived debit is the missing control.
+
+    ``PROVEN`` needs the target to still violate, the patched model not to, and
+    the claim to actually *decrease* for the offending actor. A debit that
+    instead makes the operation revert (checked arithmetic) would silence the
+    witness without fixing anything, and the state check catches that.
+    """
+    try:
+        effect = _Effect(*patch.effect)
+    except TypeError:
+        return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
+                           reason="the derived debit is malformed")
+    try:
+        patched = target.with_effect(patch.operation, effect, patch.statement)
+    except KeyError:
+        return PatchResult("BLOCKED", patch, patch.invariant,
+                           reason=f"operation {patch.operation!r} is not modelled")
+    try:
+        left = run_sequence(target, steps, compatibility,
+                            repository=repository, commit=commit)
+        right = run_sequence(patched, steps, compatibility,
+                             repository=repository, commit=commit)
+    except CompatibilityError as exc:
+        return PatchResult("BLOCKED", patch, patch.invariant, reason=str(exc))
+    if not left.violated:
+        return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
+                           [], list(right.violated),
+                           "the witness did not reproduce on the target")
+    if right.violated:
+        return PatchResult("STILL_VIOLATES", patch, patch.invariant,
+                           list(left.violated), list(right.violated),
+                           "the witness still breaks the patched model: the "
+                           "derived debit was not the missing control")
+    contract = offending.action.rpartition(".")[0]
+    mapping = patch.effect[1]
+    before = _claim_value(left.state, contract, mapping, offending.actor)
+    after = _claim_value(right.state, contract, mapping, offending.actor)
+    if before is None or after is None or not after < before:
+        return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
+                           list(left.violated), list(right.violated),
+                           "the patched run did not actually debit the claim (the "
+                           "operation reverted), so the debit is not the control")
+    return PatchResult("PROVEN", patch, patch.invariant,
+                       list(left.violated), list(right.violated),
+                       "the witness reproduces on the target and the patched model "
+                       "rejects it, with the claim debited for the caller")
+
+
 def control_for(certificate: Any, target: Any, *,
                 compatibility: Optional[CompatibilityRecord] = None,
                 repository: str = "", commit: str = "") -> PatchResult:
@@ -232,9 +383,9 @@ def control_for(certificate: Any, target: Any, *,
     if not steps:
         violations = [str(v.get("invariant_id", ""))
                       for v in getattr(certificate, "violations", ())]
-        reason = ("the certificate holds no authorization witness; a missing debit "
-                  "is a code change, so the control is the patched source "
-                  "(`blackheart control`)"
+        reason = ("the certificate holds no authorization or solvency witness; "
+                  "such a violation is a code change, so the control is the "
+                  "patched source (`blackheart control`)"
                   if violations else
                   "the certificate holds no witness to control")
         return PatchResult("NOT_APPLICABLE", invariant="",
@@ -242,8 +393,9 @@ def control_for(certificate: Any, target: Any, *,
     patch = synthesise_patch(target, steps, invariant)
     if patch is None:
         return PatchResult("NOT_APPLICABLE", invariant=invariant,
-                           reason=("no operation the witness used writes the "
-                                   "protected slot, so no guard can be derived"))
+                           reason=("the witness's operations do not expose a "
+                                   "derivable guard or missing debit, so no model "
+                                   "control can be derived"))
     return prove_patch(target, patch, steps, compatibility=compatibility,
                        repository=repository, commit=commit)
 

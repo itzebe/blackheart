@@ -251,7 +251,9 @@ def standard_json_input(
     remappings: list[str] | None = None,
     optimizer: Optional[bool] = None,
     optimizer_runs: Optional[int] = None,
+    via_ir: Optional[bool] = None,
     evm_version: str = "",
+    bytecode_hash: str = "",
     outputs: tuple[str, ...] = STANDARD_JSON_OUTPUTS,
 ) -> dict[str, Any]:
     """Build a solc standard-JSON input from in-memory sources.
@@ -276,8 +278,15 @@ def standard_json_input(
         }
     elif optimizer_runs is not None:
         settings["optimizer"] = {"enabled": True, "runs": int(optimizer_runs)}
+    if via_ir is not None:
+        settings["viaIR"] = bool(via_ir)
     if evm_version:
         settings["evmVersion"] = evm_version
+    if bytecode_hash:
+        # "none" appends only the solc version to the CBOR trailer, so a
+        # deployment built that way reproduces byte-for-byte; "ipfs" (solc's
+        # default) appends a source-hash that depends on the exact file set.
+        settings["metadata"] = {"bytecodeHash": bytecode_hash}
     return {
         "language": "Solidity",
         "sources": {path: {"content": text} for path, text in chosen.items()},
@@ -381,7 +390,9 @@ def compile_standard_json(
     remappings: list[str] | None = None,
     optimizer: Optional[bool] = None,
     optimizer_runs: Optional[int] = None,
+    via_ir: Optional[bool] = None,
     evm_version: str = "",
+    bytecode_hash: str = "",
     outputs: tuple[str, ...] = STANDARD_JSON_OUTPUTS,
     timeout: int = 180,
     runner=None,
@@ -405,7 +416,9 @@ def compile_standard_json(
         remappings=remappings,
         optimizer=optimizer,
         optimizer_runs=optimizer_runs,
+        via_ir=via_ir,
         evm_version=evm_version,
+        bytecode_hash=bytecode_hash,
         outputs=outputs,
     )
     cmd = [compiler, "--standard-json"]

@@ -2244,6 +2244,7 @@ def cmd_deployment(args: argparse.Namespace) -> int:
         include_paths=args.include_path, remappings=args.remapping,
         equivalence=getattr(args, "equivalence", True),
         local_source=local_source,
+        source_root=(args.source if getattr(args, "source", "") else ""),
     )
     if args.out:
         write_binding(binding, args.out)
@@ -11618,7 +11619,8 @@ def cmd_patch(args: argparse.Namespace) -> int:
         except Exception as exc:  # noqa: BLE001 - no model is a status, not a crash
             print(f"no model: {exc}")
             return 2
-        cert = certify(derived.target, CertifyConfig(max_depth=args.depth))
+        cert = certify(derived.target, CertifyConfig(
+            max_depth=args.depth, max_sequences=args.max_sequences))
         result = control_for(cert, derived.target, repository="blackheart")
     if args.out:
         Path(args.out).write_text(json.dumps(result.to_dict(), indent=2) + "\n",
@@ -11628,7 +11630,10 @@ def cmd_patch(args: argparse.Namespace) -> int:
     else:
         print(f"{result.status}: {result.reason}")
         if result.patch is not None:
-            print(f"  {result.patch.operation}: require({result.patch.condition})")
+            if result.patch.strategy == "solvency-debit":
+                print(f"  {result.patch.operation}: {result.patch.statement}")
+            else:
+                print(f"  {result.patch.operation}: require({result.patch.condition})")
             print(f"  because {result.patch.detail}")
         print(f"  witness invariant: {result.invariant or '(none)'}")
     return {"PROVEN": 0, "BLOCKED": 2}.get(result.status, 1)
@@ -14658,8 +14663,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="derive the minimal control a certified witness implies, and prove it")
     pt.add_argument("--source", required=True, help="a local source tree or file")
     pt.add_argument("--contract", default="", help="a single root contract")
-    pt.add_argument("--depth", type=int, default=3,
+    pt.add_argument("--depth", type=int, default=4,
                     help="bounded-exhaustive search depth for the witness")
+    pt.add_argument("--max-sequences", type=int, default=1_000_000,
+                    help="hard cap on sequences executed while searching")
     pt.add_argument("--out", default="", help="write the result JSON here")
     pt.add_argument("--json", action="store_true")
     pt.set_defaults(func=cmd_patch)

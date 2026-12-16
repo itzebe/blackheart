@@ -39,17 +39,26 @@ def declared_immutables(files: dict[str, str] | Iterable[tuple[str, str]]) -> di
 
 
 def runtime_after_constructor(creation: bytes, args: bytes = b"",
-                              *, max_steps: int = 200_000) -> tuple[bytes, str]:
+                              *, max_steps: int = 200_000,
+                              env: dict | None = None,
+                              address: int = 0xBEEF,
+                              caller: int = 0xCAFE) -> tuple[bytes, str]:
     """Run the constructor and return the runtime code it deploys.
 
     Returns ``(runtime, reason)``; on a refusal ``runtime`` is empty and
     ``reason`` says why, so the caller can report ``IMMUTABLES_UNRECONCILED``
     rather than treat the empty result as "no difference".
+
+    ``env`` supplies the block context the constructor reads (``chainid`` and
+    the other ``BLOCK``/``CHAINID`` fields) and ``address``/``caller`` the
+    execution context, because an immutable computed from ``block.chainid`` or
+    ``address(this)`` reproduces only when those are the deployed values.
     """
     if not creation:
         return b"", "no creation bytecode"
     try:
-        outcome = run(creation + args, calldata=args, max_steps=max_steps)
+        outcome = run(creation + args, calldata=args, max_steps=max_steps,
+                      env=env, address=address, caller=caller)
     except Unsupported as exc:
         return b"", f"the constructor needs {exc.op}, which the IR does not model"
     except Exception as exc:  # noqa: BLE001 - a refused constructor is reported

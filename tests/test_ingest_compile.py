@@ -376,3 +376,122 @@ def test_a_tree_is_given_a_compiler_its_own_pragma_accepts(tmp_path):
     assert version, out.stdout + out.stderr
     assert version.group(1, 2) == ("0", "8"), version.group(0)
     assert find_solc()
+
+
+def test_a_vendored_foundry_tree_keeps_its_own_remappings(tmp_path):
+    """A vendored tree (``src = "vendor/src"``, ``libs = ["vendor/lib"]``) declares
+    its remappings inside the vendored root, not beside the outer foundry.toml.
+    Reading only the root and its parents missed them, so every ``@scope/pkg/...``
+    import in the vendored source stayed unresolved and the tree fell to the lexer.
+    """
+    from blackheart.ingest.solc import discover_compile_inputs
+
+    (tmp_path / "foundry.toml").write_text(
+        '[profile.default]\nsrc = "vendor/src"\nlibs = ["vendor/lib"]\n', encoding="utf-8")
+    vendor = tmp_path / "vendor"
+    (vendor / "src").mkdir(parents=True)
+    (vendor / "lib" / "aave").mkdir(parents=True)
+    (vendor / "remappings.txt").write_text(
+        "@aave/=lib/aave/\n@stale/=lib/missing/\n", encoding="utf-8")
+
+    _include, remappings, _libs = discover_compile_inputs(tmp_path)
+
+    aave = [r for r in remappings if r.startswith("@aave/=")]
+    assert aave, remappings
+    assert aave[0].split("=", 1)[1].rstrip("/") == str((vendor / "lib" / "aave").resolve())
+    # A remapping whose target does not exist resolves nothing, so it is dropped
+    # rather than allowed to shadow a dependency installed elsewhere.
+    assert not any(r.startswith("@stale/=") for r in remappings), remappings
+
+
+def test_discover_compile_settings_reads_the_project_pin(tmp_path):
+    """A via-ir project's own compiler settings are read, never guessed.
+
+    Reproducing a modern deployment byte-for-byte needs the project's optimizer,
+    run count and ``via_ir`` flag; a key the project does not write stays unset.
+    """
+    from blackheart.ingest.solc import discover_compile_settings
+
+    (tmp_path / "foundry.toml").write_text(
+        '[profile.default]\nsolc = "0.8.17"\noptimizer = true\n'
+        "optimizer_runs = 1000000\nvia_ir = true\nevm_version = \"paris\"\n",
+        encoding="utf-8")
+
+    settings = discover_compile_settings(tmp_path)
+
+    assert settings == {
+        "solc": "0.8.17",
+        "optimizer": True,
+        "optimizer_runs": 1000000,
+        "via_ir": True,
+        "evm_version": "paris",
+    }
+    # No manifest: nothing is invented.
+    assert discover_compile_settings(tmp_path / "missing") == {}
+
+
+def test_standard_json_input_carries_via_ir():
+    """``via_ir`` must reach the standard-JSON settings block (not the argv)."""
+    from blackheart.ingest.compile import standard_json_input
+
+    on = standard_json_input({"A.sol": "contract A {}"}, via_ir=True)
+    assert on["settings"]["viaIR"] is True
+    off = standard_json_input({"A.sol": "contract A {}"}, via_ir=False)
+    assert off["settings"]["viaIR"] is False
+    # Unset is absent, so a legacy compile keeps the compiler default.
+    assert "viaIR" not in standard_json_input({"A.sol": "contract A {}"})["settings"]
+
+
+def test_compile_sources_resolves_the_pragma_without_entry_files(monkeypatch):
+    """With no entry_files the closure is empty; the compiler must still come
+    from the source pragmas, not the newest installed binary.
+
+    A bind passes no entry_files, so before the fix every ``deployment bind``
+    silently compiled with the newest solc regardless of the pragma.
+    """
+    from blackheart.ingest import solc as solc_mod
+
+    consulted: dict[str, list[str]] = {}
+
+    def fake_resolve(files, subset):
+        consulted["subset"] = sorted(subset)
+        return ("solc", "/fake/solc-0.8.17"), ""
+
+    monkeypatch.setattr(solc_mod, "_resolve_pragma_compiler", fake_resolve)
+
+    def fake_run(cmd, **kwargs):
+        class _P:
+            returncode = 1
+            stdout = ""
+            stderr = "boom"
+        return _P()
+
+    files = {
+        "A.sol": "pragma solidity 0.8.17;\ncontract A {}",
+        "B.sol": "pragma solidity >=0.8.0;\ncontract B {}",
+    }
+    solc_mod.compile_sources(files, compiler="", runner=fake_run)
+
+    # The resolver was handed every file, not the empty import closure.
+    assert consulted["subset"] == ["A.sol", "B.sol"]
+
+
+def test_standard_json_input_carries_bytecode_hash():
+    """``bytecode_hash = "none"`` must reach settings.metadata.bytecodeHash.
+
+    Without it solc appends an ipfs source hash to the CBOR trailer, so a
+    deployment built with ``bytecode_hash = "none"`` is never byte-identical.
+    """
+    from blackheart.ingest.compile import standard_json_input
+
+    on = standard_json_input({"A.sol": "contract A {}"}, bytecode_hash="none")
+    assert on["settings"]["metadata"]["bytecodeHash"] == "none"
+    assert "metadata" not in standard_json_input({"A.sol": "contract A {}"})["settings"]
+
+
+def test_discover_compile_settings_reads_bytecode_hash(tmp_path):
+    from blackheart.ingest.solc import discover_compile_settings
+
+    (tmp_path / "foundry.toml").write_text(
+        '[profile.default]\nbytecode_hash = "none"\n', encoding="utf-8")
+    assert discover_compile_settings(tmp_path) == {"bytecode_hash": "none"}

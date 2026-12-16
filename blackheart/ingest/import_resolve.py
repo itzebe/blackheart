@@ -65,6 +65,53 @@ class DependencyGap:
         }
 
 
+def _vendored_roots(root: Path, toml_text: str) -> list[Path]:
+    """Nested project roots a foundry.toml names -- the parent of src/libs/etc."""
+    roots: list[Path] = []
+    base = root.resolve()
+
+    def add(value: str) -> None:
+        cand = Path(value).expanduser()
+        cand = cand if cand.is_absolute() else (root / cand)
+        parent = cand.parent.resolve()
+        if parent != base and parent not in roots:
+            roots.append(parent)
+
+    for key in ("src", "test", "script"):
+        m = re.search(rf"^\s*{key}\s*=\s*[\"']([^\"']+)[\"']", toml_text, re.M)
+        if m:
+            add(m.group(1))
+    for block in re.findall(r"libs\s*=\s*\[(.*?)\]", toml_text, re.S):
+        for entry in re.findall(r'"([^"]+)"', block):
+            add(entry)
+    return roots
+
+
+def _abs_remap_target(nroot: Path, target: str) -> str:
+    trailing = target.endswith(("/", "\\"))
+    resolved = str((nroot / target).resolve())
+    return resolved + ("/" if trailing and not resolved.endswith("/") else "")
+
+
+def _collect_vendored_remaps(nroot: Path, pairs: list[tuple[str, str]]) -> None:
+    """Append a vendored root's own remappings with absolute, resolvable targets."""
+    remap_txt = nroot / "remappings.txt"
+    if remap_txt.is_file():
+        for line in remap_txt.read_text(errors="ignore").splitlines():
+            line = line.strip().strip('"')
+            if "=" in line and not line.startswith("#"):
+                prefix, target = line.split("=", 1)
+                pairs.append((prefix.strip(), _abs_remap_target(nroot, target.strip())))
+    toml = nroot / "foundry.toml"
+    if toml.is_file():
+        text = toml.read_text(errors="ignore")
+        for block in re.findall(r"remappings\s*=\s*\[(.*?)\]", text, re.S):
+            for entry in re.findall(r'"([^"]+)"', block):
+                if "=" in entry:
+                    prefix, target = entry.split("=", 1)
+                    pairs.append((prefix.strip(), _abs_remap_target(nroot, target.strip())))
+
+
 def read_remappings(root: Path) -> tuple[tuple[str, str], ...]:
     """``(prefix, target)`` pairs from ``remappings.txt`` and ``foundry.toml``."""
     pairs: list[tuple[str, str]] = []
@@ -76,13 +123,21 @@ def read_remappings(root: Path) -> tuple[tuple[str, str], ...]:
                 prefix, target = line.split("=", 1)
                 pairs.append((prefix.strip(), target.strip()))
     toml = root / "foundry.toml"
-    if toml.is_file():
-        text = toml.read_text(errors="ignore")
-        for block in re.findall(r"remappings\s*=\s*\[(.*?)\]", text, re.S):
+    toml_text = toml.read_text(errors="ignore") if toml.is_file() else ""
+    if toml_text:
+        for block in re.findall(r"remappings\s*=\s*\[(.*?)\]", toml_text, re.S):
             for entry in re.findall(r'"([^"]+)"', block):
                 if "=" in entry:
                     prefix, target = entry.split("=", 1)
                     pairs.append((prefix.strip(), target.strip()))
+    # A vendored Foundry tree (``src = "vendor/src"``, ``libs = ["vendor/lib"]``)
+    # keeps its remappings inside the vendored root, not beside the outer
+    # foundry.toml. Reading only the root missed them, so every ``@scope/pkg/...``
+    # import in the vendored source stayed unresolved and the tree fell back to
+    # the lexer. Targets are made absolute so ``_candidates`` resolves them
+    # against the vendored tree, not the outer root.
+    for nroot in _vendored_roots(root, toml_text):
+        _collect_vendored_remaps(nroot, pairs)
     known = {prefix for prefix, _ in pairs}
     for prefix, target in _INFERRED_REMAPPINGS:
         if prefix not in known and (root / target).is_dir():

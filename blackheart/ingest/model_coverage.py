@@ -33,7 +33,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping, Optional
 
 from .solidity import ContractSurface, FunctionSurface, strip_noise
-from .callgraph import declared_receiver_type
+from .callgraph import declared_receiver_type, _split_cast, _param_types
 from .synthesize import is_native_transfer, is_value_only_call
 
 MODELLED = "MODELLED"
@@ -1251,14 +1251,110 @@ def _self_dispatch(caller: str, receiver: str, op: str, target: Any) -> bool:
     return bool(model is not None and model.modelled)
 
 
+def _read_only_members(surface: Optional[ContractSurface],
+                       surfaces: Mapping[str, ContractSurface],
+                       seen: Optional[set[str]] = None) -> set[str]:
+    """Read-only member names: ``view``/``pure`` functions and public getters.
+
+    A read-only member cannot change state, so a call to it is a bounded input,
+    never a state-search gap. The set is gathered across the base chain so a
+    getter or view function a type inherits still counts.
+    """
+    seen = set() if seen is None else seen
+    if surface is None or surface.name in seen:
+        return set()
+    seen.add(surface.name)
+    out = {f.name for f in surface.functions
+           if getattr(f, "mutability", "") in ("view", "pure", "constant")}
+    out |= set(getattr(surface, "state_vars", ()) or ())
+    for base in getattr(surface, "bases", ()) or ():
+        out |= _read_only_members(surfaces.get(_bare_type(base)), surfaces, seen)
+    return out
+
+
+def _local_declared_type(name: str, fn: Any,
+                         surfaces: Mapping[str, ContractSurface]) -> str:
+    """The declared type of a function-local variable named ``name``.
+
+    ``Comp comp = Comp(getCompAddress());`` and ``CToken cToken = CToken(...)``
+    declare locals whose type names a contract in the tree; a call through one is
+    a call on that type. Only a type the tree knows is returned, so a ``uint``
+    local is never mistaken for a contract.
+    """
+    body = getattr(fn, "body", "") or ""
+    if not isinstance(body, str):
+        body = "\n".join(str(part) for part in body)
+    match = re.search(rf"\b([A-Za-z_]\w*)\s+{re.escape(name)}\b\s*(?:=|;)", body)
+    if not match:
+        return ""
+    typ = match.group(1)
+    return typ if _bare_type(typ) in surfaces else ""
+
+
+def _read_only_external(receiver: str, op: str,
+                        caller_surface: Optional[ContractSurface],
+                        surfaces: Mapping[str, ContractSurface],
+                        fns: Iterable[Any] = ()) -> bool:
+    """Whether an unresolved external call is a read of a known type.
+
+    ``CToken(cToken).totalBorrows()`` and ``comp.balanceOf()`` are reads: the
+    callee's declared type names a contract in the tree and ``op`` is a view
+    function or a public getter on it. The model already binds such a value as a
+    bounded opaque input, so the edge is covered -- not a state-search gap. A
+    write (``comp.transfer``) or an unresolved receiver stays a gap.
+
+    A caller may be overloaded, and a receiver may be a parameter in one overload
+    and a function-local in another, so every overload is tried: the call lives in
+    exactly one of them and that overload's declaration is the true one.
+    """
+    cast_type, cast_arg = _split_cast(receiver or "")
+    if cast_arg:
+        declared_types = [cast_type]
+    else:
+        declared_types = []
+        for fn in (tuple(fns) or (None,)):
+            params = _param_types(fn) if fn is not None else {}
+            declared = (declared_receiver_type(receiver or "", caller_surface, surfaces, params)
+                        if caller_surface is not None else "")
+            if not declared and fn is not None:
+                declared = _local_declared_type(receiver or "", fn, surfaces)
+            if declared:
+                declared_types.append(declared)
+        if not declared_types and caller_surface is not None:
+            # A call inside an inlined internal helper is attributed to the
+            # externally reachable caller, but the local is declared in the
+            # helper. Search the whole surface for the local's type.
+            for fn in caller_surface.functions:
+                declared = _local_declared_type(receiver or "", fn, surfaces)
+                if declared:
+                    declared_types.append(declared)
+        if not declared_types and (receiver or "") in surfaces:
+            declared_types = [receiver]
+    for declared in declared_types:
+        surface = surfaces.get(_bare_type(declared))
+        if surface is not None and op and op in _read_only_members(surface, surfaces):
+            return True
+    return False
+
+
 def protocol_coverage(targets: dict[str, Any],
                       links: Iterable[Any] = (),
-                      graph: Optional[Any] = None) -> ModelCoverage:
+                      graph: Optional[Any] = None,
+                      *, tree: Optional[Mapping[str, ContractSurface]] = None,
+                      ) -> ModelCoverage:
     """Aggregate per-contract ledgers and resolve declared links.
 
     A link turns a matching ``EXTERNAL`` edge into ``MODELLED`` only when the
-    callee operation is itself modelled. An unresolved edge stays a named gap.
+    callee operation is itself modelled. An unresolved edge stays a named gap --
+    except a read-only external call (a view function or public getter on a
+    declared type), which cannot change state and whose return the model already
+    binds as a bounded opaque input.
     """
+    surfaces: dict[str, ContractSurface] = dict(tree or {})
+    for name, tgt in targets.items():
+        contract = getattr(tgt, "contract", None)
+        if contract is not None:
+            surfaces.setdefault(contract.name, contract)
     functions: list[FunctionCoverage] = []
     statements: list[StatementCoverage] = []
     edges: list[CallEdgeCoverage] = []
@@ -1479,11 +1575,32 @@ def protocol_coverage(targets: dict[str, Any],
         for item in getattr(graph, "unresolved", ()) or ():
             if already_modelled(item):
                 continue
+            caller = str(item.get("caller", ""))
+            receiver = str(item.get("receiver", ""))
+            op = str(item.get("callee_op", ""))
+            caller_surface = getattr(targets.get(caller), "contract", None)
+            fns = ()
+            if caller_surface is not None:
+                fns = [f for f in caller_surface.functions
+                       if f.name == item.get("caller_op")]
+            if _read_only_external(receiver, op, caller_surface, surfaces, fns):
+                # A view function or public getter cannot change state, and the
+                # model already binds its return as a bounded opaque input, so the
+                # edge is covered -- not a state-search gap.
+                resolved.append(CallEdgeCoverage(
+                    caller=caller, caller_op=str(item.get("caller_op", "")),
+                    callee=receiver, callee_op=op, status=MODELLED, reachable=True,
+                    reason=("read-only external call: a view/getter cannot change "
+                            "state; its return is a bounded opaque input, not a "
+                            "state-search gap"),
+                    evidence="callgraph unresolved (read-only)",
+                    kind="external-read"))
+                continue
             resolved.append(CallEdgeCoverage(
-                caller=str(item.get("caller", "")),
+                caller=caller,
                 caller_op=str(item.get("caller_op", "")),
-                callee=str(item.get("receiver", "")),
-                callee_op=str(item.get("callee_op", "")),
+                callee=receiver,
+                callee_op=op,
                 status=UNMODELLED, reachable=True,
                 reason=str(item.get("reason", "receiver could not be resolved")),
                 evidence="callgraph unresolved", kind="unresolved",

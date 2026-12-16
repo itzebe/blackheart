@@ -46,9 +46,9 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 ### 2. `control-synthesis` — Manufacture the guarded control
 
 - **Now**: level 3 (EXECUTED), target 5 (PAYABLE).
-- **Evidence**: `blackheart patch` derives the missing guard from an `authorization:<slot>` witness and proves it on the model: the target still violates, the patched copy rejects the same witness, the guard evaluates false for the witness actor and true for the slot's holder, and the patched operation still completes for that holder (an unreadable guard reverts for everyone and looks identical to a fix, so the grammar and satisfiability are checked, not assumed). Measured: `PROVEN` on a real tree through the CLI; the solvency fixture's missing debit is refused `NOT_APPLICABLE` rather than masked. `blackheart/control.py` still supplies an upstream patched commit when one exists.
-- **What is lacking**: only the authorization family is derivable, and the patch is a model patch: not a source diff, not bound to a deployment, so a payable claim still needs the patched twin and a PoC on both.
-- **Next**: derive the missing write for a conservation or solvency witness (zero the claim before the payout) and render the patch as a source diff the PoC can run against the target and the patched twin.
+- **Evidence**: `blackheart patch` derives the missing control from a witness and proves it on the model: the target still violates, the patched copy rejects the same witness, and the patched operation still completes for the legitimate holder. Two families are derivable: an `authorization:<slot>` witness yields the missing caller guard (the guard evaluates false for the witness actor and true for the slot's holder, so an unreadable guard that reverts for everyone is not mistaken for a fix), and a `solvency:<mapping>` witness yields the missing debit of the claim before the payout. Measured: the solvency fixture's `VulnerableBank.withdraw` derives `balanceOf[msg.sender] -= amount;`, the target violates and the patched model rejects it with the claim actually debited for the caller (`PROVEN`), while the guarded twin `SafeBank` needs no patch and a token `conservation` witness stays `NOT_APPLICABLE` rather than masked. `blackheart/control.py` still supplies an upstream patched commit when one exists.
+- **What is lacking**: the guard and debit families are derived, but the patch is a model patch: not a source diff, not bound to a deployment, so a payable claim still needs the patched twin rendered and a PoC run on both.
+- **Next**: render the derived guard/debit as a source diff the PoC can run against the target and the patched twin, and bind the controlled witness to a deployment.
 - **Acceptance**: a witness controlled by a derived patch on a deployed target, the patch recorded as evidence (`blackheart/patch.py`, `tests/test_patch.py`, `docs/PATCH.md`)
 - **Blocks**: `poc-generation`, `independent-review`, `autonomy`
 
@@ -91,10 +91,10 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 ### 7. `deployment-binding` — Prove the source is the deployed runtime
 
 - **Now**: level 4 (BOUND), target 5 (PAYABLE).
-- **Evidence**: `deployment bind` resolves an RPC, fetches the verified source, recompiles with metadata stripped and emits a complete `CompatibilityRecord`; `FindingRecord` refuses `CONFIRMED` for an address target without a runtime-bound truth record.
-- **What is lacking**: a runtime match plus ABI-selector evidence is not a semantic-equivalence proof, and a compiler version that differs from the deployed one degrades to `STALE_SOURCE` rather than a proof.
-- **Next**: select the compiler from the deployed metadata and require byte-equality of the metadata-stripped runtime, else stay `STALE_SOURCE`.
-- **Acceptance**: an address target reaches `CONFIRMED` only through a runtime-bound truth record, with `RECOMPILE_FAILED`/`STALE_SOURCE`/`UNKNOWN` refused (`tests/test_deployment_binding.py`, `tests/test_verified_pipeline.py`, `docs/CLOSURE.md`)
+- **Evidence**: `deployment bind` resolves an RPC, fetches the verified source and recompiles it. Measured on Permit2 (`Uniswap/permit2 @ a9f1e5c`, mainnet `0x000000000022D473030F116dDEE9F6B43aC78BA3`, solc 0.8.17 via-ir) from the Sourcify bundle ALONE -- no `--source`, no `--remapping` -- the recompile is byte-identical: `runtime_binding EXACT`, `equivalence EQUIVALENT`, 15/15 selectors dispatched. The engine reads `viaIR`/`metadata.bytecodeHash`/`optimizer`/`evmVersion`/`remappings` from the bundle's own compilation settings, materialises the bundle to a project so a nested import resolves, and honours `bytecode_hash = "none"` -- a byte-for-byte proof from the verified metadata, not a metadata-stripped approximation, with no local checkout. `FindingRecord` refuses `CONFIRMED` for an address target without a runtime-bound truth record.
+- **What is lacking**: a byte-identical bind is not yet a PAYABLE finding -- the bound model has not reproduced a witness through the policy gate -- and a build whose compilation settings the verified bundle does not record still degrades to `METADATA_ONLY` or `STALE_SOURCE`.
+- **Next**: carry a bound runtime into a reproduced witness and the policy gate (the PAYABLE rung): the byte-identical bind is the BOUND rung, not a finding.
+- **Acceptance**: an address target reaches `CONFIRMED` only through a runtime-bound truth record, with `RECOMPILE_FAILED`/`STALE_SOURCE`/`UNKNOWN` refused (`tests/test_deployment_binding.py`, `tests/test_equivalence.py`, `tests/test_verified_pipeline.py`, `docs/CLOSURE.md`)
 - **Blocks**: `autonomy`
 
 ### 8. `poc-generation` — A Foundry PoC that runs without a human finishing it
@@ -156,12 +156,12 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 ## What it takes, in order
 
 1. `source-model` to level 5: apply the tree's own remappings to the standard-JSON compile (the largest measured blocker on real vendored Foundry trees), then resolve the proxy delegator's delegate address and compose it with the implementation's storage instead of refusing the body -- one construct per commit, each with a guarded twin and a coverage number that moves. Reaching the target needs a witness on real third-party source that a distinct engine re-runs and a guarded twin rejects (rung 4), then a policy-gated `PAYABLE` determination (rung 5): the fixture chain for both exists and is measured, and what is missing is a real target's certified witness, not another module.
-2. `control-synthesis` to level 5: derive the missing write for a conservation or solvency witness (zero the claim before the payout) and render the patch as a source diff the PoC can run against the target and the patched twin.
+2. `control-synthesis` to level 5: render the derived guard/debit as a source diff the PoC can run against the target and the patched twin, and bind the controlled witness to a deployment.
 3. `contract-selection` to level 4: derive the target contract from the protocol's own deployment configuration and its proxy, and record why it was chosen.
 4. `toolchain-portability` to level 5: a CI job on a clean runner: install the pins, require `engines doctor` and `tools verify` at 0 missing, run one smoke scan and one smoke PoC.
 5. `independent-review` to level 5: verify one distinct provider with a liveness probe, and make the mission name the missing input instead of silently degrading.
 6. `cross-contract` to level 4: resolve the proxy implementation in the model itself (read the slot, execute the implementation body) and record the resolution.
-7. `deployment-binding` to level 5: select the compiler from the deployed metadata and require byte-equality of the metadata-stripped runtime, else stay `STALE_SOURCE`.
+7. `deployment-binding` to level 5: carry a bound runtime into a reproduced witness and the policy gate (the PAYABLE rung): the byte-identical bind is the BOUND rung, not a finding.
 8. `poc-generation` to level 5: infer constructor arguments and helper deployments from the deployment manifest, and return INCOMPLETE (never invent) when a required argument cannot be derived.
 9. `program-intake` to level 5: join `watch discover` to `recruit plan` so a newly listed program is assessed without an operator step, and keep submission manual.
 10. `autonomy` to level 5: nothing to build here until the rows above move: the remaining human inputs are the control and the reviewer credential.

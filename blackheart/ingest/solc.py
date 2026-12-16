@@ -360,6 +360,52 @@ def discover_declared_compiler(root: str | Path) -> str:
     return ""
 
 
+def discover_compile_settings(root: str | Path) -> dict[str, object]:
+    """Read the compiler settings a Foundry project declares.
+
+    ``optimizer``/``optimizer_runs``/``via_ir``/``evm_version`` must match the
+    deployment or the recompiled runtime is not byte-identical. Only a key the
+    project itself writes is returned; a missing key is left unset, never guessed.
+    """
+    foundry = Path(root).expanduser().resolve() / "foundry.toml"
+    settings: dict[str, object] = {}
+    if not foundry.is_file():
+        return settings
+    try:
+        text = foundry.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return settings
+
+    def value(key: str) -> str | None:
+        match = re.search(rf"^\s*{key}\s*=\s*(.+?)\s*$", text, re.M)
+        return match.group(1).strip().strip('"').strip("'") if match else None
+
+    optimizer = value("optimizer")
+    if optimizer is not None:
+        settings["optimizer"] = optimizer.lower() == "true"
+    runs = value("optimizer_runs")
+    if runs is not None:
+        try:
+            settings["optimizer_runs"] = int(runs)
+        except ValueError:
+            pass
+    via_ir = value("via_ir")
+    if via_ir is not None:
+        settings["via_ir"] = via_ir.lower() == "true"
+    evm = value("evm_version")
+    if evm:
+        settings["evm_version"] = evm
+    bytecode_hash = value("bytecode_hash")
+    if bytecode_hash:
+        # "none" leaves only the solc version in the CBOR trailer; reproducing
+        # that setting is what makes a recompile byte-identical to the deploy.
+        settings["bytecode_hash"] = bytecode_hash
+    solc = value("solc")
+    if solc:
+        settings["solc"] = solc
+    return settings
+
+
 def _pragma_alternatives(
     files: dict[str, str], subset: Iterable[str]
 ) -> list[list[list[tuple[str, tuple[int, int, int]]]]]:
@@ -639,6 +685,8 @@ def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], lis
         add_include(vendored)
 
     config_bases = [base, *list(base.parents)[:3]]
+    root_origin: Optional[Path] = None
+    root_profile: dict = {}
     for origin in config_bases:
         config = origin / "foundry.toml"
         if not config.is_file() or tomllib is None:
@@ -666,6 +714,8 @@ def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], lis
             if isinstance(remap, str) and "=" in remap:
                 prefix, target = remap.split("=", 1)
                 add_remapping(prefix, target, origin)
+        root_origin = origin
+        root_profile = profile
         break
 
     for origin in config_bases:
@@ -678,6 +728,52 @@ def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], lis
                 prefix, target = line.split("=", 1)
                 add_remapping(prefix.strip(), target.strip(), origin)
         break
+
+    # A vendored Foundry tree (``src = "vendor/src"``, ``libs = ["vendor/lib"]``)
+    # declares its remappings inside the vendored root -- the parent of ``src`` /
+    # ``libs`` -- not beside the outer ``foundry.toml``. Reading only the root and
+    # its parents missed them, so every ``@scope/pkg/...`` import in the vendored
+    # source stayed unresolved and the tree fell back to the lexer.
+    if root_origin is not None:
+        nested_roots: list[Path] = []
+        for key in ("src", "test", "script"):
+            value = root_profile.get(key)
+            if isinstance(value, str) and value:
+                cand = Path(value).expanduser()
+                cand = cand if cand.is_absolute() else (root_origin / cand)
+                parent = cand.parent.resolve()
+                if parent not in nested_roots:
+                    nested_roots.append(parent)
+        for value in root_profile.get("libs") or []:
+            cand = Path(str(value)).expanduser()
+            cand = cand if cand.is_absolute() else (root_origin / cand)
+            parent = cand.parent.resolve()
+            if parent not in nested_roots:
+                nested_roots.append(parent)
+        for nroot in nested_roots:
+            if not nroot.is_dir() or nroot in config_bases or nroot == base:
+                continue
+            remap_file = nroot / "remappings.txt"
+            if remap_file.is_file():
+                for line in remap_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        prefix, target = line.split("=", 1)
+                        add_remapping(prefix.strip(), target.strip(), nroot)
+            cfg = nroot / "foundry.toml"
+            if cfg.is_file() and tomllib is not None:
+                try:
+                    data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    data = {}
+                nested_profile = (data.get("profile") or {}).get("default")
+                if not isinstance(nested_profile, dict):
+                    nested_profile = data
+                for remap in nested_profile.get("remappings") or []:
+                    if isinstance(remap, str) and "=" in remap:
+                        prefix, target = remap.split("=", 1)
+                        add_remapping(prefix, target, nroot)
+
 
     for origin in [base, *base.parents]:
         add_include(origin / "node_modules")
@@ -1057,7 +1153,9 @@ def compile_sources(
     project_root: str | Path | None = None,
     optimizer: Optional[bool] = None,
     optimizer_runs: Optional[int] = None,
+    via_ir: Optional[bool] = None,
     evm_version: str = "",
+    bytecode_hash: str = "",
 ) -> SourceCompile:
     """Compile ``files`` and return runtime bytecode per contract.
 
@@ -1121,8 +1219,11 @@ def compile_sources(
                     reason=(f"the project declares solc {declared!r}, which is "
                             f"not installed; install the matching compiler or "
                             f"pass --compiler"))
-    elif not requested and subset:
-        resolved, reason = _resolve_pragma_compiler(files, subset)
+    elif not requested and (subset or files):
+        # With no entry_files the import closure is empty; resolve the compiler
+        # from every file's pragma rather than falling through to the newest
+        # installed compiler (which silently picks the wrong version).
+        resolved, reason = _resolve_pragma_compiler(files, subset or list(files))
         if resolved is None:
             return SourceCompile("NO_COMPILER", reason=reason)
     else:
@@ -1217,7 +1318,9 @@ def compile_sources(
                 # so a remapping would only rename a source the compiler has.
                 remappings=[],
                 optimizer=optimizer, optimizer_runs=optimizer_runs,
+                via_ir=via_ir,
                 evm_version=evm_version, outputs=outputs,
+                bytecode_hash=bytecode_hash,
                 timeout=timeout, runner=runner,
             )
             if outcome.status != "OK":

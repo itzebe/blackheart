@@ -126,6 +126,8 @@ def bind_deployment(
     local_source: Optional[dict[str, str]] = None,
     compiler: str = "",
     source_origin: str = "",
+    source_root: str = "",
+    compile_settings: Optional[dict] = None,
     constructor_args: bytes = b"",
 ) -> DeploymentBinding:
     """Bind a deployment to a component and emit a compatibility record.
@@ -160,11 +162,18 @@ def bind_deployment(
                             missing=["rpc"])
         rpc_url = resolution.url
 
+    settings = dict(compile_settings or {})
+    project_root = source_root or None
+    if local_source and not settings and source_root:
+        from .solc import discover_compile_settings
+        settings = discover_compile_settings(source_root)
+
     truth = deployment_truth(address, rpc_url, client=client,
                              source_client=source_client, recompile=recompile,
                              include_paths=include_paths, remappings=remappings,
                              local_source=local_source, compiler=compiler,
-                             source_origin=source_origin)
+                             source_origin=source_origin,
+                             compile_settings=settings, project_root=project_root)
     truth_dict = truth.to_dict()
     ok, why = validate_deployment_truth(truth_dict)
     if not ok:
@@ -214,16 +223,29 @@ def bind_deployment(
     component = chosen.name
 
     compiler = truth.source_compiler or att.compiler
+    bundle = att.bundle
+    compile_root = project_root
+    if (compile_root is None and bundle is not None and files
+            and not local_source):
+        from .truth import _materialise_bundle
+        compile_root, remappings = _materialise_bundle(files, remappings)
+    opt = settings.get("optimizer", bundle.optimizer if bundle is not None else None)
+    opt_runs = settings.get("optimizer_runs",
+                            bundle.optimizer_runs if bundle is not None else None)
+    via = settings.get("via_ir", bundle.via_ir if bundle is not None else None)
+    evm = settings.get("evm_version", bundle.evm_version if bundle is not None else "")
+    bhash = settings.get("bytecode_hash",
+                         bundle.bytecode_hash if bundle is not None else "")
+    if not remappings and bundle is not None and bundle.remappings:
+        remappings = list(bundle.remappings)
     smoke = smoke_test
     smoke_detail = ""
     if smoke == "auto":
-        bundle = att.bundle
         compiled = compile_sources(
             files, compiler=compiler, timeout=timeout,
             include_paths=include_paths, remappings=remappings,
-            optimizer=(bundle.optimizer if bundle is not None else None),
-            optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
-            evm_version=(bundle.evm_version if bundle is not None else ""))
+            project_root=compile_root, optimizer=opt, optimizer_runs=opt_runs,
+            via_ir=via, evm_version=evm, bytecode_hash=bhash)
         smoke = "passed" if compiled.ok else "failed"
         smoke_detail = compiled.reason
     if smoke not in ("passed", "failed", "not-run"):
@@ -244,14 +266,13 @@ def bind_deployment(
         deployed = verify_contract(target, rpc_url, client=client)
         runtime_text = str(deployed.code or "").removeprefix("0x")
         runtime = bytes.fromhex(runtime_text) if runtime_text else b""
-        bundle = att.bundle
         report = check_equivalence(
             files, runtime, compiler=compiler, timeout=timeout,
-            optimizer=(bundle.optimizer if bundle is not None else None),
-            optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
-            evm_version=(bundle.evm_version if bundle is not None else ""),
+            optimizer=opt, optimizer_runs=opt_runs, via_ir=via, evm_version=evm,
+            bytecode_hash=bhash,
             include_paths=include_paths, remappings=remappings,
-            constructor_args=constructor_args)
+            project_root=compile_root, constructor_args=constructor_args,
+            chain_id=chain_id, contract_address=target)
         equivalence_payload = report.to_dict()
         truth_dict["equivalence"] = equivalence_payload
         if report.status not in BINDING_STATUSES:

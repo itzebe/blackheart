@@ -82,8 +82,8 @@ def test_a_guarded_owner_write_has_no_authorization_witness():
     assert "no witness" in result.reason
 
 
-def test_a_missing_debit_is_not_patched_with_a_guard():
-    """A solvency violation is a code change; a guard would only mask it."""
+def test_a_missing_debit_yields_a_proven_debit_patch():
+    """A solvency violation's control is the debit the operation omitted."""
     files = {path.name: path.read_text(encoding="utf-8")
              for path in SOLVENCY_FIXTURE.glob("*.sol")}
     surfaces = {contract.name: contract for text in files.values()
@@ -94,9 +94,38 @@ def test_a_missing_debit_is_not_patched_with_a_guard():
     assert certificate.violations, "the fixture must break its solvency invariant"
     result = control_for(certificate, target, compatibility=self_test_record(),
                          repository="blackheart")
+    assert result.status == "PROVEN"
+    assert result.patch.strategy == "solvency-debit"
+    assert result.patch.operation == "VulnerableBank.withdraw"
+    assert result.patch.statement == "balanceOf[msg.sender] -= amount;"
+
+
+def test_the_guarded_twin_needs_no_patch():
+    """The SafeBank debits the claim, so it has no solvency witness to control."""
+    files = {path.name: path.read_text(encoding="utf-8")
+             for path in SOLVENCY_FIXTURE.glob("*.sol")}
+    surfaces = {contract.name: contract for text in files.values()
+                for contract in scan_source(text, "fixture.sol")}
+    target, _ = build_protocol(surfaces, infer_links=True, roots=("SafeBank",))
+    certificate = certify(target, CertifyConfig(
+        max_depth=4, max_sequences=1_000_000, price_findings=False))
+    result = control_for(certificate, target, compatibility=self_test_record(),
+                         repository="blackheart")
     assert result.status == "NOT_APPLICABLE"
-    assert "patched source" in result.reason
-    assert result.patch is None
+
+
+def test_a_conservation_witness_is_not_derivable():
+    """A token conservation violation is a code change, not a derivable control."""
+    from blackheart.models import AttackStep
+    files = {path.name: path.read_text(encoding="utf-8")
+             for path in SOLVENCY_FIXTURE.glob("*.sol")}
+    surfaces = {contract.name: contract for text in files.values()
+                for contract in scan_source(text, "fixture.sol")}
+    target, _ = build_protocol(surfaces, infer_links=True, roots=("VulnerableBank",))
+    steps = [AttackStep(index=0, action="SolvencyToken.mint", actor="attacker",
+                        params={"to": "attacker", "amount": 10})]
+    assert synthesise_patch(
+        target, steps, "SolvencyToken:conservation:balanceOf-totalSupply") is None
 
 
 def test_a_patch_that_leaves_the_witness_alive_is_still_violates():

@@ -352,3 +352,74 @@ def test_a_bytecode_mismatch_still_blocks_the_binding(monkeypatch):
     assert blocked.status == "BLOCKED"
     assert "equivalence" in blocked.missing
     assert blocked.equivalence["status"] == "BYTECODE_MISMATCH"
+
+
+def test_validate_accepts_a_metadata_only_binding_despite_the_selector_heuristic():
+    """A tail-only match is byte identity of the code; a via-ir dispatcher makes
+    the PUSH4 selector heuristic under-recover, and that must not veto the bind."""
+    from blackheart.ingest.truth import validate_deployment_truth
+
+    truth = {
+        "status": "SOURCE_VERIFIED", "address": "0xabc", "chain_id": 1,
+        "source_bound": True,
+        "runtime_binding": {"status": "METADATA_ONLY", "bound": True},
+        "equivalence": {
+            "status": "METADATA_ONLY", "equivalent": False,
+            "missing_in_deployment": ["deadbeef"],  # heuristic miss on via-ir
+            "layout_match": None, "ast_match": None,
+            "detail": "code matches; only the metadata tail differs",
+        },
+    }
+    ok, why = validate_deployment_truth(truth)
+    assert ok, why
+    assert "metadata tail" in why
+
+
+def test_validate_still_refuses_a_selector_mismatch_on_an_exact_binding():
+    from blackheart.ingest.truth import validate_deployment_truth
+
+    truth = {
+        "status": "SOURCE_VERIFIED", "address": "0xabc", "chain_id": 1,
+        "source_bound": True,
+        "runtime_binding": {"status": "EXACT", "bound": True},
+        "equivalence": {"status": "SELECTOR_MISMATCH", "equivalent": False,
+                        "missing_in_deployment": ["deadbeef"],
+                        "detail": "1 source selector is not dispatched"},
+    }
+    ok, why = validate_deployment_truth(truth)
+    assert not ok and "equivalence" in why
+
+
+def test_effective_compile_settings_fills_from_the_bundle():
+    from types import SimpleNamespace
+    from blackheart.ingest.truth import _effective_compile_settings
+
+    bundle = SimpleNamespace(
+        optimizer=True, optimizer_runs=1000000, via_ir=True, evm_version="london",
+        bytecode_hash="none", remappings=(":solmate/=lib/solmate/",))
+    att = SimpleNamespace(bundle=bundle)
+    settings, remaps = _effective_compile_settings(att, None, ())
+    assert settings["via_ir"] is True
+    assert settings["bytecode_hash"] == "none"
+    assert settings["optimizer_runs"] == 1000000
+    assert remaps == (":solmate/=lib/solmate/",)
+    # The caller's own project setting wins over the bundle's.
+    settings2, _ = _effective_compile_settings(att, {"via_ir": False}, ())
+    assert settings2["via_ir"] is False
+
+
+def test_materialise_bundle_writes_a_project_with_normalised_remappings():
+    from blackheart.ingest.truth import _materialise_bundle
+
+    files = {"src/A.sol": "contract A {}",
+             "lib/solmate/src/tokens/ERC20.sol": "// solmate"}
+    root, remaps = _materialise_bundle(files, (":solmate/=lib/solmate/",))
+    try:
+        assert (root / "src" / "A.sol").read_text() == "contract A {}"
+        assert (root / "lib" / "solmate" / "src" / "tokens" / "ERC20.sol").read_text() == "// solmate"
+        toml = (root / "foundry.toml").read_text()
+        assert 'src = "src"' in toml
+        assert "solmate/=lib/solmate/" in toml
+        assert remaps == ("solmate/=lib/solmate/",)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

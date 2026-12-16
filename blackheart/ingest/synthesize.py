@@ -4831,6 +4831,23 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
         # form every gas-conscious contract writes, whose ``++i`` lives in an
         # ``unchecked`` block and would otherwise become ``++0``.
         inner = _strip_increment(inner, var)
+        if kind == "while" and re.search(rf"\b{re.escape(var)}\s*(?:[-+*/]?=)", inner):
+            # A convergence loop (a binary search) reassigns its own variable
+            # (``lo = mid + 1``), so a counter substitution corrupts the body
+            # into an invalid statement (``0 = mid + 1``) and the whole operation
+            # falls out. Model it as MAX_UNROLL guarded iterations of the body as
+            # written: the condition is re-evaluated each pass, and a longer loop
+            # is under-approximated, recorded rather than proved.
+            cond = header.strip()
+            chunks = [f"if ({cond}) {{ {inner.strip()} }}" for _ in range(MAX_UNROLL)]
+            if notes is not None:
+                notes.append(
+                    f"data-dependent `while ({cond})` is unrolled to at most "
+                    f"{MAX_UNROLL} guarded iterations: a longer loop is "
+                    "under-approximated, not proved")
+            body = body[:start] + " ".join(chunks) + body[end:]
+            changed = True
+            continue
         bound_text = _loop_bound(header)
         if bound_text is None:
             reverse = _descending_loop(header)
@@ -6309,6 +6326,36 @@ class SynthesizedTarget(Target, PureState):
             raise KeyError(op)
         patched = replace(model, guards=tuple(model.guards) + (guard,),
                           guard_text=tuple(model.guard_text) + (text,))
+        clone._op_models[op] = patched
+        clone._callables[op] = patched
+        return clone
+
+    def with_effect(self, op: str, effect: "_Effect", text: str = "") -> "SynthesizedTarget":
+        """A copy of this target whose ``op`` also performs ``effect``.
+
+        The minimal control a *solvency* or *conservation* witness implies: the
+        debit the operation should have performed before paying out
+        (``balanceOf[msg.sender] -= amount``). It changes the model, never the
+        source -- a source-level control is ``blackheart/control.py``'s job.
+        """
+        import copy as _copy
+
+        clone = _copy.deepcopy(self)
+        model = clone._op_models.get(op)
+        if model is None:
+            raise KeyError(op)
+        ordered = list(model.ordered or (tuple(model.effects) + tuple(model.calls)))
+        # The debit must land before the funds leave: insert it just before the
+        # first value-moving call, else append.
+        insert_at = len(ordered)
+        for i, item in enumerate(ordered):
+            if isinstance(item, _Call) and item.op in (
+                    "transfer", "transferFrom", "call", "send"):
+                insert_at = i
+                break
+        ordered.insert(insert_at, effect)
+        patched = replace(model, effects=tuple(model.effects) + (effect,),
+                          ordered=tuple(ordered))
         clone._op_models[op] = patched
         clone._callables[op] = patched
         return clone
