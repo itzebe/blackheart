@@ -1075,7 +1075,11 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   the component surface, runs the native compiler as a smoke test and emits a
   complete `CompatibilityRecord` (plus a loadable `.record.json`). It refuses a
   missing repository/commit, an unbound source and an unknown component; a
-  verified source is not a semantic-equivalence proof. Acceptance bar:
+  verified source is not a semantic-equivalence proof. When the verified bundle
+  records no `compilerSettings`, the bind searches a bounded matrix over
+  `via_ir` x `metadata.bytecodeHash` x optimizer/runs for a byte-identical
+  recompile (`truth.infer_compile_settings`), so a bundle that recorded none
+  still binds `EXACT` rather than degrading to `STALE_SOURCE`. Acceptance bar:
   `tests/test_deployment_binding.py`.
 - **Directed certification** lives in `blackheart/discovery/certify.py`
   (`certify_directed`) and is driven by `blackheart closure certify` and

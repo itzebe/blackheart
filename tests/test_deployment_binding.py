@@ -423,3 +423,43 @@ def test_materialise_bundle_writes_a_project_with_normalised_remappings():
         assert remaps == ("solmate/=lib/solmate/",)
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def test_infer_compile_settings_finds_via_ir_and_bytecode_hash_none():
+    from blackheart.ingest.truth import infer_compile_settings
+
+    # The deployment was built with via_ir=True, bytecode_hash="none",
+    # optimizer=True@1_000_000 -- and the verified bundle recorded NONE of it.
+    tried: list[dict] = []
+
+    def probe(cand):
+        tried.append(dict(cand))
+        exact = (cand.get("via_ir") is True
+                 and cand.get("bytecode_hash") == "none"
+                 and cand.get("optimizer") is True
+                 and cand.get("optimizer_runs") == 1_000_000)
+        return object() if exact else None
+
+    won, result = infer_compile_settings({}, probe)
+    assert won is not None and result is not None
+    assert won["via_ir"] is True and won["bytecode_hash"] == "none"
+    assert won["optimizer_runs"] == 1_000_000
+    assert len(tried) == 1  # the Permit2-like candidate is tried first
+
+
+def test_infer_compile_settings_bounds_attempts_and_keeps_a_pinned_setting():
+    from blackheart.ingest.truth import infer_compile_settings
+
+    tried: list[dict] = []
+
+    def never(cand):
+        tried.append(dict(cand))
+        return None
+
+    # Nothing matches: the search is bounded and returns None (honest degrade).
+    won, result = infer_compile_settings({}, never, max_attempts=4)
+    assert won is None and result is None and len(tried) == 4
+    # A pinned optimizer is never varied.
+    tried.clear()
+    infer_compile_settings({"optimizer": False}, never, max_attempts=8)
+    assert tried and all(c["optimizer"] is False for c in tried)

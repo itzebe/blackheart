@@ -175,6 +175,13 @@ def bind_deployment(
                              source_origin=source_origin,
                              compile_settings=settings, project_root=project_root)
     truth_dict = truth.to_dict()
+    inferred_settings = dict(
+        (truth.runtime_binding or {}).get("compile_settings") or {})
+    if inferred_settings:
+        # The verified bundle did not record its build settings; the truth step
+        # searched for the combination that reproduces the runtime byte-for-byte.
+        # Reuse it for the smoke test and the equivalence evidence below.
+        settings = {**inferred_settings, **settings}
     ok, why = validate_deployment_truth(truth_dict)
     if not ok:
         return _blocked(address=address, chain_id=chain_id,
