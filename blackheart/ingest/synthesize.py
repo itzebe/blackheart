@@ -4781,6 +4781,12 @@ def _lowlevel_receiver_expr(text: str,
         return None
     if not (isinstance(expr, tuple) and expr[0] in ("mcall", "call")):
         return None
+    # `abi.decode(data, (address))` is the ABI codec, not a call to a contract:
+    # the address it yields is the caller's own bytes, so treating it as a target
+    # would let the model send the contract's ether wherever an attacker asks.
+    # `cToken.comptroller()` is a call on a named contract and stays a target.
+    if expr[0] == "mcall" and expr[1] in {("id", "abi"), ("id", "type")}:
+        return None
     if opaques is None:
         return None
     key = "__opaque_call_target"
