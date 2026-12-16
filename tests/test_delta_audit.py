@@ -19,6 +19,7 @@ from blackheart.delta_audit import (
     DeltaAuditResult,
     DeltaSurface,
     _attribute_to_delta,
+    _changed_contracts,
     compute_delta,
     delta_audit,
 )
@@ -191,3 +192,35 @@ def test_scope_full_skips_the_targeted_pass():
         assert any("full-model pass" in n for n in r.notes), r.notes
     finally:
         d.cleanup()
+
+
+def test_changed_contracts_skips_harness_trees():
+    with tempfile.TemporaryDirectory() as d:
+        _git(d, "init", "-q")
+        (Path(d) / "Vault.sol").write_text("contract Vault {}\n")
+        (Path(d) / "mock").mkdir()
+        (Path(d) / "mock" / "VaultMock.sol").write_text("contract VaultMock {}\n")
+        _git(d, "add", "-A")
+        _git(d, "commit", "-q", "-m", "v1")
+        base = _git(d, "rev-parse", "HEAD")
+        (Path(d) / "Vault.sol").write_text("contract Vault { uint x; }\n")
+        (Path(d) / "mock" / "VaultMock.sol").write_text("contract VaultMock { uint y; }\n")
+        names = _changed_contracts(d, compute_delta(d, base_ref=base))
+        assert "Vault" in names
+        assert "VaultMock" not in names
+
+
+def test_changed_contracts_ignores_prose_in_comments():
+    with tempfile.TemporaryDirectory() as d:
+        _git(d, "init", "-q")
+        sol = Path(d) / "Vault.sol"
+        sol.write_text("contract Vault {}\n")
+        _git(d, "add", "-A")
+        _git(d, "commit", "-q", "-m", "v1")
+        base = _git(d, "rev-parse", "HEAD")
+        sol.write_text(
+            "// the contract address and contract management are set below\n"
+            "contract Vault { uint x; }\n")
+        names = _changed_contracts(d, compute_delta(d, base_ref=base))
+        assert "Vault" in names
+        assert "address" not in names and "management" not in names

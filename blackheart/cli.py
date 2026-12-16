@@ -10757,6 +10757,7 @@ def cmd_delta_audit(args: argparse.Namespace) -> int:
             profile=args.profile,
             actor=args.actor,
             time_budget=args.time_budget,
+            allow_unscanned=tuple(args.allow_unscanned),
         )
     except Exception as exc:  # noqa: BLE001 - reported, never a false clean
         print(f"delta-audit failed: {exc}", file=sys.stderr)
@@ -15913,6 +15914,10 @@ def build_parser() -> argparse.ArgumentParser:
     da.add_argument("--actor", default="", help="the actor the profile represents")
     da.add_argument("--time-budget", type=float, default=0.0,
                     help="wall-clock seconds for the source run (0 = no budget)")
+    da.add_argument("--allow-unscanned", action="append", default=[], metavar="LANG",
+                    help="record an explicit partial-coverage exception for LANG "
+                         "(repeatable); the language-coverage gate otherwise blocks "
+                         "a tree with an unscanned production file")
     da.add_argument("--out", default="", help="write the result JSON here")
     da.add_argument("--json", action="store_true")
     da.set_defaults(func=cmd_delta_audit)
