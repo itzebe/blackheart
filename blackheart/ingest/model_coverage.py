@@ -455,6 +455,10 @@ def _coverage_for_contract(
     # code the deployed contract actually runs.
     contexts = ([_inheritance_closure(contract, tree)] if tree else []) + \
         (_derived_contexts(contract, tree) if tree else [])
+    # Transitive base names, so an ``onlyOwner`` inherited through an in-tree base
+    # (``Strategy`` -> ``Ownable``) resolves to the OZ owner slot even when the
+    # direct ``bases`` names only the intermediate contract.
+    ancestor_names = _inheritance_names(contract, tree)
 
     for func in contract.functions:
         model = op_models.get(func.name)
@@ -488,15 +492,22 @@ def _coverage_for_contract(
             elif model is None:
                 status, reason = UNMODELLED, "no executable operation was synthesized"
             elif not model.modelled:
-                guard = _guarded_unreachable(model, contract, func, contexts)
+                guard = _guarded_unreachable(model, contract, func, contexts,
+                                             bases=ancestor_names)
                 if guard is not None:
                     slot, where, blocker = guard
                     if not blocker:
                         reachable = False
+                        assumed = _assumed_oz_owner_slot(
+                            func, contract,
+                            {n: b for n, b in getattr(contract, "modifier_bodies", ())},
+                            bases=ancestor_names)
                         status, reason = UNREACHABLE, (
                             f"`msg.sender == {slot}` guard"
                             + (f", declared in {where} where the code runs"
                                if where else "")
+                            + (" (assumed from `onlyOwner` of an unvendored "
+                               "OpenZeppelin Ownable base)" if assumed else "")
                             + " that no reachable function can satisfy; the "
                             "unmodelled body is unreachable for an unprivileged actor")
                     else:
@@ -619,6 +630,9 @@ def _coverage_for_contract(
         if model is not None:
             for call in model.calls:
                 if not getattr(call, "receiver", ""):
+                    continue
+                if is_native_transfer(call):
+                    # A native payout needs no callee code; it is modelled.
                     continue
                 edge = CallEdgeCoverage(
                     caller=contract.name,
@@ -816,17 +830,72 @@ def _slot_from_body(body: str, contract: Any, depth: int) -> "str | None":
     return None
 
 
-def _func_guard_slot(func: Any, contract: Any, depth: int = 4) -> "str | None":
+def _func_guard_slot(func: Any, contract: Any, depth: int = 4,
+                     bases: "frozenset[str] | None" = None) -> "str | None":
     """The slot a function's own modifiers/body guard on ``msg.sender``."""
     mods = {name: body for name, body in getattr(contract, "modifier_bodies", ())}
     for mod in getattr(func, "modifiers", ()):
         slot = _slot_from_body(mods.get(mod, ""), contract, depth)
         if slot:
             return slot
+    assumed = _assumed_oz_owner_slot(func, contract, mods, bases)
+    if assumed:
+        return assumed
     return _slot_from_body(func.body or "", contract, depth)
 
 
-def _guard_slot(model: Any, contract: Any, func: Any, depth: int = 4) -> "str | None":
+#: OpenZeppelin's canonical owner modifier and the storage slot its ``Ownable``
+#: base declares. When a contract inherits an ``Ownable``-family base that is not
+#: vendored, ``onlyOwner``'s body is not in the tree; the guard is resolved to the
+#: base's own ``_owner`` slot as a *named assumption* rather than reported as an
+#: unmodelled attacker-reachable gap.
+_OZ_OWNER_MODIFIER = "onlyOwner"
+_OZ_OWNER_SLOT = "_owner"
+
+
+def _inheritance_names(contract: Any, tree: "Mapping[str, Any]") -> "frozenset[str]":
+    """Every base name in ``contract``'s transitive inheritance chain."""
+    names: set[str] = set()
+    pending = list(getattr(contract, "bases", ()) or ())
+    seen: set[str] = set()
+    while pending:
+        raw = pending.pop(0)
+        name = str(raw).split("(")[0].strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.add(name)
+        base = tree.get(name) if tree else None
+        if base is not None:
+            pending.extend(getattr(base, "bases", ()) or ())
+    return frozenset(names)
+
+
+def _assumed_oz_owner_slot(func: Any, contract: Any,
+                           mods: "Mapping[str, str]",
+                           bases: "frozenset[str] | None" = None) -> "str | None":
+    """The ``_owner`` slot an ``onlyOwner`` guards when the base is unvendored.
+
+    Narrow on purpose: only ``onlyOwner`` (OZ ``Ownable``/``Ownable2Step``/
+    ``OwnableUpgradeable``), only when the contract transitively inherits an
+    ``Ownable`` base, and only when the modifier body is *absent* from the tree --
+    a body that is present is always read first, so a no-op in-tree ``onlyOwner``
+    is still seen as no guard. The slot is the base's real ``_owner``, so a
+    visible unguarded writer (an unprotected ``initialize``) still defeats it.
+    """
+    names = bases if bases is not None else {
+        str(b).split("(")[0].strip() for b in (getattr(contract, "bases", ()) or ())}
+    if not any("Ownable" in n for n in names):
+        return None
+    if _OZ_OWNER_MODIFIER in mods:
+        return None  # body in tree: read it, never assume
+    if _OZ_OWNER_MODIFIER in (getattr(func, "modifiers", ()) or ()):
+        return _OZ_OWNER_SLOT
+    return None
+
+
+def _guard_slot(model: Any, contract: Any, func: Any, depth: int = 4,
+                bases: "frozenset[str] | None" = None) -> "str | None":
     """The slot a direct-or-indirect ``msg.sender == <slot>`` guard checks.
 
     Follows a direct ``require`` in the model, an inlined modifier body, and one
@@ -837,7 +906,7 @@ def _guard_slot(model: Any, contract: Any, func: Any, depth: int = 4) -> "str | 
     slot = _direct_owner_guard(getattr(model, "guard_text", ()))
     if slot:
         return slot
-    slot = _func_guard_slot(func, contract, depth)
+    slot = _func_guard_slot(func, contract, depth, bases)
     if slot:
         return slot
     for call in getattr(model, "calls", ()):
@@ -1080,6 +1149,7 @@ def _caller_guard_blocker(func: Any, contract: Any, op_models: Any,
 
 def _guarded_unreachable(model: Any, contract: Any, func: Any,
                          contexts: "tuple[Any, ...] | list[Any]" = (),
+                         bases: "frozenset[str] | None" = None,
                          ) -> "tuple[str, str, str] | None":
     """The guard slot if a direct/indirect owner guard excludes every actor.
 
@@ -1094,7 +1164,7 @@ def _guarded_unreachable(model: Any, contract: Any, func: Any,
     declared in the derived contract) is resolved there, which is where the code
     actually runs.
     """
-    slot = _guard_slot(model, contract, func)
+    slot = _guard_slot(model, contract, func, bases=bases)
     if slot is not None:
         return slot, "", _slot_blocker(slot, contract, func) or ""
     for merged in contexts:
