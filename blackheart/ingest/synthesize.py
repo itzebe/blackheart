@@ -3170,6 +3170,22 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                         effects.append(effect)
                         ordered.append(effect)
                         return True
+                # ``StakeOp memory op = ops[i]``: a struct-array element. The
+                # array is a caller parameter, so every field of the element is
+                # a declared input -- never a zero. Modelling it keeps the
+                # surrounding loop and its arithmetic reachable.
+                if (type_name in (structs or {}) and value_text is not None
+                        and re.fullmatch(r"[A-Za-z_]\w*\s*\[[^\]]*\]",
+                                         value_text.strip())
+                        and opaques is not None):
+                    value = _opaque_struct(type_name, structs[type_name], opaques)
+                    effect = _Effect("assign", name, None, value, condition,
+                                     local=True)
+                    effects.append(effect)
+                    ordered.append(effect)
+                    if local_types is not None:
+                        local_types[name] = type_name
+                    return True
                 # An enum (or user-defined value type) is a scalar: enum members
                 # were normalised to their ordinals before interpretation, so
                 # the initializer parses like a number.
