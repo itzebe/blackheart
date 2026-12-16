@@ -242,6 +242,8 @@ def _search_source(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
 # --------------------------------------------------------------------------- #
 
 def _verify(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
+    if getattr(ctx.config, "engine", "") == "evmworld":
+        return _verify_evmworld(spec, ctx)
     from ..models import AttackStep
     from ..statespace.explore import Violation
     from ..statespace.verify import IndependentSequenceVerifier, VerifyConfig
@@ -364,6 +366,60 @@ def _verify_source(spec: UnitSpec, ctx: UnitContext, outcome: UnitOutcome,
                 "reachable_by_attacker": violation.reachable_by_attacker,
             })
     return findings
+
+
+def _verify_evmworld(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
+    """Cross-check a bytecode reproduction spec on evmworld (a distinct engine).
+
+    The declarative-model producer and the bytecode interpreter are different
+    semantics, so a reproduction here is an independent verification -- not a
+    re-run of the same engine.
+    """
+    from .. import semantics as sem
+    from ..evm_repro import reproduce
+
+    config = ctx.config
+    if not config.repro_spec:
+        return UnitOutcome(
+            unit=spec.name, role=spec.role.value, engine=spec.engine,
+            status="BLOCKED",
+            summary="evmworld cross-check needs --repro-spec (a bytecode repro spec)",
+            verdict="UNVERIFIED", depends_on=spec.depends_on,
+        )
+    result = reproduce(config.repro_spec)
+    producer_sem = sem.semantics_of("statespace")   # declarative-model
+    verifier_sem = sem.semantics_of("evmworld")     # bytecode-interpreter
+    distinct = sem.distinct_semantics("statespace", "evmworld")
+    if result.reproduced and distinct:
+        disposition = "INDEPENDENTLY_VERIFIED"
+    elif result.reproduced:
+        disposition = "REPRODUCED"
+    else:
+        disposition = "REJECTED"
+    finding = {
+        "producer": "statespace",
+        "contract": (config.repro_spec or {}).get("name", "bytecode-spec"),
+        "invariant_id": (config.repro_spec or {}).get("invariant_id", "evmworld-repro"),
+        "disposition": disposition,
+        "checks": {"evmworld_repro": result.status},
+        "reasons": [result.reason] if result.reason else [],
+        "independence": {
+            "engine": result.engine,
+            "producer_semantics": producer_sem,
+            "verifier_semantics": verifier_sem,
+            "distinct": bool(distinct),
+        },
+        "reachable_by_attacker": True,
+    }
+    verified = 1 if disposition == "INDEPENDENTLY_VERIFIED" else 0
+    return UnitOutcome(
+        unit=spec.name, role=spec.role.value, engine=spec.engine,
+        summary=f"evmworld cross-check: {result.status}",
+        detail={"findings": [finding], "verified": verified},
+        verdict=("VERIFIED" if verified else "REPRODUCED" if result.reproduced
+                 else "UNVERIFIED"),
+        payload=[finding], depends_on=spec.depends_on,
+    )
 
 
 # --------------------------------------------------------------------------- #

@@ -1318,6 +1318,10 @@ def cmd_crew(args: argparse.Namespace) -> int:
     in_scope = True if args.in_scope else False if args.out_of_scope else None
     authorized = (True if args.authorized
                   else False if args.not_authorized else None)
+    repro_spec = None
+    if getattr(args, "repro_spec", ""):
+        with open(args.repro_spec) as _f:
+            repro_spec = json.load(_f)
     try:
         config = CrewConfig(
             mission=args.mission or "",
@@ -1338,6 +1342,8 @@ def cmd_crew(args: argparse.Namespace) -> int:
             scope_reference=args.scope_reference or "",
             compatibility=args.compatibility,
             audit_path=args.audit or "",
+            engine=args.engine or "",
+            repro_spec=repro_spec,
         )
         if args.crew_cmd == "plan":
             plan = plan_mission(config)
@@ -13865,6 +13871,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="compatibility record (JSON or path) for this target")
         cp.add_argument("--audit", default="",
                         help="append every unit outcome to a hash-chained log")
+        cp.add_argument("--engine", choices=("", "evmworld"), default="",
+                        help="verifier engine: 'evmworld' runs a bytecode repro spec on "
+                             "blackheart's own EVM (a distinct engine from the model)")
+        cp.add_argument("--repro-spec", metavar="FILE", default="",
+                        help="bytecode reproduction spec (JSON) for --engine evmworld")
         cp.add_argument("--json", action="store_true")
         cp.set_defaults(func=cmd_crew)
 
