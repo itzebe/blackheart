@@ -1206,7 +1206,7 @@ _TUPLE_VALUE_ASSIGN_RE = re.compile(
 #: above (no parens) missed it.
 _SINGLE_TUPLE_DECODE_RE = re.compile(
     r"^\(\s*(?P<target>[A-Za-z_]\w*)\s*\)\s*=\s*abi\.decode\s*\(\s*.*?"
-    r",\s*\(\s*(?P<type>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\)\s*\)$", re.S)
+    r",\s*\(\s*(?P<type>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\[\])*)\s*\)\s*\)$", re.S)
 _NEW_ARRAY_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*new\s+[A-Za-z_]\w*(?:\[[^\]]*\])?\s*\((.*)\)$", re.S)
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
