@@ -255,3 +255,46 @@ contract V {
     target, report = synthesize(surfaces["V"], registry=surfaces)
     assert "set" in report.modelled_ops, report.unmodelled_statements
     assert target.seed.get("PRECISION") == 10 ** 25
+
+
+def test_an_sstore_of_a_named_state_variable_is_a_state_write():
+    """``assembly { sstore(impl, next) }`` writes the variable the source names.
+
+    A modern proxy stores its implementation in a packed slot through assembly.
+    Refusing the block left the operation unmodelled, so a proxy upgrade path was
+    invisible to every strategy. The slot must be *named*: a literal slot is not
+    a variable the model can map, so it stays a declared gap.
+    """
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+
+    source = """
+    pragma solidity 0.8.20;
+    contract Proxy {
+        address public implementation;
+        uint256 public fee;
+        function setImpl(address next) external {
+            assembly { sstore(implementation, next) }
+        }
+        function setFee(uint256 v) external {
+            assembly { sstore(fee.slot, v) }
+        }
+        function literalSlot(uint256 v) external {
+            assembly { sstore(0, v) }
+        }
+        function slotAndCall(uint256 v) external {
+            assembly { sstore(0, v) call(gas(), 0, 0, 0, 0, 0, 0) }
+        }
+    }
+    """
+    surface = scan_source(source, "Proxy.sol")[0]
+    target, _report = synthesize(surface)
+    named = target.op_model("setImpl")
+    assert named.modelled, named.unmodelled
+    assert [(e.kind, e.target, e.local) for e in named.effects] == [
+        ("assign", "implementation", False)]
+    assert target.op_model("setFee").modelled
+    # A literal slot is a slot the model cannot name, and a call in the same block
+    # is state the model cannot see: both fail closed.
+    assert not target.op_model("literalSlot").modelled
+    assert not target.op_model("slotAndCall").modelled

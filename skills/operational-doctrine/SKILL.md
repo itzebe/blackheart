@@ -83,6 +83,19 @@ Run every investigation through these phases, in order. Do not skip a gate.
    conclusion, not approve it. **An unverified finding is never promoted to
    confirmed, however many agents agree.**
 
+## The financial model (phase 3, before you read the code for a bug)
+
+The financial model is part of the attack surface: a correct implementation of an
+inconsistent model is still an exploit. Before asking whether the code has a
+defect, ask whether the model it implements can be arbitraged — one asset valued
+two ways, a mechanism that trades in the pool pricing the asset, a payout that
+depends on a number the recipient can move. Hold the external market price
+constant, quantify the extraction and name who absorbs it. The rule is
+`doctrine.FINANCIAL_MODEL_DOCTRINE` (never restated by hand); the commands are
+`blackheart financial classes|detect|stress`; the skill is
+`skills/financial-model/`. A model defect is a lead until the same
+reproduction, evidence and policy gate confirm it.
+
 ## The language gate (mandatory, phase 4)
 
 The wrong tool is a silent miss: a parser that cannot read the target's language

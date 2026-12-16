@@ -31,6 +31,12 @@ from .attack_targets import (
 )
 from .pq_targets import PQ_MIGRATION_TARGETS, PQ_TARGETS
 from .liability_targets import GuardedTreasuryVault, TreasuryVault
+from ..financial.targets import (
+    GuardedMechanismFeedback,
+    GuardedValuationInconsistency,
+    MechanismFeedback,
+    ValuationInconsistency,
+)
 from .incident_targets import (
     BridgeRemoteCredit,
     GuardedBridgeRemoteCredit,
@@ -1179,6 +1185,32 @@ TARGET_SPECS.extend([
                BridgeRemoteCredit),
     TargetSpec("bridge-remote-credit-guarded", "bridge-remote-credit",
                GuardedBridgeRemoteCredit, guarded=True),
+])
+
+# The financial-model class: a correct implementation of an inconsistent model.
+# ``valuation-inconsistency`` pays for an asset at one rate and books it at
+# another (Hylo); ``mechanism-feedback`` liquidates into the pool that prices the
+# collateral (Omnipair). Both need no code defect at all.
+TARGET_SPECS.extend([
+    TargetSpec("valuation-inconsistency", "valuation-inconsistency",
+               ValuationInconsistency),
+    TargetSpec("valuation-inconsistency-guarded", "valuation-inconsistency",
+               GuardedValuationInconsistency, guarded=True),
+    TargetSpec("mechanism-feedback", "mechanism-feedback", MechanismFeedback),
+    TargetSpec("mechanism-feedback-guarded", "mechanism-feedback",
+               GuardedMechanismFeedback, guarded=True),
+])
+
+DIFFERENTIAL_PAIRS.extend([
+    ("valuation-inconsistency", "valuation-inconsistency-guarded",
+     "the pool credits a claim at the valuation it books the asset and pays it out "
+     "at a different one, so a round trip returns more of the asset than it brought "
+     "and the existing holders' claim is diluted (the Hylo shape: no stale price, no "
+     "market move, no code defect)"),
+    ("mechanism-feedback", "mechanism-feedback-guarded",
+     "the liquidation values the collateral and executes the sale into the pool whose "
+     "reserves price it, so the mechanism moves the price it settles at and liquidates "
+     "a position the external price never made unsafe (the Omnipair shape)"),
 ])
 
 DIFFERENTIAL_PAIRS.extend([

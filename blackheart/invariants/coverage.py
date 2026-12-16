@@ -78,11 +78,14 @@ CATEGORY_KIND: dict[str, str] = {
 #: mapping is never replaced, so no existing claim is weakened.
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
-                            "tick-range-manipulation"),
-    "accounting-manipulation": ("stake-rate-gap", "liability-drain", "fabricated-collateral"),
+                            "tick-range-manipulation", "mechanism-feedback"),
+    "accounting-manipulation": ("stake-rate-gap", "liability-drain",
+                                "fabricated-collateral",
+                                "valuation-inconsistency", "mechanism-feedback"),
     "unbacked-debt": ("native-yield-mint", "bridge-remote-credit",
-                      "fabricated-collateral"),
-    "asset-theft": ("native-yield-mint", "bridge-remote-credit"),
+                      "fabricated-collateral", "valuation-inconsistency"),
+    "asset-theft": ("native-yield-mint", "bridge-remote-credit",
+                    "valuation-inconsistency", "mechanism-feedback"),
     "cross-chain-replay": ("bridge-remote-credit", "bridge-message-spoof",
                            "pq-verifier-domain"),
     "replay-forgery": ("aa-paymaster-replay", "pq-rotation"),
@@ -186,6 +189,16 @@ KIND_NOTE: dict[str, str] = {
                       "at the stale price and the existing holders absorb the difference "
                       "(the hyUSD / Hylo shape); the share price falls and the stale "
                       "credit is recorded",
+    "valuation-inconsistency": "a pool credits a claim at one valuation of the asset "
+                               "and pays it out at another, so a round trip returns more "
+                               "of the asset than it brought and the existing holders "
+                               "absorb the difference (the Hylo shape); no stale price "
+                               "and no market move is required, and the code is correct",
+    "mechanism-feedback": "a liquidation values the collateral and executes the sale "
+                          "into the pool whose reserves price it, so the mechanism moves "
+                          "the price it settles at and liquidates a position the external "
+                          "price never made unsafe (the Omnipair shape); the LP is marked "
+                          "against a price the mechanism moved",
     "native-yield-mint": "a native-yield module mints supply no reserve asset backs and "
                          "the bridge credits the destination for it, so tokens that never "
                          "existed leave the chain (the ApeChain shape); supply and bridged "

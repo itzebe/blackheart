@@ -77,22 +77,27 @@ def recruit_plan(candidate: Any, *, read: Optional[Callable[..., Any]] = None,
 def choose_contract(root: str | Path, *, limit: int = 0) -> dict:
     """Rank the pipeline's own top contracts by how much the model can represent.
 
-    Two signals, in this order. **Value movement comes first**: the pipeline's
-    sweep order already ranks a contract by how likely an unprivileged caller can
-    move value in it, and that ranking is what keeps a protocol's bridge or vault
-    ahead of a base class it inherits. **Model fit comes second**: among the
-    contracts the sweep would screen, the one with the highest modelled share is
-    where a witness can actually be certified.
+    Three signals, in this order. **The deployment configuration comes first**:
+    `ingest/deployment_config.py` reads the tree's own broadcast record, Foundry
+    script, ignition module or `deployments/` directory, and a contract the
+    configuration deploys outranks one it does not. **Value movement comes
+    next**: the pipeline's sweep order already ranks a contract by how likely an
+    unprivileged caller can move value in it, and that ranking keeps a protocol's
+    bridge or vault ahead of a base class it inherits. **Model fit comes last**:
+    among the contracts the sweep would screen, the one with the highest modelled
+    share is where a witness can actually be certified.
 
-    Ranking by fit alone chose `ERC20BurnableUpgradeable` (a fully modelled
-    OpenZeppelin base) over the bridge that is the actual target. Ranking by
-    size alone chose a contract whose `initialize` is assembly-heavy and left
-    the model at 6 of 20 operations. Both signals are needed, and the artifact
-    records the ranking so ``--contract`` can override it.
+    Each signal alone has already chosen wrong: fit alone picked
+    `ERC20BurnableUpgradeable` (a fully modelled OpenZeppelin base) over the
+    bridge that was the target, size alone picked a contract whose `initialize`
+    is assembly-heavy and left the model at 6 of 20 operations, and neither can
+    tell a deployment from a library. The artifact records the ranking and the
+    configuration's evidence, so ``--contract`` stays the operator's.
     """
     from ..control import load_source_tree
     from ..ingest.solidity import scan_source
     from ..ingest.synthesize import synthesize
+    from ..ingest.deployment_config import selection_hint
     from ..pipeline import _SWEEP_CAP, _has_entry_point, _sweep_order
 
     surfaces: list = []
@@ -119,8 +124,16 @@ def choose_contract(root: str | Path, *, limit: int = 0) -> dict:
                      "unmodelled": len(report.unmodelled_ops),
                      "share": round(modelled / total, 3) if total else 0.0,
                      "path": getattr(surface, "path", "")})
-    rows.sort(key=lambda r: (-r["share"], r["priority"]))
-    return {"total": len(ordered), "rows": rows[:limit] if limit else rows}
+    # The tree's own deployment configuration outranks both signals: it is the
+    # only thing in the tree that says which contract the program deployed, and
+    # a fully modelled base class is still not the target.
+    hint = selection_hint(root, [row["contract"] for row in rows])
+    deployed = set(hint["deployed"])
+    for row in rows:
+        row["deployed"] = row["contract"] in deployed
+    rows.sort(key=lambda r: (not r["deployed"], -r["share"], r["priority"]))
+    return {"total": len(ordered), "rows": rows[:limit] if limit else rows,
+            "deployment": hint}
 
 
 def recruit_run(candidate: Any, *, out_dir: str | Path, contract: str = "",

@@ -339,7 +339,9 @@ def test_metamorphic_is_claimed_with_its_measured_recall():
         with self_test_authority(guarded):
             if run_metamorphic(make_target(guarded)).verdict == LEAD:
                 guarded_leads += 1
-    assert len(leads) == 2 and set(leads) == {"rounding-precision", "threshold-signing"}
+    assert set(leads) == {"rounding-precision", "threshold-signing",
+                          "valuation-inconsistency"}
+    assert guarded_leads == 0
     assert guarded_leads == 0
     assert f"{len(leads)} of {len(pairs)}" in entry.limitation
     assert f"0 of {len(pairs)}" in entry.limitation

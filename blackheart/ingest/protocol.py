@@ -222,6 +222,29 @@ class ProtocolTarget(Target, PureState):
         clone.model_coverage = dict(self.model_coverage)
         return clone
 
+    def with_effect(self, name: str, effect: Any, *,
+                    before_call: bool = True) -> "ProtocolTarget":
+        """A copy whose namespaced ``Contract.op`` performs ``effect`` first.
+
+        The minimal control for a composed solvency witness: the claim is
+        debited before the payout in the one sub-target that pays, so every
+        other contract and link stays exactly as it was.
+        """
+        contract, _, op = name.rpartition(".")
+        target = self.targets.get(contract)
+        if target is None or not op:
+            raise KeyError(name)
+        clone = ProtocolTarget(
+            {**self.targets,
+             contract: target.with_effect(op, effect, before_call=before_call)},
+            links=self.links, name=self.name, assumed=self.assumed,
+            roots=self.roots)
+        clone.seed = dict(self.seed)
+        clone.extra_invariants = list(self.extra_invariants)
+        clone.reentrancy_limit = self.reentrancy_limit
+        clone.model_coverage = dict(self.model_coverage)
+        return clone
+
     def _implementation_ancestors(self) -> set[str]:
         """Base contracts of a named root: implementation, not deployments.
 
