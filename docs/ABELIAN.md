@@ -91,3 +91,13 @@ RPC fails), so the fatal path is the **OOM**: a `txCount` under `maxAlloc` but w
 exceeds RAM (e.g. `2^40` -> 32 TB) triggers a fatal out-of-memory kill. The formal gate returns
 `B_POTENTIALLY_PAYABLE`, `NOVEL` (not in abec PR #6/#9); the only blocker is independent
 reproduction. It is privilege-gated (RPC auth), so Medium/Low, not Critical.
+
+## 6. P2P txo-parser fuzz: no panic on correctly-sized scripts
+
+`harnesses/abelian-txofuzz/` fuzzes the P2P-reachable transaction-output parser: on every incoming
+transaction `blockchain.CheckTransactionSanityAbe` calls `abecryptox.GetTxoPrivacyLevel` ->
+`pqringctxapi.DeserializeTxo(pp, TxoScript)`. `DeserializeTxoMLP` rejects a wrong total length, so
+the fuzzer feeds **correctly-sized** random scripts (the three valid sizes) and classifies panics.
+
+Measured: **4000 iterations, 0 known (makeslice/OOM), 0 novel panics** — the parser validates before
+allocating and returns errors on malformed content. No unauthenticated P2P node crash found here.
