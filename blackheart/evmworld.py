@@ -456,6 +456,9 @@ class Machine:
 
         acct = self.world.account(new_addr)
         acct.nonce = 1
+        # The init code IS the constructor: it must be executable at new_addr before the
+        # call, or the account is codeless, the call is a no-op, and nothing deploys.
+        acct.code = init_code
         if value:
             self.world.account(storage_address).balance -= value
             acct.balance += value
@@ -473,6 +476,8 @@ class Machine:
         ctor.code_address = new_addr
         ctor.storage_address = new_addr
         if not ctor.succeeded:
+            # A failed constructor leaves no code behind.
+            acct.code = b""
             return None, ctor
         # The constructor's RETURN data is the deployed runtime code.
         acct.code = ctor.return_data
