@@ -190,6 +190,7 @@ class TreeProfile:
     registry: dict = field(default_factory=dict)
     dependency_gaps: tuple = ()
     resolved_dependencies: int = 0
+    fetch_report: object = None
 
     def profile(self) -> ModelGapProfile:
         return profile_gaps(self.gaps, functions=self.functions,
@@ -233,16 +234,27 @@ def _scan_registry(files: dict[str, str]) -> dict:
 
 
 def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
-                        resolve_deps: bool = True) -> TreeProfile:
+                        resolve_deps: bool = True,
+                        fetch_deps: bool = False) -> TreeProfile:
     """The raw material behind ``profile_tree``: gaps, functions and the registry.
 
     Kept separate so a consumer that needs the surfaces (a selector, a parameter
-    list) does not re-run the whole tree and drift from the profile.
+    list) does not re-run the whole tree and drift from the profile. With
+    ``fetch_deps`` the tree's pinned git submodules are materialised first (see
+    :mod:`blackheart.ingest.fetch_deps`), so ``resolve_deps`` can read the real
+    dependency instead of reporting an unresolved import.
     """
     from ..control import load_source_tree
     from .model_coverage import coverage_for_contract
     from .synthesize import synthesize
 
+    fetch_report = None
+    if fetch_deps:
+        try:
+            from .fetch_deps import fetch_dependencies
+            fetch_report = fetch_dependencies(path)
+        except Exception:  # noqa: BLE001 - a fetch failure must not sink the profile
+            fetch_report = None
     files = load_source_tree(path, suffixes=(".sol", ".vy"))
     registry = _scan_registry(files)
     tree_names = sorted(registry)
@@ -276,18 +288,20 @@ def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
     return TreeProfile(gaps=tuple(gaps), functions=tuple(functions),
                        profiled=tuple(profiled), registry=registry,
                        dependency_gaps=tuple(dep_gaps),
-                       resolved_dependencies=resolved_count)
+                       resolved_dependencies=resolved_count,
+                       fetch_report=fetch_report)
 
 
 def profile_tree(path: str, *, contract: str = "", limit: int = 20,
-                 resolve_deps: bool = True
+                 resolve_deps: bool = True, fetch_deps: bool = False
                  ) -> tuple[ModelGapProfile, tuple[str, ...]]:
     """Profile a source tree's unmodelled constructs, bounded at ``limit``.
 
     With ``resolve_deps`` the tree's imports are followed into ``lib/`` /
     ``node_modules`` through the project's remappings, so an inherited guard or
     internal call resolves from the *real* dependency instead of reading as a gap.
+    With ``fetch_deps`` the tree's pinned git submodules are materialised first.
     """
     detail = profile_tree_detail(path, contract=contract, limit=limit,
-                                 resolve_deps=resolve_deps)
+                                 resolve_deps=resolve_deps, fetch_deps=fetch_deps)
     return detail.profile(), detail.profiled
