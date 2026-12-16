@@ -479,7 +479,8 @@ INCIDENTS: tuple[Incident, ...] = (
         "collateral is credited to an account without the asset actually arriving, "
         "so the account borrows real cash against a position the market never held "
         "and the market lends out more than it holds",
-        "fabricated-collateral", "fabricated-collateral-guarded", "", "",
+        "fabricated-collateral", "fabricated-collateral-guarded",
+        "fabricated-collateral", "sol-fabricated-collateral",
         "models the collateral-credit and the borrow; the off-chain attestation or "
         "compromised-admin path that fed the phantom collateral is not modelled",
     ),
@@ -488,7 +489,8 @@ INCIDENTS: tuple[Incident, ...] = (
         "reward-manipulation", "historical",
         "a reward is paid on gross trading volume with no cost, so a wash trade "
         "farms a reward that no real economic activity backs",
-        "wash-trade-reward", "wash-trade-reward-guarded", "", "",
+        "wash-trade-reward", "wash-trade-reward-guarded",
+        "wash-trade-reward", "sol-wash-trade-reward",
         "models the reward-vs-cost gate; a specific deployment's volume formula is "
         "not modelled",
     ),
