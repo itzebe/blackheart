@@ -9,6 +9,7 @@ can never pass by skipping.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -322,3 +323,35 @@ def test_a_round_trip_witness_runs_and_the_guarded_twin_rejects_it(forge):
     # The control runs in the same file and must reject the witness.
     assert outcome.control is not None, outcome.as_dict()
     assert outcome.control.status == "FAIL", outcome.control.as_dict()
+
+
+def test_a_real_pair_binds_to_a_control_and_the_twin_rejects(tmp_path):
+    """The full pipeline on a real 0.8 pair reaches level 4 -- ``REPRODUCED``
+    with a Foundry PoC that PASSes, the guarded twin rejecting the same
+    sequence (``poc-control FAIL``), and a *distinct* verifier engine
+    (``INDEPENDENT_ENGINE``). This is the bound + independently-reproduced
+    rung, measured end to end on a compiled pair, not asserted."""
+    repo = Path(__file__).resolve().parent.parent
+    source = (repo / "harnesses/solvency/src/Solvency.sol").read_text(
+        encoding="utf-8")
+    path = tmp_path / "Solvency.sol"
+    path.write_text(source, encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path),
+        contract_name="VulnerableBank",
+        control_source=str(path),
+        control_contract="SafeBank",
+        max_depth=4,
+        run_poc=True,
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+        require_independent_engine=True,
+    ))
+    data = result.to_dict()
+    assert result.status == "REPRODUCED", data
+    assert result.poc.get("status") == "PASS", data
+    assert result.poc_control.get("status") == "FAIL", data
+    assert result.verification["independence"] == "INDEPENDENT_ENGINE", data
+    assert result.verification["checks"]["independent_engine"]["passed"] is True
+    assert result.verification["checks"]["control_integrity"]["passed"] is True
+

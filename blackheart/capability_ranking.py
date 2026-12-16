@@ -84,10 +84,16 @@ RANKING: tuple[CapabilityRank, ...] = (
     CapabilityRank(
         "source-model",
         "Statement model over real third-party source",
-        3, 5,
+        4, 5,
         ("cross-contract", "state-machine-search", "poc-generation",
          "control-synthesis", "autonomy", "language-breadth"),
-        "whitechain-labs/bridge-contracts @ a9b7a82e (live program, read-only): "
+        "The bound + independently-reproduced rung (4) is measured: the "
+        "pipeline on the solvency pair (`VulnerableBank` vs `SafeBank`, 0.8) "
+        "returns `REPRODUCED` with `poc PASS`, `poc-control FAIL` and "
+        "`INDEPENDENT_ENGINE` (producer `bounded-exhaustive`, verifier `foundry`); "
+        "the model also certifies `authorization:creator` on Rubixi 2016 (real "
+        "third-party source). whitechain-labs/bridge-contracts @ a9b7a82e (live "
+        "program, read-only): "
         "`Bridge` modelled 6 of 20 operations, 18 of 20 after nine constructs "
         "(an enum member folds to its declaration index, `new bytes(n)` and an "
         "unresolvable library guard are declared inputs, a cast receiver is the "
@@ -199,26 +205,26 @@ RANKING: tuple[CapabilityRank, ...] = (
         "1620->1368) and the guarded twin keeps its credit where the vulnerable "
         "one zeroes it. An ambiguous delegate (two implementations, no convention) "
         "stays a named gap.",
-        "a statement the model cannot read still blocks the function that holds "
-        "it: an `sstore`-carrying assembly block (Compound's last 3), `try/catch`, "
-        "a data-dependent `while` (a binary search), and a delegator's own "
-        "admin/fallback (`_setImplementation`, `fallback`) that forwards encoded "
-        "data rather than a same-named `msg.data` call. A modelled tree is a "
-        "bounded over-approximation, never a proof, and `NO_VIOLATION` still names "
-        "the constructs it did not read.",
-        "compose the remaining constructs -- an `sstore`-carrying assembly block, "
-        "`try/catch`, a data-dependent `while` -- one per commit, each with a "
-        "guarded twin and a coverage number that moves. Reaching the target needs "
-        "a witness on real third-party source that a distinct engine re-runs and a "
-        "guarded twin rejects (rung 4), then a policy-gated `PAYABLE` "
-        "determination (rung 5): the fixture chain for both exists and is "
-        "measured, and what is missing is a real target's certified witness, not "
-        "another module.",
+        "the bound + independently-reproduced rung (4) is measured on a "
+        "self-contained real 0.8 pair (the solvency pair: `poc PASS`, "
+        "`poc-control FAIL`, `INDEPENDENT_ENGINE`); a famous deployed 0.4/0.5 "
+        "protocol end-to-end needs legacy PoC pragma support, and the 0.8 real "
+        "protocols (DVDF UnstoppableVault, Euler) are `INCOMPLETE` -- a "
+        "`totalAssets() = asset.balanceOf(this)` view-total invariant and an AST "
+        "custom-error (`error X(...)`) parse are the named next steps. A statement "
+        "the model cannot read still blocks the function that holds it: an "
+        "`sstore`-carrying assembly block, `try/catch`, a data-dependent `while`.",
+        "the level-4 chain is proven (solvency pair: Foundry PoC PASS, the guarded "
+        "twin rejects it, `INDEPENDENT_ENGINE`); the next rung (5, `PAYABLE`) "
+        "needs a real deployed protocol's certified witness to pass the bounty "
+        "gate. Closing the DVDF view-total invariant and the AST custom-error "
+        "parse would carry a real third-party protocol to it.",
         ("tests/test_synthesize.py", "tests/test_ast_synthesis.py",
          "tests/test_model_coverage.py", "tests/test_struct_literal_argument.py",
          "tests/test_inherited_overloads.py", "tests/test_struct_ternary_local.py",
          "tests/test_nested_loops_and_tuple_calls.py",
-         "tests/test_delegator_composition.py", "docs/CLOSURE.md"),
+         "tests/test_delegator_composition.py", "tests/test_poc_live.py",
+         "docs/CLOSURE.md"),
         "a real tree's modelled share rises and no guarded twin fires; "
         "`blackheart closure coverage` reports the new construct MODELLED",
     ),

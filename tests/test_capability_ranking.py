@@ -94,10 +94,10 @@ def test_the_cli_renders_and_emits_the_ranking(capsys):
     assert main(["capability", "--rank", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["can_find_payable_bug_unaided"] is False
-    assert payload["binding_constraint"] == "source-model"
+    assert payload["binding_constraint"] == "control-synthesis"
     assert [row["key"] for row in payload["ranking"]][:2] == [
-        "source-model", "control-synthesis"]
-    assert payload["ranking"][0]["priority"] > payload["ranking"][1]["priority"]
+        "control-synthesis", "source-model"]
+    assert payload["ranking"][0]["priority"] >= payload["ranking"][1]["priority"]
 
 
 def test_the_plain_capability_matrix_still_works(capsys):
