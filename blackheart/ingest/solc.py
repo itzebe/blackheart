@@ -31,11 +31,11 @@ try:  # Python 3.11+
 except ImportError:  # pragma: no cover - the package requires 3.11
     tomllib = None  # type: ignore[assignment]
 
+from . import compile as _compile
 from .compile import (
     STANDARD_JSON_OUTPUTS,
     CompiledArtifact,
     compile_standard_json,
-    find_compiler,
     parse_forge_artifacts,
 )
 
@@ -444,7 +444,7 @@ def _resolve_pragma_compiler(
             return ("solc", installed), ""
         return None, reason + (
             f"; the automatic install also failed: {why}" if why else "")
-    return find_compiler(), ""
+    return _compile.find_compiler(), ""
 
 
 def _install_missing(version: str) -> tuple[str, str]:
@@ -504,7 +504,7 @@ def resolve_compiler_for_tree(
     resolved, reason = _resolve_pragma_compiler(files, subset)
     if resolved:
         return resolved, ""
-    default = find_compiler()
+    default = _compile.find_compiler()
     if default is not None:
         return default, ""
     return None, reason or (
@@ -513,7 +513,7 @@ def resolve_compiler_for_tree(
 
 def _fallback_compiler(requested: str) -> Optional[tuple[str, str]]:
     """A PATH/forge compiler only when it can satisfy the requested constraint."""
-    compiler = find_compiler()
+    compiler = _compile.find_compiler()
     if compiler is None:
         return None
     tool, path = compiler
@@ -556,7 +556,7 @@ def _resolve_compiler(requested: str, entry_files: Iterable[str]) -> Optional[tu
             # rejects an incompatible source loudly, and a byte comparison still
             # decides whether the build reproduces the deployment -- a different
             # compiler can never silently turn a mismatch into a binding.
-            return find_compiler()
+            return _compile.find_compiler()
         if any(ch in requested for ch in "^~<>=|"):
             alternatives = _parse_clauses(requested)
             if alternatives is not None:
@@ -578,7 +578,7 @@ def _resolve_compiler(requested: str, entry_files: Iterable[str]) -> Optional[tu
         found = find_solc()
         if found:
             return "solc", found
-    return find_compiler()
+    return _compile.find_compiler()
 
 
 def _npm_packages(node_modules: Path) -> list[str]:

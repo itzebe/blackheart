@@ -143,6 +143,25 @@ def test_find_compiler_returns_the_resolved_binary(monkeypatch):
     assert compile_mod.find_compiler() == ("forge", "/opt/foundry/bin/forge")
 
 
+def test_the_pragma_resolver_uses_compiles_compiler_binding(monkeypatch):
+    """The resolver must see a compiler patched on ``compile.find_compiler``.
+
+    ``resolve_compiler_for_tree`` used to bind ``find_compiler`` at import, so a
+    test that patched ``compile.find_compiler`` left the resolver reading the real
+    host binary -- which made a compile test pass locally (0.8.20 installed) and
+    fail in CI (none). One binding, resolved through the ``compile`` module, keeps
+    the two in step.
+    """
+    import blackheart.ingest.compile as compile_module
+    import blackheart.ingest.solc as solc_module
+
+    monkeypatch.setattr(compile_module, "find_compiler",
+                        lambda: ("solc", "/fake/solc"))
+    resolved, _why = solc_module.resolve_compiler_for_tree(
+        ".", {"A.sol": "contract A {}"})  # no pragma: the fallback is find_compiler
+    assert resolved == ("solc", "/fake/solc")
+
+
 def test_parse_forge_artifacts_attaches_the_standard_json_source_ast():
     # Foundry 1.10 emits the compiler's standard JSON: the AST lives on the
     # source unit, while the ABI lives under contracts[path][name][*].contract.
