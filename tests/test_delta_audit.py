@@ -224,3 +224,19 @@ def test_changed_contracts_ignores_prose_in_comments():
         names = _changed_contracts(d, compute_delta(d, base_ref=base))
         assert "Vault" in names
         assert "address" not in names and "management" not in names
+
+
+def test_changed_contracts_returns_only_contracts():
+    with tempfile.TemporaryDirectory() as d:
+        _git(d, "init", "-q")
+        sol = Path(d) / "Mixed.sol"
+        sol.write_text("interface IFoo {}\nlibrary L {}\ncontract Vault {}\n")
+        _git(d, "add", "-A")
+        _git(d, "commit", "-q", "-m", "v1")
+        base = _git(d, "rev-parse", "HEAD")
+        sol.write_text(
+            "interface IFoo {}\nlibrary L {}\ncontract Vault { uint x; }\n"
+            "abstract contract Base {}\n")
+        names = _changed_contracts(d, compute_delta(d, base_ref=base))
+        assert "Vault" in names and "Base" in names
+        assert "IFoo" not in names and "L" not in names

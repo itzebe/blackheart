@@ -54,11 +54,12 @@ _FUNC_RE = re.compile(
 _CONTEXT_RE = re.compile(
     r"\b(?:function|fn|func|def|fun)\s+([A-Za-z_]\w*)\s*[\(<]"
 )
-#: A contract/library/interface declaration in a changed Solidity file.
-#: Anchored to line start so prose in a comment ("contract address", "contract
-#: management") is never read as a declaration.
+#: A `contract` declaration in a changed Solidity file. Interfaces and
+#: libraries are excluded: neither is a deployable target the pipeline can
+#: certify, so targeting one only burns a pass. Anchored to line start so
+#: prose in a comment ("contract address") is never read as a declaration.
 _CONTRACT_DECL_RE = re.compile(
-    r"^[ \t]*(?:abstract\s+)?(?:contract|library|interface)\s+([A-Za-z_]\w*)",
+    r"^[ \t]*(?:abstract\s+)?contract\s+([A-Za-z_]\w*)",
     re.MULTILINE,
 )
 #: A pipeline status that is a violation (the targeted pass stops on one).
@@ -469,9 +470,9 @@ def delta_audit(
     if contract:
         targets = [contract]
     elif changed:
-        targets = changed[:5]
-        if len(changed) > 5:
-            notes.append(f"targeted pass capped at 5 of {len(changed)} changed contract(s)")
+        targets = changed[:8]
+        if len(changed) > 8:
+            notes.append(f"targeted pass capped at 8 of {len(changed)} changed contract(s)")
         notes.append("targeted pass on changed contract(s): " + ", ".join(targets))
 
     result = None
