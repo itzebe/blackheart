@@ -926,3 +926,47 @@ def test_an_annotated_verdict_line_is_read_as_its_leading_token():
     # An ambiguous word is not a confirmation.
     assert _review_verdict("VERDICT: CONFIRMATION PENDING") == ""
     assert _review_verdict("no verdict here") == ""
+
+
+def test_a_real_source_witness_bound_and_reviewed_reaches_payable(tmp_path):
+    """The bound model reproduces a REAL witness through the policy gate.
+
+    Not a stubbed ``witness: []``: ``run_source_pipeline`` finds the witness, the
+    bound deployment record is attached, an independent review confirms the
+    evidence-gated record, and the gate returns PAYABLE -- the full BOUND->PAYABLE
+    chain on the run's own witness. The reviewer is injected (it is the external
+    model boundary); everything else -- the witness, the invariant, the bind -- is
+    the run's real output.
+    """
+    from blackheart.mission import run_mission
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    config = PipelineConfig(source_path=str(tmp_path / "Vault.sol"),
+                            contract_name="Vault", write_finding=True,
+                            findings_root=str(tmp_path / "findings"),
+                            evidence_root=str(tmp_path / "evidence"))
+
+    class _Outcome:
+        status = "INDEPENDENT"
+        text = "VERDICT: CONFIRM\nthe bound witness reproduces; the guard is absent"
+        provider = "ollama"
+        model = "qwen"
+        independence = None
+        reason = ""
+
+        def to_dict(self):
+            return {"status": self.status, "text": self.text}
+
+    artifacts = run_mission(
+        config, directory=str(tmp_path / "mission"), program=PROGRAM,
+        corpus=_novel_corpus(), deployment=BINDING,
+        review=lambda record, result: _Outcome())
+
+    assert artifacts.result.finding_status == "CONFIRMED"
+    # A source run's own verdict is REPRODUCED (a real model witness), not VERIFIED;
+    # the gate must still treat the confirmed record as reproduced.
+    assert artifacts.result.status == "REPRODUCED"
+    assert artifacts.result.invariant_id
+    assert artifacts.payable is not None
+    assert artifacts.payable.determination == "PAYABLE", artifacts.payable.blockers
+    assert artifacts.payable.disposition == "A_SUBMISSION_READY"
