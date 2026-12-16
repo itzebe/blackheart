@@ -82,10 +82,10 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 ### 6. `deployment-binding` — Prove the source is the deployed runtime
 
 - **Now**: level 4 (BOUND), target 5 (PAYABLE).
-- **Evidence**: `deployment bind` resolves an RPC, fetches the verified source, recompiles with metadata stripped and emits a complete `CompatibilityRecord`; `FindingRecord` refuses `CONFIRMED` for an address target without a runtime-bound truth record.
-- **What is lacking**: a runtime match plus ABI-selector evidence is not a semantic-equivalence proof, and a compiler version that differs from the deployed one degrades to `STALE_SOURCE` rather than a proof.
-- **Next**: select the compiler from the deployed metadata and require byte-equality of the metadata-stripped runtime, else stay `STALE_SOURCE`.
-- **Acceptance**: an address target reaches `CONFIRMED` only through a runtime-bound truth record, with `RECOMPILE_FAILED`/`STALE_SOURCE`/`UNKNOWN` refused (`tests/test_deployment_binding.py`, `tests/test_verified_pipeline.py`, `docs/CLOSURE.md`)
+- **Evidence**: `deployment bind` resolves an RPC, fetches the verified source and recompiles it. Measured on Permit2 (`Uniswap/permit2 @ a9f1e5c`, mainnet `0x000000000022D473030F116dDEE9F6B43aC78BA3`, solc 0.8.17 via-ir) from the Sourcify bundle ALONE -- no `--source`, no `--remapping` -- the recompile is byte-identical: `runtime_binding EXACT`, `equivalence EQUIVALENT`, 15/15 selectors dispatched. The engine reads `viaIR`/`metadata.bytecodeHash`/`optimizer`/`evmVersion`/`remappings` from the bundle's own compilation settings, materialises the bundle to a project so a nested import resolves, and honours `bytecode_hash = "none"` -- a byte-for-byte proof from the verified metadata, not a metadata-stripped approximation, with no local checkout. `FindingRecord` refuses `CONFIRMED` for an address target without a runtime-bound truth record.
+- **What is lacking**: a byte-identical bind is not yet a PAYABLE finding -- the bound model has not reproduced a witness through the policy gate -- and a build whose compilation settings the verified bundle does not record still degrades to `METADATA_ONLY` or `STALE_SOURCE`.
+- **Next**: carry a bound runtime into a reproduced witness and the policy gate (the PAYABLE rung): the byte-identical bind is the BOUND rung, not a finding.
+- **Acceptance**: an address target reaches `CONFIRMED` only through a runtime-bound truth record, with `RECOMPILE_FAILED`/`STALE_SOURCE`/`UNKNOWN` refused (`tests/test_deployment_binding.py`, `tests/test_equivalence.py`, `tests/test_verified_pipeline.py`, `docs/CLOSURE.md`)
 - **Blocks**: `autonomy`
 
 ### 7. `independent-review` — An independent reviewer that is actually independent
@@ -160,7 +160,7 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 3. `toolchain-portability` to level 5: a CI job on a clean runner: install the pins, require `engines doctor` and `tools verify` at 0 missing, run one smoke scan and one smoke PoC.
 4. `contract-selection` to level 4: join the configured name to the deployed address: resolve the proxy read-only (EIP-1967) and record the implementation as the target, so the selection is bound to a runtime instead of to a name.
 5. `cross-contract` to level 4: resolve the proxy implementation in the model itself (read the slot, execute the implementation body) and record the resolution.
-6. `deployment-binding` to level 5: select the compiler from the deployed metadata and require byte-equality of the metadata-stripped runtime, else stay `STALE_SOURCE`.
+6. `deployment-binding` to level 5: carry a bound runtime into a reproduced witness and the policy gate (the PAYABLE rung): the byte-identical bind is the BOUND rung, not a finding.
 7. `independent-review` to level 5: bind the confirmed review to a **payable** determination: a real target's witness, its deployment truth and the program's policy, with the same reviewer answering CONFIRM on the control run. The reviewer half is measured; the deployment half is an external input.
 8. `poc-generation` to level 5: infer constructor arguments and helper deployments from the deployment manifest, and return INCOMPLETE (never invent) when a required argument cannot be derived.
 9. `program-intake` to level 5: join `watch discover` to `recruit plan` so a newly listed program is assessed without an operator step, and keep submission manual.

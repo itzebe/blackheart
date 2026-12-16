@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
@@ -70,6 +71,23 @@ def selector_from_signature(signature: str) -> str:
     return keccak256(signature.encode("utf-8"))[:4].hex()
 
 
+def _canonical_arg_type(arg: dict) -> str:
+    """The canonical ABI type of an input, expanding tuples at every depth.
+
+    ``permit(address,((address,uint160,uint48,uint48),address,uint256),bytes)``
+    nests a tuple inside a tuple; a selector computed from ``(tuple,address,
+    uint256)`` is a different, wrong value, so the components are expanded
+    recursively (and the array suffix, e.g. ``tuple[]``, is preserved).
+    """
+    typ = str(arg.get("type", ""))
+    if typ.startswith("tuple"):
+        components = arg.get("components") or []
+        inner = ",".join(_canonical_arg_type(c) for c in components
+                         if isinstance(c, dict))
+        return "(" + inner + ")" + typ[len("tuple"):]
+    return typ
+
+
 def selectors_from_abi(abi: list[dict]) -> set[str]:
     out: set[str] = set()
     for item in abi:
@@ -79,20 +97,9 @@ def selectors_from_abi(abi: list[dict]) -> set[str]:
         if not name:
             continue
         inputs = item.get("inputs") or []
-        types = []
-        for arg in inputs:
-            if not isinstance(arg, dict):
-                types = []
-                break
-            typ = str(arg.get("type", ""))
-            if typ.startswith("tuple"):
-                components = arg.get("components") or []
-                inner = ",".join(str(c.get("type", "")) for c in components
-                                 if isinstance(c, dict))
-                typ = "(" + inner + ")" + typ[5:]
-            types.append(typ)
-        if len(types) != len(inputs):
+        if not all(isinstance(arg, dict) for arg in inputs):
             continue
+        types = [_canonical_arg_type(arg) for arg in inputs]
         out.add(selector_from_signature(f"{name}({','.join(types)})"))
     return out
 
@@ -105,6 +112,34 @@ def selectors_in_bytecode(code: bytes) -> set[str]:
         if op == 0x63:  # PUSH4
             out.add(data[i + 1:i + 5].hex())
     return out
+
+
+def dispatches_by_selector(code: bytes) -> bool:
+    """True when the runtime has solc's calldata-selector dispatcher idiom.
+
+    solc reads the 4-byte selector as ``CALLDATALOAD(0) >> 224`` -- the bytes
+    ``0x35 0x60 0xe0 0x1c`` (CALLDATALOAD; PUSH1 0xe0; SHR) -- and dispatches on
+    it. For more than a handful of functions it builds a sorted binary search,
+    so the smallest (and sometimes largest) selector is reached by an ``LT``/
+    ``GT`` fall-through and is never a ``PUSH4`` immediate; the ``PUSH4`` scan
+    therefore under-counts. A real solc dispatcher always carries this idiom,
+    while hand-crafted bytecode usually does not, so a byte-identical match to a
+    runtime that has it proves every ABI selector is dispatched. ``PUSH``
+    immediates are skipped so a ``0x35`` inside pushed data is not mistaken for
+    the opcode.
+    """
+    data = bytes(code)
+    i, n = 0, len(data)
+    while i < n:
+        op = data[i]
+        if 0x60 <= op <= 0x7F:  # PUSH1..PUSH32 -- skip the immediate
+            i += 1 + (op - 0x5F)
+            continue
+        if (op == 0x35 and i + 3 < n and data[i + 1] == 0x60
+                and data[i + 2] == 0xE0 and data[i + 3] == 0x1C):
+            return True
+        i += 1
+    return False
 
 
 def _choose_artifact(artifacts: dict[str, Any], deployed: bytes):
@@ -176,10 +211,15 @@ def check_equivalence(
     timeout: int = 180,
     optimizer: Optional[bool] = None,
     optimizer_runs: Optional[int] = None,
+    via_ir: Optional[bool] = None,
     evm_version: str = "",
+    bytecode_hash: str = "",
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
+    project_root: str | Path | None = None,
     constructor_args: bytes = b"",
+    chain_id: int = 0,
+    contract_address: str = "",
 ) -> EquivalenceReport:
     """Compile, bind and compare the source's selectors with the deployment's.
 
@@ -201,9 +241,10 @@ def check_equivalence(
             requested = "solc"
     outcome = compile_sources(
         files, compiler=requested, timeout=timeout, runner=runner,
-        optimizer=optimizer, optimizer_runs=optimizer_runs,
-        evm_version=evm_version, include_paths=include_paths,
-        remappings=remappings)
+        optimizer=optimizer, optimizer_runs=optimizer_runs, via_ir=via_ir,
+        evm_version=evm_version, bytecode_hash=bytecode_hash,
+        include_paths=include_paths,
+        remappings=remappings, project_root=project_root)
     if not outcome.ok:
         status = "NO_COMPILER" if outcome.status == "NO_COMPILER" else "INCOMPLETE"
         return EquivalenceReport(status, outcome.reason, compiler=outcome.tool)
@@ -219,18 +260,28 @@ def check_equivalence(
         immutables = declared_immutables(files)
         if immutables:
             created = ""
-            if not constructor_args:
-                created = "no constructor arguments were supplied"
-            elif artifact.bytecode:
+            if artifact.bytecode:
                 creation = bytes.fromhex(
                     artifact.bytecode[2:] if artifact.bytecode.startswith("0x")
                     else artifact.bytecode)
-                runtime, reason = runtime_after_constructor(creation, constructor_args)
+                # The constructor is run even with no arguments: a no-argument
+                # constructor can still bake an immutable from block.chainid or
+                # address(this), so the run must supply the deployed context or
+                # the value reproduces as zero and the binding is lost.
+                env = {"chainid": int(chain_id)} if chain_id else None
+                try:
+                    address_int = int(contract_address, 16) if contract_address else 0xBEEF
+                except ValueError:
+                    address_int = 0xBEEF
+                runtime, reason = runtime_after_constructor(
+                    creation, constructor_args, env=env, address=address_int)
                 if runtime:
                     binding = bind_runtime(runtime, deployed_runtime)
                     created = binding.detail
                 else:
                     created = reason
+            else:
+                created = "the compiler produced no creation bytecode"
             if not binding.bound:
                 names = sorted({n for group in immutables.values() for n in group})
                 detail = (f"{created or binding.detail}; the source declares "
@@ -242,10 +293,20 @@ def check_equivalence(
                     [], [], [], [], outcome.tool, artifact.contract,
                 )
     source_selectors = selectors_from_abi(artifact.abi)
+    own_selectors = set(source_selectors)
     if expected_abi is not None:
         source_selectors |= selectors_from_abi(expected_abi)
     deployed_selectors = selectors_in_bytecode(deployed_runtime)
     missing = sorted(source_selectors - deployed_selectors) if deployed_selectors else []
+    if missing and binding.bound and dispatches_by_selector(code):
+        # A byte-identical match to a runtime that dispatches by selector proves
+        # every selector the source itself declares is dispatched: solc reaches
+        # the smallest/largest of a sorted dispatcher through an LT/GT
+        # fall-through, never a PUSH4, so a PUSH4 miss there is the heuristic,
+        # not an absent selector. A selector present only in the deployed ABI
+        # (not the source) is still reported, because the source does not
+        # compile it.
+        missing = [s for s in missing if s not in own_selectors]
     extra = sorted(deployed_selectors - source_selectors) if source_selectors else []
     layout = dict(artifact.storage_layout or {})
     layout_match: Optional[bool] = None

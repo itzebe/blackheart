@@ -408,18 +408,28 @@ RANKING: tuple[CapabilityRank, ...] = (
         "Prove the source is the deployed runtime",
         4, 5,
         ("autonomy",),
-        "`deployment bind` resolves an RPC, fetches the verified source, "
-        "recompiles with metadata stripped and emits a complete "
-        "`CompatibilityRecord`; `FindingRecord` refuses `CONFIRMED` for an "
-        "address target without a runtime-bound truth record.",
-        "a runtime match plus ABI-selector evidence is not a semantic-"
-        "equivalence proof, and a compiler version that differs from the "
-        "deployed one degrades to `STALE_SOURCE` rather than a proof.",
-        "select the compiler from the deployed metadata and require "
-        "byte-equality of the metadata-stripped runtime, else stay "
-        "`STALE_SOURCE`.",
-        ("tests/test_deployment_binding.py", "tests/test_verified_pipeline.py",
-         "docs/CLOSURE.md"),
+        "`deployment bind` resolves an RPC, fetches the verified source and "
+        "recompiles it. Measured on Permit2 (`Uniswap/permit2 @ a9f1e5c`, "
+        "mainnet `0x000000000022D473030F116dDEE9F6B43aC78BA3`, solc 0.8.17 "
+        "via-ir) from the Sourcify bundle ALONE -- no `--source`, no "
+        "`--remapping` -- the recompile is byte-identical: `runtime_binding "
+        "EXACT`, `equivalence EQUIVALENT`, 15/15 selectors dispatched. The "
+        "engine reads `viaIR`/`metadata.bytecodeHash`/`optimizer`/`evmVersion`/"
+        "`remappings` from the bundle's own compilation settings, materialises "
+        "the bundle to a project so a nested import resolves, and honours "
+        "`bytecode_hash = \"none\"` -- a byte-for-byte proof from the verified "
+        "metadata, not a metadata-stripped approximation, with no local "
+        "checkout. `FindingRecord` refuses `CONFIRMED` for an address target "
+        "without a runtime-bound truth record.",
+        "a byte-identical bind is not yet a PAYABLE finding -- the bound model "
+        "has not reproduced a witness through the policy gate -- and a build "
+        "whose compilation settings the verified bundle does not record still "
+        "degrades to `METADATA_ONLY` or `STALE_SOURCE`.",
+        "carry a bound runtime into a reproduced witness and the policy gate "
+        "(the PAYABLE rung): the byte-identical bind is the BOUND rung, not a "
+        "finding.",
+        ("tests/test_deployment_binding.py", "tests/test_equivalence.py",
+         "tests/test_verified_pipeline.py", "docs/CLOSURE.md"),
         "an address target reaches `CONFIRMED` only through a runtime-bound "
         "truth record, with `RECOMPILE_FAILED`/`STALE_SOURCE`/`UNKNOWN` refused",
     ),

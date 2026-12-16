@@ -161,3 +161,102 @@ def test_a_receiver_call_inside_an_internal_helper_is_attributed_to_the_caller()
     graph = infer_calls(_contracts(source))
     edges = {(e.caller, e.caller_op, e.callee, e.callee_op) for e in graph.edges}
     assert ("Bank", "splitDAO", "Account", "payOut") in edges
+
+
+def test_a_proxy_delegator_links_the_implementation_same_named_function():
+    """``impl.delegatecall(msg.data)`` inside ``skim`` dispatches the
+    implementation's ``skim`` -- not a ``delegatecall`` op (which does not exist
+    on the implementation). Linking the op made the delegator's entry points a
+    false edge instead of composing the real body.
+    """
+    source = """
+    contract Impl {
+        address owner;
+        function skim(address to) external { require(msg.sender == owner); }
+    }
+    contract Delegator {
+        Impl implementation;
+        function skim(address to) external {
+            (bool ok,) = implementation.delegatecall(msg.data);
+            require(ok);
+        }
+    }
+    """
+    graph = infer_calls(_contracts(source))
+    edges = {(e.caller, e.caller_op, e.callee, e.callee_op) for e in graph.edges}
+    assert ("Delegator", "skim", "Impl", "skim") in edges
+    assert not any(e.callee_op == "delegatecall" for e in graph.edges)
+
+
+def test_a_delegate_link_runs_the_callee_in_the_callers_storage():
+    """A proxy delegator and its implementation share one storage, so a delegated
+    body must read the *delegator's* state, not the implementation's own -- else
+    the composition models a different contract's slots. The seam is exercised on
+    the link directly; the delegator's own ``delegatecall`` body is still a hole.
+    """
+    source = """
+    contract Impl {
+        address owner;
+        function skim(address to) external { require(msg.sender == owner); }
+    }
+    contract Delegator {
+        address owner;
+        Impl implementation;
+        function skim(address to) external {
+            (bool ok,) = implementation.delegatecall(msg.data);
+            require(ok);
+        }
+    }
+    """
+    target, report = build_protocol(_contracts(source), infer_links=True, name="p")
+    link = next(l for l in report.links
+                if l.caller == "Delegator" and l.callee == "Impl")
+    assert link.delegate is True
+
+    owned = target.reset()
+    owned["Delegator"]["owner"] = "attacker"
+    owned["Impl"]["owner"] = "someone_else"
+    assert target._execute_link(link, owned, "attacker", {"to": "attacker"}).status == "RETURNED"
+    assert owned["Impl"]["owner"] == "someone_else"  # the implementation's own storage is untouched
+
+    only_impl = target.reset()
+    only_impl["Delegator"]["owner"] = "someone_else"
+    only_impl["Impl"]["owner"] = "attacker"
+    assert target._execute_link(link, only_impl, "attacker", {"to": "attacker"}).status == "REVERTED"
+
+
+def test_a_delegator_body_dispatches_to_the_implementation_end_to_end():
+    """The delegator's own ``impl.delegatecall(msg.data)`` body must reach the
+    implementation's same-named function, run in the delegator's storage, with
+    ``msg.sender`` preserved (the original caller, not the delegator). A full
+    ``step`` through ``Delegator.skim`` therefore succeeds only when the
+    delegator owns, and reverts when only the implementation owns.
+    """
+    source = """
+    contract Impl {
+        address owner;
+        function skim(address to) external { require(msg.sender == owner); }
+    }
+    contract Delegator {
+        address owner;
+        Impl implementation;
+        function skim(address to) external {
+            (bool ok,) = implementation.delegatecall(msg.data);
+            require(ok);
+        }
+    }
+    """
+    target, _ = build_protocol(_contracts(source), infer_links=True, name="p")
+
+    owned = target.reset()
+    owned["Delegator"]["owner"] = "attacker"
+    owned["Impl"]["owner"] = "someone_else"
+    target.step(owned, "Delegator.skim", "attacker", {"to": "attacker"})
+    assert target.last_outcome == "COMPLETED"
+    assert owned["Impl"]["owner"] == "someone_else"  # delegated body used the delegator's slot
+
+    only_impl = target.reset()
+    only_impl["Delegator"]["owner"] = "someone_else"
+    only_impl["Impl"]["owner"] = "attacker"
+    target.step(only_impl, "Delegator.skim", "attacker", {"to": "attacker"})
+    assert target.last_outcome == "REVERTED"

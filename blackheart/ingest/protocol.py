@@ -130,13 +130,16 @@ class Link:
     #: callee's modelled return expression after the call.
     return_map: tuple[tuple[str, str], ...] = ()
     kind: str = "call"
+    #: A ``delegatecall`` runs the callee body against the *caller's* sub-state
+    #: (a proxy delegator and its implementation share one storage).
+    delegate: bool = False
 
     def to_dict(self) -> dict:
         return {"caller": self.caller, "caller_op": self.caller_op,
                 "callee": self.callee, "callee_op": self.callee_op,
                 "param_map": [list(pair) for pair in self.param_map],
                 "return_map": [list(pair) for pair in self.return_map],
-                "kind": self.kind}
+                "kind": self.kind, "delegate": self.delegate}
 
 
 @dataclass
@@ -875,17 +878,26 @@ class ProtocolTarget(Target, PureState):
             reason = f"unknown callee contract {callee_name}"
             self._record_unmodelled(reason)
             return unmodelled(reason)
-        try:
-            args = arg_values if arg_values is not None else tuple(
-                caller_contract if value == "this" else value
-                for value in (_eval(arg, caller_state, actor, frame, call_ctx)
-                              for arg in call.args)
-            )
-        except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
-            reason = f"cannot evaluate call arguments for {callee_name}.{call.op}: {exc}"
-            self._record_unmodelled(reason)
-            return unmodelled(reason)
-        callee_model = callee.op_model(call.op)
+        if arg_values is not None:
+            args = arg_values
+        elif call.op == "delegatecall":
+            # A delegatecall forwards the caller's calldata, so the same-named
+            # callee receives the caller's own arguments (``msg.data`` is not
+            # re-evaluated in the callee's frame); filled from ``params`` below.
+            args = None
+        else:
+            try:
+                args = tuple(
+                    caller_contract if value == "this" else value
+                    for value in (_eval(arg, caller_state, actor, frame, call_ctx)
+                                  for arg in call.args)
+                )
+            except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+                reason = f"cannot evaluate call arguments for {callee_name}.{call.op}: {exc}"
+                self._record_unmodelled(reason)
+                return unmodelled(reason)
+        op_for_model = caller_op if call.op == "delegatecall" else call.op
+        callee_model = callee.op_model(op_for_model)
         if callee_model is None or not callee_model.modelled:
             token_result = self._token_call(
                 callee_name, state[callee_name], call.op, args, caller_contract)
@@ -898,6 +910,10 @@ class ProtocolTarget(Target, PureState):
                 return reverted(f"structural call {callee_name}.{call.op} reverted")
             self._fired.add((caller_contract, caller_op, callee_name, call.op))
             return returned()
+        if args is None:
+            # A delegatecall forwarded the caller's calldata: the same-named
+            # callee reads the caller's own arguments.
+            args = tuple(params.get(name, 0) for name in callee_model.params)
         if len(args) != len(callee_model.params):
             reason = (f"callee {callee_name}.{call.op} expects "
                       f"{len(callee_model.params)} argument(s), got {len(args)}")
@@ -921,8 +937,13 @@ class ProtocolTarget(Target, PureState):
             return entered
         try:
             self.last_outcome = "COMPLETED"
+            callee_state = (caller_state if call.op == "delegatecall"
+                            else state[callee_name])
+            # A delegatecall preserves ``msg.sender``: the delegated code sees the
+            # original caller, not the delegator that relayed the call.
+            callee_actor = actor if call.op == "delegatecall" else caller_contract
             ok = callee.apply_ordered(
-                state[callee_name], callee_model, caller_contract, callee_params,
+                callee_state, callee_model, callee_actor, callee_params,
                 on_call=self._make_on_call(callee_name, call.op, callee_params,
                                            state, caller_contract,
                                            real_actor=real_actor,
@@ -938,6 +959,14 @@ class ProtocolTarget(Target, PureState):
             if call.assign_lvalue is not None or call.require_return:
                 targets = ("__value__",)
             if targets:
+                if call.op == "delegatecall" and (
+                        callee_model.return_expr is None
+                        and not callee_model.return_exprs):
+                    # A low-level delegatecall reports its own success flag, not
+                    # the delegated body's (absent) return value: ``(bool ok,) =
+                    # impl.delegatecall(data)`` reads success, not a return.
+                    self._fired.add((caller_contract, caller_op, callee_name, call.op))
+                    return returned(*((True,) * len(targets)))
                 if callee_model.return_expr is None and not callee_model.return_exprs:
                     reason = (f"return value of {callee_name}.{call.op} is not "
                               "modelled")
@@ -945,7 +974,7 @@ class ProtocolTarget(Target, PureState):
                     return unmodelled(reason)
                 try:
                     values = callee.view_call_values(
-                        state[callee_name], call.op, caller_contract, args,
+                        callee_state, op_for_model, caller_contract, args,
                         on_view=self._make_on_view(callee_name, state, caller_contract),
                         frame=callee_params,
                         check_guards=callee_model.mutability in (
@@ -1106,8 +1135,12 @@ class ProtocolTarget(Target, PureState):
             return entered
         try:
             self.last_outcome = "COMPLETED"
+            # A delegatecall runs the callee's code in the *caller's* storage, so
+            # a proxy delegator and its implementation share one sub-state. A
+            # plain call keeps the callee's own storage.
+            target_state = state[link.caller] if link.delegate else state[link.callee]
             if not callee.apply_ordered(
-                    state[link.callee], callee_model, actor, callee_params,
+                    target_state, callee_model, actor, callee_params,
                     on_call=self._make_on_call(link.callee, link.callee_op,
                                                callee_params, state, actor),
                     on_view=self._make_on_view(link.callee, state, actor,
@@ -1495,7 +1528,7 @@ def build_protocol(
         key = (edge.caller, edge.caller_op, edge.callee, edge.callee_op)
         if key not in seen:
             seen.add(key)
-            selected.append(Link(*key))
+            selected.append(Link(*key, delegate=edge.delegate))
     notes.extend(graph.notes)
     for link in selected:
         if link.caller not in known or link.callee not in known:
@@ -1506,7 +1539,7 @@ def build_protocol(
             notes.append(f"link callee {link.callee}.{link.callee_op} is not modelled")
     from .model_coverage import protocol_coverage
 
-    coverage = protocol_coverage(targets, selected, graph)
+    coverage = protocol_coverage(targets, selected, graph, tree=all_contracts)
     protocol = ProtocolTarget(targets, tuple(selected), name,
                               assumed=tuple(sorted(assumed)),
                               roots=tuple(n for n in roots if n in targets))
