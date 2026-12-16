@@ -31,6 +31,14 @@ from blackheart.scan import (
 
 # (language, filename, vulnerable, guarded, vulnerable_rule, guarded_rule)
 TWINS = [
+    ("Solidity", "collateral.sol",
+     "contract C { mapping(address=>uint) collateral; function deposit(uint a) external { collateral[msg.sender] += a; } }\n",
+     "contract C { mapping(address=>uint) collateral; function deposit(uint a) external { token.transferFrom(msg.sender, address(this), a); collateral[msg.sender] += a; } }\n",
+     "sol-fabricated-collateral", "sol-fabricated-collateral"),
+    ("Solidity", "reward.sol",
+     "contract C { mapping(address=>uint) volume; function trade(uint a) external { volume[msg.sender] += a; } }\n",
+     "contract C { mapping(address=>uint) volume; function trade(uint a) external { uint fee = a * feeRate; volume[msg.sender] += a; } }\n",
+     "sol-wash-trade-reward", "sol-wash-trade-reward"),
     ("Solidity", "a.sol",
      "contract C { function f() public { require(tx.origin == owner); } }\n",
      "contract C { function f() public { require(msg.sender == owner); } }\n",

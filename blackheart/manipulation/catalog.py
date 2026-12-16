@@ -90,6 +90,55 @@ _BYPASS = OUTCOMES[1]
 _ABSORB = OUTCOMES[2]
 
 CATALOG: tuple[ManipulationPrimitive, ...] = (
+    ManipulationPrimitive(
+        id="fabricated-collateral",
+        name="Fabricated collateral",
+        family="accounting",
+        mechanism="An account's collateral is credited without the asset actually "
+                  "arriving (a phantom / attested / IOU deposit, or a deposit whose "
+                  "transfer moved nothing), so the account borrows real value against "
+                  "a position the market never received.",
+        impact="Borrow real assets against collateral that does not exist; the "
+               "market is left with unbacked debt.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "account state"),
+        preconditions=("a collateral-credit path",
+                       "a borrow that reads that collateral"),
+        signals=("collateral", "deposit", "borrow", "credit", "attestation", "iou",
+                 "voucher", "ltv"),
+        required_any=("collateral", "attestation", "iou"),
+        context_any=("borrow", "credit", "deposit"),
+        probe="Credit collateral with an asset the market does not hold (a phantom / "
+              "IOU deposit, or a transfer that moves nothing), then borrow against it; "
+              "check the market's real backing.",
+        evidence="the collateral credited versus the funds actually received, and the "
+                 "borrow drawn",
+        limitations="The off-chain attestation or admin path that feeds phantom "
+                    "collateral is not modelled; the probe must run on the real market.",
+        references=("Drift, 2026", "fabricated collateral"),
+    ),
+    ManipulationPrimitive(
+        id="wash-trade-reward",
+        name="Wash-trade reward farming",
+        family="accounting",
+        mechanism="A reward accrues on gross volume with no cost, so a wash trade (a "
+                  "round trip with net-zero exposure) inflates the metric and claims a "
+                  "reward no real activity backs.",
+        impact="Claim rewards funded by the program with no genuine economic activity; "
+               "drain the reward pool.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "timing"),
+        preconditions=("a volume-based reward", "no fee or cost tied to volume"),
+        signals=("volume", "reward", "rebate", "trade", "claim", "fee", "feerate"),
+        required_any=("volume", "rebate", "reward"),
+        context_any=("trade", "claim"),
+        probe="Wash-trade a round trip (buy then sell the same size) to inflate the "
+              "reward metric, then claim; compare the reward to the fees paid.",
+        evidence="the reward claimed versus the fees paid and the net exposure",
+        limitations="A deployment's exact volume formula is not modelled; the probe "
+                    "must run on the real program.",
+        references=("Drift, 2026", "artificial trading"),
+    ),
     # ------------------------------------------------------------------ #
     # fund_release: make a value-out path give more than it should
     # ------------------------------------------------------------------ #
