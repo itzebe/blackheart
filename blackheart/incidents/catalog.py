@@ -138,6 +138,29 @@ INCIDENTS: tuple[Incident, ...] = (
         "the stake pool's own accounting is fixed; a rate from an external "
         "oracle needs its own reading",
     ),
+    Incident(
+        "hylo-valuation-2025", "Hylo (the financial model, not the code)", 2025,
+        "accounting-manipulation", "historical",
+        "the protocol paid for hyloSOL at one exchange rate and valued it on its "
+        "books at another; neither rate was stale and no external price had to "
+        "move, so the difference came out of the Earn Pool depositors on every "
+        "round trip",
+        "valuation-inconsistency", "valuation-inconsistency-guarded",
+        "dual-valuation-loop", "",
+        "the model fixes the pool's own accounting; a protocol that values "
+        "through an external oracle needs its own reading of that oracle",
+    ),
+    Incident(
+        "omnipair-feedback-2026", "Omnipair", 2026, "oracle-manipulation",
+        "historical",
+        "liquidations execute into the pool whose reserves price swaps, so the "
+        "mechanism moves the price it settles at and can liquidate a position the "
+        "external price never made unsafe",
+        "mechanism-feedback", "mechanism-feedback-guarded",
+        "liquidation-feedback", "",
+        "one pool and one borrower; a venue with several pools, a TWAP or an "
+        "external auction needs its own reading",
+    ),
 
     # -- accounting and share pricing --------------------------------------- #
     Incident(
@@ -470,6 +493,39 @@ INCIDENTS: tuple[Incident, ...] = (
         "a tool honours the OAuth scope but not the source permission",
         "mcp-scope", "mcp-scope-guarded", "", "",
         "authorization logic only; live-validation caveat",
+    ),
+    # -- 2026 ---------------------------------------------------------------- #
+    Incident(
+        "drift-2026-fabricated-collateral",
+        "Drift Protocol (fabricated collateral)", 2026, "unbacked-debt",
+        "historical",
+        "collateral is credited to an account without the asset actually arriving, "
+        "so the account borrows real cash against a position the market never held "
+        "and the market lends out more than it holds",
+        "fabricated-collateral", "fabricated-collateral-guarded",
+        "fabricated-collateral", "sol-fabricated-collateral",
+        "models the collateral-credit and the borrow; the off-chain attestation or "
+        "compromised-admin path that fed the phantom collateral is not modelled",
+    ),
+    Incident(
+        "drift-2026-wash-trade", "Drift Protocol (artificial trading)", 2026,
+        "reward-manipulation", "historical",
+        "a reward is paid on gross trading volume with no cost, so a wash trade "
+        "farms a reward that no real economic activity backs",
+        "wash-trade-reward", "wash-trade-reward-guarded",
+        "wash-trade-reward", "sol-wash-trade-reward",
+        "models the reward-vs-cost gate; a specific deployment's volume formula is "
+        "not modelled",
+    ),
+    Incident(
+        "moonwell-2026", "Moonwell (inflated collateral)", 2026,
+        "oracle-manipulation", "historical",
+        "collateral is priced off a manipulable spot source, so an attacker "
+        "inflates the value, borrows beyond the real collateral, and leaves the "
+        "market with bad debt",
+        "lending-oracle", "lending-oracle-guarded", "", "",
+        "models a borrow priced by a manipulable oracle; the exact feed wiring of a "
+        "deployment is not modelled",
     ),
 )
 

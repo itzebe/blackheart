@@ -89,3 +89,69 @@ def test_an_ast_difference_is_reported_and_an_equal_ast_passes():
         runner=_runner(payload), expected_ast=different)
     assert report.status == "AST_MISMATCH"
     assert report.ast_match is False
+
+
+def test_selectors_from_abi_expands_nested_tuples():
+    """A tuple inside a tuple must expand to its canonical signature.
+
+    Permit2's ``permit`` nests a struct inside a struct; expanding only one
+    level computes a different (wrong) selector and the deployment is reported
+    as not dispatching a function it dispatches.
+    """
+    from blackheart.ingest.equivalence import selectors_from_abi
+
+    abi = [{"type": "function", "name": "permit", "inputs": [
+        {"type": "address"},
+        {"type": "tuple", "components": [
+            {"type": "tuple", "components": [
+                {"type": "address"}, {"type": "uint160"},
+                {"type": "uint48"}, {"type": "uint48"}]},
+            {"type": "address"}, {"type": "uint256"}]},
+        {"type": "bytes"}]}]
+    want = selector_from_signature(
+        "permit(address,((address,uint160,uint48,uint48),address,uint256),bytes)")
+    assert selectors_from_abi(abi) == {want}
+
+    arr = [{"type": "function", "name": "lockdown", "inputs": [
+        {"type": "tuple[]", "components": [
+            {"type": "address"}, {"type": "address"}]}]}]
+    assert selectors_from_abi(arr) == {selector_from_signature("lockdown((address,address)[])")}
+
+
+def test_dispatches_by_selector_recognises_the_solc_idiom():
+    from blackheart.ingest.equivalence import dispatches_by_selector
+
+    # CALLDATALOAD; PUSH1 0xe0; SHR -- how solc reads the 4-byte selector
+    assert dispatches_by_selector(bytes.fromhex("3560e01c"))
+    # hand-crafted PUSH4 + STOP has no dispatcher idiom
+    assert not dispatches_by_selector(bytes.fromhex("63" + TRANSFER + "00"))
+    # the idiom inside a PUSH32 immediate is data, not an opcode
+    assert not dispatches_by_selector(bytes.fromhex("7f" + "3560e01c" + "00" * 28))
+
+
+def test_a_many_function_sorted_dispatcher_binds_equivalent():
+    """A large contract uses solc's sorted binary-search dispatcher, so the
+    smallest selector is reached by an LT fall-through and is never a PUSH4.
+    A byte-identical recompile must still read EQUIVALENT, not SELECTOR_MISMATCH.
+    """
+    import pytest as _pytest
+    from blackheart.ingest.solc import compile_sources
+    from blackheart.ingest.equivalence import (
+        check_equivalence, selectors_from_abi, selectors_in_bytecode)
+
+    fns = "\n".join(
+        f"function g{i}(uint256 a, address b, bytes32 c) external returns (uint256)"
+        f" {{ return a + {i}; }}" for i in range(60))
+    src = ("// SPDX-License-Identifier: MIT\npragma solidity ^0.8.0;\n"
+           "contract Many {\n" + fns + "\n}")
+    settings = dict(compiler="0.8.20", via_ir=True, optimizer=True,
+                    optimizer_runs=200, bytecode_hash="none")
+    out = compile_sources({"Many.sol": src}, **settings)
+    if not out.ok:
+        _pytest.skip("solc 0.8.20 not available")
+    rt = bytes.fromhex((out.artifacts["Many"].runtime_bytecode or "").replace("0x", ""))
+    if not (selectors_from_abi(out.artifacts["Many"].abi) - selectors_in_bytecode(rt)):
+        _pytest.skip("this solc does not use a sorted dispatcher for 60 functions")
+    report = check_equivalence({"Many.sol": src}, rt, **settings)
+    assert report.status == "EQUIVALENT"
+    assert report.missing_in_deployment == []

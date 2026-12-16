@@ -100,7 +100,17 @@ RANKING: tuple[CapabilityRank, ...] = (
         "(from 98); "
         "`pipeline --source ... --contract CErc20` derives and runs the model "
         "and reports `INCOMPLETE` only on the external calls a single-contract "
-        "step cannot move. `benchmark run --kind historical` reproduces 2 of 5 "
+        "step cannot move. Three more constructs closed this round, each "
+        "measured on a fixture pair: an `sstore` of a *named* state variable "
+        "(`assembly { sstore(implementation.slot, next) }`, the proxy upgrade "
+        "path; a literal slot and a block with a `call` still refuse), the "
+        "project's own remappings when its config sits *above* the tree being "
+        "compiled (a vendored `src/` under `vendor/remappings.txt`), and a "
+        "*delegation slot* as a trust root -- a contract that delegates through "
+        "a slot it also writes derives `authorization:<slot>`, so an unguarded "
+        "proxy `upgrade()` is `CERTIFIED` critical with the guarded twin clean, "
+        "while a plugin registry that never delegates through the slot it writes "
+        "derives nothing. `benchmark run --kind historical` reproduces 2 of 5 "
         "real incidents (Euler 2023, Rubixi 2016) on third-party source with 0 "
         "false positives. Seven constructs closed this round: a struct literal as "
         "a call argument (`mul_(Exp({mantissa: r}), d)`), a merged library "
@@ -150,22 +160,45 @@ RANKING: tuple[CapabilityRank, ...] = (
         "instead of `EXTERNAL`. A value array (`uint[]`) or a struct array is "
         "still refused, because zeros would invent values. Measured after it: "
         "Compound 2021 3 unmodelled statements and 192/262 functions (from 36 and "
-        "187), and the composition of a probe tree is `COMPLETE` with 0 gaps.",
+        "187), and the composition of a probe tree is `COMPLETE` with 0 gaps. "
+        "The vendored-Foundry compile is fixed and measured: "
+        "`harnesses/twyne-aave-wrapper/vendor/src` was `INCOMPLETE` with 0 "
+        "artifacts (the installed 0.8.26 refused a 0.8.28 project, then the "
+        "`lib/` imports could not be resolved) and is now `OK` with 66 "
+        "artifacts, all carrying an AST, from 66 recovered surfaces "
+        "(`AaveV3ATokenWrapper` 44 modelled of 52 operations, "
+        "`CustomERC4626StataTokenUpgradeable` 25 of 30). Two root causes: "
+        "`foundry.toml`'s `solc = '...'` pin was never read (it is not in the "
+        "manifest table), and solc's standard JSON only saw the files under "
+        "`--source`, so a vendored `src/` importing `lib/...` had no access to "
+        "them. The compile now reads the whole project into the input map, keyed "
+        "relative to its root with the target subtree as the entry files, and "
+        "resolves the compiler from the tree's own pin first and the default "
+        "binary when it satisfies the pragmas. Measured through the product "
+        "surface after it -- `pipeline --source harnesses/twyne-aave-wrapper/"
+        "vendor/src --contract AaveV3ATokenWrapper --compiler-ast` went from "
+        "`28/46` reachable functions across 3 contracts with 63 gaps (lexer, "
+        "20 modelled operations) to **165/176 across 28 contracts with 30 "
+        "gaps** (AST, 132 modelled operations) -- after three more root causes: "
+        "a remapping's trailing separator was dropped when its target was "
+        "absolute (`.../src` + `utils/X.sol` became `.../srcutils/X.sol`, so "
+        "every Foundry-style `prefix/=target/` import was 'unresolved'), the "
+        "compile inlined a dependency under its import name *and* wrote it under "
+        "its project-relative name (the same declaration twice: "
+        "`DeclarationError`), and the AST/lexer choice was made on the raw "
+        "modelled count, so a front with 5 more operations and 8 more reachable "
+        "gaps won. The choice is now `modelled / (modelled + gaps)`, which "
+        "picked the AST (43/46) over the lexer (48/59) on that tree.",
         "a statement the model cannot read still blocks the function that holds "
         "it: a proxy delegator whose whole body is `delegateAndReturn()` "
         "(Cream's three delegators, 118 operations and all 55 of that tree's "
         "remaining statements, where the logic lives in the implementation the "
         "delegate address names -- a composition target that needs the storage "
         "binding, not a body to model), an `sstore`-carrying assembly block "
-        "(Compound's last 3), `try/catch`, a data-dependent `while` (a binary "
-        "search), and -- measured on the real Twyne Aave wrapper -- a vendored "
-        "Foundry tree whose `remappings.txt` is not applied to the standard-JSON "
-        "compile, so the AST is unavailable and 63 reachable items fall to the "
-        "lexer. A modelled tree is a bounded over-approximation, never a proof, "
+        "(Compound's last 3), `try/catch`, and a data-dependent `while` (a binary "
+        "search). A modelled tree is a bounded over-approximation, never a proof, "
         "and `NO_VIOLATION` still names the constructs it did not read.",
-        "apply the tree's own remappings to the standard-JSON compile (the "
-        "largest measured blocker on real vendored Foundry trees), then resolve "
-        "the proxy delegator's delegate address and compose it with the "
+        "resolve the proxy delegator's delegate address and compose it with the "
         "implementation's storage instead of refusing the body -- one construct "
         "per commit, each with a guarded twin and a coverage number that moves. "
         "Reaching the target needs a witness on real third-party source that a "
@@ -192,35 +225,74 @@ RANKING: tuple[CapabilityRank, ...] = (
         "and the patched operation still completes for that holder (an "
         "unreadable guard reverts for everyone and looks identical to a fix, so "
         "the grammar and satisfiability are checked, not assumed). Measured: "
-        "`PROVEN` on a real tree through the CLI; the solvency fixture's "
-        "missing debit is refused `NOT_APPLICABLE` rather than masked. "
-        "`blackheart/control.py` still supplies an upstream patched commit when "
-        "one exists.",
-        "only the authorization family is derivable, and the patch is a model "
-        "patch: not a source diff, not bound to a deployment, so a payable claim "
-        "still needs the patched twin and a PoC on both.",
-        "derive the missing write for a conservation or solvency witness (zero "
-        "the claim before the payout) and render the patch as a source diff the "
-        "PoC can run against the target and the patched twin.",
-        ("blackheart/patch.py", "tests/test_patch.py", "docs/PATCH.md"),
+        "`PROVEN` on a real tree through the CLI. The solvency family is "
+        "derivable too: the payout that never reduces the claim it pays is "
+        "patched with `<liability>[msg.sender] = 0`, inserted in front of the "
+        "operation's first external call, and `PROVEN` on "
+        "`tests/fixtures/solvency` (`VulnerableBank.withdraw`, the composed "
+        "`VulnerableBank:solvency:balanceOf-SolvencyToken` witness) through the "
+        "CLI. `blackheart/control.py` still supplies an upstream patched commit "
+        "when one exists. The patch is now **rendered into the target's own "
+        "source** (`patch --write-control DIR`): the model's own condition "
+        "(`require(msg.sender == owner, ...)` or `<liability>[msg.sender] = 0`) "
+        "is inserted at the top of the operation's body -- found by brace "
+        "matching that skips strings and comments, with the surface's "
+        "declaration line choosing the overload -- every declaration in the copy "
+        "is suffixed `Control` so it can deploy beside the target (a name inside "
+        "a string literal refuses the rename rather than guessing), and the "
+        "whole tree is written with only that file changed. Measured end to "
+        "end on `tests/fixtures/solvency`: `patch` is `PROVEN`, the control tree "
+        "carries `balanceOf[msg.sender] = 0;` at `Solvency.sol:55` inside "
+        "`VulnerableBankControl.withdraw`, and `pipeline --source "
+        "tests/fixtures/solvency --control-source <tree> --control-contract "
+        "VulnerableBankControl --poc` renders and runs both tests: `poc PASS` "
+        "and `poc-control FAIL` (the guarded control rejected the witness). The "
+        "control is derived, not supplied. The chain now closes in **one "
+        "command**: `pipeline --source tests/fixtures/solvency --contract "
+        "VulnerableBank --patch --derive-control --no-auto-control --poc` "
+        "derives the patch, renders it into a control tree, discovers it as the "
+        "control (`control DERIVED`), and runs both tests -- `poc PASS` and "
+        "`poc-control FAIL` -- with no tree supplied by hand. A real twin in the "
+        "tree still wins: `--derive-control` reports `SKIPPED` and names it, "
+        "because a second implementation is stronger evidence than a patched "
+        "copy.",
+        "a conservation violation implies no missing write and stays "
+        "`NOT_APPLICABLE`; the debit is a zeroing write, so a defect that needs "
+        "a partial debit is not expressed; and the rendered control has only "
+        "been executed on the fixture, not on a deployed target whose twin a "
+        "verifier could price.",
+        "run the derived control against a deployed target on a fork: the "
+        "fixture chain (derive -> render -> PoC passes on the target and fails "
+        "on the derived control) is measured in one command, so the next step is "
+        "a real target's witness controlled by its own rendered patch, recorded "
+        "as evidence.",
+        ("tests/test_patch.py", "docs/PATCH.md"),
         "a witness controlled by a derived patch on a deployed target, the patch "
         "recorded as evidence",
     ),
     CapabilityRank(
         "contract-selection",
         "Choose the contract that is actually deployed",
-        2, 4,
+        3, 4,
         ("source-model", "autonomy"),
-        "the recruiter's ranking scored OpenZeppelin bases at share 1.0 and the "
-        "bridge at 0.3, so the pipeline's size heuristic chose the bridge; "
-        "nothing in the tree said which contract the program deployed, and the "
-        "ranking is recorded as information only.",
-        "entry-point selection is a heuristic over source shape. The deployment "
-        "manifest (Hardhat ignition, a Foundry script, a proxy admin) is not "
-        "read, so the model can be spent on a base class or a library.",
-        "derive the target contract from the protocol's own deployment "
-        "configuration and its proxy, and record why it was chosen.",
-        ("tests/test_protocol_semantics.py", "docs/INGEST.md"),
+        "`ingest/deployment_config.py` reads the tree's own deployment "
+        "configuration -- a Foundry `broadcast/**/run-latest.json` (what actually "
+        "ran, CREATEs only), a Foundry script's `new X(...)`/`deployCode`/"
+        "`deploy(type(X))`, a Hardhat ignition `m.contract('X')`, a deploy "
+        "script's `getContractFactory('X')` and a `deployments/` directory -- "
+        "with the file and line it read, and names the proxy an implementation "
+        "sits behind. `recruit.choose_contract` ranks a configured deployment "
+        "above model fit and sweep priority, so a fully modelled OpenZeppelin "
+        "base no longer wins: measured on the fixture, `Bridge` (deployed, less "
+        "modelled) outranks `ERC20Base` (undeclared, fully modelled).",
+        "the configuration names a contract, not an address: the proxy is not "
+        "resolved to a deployed runtime, so `BOUND` still needs the read-only "
+        "address resolution, and a tree with no configuration says so rather "
+        "than guessing.",
+        "join the configured name to the deployed address: resolve the proxy "
+        "read-only (EIP-1967) and record the implementation as the target, so "
+        "the selection is bound to a runtime instead of to a name.",
+        ("tests/test_deployment_config.py", "tests/test_recruit.py"),
         "the whitechain ranking names the deployed bridge implementation, and "
         "a base class is never selected as the target",
     ),
@@ -247,21 +319,45 @@ RANKING: tuple[CapabilityRank, ...] = (
     CapabilityRank(
         "independent-review",
         "An independent reviewer that is actually independent",
-        3, 5,
+        4, 5,
         ("autonomy",),
         "gate 6 records `INDEPENDENT_MODEL` / `SAME_MODEL` / `UNRECORDED` and "
         "refuses a same-model `CONFIRMED`; `resolve_reviewer_model` reports "
         "`configured`, `verified` and `available` separately, so a key that is "
         "present but invalid is never read as a reviewer.",
-        "no verified distinct reviewer is configured here, so the workflow falls "
-        "back to a same-model review recorded honestly as SAME_MODEL, which "
-        "cannot confirm. The credential is an external input.",
-        "verify one distinct provider with a liveness probe, and make the "
-        "mission name the missing input instead of silently degrading.",
+        "A distinct, verified reviewer is now measured: `models reviewer` "
+        "resolves `groq`/`openai-gpt-oss-120b` as `configured`, `verified` (a "
+        "live liveness probe) and `available`, with `INDEPENDENT_MODEL` and a "
+        "primary of `gemini` -- so the reviewer is a different provider, not a "
+        "different key for the same weights. On real material the model reviewed "
+        "and answered: the first mission run was `REJECT`, and the reason named "
+        "the missing input exactly (`no guarded twin was executed, so the "
+        "sequence is not shown to be specific to the target`); after the control "
+        "was derived from the proven patch, the same reviewer answered "
+        "`VERDICT: CONFIRM` citing the `GUARDED CONTROL RUN: FAIL` line, and the "
+        "record carries `status=INDEPENDENT`, `provider=groq`, "
+        "`independence=INDEPENDENT_MODEL`, `evidence_id` of the stored review. "
+        "The mission names the missing input rather than degrading silently, and "
+        "a same-model review still cannot confirm. The primary provider was "
+        "itself broken and is now fixed: the registry pinned two Gemini ids "
+        "Google has retired (`gemini-3.6-flash`, `gemini-3.8-flash`), so a "
+        "healthy key probed as `HTTP 404` and the reviewer read as absent. The "
+        "pins are now live ids (`gemini-3.5-flash`, with "
+        "`gemini-3.5-flash-lite` and the rolling `gemini-flash-lite-latest` as "
+        "fallbacks), re-probed on 2026-12-15; the credential now answers, and the "
+        "remaining refusal is the free tier's `HTTP 429` quota, which is an "
+        "external limit and is reported as one. Level 5 is not reached: the "
+        "review is bound to the finding but the finding is not payable, because "
+        "no live deployment was bound (the fixture is local source).",
+        "bind the confirmed review to a **payable** determination: a real "
+        "target's witness, its deployment truth and the program's policy, with "
+        "the same reviewer answering CONFIRM on the control run. The reviewer "
+        "half is measured; the deployment half is an external input.",
         ("tests/test_reviewer_optional.py", "tests/test_verification_independence.py",
-         "docs/MULTI_MODEL.md"),
+         "tests/test_mission.py", "docs/MULTI_MODEL.md"),
         "a `CONFIRMED` determination whose gate-6 provenance is "
-        "`INDEPENDENT_MODEL` and whose probe passed",
+        "`INDEPENDENT_MODEL` and whose probe passed, and a `PAYABLE` gate "
+        "determination carrying the same review",
     ),
     CapabilityRank(
         "cross-contract",
@@ -289,7 +385,11 @@ RANKING: tuple[CapabilityRank, ...] = (
         "eleven templates chosen from the recovered surface, plus the "
         "template-free `generic:token-conservation`; a real pair selects nine; "
         "DVDF `UnstoppableVault` is falsified against a patched control under "
-        "the same harness and the control is clean.",
+        "the same harness and the control is clean. The source renderer covers "
+        "six invariant families, including `round-trip:share-issuance`, and the "
+        "single-contract path renders an explicitly supplied twin as "
+        "`test_control_rejects`, so the ERC4626 inflation class runs on forge "
+        "with the twin rejecting the same witness.",
         "constructor arguments, helper deployments and proxies are inferred only "
         "for the shapes the templates know; the Aave wrapper's four-interface "
         "constructor remains a named limit and a surface that supports none is "
@@ -297,8 +397,9 @@ RANKING: tuple[CapabilityRank, ...] = (
         "infer constructor arguments and helper deployments from the deployment "
         "manifest, and return INCOMPLETE (never invent) when a required "
         "argument cannot be derived.",
-        ("tests/test_pocgen.py", "tests/test_foundry_backend.py",
-         "tests/test_harnessgen.py", "docs/HARNESS.md"),
+        ("tests/test_pocgen.py", "tests/test_poc_live.py",
+         "tests/test_foundry_backend.py", "tests/test_harnessgen.py",
+         "docs/HARNESS.md"),
         "a source witness runs as a Foundry PoC on a tree the generator has "
         "never seen, and fails on the guarded twin",
     ),
@@ -307,18 +408,28 @@ RANKING: tuple[CapabilityRank, ...] = (
         "Prove the source is the deployed runtime",
         4, 5,
         ("autonomy",),
-        "`deployment bind` resolves an RPC, fetches the verified source, "
-        "recompiles with metadata stripped and emits a complete "
-        "`CompatibilityRecord`; `FindingRecord` refuses `CONFIRMED` for an "
-        "address target without a runtime-bound truth record.",
-        "a runtime match plus ABI-selector evidence is not a semantic-"
-        "equivalence proof, and a compiler version that differs from the "
-        "deployed one degrades to `STALE_SOURCE` rather than a proof.",
-        "select the compiler from the deployed metadata and require "
-        "byte-equality of the metadata-stripped runtime, else stay "
-        "`STALE_SOURCE`.",
-        ("tests/test_deployment_binding.py", "tests/test_verified_pipeline.py",
-         "docs/CLOSURE.md"),
+        "`deployment bind` resolves an RPC, fetches the verified source and "
+        "recompiles it. Measured on Permit2 (`Uniswap/permit2 @ a9f1e5c`, "
+        "mainnet `0x000000000022D473030F116dDEE9F6B43aC78BA3`, solc 0.8.17 "
+        "via-ir) from the Sourcify bundle ALONE -- no `--source`, no "
+        "`--remapping` -- the recompile is byte-identical: `runtime_binding "
+        "EXACT`, `equivalence EQUIVALENT`, 15/15 selectors dispatched. The "
+        "engine reads `viaIR`/`metadata.bytecodeHash`/`optimizer`/`evmVersion`/"
+        "`remappings` from the bundle's own compilation settings, materialises "
+        "the bundle to a project so a nested import resolves, and honours "
+        "`bytecode_hash = \"none\"` -- a byte-for-byte proof from the verified "
+        "metadata, not a metadata-stripped approximation, with no local "
+        "checkout. `FindingRecord` refuses `CONFIRMED` for an address target "
+        "without a runtime-bound truth record.",
+        "a byte-identical bind is not yet a PAYABLE finding -- the bound model "
+        "has not reproduced a witness through the policy gate -- and a build "
+        "whose compilation settings the verified bundle does not record still "
+        "degrades to `METADATA_ONLY` or `STALE_SOURCE`.",
+        "carry a bound runtime into a reproduced witness and the policy gate "
+        "(the PAYABLE rung): the byte-identical bind is the BOUND rung, not a "
+        "finding.",
+        ("tests/test_deployment_binding.py", "tests/test_equivalence.py",
+         "tests/test_verified_pipeline.py", "docs/CLOSURE.md"),
         "an address target reaches `CONFIRMED` only through a runtime-bound "
         "truth record, with `RECOMPILE_FAILED`/`STALE_SOURCE`/`UNKNOWN` refused",
     ),
@@ -348,10 +459,16 @@ RANKING: tuple[CapabilityRank, ...] = (
         (),
         "23 code languages scanned by a fail-closed rule pack, 11 derive a "
         "model, 2 are replay-only and 10 are leads-only; every tier is read "
-        "from one registry.",
+        "from one registry. The Go pack gained four deserialization/verification "
+        "rules, each with a guarded twin: an unbounded VarInt handed to `make` "
+        "(a remote panic/OOM), a layout chosen by input length with no type tag, "
+        "a discarded deserialize error, and a discarded signature/proof verify. "
+        "The Go scanner now recovers a body after an `interface{}`/`struct{}` "
+        "return type instead of reading the empty type as the body.",
         "only Solidity is deep. Rust/Anchor, Go and Vyper are modelled at "
-        "authorization/accounting level; the rest is a lead or a narrow "
-        "two-account token shape.",
+        "authorization/accounting level; the Go rules are leads, not an "
+        "executable model, and the rest is a lead or a narrow two-account token "
+        "shape.",
         "raise one language to `EXECUTED` on a real repository (Anchor account "
         "authorization is the closest), with the guarded twin clean.",
         ("tests/test_languages.py", "docs/LANGUAGES.md"),
@@ -364,7 +481,12 @@ RANKING: tuple[CapabilityRank, ...] = (
         (),
         "certifier 130/130 on the 130-pair differential corpus at depth 6; "
         "17/17 modelled historical classes at depth 4; a stochastic negative is "
-        "reported as not-found-within-budget.",
+        "reported as not-found-within-budget. Two financial-model pairs added: "
+        "`valuation-inconsistency` (one asset valued two ways) and "
+        "`mechanism-feedback` (a liquidation that trades in the pool pricing "
+        "the collateral) both break under the certifier at depth 3 and under "
+        "random search, with the guarded twins clean and no market move in "
+        "either.",
         "it searches the model it is given. Its reach is the model's reach, so "
         "it is not the bottleneck and must not be optimised first.",
         "keep it bound to the model; do not raise the search budget to "

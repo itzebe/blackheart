@@ -84,3 +84,21 @@ def test_equivalence_needs_the_constructor_arguments_and_says_so():
                                   constructor_args=args)
     assert with_args.status in ("EQUIVALENT", "EXACT") or with_args.binding.get(
         "status") in ("EXACT", "METADATA_ONLY"), with_args.detail
+
+
+def test_the_constructor_reads_the_block_chain_id_from_env():
+    # CHAINID; MSTORE(0); RETURN(0, 32) -- an immutable computed from block.chainid
+    creation = bytes([0x46, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xF3])
+    runtime, reason = runtime_after_constructor(creation, b"", env={"chainid": 1})
+    assert runtime == (1).to_bytes(32, "big") and reason == ""
+    # Without the deployed chain id it reads zero -- the value only reproduces
+    # when the real block context is supplied.
+    zero, _ = runtime_after_constructor(creation, b"")
+    assert zero == b"\x00" * 32
+
+
+def test_the_constructor_reads_the_deployed_address():
+    # ADDRESS; MSTORE(0); RETURN(0, 32) -- an immutable computed from address(this)
+    creation = bytes([0x30, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xF3])
+    runtime, _ = runtime_after_constructor(creation, b"", address=0x1234)
+    assert runtime == (0x1234).to_bytes(32, "big")

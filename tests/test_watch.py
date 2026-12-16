@@ -988,3 +988,41 @@ def test_the_morpheus_known_issue_corpus_is_encoded():
         assert issue.do_not_report is True
         assert issue.status in KNOWN_ISSUE_STATUSES
         assert issue.keywords
+
+
+def test_source_client_parses_via_ir_bytecode_hash_and_remappings():
+    from blackheart.watch.source import SourceClient
+
+    payload = {
+        "sources": {"src/A.sol": {"content": "contract A {}"}},
+        "match": "exact_match",
+        "compilation": {
+            "compilerVersion": "0.8.17+commit.8df45f5f",
+            "compilerSettings": {
+                "viaIR": True,
+                "metadata": {"bytecodeHash": "none"},
+                "optimizer": {"enabled": True, "runs": 1000000},
+                "evmVersion": "london",
+                "remappings": [":solmate/=lib/solmate/"],
+            },
+        },
+    }
+
+    class _Result:
+        ok = True
+        status = 200
+        body = json.dumps(payload).encode("utf-8")
+        error = ""
+        error_kind = "ok"
+
+    class _Fetcher:
+        def fetch(self, url, *, accept=None):
+            return _Result()
+
+    bundle = SourceClient(fetcher=_Fetcher()).fetch(1, "0xabc")
+    assert bundle.ok and bundle.status == "verified"
+    assert bundle.via_ir is True
+    assert bundle.bytecode_hash == "none"
+    assert bundle.optimizer is True and bundle.optimizer_runs == 1000000
+    assert bundle.evm_version == "london"
+    assert bundle.remappings == (":solmate/=lib/solmate/",)

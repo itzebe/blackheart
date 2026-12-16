@@ -93,11 +93,15 @@ class CallEdge:
     callee_op: str
     evidence: str
     kind: str = "inferred"
+    #: A ``delegatecall`` runs the callee's code in the *caller's* storage, so the
+    #: composition must apply the callee body to the caller's sub-state.
+    delegate: bool = False
 
     def to_dict(self) -> dict:
         return {"caller": self.caller, "caller_op": self.caller_op,
                 "callee": self.callee, "callee_op": self.callee_op,
-                "evidence": self.evidence, "kind": self.kind}
+                "evidence": self.evidence, "kind": self.kind,
+                "delegate": self.delegate}
 
 
 @dataclass
@@ -416,6 +420,28 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                             or _split_cast(receiver)[0] in _IGNORED_RECEIVERS):
                         continue
                     if receiver in _LOW_LEVEL_MEMBERS:
+                        continue
+                    if op == "delegatecall":
+                        # A proxy delegator runs the implementation's code in its
+                        # own storage: ``impl.delegatecall(msg.data)`` in a
+                        # function ``f`` dispatches the implementation's ``f``.
+                        # Linking ``impl.delegatecall`` (a non-existent op) is a
+                        # false edge; link the same-named function so the
+                        # delegator's entry points compose the real body.
+                        target, reason = resolve(caller, receiver, func.name)
+                        if (target and target != caller
+                                and func.name in known_ops.get(target, ())):
+                            key = (caller, func.name, target, func.name)
+                            if key not in seen:
+                                seen.add(key)
+                                edges.append(CallEdge(caller, func.name, target, func.name,
+                                                      f"{caller}.{func.name}: {receiver}.delegatecall",
+                                                      delegate=True))
+                        else:
+                            unresolved.append({
+                                "caller": caller, "caller_op": func.name,
+                                "receiver": receiver, "callee_op": "delegatecall",
+                                "reason": reason or "delegatecall target has no same-named function"})
                         continue
                     if "[" in match.group(0).split(".", 1)[0]:
                         # ``assets[i].f()``: the element type names the code.

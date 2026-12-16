@@ -16,8 +16,11 @@ compiler and the source fingerprint, and says so.
 from __future__ import annotations
 
 import hashlib
+import json
+import tempfile
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from ..deployed import DeployedContract, verify_contract
@@ -206,6 +209,10 @@ def _binding_and_equivalence(
     compiler: str = "",
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
+    compile_settings: Optional[dict] = None,
+    project_root: Any = None,
+    chain_id: int = 0,
+    contract_address: str = "",
 ) -> tuple[dict, Any]:
     """One compile: the runtime binding and the equivalence evidence together.
 
@@ -214,15 +221,70 @@ def _binding_and_equivalence(
     the code matches; the equivalence report says how much of the source's shape
     that match could confirm, and it refuses to call a metadata-only match
     equivalent. A missing compiler is a named gap, never a silent success.
+
+    ``compile_settings`` carries the project's own compiler settings (optimizer,
+    runs, ``via_ir``, evm version) so a ``via-ir`` deployment reproduces; the
+    remapping roots resolve against ``project_root`` (the source tree), not the
+    process working directory.
     """
     from .equivalence import check_equivalence
 
+    settings = dict(compile_settings or {})
+    settings.pop("solc", None)  # the pragma resolver already selects the version
     report = check_equivalence(files, runtime, compiler=compiler,
-                               include_paths=include_paths, remappings=remappings)
+                               include_paths=include_paths, remappings=remappings,
+                               project_root=project_root, chain_id=chain_id,
+                               contract_address=contract_address, **settings)
     binding = dict(report.binding or {})
     if not binding:
         binding = {"status": report.status, "detail": report.detail}
     return binding, report
+
+
+def _effective_compile_settings(att, compile_settings, remappings):
+    """Settings a recompile needs to reproduce the deployed build.
+
+    The caller's project settings win; the verified bundle's own compilation
+    settings fill whatever the caller did not set, so a Sourcify-only bind (no
+    local foundry.toml) still reproduces a via-ir / ``bytecode_hash="none"``
+    build from the metadata the explorer recorded at verification time.
+    """
+    settings = dict(compile_settings or {})
+    remaps = tuple(remappings)
+    bundle = getattr(att, "bundle", None)
+    if bundle is not None:
+        for key in ("optimizer", "optimizer_runs", "via_ir", "evm_version",
+                    "bytecode_hash"):
+            val = getattr(bundle, key, None)
+            if val not in (None, "") and key not in settings:
+                settings[key] = val
+        if not remaps and getattr(bundle, "remappings", ()):
+            remaps = tuple(bundle.remappings)
+    return settings, remaps
+
+
+def _materialise_bundle(files: dict[str, str], remappings: Iterable[str]):
+    """Write a verified bundle to a temp project so a nested import resolves.
+
+    The bundle carries every file the deployed build used at the path its own
+    imports expect. Writing them to a real project root -- with a foundry.toml
+    that names the bundle's own remappings -- lets the recompile resolve
+    ``solmate/...`` and ``lib/...`` exactly as the deployed build did: the same
+    path a ``--source`` bind takes, with no local checkout. The Foundry-style
+    ``:name=target`` remappings are normalised to ``name=target`` for solc.
+    """
+    root = Path(tempfile.mkdtemp(prefix="blackheart-bundle-"))
+    for path, text in files.items():
+        target = root / str(path).lstrip("/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    normalised = tuple(r[1:] if r.startswith(":") else r for r in remappings)
+    lines = ["[profile.default]", 'src = "src"', 'test = "test"', 'out = "out"']
+    if normalised:
+        lines.append("remappings = ["
+                     + ", ".join(json.dumps(r) for r in normalised) + "]")
+    (root / "foundry.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return root, normalised
 
 
 def deployment_truth(
@@ -239,6 +301,8 @@ def deployment_truth(
     local_source: Optional[dict[str, str]] = None,
     compiler: str = "",
     source_origin: str = "",
+    compile_settings: Optional[dict] = None,
+    project_root: Any = None,
 ) -> DeploymentTruth:
     """Read chain facts and verified source, without sending a transaction.
 
@@ -264,10 +328,19 @@ def deployment_truth(
     runtime = _runtime_bytes(deployed.code)
     if bind_runtime and runtime and att.verified:
         files = _solidity_files(att)
+        effective_settings, effective_remappings = _effective_compile_settings(
+            att, compile_settings, remappings)
+        bind_root = project_root
+        if (bind_root is None and not local_source
+                and att.bundle is not None and files):
+            bind_root, effective_remappings = _materialise_bundle(
+                files, effective_remappings)
         if recompile is None and files:
             runtime_binding, equivalence = _binding_and_equivalence(
                 files, runtime, compiler=att.compiler,
-                include_paths=include_paths, remappings=remappings)
+                include_paths=include_paths, remappings=effective_remappings,
+                compile_settings=effective_settings, project_root=bind_root,
+                chain_id=deployed.chain_id, contract_address=address)
         else:
             runtime_binding = bind_verified_source(
                 att, runtime, recompile=recompile,
@@ -378,14 +451,19 @@ def validate_deployment_truth(payload: Any) -> tuple[bool, str]:
     # are identical and only the CBOR trailer (compiler version and source
     # hash) differs. That is what a real recompile of a real deployment looks
     # like, so it counts -- but only when the binding itself is tail-only and
-    # the selector, layout and AST comparisons all agree. It is never reported
+    # the layout and AST comparisons do not contradict it. It is never reported
     # as EQUIVALENT.
+    #
+    # A tail-only match is byte identity of the code itself, so the dispatcher
+    # is provably the one the source compiles to. The PUSH4 selector heuristic
+    # under-recovers on a via-ir dispatcher (it also reads data constants as
+    # selectors), so ``missing_in_deployment`` there is the heuristic's error,
+    # not a selector the code fails to dispatch; it must not veto a byte match.
     equivalence = payload.get("equivalence")
     if isinstance(equivalence, dict) and equivalence:
         tail_only = (
             str(equivalence.get("status") or "") == "METADATA_ONLY"
             and str(binding.get("status") or "") == "METADATA_ONLY"
-            and not equivalence.get("missing_in_deployment")
             and equivalence.get("layout_match") is not False
             and equivalence.get("ast_match") is not False
         )

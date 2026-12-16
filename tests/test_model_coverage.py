@@ -773,3 +773,90 @@ contract Pool {
     helper = next(f for f in cov.functions if f.name == "_wipe")
     assert helper.status == UNMODELLED, helper.reason
     assert "initialize" in helper.reason
+
+
+_READ_ONLY_CALLER = """
+pragma solidity ^0.8.0;
+interface IToken {
+    function balanceOf(address who) external view returns (uint256);
+    function transfer(address to, uint256 amount) external returns (bool);
+}
+contract Caller {
+    IToken public token;
+    function probe(address who, uint256 amount) external {
+        require(token.balanceOf(who) >= amount);
+        token.transfer(who, amount);
+    }
+}
+"""
+
+
+def test_a_read_only_external_call_is_a_read_not_a_state_gap():
+    """A view/getter call on a declared type cannot change state.
+
+    The model already binds ``token.balanceOf()`` as a bounded opaque input, so
+    the unresolved callgraph edge is a covered read -- not a gap. A write
+    (``token.transfer``) stays a gap, because its state effect is not modelled.
+    """
+    from types import SimpleNamespace
+
+    surfaces = {s.name: s for s in scan_source(_READ_ONLY_CALLER, "Probe.sol")}
+    targets = {}
+    for name, surface in surfaces.items():
+        target, _ = synthesize(surface, registry=surfaces, constants=surfaces)
+        targets[name] = target
+    graph = SimpleNamespace(unresolved=[
+        {"caller": "Caller", "caller_op": "probe", "receiver": "token",
+         "callee_op": "balanceOf", "reason": "receiver cannot be resolved"},
+        {"caller": "Caller", "caller_op": "probe", "receiver": "token",
+         "callee_op": "transfer", "reason": "receiver cannot be resolved"},
+    ])
+    cov = protocol_coverage(targets, (), graph, tree=surfaces)
+    status = {(e.callee_op, e.status) for e in cov.call_edges if e.caller == "Caller"}
+    assert ("balanceOf", MODELLED) in status, status
+    assert ("transfer", UNMODELLED) in status, status
+
+
+_LOCAL_READ_CALLER = """
+pragma solidity ^0.8.0;
+interface IToken {
+    function balanceOf(address who) external view returns (uint256);
+    function transfer(address to, uint256 amount) external returns (bool);
+}
+contract Holder {
+    function peek(address who) external view returns (uint256) {
+        IToken token = IToken(address(this));
+        return token.balanceOf(who);
+    }
+    function move(address to, uint256 amount) external {
+        IToken token = IToken(address(this));
+        token.transfer(to, amount);
+    }
+}
+"""
+
+
+def test_a_function_local_receiver_is_typed_for_reads():
+    """A call through a typed local (``IToken token = IToken(...)``) is resolved.
+
+    The declared type of the local names a contract in the tree, so a read on it
+    is a covered read and a write on it stays a gap -- the same rule as a state
+    variable receiver.
+    """
+    from types import SimpleNamespace
+
+    surfaces = {s.name: s for s in scan_source(_LOCAL_READ_CALLER, "Local.sol")}
+    targets = {}
+    for name, surface in surfaces.items():
+        target, _ = synthesize(surface, registry=surfaces, constants=surfaces)
+        targets[name] = target
+    graph = SimpleNamespace(unresolved=[
+        {"caller": "Holder", "caller_op": "peek", "receiver": "token",
+         "callee_op": "balanceOf", "reason": "receiver cannot be resolved"},
+        {"caller": "Holder", "caller_op": "move", "receiver": "token",
+         "callee_op": "transfer", "reason": "receiver cannot be resolved"},
+    ])
+    cov = protocol_coverage(targets, (), graph, tree=surfaces)
+    status = {(e.callee_op, e.status) for e in cov.call_edges if e.caller == "Holder"}
+    assert ("balanceOf", MODELLED) in status, status
+    assert ("transfer", UNMODELLED) in status, status

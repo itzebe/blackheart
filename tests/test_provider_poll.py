@@ -221,3 +221,28 @@ def test_no_provider_is_unavailable_never_an_empty_success():
     resolution = resolve_reviewer_model(router, probe=True)
     assert not resolution.available
     assert "zero-provider mode" in resolution.reason
+
+
+def test_the_pinned_model_ids_are_live_ones_not_retired_aliases():
+    """A retired id makes a healthy credential read as unavailable.
+
+    Google retires Gemini ids routinely, and the registry pinned two of them
+    (`gemini-3.6-flash`, `gemini-3.8-flash`). A key that worked reported
+    `HTTP 404: This model ... is no longer available`, so the reviewer resolved as
+    absent while the operator held a valid credential. The ids below were probed
+    against `generativelanguage.googleapis.com` on 2026-12-15 and answered
+    `generateContent`; `gemini-flash-lite-latest` is a rolling alias, so the
+    fallback chain cannot rot in the same way. The registry's `verified_on` date
+    is the record of that probe, not a decoration.
+    """
+    from blackheart.providers.registry import PROVIDERS, candidate_models
+
+    gemini = next(p for p in PROVIDERS if p.name == "gemini")
+    ids = candidate_models(gemini)
+    retired = {"gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.0-flash",
+               "gemini-flash-latest"}
+    assert not retired & set(ids), ids
+    assert ids[0] == gemini.default_model
+    # A rolling alias is in the chain, so a future retirement still resolves.
+    assert any("latest" in model for model in ids), ids
+    assert gemini.verified_on == "2026-12-15"

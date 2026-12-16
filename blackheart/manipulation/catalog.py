@@ -90,6 +90,55 @@ _BYPASS = OUTCOMES[1]
 _ABSORB = OUTCOMES[2]
 
 CATALOG: tuple[ManipulationPrimitive, ...] = (
+    ManipulationPrimitive(
+        id="fabricated-collateral",
+        name="Fabricated collateral",
+        family="accounting",
+        mechanism="An account's collateral is credited without the asset actually "
+                  "arriving (a phantom / attested / IOU deposit, or a deposit whose "
+                  "transfer moved nothing), so the account borrows real value against "
+                  "a position the market never received.",
+        impact="Borrow real assets against collateral that does not exist; the "
+               "market is left with unbacked debt.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "account state"),
+        preconditions=("a collateral-credit path",
+                       "a borrow that reads that collateral"),
+        signals=("collateral", "deposit", "borrow", "credit", "attestation", "iou",
+                 "voucher", "ltv"),
+        required_any=("collateral", "attestation", "iou"),
+        context_any=("borrow", "credit", "deposit"),
+        probe="Credit collateral with an asset the market does not hold (a phantom / "
+              "IOU deposit, or a transfer that moves nothing), then borrow against it; "
+              "check the market's real backing.",
+        evidence="the collateral credited versus the funds actually received, and the "
+                 "borrow drawn",
+        limitations="The off-chain attestation or admin path that feeds phantom "
+                    "collateral is not modelled; the probe must run on the real market.",
+        references=("Drift, 2026", "fabricated collateral"),
+    ),
+    ManipulationPrimitive(
+        id="wash-trade-reward",
+        name="Wash-trade reward farming",
+        family="accounting",
+        mechanism="A reward accrues on gross volume with no cost, so a wash trade (a "
+                  "round trip with net-zero exposure) inflates the metric and claims a "
+                  "reward no real activity backs.",
+        impact="Claim rewards funded by the program with no genuine economic activity; "
+               "drain the reward pool.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "timing"),
+        preconditions=("a volume-based reward", "no fee or cost tied to volume"),
+        signals=("volume", "reward", "rebate", "trade", "claim", "fee", "feerate"),
+        required_any=("volume", "rebate", "reward"),
+        context_any=("trade", "claim"),
+        probe="Wash-trade a round trip (buy then sell the same size) to inflate the "
+              "reward metric, then claim; compare the reward to the fees paid.",
+        evidence="the reward claimed versus the fees paid and the net exposure",
+        limitations="A deployment's exact volume formula is not modelled; the probe "
+                    "must run on the real program.",
+        references=("Drift, 2026", "artificial trading"),
+    ),
     # ------------------------------------------------------------------ #
     # fund_release: make a value-out path give more than it should
     # ------------------------------------------------------------------ #
@@ -954,6 +1003,87 @@ CATALOG: tuple[ManipulationPrimitive, ...] = (
         limitations="The proof is a declared tuple; a real guardian set or light "
                     "client is not modelled.",
         references=("Nomad, 2022", "Wormhole, 2022", "Poly Network, 2021"),
+    ),
+    ManipulationPrimitive(
+        id="dual-valuation-loop",
+        name="Buy at the rate the protocol pays, redeem at the rate it books",
+        family="accounting",
+        mechanism="A protocol values the same asset two ways: one rate when it "
+                  "credits a claim, another when it pays one out. Neither rate "
+                  "has to be stale and no external price has to move. Deposit at "
+                  "the cheap valuation, redeem at the expensive one, repeat, and "
+                  "the difference is taken from the holders who were already in "
+                  "the pool.",
+        impact="Receive more of the asset than the deposit is worth on every "
+                "round trip; the loss lands on the existing depositors.",
+        outcome=_RECEIVE,
+        levers=("inputs", "transaction sequence"),
+        preconditions=("two valuations of the same asset in one protocol",
+                       "a deposit/credit path and a redeem/pay path",
+                       "a redeem that reads a different rate than the credit"),
+        signals=("exchangerate", "exchange_rate", "buyrate", "buy_rate",
+                 "payrate", "pay_rate", "payoutrate", "redemptionrate",
+                 "pricepershare", "price_per_share", "nav", "pps", "rate",
+                 "price", "deposit", "mint", "credit", "redeem", "withdraw",
+                 "claim", "payout"),
+        required_any=("buyrate", "buy_rate", "payrate", "pay_rate",
+                      "payoutrate", "redemptionrate", "pps", "nav",
+                      "pricepershare", "price_per_share"),
+        context_any=("deposit", "mint", "credit", "redeem", "withdraw", "claim",
+                     "payout"),
+        absent_any=("singlevaluation", "single_valuation"),
+        probe="Deposit a unit at the credit valuation, redeem it at the payout "
+              "valuation, and compare the asset returned with the asset "
+              "supplied, with the external price held constant.",
+        evidence="both rates as the code reads them, the asset supplied and "
+                 "returned per loop, the pool's holdings and its book value per "
+                 "share before and after, and the other holders' claim value.",
+        limitations="A pool that uses one valuation everywhere, a fee that "
+                    "exceeds the spread, or a redeem cap defeats it. The model "
+                    "fixes the pool's own accounting; a protocol that values "
+                    "through an external oracle needs its own reading of that "
+                    "oracle.",
+        references=("Hylo, December 2025 (hyloSOL paid and booked at different "
+                    "rates)", "financial-model inconsistency"),
+    ),
+    ManipulationPrimitive(
+        id="liquidation-feedback",
+        name="Liquidate into the pool that prices the collateral",
+        family="market",
+        mechanism="A liquidation values the collateral and executes the sale "
+                  "against the same reserves that price swaps. The mechanism "
+                  "therefore moves the price it settles at, and it can move the "
+                  "price that decides whether the next position is liquidatable: "
+                  "sell into the pool until a solvent position is under water, "
+                  "liquidate, and the LP is marked against a price the mechanism "
+                  "moved while the external market never moved.",
+        impact="A solvent position is liquidated and its collateral is sold at a "
+                "price the mechanism created; every LP's mark moves with it.",
+        outcome=_ABSORB,
+        levers=("market conditions", "transaction sequence", "timing"),
+        preconditions=("a liquidation that swaps into the pricing pool",
+                       "collateral valued from that pool's reserves",
+                       "no external venue, oracle price or slippage bound"),
+        signals=("liquidate", "liquidation", "seize", "auction", "swap",
+                 "getreserves", "slot0", "reserve", "pool", "amm", "collateral",
+                 "ltv", "healthfactor"),
+        required_any=("liquidate", "liquidation", "seize", "auction"),
+        context_any=("swap", "getreserves", "slot0", "reserve", "pool", "amm"),
+        absent_any=("oracle", "chainlink", "twap", "minamountout", "minout",
+                    "maxslippage", "slippage"),
+        probe="Sell into the pool until a position that is solvent at the "
+              "external price is under water at the pool's price, liquidate, and "
+              "compare the pool price and the LP claim with the external price "
+              "held constant.",
+        evidence="the pool price and the external price before and after, the "
+                 "collateral sold, the proceeds, the LP claim marked at the "
+                 "external price, and the position's health at each step.",
+        limitations="An oracle-valued liquidation, an external auction venue or "
+                    "a slippage bound defeats it. The model is one pool and one "
+                    "borrower; a venue with several pools or a TWAP needs its own "
+                    "reading.",
+        references=("Omnipair, 2026 (liquidations affect the reserves that price "
+                    "swaps)", "mechanism feedback"),
     ),
 )
 

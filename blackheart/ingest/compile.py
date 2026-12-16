@@ -251,7 +251,9 @@ def standard_json_input(
     remappings: list[str] | None = None,
     optimizer: Optional[bool] = None,
     optimizer_runs: Optional[int] = None,
+    via_ir: Optional[bool] = None,
     evm_version: str = "",
+    bytecode_hash: str = "",
     outputs: tuple[str, ...] = STANDARD_JSON_OUTPUTS,
 ) -> dict[str, Any]:
     """Build a solc standard-JSON input from in-memory sources.
@@ -276,8 +278,15 @@ def standard_json_input(
         }
     elif optimizer_runs is not None:
         settings["optimizer"] = {"enabled": True, "runs": int(optimizer_runs)}
+    if via_ir is not None:
+        settings["viaIR"] = bool(via_ir)
     if evm_version:
         settings["evmVersion"] = evm_version
+    if bytecode_hash:
+        # "none" appends only the solc version to the CBOR trailer, so a
+        # deployment built that way reproduces byte-for-byte; "ipfs" (solc's
+        # default) appends a source-hash that depends on the exact file set.
+        settings["metadata"] = {"bytecodeHash": bytecode_hash}
     return {
         "language": "Solidity",
         "sources": {path: {"content": text} for path, text in chosen.items()},
@@ -381,10 +390,13 @@ def compile_standard_json(
     remappings: list[str] | None = None,
     optimizer: Optional[bool] = None,
     optimizer_runs: Optional[int] = None,
+    via_ir: Optional[bool] = None,
     evm_version: str = "",
+    bytecode_hash: str = "",
     outputs: tuple[str, ...] = STANDARD_JSON_OUTPUTS,
     timeout: int = 180,
     runner=None,
+    entry_files: Optional[list[str]] = None,
 ) -> CompileOutcome:
     """Compile in-memory sources with ``solc --standard-json``.
 
@@ -402,10 +414,13 @@ def compile_standard_json(
     invoke = runner or subprocess.run
     payload_in = standard_json_input(
         sources,
+        entry_files=entry_files,
         remappings=remappings,
         optimizer=optimizer,
         optimizer_runs=optimizer_runs,
+        via_ir=via_ir,
         evm_version=evm_version,
+        bytecode_hash=bytecode_hash,
         outputs=outputs,
     )
     cmd = [compiler, "--standard-json"]
@@ -475,6 +490,7 @@ def compile_project(
     # too, so a relative root compiles the wrong tree (root/root). Resolve once.
     root = Path(root).expanduser().resolve()
 
+    output = ""
     try:
         if tool == "forge":
             # ``forge build --json`` prints an empty contracts map when the
@@ -483,26 +499,54 @@ def compile_project(
             proc = subprocess.run([path, "build", "--force", "--json"],
                                   cwd=str(root),
                                   capture_output=True, text=True, timeout=timeout)
+            output = proc.stdout or proc.stderr or ""
             artifacts = parse_forge_artifacts(_loads(proc.stdout or ""))
         else:
             files = sorted(str(p) for p in root.rglob("*.sol"))
             if not files:
                 return CompileOutcome(tool, "INCOMPLETE", reason="no .sol files under root")
-            sources: dict[str, str] = {}
-            for sol_path in files:
-                try:
-                    rel = Path(sol_path).resolve().relative_to(root.resolve()).as_posix()
-                except ValueError:
-                    rel = Path(sol_path).name
-                try:
-                    sources[rel] = Path(sol_path).read_text(
-                        encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
+            # A tree that is a *subdirectory* of its own project (a vendored
+            # ``src/`` under ``remappings.txt``) imports ``lib/...`` sources that
+            # are outside it. solc's standard JSON resolves an import only from
+            # the input map or the include paths, so the whole project is read
+            # and keyed relative to its root, and the entry files are the subset
+            # under ``root``. Without this the compile is a ParserError and the
+            # tree falls back to the lexer.
+            from .solc import _entries_in_project, project_source_map
+
+            project_root = _project_root(root)
+            _project, sources = project_source_map(project_root)
+            entry_files = _entries_in_project(
+                [Path(f).resolve().relative_to(root).as_posix() for f in files],
+                sources)
+            if not entry_files:
+                entry_files = [rel for rel in sources
+                               if Path(rel).name in {Path(f).name for f in files}]
+            # A project declares its remappings beside its config, which is
+            # often an *ancestor* of the directory being compiled (a vendored
+            # tree's ``src/`` under its own ``remappings.txt``). Without them
+            # every ``forge-std/`` or ``@openzeppelin/`` import is unresolved and
+            # the whole tree falls back to the lexer.
+            from .solc import discover_compile_inputs, resolve_compiler_for_tree
+
+            include_paths, remappings, _libs = discover_compile_inputs(root)
+            remappings = _relative_remappings(remappings, project_root)
+            # The tree's own pin decides the compiler, not the binary that
+            # happens to be installed: a 0.8.28 project compiled with 0.8.26 is
+            # a ParserError and a lexer fallback, which reads as coverage loss.
+            resolved, why = resolve_compiler_for_tree(root, sources)
+            if resolved is not None:
+                _tool, path = resolved
+            elif why:
+                return CompileOutcome(tool, "BLOCKED", reason=why)
             outcome = compile_standard_json(
-                sources, path, cwd=root, base_path=str(root),
-                allow_paths=[str(root)], timeout=timeout)
+                sources, path, cwd=project_root, base_path=str(project_root),
+                include_paths=include_paths,
+                allow_paths=[str(project_root), *include_paths],
+                remappings=remappings, timeout=timeout,
+                entry_files=entry_files)
             artifacts = outcome.artifacts
+            output = outcome.output or ""
             if outcome.status != "OK":
                 return CompileOutcome(tool, "INCOMPLETE", artifacts=artifacts,
                                       reason=outcome.reason, output=outcome.output)
@@ -510,13 +554,40 @@ def compile_project(
         return CompileOutcome(tool, "INCOMPLETE", reason=f"could not complete: {exc}")
 
     if not artifacts:
-        detail = (proc.stdout or proc.stderr or "")[:2000]
+        # ``proc`` only exists on the forge path; the solc path carries its own
+        # output, so a missing artifact must not raise ``UnboundLocalError``
+        # where the contract is a fail-closed verdict.
         return CompileOutcome(tool, "INCOMPLETE",
                               reason="the compiler produced no parseable artifacts "
                                      "(a build failure is not a clean build)",
-                              output=detail)
+                              output=output[:2000])
     return CompileOutcome(tool, "OK", artifacts=artifacts,
                           reason=f"compiled {len(artifacts)} contract(s) with {tool}")
+
+
+def _project_root(root: Path) -> Path:
+    """The project ``root`` belongs to: the nearest ancestor that declares one."""
+    for origin in [root, *list(root.parents)[:3]]:
+        if (origin / "foundry.toml").is_file() or (origin / "remappings.txt").is_file():
+            return origin
+    return root
+
+
+def _relative_remappings(remappings: list[str], project_root: Path) -> list[str]:
+    """Remapping targets relative to the project root, so they match source keys."""
+    out: list[str] = []
+    for remap in remappings:
+        if "=" not in remap:
+            continue
+        prefix, target = remap.split("=", 1)
+        trailing = target.endswith("/")
+        try:
+            target = Path(target).resolve().relative_to(
+                project_root.resolve()).as_posix()
+        except (OSError, ValueError):
+            pass
+        out.append(f"{prefix}={target}" + ("/" if trailing and not target.endswith("/") else ""))
+    return out
 
 
 def models_from_compiled(outcome: CompileOutcome) -> dict[str, Any]:

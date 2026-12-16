@@ -306,6 +306,7 @@ def _suggest_version(text: str) -> str:
 
 
 _MANIFESTS = (
+    ("foundry.toml", "solc"),
     ("hardhat.config.js", "solidity"),
     ("hardhat.config.ts", "solidity"),
     ("buidler.config.js", "solidity"),
@@ -335,7 +336,22 @@ def discover_declared_compiler(root: str | Path) -> str:
             except OSError:
                 continue
             match = None
-            if name == "package.json":
+            if name == "foundry.toml":
+                # Foundry is the dominant Solidity framework and its pin is the
+                # most authoritative declaration there is. ``[profile.default]``
+                # wins; a pin that lives only in a named profile is still better
+                # than ignoring the file, and ``auto_detect_solc`` names nothing.
+                sections = re.split(r"^\s*\[", text, flags=re.M)
+                ordered = [t for t in sections if t.startswith("profile.default")]
+                ordered += [t for t in sections if t not in ordered]
+                for section in ordered:
+                    found = re.search(
+                        r"^\s*(?:solc|solc_version)\s*=\s*[\"']([^\"']+)[\"']",
+                        section, re.M)
+                    if found:
+                        match = found
+                        break
+            elif name == "package.json":
                 match = re.search(r'"solc"\s*:\s*"([^"]+)"', text)
             elif key == "solidity":
                 match = (re.search(
@@ -358,6 +374,52 @@ def discover_declared_compiler(root: str | Path) -> str:
             if match:
                 return match.group(1).strip()
     return ""
+
+
+def discover_compile_settings(root: str | Path) -> dict[str, object]:
+    """Read the compiler settings a Foundry project declares.
+
+    ``optimizer``/``optimizer_runs``/``via_ir``/``evm_version`` must match the
+    deployment or the recompiled runtime is not byte-identical. Only a key the
+    project itself writes is returned; a missing key is left unset, never guessed.
+    """
+    foundry = Path(root).expanduser().resolve() / "foundry.toml"
+    settings: dict[str, object] = {}
+    if not foundry.is_file():
+        return settings
+    try:
+        text = foundry.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return settings
+
+    def value(key: str) -> str | None:
+        match = re.search(rf"^\s*{key}\s*=\s*(.+?)\s*$", text, re.M)
+        return match.group(1).strip().strip('"').strip("'") if match else None
+
+    optimizer = value("optimizer")
+    if optimizer is not None:
+        settings["optimizer"] = optimizer.lower() == "true"
+    runs = value("optimizer_runs")
+    if runs is not None:
+        try:
+            settings["optimizer_runs"] = int(runs)
+        except ValueError:
+            pass
+    via_ir = value("via_ir")
+    if via_ir is not None:
+        settings["via_ir"] = via_ir.lower() == "true"
+    evm = value("evm_version")
+    if evm:
+        settings["evm_version"] = evm
+    bytecode_hash = value("bytecode_hash")
+    if bytecode_hash:
+        # "none" leaves only the solc version in the CBOR trailer; reproducing
+        # that setting is what makes a recompile byte-identical to the deploy.
+        settings["bytecode_hash"] = bytecode_hash
+    solc = value("solc")
+    if solc:
+        settings["solc"] = solc
+    return settings
 
 
 def _pragma_alternatives(
@@ -448,6 +510,51 @@ def _install_missing(version: str) -> tuple[str, str]:
         return "", why
     resolved = _versioned_solc(version)
     return resolved or path, ""
+
+
+def resolve_compiler_for_tree(
+    root: str | Path,
+    files: dict[str, str],
+    subset: Iterable[str] = (),
+) -> tuple[Optional[tuple[str, str]], str]:
+    """The compiler the tree itself declares, then its pragmas, then the default.
+
+    A project that pins ``solc = "0.8.28"`` in ``foundry.toml`` must be compiled
+    with 0.8.28. Compiling it with whatever binary happens to be installed fails
+    with a ``ParserError``, the whole tree falls back to the lexer, and every
+    construct the AST would have read is counted as a coverage gap. The declared
+    version is tried first, then the closure's pragmas, and the default resolver
+    is the last resort. A missing pinned release is fetched by
+    :mod:`blackheart.toolchain.solc_install` unless the operator disabled it.
+    """
+    declared = discover_declared_compiler(root).strip()
+    exact = declared.lstrip("v=").strip()
+    if re.fullmatch(r"\d+\.\d+\.\d+", exact):
+        installed = _versioned_solc(exact)
+        if installed:
+            return ("solc", installed), ""
+        fetched, _why = _install_missing(exact)
+        if fetched:
+            return ("solc", fetched), ""
+        # A pragma may still be satisfiable by a different installed release, so
+        # the declared pin is a preference here, not a refusal.
+    subset = list(subset or files)
+    # The default compiler wins whenever it satisfies the pragmas: two compiles
+    # of the same source must agree, and a bytecode comparison against a
+    # recompile elsewhere in the engine would otherwise compare two versions.
+    constraint = _constraint_text(files, subset)
+    if constraint:
+        fallback = _fallback_compiler(constraint)
+        if fallback:
+            return fallback, ""
+    resolved, reason = _resolve_pragma_compiler(files, subset)
+    if resolved:
+        return resolved, ""
+    default = find_compiler()
+    if default is not None:
+        return default, ""
+    return None, reason or (
+        "no Solidity compiler is installed on this host; nothing was compiled")
 
 
 def _fallback_compiler(requested: str) -> Optional[tuple[str, str]]:
@@ -639,6 +746,8 @@ def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], lis
         add_include(vendored)
 
     config_bases = [base, *list(base.parents)[:3]]
+    root_origin: Optional[Path] = None
+    root_profile: dict = {}
     for origin in config_bases:
         config = origin / "foundry.toml"
         if not config.is_file() or tomllib is None:
@@ -666,6 +775,8 @@ def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], lis
             if isinstance(remap, str) and "=" in remap:
                 prefix, target = remap.split("=", 1)
                 add_remapping(prefix, target, origin)
+        root_origin = origin
+        root_profile = profile
         break
 
     for origin in config_bases:
@@ -678,6 +789,52 @@ def discover_compile_inputs(root: str | Path) -> tuple[list[str], list[str], lis
                 prefix, target = line.split("=", 1)
                 add_remapping(prefix.strip(), target.strip(), origin)
         break
+
+    # A vendored Foundry tree (``src = "vendor/src"``, ``libs = ["vendor/lib"]``)
+    # declares its remappings inside the vendored root -- the parent of ``src`` /
+    # ``libs`` -- not beside the outer ``foundry.toml``. Reading only the root and
+    # its parents missed them, so every ``@scope/pkg/...`` import in the vendored
+    # source stayed unresolved and the tree fell back to the lexer.
+    if root_origin is not None:
+        nested_roots: list[Path] = []
+        for key in ("src", "test", "script"):
+            value = root_profile.get(key)
+            if isinstance(value, str) and value:
+                cand = Path(value).expanduser()
+                cand = cand if cand.is_absolute() else (root_origin / cand)
+                parent = cand.parent.resolve()
+                if parent not in nested_roots:
+                    nested_roots.append(parent)
+        for value in root_profile.get("libs") or []:
+            cand = Path(str(value)).expanduser()
+            cand = cand if cand.is_absolute() else (root_origin / cand)
+            parent = cand.parent.resolve()
+            if parent not in nested_roots:
+                nested_roots.append(parent)
+        for nroot in nested_roots:
+            if not nroot.is_dir() or nroot in config_bases or nroot == base:
+                continue
+            remap_file = nroot / "remappings.txt"
+            if remap_file.is_file():
+                for line in remap_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        prefix, target = line.split("=", 1)
+                        add_remapping(prefix.strip(), target.strip(), nroot)
+            cfg = nroot / "foundry.toml"
+            if cfg.is_file() and tomllib is not None:
+                try:
+                    data = tomllib.loads(cfg.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    data = {}
+                nested_profile = (data.get("profile") or {}).get("default")
+                if not isinstance(nested_profile, dict):
+                    nested_profile = data
+                for remap in nested_profile.get("remappings") or []:
+                    if isinstance(remap, str) and "=" in remap:
+                        prefix, target = remap.split("=", 1)
+                        add_remapping(prefix, target, nroot)
+
 
     for origin in [base, *base.parents]:
         add_include(origin / "node_modules")
@@ -730,12 +887,18 @@ def _dependency_closure(
             continue
         prefix, target = remap.split("=", 1)
         target = target.replace("\\", "/")
+        # A remapping is ``prefix/=target/`` by convention, and the separator is
+        # what joins the prefix remainder to the target: dropping it turns
+        # ``ethereum-vault-connector/utils/X.sol`` into ``.../srcutils/X.sol``.
+        trailing = target.endswith("/")
         if project_root is not None:
             try:
                 target = Path(target).resolve().relative_to(
                     project_root.resolve()).as_posix()
             except (OSError, ValueError):
                 pass
+        if trailing and not target.endswith("/"):
+            target += "/"
         remap_pairs.append((prefix, target))
 
     def resolve(spec: str, current: str) -> Optional[str]:
@@ -1045,6 +1208,52 @@ def _inline_dependency_sources(
     return sources, inlined
 
 
+#: Build output and vendored caches are not sources to compile.
+_SOURCE_SKIP = frozenset({"out", "cache", "artifacts", "broadcast", "typechain-types",
+                          ".git"})
+
+
+def project_source_map(
+    root: str | Path, *, limit: int = 4000
+) -> tuple[Path, dict[str, str]]:
+    """Every ``.sol`` file under the tree's own project, keyed from its root.
+
+    A vendored tree's ``--source`` is often a *subdirectory* of its project
+    (``vendor/src`` under ``vendor/remappings.txt``). The compiler resolves an
+    import only from the input map, so the ``lib/`` sources the tree imports
+    must be in it, keyed the way the remappings name them.
+    """
+    project = Path(root).expanduser().resolve()
+    sources: dict[str, str] = {}
+    for path in sorted(project.rglob("*.sol")):
+        if len(sources) >= limit:
+            break
+        try:
+            parts = path.relative_to(project).parts
+        except ValueError:
+            continue
+        if any(part in _SOURCE_SKIP for part in parts[:-1]):
+            continue
+        try:
+            sources["/".join(parts)] = path.read_text(
+                encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    return project, sources
+
+
+def _entries_in_project(entries: Iterable[str], sources: dict[str, str]) -> list[str]:
+    """Map caller-relative entry paths onto the project-wide keys."""
+    out: list[str] = []
+    for entry in entries:
+        name = str(entry).replace("\\", "/").lstrip("./")
+        match = next((key for key in sources
+                      if key == name or key.endswith("/" + name)), "")
+        if match and match not in out:
+            out.append(match)
+    return out
+
+
 def compile_sources(
     files: dict[str, str],
     *,
@@ -1057,7 +1266,9 @@ def compile_sources(
     project_root: str | Path | None = None,
     optimizer: Optional[bool] = None,
     optimizer_runs: Optional[int] = None,
+    via_ir: Optional[bool] = None,
     evm_version: str = "",
+    bytecode_hash: str = "",
 ) -> SourceCompile:
     """Compile ``files`` and return runtime bytecode per contract.
 
@@ -1073,6 +1284,27 @@ def compile_sources(
     project = Path(project_root).expanduser().resolve() if project_root else None
     discovered_include, discovered_remaps, discovered_libs = (
         discover_compile_inputs(project) if project else ([], [], []))
+    caller_keys = list(files)
+    inside_project = False
+    if project is not None:
+        # The project's own sources must be in the input map: a vendored ``src/``
+        # imports ``lib/...`` files that are not under it, and a compile that
+        # cannot see them is a ParserError, not a coverage gap.
+        _project, project_sources = project_source_map(project)
+        if project_sources:
+            def in_project(key: str) -> bool:
+                return any(found == key or found.endswith("/" + key)
+                           for found in project_sources)
+
+            inside_project = all(in_project(key) for key in caller_keys)
+            # A caller key that the project map already carries under a longer
+            # name is the same file; keeping both is the same declaration twice.
+            files = {key: text for key, text in files.items()
+                     if not in_project(key)}
+            files = {**project_sources, **files}
+            entries = _entries_in_project(entry_files, project_sources)
+            entry_files = entries or tuple(
+                key for key in entry_files if key in files)
 
     def normalise_paths(paths: Iterable[str]) -> list[str]:
         out: list[str] = []
@@ -1106,6 +1338,33 @@ def compile_sources(
     remaps = normalise_remaps([*remappings, *discovered_remaps])
     subset, unresolved = _dependency_closure(
         files, entry_files, remaps, project, includes)
+    # Only the caller's own tree is written to the scratch project. A dependency
+    # is inlined under the name its import writes; writing it under its
+    # project-relative name as well puts the same declaration in the compile
+    # twice, which is a ``DeclarationError``, not a coverage gap.
+    # Every import was resolved from the project map, so the compile can be
+    # keyed canonically: each file once, under its project-relative name, with
+    # the remappings pointing at those same names. Inlining instead would add a
+    # second copy of a file reachable through two prefixes, which is a
+    # ``DeclarationError``.
+    canonical = inside_project and not unresolved
+    canonical_remaps: list[str] = []
+    if canonical and project is not None:
+        for remap in remaps:
+            if "=" not in remap:
+                continue
+            prefix, target = remap.split("=", 1)
+            trailing = target.endswith("/")
+            try:
+                rel = Path(target).resolve().relative_to(project.resolve()).as_posix()
+            except (OSError, ValueError):
+                continue
+            canonical_remaps.append(
+                f"{prefix}=src/{rel}" + ("/" if trailing else ""))
+    written = subset if canonical else (
+        [key for key in subset
+         if any(key == caller or key.endswith("/" + caller)
+                for caller in caller_keys)] or subset)
 
     requested = compiler.strip()
     declared = ""
@@ -1121,8 +1380,11 @@ def compile_sources(
                     reason=(f"the project declares solc {declared!r}, which is "
                             f"not installed; install the matching compiler or "
                             f"pass --compiler"))
-    elif not requested and subset:
-        resolved, reason = _resolve_pragma_compiler(files, subset)
+    elif not requested and (subset or files):
+        # With no entry_files the import closure is empty; resolve the compiler
+        # from every file's pragma rather than falling through to the newest
+        # installed compiler (which silently picks the wrong version).
+        resolved, reason = _resolve_pragma_compiler(files, subset or list(files))
         if resolved is None:
             return SourceCompile("NO_COMPILER", reason=reason)
     else:
@@ -1135,8 +1397,9 @@ def compile_sources(
 
     root = Path(tempfile.mkdtemp(prefix="blackheart-solc-"))
     try:
-        src = _write_project(files, root, subset=subset,
-                             remappings=remaps, libs=discovered_libs)
+        src = _write_project(files, root, subset=written,
+                             remappings=canonical_remaps or remaps,
+                             libs=discovered_libs)
         invoke = runner or subprocess.run
         if tool == "forge":
             # Foundry 1.10 no longer includes the AST unless asked; without
@@ -1197,13 +1460,14 @@ def compile_sources(
             # so the compiler resolves every dependency by source name instead of
             # searching a path -- the search failed for a standard Foundry ``lib``
             # or npm ``node_modules`` layout even when the file was present.
-            sources, _inlined = _inline_dependency_sources(
-                sources,
-                remap_pairs=[*remaps, *solc_remaps],
-                roots=[str(project) if project else str(root),
-                       *includes, str(root)],
-                origins=origins,
-            )
+            if not canonical:
+                sources, _inlined = _inline_dependency_sources(
+                    sources,
+                    remap_pairs=[*remaps, *solc_remaps],
+                    roots=[str(project) if project else str(root),
+                           *includes, str(root)],
+                    origins=origins,
+                )
             # storageLayout is a 0.6.0+ output; asking an older compiler for it
             # is a warning at best, so the request follows the same era rules.
             outputs = STANDARD_JSON_OUTPUTS if version >= (0, 6, 0) else (
@@ -1213,11 +1477,13 @@ def compile_sources(
                 base_path=str(root) if base_path else "",
                 include_paths=includes if include_path else [],
                 allow_paths=allowed,
-                # Every dependency is inlined under the name its import writes,
-                # so a remapping would only rename a source the compiler has.
-                remappings=[],
+                # Canonical mode points each prefix at the source the compiler
+                # already has; inlining mode has no remapping left to apply.
+                remappings=canonical_remaps if canonical else [],
                 optimizer=optimizer, optimizer_runs=optimizer_runs,
+                via_ir=via_ir,
                 evm_version=evm_version, outputs=outputs,
+                bytecode_hash=bytecode_hash,
                 timeout=timeout, runner=runner,
             )
             if outcome.status != "OK":

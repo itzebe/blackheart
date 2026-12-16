@@ -681,6 +681,39 @@ BOUNTY_NO_THRESHOLD_RULE = (
 )
 
 
+#: The rule that makes the *model* part of the attack surface. A contract can do
+#: exactly what its author specified and still hand an unprivileged actor more
+#: than they are entitled to, because the arithmetic is the defect. Stated once
+#: here and rendered in the doctrine, the role prompts and the financial skill.
+FINANCIAL_MODEL_DOCTRINE = (
+    "The financial model is part of the attack surface. Before asking whether the "
+    "code has a defect, ask whether the model it implements can be arbitraged: "
+    "does the protocol value the same asset two ways (pay at one rate, book at "
+    "another), does a mechanism trade in the pool whose reserves price the asset "
+    "(a liquidation that moves the price it settles at), does a payout depend on "
+    "a number the recipient can move? A correct implementation of an inconsistent "
+    "model is still an exploit: no guard is missing, no line is wrong, and every "
+    "round trip returns more than it brought while the external price never "
+    "moves. Hold the market price constant and quantify the extraction -- who "
+    "gains, who absorbs it, and how many loops it survives -- before reading the "
+    "code for a bug. A model defect is still only a lead: it becomes a finding "
+    "through the same reproduction, evidence and policy gate as any other, and "
+    "whether it is mechanical arbitrage or market manipulation does not change "
+    "whether the loss is real."
+)
+
+#: The two shapes the doctrine names, so a mission can look for them by name.
+FINANCIAL_MODEL_SHAPES: tuple[tuple[str, str], ...] = (
+    ("valuation-inconsistency",
+     "the same asset is valued two ways: one rate credits a claim, another pays "
+     "it out, so a round trip returns more than it brought (Hylo, December 2025)"),
+    ("mechanism-feedback",
+     "a mechanism trades in the pool whose reserves price the asset, so it moves "
+     "the price it settles at and can liquidate a position the external price "
+     "never made unsafe (Omnipair, 2026)"),
+)
+
+
 @dataclass(frozen=True)
 class BountyGate:
     """One of the seven mandatory gates every candidate must pass.
@@ -893,6 +926,9 @@ def doctrine_dict() -> dict:
         "investigation_methods": list(INVESTIGATION_METHODS),
         "forbidden_operations": list(FORBIDDEN_OPERATIONS),
         "language_aware_policy": LANGUAGE_AWARE_POLICY,
+        "financial_model_doctrine": FINANCIAL_MODEL_DOCTRINE,
+        "financial_model_shapes": [
+            {"kind": k, "shape": v} for k, v in FINANCIAL_MODEL_SHAPES],
         "validation_requirements": list(VALIDATION_REQUIREMENTS),
         "finding_verdicts": list(FINDING_VERDICTS),
         "review_questions": list(REVIEW_QUESTIONS),
@@ -945,6 +981,9 @@ def doctrine_prompt_block() -> str:
         "Eligibility for submission is decided only by the target program's "
         "official bug bounty policy -- never by an internal score or a generic "
         "threshold; if that policy is not verified the answer is BLOCKED. "
+        "Treat the financial model as part of the attack surface: a protocol that "
+        "values one asset two ways, or whose mechanism trades in the pool that "
+        "prices it, is exploitable with correct code and no market move. "
         f"Non-negotiable: {rules}."
     )
 
@@ -1088,6 +1127,18 @@ def doctrine_document() -> str:
     lines.append("")
     for r in COMPLETION_ACCEPTANCE:
         lines.append(f"- {r}")
+    lines.append("")
+    lines.append("## The financial model is part of the attack surface")
+    lines.append("")
+    lines.append(FINANCIAL_MODEL_DOCTRINE)
+    lines.append("")
+    for kind, shape in FINANCIAL_MODEL_SHAPES:
+        lines.append(f"- **{kind}** -- {shape}")
+    lines.append("")
+    lines.append("`blackheart financial classes|detect|stress` names the class, finds "
+                 "the shape in source, and prices a declared model with the market "
+                 "price held constant; the executable pairs live in "
+                 "`blackheart/financial/targets.py`.")
     lines.append("")
     lines.append("## Validation and verdicts")
     lines.append("")

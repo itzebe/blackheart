@@ -608,6 +608,31 @@ def test_cli_mission_uses_the_binding_it_is_given(tmp_path, capsys):
     assert "deployment BOUND" in out
 
 
+def test_the_mission_cli_carries_the_patch_and_control_flags(tmp_path, capsys):
+    """`mission --patch --derive-control` is the whole chain, not the pipeline's.
+
+    The pipeline could derive a control from a proven patch, but the mission --
+    the one command that also reviews and prices -- could not ask for it, so the
+    reviewer kept rejecting a record whose control nobody rendered.
+    """
+    from blackheart.cli import main
+
+    (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
+    rc = main(["mission", "--source", str(tmp_path / "Vault.sol"),
+               "--contract", "Vault", "--depth", "3", "--no-finding",
+               "--patch", "--derive-control", "--no-auto-control", "--no-poc",
+               "--evidence", str(tmp_path / "evidence"),
+               "--out", str(tmp_path / "mission")])
+    assert rc in (0, 1)
+    payload = json.loads((tmp_path / "mission" / "mission.json").read_text())
+    stages = {s["stage"]: s for s in payload["stages"]}
+    assert "patch" in stages, stages.keys()
+    # The flags reached the config: the control was derived or the reason says
+    # why it was not, never silently ignored.
+    if stages["patch"]["status"] == "PROVEN":
+        assert "control-derived" in stages, stages.keys()
+
+
 # --------------------------------------------------------------------------- #
 # The last mile: a bound deployment confirms a source record, a reviewer prices it
 # --------------------------------------------------------------------------- #

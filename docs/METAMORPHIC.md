@@ -124,13 +124,16 @@ It never reads `target.invariants()`, so a lead cannot come from an oracle.
 
 ## Measured result
 
-On the repository's 160 vulnerable/guarded differential pairs (the
+On the repository's 165 vulnerable/guarded differential pairs (the
 `TARGET_SPECS` registry, paired by adjacent guarded twin):
 
-* **2 vulnerable models** produce a transfer-shaped lead:
+* **3 vulnerable models** produce a transfer-shaped lead:
   `rounding-precision` (split-additivity, attacker gains 99 redeemable, victim
-  loses 100) and `threshold-signing` (split-additivity, attacker gains 1000 from
-  the vault scalar by executing twice on a claimed quorum).
+  loses 100), `threshold-signing` (split-additivity, attacker gains 1000 from
+  the vault scalar by executing twice on a claimed quorum) and
+  `valuation-inconsistency` (split-additivity: one deposit of 10,000 credits a
+  different claim than two of 5,000, because the pay/book rate mismatch compounds
+  with rounding -- a relative bug no invariant in the pair states).
 * **0 guarded twins** produce a lead.
 
 That is the honest state: a new class with perfect precision and low recall on a

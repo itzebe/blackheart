@@ -66,3 +66,24 @@ def test_resolution_lets_the_profiler_model_the_guard(tmp_path):
     with_deps, _ = profile_tree(str(tmp_path))
     assert with_deps.statement_gaps == 0
     assert with_deps.resolved_dependencies >= 1
+
+
+def test_a_vendored_tree_keeps_its_own_remappings(tmp_path):
+    """A vendored tree (``src = "vendor/src"``, ``libs = ["vendor/lib"]``) keeps its
+    remappings inside the vendored root. Reading only the outer root left every
+    ``@scope/pkg/...`` import in the vendored source unresolved, so an inherited
+    base read as a gap instead of resolving to the real code.
+    """
+    from blackheart.ingest.import_resolve import read_remappings
+
+    (tmp_path / "foundry.toml").write_text(
+        '[profile.default]\nsrc = "vendor/src"\nlibs = ["vendor/lib"]\n', encoding="utf-8")
+    vendor = tmp_path / "vendor"
+    (vendor / "src").mkdir(parents=True)
+    (vendor / "lib" / "aave").mkdir(parents=True)
+    (vendor / "remappings.txt").write_text("@aave/=lib/aave/\n", encoding="utf-8")
+
+    remappings = dict(read_remappings(tmp_path))
+
+    assert "@aave/" in remappings, remappings
+    assert remappings["@aave/"].rstrip("/") == str((vendor / "lib" / "aave").resolve())

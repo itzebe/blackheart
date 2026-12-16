@@ -7,10 +7,15 @@ operation that wrote the protected slot is guarded with ``msg.sender == <slot>``
 -- the check the code was missing -- and the patch counts only when the same
 witness still breaks the target and no longer breaks the patched model.
 
-A conservation or solvency violation is **not** patchable this way: the missing
-debit is a code change, not a precondition, and inventing a guard would mask the
-witness instead of controlling it. The result says so (``NOT_APPLICABLE``) and
-names the source-level control as the route that applies.
+A ``solvency:<liability>-<asset>`` or ``ether:solvency:<liability>`` violation
+is patched the other way round: the claim is **debited before the payout**
+(checks-effects-interactions), so a re-entrant call reads the zeroed claim. The
+effect is inserted in front of the operation's first external call, not in front
+of the operation -- a debit before the read of ``amount`` would leave the payout
+with nothing to send, which looks like a fix and is not one. A conservation
+violation (an unbacked credit with no payout) is still **not** patchable: there
+is no missing write the certificate implies, so it is ``NOT_APPLICABLE`` and the
+source-level control is the route that applies.
 
 The patch is a *model* patch. It proves the witness is specific to a missing
 authorization check; it is not a source diff, and it is never a finding.
@@ -18,10 +23,13 @@ authorization check; it is not a source diff, and it is never a finding.
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
-from .ingest.synthesize import SynthesizedTarget, _eval
+from .ingest.synthesize import SynthesizedTarget, _Effect, _eval
 from .invariants.engine import run_sequence
 from .models import AttackStep
 from .toolchain.enforce import CompatibilityError, CompatibilityRecord
@@ -40,6 +48,9 @@ class Patch:
     guard: tuple = field(repr=False, default=())
     slot: str = ""
     detail: str = ""
+    #: The write a ``debit-before-payout`` patch inserts, in the model's own
+    #: effect form. ``None`` for a guard patch.
+    effect: Optional[Any] = field(repr=False, default=None)
 
     def to_dict(self) -> dict:
         return {"strategy": self.strategy, "invariant": self.invariant,
@@ -55,30 +66,40 @@ class PatchResult:
     target_violations: list[str] = field(default_factory=list)
     patched_violations: list[str] = field(default_factory=list)
     reason: str = ""
+    #: The same patch rendered into the target's source, when one was written.
+    source: Optional["SourcePatch"] = None
 
     @property
     def proven(self) -> bool:
         return self.status == "PROVEN"
 
     def to_dict(self) -> dict:
-        return {"status": self.status,
-                "patch": self.patch.to_dict() if self.patch else None,
-                "invariant": self.invariant,
-                "target_violations": list(self.target_violations),
-                "patched_violations": list(self.patched_violations),
-                "proven": self.proven, "reason": self.reason}
+        payload = {"status": self.status,
+                   "patch": self.patch.to_dict() if self.patch else None,
+                   "invariant": self.invariant,
+                   "target_violations": list(self.target_violations),
+                   "patched_violations": list(self.patched_violations),
+                   "proven": self.proven, "reason": self.reason}
+        if self.source is not None:
+            payload["source_patch"] = self.source.to_dict()
+        return payload
+
+
+#: The invariant families a control can be derived from. ``authorization``
+#: gets a guard, ``solvency``/``ether:solvency`` get the missing debit.
+PATCHABLE = ("authorization:", "solvency:")
 
 
 def witness_from_certificate(certificate: Any) -> tuple[list[AttackStep], str]:
-    """The first authorization witness in a certificate, as steps and invariant.
+    """The first patchable witness in a certificate, as steps and invariant.
 
-    Only an authorization violation has a mechanically derivable precondition;
-    a conservation witness is left for the source-level control rather than
-    patched with a guard that would only suppress it.
+    A ``conservation`` witness is left for the source-level control: an
+    unbacked credit implies no missing write, and patching it with a guard
+    would only suppress the witness.
     """
     for entry in getattr(certificate, "violations", ()):
         invariant = str(entry.get("invariant_id", ""))
-        if "authorization:" not in invariant:
+        if not any(family in invariant for family in PATCHABLE):
             continue
         steps = [AttackStep(**step) for step in entry.get("minimal_sequence", ())]
         if steps:
@@ -88,8 +109,12 @@ def witness_from_certificate(certificate: Any) -> tuple[list[AttackStep], str]:
 
 def synthesise_patch(target: Any, steps: list[AttackStep],
                      invariant: str) -> Optional[Patch]:
-    """The guard the witness shows was missing, or ``None`` when none applies."""
-    if "authorization:" not in invariant or not steps:
+    """The control the witness shows was missing, or ``None`` when none applies."""
+    if not steps:
+        return None
+    if "solvency:" in invariant:
+        return synthesise_debit_patch(target, steps, invariant)
+    if "authorization:" not in invariant:
         return None
     # ``owner`` on a single contract, ``Access:authorization:owner`` composed.
     slot = invariant.split("authorization:", 1)[1]
@@ -113,6 +138,58 @@ def synthesise_patch(target: Any, steps: list[AttackStep],
             guard=("bin", "==", ("sender",), ("id", slot)), slot=slot,
             detail=(f"{step.actor} calls {step.action} and writes {slot} without "
                     f"an owner check; the patch requires {condition}"))
+    return None
+
+
+def liability_from_invariant(invariant: str) -> str:
+    """The per-actor liability a solvency invariant asserts is covered.
+
+    ``solvency:<liability>-<asset>`` (the composed form), ``ether:solvency:<liability>``
+    and ``<Contract>:solvency:<liability>-<token>`` all carry it first. A
+    Solidity identifier cannot contain a hyphen, so the first one ends it.
+    """
+    if "solvency:" not in invariant:
+        return ""
+    name = invariant.split("solvency:", 1)[1].split("-", 1)[0].strip()
+    return name if name.isidentifier() else ""
+
+
+def _writes(model: Any, name: str) -> bool:
+    """Whether an operation already writes ``name`` in its own frame."""
+    for effect in model.effects:
+        if effect.local:
+            continue
+        if effect.target == name:
+            return True
+        if effect.path and effect.path[0][0] == "member" and effect.path[0][1] == name:
+            return True
+    return False
+
+
+def synthesise_debit_patch(target: Any, steps: list[AttackStep],
+                           invariant: str) -> Optional[Patch]:
+    """The debit the witness shows was missing, or ``None`` when none applies.
+
+    The defect a solvency witness shows is a payout that never reduces the
+    claim it pays. The patch is therefore the missing write, inserted before the
+    operation's first external call: ``<liability>[msg.sender] = 0``.
+    """
+    liability = liability_from_invariant(invariant)
+    if not liability or not steps:
+        return None
+    for step in reversed(steps):
+        model = getattr(target, "op_model", lambda _name: None)(step.action)
+        if model is None or _writes(model, liability):
+            continue
+        condition = f"{liability}[msg.sender] = 0"
+        return Patch(
+            strategy="debit-before-payout", invariant=invariant,
+            operation=step.action, condition=condition, slot=liability,
+            effect=_Effect(kind="assign", target=liability,
+                           index=("sender",), value=("num", 0)),
+            detail=(f"{step.actor} calls {step.action}, which pays without "
+                    f"reducing {liability}; the patch writes {condition} before "
+                    f"the payout"))
     return None
 
 
@@ -171,6 +248,47 @@ def _guard_is_a_caller_condition(target: Any, patch: Patch,
     return None
 
 
+def _debit_is_the_missing_write(target: Any, patch: Patch,
+                                step: AttackStep) -> Optional[str]:
+    """Why the debit is not the missing write, or ``None``.
+
+    A debit that leaves the payout unable to complete would look exactly like a
+    fix in the differential, so the patched operation must still run for the
+    witness actor. The operation must also not already write the liability --
+    the defect is the absent write, and a copy that adds a second one is a
+    different program.
+    """
+    scope, state = _scope_for(target, step)
+    op = step.action.rpartition(".")[2] or step.action
+    model = getattr(scope, "op_model", lambda _name: None)(op)
+    if model is None:
+        return f"operation {op!r} is not modelled"
+    if _writes(model, patch.slot):
+        return (f"{op} already writes {patch.slot}, so the missing write is not "
+                f"what the witness shows")
+    try:
+        probe = scope.with_effect(op, patch.effect)
+    except KeyError:
+        return f"operation {op!r} is not modelled"
+    # The pristine state may not be able to run the operation at all (a
+    # withdrawal needs a deposit first), so the comparison is patched against
+    # unpatched from the *same* state: the debit must not make completion worse.
+    # Whether the witness is actually rejected is the differential's job.
+    try:
+        before = scope.step(dict(state), op, step.actor, step.params)
+        after = probe.step(dict(state), op, step.actor, step.params)
+    except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+        return f"the patched operation raised for the witness actor ({exc})"
+    if after is None:  # a composed target reports its outcome separately
+        after = getattr(probe, "last_outcome", "") == "COMPLETED"
+    if before is None:
+        before = getattr(scope, "last_outcome", "") == "COMPLETED"
+    if before and not after:
+        return ("the patched operation no longer completes for the witness "
+                "actor, so the debit is not the missing control")
+    return None
+
+
 def prove_patch(
     target: SynthesizedTarget,
     patch: Patch,
@@ -192,13 +310,22 @@ def prove_patch(
     if offending is None:
         return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
                            reason="the witness does not use the patched operation")
-    complaint = _guard_is_a_caller_condition(target, patch, offending)
-    if complaint:
-        return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
-                           reason=complaint)
+    if patch.strategy == "debit-before-payout":
+        complaint = _debit_is_the_missing_write(target, patch, offending)
+        if complaint:
+            return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
+                               reason=complaint)
+    else:
+        complaint = _guard_is_a_caller_condition(target, patch, offending)
+        if complaint:
+            return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
+                               reason=complaint)
     try:
-        patched = target.with_guard(patch.operation, patch.guard,
-                                    f"require({patch.condition})")
+        if patch.strategy == "debit-before-payout":
+            patched = target.with_effect(patch.operation, patch.effect)
+        else:
+            patched = target.with_guard(patch.operation, patch.guard,
+                                        f"require({patch.condition})")
     except KeyError:
         return PatchResult("BLOCKED", patch, patch.invariant,
                            reason=f"operation {patch.operation!r} is not modelled")
@@ -232,9 +359,9 @@ def control_for(certificate: Any, target: Any, *,
     if not steps:
         violations = [str(v.get("invariant_id", ""))
                       for v in getattr(certificate, "violations", ())]
-        reason = ("the certificate holds no authorization witness; a missing debit "
-                  "is a code change, so the control is the patched source "
-                  "(`blackheart control`)"
+        reason = ("the certificate holds no authorization or solvency witness; a "
+                  "conservation violation implies no missing write, so the "
+                  "control is the patched source (`blackheart control`)"
                   if violations else
                   "the certificate holds no witness to control")
         return PatchResult("NOT_APPLICABLE", invariant="",
@@ -247,3 +374,206 @@ def control_for(certificate: Any, target: Any, *,
     return prove_patch(target, patch, steps, compatibility=compatibility,
                        repository=repository, commit=commit)
 
+
+
+# --------------------------------------------------------------------------- #
+# The patch as source: a control the PoC can run, not only a model it can prove
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class SourcePatch:
+    """A derived control rendered into the target's own source.
+
+    The model patch proves *that* a precondition is missing; this is the same
+    precondition as a Solidity statement inserted at the top of the operation's
+    body, with the file and line it landed on. A PoC can then run the witness
+    against the target and against this tree, so the control is derived instead
+    of supplied.
+    """
+
+    contract: str
+    operation: str
+    path: str
+    line: int
+    statement: str
+    source: str = field(repr=False, default="")
+    #: The contract name the control tree deploys, when one was written.
+    control_contract: str = ""
+
+    def to_dict(self) -> dict:
+        payload = {"contract": self.contract, "operation": self.operation,
+                   "path": self.path, "line": self.line,
+                   "statement": self.statement}
+        if self.control_contract:
+            payload["control_contract"] = self.control_contract
+        return payload
+
+    def diff(self, original: str) -> str:
+        """A unified diff of the one insertion, for the record."""
+        import difflib
+
+        return "".join(difflib.unified_diff(
+            original.splitlines(keepends=True), self.source.splitlines(keepends=True),
+            fromfile=f"a/{self.path}", tofile=f"b/{self.path}"))
+
+
+def render_statement(patch: Patch) -> str:
+    """The patch in the target's own language, from the model's own condition."""
+    if patch.strategy == "debit-before-payout":
+        return f"{patch.condition};"
+    return f'require({patch.condition}, "blackheart control");'
+
+
+def _body_open(text: str, start: int) -> int:
+    """The offset just past the opening brace of the body starting at ``start``.
+
+    A brace inside a string, a comment or a parameter default is not the body,
+    so the scan tracks all three. ``-1`` when the body never opens.
+    """
+    i, depth_paren = start, 0
+    while i < len(text):
+        char = text[i]
+        if char in "\"'":
+            quote = char
+            i += 1
+            while i < len(text) and text[i] != quote:
+                i += 2 if text[i] == "\\" else 1
+            i += 1
+            continue
+        if text.startswith("//", i):
+            newline = text.find("\n", i)
+            i = len(text) if newline < 0 else newline + 1
+            continue
+        if text.startswith("/*", i):
+            close = text.find("*/", i + 2)
+            i = len(text) if close < 0 else close + 2
+            continue
+        if char == "(":
+            depth_paren += 1
+        elif char == ")":
+            depth_paren = max(0, depth_paren - 1)
+        elif char == "{":
+            return i + 1
+        elif char == ";":
+            return -1
+        i += 1
+    return -1
+
+
+def patch_source_text(text: str, operation: str, statement: str,
+                      *, line: int = 0) -> tuple[str, int]:
+    """Insert ``statement`` at the top of ``operation``'s body.
+
+    ``line`` is the declaration line the surface recorded, which disambiguates an
+    overloaded name. Returns the patched text and the 1-based line the statement
+    landed on; raises ``ValueError`` when the body cannot be located, because a
+    patch that silently lands nowhere would look like a control that changed
+    nothing.
+    """
+    lines = text.splitlines(keepends=True)
+    offsets, running = [], 0
+    for line_text in lines:
+        offsets.append(running)
+        running += len(line_text)
+    starts = range(max(0, (line or 1) - 1), len(lines)) if line else range(len(lines))
+    pattern = re.compile(r"\bfunction\s+" + re.escape(operation) + r"\s*\(")
+    for index in starts:
+        match = pattern.search(lines[index])
+        if match is None:
+            continue
+        opened = _body_open(text, offsets[index] + match.start())
+        if opened < 0:
+            continue
+        indent_match = re.match(r"[ \t]*", lines[index])
+        indent = (indent_match.group(0) if indent_match else "") + "    "
+        insertion = f"\n{indent}{statement}"
+        patched = text[:opened] + insertion + text[opened:]
+        landed = text.count("\n", 0, opened) + 2
+        return patched, landed
+    raise ValueError(f"no function body for {operation!r} was found in the source")
+
+
+#: A declaration whose name a control copy must not share with the target.
+_DECLARATION = re.compile(r"\b(contract|interface|library)\s+([A-Za-z_]\w*)")
+_STRING = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
+
+
+def rename_declarations(text: str, suffix: str = "Control") -> tuple[str, list[str]]:
+    """Suffix every contract/interface/library name in a file, and its uses.
+
+    A derived control is the target contract with one precondition added, so it
+    carries the target's name and cannot be deployed beside it. The rename is a
+    whole-word rewrite of the declared names; a file that mentions one of those
+    names inside a string literal is refused, because the rewrite could not be
+    proven to leave the string alone.
+    """
+    names = [name for _kind, name in _DECLARATION.findall(text)]
+    if not names:
+        raise ValueError("the file declares no contract to rename")
+    literals = _STRING.findall(text)
+    clash = [name for name in names
+             if any(re.search(r"\b" + re.escape(name) + r"\b", literal)
+                    for literal in literals)]
+    if clash:
+        raise ValueError(
+            "cannot rename safely: " + ", ".join(sorted(set(clash)))
+            + " appears inside a string literal")
+    renamed = text
+    for name in sorted(set(names), key=len, reverse=True):
+        renamed = re.sub(r"\b" + re.escape(name) + r"\b", name + suffix, renamed)
+    return renamed, [name + suffix for name in names]
+
+
+def write_control_tree(source_root: str | Path, relative_path: str,
+                       patched_text: str, out_dir: str | Path,
+                       *, suffix: str = "Control") -> Path:
+    """A copy of the target's tree with the one patched file replaced.
+
+    The control a PoC runs is the same tree with one statement added, so every
+    other file is copied byte-for-byte; only ``relative_path`` differs.
+    """
+    from .control import load_source_tree
+
+    root = Path(source_root).resolve()
+    out = Path(out_dir)
+    try:
+        rel = Path(relative_path).resolve().relative_to(root).as_posix()
+    except (OSError, ValueError):
+        rel = Path(relative_path).name
+    control_text = patched_text
+    if suffix:
+        control_text, _names = rename_declarations(patched_text, suffix)
+    for path, text in load_source_tree(str(root)).items():
+        target = out / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(control_text if path == rel else text, encoding="utf-8")
+    if not (out / rel).is_file():
+        raise ValueError(f"{rel!r} is not part of the tree at {root}")
+    return out
+
+
+def render_control(patch: Patch, contract: Any, *, source_root: str | Path = "",
+                   out_dir: str | Path = "", suffix: str = "Control") -> SourcePatch:
+    """Render a proven model patch into the target contract's own source."""
+    path = str(getattr(contract, "path", "") or "")
+    if not path:
+        raise ValueError("the contract surface records no source path")
+    location = Path(path)
+    if not location.is_absolute() and not location.is_file() and source_root:
+        # A surface records its path relative to the tree it was read from.
+        location = Path(source_root) / location
+    text = location.read_text(encoding="utf-8", errors="replace")
+    # A composed operation is ``Contract.function``; the body is the function.
+    function_name = patch.operation.rpartition(".")[2] or patch.operation
+    function = next((f for f in getattr(contract, "functions", ())
+                     if f.name == function_name), None)
+    line = int(getattr(function, "line", 0) or 0)
+    statement = render_statement(patch)
+    patched, landed = patch_source_text(text, function_name, statement, line=line)
+    name = getattr(contract, "name", "")
+    if out_dir:
+        write_control_tree(source_root or Path(path).parent, path, patched, out_dir,
+                           suffix=suffix)
+    return SourcePatch(contract=name, operation=patch.operation, path=path,
+                       line=landed, statement=statement, source=patched,
+                       control_contract=(name + suffix if out_dir and suffix else ""))

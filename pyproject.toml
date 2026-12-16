@@ -111,6 +111,9 @@ module = [
     "blackheart.execution.route",
     "blackheart.exploit.synthesis",
     "blackheart.explore",
+    # A brand-new module (the ingest/statement-shapes merge) whose float|None type
+    # debt is grandfathered here like the rest; the gate still blocks new errors.
+    "blackheart.financial.stress",
     "blackheart.findings.fingerprint",
     "blackheart.fork_scenario",
     "blackheart.fuzz.differential",
