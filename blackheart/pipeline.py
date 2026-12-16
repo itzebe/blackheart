@@ -127,6 +127,14 @@ class PipelineConfig:
     #: result. ``ingest`` reports them; the pipeline must not drop them, so a
     #: bounded negative is qualified by the leads the model did not certify.
     scan_leads: bool = True
+    #: Provision the stack's verified toolchain before the run. ``provision`` plans
+    #: it (and records the plan); ``install_tools`` also installs the missing ones
+    #: through the pinned installers (a supply-chain action, so it is explicit).
+    provision: bool = False
+    install_tools: bool = False
+    #: Record the model-depth backlog (``ingest.model_gap``): the statements the
+    #: model could not read, ranked by the bug classes they blind.
+    model_gaps: bool = False
     #: Wall-clock cap in seconds for a source run (0 = none). When it expires the
     #: run stops between contracts and reports INCOMPLETE with the budget as its
     #: reason; it never returns NO_VIOLATION for work it did not do.
@@ -296,6 +304,10 @@ class PipelineResult:
     financial: dict = field(default_factory=dict)
     #: Scanner leads (``CandidateFlag.as_dict()``) the model search did not certify.
     leads: list[dict] = field(default_factory=list)
+    #: The stack's provision plan when ``provision`` was set.
+    provision: dict = field(default_factory=dict)
+    #: The model-depth backlog when ``model_gaps`` was set.
+    model_gaps: dict = field(default_factory=dict)
     belief: dict = field(default_factory=dict)
     poc: dict = field(default_factory=dict)
     poc_control: dict = field(default_factory=dict)
@@ -2910,6 +2922,27 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         address=f"local:{config.contract_name or Path(config.source_path).name}",
         chain_id=0)
 
+    if config.provision or config.install_tools:
+        # Provision the stack's verified toolchain first, so the run is set up for
+        # whatever it is given. --install-tools is the consent gate for the
+        # supply-chain step; without it this only plans and reports.
+        from .toolchain.provision import apply_provision, plan_provision
+
+        plan = plan_provision(config.source_path)
+        applied = apply_provision(plan, install=config.install_tools)
+        if config.install_tools:
+            plan = plan_provision(config.source_path)  # re-plan: did the install land?
+        result.provision = {"plan": plan.to_dict(), "applied": applied}
+        _stage(result, "provision", plan.status,
+               f"provision {plan.status}: {len(plan.missing)} tool(s) missing"
+               + ("" if config.install_tools else " (--install-tools to install)"),
+               result.provision)
+        if plan.status != "READY" and plan.missing:
+            names = ", ".join(sorted({s.tool for s in plan.missing if s.tool}))
+            result.reasons.append(
+                f"stack tools not ready ({names}); the core engines ran, the "
+                f"external engines did not")
+
     from .belief import believe, require_belief
     from .belief.gate import BeliefError
 
@@ -2948,6 +2981,19 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                    {"count": len(result.leads)})
         except Exception:  # noqa: BLE001 -- a scanner failure is not a clean result
             result.leads = []
+
+    if config.model_gaps:
+        # The model's own backlog: the statements it could not read, ranked by the
+        # bug classes they blind. A gap is a lead about the model, never a finding.
+        try:
+            from .ingest.model_gap import profile_tree
+
+            profile, profiled = profile_tree(config.source_path)
+            result.model_gaps = {**profile.to_dict(), "profiled": list(profiled)}
+            _stage(result, "model-gaps", "PROFILED", profile.verdict_line(),
+                   result.model_gaps)
+        except Exception as exc:  # noqa: BLE001 -- a profiling failure is a gap
+            result.model_gaps = {"error": str(exc)}
 
     from .ingest import assess_coverage
 

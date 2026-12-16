@@ -122,6 +122,24 @@ PROVISION_SPECS: dict[str, ProvisionSpec] = {
 #: remote shell), ``manual`` (no recipe) and ``library`` are reported, never run.
 _AUTO_RUN_KINDS = {"pip", "npm", "cargo", "go", "apt", "solc", "engines"}
 
+#: How to compile each language into the artifact the model reads from source. This
+#: is the "from-source compile" recipe a run needs before it can model compiled
+#: code; it is reported (a build is the project's own), never auto-run.
+COMPILE_RECIPES: dict[str, str] = {
+    "Solidity": "forge build --json --ast  (or: blackheart ingest --source <path> --compile)",
+    "Vyper": "forge build with the pinned vyper  (or: blackheart ingest --source <path> --language vyper)",
+    "Rust/Substrate": "cargo build  /  cargo test --no-run",
+    "Python": "python -m compileall .",
+    "Go": "go build ./...",
+    "C/C++": "cmake --build build  (with -fsanitize=address,undefined for the fuzzing build)",
+    "Move": "aptos move build  /  sui move build",
+    "Cairo": "scarb build",
+    "JavaScript/TypeScript": "npm install && npm run build  (or: npx tsc --noEmit)",
+    "Java": "mvn -q -DskipTests package  /  gradle build",
+    "PHP": "composer install --no-dev",
+    "C#": "dotnet build",
+}
+
 
 @dataclass
 class ProvisionStep:
@@ -150,6 +168,7 @@ class ProvisionPlan:
     steps: list[ProvisionStep]
     status: str  # READY | MISSING | BLOCKED
     notes: list[str] = field(default_factory=list)
+    compile: list[dict] = field(default_factory=list)  # per-language build recipe
 
     @property
     def missing(self) -> list[ProvisionStep]:
@@ -162,6 +181,7 @@ class ProvisionPlan:
             "status": self.status,
             "missing": [s.to_dict() for s in self.missing],
             "steps": [s.to_dict() for s in self.steps],
+            "compile": list(self.compile),
             "notes": self.notes,
         }
 
@@ -203,6 +223,8 @@ def plan_provision(source: str,
             steps.append(ProvisionStep(tool.name, ev.language, installed, spec, ev.confirmed))
 
     languages = [e.language for e in report.languages]
+    compile_recipes = [{"language": ev.language, "command": COMPILE_RECIPES[ev.language]}
+                       for ev in report.languages if ev.language in COMPILE_RECIPES]
     if blocked:
         status = "BLOCKED"
     elif not languages:
@@ -213,7 +235,7 @@ def plan_provision(source: str,
     else:
         status = "READY"
     return ProvisionPlan(source=str(source), languages=languages, steps=steps,
-                         status=status, notes=notes)
+                         status=status, notes=notes, compile=compile_recipes)
 
 
 def apply_provision(plan: ProvisionPlan, *, install: bool = False,
