@@ -9,11 +9,11 @@ tree, then reads the result into the shared pursuit residual so a stopped run
 names what it could not see.
 
 It adds no engine: every stage is a tested module and the verdict is that
-module's own. The delta is *information*, not a gate -- the certifier still
-reasons over the whole model (a change in one function can break an invariant
-elsewhere), but the changed files and functions are reported first so the
-operator reads the small surface before the large one. That is what makes a
-mature target tractable: read the ~5 changed functions, not the 500-file repo.
+module's own. The delta **drives the search**: the changed contract(s) get a
+targeted pass first, and the whole model is the fallback -- so a change in one
+function that breaks an invariant elsewhere is still found, while a mature
+target is attacked where it actually changed. The changed files and functions
+are reported first, and each witness/lead is attributed to the delta.
 
 Universal by construction: the underlying ``run_source_pipeline`` dispatches
 the language (Solidity, Vyper, Rust/Anchor/Substrate, Go/Cosmos, JS/TS, Python,
@@ -22,6 +22,7 @@ the same loop and the same honest verdict.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -47,9 +48,18 @@ _SOURCE_SUFFIXES = {
 #   Go        `func (c *X) Deposit(...)`
 #   Python    `def deposit(...)`
 #   Move      `public fun deposit(...)`
-_FUNC_RE = (
-    None  # set below to avoid a module-level re import in the hot path
+_FUNC_RE = re.compile(
+    r"^[+\-].*?\b(?:function|fn|func|def|fun)\s+([A-Za-z_]\w*)\s*[\(<]"
 )
+_CONTEXT_RE = re.compile(
+    r"\b(?:function|fn|func|def|fun)\s+([A-Za-z_]\w*)\s*[\(<]"
+)
+#: A contract/library/interface declaration in a changed Solidity file.
+_CONTRACT_DECL_RE = re.compile(
+    r"\b(?:abstract\s+)?(?:contract|library|interface)\s+([A-Za-z_]\w*)"
+)
+#: A pipeline status that is a violation (the targeted pass stops on one).
+_VIOLATION_STATUSES = {"REPRODUCED", "VERIFIED", "CERTIFIED_LEAD"}
 
 _SKIP_DIRS = {"lib", "node_modules", "target", "build", "out", "artifacts", ".git"}
 
@@ -68,14 +78,6 @@ _STATUS_MAP = {
     "UNFALSIFIED": "BLOCKED",
     "ERROR": "BLOCKED",
 }
-
-
-def _func_regex():
-    import re
-
-    return re.compile(
-        r"^[+\-].*?\b(?:function|fn|func|def|fun)\s+([A-Za-z_]\w*)\s*[\(<]"
-    )
 
 
 def _git(root: Path, *args: str) -> Optional[str]:
@@ -118,17 +120,11 @@ def _tree_files(path: Path) -> list[str]:
     return sorted(found)
 
 
-def _context_regex():
-    import re
-
-    return re.compile(r"\b(?:function|fn|func|def|fun)\s+([A-Za-z_]\w*)\s*[\(<]")
-
-
 def _parse_diff(text: str) -> tuple[list[str], list[str]]:
     files: list[str] = []
     funcs: list[str] = []
-    changed_rx = _func_regex()
-    context_rx = _context_regex()
+    changed_rx = _FUNC_RE
+    context_rx = _CONTEXT_RE
     for line in text.splitlines():
         if line.startswith("+++ b/"):
             files.append(line[6:].strip())
@@ -332,6 +328,33 @@ def _attribute_to_delta(payload: dict, surface: DeltaSurface) -> dict:
     }
 
 
+def _changed_contracts(source: str, surface: DeltaSurface) -> list[str]:
+    """Contract names declared in the changed Solidity files (the targeted pass).
+
+    A change in one function can break an invariant elsewhere, so the targeted
+    pass is the *first* attempt, not the only one; the full model is the
+    fallback. Only Solidity is contract-scopable this way, so another stack
+    simply runs the full model (attribution still applies).
+    """
+    if surface.cold or not surface.files:
+        return []
+    base = Path(source) if Path(source).is_dir() else Path(source).parent
+    repo = _repo_root(Path(source)) or base
+    names: list[str] = []
+    for rel in surface.files:
+        if not rel.endswith(".sol"):
+            continue
+        for cand in (Path(rel), repo / rel, base / rel):
+            try:
+                if cand.is_file():
+                    text = cand.read_text(encoding="utf-8", errors="replace")
+                    names.extend(m.group(1) for m in _CONTRACT_DECL_RE.finditer(text))
+                    break
+            except OSError:
+                continue
+    return sorted(set(names))
+
+
 def delta_audit(
     source: str,
     *,
@@ -347,13 +370,16 @@ def delta_audit(
     time_budget: float = 0.0,
     certify_budget: int = 200_000,
     scan_leads: bool = True,
+    scope: str = "auto",
 ) -> DeltaAuditResult:
-    """Compute the delta surface and run the existing source pipeline over it.
+    """Compute the delta surface, certify the change first, then the whole model.
 
-    The pipeline (``run_source_pipeline``) derives the model, runs the
-    bounded-exhaustive certifier, prices each witness with the value engine and
-    records the result; this function adds the delta surface and reads the
-    result into the shared pursuit residual. It never upgrades a lead.
+    The changed contract(s) get a targeted pass (the delta drives the search);
+    the whole model is the fallback, so a change in one function that breaks an
+    invariant elsewhere is still found. ``run_source_pipeline`` derives the
+    model, runs the bounded-exhaustive certifier and prices each witness; this
+    function adds the delta surface and reads the result into the shared pursuit
+    residual. It never upgrades a lead.
     """
     started = time.time()
     notes: list[str] = []
@@ -403,40 +429,79 @@ def delta_audit(
             f"delta surface: {len(surface.files)} file(s), "
             f"{len(surface.functions)} function(s) -- read these first")
 
-    config = PipelineConfig(
-        source_path=source,
-        contract_name=contract,
-        protocol=protocol,
-        control_source=control_source,
-        control_contract=control_contract,
-        max_depth=depth,
-        profile=profile,
-        actor=actor,
-        certify_max_sequences=certify_budget,
-        time_budget=time_budget,
-        scan_leads=scan_leads,
-        write_finding=False,
-        write_report=False,
-    )
+    def _run(contract_name: str, use_protocol: bool):
+        config = PipelineConfig(
+            source_path=source,
+            contract_name=contract_name,
+            protocol=use_protocol and not contract_name,
+            control_source=control_source,
+            control_contract=control_contract,
+            max_depth=depth,
+            profile=profile,
+            actor=actor,
+            certify_max_sequences=certify_budget,
+            time_budget=time_budget,
+            scan_leads=scan_leads,
+            write_finding=False,
+            write_report=False,
+        )
+        return run_source_pipeline(config)
 
-    try:
-        result = run_source_pipeline(config)
-    except Exception as exc:  # a model that cannot be derived is a gap, not clean
-        notes.append(f"pipeline raised: {type(exc).__name__}: {exc}")
-        residual = Residual(
-            kind="NOT_DERIVABLE",
-            detail=f"the source pipeline could not run: {exc}"[:200],
-            next_actions=(NextAction(
-                action="supply a --contract or a derivable tree",
-                why="the pipeline could not derive a model for this target",
-                cost="cheap", rank=1),),
-        )
-        return DeltaAuditResult(
-            target=source, base_ref=base_ref, delta=surface.to_dict(),
-            status="BLOCKED", pipeline_status="ERROR", residual=residual,
-            next_actions=residual.next_actions, seconds=time.time() - started,
-            notes=notes,
-        )
+    # Targeted-first: the delta drives the search. The changed contract(s) are
+    # certified first; the whole model is the fallback that keeps a cross-function
+    # witness from being hidden. ``contract`` given = the operator already scoped.
+    changed = (_changed_contracts(source, surface)
+               if (scope != "full" and not surface.cold) else [])
+    targets: list[str] = []
+    if contract:
+        targets = [contract]
+    elif changed:
+        targets = changed[:5]
+        if len(changed) > 5:
+            notes.append(f"targeted pass capped at 5 of {len(changed)} changed contract(s)")
+        notes.append("targeted pass on changed contract(s): " + ", ".join(targets))
+
+    result = None
+    last = None
+    if targets:
+        for name in targets:
+            try:
+                r = _run(name, use_protocol=False)
+            except Exception as exc:  # a contract that will not model is a gap
+                notes.append(f"targeted pass on {name} raised: {type(exc).__name__}: {exc}")
+                continue
+            last = r
+            notes.append(f"targeted pass on {name}: {r.status}")
+            if str(r.status).upper() in _VIOLATION_STATUSES:
+                result = r
+                break
+
+    if result is None:
+        if contract and last is not None:
+            # The operator scoped the model; the targeted run was the full run.
+            result = last
+        else:
+            # No targeted hit (or no delta): certify the whole model so a change
+            # in one function that breaks an invariant elsewhere is still found.
+            try:
+                result = _run(contract, use_protocol=protocol)
+            except Exception as exc:  # a model that cannot be derived is a gap
+                notes.append(f"pipeline raised: {type(exc).__name__}: {exc}")
+                residual = Residual(
+                    kind="NOT_DERIVABLE",
+                    detail=f"the source pipeline could not run: {exc}"[:200],
+                    next_actions=(NextAction(
+                        action="supply a --contract or a derivable tree",
+                        why="the pipeline could not derive a model for this target",
+                        cost="cheap", rank=1),),
+                )
+                return DeltaAuditResult(
+                    target=source, base_ref=base_ref, delta=surface.to_dict(),
+                    status="BLOCKED", pipeline_status="ERROR", residual=residual,
+                    next_actions=residual.next_actions, seconds=time.time() - started,
+                    notes=notes,
+                )
+            notes.append(f"full-model pass: {result.status}")
 
     payload = result.to_dict()
     residual = residual_for(payload, notes=notes)

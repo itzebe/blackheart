@@ -158,3 +158,36 @@ def test_no_change_is_incomplete_not_a_whole_tree_run():
         r = delta_audit(d, base_ref=head)
         assert r.status == "INCOMPLETE"
         assert r.pipeline_status == "NO_CHANGE"
+
+
+def _changed_vault_repo() -> tuple[tempfile.TemporaryDirectory, str, str]:
+    """A git repo with the vulnerable vault, committed then touched."""
+    d = tempfile.TemporaryDirectory()
+    _git(d.name, "init", "-q")
+    sol = Path(d.name) / "VulnerableVault.sol"
+    sol.write_text(FIXTURE.read_text())
+    _git(d.name, "add", "-A")
+    _git(d.name, "commit", "-q", "-m", "v1")
+    base = _git(d.name, "rev-parse", "HEAD")
+    sol.write_text(FIXTURE.read_text() + "\n// touched\n")
+    return d, d.name, base
+
+
+def test_targeted_pass_certifies_the_changed_contract_first():
+    d, path, base = _changed_vault_repo()
+    try:
+        r = delta_audit(path, base_ref=base, depth=3, time_budget=60.0)
+        assert r.status in ("CERTIFIED_LEAD", "REPRODUCED"), r.status
+        assert any("targeted pass on VulnerableVault" in n for n in r.notes), r.notes
+    finally:
+        d.cleanup()
+
+
+def test_scope_full_skips_the_targeted_pass():
+    d, path, base = _changed_vault_repo()
+    try:
+        r = delta_audit(path, base_ref=base, scope="full", depth=2, time_budget=60.0)
+        assert not any("targeted pass" in n for n in r.notes), r.notes
+        assert any("full-model pass" in n for n in r.notes), r.notes
+    finally:
+        d.cleanup()
