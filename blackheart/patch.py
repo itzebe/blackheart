@@ -495,32 +495,48 @@ def patch_source_text(text: str, operation: str, statement: str,
 
 #: A declaration whose name a control copy must not share with the target.
 _DECLARATION = re.compile(r"\b(contract|interface|library)\s+([A-Za-z_]\w*)")
-_STRING = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
+#: A comment or string literal: prose, never a declaration or a reference.
+_COMMENT_OR_STRING = re.compile(
+    r'//[^\n]*|/\*.*?\*/|"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'', re.S)
+
+
+def _rename_identifier(text: str, name: str, new: str) -> str:
+    """Whole-word rename of ``name`` outside comments and string literals.
+
+    A comment or string that happens to spell the name is prose, not a
+    declaration or a reference: renaming it would corrupt the control (Rubixi's
+    ``// update contract balance`` comment and ``within the contract itself``
+    string are not names to rename), so the rewrite skips both and touches only
+    code.
+    """
+    pattern = re.compile(r"\b" + re.escape(name) + r"\b")
+    out, pos = [], 0
+    for match in _COMMENT_OR_STRING.finditer(text):
+        out.append(pattern.sub(new, text[pos:match.start()]))
+        out.append(match.group(0))
+        pos = match.end()
+    out.append(pattern.sub(new, text[pos:]))
+    return "".join(out)
 
 
 def rename_declarations(text: str, suffix: str = "Control") -> tuple[str, list[str]]:
     """Suffix every contract/interface/library name in a file, and its uses.
 
     A derived control is the target contract with one precondition added, so it
-    carries the target's name and cannot be deployed beside it. The rename is a
-    whole-word rewrite of the declared names; a file that mentions one of those
-    names inside a string literal is refused, because the rewrite could not be
-    proven to leave the string alone.
+    carries the target's name and cannot be deployed beside it. Only the real
+    declarations count: a ``contract X`` inside a comment or a string literal is
+    prose, not a declaration (Rubixi's ``// update contract balance`` comment and
+    ``within the contract itself`` string are not names to rename), so the match
+    runs on the source with comments and strings blanked, and the rewrite skips
+    them too.
     """
-    names = [name for _kind, name in _DECLARATION.findall(text)]
+    stripped = _COMMENT_OR_STRING.sub(" ", text)
+    names = [name for _kind, name in _DECLARATION.findall(stripped)]
     if not names:
         raise ValueError("the file declares no contract to rename")
-    literals = _STRING.findall(text)
-    clash = [name for name in names
-             if any(re.search(r"\b" + re.escape(name) + r"\b", literal)
-                    for literal in literals)]
-    if clash:
-        raise ValueError(
-            "cannot rename safely: " + ", ".join(sorted(set(clash)))
-            + " appears inside a string literal")
     renamed = text
     for name in sorted(set(names), key=len, reverse=True):
-        renamed = re.sub(r"\b" + re.escape(name) + r"\b", name + suffix, renamed)
+        renamed = _rename_identifier(renamed, name, name + suffix)
     return renamed, [name + suffix for name in names]
 
 
@@ -537,7 +553,12 @@ def write_control_tree(source_root: str | Path, relative_path: str,
     root = Path(source_root).resolve()
     out = Path(out_dir)
     try:
-        rel = Path(relative_path).resolve().relative_to(root).as_posix()
+        # ``relative_path`` is recorded relative to the tree it was read from, so
+        # resolve it against the root -- not the process cwd -- before making it
+        # relative again. A nested target (Rubixi at
+        # ``wrong_constructor_name/Rubixi_source_code/Rubixi.sol``) otherwise fell
+        # back to its basename and never matched the tree.
+        rel = (root / relative_path).resolve().relative_to(root).as_posix()
     except (OSError, ValueError):
         rel = Path(relative_path).name
     control_text = patched_text
