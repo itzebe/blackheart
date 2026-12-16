@@ -3175,3 +3175,61 @@ contract Pool {
     assert "_scale" not in target._no_effect
     dirty = target._helpers["_scale__uint256_uint256_bool"]
     assert dirty.modelled and any(e.kind == "assign" for e in dirty.effects)
+def test_a_proxy_upgrade_slot_is_a_trust_root():
+    """An unguarded ``upgrade()`` chooses the code every later call runs.
+
+    The slot is a state variable written through ``assembly { sstore(...) }`` and
+    read by the delegating fallback, so the model now sees both halves: the write
+    is a state effect and the slot is a trust root. Before, the assembly refused
+    the operation and the proxy's upgrade path was invisible.
+    """
+    from blackheart.assurance.certify import CertifyConfig, certify
+
+    vulnerable = """
+    pragma solidity 0.8.20;
+    contract Proxy {
+        address public implementation;
+        address public admin;
+        function upgrade(address next) external {
+            assembly { sstore(implementation.slot, next) }
+        }
+        fallback() external payable {
+            assembly {
+                calldatacopy(0, 0, calldatasize())
+                let r := delegatecall(gas(), sload(implementation.slot), 0, 0, 0, 0)
+                returndatacopy(0, 0, returndatasize())
+                switch r case 0 { revert(0, 0) } default { return(0, returndatasize()) }
+            }
+        }
+    }
+    """
+    guarded = vulnerable.replace(
+        "function upgrade(address next) external {\n            assembly",
+        "function upgrade(address next) external {\n"
+        "            require(msg.sender == admin);\n            assembly")
+    assert guarded != vulnerable, "the control must differ from the target"
+
+    target, _report = synthesize(scan_source(vulnerable, "Proxy.sol")[0])
+    assert "authorization:implementation" in [i.inv_id for i in target.invariants()]
+    result = certify(target, CertifyConfig(max_depth=3))
+    assert result.broke
+    assert any(v.get("invariant_id") == "authorization:implementation"
+               for v in result.violations)
+
+    control, _report = synthesize(scan_source(guarded, "Proxy.sol")[0])
+    assert not certify(control, CertifyConfig(max_depth=3)).broke
+
+
+def test_a_slot_the_contract_never_delegates_to_is_not_a_trust_root():
+    """A plugin registry anyone may extend is not a proxy."""
+    registry = """
+    pragma solidity 0.8.20;
+    contract Registry {
+        address public implementation;
+        function register(address impl) external {
+            implementation = impl;
+        }
+    }
+    """
+    target, _report = synthesize(scan_source(registry, "Registry.sol")[0])
+    assert "authorization:implementation" not in [i.inv_id for i in target.invariants()]

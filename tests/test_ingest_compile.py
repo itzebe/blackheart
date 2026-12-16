@@ -376,3 +376,154 @@ def test_a_tree_is_given_a_compiler_its_own_pragma_accepts(tmp_path):
     assert version, out.stdout + out.stderr
     assert version.group(1, 2) == ("0", "8"), version.group(0)
     assert find_solc()
+
+
+def test_a_vendored_tree_compiles_with_the_remappings_beside_its_config(tmp_path, monkeypatch):
+    """A project declares remappings beside its config, often above the tree.
+
+    A vendored Foundry project keeps ``remappings.txt`` at its root while the
+    contracts live in ``src/``. Compiling ``src/`` with no remappings leaves every
+    ``@oz/`` import unresolved, and the whole tree silently falls back to the
+    lexer -- which is what happened to the Twyne Aave wrapper (63 items).
+    """
+    import blackheart.ingest.compile as compile_module
+    from blackheart.toolchain.enforce import self_test_record
+
+    project = tmp_path / "vendor"
+    (project / "lib" / "oz" / "src").mkdir(parents=True)
+    (project / "lib" / "oz" / "src" / "T.sol").write_text(
+        "pragma solidity 0.8.20; contract T { uint256 public x; }", encoding="utf-8")
+    (project / "remappings.txt").write_text("@oz/=lib/oz/\n", encoding="utf-8")
+    (project / "src").mkdir()
+    (project / "src" / "A.sol").write_text(
+        'pragma solidity 0.8.20;\nimport "@oz/src/T.sol";\ncontract A is T {}\n',
+        encoding="utf-8")
+
+    captured: dict[str, object] = {}
+
+    def fake_compile(sources, compiler, **kwargs):
+        captured["sources"] = dict(sources)
+        captured.update(kwargs)
+        from blackheart.ingest.compile import CompileOutcome
+        return CompileOutcome("solc", "OK", artifacts={}, reason="fake")
+
+    monkeypatch.setattr(compile_module, "find_compiler", lambda: ("solc", "/fake/solc"))
+    monkeypatch.setattr(compile_module, "compile_standard_json", fake_compile)
+
+    outcome = compile_module.compile_project(
+        project / "src", compatibility=self_test_record(),
+        target_component="vendor", repository="blackheart")
+    assert outcome.status == "INCOMPLETE"  # no artifacts from the fake: fail closed
+    # The remapping is keyed the way the source map is keyed -- relative to the
+    # project root -- so solc resolves ``@oz/src/T.sol`` from the input itself.
+    remappings = captured["remappings"]
+    assert "@oz/=lib/oz/" in remappings, remappings
+    # The imported library is in the map, not left to the filesystem: standard
+    # JSON does not read an arbitrary path, which is what made this a fallback.
+    assert "lib/oz/src/T.sol" in captured["sources"], captured["sources"]
+    assert captured["entry_files"] == ["src/A.sol"], captured["entry_files"]
+    allowed = [Path(str(p)).resolve() for p in captured["allow_paths"]]
+    lib_oz = (project / "lib" / "oz").resolve()
+    assert any(lib_oz == a or lib_oz.is_relative_to(a) for a in allowed), \
+        captured["allow_paths"]
+
+
+# --------------------------------------------------------------------------- #
+# A vendored tree under its own project: the pin and the ``lib/`` sources
+# --------------------------------------------------------------------------- #
+
+VENDORED_MAIN = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {IVault} from "my-protocol/interfaces/IVault.sol";
+
+contract Wrapper {
+    IVault public immutable vault;
+    mapping(address => uint256) public shares;
+
+    constructor(address v) { vault = IVault(v); }
+
+    function deposit(uint256 amount) external {
+        vault.pull(msg.sender, amount);
+        shares[msg.sender] += amount;
+    }
+
+    function withdraw(uint256 amount) external {
+        require(shares[msg.sender] >= amount, "no claim");
+        shares[msg.sender] -= amount;
+        vault.push(msg.sender, amount);
+    }
+}
+"""
+
+VENDORED_LIB = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+interface IVault {
+    function pull(address from, uint256 amount) external;
+    function push(address to, uint256 amount) external;
+}
+"""
+
+
+def _vendored_tree(tmp_path, pin: str = "0.8.20"):
+    """A ``src/`` that imports ``lib/`` through the project's own remapping."""
+    project = tmp_path / "vendor"
+    (project / "src").mkdir(parents=True)
+    (project / "lib" / "my-protocol" / "interfaces").mkdir(parents=True)
+    (project / "src" / "Wrapper.sol").write_text(VENDORED_MAIN, encoding="utf-8")
+    (project / "lib" / "my-protocol" / "interfaces" / "IVault.sol").write_text(
+        VENDORED_LIB, encoding="utf-8")
+    (project / "remappings.txt").write_text(
+        "my-protocol/=lib/my-protocol/\n", encoding="utf-8")
+    (project / "foundry.toml").write_text(
+        f'[profile.default]\nsrc = "src"\nlibs = ["lib"]\nsolc = "{pin}"\n',
+        encoding="utf-8")
+    return project
+
+
+def test_a_foundry_toml_pin_is_read_as_the_declared_compiler(tmp_path):
+    """The dominant framework's pin is the most authoritative declaration."""
+    from blackheart.ingest.solc import discover_declared_compiler
+
+    project = _vendored_tree(tmp_path, pin="0.8.28")
+    assert discover_declared_compiler(project / "src") == "0.8.28"
+    assert discover_declared_compiler(project) == "0.8.28"
+    # A pin in a named profile is still better than ignoring the file.
+    (project / "foundry.toml").write_text(
+        '[profile.default]\nsrc = "src"\n\n[profile.mainnet]\nsolc = "0.8.21"\n',
+        encoding="utf-8")
+    assert discover_declared_compiler(project / "src") == "0.8.21"
+
+
+def test_a_vendored_subtree_compiles_its_lib_imports_from_the_project(tmp_path):
+    """A ``src/`` under its own project imports ``lib/``; the compile must see it.
+
+    Without the project-wide source map the import is a ParserError and the
+    whole tree falls back to the lexer, which reads as coverage loss.
+    """
+    project = _vendored_tree(tmp_path, pin="0.8.20")
+    outcome = compile_project(project / "src", compatibility=self_test_record(),
+                              target_component="*", repository="blackheart")
+    if outcome.status == "BLOCKED" and "no Solidity compiler" in outcome.reason:
+        pytest.skip("no solc on this host")
+    assert outcome.status == "OK", outcome.reason
+    assert outcome.artifacts["Wrapper"].ast, "no source-unit AST"
+    assert "IVault" in outcome.artifacts, "the imported library was not compiled"
+
+
+def test_the_relative_remapping_matches_the_source_keys(tmp_path):
+    """A remapping target must be keyed the way the source map is keyed."""
+    from blackheart.ingest.compile import _project_root, _relative_remappings
+    from blackheart.ingest.solc import discover_compile_inputs
+
+    project = _vendored_tree(tmp_path, pin="0.8.20")
+    root = _project_root(project / "src")
+    assert root == project.resolve()
+    _include, remappings, _libs = discover_compile_inputs(project / "src")
+    relative = _relative_remappings(remappings, root)
+    assert "my-protocol/=lib/my-protocol/" in relative, relative
+    assert all(not target.startswith("/") for target in
+               (r.split("=", 1)[1] for r in relative))

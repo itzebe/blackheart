@@ -138,6 +138,29 @@ INCIDENTS: tuple[Incident, ...] = (
         "the stake pool's own accounting is fixed; a rate from an external "
         "oracle needs its own reading",
     ),
+    Incident(
+        "hylo-valuation-2025", "Hylo (the financial model, not the code)", 2025,
+        "accounting-manipulation", "historical",
+        "the protocol paid for hyloSOL at one exchange rate and valued it on its "
+        "books at another; neither rate was stale and no external price had to "
+        "move, so the difference came out of the Earn Pool depositors on every "
+        "round trip",
+        "valuation-inconsistency", "valuation-inconsistency-guarded",
+        "dual-valuation-loop", "",
+        "the model fixes the pool's own accounting; a protocol that values "
+        "through an external oracle needs its own reading of that oracle",
+    ),
+    Incident(
+        "omnipair-feedback-2026", "Omnipair", 2026, "oracle-manipulation",
+        "historical",
+        "liquidations execute into the pool whose reserves price swaps, so the "
+        "mechanism moves the price it settles at and can liquidate a position the "
+        "external price never made unsafe",
+        "mechanism-feedback", "mechanism-feedback-guarded",
+        "liquidation-feedback", "",
+        "one pool and one borrower; a venue with several pools, a TWAP or an "
+        "external auction needs its own reading",
+    ),
 
     # -- accounting and share pricing --------------------------------------- #
     Incident(

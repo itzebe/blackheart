@@ -885,13 +885,14 @@ def test_a_constants_module_is_merged_so_the_ast_model_can_resolve_it():
     assert "bump" in report.modelled_ops
 
 
-def test_surface_choice_prefers_the_model_that_models_more_operations():
-    """A gap count alone is not a fair comparison between the two surfaces.
+def test_surface_choice_prefers_the_model_that_covers_more_of_the_contract():
+    """Neither raw count decides: the share of the contract inside the model does.
 
     They disagree about what a gap is: an AST that resolves an in-tree callee
-    reports a statement gap where the lexer reports an external edge. Only
-    modelled operations are searchable, so that is what decides first; the
-    tighter ledger breaks a tie and an exact tie keeps the compiled surface.
+    reports a statement gap where the lexer reports an external edge. A front
+    that models more operations while leaving more reachable items unread is the
+    less complete model, so ``modelled / (modelled + gaps)`` decides and an exact
+    tie keeps the compiled surface.
     """
     from types import SimpleNamespace
 
@@ -906,3 +907,76 @@ def test_surface_choice_prefers_the_model_that_models_more_operations():
     assert _surface_preference(report(5), cov(17), report(3), cov(12)) == "ast"
     assert _surface_preference(report(3), cov(9), report(3), cov(4)) == "lexer"
     assert _surface_preference(report(3), cov(4), report(3), cov(4)) == "ast"
+    # Measured on the vendored Twyne Aave wrapper: the lexer modelled 48
+    # operations with 11 gaps, the AST 43 with 3. Volume alone picked the
+    # lexer, which left the wider blind spot in the model.
+    assert _surface_preference(report(43), cov(3), report(48), cov(11)) == "ast"
+
+
+def _stage(result, name):
+    return next((s for s in result.stages if s.stage == name), None)
+
+
+def test_a_proven_patch_is_rendered_into_the_poc_control(tmp_path):
+    """One command: derive the control, render it, and let it reject the witness.
+
+    Without a twin in the tree the PoC has no control, so the reproduction is
+    unverified. ``--patch`` proves the witness is specific to a missing
+    precondition; ``--derive-control`` turns that proof into the twin, so the
+    chain closes in one command instead of a second, hand-supplied tree.
+    """
+    result = run_source_pipeline(PipelineConfig(
+        source_path="tests/fixtures/solvency",
+        contract_name="VulnerableBank",
+        patch=True, derive_control=True, auto_control=False, run_poc=False,
+        max_depth=4, certify_max_sequences=1_000_000,
+        write_finding=False, evidence_root=str(tmp_path / "evidence")))
+
+    assert result.patch and result.patch["status"] == "PROVEN", result.patch
+    derived = _stage(result, "control-derived")
+    assert derived is not None and derived.status == "RENDERED", derived
+    assert derived.detail["contract"] == "VulnerableBank", derived.detail
+    assert derived.detail["control_contract"] == "VulnerableBankControl", \
+        derived.detail
+    assert derived.detail["statement"].startswith("balanceOf[msg.sender] = 0"), \
+        derived.detail
+    control = _stage(result, "control")
+    assert control is not None and control.status == "DERIVED", control
+    assert "VulnerableBankControl" in control.summary, control.summary
+
+
+def test_a_discovered_twin_is_preferred_to_a_derived_one(tmp_path):
+    """A real second implementation is a stronger control than a patched copy."""
+    result = run_source_pipeline(PipelineConfig(
+        source_path="tests/fixtures/solvency",
+        contract_name="VulnerableBank",
+        patch=True, derive_control=True, auto_control=True, run_poc=False,
+        max_depth=4, certify_max_sequences=1_000_000,
+        write_finding=False, evidence_root=str(tmp_path / "evidence")))
+
+    derived = _stage(result, "control-derived")
+    assert derived is not None and derived.status == "SKIPPED", derived
+    assert "SafeBank" in derived.summary, derived.summary
+    control = _stage(result, "control")
+    assert control is not None and "SafeBank" in control.summary, control.summary
+
+
+def test_no_control_is_derived_when_the_patch_is_not_proven(tmp_path):
+    """A patch nobody proved is not a control, so nothing is rendered."""
+    path = tmp_path / "Guarded.sol"
+    path.write_text(
+        "contract OnlyGuarded {\n"
+        "    mapping(address => uint256) public balanceOf;\n"
+        "    uint256 public totalSupply;\n"
+        "    function deposit(uint256 amount) external {\n"
+        "        balanceOf[msg.sender] += amount;\n"
+        "        totalSupply += amount;\n"
+        "    }\n"
+        "}\n", encoding="utf-8")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path), contract_name="OnlyGuarded",
+        patch=True, derive_control=True, auto_control=False, run_poc=False,
+        max_depth=3, write_finding=False,
+        evidence_root=str(tmp_path / "evidence")))
+
+    assert _stage(result, "control-derived") is None, [s.stage for s in result.stages]

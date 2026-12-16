@@ -265,3 +265,60 @@ def test_an_array_ledger_witness_runs_and_the_control_rejects(tmp_path, forge):
     assert "test_certificate_witness" in result.poc.get("output", ""), data
     assert result.verification["independence"] == "INDEPENDENT_ENGINE", data
     assert result.verification["checks"]["control_integrity"]["passed"] is True
+
+
+SHARE_VAULTS = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+// The ERC4626 inflation shape: an asset total seeded far above the share
+// supply, so a 1-wei deposit rounds to zero shares and keeps the assets.
+contract ShareVault {
+    mapping(address => uint256) public shares;
+    uint256 public totalShares;
+    uint256 public totalAssets = 1000;
+
+    function deposit(uint256 assets) external {
+        uint256 s = totalShares == 0 ? assets : assets * totalShares / totalAssets;
+        shares[msg.sender] += s;
+        totalShares += s;
+        totalAssets += assets;
+    }
+}
+
+contract ShareVaultGuarded {
+    mapping(address => uint256) public shares;
+    uint256 public totalShares;
+    uint256 public totalAssets = 1000;
+
+    function deposit(uint256 assets) external {
+        uint256 s = totalShares == 0 ? assets : assets * totalShares / totalAssets;
+        require(s > 0, "zero shares");
+        shares[msg.sender] += s;
+        totalShares += s;
+        totalAssets += assets;
+    }
+}
+"""
+
+
+def test_a_round_trip_witness_runs_and_the_guarded_twin_rejects_it(forge):
+    """The share-issuance class reaches a real forge run, control included."""
+    steps = [
+        AttackStep(index=0, actor="attacker", action="deposit",
+                   params={"assets": 1}, target_contract="ShareVault"),
+        AttackStep(index=1, actor="attacker", action="deposit",
+                   params={"assets": 1}, target_contract="ShareVault"),
+    ]
+    candidate = render_source_poc(
+        {"Vault.sol": SHARE_VAULTS}, "ShareVault", "Vault.sol", steps,
+        "round-trip:share-issuance", control_name="ShareVaultGuarded")
+    assert candidate.rendered, candidate.to_dict()
+    assert candidate.control_test_name == "test_control_rejects"
+    outcome = execute_source_poc(
+        candidate, compatibility=self_test_record(),
+        target_component="ShareVault", repository="blackheart", timeout=600)
+    assert outcome.status == "PASS", outcome.as_dict()
+    # The control runs in the same file and must reject the witness.
+    assert outcome.control is not None, outcome.as_dict()
+    assert outcome.control.status == "FAIL", outcome.control.as_dict()

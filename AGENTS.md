@@ -1781,8 +1781,9 @@ close. Register: `docs/ROAD_TO_9.md`.
   otherwise read as a dust gain). A source model that is
   incomplete (`model_coverage.complete` false) can never return `NO_DIVERGENCE` --
   it is `INCOMPLETE`, because an unmodelled body is a silent no-op.
-  Measured on the 160 differential pairs: 2 vulnerable models (`rounding-precision`,
-  `threshold-signing`) produce a transfer-shaped lead, **0 guarded twins** do.
+  Measured on the 165 differential pairs: 3 vulnerable models (`rounding-precision`,
+  `threshold-signing`, `valuation-inconsistency`) produce a transfer-shaped lead,
+  **0 guarded twins** do.
   Measured on the live Inverse Finance sDOLA and sINV vaults on a mainnet fork
   (block 26622158): deposit/redeem split-additivity and two-actor commutativity
   are `NO_DIVERGENCE`; a deposit->redeem round trip gains ~1e-9 while time
@@ -2036,14 +2037,36 @@ close. Register: `docs/ROAD_TO_9.md`.
 - **The control is derived when it can be.** `blackheart patch`
   (`blackheart/patch.py`) manufactures the guarded twin a certificate implies:
   for an `authorization:<slot>` witness, the operation that wrote the slot must
-  require `msg.sender == <slot>`. `PROVEN` needs four facts -- the target still
+  require `msg.sender == <slot>`; for a `solvency:<liability>-<asset>` or
+  `ether:solvency:<liability>` witness, the operation that pays without
+  reducing the claim gets the write it was missing, `<liability>[msg.sender] = 0`,
+  inserted in front of its first external call -- not in front of the operation,
+  because a debit before `amount` is read leaves the payout with nothing to send
+  and looks exactly like a fix. `PROVEN` needs four facts -- the target still
   violates, the patched copy rejects the same witness, the guard evaluates false
-  for the witness actor and true for the slot's holder, and the patched
-  operation still completes for that holder -- because the executor fails closed
-  on a guard it cannot read, which the differential alone cannot tell apart from
-  a fix. Every other violation is `NOT_APPLICABLE` with its reason: a missing
-  debit is a code change, not a precondition. A model patch is never a source
-  diff and never a finding. Acceptance bar: `tests/test_patch.py`; see
+  for the witness actor and true for the slot's holder (or, for a debit, the
+  operation does not already write the liability and still completes for the
+  actor), and the patched operation still completes -- because the executor fails
+  closed on a guard it cannot read, which the differential alone cannot tell
+  apart from a fix. Every other violation is `NOT_APPLICABLE` with its reason: a
+  conservation violation implies no missing write, and a wrong rounding is a code
+  change no guard expresses. Measured: `PROVEN` on `tests/fixtures/solvency`
+  (`VulnerableBank.withdraw`, the composed
+  `VulnerableBank:solvency:balanceOf-SolvencyToken` witness) through
+  `blackheart patch --source ... --contract VulnerableBank --depth 4`; a composed
+  target needs `--max-sequences`, and a truncated search says so instead of
+  reading as "no witness". The patch is **rendered into the target's own
+  source** (`patch --write-control DIR`): the model's condition is inserted at
+  the top of the operation's body, every declaration in the copy is suffixed
+  `Control` so it deploys beside the target, and the tree is written with only
+  that file changed. `pipeline --patch --derive-control --poc` closes the whole
+  chain in **one command** with no tree supplied by hand -- derive, render,
+  record the copy as the control (`control DERIVED`), run both tests (`poc PASS`,
+  `poc-control FAIL`) -- and it fires only on `PROVEN`, while a guarded twin
+  already in the tree is still preferred (`control-derived SKIPPED` names it).
+  A model patch is never a source diff and never a finding. Acceptance bars:
+  `tests/test_patch.py`, `tests/test_pipeline_source.py` (the one-command chain,
+  the discovered twin winning, and no derivation from an unproven patch); see
   `docs/PATCH.md`.
 - **The pursuit** (`blackheart/pursuit.py`, `blackheart pursue`) is the loop that
   refuses a terminal negative. Its only statuses are `REPRODUCED`,
@@ -2083,6 +2106,75 @@ silently reporting zero artifacts. It also reads the solc standard JSON
   `evm.bytecode.object`/`evm.deployedBytecode.object` that `forge build
   --json --ast` actually emits — the missing shape made every `deployment
   bind` a `RECOMPILE_FAILED`.
+
+## The financial model is part of the attack surface
+
+A contract can do exactly what its author specified and still hand an ordinary
+participant more than they are entitled to, because the **arithmetic** is the
+defect. Two recent incidents are the shape: Hylo (December 2025) paid for
+`hyloSOL` at one exchange rate and valued it on its books at another, so a
+round trip returned ~13% more than it brought and the Earn Pool depositors
+covered it; Omnipair (2026) executes liquidations into the pool whose reserves
+price swaps, so the mechanism moves the price it settles at and can liquidate a
+position the external price never made unsafe. Neither needs a missing guard, a
+stale price or a market move.
+
+The rule is `doctrine.FINANCIAL_MODEL_DOCTRINE` (rendered in `blackheart
+doctrine` and in every role prompt, with `FINANCIAL_MODEL_SHAPES`); the skill is
+`skills/financial-model/`; the doc is `docs/FINANCIAL_MODEL.md`. `blackheart
+financial classes|detect|stress` names the class, finds the shape in real source
+(a lead, never a finding) and prices a declared model **with the market price
+held constant** — extraction, who absorbs it, and that no market movement is
+required. A model missing a number is `INCOMPLETE`, never assumed.
+
+Two executable pairs carry it (`blackheart/financial/targets.py`, registered in
+`invariants.registry`, mapped in `invariants/coverage.py`, named by the
+`dual-valuation-loop` / `liquidation-feedback` primitives and the
+`hylo-valuation-2025` / `omnipair-feedback-2026` incident entries):
+
+- `valuation-inconsistency` / `-guarded` — one asset valued two ways; the round
+  trip `deposit(10_000) -> withdraw(10_000)` breaks `single-valuation`,
+  `share-price-never-falls` and `no-unpriced-extraction` (the stress calculator
+  prices the same model at 1,494 bps, 14.9%, on 100k of capital for 0.87 paid
+  against 1.00 booked); the twin uses one rate and holds.
+- `mechanism-feedback` / `-guarded` — a liquidation that trades in the pricing
+  pool; `sell(30_000) -> liquidate()` moves the pool price 1.000 -> 0.496 while
+  the external price stays 1.000 and breaks
+  `liquidation-does-not-move-the-price`, `solvent-position-not-liquidated` and
+  `mechanism-does-not-create-the-condition` (the stress calculator prices it at
+  5,499.46 extracted: the position is worth 7,100.59 at the pool's price and
+  12,000.00 at the external one, and the liquidation realises 6,500.54 for
+  collateral worth 12,000.00); the twin values and sells at the external price
+  and holds.
+
+Both break under random search and under the bounded-exhaustive certifier at
+depth 3, with the guarded twin clean, and `financial detect` produces **0** leads
+across the repository's own 30-file harness corpus — the canonical ERC-4626
+inverse pair (`convertToShares` credited, `convertToAssets` paid) is one
+valuation, not two, and is the regression that turned a false lead on the guarded
+twin into a test. A model defect is still a lead: it becomes
+a finding through the same reproduction, evidence, independent verification and
+policy gate as any other, and whether it is "mechanical arbitrage" or "market
+manipulation" is not the engine's call. Acceptance bar:
+`tests/test_financial_model.py`.
+
+## A delegation slot is a trust root, and `sstore` writes the variable it names
+
+An `assembly { sstore(implementation.slot, next) }` is a state write, not a
+blank wall: `synthesize` models it when the slot is a **named** state variable
+(a literal slot, or a block that also holds a `call`, still refuses), which is
+how every proxy stores its implementation. A contract that *delegates* through a
+slot it also writes (`implementation.delegatecall(...)`,
+`delegatecall(gas(), sload(implementation.slot), ...)`) derives
+`authorization:<slot>` as a second trust root, expected to hold the value the
+reset state carries, so an **unguarded proxy `upgrade()` is `CERTIFIED` critical
+with the guarded twin clean** and a plugin registry that never delegates through
+the slot it writes derives nothing. A vendored tree's `src/` also compiles with
+the project's own remappings when its config sits *above* it (the Twyne Aave
+wrapper's `vendor/remappings.txt`), and a solc run that produces no artifact now
+returns `INCOMPLETE` instead of raising `UnboundLocalError`. Acceptance bars:
+`tests/test_model_failclosed.py`, `tests/test_synthesize.py`,
+`tests/test_ingest_compile.py`.
 
 ## Three lessons, applied
 
@@ -2322,7 +2414,17 @@ takes a positive amount but leaves the supply unchanged -- the ERC4626 inflation
 shares and keeps the assets. The guard that closes it is `require(shares > 0)`.
 Measured on `tests/fixtures/share_issuance`: the vulnerable twin CERTIFIES
 `round-trip:share-issuance: 2 step(s)` (attacker +1), the guarded twin is
-NO_VIOLATION, on both the lexer and the AST front. A plain token (`mint` raises
+NO_VIOLATION, on both the lexer and the AST front. The class reaches a **real
+forge run**: `pocgen` renders `round-trip:share-issuance` as "the supply grew by
+fewer shares than the witness has positive-amount deposits" (the observable
+equivalent of "a deposit issued 0 shares"), reads the supply through the
+contract's own public getter, and refuses a witness with no positive deposit or a
+contract with no getter as `INCOMPLETE`. The single-contract path renders an
+explicitly supplied twin as `test_control_rejects` (a twin in another file is
+imported from its own path), so `pipeline --source --control-source --poc` on the
+fixture reports `poc PASS` and `poc-control FAIL`: the witness runs on the
+vulnerable vault and the guarded twin rejects it. Acceptance bars:
+`tests/test_pocgen.py`, `tests/test_poc_live.py` (live). A plain token (`mint` raises
 supply) is deliberately **excluded** -- that is the authorization model job, and
 deriving here diluted the guided search on every token in a protocol (the
 regression is pinned by `test_the_portfolio_fallback_finds_a_witness_...`).

@@ -595,3 +595,95 @@ def test_the_solvency_assertion_covers_the_actors_the_witness_used():
     assert candidate.rendered, candidate.reason
     assert ("bank.balanceOf(attacker) + bank.balanceOf(victim)"
             in candidate.solidity), candidate.solidity
+
+
+# --------------------------------------------------------------------------- #
+# round-trip:share-issuance
+# --------------------------------------------------------------------------- #
+
+SHARE_VAULT = """
+contract ShareVault {
+    mapping(address => uint256) public shares;
+    uint256 public totalShares;
+    uint256 public totalAssets = 1000;
+    function deposit(uint256 assets) external {
+        uint256 s = totalShares == 0 ? assets : assets * totalShares / totalAssets;
+        shares[msg.sender] += s;
+        totalShares += s;
+        totalAssets += assets;
+    }
+}
+"""
+
+SHARE_VAULT_GUARDED = """
+contract ShareVaultGuarded {
+    mapping(address => uint256) public shares;
+    uint256 public totalShares;
+    uint256 public totalAssets = 1000;
+    function deposit(uint256 assets) external {
+        uint256 s = totalShares == 0 ? assets : assets * totalShares / totalAssets;
+        require(s > 0, "zero shares");
+        shares[msg.sender] += s;
+        totalShares += s;
+        totalAssets += assets;
+    }
+}
+"""
+
+
+def test_a_round_trip_witness_asserts_every_deposit_issued_shares():
+    steps = [AttackStep(index=0, actor="attacker", action="deposit",
+                        params={"assets": 1}, target_contract="ShareVault")]
+    candidate = render_source_poc({"Vault.sol": SHARE_VAULT}, "ShareVault",
+                                  "Vault.sol", steps, "round-trip:share-issuance")
+    assert candidate.rendered, candidate.to_dict()
+    # The supply is snapshotted before the witness and compared after, because a
+    # rendered test can only observe the two ends.
+    assert "uint256 supplyBefore = target.totalShares();" in candidate.solidity
+    assert ("require(target.totalShares() < supplyBefore + 1, "
+            "\"invariant held: every deposit issued shares\");") in candidate.solidity
+
+
+def test_a_round_trip_twin_in_another_file_is_imported_separately():
+    steps = [AttackStep(index=0, actor="attacker", action="deposit",
+                        params={"assets": 1}, target_contract="ShareVault")]
+    candidate = render_source_poc(
+        {"Vault.sol": SHARE_VAULT, "Twin.sol": SHARE_VAULT_GUARDED},
+        "ShareVault", "Vault.sol", steps, "round-trip:share-issuance",
+        control_name="ShareVaultGuarded")
+    assert candidate.rendered, candidate.to_dict()
+    # Importing the twin from the target's own file would not compile.
+    assert 'import { ShareVaultGuarded } from "../src/Twin.sol";' in candidate.solidity
+    assert "function test_control_rejects() public {" in candidate.solidity
+    assert "control.totalShares()" in candidate.solidity
+
+
+def test_a_round_trip_witness_with_no_positive_deposit_is_incomplete():
+    steps = [AttackStep(index=0, actor="attacker", action="deposit",
+                        params={"assets": 0}, target_contract="ShareVault")]
+    candidate = render_source_poc({"Vault.sol": SHARE_VAULT}, "ShareVault",
+                                  "Vault.sol", steps, "round-trip:share-issuance")
+    assert candidate.status == "INCOMPLETE"
+    assert "prove nothing" in candidate.reason
+
+
+def test_a_round_trip_contract_with_no_supply_getter_is_incomplete():
+    source = """
+contract NoSupply {
+    uint256 private supply;
+    function deposit(uint256 assets) external { supply += assets; }
+}
+"""
+    steps = [AttackStep(index=0, actor="attacker", action="deposit",
+                        params={"assets": 1}, target_contract="NoSupply")]
+    candidate = render_source_poc({"Vault.sol": source}, "NoSupply", "Vault.sol",
+                                  steps, "round-trip:share-issuance")
+    assert candidate.status == "INCOMPLETE"
+    assert "no public getter" in candidate.reason
+
+
+def test_another_round_trip_kind_is_refused_rather_than_guessed():
+    candidate = render_source_poc({"Vault.sol": SHARE_VAULT}, "ShareVault",
+                                  "Vault.sol", STEPS, "round-trip:burn-redeem")
+    assert candidate.status == "UNSUPPORTED"
+    assert "only share-issuance is rendered" in candidate.reason

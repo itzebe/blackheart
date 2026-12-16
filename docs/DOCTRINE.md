@@ -284,6 +284,15 @@ No investigation can be marked complete until:
 - vulnerability hypotheses have been independently assessed
 - coverage gaps and untested components are disclosed
 
+## The financial model is part of the attack surface
+
+The financial model is part of the attack surface. Before asking whether the code has a defect, ask whether the model it implements can be arbitraged: does the protocol value the same asset two ways (pay at one rate, book at another), does a mechanism trade in the pool whose reserves price the asset (a liquidation that moves the price it settles at), does a payout depend on a number the recipient can move? A correct implementation of an inconsistent model is still an exploit: no guard is missing, no line is wrong, and every round trip returns more than it brought while the external price never moves. Hold the market price constant and quantify the extraction -- who gains, who absorbs it, and how many loops it survives -- before reading the code for a bug. A model defect is still only a lead: it becomes a finding through the same reproduction, evidence and policy gate as any other, and whether it is mechanical arbitrage or market manipulation does not change whether the loss is real.
+
+- **valuation-inconsistency** -- the same asset is valued two ways: one rate credits a claim, another pays it out, so a round trip returns more than it brought (Hylo, December 2025)
+- **mechanism-feedback** -- a mechanism trades in the pool whose reserves price the asset, so it moves the price it settles at and can liquidate a position the external price never made unsafe (Omnipair, 2026)
+
+`blackheart financial classes|detect|stress` names the class, finds the shape in source, and prices a declared model with the market price held constant; the executable pairs live in `blackheart/financial/targets.py`.
+
 ## Validation and verdicts
 
 A suspicion is a confirmed vulnerability only when all of these hold:

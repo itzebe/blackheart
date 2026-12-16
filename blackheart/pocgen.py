@@ -39,6 +39,8 @@ _AUTHORIZATION = re.compile(r"^authorization:([A-Za-z_]\w*)$")
 _SOLVENCY = re.compile(r"^solvency:([A-Za-z_]\w*)-([A-Za-z_]\w*)$")
 _ETHER_SOLVENCY = re.compile(r"^ether:solvency:([A-Za-z_]\w*)$")
 _BOUNDED = re.compile(r"^bounded:([A-Za-z_]\w*)-(\d+)$")
+#: ``round-trip:<kind>`` -- a deposit must change the value it should change.
+_ROUND_TRIP = re.compile(r"^round-trip:([A-Za-z_][\w-]*)$")
 
 
 @dataclass
@@ -169,6 +171,56 @@ def ether_claim_shape(files: dict[str, str], contract: str,
             return "unknown", "", ()
         return "array", claim[0], fields
     return "unknown", "", ()
+
+
+from .ingest.synthesize import _ISSUING_OP_NAME
+
+#: The share-supply scalars the round-trip invariant is derived over. Kept in
+#: step with ``ingest.synthesize._share_issuance_check``.
+_SHARE_SUPPLY_NAMES: tuple[str, ...] = (
+    "totalsupply", "totalshares", "supply", "total", "totaltokens",
+    "totalbalance", "totals")
+
+
+def share_supply_getter(files: dict[str, str], contract: str) -> str:
+    """The public getter that reads the share supply, or ``""``.
+
+    The round-trip invariant names its *kind*, not its scalar, so the getter is
+    read from the contract's own declarations: a public state variable generates
+    one, and a zero-argument view function of the same name is one. A private
+    scalar with no getter is refused rather than read through a name that would
+    not compile.
+    """
+    from .ingest.solidity import scan_source
+
+    for path, text in files.items():
+        if f"contract {contract}" not in text and f"contract {contract}\n" not in text:
+            continue
+        for surface in scan_source(text, str(path)):
+            if surface.name != contract:
+                continue
+            declared = dict(getattr(surface, "state_types", ()))
+            functions = {func.name: func for func in surface.functions}
+            for candidate in _SHARE_SUPPLY_NAMES:
+                for name in declared:
+                    if name.lower() != candidate:
+                        continue
+                    if _is_public_state(text, name):
+                        return name
+                func = functions.get(candidate) or next(
+                    (f for n, f in functions.items() if n.lower() == candidate), None)
+                if func is not None and not func.params:
+                    return func.name
+    return ""
+
+
+def _is_public_state(text: str, name: str) -> bool:
+    """True when ``name`` is declared ``public`` (so Solidity emits a getter)."""
+    pattern = re.compile(
+        r"\b(?:uint\d*|int\d*|address|bytes\d*|string|bool)\s+"
+        r"(?:immutable\s+)?public\s+(?:immutable\s+)?"
+        + re.escape(name) + r"\s*(?:=[^;]*)?;")
+    return bool(pattern.search(text))
 
 
 def _typed_literal(
@@ -349,6 +401,17 @@ def _poc_sources(files: dict[str, str], *,
     return out
 
 
+def _poc_import_path(source_path: str) -> str:
+    """The path a generated test imports ``source_path`` from (``../src/...``)."""
+    clean = str(source_path).replace("\\", "/").lstrip("/")
+    if clean.startswith("src/"):
+        clean = clean[4:]
+    parts = [part for part in clean.split("/") if part not in ("", ".")]
+    if ".." in parts:
+        parts = [parts[-1]]
+    return "../src/" + "/".join(parts)
+
+
 def render_source_poc(
     files: dict[str, str],
     contract: str,
@@ -375,13 +438,21 @@ def render_source_poc(
     solvency = _SOLVENCY.match(invariant_id)
     ether_solvency = _ETHER_SOLVENCY.match(invariant_id)
     bounded = _BOUNDED.match(invariant_id)
-    if not (conservation or authorization or solvency or ether_solvency or bounded):
+    round_trip = _ROUND_TRIP.match(invariant_id)
+    if not (conservation or authorization or solvency or ether_solvency
+            or bounded or round_trip):
         return PocCandidate(
             "UNSUPPORTED", invariant_id=invariant_id,
             reason="renderable invariants are conservation:<mapping>-<total>, "
                    "authorization:<field>, solvency:<asset>-<liability>, "
-                   "ether:solvency:<mapping> and bounded:<field>-<bound>",
+                   "ether:solvency:<mapping>, bounded:<field>-<bound> and "
+                   "round-trip:share-issuance",
         )
+    if round_trip and round_trip.group(1) != "share-issuance":
+        return PocCandidate(
+            "UNSUPPORTED", invariant_id=invariant_id,
+            reason=f"the round-trip kind {round_trip.group(1)!r} has no renderer; "
+                   "only share-issuance is rendered")
     if not _IDENT.match(contract):
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                             reason=f"contract name {contract!r} is not an identifier")
@@ -513,13 +584,7 @@ def render_source_poc(
         target_line = f"        {contract} target = new {contract}({args});"
     actor_helpers = "\n".join(actor_helper_lines)
 
-    clean_path = contract_path.replace("\\", "/").lstrip("/")
-    if clean_path.startswith("src/"):
-        clean_path = clean_path[4:]
-    parts = [part for part in clean_path.split("/") if part not in ("", ".")]
-    if ".." in parts:
-        parts = [parts[-1]]
-    import_path = "../src/" + "/".join(parts)
+    import_path = _poc_import_path(contract_path)
     proxy_contract = ""
     if proxy:
         proxy_contract = """
@@ -614,17 +679,45 @@ contract BHReentrantActor {
                 "INCOMPLETE", invariant_id=invariant_id,
                 reason=f"the claim ledger {ledger!r} is neither a mapping nor an "
                        "array of structs with exactly one claim-named numeric field")
+    elif round_trip:
+        getter = share_supply_getter(files, contract)
+        if not getter:
+            return PocCandidate(
+                "INCOMPLETE", invariant_id=invariant_id,
+                reason=f"no public getter for the share supply of {contract!r} "
+                       "(a public scalar or a zero-argument view of the same name)")
+        # The model flags *a deposit* that took a positive amount and issued no
+        # shares. The rendered test can only read the supply before and after,
+        # so it asserts the equivalent total: every positive-amount issuing step
+        # must add at least one share. A witness with no such step would satisfy
+        # any weaker form for a reason unrelated to the defect, so it is refused.
+        issuing = sum(1 for step in steps
+                      if _ISSUING_OP_NAME.search(step.action)
+                      and any(isinstance(v, int) and not isinstance(v, bool) and v > 0
+                              for v in step.params.values()))
+        if not issuing:
+            return PocCandidate(
+                "INCOMPLETE", invariant_id=invariant_id,
+                reason="the witness carries no positive-amount deposit, so a "
+                       "deposit that issued no shares would prove nothing")
+        assertion = (f"        require(target.{getter}() < supplyBefore + {issuing}, "
+                     f"\"invariant held: every deposit issued shares\");")
     else:
         field, bound = bounded.groups()
         assertion = (f"        require(target.{field}() > {bound}, "
                      f"\"bound held: field within bound\");")
 
-    snapshot = (f"        address initialOwner = target.{authorization.group(1)}();\n"
-                if authorization else "")
+    snapshot = ""
+    if authorization:
+        snapshot = f"        address initialOwner = target.{authorization.group(1)}();\n"
+    elif round_trip:
+        snapshot = (f"        uint256 supplyBefore = "
+                    f"target.{share_supply_getter(files, contract)}();\n")
 
     control_function = ""
     control_test_name = ""
     control_import = ""
+    control_import_line = ""
     control_sources: tuple[str, ...] = ()
     if control_name and control_name != contract:
         control_reason = ""
@@ -671,7 +764,14 @@ contract BHReentrantActor {
     }}
 """
                     control_test_name = "test_control_rejects"
-                    control_import = f", {control_name}"
+                    # The twin may live in another file: importing it from the
+                    # target's file would not compile.
+                    if _poc_import_path(control_path) == import_path:
+                        control_import = f", {control_name}"
+                    else:
+                        control_import_line = (
+                            f'\nimport {{ {control_name} }} from '
+                            f'"{_poc_import_path(control_path)}";')
                     control_sources = (control_path,)
         if control_reason:
             control_note = "; " + control_reason
@@ -691,7 +791,7 @@ pragma solidity ^0.8.20;
 // Constructor arguments come from the declared surface or from the caller; a
 // case that cannot be completed is INCOMPLETE, not a reproduction.
 
-import {{{contract}{helper_names}}} from "{import_path}";
+import {{{contract}{helper_names}}} from "{import_path}";{control_import_line}
 {proxy_contract}{reentrant_contract}
 
 interface Vm {{
@@ -962,11 +1062,23 @@ def render_protocol_poc(
     solvency = _SOLVENCY.match(assertion_id)
     ether_solvency = _ETHER_SOLVENCY.match(assertion_id)
     bounded = _BOUNDED.match(assertion_id)
-    if ether_solvency:
+    round_trip = _ROUND_TRIP.match(assertion_id)
+    if round_trip and not target_name:
+        # The supply asserted belongs to the contract the witness calls. With one
+        # such contract that is unambiguous; two is a guess, so it is refused.
+        named = {step.target_contract.split(":")[-1] for step in steps
+                 if step.target_contract} & set(contracts)
+        if len(named) != 1:
+            return PocCandidate(
+                "UNSUPPORTED", invariant_id=invariant_id,
+                reason="round-trip names no contract prefix and the witness does "
+                       f"not single one out ({len(named)} candidate(s))")
+        target_name = next(iter(named))
+    if ether_solvency or round_trip:
         if not target_name:
             return PocCandidate(
                 "UNSUPPORTED", invariant_id=invariant_id,
-                reason="ether:solvency needs a contract prefix")
+                reason=f"{assertion_id.split(':')[0]} needs a contract prefix")
         surface = contracts.get(target_name)
         if surface is None:
             return PocCandidate(
