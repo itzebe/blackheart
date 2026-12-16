@@ -45,9 +45,17 @@ POLICY_UNVERIFIED = "BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED"
 #: A prohibition aimed at automation. The negation and the noun must sit close
 #: together in the same sentence, so "an automated market maker" alone never
 #: matches and "automated scanning of the API is prohibited" does.
+#:
+#: "without" is a preposition far more often than it is a prohibition ("notes
+#: without a demonstrated impact ... scanner output ... are not paid" is a
+#: payment rule), so it counts only when it introduces a permission requirement
+#: ("without prior written approval"). Every real ban of that shape also carries
+#: a "do not"/"prohibited"/"not permitted" clause, so nothing is lost.
 _AUTOMATION = re.compile(
-    r"(?:\bno\b|\bnot\b|\bnever\b|\bwithout\b|prohibit\w*|forbid\w*|disallow\w*|"
-    r"\bmust not\b|\bdo not\b|\bdon't\b|\bmay not\b|\bshall not\b)"
+    r"(?:\bno\b|\bnot\b|\bnever\b|prohibit\w*|forbid\w*|disallow\w*|"
+    r"\bmust not\b|\bdo not\b|\bdon't\b|\bmay not\b|\bshall not\b|"
+    r"\bwithout\b(?=[^.\n]{0,40}?\b(?:approval|permission|consent|"
+    r"authorization|authorisation|notice)\b))"
     r"[^.\n]{0,80}?\b(?:automated|automation|scanners?|scanning|fuzz\w*|tools?)\b"
     r"|\b(?:automated|automation|scanners?|scanning)\b[^.\n]{0,60}?"
     r"(?:prohibit\w*|forbid\w*|disallow\w*|not (?:allowed|permitted|authorized))",
