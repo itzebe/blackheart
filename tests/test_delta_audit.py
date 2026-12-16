@@ -17,6 +17,8 @@ import pytest
 
 from blackheart.delta_audit import (
     DeltaAuditResult,
+    DeltaSurface,
+    _attribute_to_delta,
     compute_delta,
     delta_audit,
 )
@@ -101,6 +103,7 @@ def test_delta_audit_reproduces_a_vulnerable_fixture():
     payload = r.to_dict()
     assert "delta" in payload and "pipeline" in payload and "residual" in payload
     assert payload["pipeline"]["status"]  # the pipeline's own verdict travelled
+    assert "delta_hits" in payload
 
 
 def test_a_delta_audit_cannot_report_a_negative():
@@ -116,3 +119,42 @@ def test_the_cli_registers_delta_audit():
     assert out.returncode == 0, out.stderr[-400:]
     assert "blackheart delta-audit" in out.stdout
     assert "--since" in out.stdout and "--source" in out.stdout
+    assert "--require-delta" in out.stdout
+
+
+def test_attribution_flags_a_delta_hit_and_not_an_outside_lead():
+    surf = DeltaSurface(files=("src/Vault.sol",), functions=("deposit",), cold=False)
+    in_delta = _attribute_to_delta(
+        {"leads": [{"function": "deposit", "location": "/r/src/Vault.sol:42"}],
+         "source_trace": []}, surf)
+    assert in_delta["implicated"] and in_delta["leads_in_delta"] == 1
+    assert "Vault.sol" in in_delta["matched_files"]
+
+    outside = _attribute_to_delta(
+        {"leads": [{"function": "withdraw", "location": "/r/src/Other.sol:9"}],
+         "source_trace": []}, surf)
+    assert not outside["implicated"]
+
+    cold = _attribute_to_delta(
+        {"leads": [{"function": "deposit", "location": "/r/src/Vault.sol:42"}],
+         "source_trace": []}, DeltaSurface(cold=True, files=("a.sol",)))
+    assert cold["cold"] and not cold["implicated"]
+
+
+def test_require_delta_refuses_a_cold_run():
+    r = delta_audit(str(FIXTURE), contract="VulnerableVault", require_delta=True)
+    assert r.status == "BLOCKED"
+    assert r.pipeline_status == "NO_DELTA"
+    assert r.residual is not None and r.residual.kind == "NO_DELTA"
+
+
+def test_no_change_is_incomplete_not_a_whole_tree_run():
+    with tempfile.TemporaryDirectory() as d:
+        _git(d, "init", "-q")
+        (Path(d) / "A.sol").write_text("contract A { function f() public {} }\n")
+        _git(d, "add", "-A")
+        _git(d, "commit", "-q", "-m", "v1")
+        head = _git(d, "rev-parse", "HEAD")
+        r = delta_audit(d, base_ref=head)
+        assert r.status == "INCOMPLETE"
+        assert r.pipeline_status == "NO_CHANGE"

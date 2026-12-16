@@ -10747,6 +10747,7 @@ def cmd_delta_audit(args: argparse.Namespace) -> int:
         r = delta_audit(
             args.source,
             base_ref=args.since,
+            require_delta=args.require_delta,
             contract=args.contract,
             control_source=args.control_source,
             control_contract=args.control_contract,
@@ -15893,6 +15894,9 @@ def build_parser() -> argparse.ArgumentParser:
     da.add_argument("--since", default="",
                     help="git ref of the last audited state; the changed files/functions "
                          "are the delta surface (default: cold audit of the whole tree)")
+    da.add_argument("--require-delta", action="store_true",
+                    help="refuse a cold whole-tree run; require a real git delta "
+                         "(exit 2 if there is no --since ref or nothing changed)")
     da.add_argument("--contract", default="", help="a single root contract")
     da.add_argument("--protocol", action="store_true",
                     help="compose every recovered contract into one protocol target")
