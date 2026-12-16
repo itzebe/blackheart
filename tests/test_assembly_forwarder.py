@@ -47,3 +47,22 @@ def test_an_assembly_with_a_stateful_opcode_still_refuses():
     target, report = _model(
         "sstore(0, 1)\nswitch success\ncase 0 { revert(0, 0) }\ndefault { return(0, 0) }")
     assert report.unmodelled_statements  # a literal-slot sstore is not the idiom
+
+
+def test_the_if_eq_forwarder_models_and_resolves_its_caller():
+    # The other spelling (Compound's ``delegateTo``): ``if eq(success, 0) { revert }``
+    # then return the data. Modelling it lets ``return delegateTo(...)`` resolve.
+    src = """contract D {
+      address public implementation;
+      function delegateTo(address callee, bytes memory data) internal returns (bytes memory) {
+        (bool success, bytes memory returnData) = callee.delegatecall(data);
+        assembly { if eq(success, 0) { revert(add(returnData, 0x20), returndatasize()) } }
+        return returnData;
+      }
+      function go(bytes memory data) public returns (bytes memory) {
+        return delegateTo(implementation, data);
+      }
+    }"""
+    target, report = synthesize(scan_source(src, "D.sol")[0])
+    assert report.unmodelled_statements == ()
+    assert "go" in report.modelled_ops

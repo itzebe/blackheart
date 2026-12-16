@@ -1286,6 +1286,12 @@ _ASM_FORWARDER_RE = re.compile(
     r"^(?P<pre>.*?)switch\s+(?P<var>[A-Za-z_$]\w*)\s+"
     r"case\s+0\s*\{[^}]*revert[^}]*\}\s*"
     r"default\s*\{[^}]*return[^}]*\}\s*$", re.S)
+#: ``if eq(<ok>, 0) { revert(...) }`` -- the other spelling of the same forwarder
+#: (Compound's ``delegateTo``/``delegateToViewImplementation``): revert when the
+#: call failed, then return its data. Also ``revert if !<ok>``.
+_ASM_IF_EQ_REVERT_RE = re.compile(
+    r"^(?P<pre>.*?)if\s+eq\s*\(\s*(?P<var>[A-Za-z_$]\w*)\s*,\s*0\s*\)\s*"
+    r"\{\s*revert\s*\([^}]*\)\s*\}\s*$", re.S)
 _PRIMITIVE_TYPE_RE = re.compile(
     r"^(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string|var)$")
 
@@ -2598,7 +2604,8 @@ def _model_forwarder_result(body: str, condition: Optional[tuple], effects: list
     is an unlinked address. Only a bare ``switch`` over a value the model holds is
     taken; a nested guard, a stateful opcode or an unreadable target refuses.
     """
-    match = _ASM_FORWARDER_RE.match((body or "").strip())
+    stripped = (body or "").strip()
+    match = _ASM_FORWARDER_RE.match(stripped) or _ASM_IF_EQ_REVERT_RE.match(stripped)
     if match is None or _ASSEMBLY_STATEFUL_RE.search(body or ""):
         return False
     pre = (match.group("pre") or "").strip()
