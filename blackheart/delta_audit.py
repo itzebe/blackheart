@@ -55,13 +55,22 @@ _CONTEXT_RE = re.compile(
     r"\b(?:function|fn|func|def|fun)\s+([A-Za-z_]\w*)\s*[\(<]"
 )
 #: A contract/library/interface declaration in a changed Solidity file.
+#: Anchored to line start so prose in a comment ("contract address", "contract
+#: management") is never read as a declaration.
 _CONTRACT_DECL_RE = re.compile(
-    r"\b(?:abstract\s+)?(?:contract|library|interface)\s+([A-Za-z_]\w*)"
+    r"^[ \t]*(?:abstract\s+)?(?:contract|library|interface)\s+([A-Za-z_]\w*)",
+    re.MULTILINE,
 )
 #: A pipeline status that is a violation (the targeted pass stops on one).
 _VIOLATION_STATUSES = {"REPRODUCED", "VERIFIED", "CERTIFIED_LEAD"}
 
 _SKIP_DIRS = {"lib", "node_modules", "target", "build", "out", "artifacts", ".git"}
+
+#: Harness trees are not deployable: a change there does not need a targeted
+#: pass (the full-model fallback still models the real tree). Same hygiene as
+#: ``control.load_source_tree``.
+_HARNESS_DIRS = {"mock", "mocks", "test", "tests", "script", "scripts",
+                 "snapshots", "dev"}
 
 #: Map the pipeline's own verdict to a pursuit status. A status not listed is
 #: read as INCOMPLETE (work not done), never as a clean result.
@@ -344,6 +353,8 @@ def _changed_contracts(source: str, surface: DeltaSurface) -> list[str]:
     for rel in surface.files:
         if not rel.endswith(".sol"):
             continue
+        if any(part in _HARNESS_DIRS for part in Path(rel).parts):
+            continue
         for cand in (Path(rel), repo / rel, base / rel):
             try:
                 if cand.is_file():
@@ -371,6 +382,7 @@ def delta_audit(
     certify_budget: int = 200_000,
     scan_leads: bool = True,
     scope: str = "auto",
+    allow_unscanned: tuple[str, ...] = (),
 ) -> DeltaAuditResult:
     """Compute the delta surface, certify the change first, then the whole model.
 
@@ -442,6 +454,7 @@ def delta_audit(
             certify_max_sequences=certify_budget,
             time_budget=time_budget,
             scan_leads=scan_leads,
+            allow_unscanned=allow_unscanned,
             write_finding=False,
             write_report=False,
         )
@@ -515,7 +528,9 @@ def delta_audit(
         elif hits["leads_in_delta"]:
             notes.append(f"delta-adjacent: {hits['leads_in_delta']}/"
                          f"{hits['leads_total']} scanner lead(s) are in the changed surface")
-        else:
+        elif hits["leads_total"]:
+            # Only claim "outside" when there is a witness/lead to attribute; a
+            # BLOCKED run with nothing modelled is a model gap, not an outside hit.
             notes.append("the verdict is OUTSIDE the delta: a pre-existing "
                          "witness/lead, not from the change")
 
