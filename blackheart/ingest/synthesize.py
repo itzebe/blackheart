@@ -1200,6 +1200,13 @@ _TUPLE_TERNARY_DECL_RE = re.compile(
 #: input of its declared type, never a shared guess.
 _TUPLE_VALUE_ASSIGN_RE = re.compile(
     r"^\((?P<targets>[^()]*)\)\s*=\s*(?P<value>[^()]*)$", re.S)
+#: ``(status) = abi.decode(result, (IRiskManager.LiquidityStatus))``: a single
+#: named return decoded from a struct. The decoded bytes are the caller's, so
+#: every field is a declared input; the one-element tuple is why the value regex
+#: above (no parens) missed it.
+_SINGLE_TUPLE_DECODE_RE = re.compile(
+    r"^\(\s*(?P<target>[A-Za-z_]\w*)\s*\)\s*=\s*abi\.decode\s*\(\s*.*?"
+    r",\s*\(\s*(?P<type>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\)\s*\)$", re.S)
 _NEW_ARRAY_ASSIGN_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*=\s*new\s+[A-Za-z_]\w*(?:\[[^\]]*\])?\s*\((.*)\)$", re.S)
 _INTERNAL_CALL_ASSIGN_RE = re.compile(
@@ -3516,6 +3523,28 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                     local_types.setdefault(target, "")
         calls.append(call)
         ordered.append(call)
+        return True
+    m = _SINGLE_TUPLE_DECODE_RE.match(stmt)
+    if m and opaques is not None:
+        # ``(status) = abi.decode(result, (T))``: the one target is a named
+        # return decoded from caller-chosen bytes. A declared struct binds every
+        # field as a declared input; any other type is a single bounded input.
+        # Handled before the tuple-call splitter, which would read ``abi.decode``
+        # as a call to a contract named ``abi``.
+        target, typ = m.group("target"), m.group("type")
+        value = _decode_struct_value(typ, structs, opaques, target)
+        if value is None:
+            key = f"__opaque_value_{target}"
+            while key in opaques:
+                key += "_"
+            opaques[key] = tuple(_opaque_domain(typ))
+            value = ("opaque", key)
+        local = state_names is None or target not in state_names
+        effect = _Effect("assign", target, None, value, condition, local=local)
+        effects.append(effect)
+        ordered.append(effect)
+        if local_types is not None:
+            local_types.setdefault(target, typ)
         return True
     # The balanced splitter is tried first: the regex's optional flat paren
     # group silently mis-parses a nested cast as the *method*, which turned
