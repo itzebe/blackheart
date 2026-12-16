@@ -11,21 +11,34 @@ then reads the result into the shared pursuit residual so a stopped run names
 what it could not see.
 
 It adds **no engine**. Every stage is a tested module and the verdict is that
-module's own. The delta is *information, not a gate*: the certifier still
-reasons over the whole model (a change in one function can break an invariant
-elsewhere), but the changed files and functions are reported first and the
-verdict is **attributed** to them — a witness on the changed code is
-delta-implicated; a witness elsewhere is named as pre-existing, never sold as
-the change's fault.
+module's own. The delta **drives the search**: the changed contract(s) get a
+targeted pass first, and the whole model is the fallback — so a change in one
+function that breaks an invariant elsewhere is still found, while a mature
+target is attacked where it actually changed. The changed files and functions
+are reported first, and the verdict is **attributed** to them — a witness on
+the changed code is delta-implicated; a witness elsewhere is named as
+pre-existing, never sold as the change's fault.
 
 ## Usage
 
 ```
 blackheart delta-audit --source PATH [--since REF] [--require-delta]
+                       [--scope auto|delta|full]
                        [--contract NAME] [--protocol]
                        [--control-source PATH] [--depth N]
                        [--profile P] [--time-budget S] [--json] [--out F]
 ```
+
+## Targeted-first
+
+With a real delta and no `--contract`, the contracts declared in the changed
+`.sol` files are certified first (bounded at 5, each named in the notes). A
+targeted violation is the delta verdict; if the targeted pass finds nothing,
+the whole model is certified as the fallback. `--scope full` forces the whole
+model only; `--scope delta` keeps the targeted pass but still falls back (the
+same as `auto`). The targeted pass is contract-scoped — the granularity the
+pipeline exposes — so a change in one contract that breaks an invariant through
+another is caught by the fallback, not hidden by the shortcut.
 
 - `--since REF` — the last audited commit/tag. The changed files/functions are
   the delta surface. Without it the run is a **cold audit of the whole tree**,

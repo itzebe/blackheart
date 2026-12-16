@@ -10748,6 +10748,7 @@ def cmd_delta_audit(args: argparse.Namespace) -> int:
             args.source,
             base_ref=args.since,
             require_delta=args.require_delta,
+            scope=args.scope,
             contract=args.contract,
             control_source=args.control_source,
             control_contract=args.control_contract,
@@ -15897,6 +15898,9 @@ def build_parser() -> argparse.ArgumentParser:
     da.add_argument("--require-delta", action="store_true",
                     help="refuse a cold whole-tree run; require a real git delta "
                          "(exit 2 if there is no --since ref or nothing changed)")
+    da.add_argument("--scope", default="auto", choices=["auto", "delta", "full"],
+                    help="auto: targeted pass on the changed contract(s), full model "
+                         "as fallback; full: whole model only")
     da.add_argument("--contract", default="", help="a single root contract")
     da.add_argument("--protocol", action="store_true",
                     help="compose every recovered contract into one protocol target")
