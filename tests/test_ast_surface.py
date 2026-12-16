@@ -374,3 +374,53 @@ def test_an_ast_struct_return_type_is_spelled_like_the_lexer():
     surface = surfaces_from_ast(ast, [SOURCE], paths=["Bank.sol"])[0]
     (func,) = surface.functions
     assert func.returns == ("Info op",)
+
+
+def test_a_multibyte_comment_does_not_shift_a_sliced_body():
+    """solc's ``src`` is a byte offset; a char slice shifts past an em dash.
+
+    An em dash (``\u2014``) is one character but three UTF-8 bytes, so every
+    ``src`` after it is ahead of its character index. Slicing the modifier body
+    or a state initialiser by character read ``}`` (the tail of the block)
+    instead of the statement, so a modified function on any real contract with a
+    non-ASCII comment was reported unmodelled. The slice must decode the bytes.
+    """
+    source = (
+        "contract C {\n"
+        "    // \u2014 an em dash is three UTF-8 bytes, one character\n"
+        "    bool public paused;\n"
+        "    uint256 public start = 7;\n"
+        "    modifier whenNotPaused() { require(!paused); _; }\n"
+        "    function deposit() external whenNotPaused { paused = true; }\n"
+        "}\n"
+    )
+    data = source.encode("utf-8")
+
+    def bspan(text: str) -> str:
+        start = data.index(text.encode("utf-8"))
+        return f"{start}:{len(text.encode('utf-8'))}:0"
+
+    ast = {"nodeType": "SourceUnit", "nodes": [{
+        "nodeType": "ContractDefinition", "name": "C", "contractKind": "contract",
+        "src": bspan(source[source.index("contract C"):].rstrip()),
+        "nodes": [
+            {"nodeType": "VariableDeclaration", "name": "paused",
+             "stateVariable": True, "src": bspan("bool public paused;"),
+             "typeDescriptions": {"typeString": "bool"}},
+            {"nodeType": "VariableDeclaration", "name": "start",
+             "stateVariable": True, "src": bspan("uint256 public start = 7;"),
+             "value": {"nodeType": "Literal", "src": bspan("7"), "value": "7"},
+             "typeDescriptions": {"typeString": "uint256"}},
+            {"nodeType": "ModifierDefinition", "name": "whenNotPaused",
+             "body": {"nodeType": "Block", "src": bspan("require(!paused); _;")},
+             "parameters": {"parameters": []}},
+            {"nodeType": "FunctionDefinition", "name": "deposit",
+             "kind": "function", "visibility": "external",
+             "stateMutability": "nonpayable", "parameters": {"parameters": []},
+             "modifiers": [{"modifierName": {"name": "whenNotPaused"}}],
+             "body": {"nodeType": "Block", "src": bspan("{ paused = true; }")}},
+        ],
+    }]}
+    (surface,) = surfaces_from_ast(ast, [source])
+    assert dict(surface.modifier_bodies)["whenNotPaused"].strip() == "require(!paused); _;"
+    assert dict(surface.state_inits)["start"].strip() == "7"
