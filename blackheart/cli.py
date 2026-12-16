@@ -10562,6 +10562,9 @@ def cmd_mission(args: argparse.Namespace) -> int:
         severity=getattr(args, "severity", "") or "",
         dataflow=args.dataflow,
         scan_leads=getattr(args, "scan_leads", True),
+        provision=getattr(args, "provision", False),
+        install_tools=getattr(args, "install_tools", False),
+        model_gaps=getattr(args, "model_gaps", False),
     )
     try:
         program = None
@@ -10857,6 +10860,9 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         auto_control=not getattr(args, "no_auto_control", False),
         patch=getattr(args, "patch", False),
         scan_leads=getattr(args, "scan_leads", True),
+        provision=getattr(args, "provision", False),
+        install_tools=getattr(args, "install_tools", False),
+        model_gaps=getattr(args, "model_gaps", False),
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
@@ -15636,6 +15642,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="compile locally and use solc's AST (default)")
     ms.add_argument("--scanner", dest="compiler_ast", action="store_false",
                     help="force the dependency-free lexer")
+    ms.add_argument("--provision", action="store_true",
+                    help="detect the stack and plan its verified toolchain before the run")
+    ms.add_argument("--install-tools", action="store_true",
+                    help="install the missing tools via their pinned installers "
+                         "(a supply-chain action)")
     ms.add_argument("--policy-url", default="",
                     help="the official bounty policy URL or file; the text, its "
                          "retrieval time and content hash are read from it")
@@ -15927,6 +15938,15 @@ def build_parser() -> argparse.ArgumentParser:
                          "into the result (default)")
     pl.add_argument("--no-scan-leads", dest="scan_leads", action="store_false",
                     help="with --source, skip the scanner lead stage")
+    pl.add_argument("--provision", action="store_true",
+                    help="with --source, detect the stack and plan its verified toolchain "
+                         "before the run")
+    pl.add_argument("--install-tools", action="store_true",
+                    help="with --source --provision, install the missing tools via their "
+                         "pinned installers (a supply-chain action)")
+    pl.add_argument("--model-gaps", action="store_true",
+                    help="with --source, record the model-depth backlog (unmodelled "
+                         "statements ranked by the bug classes they blind)")
     pl.add_argument("--allow-unscanned", action="append", default=[],
                     metavar="LANG",
                     help="with --source, record an explicit partial-coverage exception "
