@@ -94,7 +94,7 @@ class CrewConfig:
     #: reproduction spec on blackheart's own EVM -- a distinct engine from the
     #: declarative model, so a reproduction is an independent verification.
     engine: str = ""
-    repro_spec: object = None
+    repro_spec: dict | None = None
 
     def __post_init__(self) -> None:
         if bool(self.target) == bool(self.source):

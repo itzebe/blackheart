@@ -98,13 +98,14 @@ def reproduce(spec: dict, *, env: Optional[dict[str, int]] = None) -> ReproResul
     for name, bal in (spec.get("accounts") or {}).items():
         # The address is derived from the name (deterministic, decoupled from balance)
         # so an account can hold zero native balance and still be called.
-        addr = int.from_bytes(_keccak256(str(name).encode("utf-8"))[:20], "big")
-        named[name] = addr
-        world.account(addr).balance = _to_int(bal)
+        named_addr = int.from_bytes(_keccak256(str(name).encode("utf-8"))[:20], "big")
+        named[name] = named_addr
+        world.account(named_addr).balance = _to_int(bal)
 
     machine = Machine(world, env=env or {"chainid": 1, "number": 1, "timestamp": 1})
     deployer = spec.get("deployer")
-    caller_addr = named.get(deployer) if deployer else next(iter(named.values()), 0x1000)
+    fallback = next(iter(named.values()), 0x1000)
+    caller_addr = (named.get(deployer) or fallback) if deployer else fallback
 
     for item in spec.get("deploy") or []:
         try:
