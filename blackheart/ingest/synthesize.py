@@ -1276,6 +1276,16 @@ _ASM_SSTORE_RE = re.compile(
     re.S)
 _ASSEMBLY_STATEFUL_RE = re.compile(
     r"\b(?:sstore|call|delegatecall|callcode|create|create2|selfdestruct|log[0-4])\s*\(")
+#: The delegator forward-the-result idiom: ``switch <ok> case 0 { revert }
+#: default { return }`` after a ``delegatecall``. Compound's ``CErc20Delegator``,
+#: ``GovernorBravoDelegator`` and ``Unitroller`` all end their ``fallback`` with
+#: it. It is ``revert if !<ok>``, not a no-op: a no-op would let the fallback
+#: "return" after a failed delegatecall, which is unsound when the delegate is an
+#: unlinked address.
+_ASM_FORWARDER_RE = re.compile(
+    r"^(?P<pre>.*?)switch\s+(?P<var>[A-Za-z_$]\w*)\s+"
+    r"case\s+0\s*\{[^}]*revert[^}]*\}\s*"
+    r"default\s*\{[^}]*return[^}]*\}\s*$", re.S)
 _PRIMITIVE_TYPE_RE = re.compile(
     r"^(?:uint\d*|int\d*|address(?:\s+payable)?|bool|bytes\d*|string|var)$")
 
@@ -2578,6 +2588,36 @@ def _model_returndata_check(body: str, condition: tuple, effects: list,
     return True
 
 
+def _model_forwarder_result(body: str, condition: Optional[tuple], effects: list,
+                            ordered: list) -> bool:
+    """``switch <ok> case 0 { revert } default { return }`` -> ``revert if !<ok>``.
+
+    The delegator fallback's forward-the-result idiom. Modelled as a conditional
+    revert so a failed delegatecall fails the operation; a bare no-op would let
+    the fallback return after a failed call, which is unsound when the delegate
+    is an unlinked address. Only a bare ``switch`` over a value the model holds is
+    taken; a nested guard, a stateful opcode or an unreadable target refuses.
+    """
+    match = _ASM_FORWARDER_RE.match((body or "").strip())
+    if match is None or _ASSEMBLY_STATEFUL_RE.search(body or ""):
+        return False
+    pre = (match.group("pre") or "").strip()
+    # Before the switch only the free-memory pointer and the return-data copy may
+    # appear; either is memory, not contract state.
+    if re.search(r"\b(?:mstore|sload|sstore)\b", pre):
+        return False
+    if condition is not None:
+        return False  # nested under a guard: refuse rather than mis-combine
+    try:
+        failed = ("not", parse_expression(match.group("var")))
+    except ValueError:
+        return False
+    effect = _Effect("revert", "", None, ("num", 1), failed)
+    effects.append(effect)
+    ordered.append(effect)
+    return True
+
+
 def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
                      unmodelled: list, opaques: Optional[dict],
                      state_names: Optional[frozenset]) -> bool:
@@ -2828,6 +2868,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             return True
         if block is not None and _model_returndata_check(
                 block, condition, effects, ordered, calls, state_names):
+            return False
+        if block is not None and _model_forwarder_result(
+                block, condition, effects, ordered):
             return False
         if block is not None:
             # The recognised shapes: a read of an address the caller appended to
