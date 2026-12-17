@@ -55,7 +55,7 @@ def capture_js_endpoints(url: str, *, timeout: float = 20.0,
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
     except Exception:  # noqa: BLE001 - Playwright is optional
-        sync_playwright = None
+        sync_playwright = None  # type: ignore[assignment]
     if sync_playwright is not None:
         seen: set[str] = set()
         try:

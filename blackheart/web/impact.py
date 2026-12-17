@@ -26,6 +26,9 @@ class ImpactEvidence:
                 "detail": self.detail, "baseline": self.baseline, "attack": self.attack}
 
 
+_ATTACK_PAYLOAD = "<script>blk-victim</script>"
+
+
 def _body(status: int, body: bytes) -> str:
     return f"HTTP {status} len={len(body)} sha={hash(body) & 0xFFFFFFFF:08x}"
 
@@ -46,21 +49,39 @@ def impact_evidence(probe, kind: str, benign: str, attack: str) -> ImpactEvidenc
     )
 
 
-def victim_impact(probe, victim_url: str, attacker_url: str, *, marker: str = "") -> ImpactEvidence:
+def classify_change(before: bytes, after: bytes) -> str:
+    """Name what kind of change the victim's resource shows (a lead, not a verdict)."""
+    text = (before + b" " + after).lower()
+    if any(k in text for k in (b"balance", b"amount", b"credit", b"debit")):
+        return "value"
+    if any(k in text for k in (b"role", b"admin", b"owner", b"permission")):
+        return "privilege"
+    if any(k in text for k in (b"session", b"token", b"cookie", b"email")):
+        return "identity"
+    return "state"
+
+
+def victim_impact(probe, victim_url: str | None = None,
+                  attacker_url: str | None = None, *, marker: str = "") -> ImpactEvidence:
     """The two-actor check: does the attacker's request change the victim's resource?
 
-    Fetch the victim's resource, run the attacker's request, fetch the victim's
-    resource again. A change is victim impact; no change is ``INFORMATIONAL``.
+    The URLs default to the probe's own surface: the victim reads the bare resource,
+    the attacker sends the probe's payload. Fetch the victim's resource, run the
+    attacker's request, fetch it again. A change is victim impact; no change is
+    ``INFORMATIONAL``.
     """
     probe._authorize()
+    victim_url = victim_url or probe.base_url
+    attacker_url = attacker_url or with_param(probe.base_url, probe.param, _ATTACK_PAYLOAD)
     v_status, _h, v_before = probe._get(victim_url)
     probe._get(attacker_url)
     v_status2, _h, v_after = probe._get(victim_url)
     changed = v_before != v_after
+    kind = classify_change(v_before, v_after)
     return ImpactEvidence(
-        "victim-state",
+        f"victim-{kind}",
         changed,
-        (f"the victim's resource changed after the attacker request ({marker or 'state change'})"
+        (f"the victim's {kind} changed after the attacker request ({marker or 'state change'})"
          if changed else
          "the victim's resource did not change; no victim impact observed"),
         _body(v_status, v_before),
