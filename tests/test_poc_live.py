@@ -355,3 +355,33 @@ def test_a_real_pair_binds_to_a_control_and_the_twin_rejects(tmp_path):
     assert result.verification["checks"]["independent_engine"]["passed"] is True
     assert result.verification["checks"]["control_integrity"]["passed"] is True
 
+
+
+def test_a_derived_control_with_scope_is_independently_verified(tmp_path):
+    """The whole chain with the operator's scope declaration reaches the
+    ``INDEPENDENTLY_VERIFIED`` disposition: a proven patch is rendered into a
+    guarded twin from the target's own source, the witness PASSes on the target
+    and the twin rejects it, and the distinct Foundry engine re-runs it."""
+    repo = Path(__file__).resolve().parent.parent
+    source = repo / "benchmarks/historical/vendor/rubixi-2016-constructor"
+    if not source.is_dir():
+        pytest.skip("the pinned rubixi source is not vendored")
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(source),
+        contract_name="Rubixi",
+        patch=True,
+        derive_control=True,
+        run_poc=True,
+        max_depth=4,
+        in_scope=True,
+        scope_reference="benchmark:rubixi:local-source",
+        authorization_gate_passed=True,
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    data = result.to_dict()
+    assert result.patch.get("status") == "PROVEN", data
+    assert result.poc.get("status") == "PASS", data
+    assert result.poc_control.get("status") == "FAIL", data
+    assert result.verification["disposition"] == "INDEPENDENTLY_VERIFIED", data
+    assert result.status == "VERIFIED", data
