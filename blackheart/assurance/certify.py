@@ -163,6 +163,12 @@ class CoverageCertificate:
     #: be evaluated over it, so "no counterexample exists" was never established.
     unevaluable: list[str] = field(default_factory=list)
     violations: list[dict] = field(default_factory=list)
+    #: Invariants the *initial* state violates. A zero-step "sequence" is not an
+    #: attacker action, so it is recorded here and never as a counterexample:
+    #: the model's initial state may not be the deployed state (a constructor
+    #: allocation the model does not apply), and a deployment that starts broken
+    #: is not the unprivileged attacker's finding.
+    initial_violations: list[dict] = field(default_factory=list)
     economic: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     #: The source/model coverage ledger. ``complete=False`` means the alphabet
@@ -190,6 +196,7 @@ class CoverageCertificate:
             "per_invariant": self.per_invariant,
             "unevaluable": list(self.unevaluable),
             "violations": self.violations,
+            "initial_violations": self.initial_violations,
             "economic": self.economic,
             "notes": self.notes,
             "model_coverage": dict(self.model_coverage),
@@ -208,6 +215,15 @@ class CoverageCertificate:
             return (
                 f"BROKEN: {n} length-optimal counterexample(s) found within "
                 f"{self.sequences_tested} sequences (depth <= {self.complete_to_depth})."
+            )
+        if self.initial_violations:
+            names = ", ".join(v["invariant_id"] for v in self.initial_violations)
+            return (
+                f"INITIAL STATE: {len(self.initial_violations)} declared "
+                f"invariant(s) are violated before any attacker step ({names}). "
+                "A zero-step violation is not an attacker action, and the model's "
+                "initial state may not be the deployed state. This is not a clean "
+                "result."
             )
         if self.unevaluable:
             return (
@@ -633,6 +649,36 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
         keep = set(cfg.invariant_filter)
         invs = [i for i in invs if i.inv_id in keep]
 
+    # An invariant the *initial* state already violates is not a property of the
+    # model: every later state stays broken, so every step would "break" it. The
+    # model's initial state may not be the deployed state (a constructor
+    # allocation it does not apply), and a deployment that starts broken is not
+    # the unprivileged attacker's finding. Record it and leave it out of the
+    # search.
+    initial = target.reset()
+    kept = []
+    for inv in invs:
+        try:
+            ok = inv.evaluate(initial)
+        except Exception:  # noqa: BLE001 -- an unevaluable claim is not a pass
+            ok = None
+        if ok is False:
+            cert.initial_violations.append({
+                "invariant_id": inv.inv_id,
+                "minimal_sequence": [],
+                "length": 0,
+                "observed": target.snapshot(initial),
+                "reachable_by_attacker": False,
+            })
+            cert.notes.append(
+                f"the initial state violates {inv.inv_id}; recorded as an "
+                "initial-state observation, not a counterexample")
+        elif ok is None:
+            cert.unevaluable.append(inv.inv_id)
+        else:
+            kept.append(inv)
+    invs = kept
+
     if _supports_state_dedup(target):
         cert.method = "state-dedup"
         _certify_states(target, cert, cfg, alphabet, invs)
@@ -680,6 +726,16 @@ def _record_violation(cert: CoverageCertificate, cfg: CertifyConfig, target: Any
         "observed": target.snapshot(state),
         "reachable_by_attacker": attacker_reachable(target, steps, cfg.actor),
     }
+    if not steps:
+        # A zero-step "sequence" is not an attacker action: the model's initial
+        # state may not be the deployed state (a constructor allocation the model
+        # does not apply), and a deployment that starts broken is not the
+        # unprivileged attacker's finding.
+        cert.initial_violations.append(entry)
+        cert.notes.append(
+            f"the initial state violates {inv_id}; recorded as an "
+            "initial-state observation, not a counterexample")
+        return
     if cfg.price_findings:
         acct = analyse(target, steps, inv_id, name)
         entry["economic"] = acct.to_dict()

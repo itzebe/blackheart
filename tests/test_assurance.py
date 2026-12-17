@@ -27,7 +27,7 @@ from blackheart.assurance import (
     run_portfolio,
 )
 from blackheart.discovery.corpus import corpus as historical_corpus
-from blackheart.invariants.engine import InvariantSpec, OpSpec
+from blackheart.invariants.engine import InvariantSpec, OpSpec, PureState
 from blackheart.invariants.registry import make_target
 from blackheart.statespace.hard import make_hard
 
@@ -522,7 +522,7 @@ def test_oracle_audit_needs_cross_leaf_probe_for_a_comparison():
     # only a cross-leaf mutation (set one side to the other's value) flips it. The
     # audit must find that, or it would wrongly report a live oracle as vacuous.
     from blackheart.assurance import OracleAuditConfig, audit_oracles
-    from blackheart.invariants.engine import InvariantSpec, OpSpec
+    from blackheart.invariants.engine import InvariantSpec, OpSpec, PureState
 
     class _Comparison:
         name = "comparison"
@@ -649,3 +649,42 @@ def test_certifier_checkpoint_resumes_without_losing_or_duplicating(tmp_path):
     def key(cert):
         return [(v["invariant_id"], v["minimal_sequence"]) for v in cert.violations]
     assert key(resumed) == key(full)
+
+
+class _StartsBrokenThenHeals(PureState):
+    """The initial state violates conservation; a deposit makes it hold.
+
+    A zero-step violation is not an attacker action. The model's initial state
+    may not be the deployed state (a constructor allocation it does not apply),
+    so the certifier records it separately and never reports it as a
+    counterexample.
+    """
+
+    name = "starts-broken-then-heals"
+
+    def reset(self):
+        return {"total": 100, "balances": {}}
+
+    def ops(self):
+        return [OpSpec("deposit", ["attacker"], {"amount": [1]})]
+
+    def invariants(self):
+        return [InvariantSpec(
+            "conservation", "sum(balances) == total",
+            lambda st: sum(st["balances"].values()) == st["total"])]
+
+    def step(self, state, op_name, actor, params):
+        state["balances"][actor] = state["balances"].get(actor, 0) + params["amount"]
+        state["total"] = sum(state["balances"].values())
+
+    def snapshot(self, state):
+        return {"total": state["total"], "balances": dict(state["balances"])}
+
+
+def test_an_initial_state_violation_is_not_a_counterexample():
+    cert = certify(_StartsBrokenThenHeals(), CertifyConfig(max_depth=2))
+    assert cert.broke is False
+    assert cert.violations == []
+    assert [v["invariant_id"] for v in cert.initial_violations] == ["conservation"]
+    assert cert.initial_violations[0]["length"] == 0
+    assert any("initial state violates" in note for note in cert.notes)
