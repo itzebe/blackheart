@@ -206,6 +206,40 @@ def _context(text: str, line_start: int, line_end: int, guard_lines: int) -> str
     return text[ctx_start:ctx_end]
 
 
+_DECL_AT_RE = re.compile(r"\s*(?:function|def|fn|fun|func|sub|method|void)\b")
+_VIS_AT_RE = re.compile(r"\s*(?:external|public|private|internal)\b")
+_DECL_BEFORE_RE = re.compile(r"\b(?:function|def|fn|fun|func|sub|method|void)\b")
+
+
+def _guard_window(
+    text: str, match_start: int, line_start: int, line_end: int, guard_lines: int
+) -> str:
+    """The text a guard is matched in.
+
+    A function's guard is its own modifier (in the signature) or an inline check
+    (in the body) -- at or after the declaration, never in the previous function.
+    A symmetric window would let a *neighbouring* function's ``onlyOwner``
+    suppress an unguarded setter within two lines: a false negative on a High
+    rule. So a match that sits in a function signature gets a forward-only
+    window; every other match (a body identifier, a state variable) keeps the
+    surrounding lines its rule asked for.
+    """
+    head = text[line_start:match_start]
+    word = text[match_start:line_end]
+    in_signature = bool(
+        _DECL_AT_RE.match(word) or _VIS_AT_RE.match(word) or _DECL_BEFORE_RE.search(head)
+    )
+    if in_signature:
+        ctx_end = line_end
+        for _ in range(guard_lines):
+            if ctx_end >= len(text):
+                break
+            nxt = text.find("\n", ctx_end + 1)
+            ctx_end = len(text) if nxt == -1 else nxt
+        return text[line_start:ctx_end]
+    return _context(text, line_start, line_end, guard_lines)
+
+
 #: Full-line comment markers, per language. Only a line whose first
 #: non-whitespace characters are the marker is stripped, which keeps a `*ptr`
 #: dereference safe.
@@ -424,7 +458,9 @@ def _scan_with_rules(
             line_no, line_start, line_end = _line_bounds(text, match.start(), match.end())
             evidence = " ".join(text[line_start:line_end].split())[:240]
             if rule.guard:
-                context = _context(text, line_start, line_end, rule.guard_lines)
+                context = _guard_window(
+                    text, match.start(), line_start, line_end, rule.guard_lines
+                )
                 if re.search(rule.guard, context, re.M | re.I):
                     suppressed.append(
                         SuppressedLead(
