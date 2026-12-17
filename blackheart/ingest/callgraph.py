@@ -38,6 +38,54 @@ _RECEIVER_CALL = re.compile(
     rf"\b([A-Za-z_]\w*)\s*(?:\[[^\[\]]{{0,120}}\])?\s*(\({_CAST_ARGS}\))?"
     r"\s*\.\s*([A-Za-z_]\w*)"
     r"\s*(?:\{[^}]*\})?\s*\(")
+_PATH_TAIL = re.compile(
+    r"([A-Za-z_]\w*(?:\s*\[[^\[\]]*\])?"
+    r"(?:\s*\.\s*[A-Za-z_]\w*(?:\s*\[[^\[\]]*\])?)*)\s*$")
+
+
+def _full_receiver(text: str, match: "re.Match[str]") -> tuple[str, str]:
+    """The full receiver path and operation a ``_RECEIVER_CALL`` match names.
+
+    ``_RECEIVER_CALL`` captures one identifier (with an optional cast/index)
+    before ``.op(``. A call on a struct path (``p.splitData[0].newDAO.f()``) or a
+    low-level call with options (``x.call.value(v)(...)``) needs what precedes
+    the captured segment. When the captured segment is a low-level member, that
+    member is the operation and the path before it is the receiver.
+    """
+    g1, cast, op = match.group(1), (match.group(2) or ""), match.group(3)
+    prefix = text[:match.start()].rstrip()
+    if prefix.endswith("."):
+        prefix = prefix[:-1].rstrip()
+    tail = _PATH_TAIL.search(prefix)
+    path = tail.group(1) if tail else ""
+    if g1 in _LOW_LEVEL_MEMBERS:
+        return (path, g1) if path else ("", op)
+    return (path + "." if path else "") + g1 + cast, op
+
+
+_LOCAL_DECL_TYPE = re.compile(
+    r"\b([A-Za-z_]\w*(?:\[[^\]]*\])?(?:\.[A-Za-z_]\w*)*)\s+"
+    r"(?:memory\s+|storage\s+|calldata\s+)?([A-Za-z_]\w*)\s*=(?!=)")
+
+
+def _local_decl_types(body: str) -> dict[str, str]:
+    """Function-local ``name -> declared type`` (struct or contract), first wins.
+
+    A name declared twice with different types is ambiguous and dropped, so a
+    path through it stays a gap rather than resolving to a guessed type.
+    """
+    out: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for match in _LOCAL_DECL_TYPE.finditer(body or ""):
+        typ, name = match.group(1), match.group(2)
+        if typ in _STATEMENT_KEYWORDS or name in _STATEMENT_KEYWORDS:
+            continue
+        if name in out and out[name] != typ:
+            ambiguous.add(name)
+        out.setdefault(name, typ)
+    for name in ambiguous:
+        out.pop(name, None)
+    return out
 #: ``CToken[] memory assets = accountAssets[who]``: a typed array local whose
 #: element is the contract a call on ``assets[i]`` runs.
 _ARRAY_LOCAL_DECL = re.compile(
@@ -563,11 +611,13 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                     params if index == 0 else {})
                 # A helper's body has the helper's parameters, not the entry
                 # function's: binding the wrong type could hide a real call.
-                scoped = params if index == 0 else {}
+                scoped = dict(params) if index == 0 else {}
+                scoped.update(_local_decl_types(text))
                 for match in _RECEIVER_CALL.finditer(text):
-                    receiver = match.group(1) + (match.group(2) or "")
-                    op = match.group(3)
                     if match.group(1) in _STATEMENT_KEYWORDS:
+                        continue
+                    receiver, op = _full_receiver(text, match)
+                    if not receiver:
                         continue
                     # A cast to an environment type (``payable(msg.sender)``,
                     # ``address(this)``) is not a contract receiver.
@@ -626,11 +676,11 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                     # ``token.transfer(to, amount)`` is *not* one of them: the
                     # receiver's declared type decides, so a token typed in the
                     # tree keeps its edge.
-                    if match.group(3) in ("value", "gas"):
+                    if op in ("value", "gas"):
                         continue
-                    if match.group(3) in getter_ops:
+                    if op in getter_ops:
                         continue
-                    if (match.group(3) in ("send", "transfer")
+                    if (op in ("send", "transfer")
                             and _is_address_receiver(receiver, surface, contracts,
                                                      scoped)):
                         continue
@@ -657,6 +707,16 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                         self_dispatches += 1
                         continue
                     callee, reason = resolve(caller, receiver, op, scoped, text)
+                    if callee and op in ("call", "send", "transfer", "staticcall"):
+                        # A low-level call runs the callee's receive/fallback, so
+                        # the edge must name an operation the callee models; else
+                        # the coverage reports a modelled fallback as unmodelled.
+                        ops = _ops_with_bases(callee, contracts)
+                        if op not in ops:
+                            for fb in ("fallback", "receive"):
+                                if fb in ops:
+                                    op = fb
+                                    break
                     if not callee or callee == caller:
                         if callee == caller:
                             continue

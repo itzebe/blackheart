@@ -683,9 +683,23 @@ def _coverage_for_contract(
                     linked_name = (receivers[edge.callee] if edge.callee in receivers
                                    else edge.callee if edge.callee in tree
                                    else _path_contract(edge.callee, contract, tree))
+                    callee_op = edge.callee_op
+                    if callee_op in ("call", "send", "transfer", "staticcall"):
+                        # A low-level call runs the linked contract's
+                        # receive/fallback; name that op so the composition's
+                        # link (which resolves the same call) shares this key.
+                        surface = tree.get(linked_name) if tree else None
+                        names = ({f.name for f in surface.functions}
+                                 if surface else set())
+                        if callee_op not in names:
+                            for fb in ("fallback", "receive"):
+                                if fb in names:
+                                    callee_op = fb
+                                    break
                     edge = replace(
                         edge, status=LINKED, kind="link", callee=linked_name,
-                        evidence=f"{contract.name}.{func.name} -> {linked_name}.{edge.callee_op}",
+                        callee_op=callee_op,
+                        evidence=f"{contract.name}.{func.name} -> {linked_name}.{callee_op}",
                         reason=("the receiver's declared type is this contract; the "
                                 "protocol composition models the call, a single-contract "
                                 "search does not"))
