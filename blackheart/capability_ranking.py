@@ -308,7 +308,10 @@ RANKING: tuple[CapabilityRank, ...] = (
         "sits behind. `recruit.choose_contract` ranks a configured deployment "
         "above model fit and sweep priority, so a fully modelled OpenZeppelin "
         "base no longer wins: measured on the fixture, `Bridge` (deployed, less "
-        "modelled) outranks `ERC20Base` (undeclared, fully modelled).",
+        "modelled) outranks `ERC20Base` (undeclared, fully modelled). With no "
+        "configuration at all, the value-moving surface (assets, balances, "
+        "supply, debt) outranks model fit, so a vault that moves value is "
+        "chosen over a fully modelled math base.",
         "the configuration names a contract, not an address: the proxy is not "
         "resolved to a deployed runtime, so `BOUND` still needs the read-only "
         "address resolution, and a tree with no configuration says so rather "
