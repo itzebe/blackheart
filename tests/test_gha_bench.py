@@ -26,7 +26,7 @@ def test_benchmark_perfect_on_labeled_corpus():
 
 def test_benchmark_never_flags_safe_workflows():
     metrics, notes = gha_bench.run()
-    assert metrics.safe_cases >= 8
+    assert metrics.safe_cases >= 14
     assert metrics.safe_cases_flagged == 0, notes
 
 

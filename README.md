@@ -112,7 +112,7 @@ walkthrough is `docs/QUICKSTART.md`; the honest capability statement is
 | Submission-ready report writer | `blackheart/report/` | `tests/test_evidence_report.py` |
 | Verified, portable toolchain registry | `blackheart/tools/`, `install.sh` | `blackheart tools verify` |
 | Live-protocol toolchain (web/API/recon/secrets/infra) | `blackheart/tools/__init__.py` (`LIVE_TOOLCHAIN`), `install.sh` | `blackheart tools verify` |
-| GitHub Actions attack-chain analyzer (workflow_run artifact checkout, PR-target untrusted checkout, script injection) | `blackheart/gha.py` | `tests/test_gha.py` |
+| GitHub Actions attack-chain analyzer (workflow_run artifact checkout, PR-target untrusted checkout, script injection, unauthenticated-comment privileged action) | `blackheart/gha.py` | `tests/test_gha.py` |
 | GitHub Actions analyzer benchmark (precision/recall/safe-accuracy gates) | `blackheart/gha_bench.py` | `tests/test_gha_bench.py` |
 | Protocol intelligence + threat modeling (trust boundaries, assumptions, per-asset invariants; impact selection) | `blackheart/threatmodel/` | `tests/test_threatmodel.py` |
 | Pre-submission novelty gate (mandatory documented search; fails closed on duplicate / already-fixed / under-powered search) | `blackheart/novelty.py` | `tests/test_novelty.py` |
