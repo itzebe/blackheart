@@ -213,12 +213,25 @@ RANKING: tuple[CapabilityRank, ...] = (
         "`totalAssets() = asset.balanceOf(this)` view-total invariant and an AST "
         "custom-error (`error X(...)`) parse are the named next steps. A statement "
         "the model cannot read still blocks the function that holds it: an "
-        "`sstore`-carrying assembly block, `try/catch`, a data-dependent `while`.",
+        "`sstore`-carrying assembly block, `try/catch`, a data-dependent `while`. "
+        "The historical benchmark is 2/5 and each miss is a named model gap, not "
+        "a threshold: the DAO's `splitDAO` re-enters through a dynamically "
+        "deployed child DAO (`newDAO.createTokenProxy.value(...)(msg.sender)` -> "
+        "`extraBalance` -> the attacker), not the actor's fallback the "
+        "re-entrancy model supplies; Cream's closure leaves 21 external calls "
+        "(first `isComptroller`) and the ERC777 token hook it re-enters through "
+        "is not the assumed canonical ERC20; Compound's closure leaves 5 items "
+        "(first `Comp.delegateBySig`, an `ecrecover` signature function the "
+        "`Comptroller` never calls).",
         "the level-4 chain is proven (solvency pair: Foundry PoC PASS, the guarded "
         "twin rejects it, `INDEPENDENT_ENGINE`); the next rung (5, `PAYABLE`) "
         "needs a real deployed protocol's certified witness to pass the bounty "
         "gate. Closing the DVDF view-total invariant and the AST custom-error "
-        "parse would carry a real third-party protocol to it.",
+        "parse would carry a real third-party protocol to it. The three "
+        "historical misses name the model work that raises recall: a "
+        "dynamically-deployed child-contract callback for the DAO, an ERC777 "
+        "hook token for Cream, and the `Comp` token's signature functions "
+        "excluded from the `Comptroller`'s closure (or modelled) for Compound.",
         ("tests/test_synthesize.py", "tests/test_ast_synthesis.py",
          "tests/test_model_coverage.py", "tests/test_struct_literal_argument.py",
          "tests/test_inherited_overloads.py", "tests/test_struct_ternary_local.py",
