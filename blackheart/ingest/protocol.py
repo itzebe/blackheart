@@ -852,11 +852,16 @@ class ProtocolTarget(Target, PureState):
             # runs only its ether intake; it is a native payment, not
             # ``x.call``. A ``.call`` with calldata stays a real call.
             return returned(True)
-        candidates = self._receiver_candidates(caller_contract, call.receiver)
+        # A receiver whose live state holds a concrete contract name wins over
+        # its declared type: the DAO's ``newDAO.createTokenProxy`` names a
+        # freshly-created child DAO the state keeps, so the call must run the
+        # child's code, not the parent's. A path the state does not resolve
+        # (unset, or not a concrete contract) falls back to the declared type.
+        candidates = self._receiver_from_state(
+            caller_contract, call.receiver, caller_state, actor, frame,
+            call_ctx)
         if not candidates:
-            candidates = self._receiver_from_state(
-                caller_contract, call.receiver, caller_state, actor, frame,
-                call_ctx)
+            candidates = self._receiver_candidates(caller_contract, call.receiver)
         if not candidates:
             if is_native_transfer(call):
                 # The ether already moved; a native payment runs no callee code
