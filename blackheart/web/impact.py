@@ -8,6 +8,7 @@ a finding.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from .gate import with_param
@@ -49,16 +50,27 @@ def impact_evidence(probe, kind: str, benign: str, attack: str) -> ImpactEvidenc
     )
 
 
-def _parse_fields(body: bytes) -> dict[str, str]:
-    import json
+def _flatten(data: dict, prefix: str = "") -> dict[str, str]:
+    out: dict[str, str] = {}
+    for key, value in data.items():
+        path = f"{prefix}.{key}" if prefix else str(key)
+        if isinstance(value, dict):
+            out.update(_flatten(value, path))
+        elif isinstance(value, list):
+            out[path] = json.dumps(value, sort_keys=True)
+        else:
+            out[path] = str(value)
+    return out
 
+
+def _parse_fields(body: bytes) -> dict[str, str]:
     text = body.decode("utf-8", "replace")
     try:
         data = json.loads(text)
     except Exception:
         data = None
     if isinstance(data, dict):
-        return {str(k): str(v) for k, v in data.items()}
+        return _flatten(data)
     fields: dict[str, str] = {}
     for line in text.splitlines():
         line = line.strip().strip("<>/").strip()
@@ -73,24 +85,35 @@ def _parse_fields(body: bytes) -> dict[str, str]:
 
 
 def changed_fields(before: bytes, after: bytes) -> list[str]:
-    """The field names whose value differs between the two responses."""
+    """The field paths whose value differs between the two responses."""
     b, a = _parse_fields(before), _parse_fields(after)
     return sorted(k for k in set(b) | set(a) if b.get(k) != a.get(k))
 
 
+_KIND_BY_FIELD = (
+    (("balance", "amount", "credit", "debit", "share", "total", "fund"), "value"),
+    (("role", "admin", "owner", "permission", "authority", "privilege"), "privilege"),
+    (("session", "token", "cookie", "email", "password", "identity"), "identity"),
+)
+
+
 def classify_change(before: bytes, after: bytes) -> str:
-    """Name what kind of change the victim's resource shows (a lead, not a verdict)."""
+    """Name what kind of change the victim's resource shows (a lead, not a verdict).
+
+    The kind is derived from the *changed field's own name* (``value``/``privilege``/
+    ``identity``/``state``), so the answer is anchored to what moved, not a keyword
+    anywhere in either body.
+    """
     fields = changed_fields(before, after)
-    text = (before + b" " + after).lower()
-    if any(k in text for k in (b"balance", b"amount", b"credit", b"debit")):
-        kind = "value"
-    elif any(k in text for k in (b"role", b"admin", b"owner", b"permission")):
-        kind = "privilege"
-    elif any(k in text for k in (b"session", b"token", b"cookie", b"email")):
-        kind = "identity"
-    else:
-        kind = "state"
-    return f"{kind}:{fields[0]}" if fields else kind
+    if not fields:
+        return "state"
+    name = fields[0].lower()
+    kind = "state"
+    for words, candidate in _KIND_BY_FIELD:
+        if any(word in name for word in words):
+            kind = candidate
+            break
+    return f"{kind}:{fields[0]}"
 
 
 def victim_impact(probe, victim_url: str | None = None,
