@@ -88,10 +88,11 @@ def _pair(tmp_path):
 
 
 def _config(tmp_path, target, control, **overrides) -> PipelineConfig:
+    run_poc = overrides.pop("run_poc", True)
     return PipelineConfig(
         source_path=str(target), contract_name="LeakyBank",
         control_source=str(control), control_contract="SafeBank",
-        max_depth=3, run_poc=True, write_finding=False,
+        max_depth=3, run_poc=run_poc, write_finding=False,
         evidence_root=str(tmp_path / "evidence"), **overrides,
     )
 
@@ -202,3 +203,33 @@ def test_an_auto_discovered_twin_in_the_same_file_runs_as_the_control(tmp_path):
     assert "test_control_rejects" in calls, calls
     assert (result.poc_control or {}).get("status") == "FAIL"
     assert (result.auto_control or {}).get("contract") == "SafeBank"
+
+
+def test_a_passing_poc_is_the_distinct_engine_that_verifies(tmp_path):
+    """A Foundry PoC that passes on the target and fails on the derived control
+    is a distinct engine from the declarative model, so the witness is
+    INDEPENDENTLY_VERIFIED once the asset is declared in scope."""
+    target, control = _pair(tmp_path)
+    calls: list[str] = []
+    result = run_source_pipeline(_config(
+        tmp_path, target, control, protocol=False, run_poc=True,
+        in_scope=True, authorization_gate_passed=True,
+        poc_runner=_fake_runner(calls)))
+    assert result.status == "VERIFIED", result.to_dict()
+    assert result.verification["disposition"] == "INDEPENDENTLY_VERIFIED"
+    assert result.verification["independence"] == "INDEPENDENT_ENGINE"
+    assert result.verification["checks"]["independent_engine"]["passed"] is True
+
+
+def test_a_model_only_run_stays_reproduced_even_in_scope(tmp_path):
+    """Without a distinct engine a fresh same-model re-run is a re-run, not a
+    verification: the honest ceiling is REPRODUCED, never INDEPENDENTLY_VERIFIED,
+    even when the control discriminates and the asset is declared in scope."""
+    target, control = _pair(tmp_path)
+    result = run_source_pipeline(_config(
+        tmp_path, target, control, protocol=False, run_poc=False,
+        in_scope=True, authorization_gate_passed=True))
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.verification["disposition"] == "REPRODUCED"
+    assert result.verification["independence"] == "UNRECORDED"
+    assert result.verification["checks"]["independent_engine"]["passed"] is None

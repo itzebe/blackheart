@@ -107,24 +107,34 @@ def test_protocol_pipeline_composes_and_traces_the_owning_contract(tmp_path):
     assert {frame["contract"] for frame in result.source_trace} == {"Token"}
 
 
-def test_a_guarded_protocol_control_can_confirm_the_witness(tmp_path):
+def test_a_model_level_control_reproduces_but_is_not_an_independent_engine(tmp_path):
+    """A fresh instance of the same model is a re-run, not a distinct engine.
+
+    The guarded control discriminates and the witness reproduces, but no engine
+    other than the declarative model re-ran it. ``INDEPENDENTLY_VERIFIED`` is
+    reserved for a distinct engine (a passing Foundry PoC), so the honest
+    ceiling here is ``REPRODUCED`` -- even with the asset declared in scope.
+    """
     source = _write(tmp_path, "Protocol.sol", VULNERABLE)
     control = _write(tmp_path, "Control.sol", CONTROL)
     result = run_source_pipeline(PipelineConfig(
         source_path=str(source), protocol=True,
         control_source=str(control), max_depth=2,
         in_scope=True, authorization_gate_passed=True,
+        run_poc=False,
         write_finding=True,
         findings_root=str(tmp_path / "findings"),
         evidence_root=str(tmp_path / "evidence"),
         reports_root=str(tmp_path / "reports"),
     ))
-    assert result.status == "VERIFIED", result.to_dict()
+    assert result.status == "REPRODUCED", result.to_dict()
+    assert result.verification["checks"]["control_integrity"]["passed"] is True
+    assert result.verification["checks"]["independent_engine"]["passed"] is None
+    assert result.verification["independence"] == "UNRECORDED"
     # A source-only protocol is a strong lead, not a live vulnerability: the
     # guarded control proves the model discriminates, not that a deployment exists.
     assert result.finding_status == "STRONGLY_SUPPORTED"
     assert not result.confirmed
-    assert result.verification["checks"]["control_integrity"]["passed"] is True
 
 
 def test_protocol_poc_deploys_each_called_contract_and_routes_the_step():

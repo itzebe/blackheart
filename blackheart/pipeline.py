@@ -2725,8 +2725,16 @@ def _run_protocol_source_pipeline(
             authorization_gate_passed=config.authorization_gate_passed,
             producer_engine=config.producer_engine,
             verifier_engine=_verifier_engine(config, result),
-            require_distinct_engine=config.require_independent_engine,
-            require_distinct_semantics=config.require_independent_engine,
+            # ``INDEPENDENTLY_VERIFIED`` means a *distinct* engine re-ran the
+            # witness. A fresh instance of the declarative model is a re-run, not
+            # an independent engine, so a model-only source pipeline (``--no-poc``,
+            # or a PoC that never ran) stays REPRODUCED even when the sequence
+            # reproduces and the control discriminates. Requiring it here, rather
+            # than only under ``--require-independent-engine``, stops a scope
+            # declaration alone from promoting an unrecorded engine to a
+            # verified result.
+            require_distinct_engine=True,
+            require_distinct_semantics=True,
         ),
     )
     violation_obj = Violation(
@@ -3566,8 +3574,16 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             authorization_gate_passed=config.authorization_gate_passed,
             producer_engine=config.producer_engine,
             verifier_engine=_verifier_engine(config, result),
-            require_distinct_engine=config.require_independent_engine,
-            require_distinct_semantics=config.require_independent_engine,
+            # ``INDEPENDENTLY_VERIFIED`` means a *distinct* engine re-ran the
+            # witness. A fresh instance of the declarative model is a re-run, not
+            # an independent engine, so a model-only source pipeline (``--no-poc``,
+            # or a PoC that never ran) stays REPRODUCED even when the sequence
+            # reproduces and the control discriminates. Requiring it here, rather
+            # than only under ``--require-independent-engine``, stops a scope
+            # declaration alone from promoting an unrecorded engine to a
+            # verified result.
+            require_distinct_engine=True,
+            require_distinct_semantics=True,
         ),
     )
     violation_obj = Violation(
