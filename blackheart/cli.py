@@ -2960,6 +2960,7 @@ def cmd_watch_discover(args: argparse.Namespace) -> int:
         registry_path=args.registry,
         max_age_days=args.max_age_days,
         min_tvl_usd=args.min_tvl,
+        min_stars=args.min_stars,
         timeout=args.timeout,
         live=not args.no_network,
         dry_run=args.dry_run,
@@ -12817,6 +12818,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="only consider candidates first seen within this window")
     wd.add_argument("--min-tvl", type=float, default=100_000.0,
                     help="minimum TVL for a protocol candidate (USD)")
+    wd.add_argument("--min-stars", type=int, default=3,
+                    help="stars a personal GitHub repository needs to count as a real "
+                         "project (0 disables the filter)")
     wd.add_argument("--timeout", type=int, default=25, help="per-request timeout in seconds")
     wd.add_argument("--no-network", action="store_true",
                     help="read local files only; a remote URL is refused")
