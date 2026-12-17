@@ -334,8 +334,11 @@ def test_packaged_registry_is_complete_and_independent():
     # The mission's participation restrictions are enforced by default.
     assert [t.slug for t in targets if t.submission_permitted] == []
     google = next(t for t in targets if t.slug == "google-oss-vrp")
-    assert google.program_status == "UNVERIFIED"
-    assert google.research_only  # policy/scope not verifiable here: research only
+    assert google.program_status == "ACTIVE"  # verified from the official rules page
+    assert google.eligibility.ai_agent_allowed == "true"
+    # Operator gates are decisions and stay false, so it is research-only.
+    assert google.research_only
+    assert any("2026-10-01" in r for r in google.restrictions)
     ticko = next(t for t in targets if t.slug == "ticko")
     assert ticko.program_status == "TESTNET_ONLY"
     assert any("Testnet only" in r for r in ticko.restrictions)
