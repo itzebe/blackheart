@@ -179,6 +179,7 @@
         "Comptroller"
       ],
       "impact": "supplier distribution credits COMP twice for the same accrual",
+      "notes": "The pinned source is correct for the distribution: Comp.transfer reverts on insufficient balance and distributeSupplierComp advances compSupplierIndex before crediting, so the 2021 incident was a deployed-state (compAccrued migration) bug, not a source bug. A source model cannot reproduce it; the case stays UNMODELLED for the record, never HIT.",
       "time_budget": 120
     },
     {
