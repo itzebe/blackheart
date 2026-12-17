@@ -77,3 +77,57 @@ class RemoteCollaborator:
             return CollaboratorHit(self.poll_url, [body], True, "polled the collaborator")
         except Exception as exc:  # noqa: BLE001 - a failed poll is a gap, not clean
             return CollaboratorHit(self.poll_url, [], False, f"poll failed: {exc}")
+
+
+class CollaboratorServer:
+    """A self-hosted listener the operator can expose (a tunnel, a public host).
+
+    Unlike ``LocalCollaborator`` it binds an explicit host/port so an operator can
+    route a remote target's callback to it and then prove the hit, instead of
+    trusting a third-party poll URL.
+    """
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 0) -> None:
+        self.host = host
+        self.port = port
+        self.hits: list[str] = []
+        self._server: ThreadingHTTPServer | None = None
+
+    def start(self) -> "CollaboratorServer":
+        hits = self.hits
+
+        class _Hit(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def do_POST(self):
+                hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *a):
+                pass
+
+        self._server = ThreadingHTTPServer((self.host, self.port), _Hit)
+        self.port = self._server.server_port
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self
+
+    @property
+    def url(self) -> str:
+        if self._server is None:
+            raise RuntimeError("collaborator server is not running")
+        host = "127.0.0.1" if self.host in ("0.0.0.0", "") else self.host
+        return f"http://{host}:{self.port}/blk"
+
+    def hits_since(self, n: int) -> list[str]:
+        return self.hits[n:]
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server = None

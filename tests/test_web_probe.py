@@ -263,12 +263,35 @@ def test_local_and_remote_collaborator():
         srv.shutdown()
 
 
-def test_js_runtime_fallback_is_honest():
-    from blackheart.web.js_runtime import capture_js_endpoints
+def test_js_runtime_uses_the_installed_browser():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
 
-    cap = capture_js_endpoints("http://127.0.0.1:1/")
-    assert cap.available is False
-    assert "playwright" in cap.detail.lower() or "browser" in cap.detail.lower()
+    from blackheart.web.js_runtime import capture_js_endpoints, chromium_path
+
+    if chromium_path() is None:
+        cap = capture_js_endpoints("http://127.0.0.1:1/")
+        assert cap.available is False and "browser" in cap.detail.lower()
+        return
+
+    class _Js(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<html><script>fetch('/api/runtime-built')</script></html>")
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _Js)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        cap = capture_js_endpoints(f"http://127.0.0.1:{srv.server_port}/", timeout=25)
+        assert cap.available is True
+        assert any("/api/runtime-built" in e for e in cap.endpoints)
+    finally:
+        srv.shutdown()
 
 
 class _Diff(_Base):
@@ -300,3 +323,43 @@ def test_triage_downgrades_on_a_missing_differential():
     assert triage_web(lead, victim_path="db").verdict == "FINDING_CANDIDATE"
     assert triage_web(lead, victim_path="db",
                       evidence={"differential": False}).verdict == "INFORMATIONAL"
+
+
+def test_collaborator_server_is_self_hostable():
+    import urllib.request
+
+    from blackheart.web.collaborator import CollaboratorServer
+
+    server = CollaboratorServer("127.0.0.1", 0).start()
+    try:
+        assert server.url.startswith("http://127.0.0.1:")
+        urllib.request.urlopen(server.url, timeout=2).read()
+        assert server.hits
+        assert server.hits_since(0)
+    finally:
+        server.stop()
+
+
+class _VictimState(_Base):
+    value = b"<html>victim-original</html>"
+
+    def do_GET(self):
+        if self._q() == "attack":
+            _VictimState.value = b"<html>victim-changed</html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(_VictimState.value)
+
+
+def test_victim_impact_detects_a_state_change():
+    from blackheart.web.impact import victim_impact
+
+    _VictimState.value = b"<html>victim-original</html>"
+    server, base = _serve(_VictimState)
+    try:
+        probe = WebProbe(_record(base), base, allow_private=True)
+        ev = victim_impact(probe, f"{base}?q=view", f"{base}?q=attack")
+        assert ev.differential is True
+    finally:
+        server.shutdown()
