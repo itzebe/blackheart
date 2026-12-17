@@ -7,11 +7,15 @@ the same origin. A probe result is a lead, never a finding; ``triage_web`` recor
 the six pre-report questions.
 """
 
+from .collaborator import CollaboratorHit, LocalCollaborator, RemoteCollaborator
 from .crawl import CrawlResult, crawl
+from .impact import ImpactEvidence, impact_evidence
+from .js_runtime import JsCapture, capture_js_endpoints
 from .probe import WebProbe, WebProbeResult, probe_web
 from .triage import WebTriage, triage_web
 
 __all__ = [
-    "CrawlResult", "WebProbe", "WebProbeResult", "WebTriage",
-    "crawl", "probe_web", "triage_web",
+    "CollaboratorHit", "CrawlResult", "ImpactEvidence", "JsCapture", "LocalCollaborator",
+    "RemoteCollaborator", "WebProbe", "WebProbeResult", "WebTriage",
+    "capture_js_endpoints", "crawl", "impact_evidence", "probe_web", "triage_web",
 ]

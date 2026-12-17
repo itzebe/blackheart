@@ -231,3 +231,72 @@ def test_auth_header_reaches_the_probe():
         assert r.status == 200 and r.finding is True
     finally:
         server.shutdown()
+
+
+def test_local_and_remote_collaborator():
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from blackheart.web.collaborator import LocalCollaborator, RemoteCollaborator
+
+    with LocalCollaborator() as collab:
+        assert collab.url.startswith("http://127.0.0.1:")
+        urllib.request.urlopen(collab.url, timeout=2).read()
+        assert collab.hits
+
+    class _Poll(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"hit")
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _Poll)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        hit = RemoteCollaborator(f"http://127.0.0.1:{srv.server_port}/poll").poll()
+        assert hit.available and hit.hits
+    finally:
+        srv.shutdown()
+
+
+def test_js_runtime_fallback_is_honest():
+    from blackheart.web.js_runtime import capture_js_endpoints
+
+    cap = capture_js_endpoints("http://127.0.0.1:1/")
+    assert cap.available is False
+    assert "playwright" in cap.detail.lower() or "browser" in cap.detail.lower()
+
+
+class _Diff(_Base):
+    def do_GET(self):
+        body = "<html>benign</html>" if self._q() == "benign" else "<html>attack-marker</html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+def test_impact_evidence_records_a_differential():
+    from blackheart.web.impact import impact_evidence
+
+    server, base = _serve(_Diff)
+    try:
+        probe = WebProbe(_record(base), base, allow_private=True)
+        ev = impact_evidence(probe, "sql-injection", "benign", "attack")
+        assert ev.differential is True
+    finally:
+        server.shutdown()
+
+
+def test_triage_downgrades_on_a_missing_differential():
+    from blackheart.web.probe import WebProbeResult
+    from blackheart.web.triage import triage_web
+
+    lead = WebProbeResult("sql-injection", "http://x", True, 200, True, "", "")
+    assert triage_web(lead, victim_path="db").verdict == "FINDING_CANDIDATE"
+    assert triage_web(lead, victim_path="db",
+                      evidence={"differential": False}).verdict == "INFORMATIONAL"

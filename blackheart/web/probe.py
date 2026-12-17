@@ -11,13 +11,12 @@ finding.
 from __future__ import annotations
 
 import re
-import threading
 import time
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 
 from ..models import AuthorizationRecord
+from .collaborator import LocalCollaborator, RemoteCollaborator
 from .gate import authorize, get, with_param
 
 _XSS_MARKER = "blk9c1f"
@@ -152,37 +151,34 @@ class WebProbe:
                               "no metadata signature", "")
 
     def ssrf_collaborator(self) -> WebProbeResult:
-        """A local out-of-band listener: point the param at it and see if the target connects back."""
-        hits: list[str] = []
-
-        class _Hit(BaseHTTPRequestHandler):
-            def do_GET(self):
-                hits.append(self.path)
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b"ok")
-
-            def log_message(self, *a):
-                pass
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), _Hit)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            collab = f"http://127.0.0.1:{server.server_port}/blk"
-            url = with_param(self.base_url, self.param, collab)
+        """A loopback out-of-band listener: point the param at it and see if the target connects back."""
+        with LocalCollaborator() as collab:
+            url = with_param(self.base_url, self.param, collab.url)
             self._authorize()
             status, _h, _b = self._get(url)
             time.sleep(0.5)
-            hit = bool(hits)
+            hit = bool(collab.hits)
             return WebProbeResult(
                 "ssrf", url, status > 0, status, hit,
-                f"the target fetched the collaborator ({len(hits)} hit(s))" if hit
+                f"the target fetched the collaborator ({len(collab.hits)} hit(s))" if hit
                 else "the target did not fetch the collaborator",
-                ",".join(hits)[:200],
+                ",".join(collab.hits)[:200],
             )
-        finally:
-            server.shutdown()
+
+    def ssrf_remote(self, collaborator_url: str, poll_url: str) -> WebProbeResult:
+        """A blind SSRF against a remote collaborator the operator controls."""
+        url = with_param(self.base_url, self.param, collaborator_url)
+        self._authorize()
+        status, _h, _b = self._get(url)
+        time.sleep(0.5)
+        poll = RemoteCollaborator(poll_url).poll()
+        hit = bool(poll.hits)
+        return WebProbeResult(
+            "ssrf", url, status > 0, status, hit,
+            f"the remote collaborator recorded a hit ({len(poll.hits)})" if hit
+            else f"no hit at the collaborator ({poll.detail})",
+            poll.detail[:200],
+        )
 
     def probe_all(self) -> list[WebProbeResult]:
         return [

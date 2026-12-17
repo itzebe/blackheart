@@ -16,6 +16,7 @@ from typing import Optional
 
 from ..models import AuthorizationRecord
 from .gate import authorize, get
+from .js_runtime import capture_js_endpoints
 
 _LINK = re.compile(r'href\s*=\s*["\']([^"\'#]+)', re.I)
 _FORM = re.compile(r'<form[^>]*action\s*=\s*["\']([^"\']*)', re.I)
@@ -55,7 +56,8 @@ def js_endpoints(text: str) -> list[str]:
 
 def crawl(base_url: str, *, record: Optional[AuthorizationRecord] = None,
           allow_private: bool = False, headers: Optional[dict] = None,
-          max_pages: int = 20, max_depth: int = 2, timeout: float = 10.0) -> CrawlResult:
+          max_pages: int = 20, max_depth: int = 2, timeout: float = 10.0,
+          runtime: bool = False) -> CrawlResult:
     authorize(record, base_url, allow_private)
     origin = urllib.parse.urlsplit(base_url).netloc
     result = CrawlResult(base_url)
@@ -88,4 +90,10 @@ def crawl(base_url: str, *, record: Optional[AuthorizationRecord] = None,
                 if urllib.parse.urlsplit(nxt).netloc == origin and nxt not in seen:
                     seen.add(nxt)
                     frontier.append((nxt, depth + 1))
+    if runtime:
+        capture = capture_js_endpoints(base_url, timeout=timeout)
+        if capture.available:
+            for endpoint in capture.endpoints:
+                if urllib.parse.urlsplit(endpoint).netloc == origin and endpoint not in result.js_endpoints:
+                    result.js_endpoints.append(endpoint)
     return result
