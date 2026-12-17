@@ -3233,3 +3233,23 @@ def test_a_slot_the_contract_never_delegates_to_is_not_a_trust_root():
     """
     target, _report = synthesize(scan_source(registry, "Registry.sol")[0])
     assert "authorization:implementation" not in [i.inv_id for i in target.invariants()]
+
+
+_CHAINID = """
+pragma solidity 0.8.20;
+contract Chain {
+    uint256 public last;
+    function record() external {
+        uint256 id;
+        assembly { id := chainid() }
+        last = id;
+    }
+}
+"""
+
+
+def test_a_chainid_assembly_read_is_modelled():
+    """``assembly { id := chainid() }`` reads a constant; the operation must not
+    be unmodelled because of it (the chain id is a bounded declared input)."""
+    _, report = synthesize(_contract(_CHAINID))
+    assert "record" not in report.unmodelled_ops
