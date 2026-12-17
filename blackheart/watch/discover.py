@@ -501,7 +501,8 @@ def parse_github(
         if age > max_age_days:
             rejected.append(_reject("github", f"created {age:.0f}d ago (> {max_age_days}d)", full_name))
             continue
-        owner = item.get("owner") if isinstance(item.get("owner"), dict) else {}
+        owner_raw = item.get("owner")
+        owner: dict = owner_raw if isinstance(owner_raw, dict) else {}
         owner_type = str(owner.get("type") or "")
         stars = int(item.get("stargazers_count") or 0)
         forks = int(item.get("forks_count") or 0)
