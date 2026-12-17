@@ -158,6 +158,7 @@
         "Comptroller"
       ],
       "impact": "borrow is re-entered through a token callback before the debt is recorded",
+      "notes": "Verified in the pinned source: borrowFresh records accountBorrows and totalBorrows BEFORE doTransferOut, and borrowInternal is nonReentrant, so a same-market ERC777 callback cannot re-enter borrow before the debt is recorded. The case stays UNMODELLED; reproducing the 2021 incident needs a vector this single-market composition does not model.",
       "time_budget": 120
     },
     {
