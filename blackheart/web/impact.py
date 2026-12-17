@@ -57,7 +57,12 @@ def _flatten(data: dict, prefix: str = "") -> dict[str, str]:
         if isinstance(value, dict):
             out.update(_flatten(value, path))
         elif isinstance(value, list):
-            out[path] = json.dumps(value, sort_keys=True)
+            for i, item in enumerate(value):
+                item_path = f"{path}.{i}"
+                if isinstance(item, dict):
+                    out.update(_flatten(item, item_path))
+                else:
+                    out[item_path] = str(item)
         else:
             out[path] = str(value)
     return out
