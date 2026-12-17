@@ -411,6 +411,93 @@ def _poc_import_path(source_path: str) -> str:
     return "../src/" + "/".join(parts)
 
 
+_FULL_SLOT_TYPES = re.compile(r"^(?:uint256|uint|int256|address|bytes32)$")
+_ONE_SLOT_AGGREGATE = re.compile(r"^(?:mapping\s*\(.*\)|[A-Za-z_]\w*\s*\[\s*\])$", re.S)
+
+
+def _contract_source(files: dict[str, str], contract: str) -> str:
+    """The source text of the file that declares ``contract``, or ``''``."""
+    pattern = re.compile(r"\b(?:contract|library)\s+" + re.escape(contract) + r"\b")
+    for text in files.values():
+        if pattern.search(text):
+            return text
+    return ""
+
+
+def _state_declarations(text: str, contract: str) -> list[str]:
+    """Top-level ``;``-terminated declarations of ``contract``, in source order."""
+    match = re.search(
+        r"\b(?:contract|library)\s+" + re.escape(contract) + r"\b[^{]*\{", text)
+    if match is None:
+        return []
+    decls, buf, depth, in_block, j = [], "", 1, False, match.end()
+    while j < len(text):
+        c = text[j]
+        if depth == 1 and not in_block:
+            if c == "{":
+                in_block = True
+                depth += 1
+                buf = ""
+            elif c == "}":
+                break
+            elif c == ";":
+                decls.append(buf.strip())
+                buf = ""
+            else:
+                buf += c
+        else:
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 1:
+                    in_block = False
+                    buf = ""
+        j += 1
+    return [re.sub(r"//[^\n]*|/\*.*?\*/", " ", d).strip() for d in decls if d.strip()]
+
+
+def _authorization_read_expr(files: dict[str, str], contract: str, field: str,
+                             var: str) -> Optional[str]:
+    """The Solidity expression that reads ``field`` from ``var``, or ``None``.
+
+    A public field is read through its getter. A private scalar is read from its
+    storage slot via ``vm.load`` only when every state variable before it is a
+    full-slot scalar or a one-slot aggregate (mapping/array); a packing type
+    (``bool``/``uint8..128``/``bytes1..31``) or a struct before it would move the
+    slot, and a wrong slot reads a different variable, so those are refused.
+    """
+    decls = _state_declarations(_contract_source(files, contract), contract)
+    if not decls:
+        return None
+    parsed: list[tuple[str, str, bool]] = []
+    for decl in decls:
+        m = re.match(
+            r"^(?P<type>mapping\s*\(.*?\)|[A-Za-z_]\w*(?:\s*\[\s*\])?)\s+"
+            r"(?:(?:public|private|internal|constant|immutable|override)\s+)*"
+            r"(?P<name>[A-Za-z_]\w*)\b", decl, re.S)
+        if m is None:
+            return None
+        head = decl[: m.start("name")]
+        parsed.append((m.group("name"), m.group("type").strip(),
+                       bool(re.search(r"\bpublic\b", head))))
+    names = [p[0] for p in parsed]
+    if field not in names:
+        # Not a state variable of this contract (inherited or a getter function);
+        # fall back to the getter the caller assumed before this analysis.
+        return f"{var}.{field}()"
+    idx = names.index(field)
+    _fname, ftype, fpublic = parsed[idx]
+    if fpublic:
+        return f"{var}.{field}()"
+    if not _FULL_SLOT_TYPES.match(ftype):
+        return None
+    for _n, typ, _pub in parsed[:idx]:
+        if not (_FULL_SLOT_TYPES.match(typ) or _ONE_SLOT_AGGREGATE.match(typ)):
+            return None
+    return f"address(uint256(vm.load(address({var}), bytes32(uint256({idx})))))"
+
+
 def render_source_poc(
     files: dict[str, str],
     contract: str,
@@ -638,7 +725,14 @@ contract BHReentrantActor {
             f"\"invariant held: no violation\");")
     elif authorization:
         field = authorization.group(1)
-        assertion = (f"        require(target.{field}() != initialOwner, "
+        _auth_expr = _authorization_read_expr(files, contract, field, "target")
+        if _auth_expr is None:
+            return PocCandidate(
+                "INCOMPLETE", invariant_id=invariant_id,
+                reason=f"the authorization field {field!r} has no public getter "
+                       "and its storage slot is not provably the next one; supply "
+                       "a guarded twin or make the field public")
+        assertion = (f"        require({_auth_expr} != initialOwner, "
                      f"\"authorization held: owner unchanged\");")
     elif solvency:
         asset, liability = solvency.groups()
@@ -708,7 +802,7 @@ contract BHReentrantActor {
 
     snapshot = ""
     if authorization:
-        snapshot = f"        address initialOwner = target.{authorization.group(1)}();\n"
+        snapshot = f"        address initialOwner = {_auth_expr};\n"
     elif round_trip:
         snapshot = (f"        uint256 supplyBefore = "
                     f"target.{share_supply_getter(files, contract)}();\n")
@@ -809,6 +903,7 @@ import {{{contract}{helper_names}}} from "{import_path}";{control_import_line}
 interface Vm {{
     function prank(address sender) external;
     function deal(address who, uint256 amount) external;
+    function load(address target, bytes32 slot) external view returns (bytes32);
 }}
 
 contract BlackheartCertificateTest {{
@@ -929,6 +1024,7 @@ def _plan_protocol_deploys(
 
 def _protocol_body(
     steps: list[AttackStep],
+    files: dict[str, str],
     concrete: dict[str, Any],
     target_name: str,
     invariant_id: str,
@@ -991,8 +1087,15 @@ def _protocol_body(
         snapshot = ""
     elif authorization:
         field = authorization.group(1)
-        snapshot = f"        address initialOwner = {var}.{field}();\n"
-        assertion = (f"        require({var}.{field}() != initialOwner, "
+        _auth_expr = _authorization_read_expr(files, target_name, field, var)
+        if _auth_expr is None:
+            return [], "", "", PocCandidate(
+                "INCOMPLETE", invariant_id=invariant_id,
+                reason=f"the authorization field {field!r} has no public getter "
+                       "and its storage slot is not provably the next one; supply "
+                       "a guarded twin or make the field public")
+        snapshot = f"        address initialOwner = {_auth_expr};\n"
+        assertion = (f"        require({_auth_expr} != initialOwner, "
                      f"\"authorization held: owner unchanged\");")
     elif solvency:
         asset, liability = solvency.groups()
@@ -1214,7 +1317,7 @@ def render_protocol_poc(
         )
 
     body, snapshot, assertion, error = _protocol_body(
-        steps, concrete, target_name, assertion_id, _types)
+        steps, files, concrete, target_name, assertion_id, _types)
     if error is not None:
         return error
 
@@ -1234,7 +1337,7 @@ def render_protocol_poc(
             for step in steps
         ]
         cbody, csnapshot, cassertion, cerror = _protocol_body(
-            remapped, concrete, control_name, assertion_id, _types)
+            remapped, files, concrete, control_name, assertion_id, _types)
         if cerror is None:
             control_test_name = "test_control_rejects"
             control_function = f"""
@@ -1273,6 +1376,7 @@ pragma solidity {pragma};
 
 interface Vm {{
     function prank(address sender) external;
+    function load(address target, bytes32 slot) external view returns (bytes32);
 }}
 
 contract BlackheartProtocolTest {{
