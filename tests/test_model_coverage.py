@@ -860,3 +860,75 @@ def test_a_function_local_receiver_is_typed_for_reads():
     status = {(e.callee_op, e.status) for e in cov.call_edges if e.caller == "Holder"}
     assert ("balanceOf", MODELLED) in status, status
     assert ("transfer", UNMODELLED) in status, status
+
+
+READ_VS_WRITE = """
+contract Token {
+    uint256 public totalSupply;
+    function balanceOf(address a) external view returns (uint256) { return 0; }
+    function transfer(address to, uint256 v) external returns (bool) { return true; }
+}
+contract Vault {
+    uint256 public last;
+    function read(address token) external {
+        last = Token(token).balanceOf(msg.sender);
+    }
+    function move(address token, uint256 v) external {
+        Token(token).transfer(msg.sender, v);
+    }
+}
+"""
+
+
+def test_a_read_only_external_call_is_modelled_not_a_gap():
+    """A view/getter call on a declared type cannot change state.
+
+    ``getAccountSnapshot``/``isCToken`` are reads: the model binds their returns
+    as bounded opaque inputs, so the single-contract ledger must not call them a
+    state-search gap. A ``transfer`` stays a gap.
+    """
+    from blackheart.ingest.model_coverage import coverage_for_contract
+
+    surfaces = {c.name: c for c in scan_source(READ_VS_WRITE, "Read.sol")}
+    contract = surfaces["Vault"]
+    target, report = synthesize(contract, registry=surfaces)
+    cov = coverage_for_contract(contract, report, target, tree=surfaces)
+    edges = {(e.caller_op, e.callee_op): e for e in cov.call_edges}
+    read = edges[("read", "balanceOf")]
+    assert read.status == MODELLED and read.kind == "external-read"
+    move = edges[("move", "transfer")]
+    assert move.status != MODELLED
+
+
+CAST_ALIAS = """
+contract CToken {
+    function getAccountSnapshot(address a)
+        external view returns (uint, uint, uint, uint) { return (0, 0, 0, 0); }
+}
+contract Comptroller {
+    mapping(address => bool) public markets;
+    function exitMarket(address cTokenAddress) external {
+        CToken cToken = CToken(cTokenAddress);
+        (uint oErr, uint held, uint owed, uint rate) =
+            cToken.getAccountSnapshot(msg.sender);
+        markets[cTokenAddress] = oErr == 0;
+    }
+}
+"""
+
+
+def test_a_cast_alias_read_is_modelled():
+    """``CToken cToken = CToken(address); cToken.getAccountSnapshot()``.
+
+    The model normalises the call to the cast's argument, so the receiver names
+    an ``address`` parameter. The cast initialiser still declares the type the
+    call runs, and a view on it is a bounded opaque input, not a gap.
+    """
+    from blackheart.ingest.model_coverage import coverage_for_contract
+
+    surfaces = {c.name: c for c in scan_source(CAST_ALIAS, "Cast.sol")}
+    contract = surfaces["Comptroller"]
+    target, report = synthesize(contract, registry=surfaces)
+    cov = coverage_for_contract(contract, report, target, tree=surfaces)
+    edge = next(e for e in cov.call_edges if e.callee_op == "getAccountSnapshot")
+    assert edge.status == MODELLED and edge.kind == "external-read"

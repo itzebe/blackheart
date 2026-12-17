@@ -57,6 +57,39 @@ def _local_array_names(body: str) -> frozenset[str]:
     return frozenset(m.group(1) for m in _LOCAL_ARRAY_DECL.finditer(body or ""))
 
 
+#: ``CToken cToken = CToken(addr)`` / ``Comp comp = Comp(x)``: a function-local
+#: whose declared type names the code a call on it runs. The scanner's surface
+#: carries no local table, so the declaration is read from the body; only a type
+#: the tree implements (or that a tree contract implements) is accepted, and a
+#: name declared with two different types is ambiguous and returns "".
+_LOCAL_CONTRACT_DECL = re.compile(
+    r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s+"
+    r"(?:memory\s+|storage\s+|calldata\s+)?([A-Za-z_]\w*)\s*=")
+
+
+def _local_receiver_type(body: str, name: str,
+                         contracts: Mapping[str, "ContractSurface"]) -> str:
+    """The contract a function-local ``name`` is declared as, or "".
+
+    ``CToken cToken = CToken(cTokenAddress); cToken.getAccountSnapshot(...)``
+    names its callee through the local's type. Only a type the tree carries is
+    returned: an unknown type stays a gap rather than a guessed callee.
+    """
+    root = (name or "").split("[", 1)[0].split(".", 1)[0].split("(", 1)[0].strip()
+    if not root:
+        return ""
+    found: set[str] = set()
+    for match in _LOCAL_CONTRACT_DECL.finditer(body or ""):
+        if match.group(2) != root:
+            continue
+        typ = _bare_type(match.group(1))
+        if (typ in contracts
+                or any(typ in (surface.bases or ())
+                       for surface in contracts.values())):
+            found.add(typ)
+    return found.pop() if len(found) == 1 else ""
+
+
 def _array_local_element(body: str, name: str, contracts: Mapping[str, "ContractSurface"]) -> str:
     """The contract an array local's elements run, if the source declares one.
 
@@ -313,6 +346,46 @@ def _concrete(surface: ContractSurface) -> bool:
     return any(not func.declaration_only for func in surface.functions)
 
 
+def _own_op(surface: ContractSurface, op: str) -> bool:
+    """Whether ``surface`` declares ``op`` with a body (not a declaration)."""
+    return any(f.name == op and not f.declaration_only for f in surface.functions)
+
+
+def _implements_op(contracts: Mapping[str, ContractSurface], name: str, op: str) -> bool:
+    """Whether ``name`` or a base implements ``op`` with a body."""
+    surface = contracts.get(name)
+    if surface is None:
+        return False
+    if _own_op(surface, op):
+        return True
+    return any(_implements_op(contracts, base, op)
+               for base in (surface.bases or ()))
+
+
+def _overrides_op(contracts: Mapping[str, ContractSurface], candidate: str,
+                  declared: str, op: str) -> bool:
+    """Whether ``candidate`` overrides ``declared``'s body for ``op``."""
+    surface = contracts.get(candidate)
+    if surface is None:
+        return False
+    if _own_op(surface, op):
+        return True
+    stack = list(surface.bases or ())
+    seen: set[str] = set()
+    while stack:
+        base = stack.pop()
+        if base in seen or base == declared:
+            continue
+        seen.add(base)
+        base_surface = contracts.get(base)
+        if base_surface is None:
+            continue
+        if _own_op(base_surface, op):
+            return True
+        stack.extend(base_surface.bases or ())
+    return False
+
+
 def _known_ops(contracts: dict[str, ContractSurface]) -> dict[str, set[str]]:
     # A declaration-only interface is not an implementation. Counting it here
     # made a single implementation look ambiguous whenever its interface was in
@@ -415,7 +488,9 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
         for op in ops:
             by_op.setdefault(op, []).append(contract)
 
-    def resolve(caller: str, receiver: str, op: str) -> tuple[str, str]:
+    def resolve(caller: str, receiver: str, op: str,
+                params: Optional[Mapping[str, str]] = None,
+                body: str = "") -> tuple[str, str]:
         """Return ``(callee, reason)``; an empty callee is an explicit gap."""
         if receiver in contracts and _concrete(contracts[receiver]):
             return receiver, ""
@@ -425,7 +500,9 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
             # change the callee (except the self-dispatch handled above).
             declared = cast_type
         else:
-            declared = (declared_receiver_type(receiver, contracts[caller], contracts)
+            declared = (declared_receiver_type(receiver, contracts[caller], contracts,
+                                               params)
+                        or _local_receiver_type(body, receiver, contracts)
                         or (receiver if receiver in contracts else ""))
 
         if declared and declared in contracts and _concrete(contracts[declared]):
@@ -443,6 +520,15 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
             if len(candidates) == 1:
                 return candidates[0], ""
             if candidates:
+                # A call through an abstract base whose body implements `op`
+                # and that no concrete candidate overrides runs that body:
+                # ``CToken.getAccountSnapshot`` is the code every market uses,
+                # so it is not ambiguous just because two markets exist.
+                if (_implements_op(contracts, declared, op)
+                        and not any(_overrides_op(contracts, candidate,
+                                                  declared, op)
+                                    for candidate in candidates)):
+                    return declared, ""
                 return "", (f"ambiguous interface/base {declared}: "
                             f"{', '.join(candidates)}")
             if cast_arg:
@@ -497,7 +583,7 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                         # Linking ``impl.delegatecall`` (a non-existent op) is a
                         # false edge; link the same-named function so the
                         # delegator's entry points compose the real body.
-                        target, reason = resolve(caller, receiver, func.name)
+                        target, reason = resolve(caller, receiver, func.name, scoped, text)
                         if not target:
                             # The delegate is held in an opaque ``address`` slot
                             # (a Compound-style delegator sets it in the
@@ -570,7 +656,7 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                         # the receiver at run time, so no link is needed.
                         self_dispatches += 1
                         continue
-                    callee, reason = resolve(caller, receiver, op)
+                    callee, reason = resolve(caller, receiver, op, scoped, text)
                     if not callee or callee == caller:
                         if callee == caller:
                             continue

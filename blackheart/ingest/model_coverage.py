@@ -659,6 +659,18 @@ def _coverage_for_contract(
                         edge, status=MODELLED, kind="getter-read",
                         reason=("read-only getter: a public state variable read "
                                 "cannot change state"))
+                elif (not getattr(call, "require_return", False)
+                      and _read_only_external(edge.callee, edge.callee_op,
+                                              contract, tree, [func])):
+                    # ``CToken(cToken).getAccountSnapshot()`` is a view on a
+                    # declared type: it cannot change state, and the model binds
+                    # its return as a bounded opaque input. A single-contract
+                    # search does not need the composition for a read.
+                    edge = replace(
+                        edge, status=MODELLED, kind="external-read",
+                        reason=("read-only external call: a view/getter cannot "
+                                "change state; its return is a bounded opaque "
+                                "input, not a state-search gap"))
                 elif (edge.callee in receivers or edge.callee in tree
                       or _path_contract(edge.callee, contract, tree)):
                     # The declared type names a contract in this tree: a single
@@ -1284,6 +1296,15 @@ def _local_declared_type(name: str, fn: Any,
     body = getattr(fn, "body", "") or ""
     if not isinstance(body, str):
         body = "\n".join(str(part) for part in body)
+    # ``CToken cToken = CToken(cTokenAddress)``: the model normalises the call
+    # ``cToken.getAccountSnapshot()`` to the cast's argument, so the receiver
+    # names an ``address`` parameter. The cast initialiser still declares the
+    # type the call runs, and only a type the tree carries is returned.
+    alias = re.search(
+        rf"\b([A-Za-z_]\w*)\s+[A-Za-z_]\w*\s*=\s*\1\s*\(\s*{re.escape(name)}\s*\)",
+        body)
+    if alias and _bare_type(alias.group(1)) in surfaces:
+        return alias.group(1)
     match = re.search(rf"\b([A-Za-z_]\w*)\s+{re.escape(name)}\b\s*(?:=|;)", body)
     if not match:
         return ""
@@ -1316,8 +1337,14 @@ def _read_only_external(receiver: str, op: str,
             params = _param_types(fn) if fn is not None else {}
             declared = (declared_receiver_type(receiver or "", caller_surface, surfaces, params)
                         if caller_surface is not None else "")
-            if not declared and fn is not None:
-                declared = _local_declared_type(receiver or "", fn, surfaces)
+            if fn is not None and (not declared
+                                   or _bare_type(declared) not in surfaces):
+                # The receiver may be an ``address`` parameter the model
+                # normalised from ``CToken cToken = CToken(address)``; the
+                # cast initialiser names the type the call runs.
+                local = _local_declared_type(receiver or "", fn, surfaces)
+                if local:
+                    declared = local
             if declared:
                 declared_types.append(declared)
         if not declared_types and caller_surface is not None:
