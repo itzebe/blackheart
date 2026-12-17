@@ -135,6 +135,7 @@ def test_the_policy_off_keeps_no_compiler_and_does_not_download(tmp_path, monkey
     monkeypatch.setattr(si, "_get", _no_download)
     monkeypatch.setattr(ingest_solc, "_solc_dirs", lambda: [tmp_path / "bin"])
     monkeypatch.setattr(ingest_solc, "_path_solc", lambda: None)
+    monkeypatch.setattr(ingest_solc, "find_compiler", lambda: None)
     files = {"A.sol": "pragma solidity 0.4.19;\ncontract A {}\n"}
     resolved, reason = ingest_solc._resolve_pragma_compiler(files, ["A.sol"])
     assert resolved is None

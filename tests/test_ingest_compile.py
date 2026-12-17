@@ -628,6 +628,10 @@ def test_a_vendored_subtree_compiles_its_lib_imports_from_the_project(tmp_path):
     Without the project-wide source map the import is a ParserError and the
     whole tree falls back to the lexer, which reads as coverage loss.
     """
+    from blackheart.ingest.compile import find_compiler
+
+    if (find_compiler() or ("",))[0] != "solc":
+        pytest.skip("no solc on this host")
     project = _vendored_tree(tmp_path, pin="0.8.20")
     outcome = compile_project(project / "src", compatibility=self_test_record(),
                               target_component="*", repository="blackheart")
