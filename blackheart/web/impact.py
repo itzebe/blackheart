@@ -44,3 +44,25 @@ def impact_evidence(probe, kind: str, benign: str, attack: str) -> ImpactEvidenc
         else "the attack response is indistinguishable from the benign one",
         _body(b_status, b_body), _body(a_status, a_body),
     )
+
+
+def victim_impact(probe, victim_url: str, attacker_url: str, *, marker: str = "") -> ImpactEvidence:
+    """The two-actor check: does the attacker's request change the victim's resource?
+
+    Fetch the victim's resource, run the attacker's request, fetch the victim's
+    resource again. A change is victim impact; no change is ``INFORMATIONAL``.
+    """
+    probe._authorize()
+    v_status, _h, v_before = probe._get(victim_url)
+    probe._get(attacker_url)
+    v_status2, _h, v_after = probe._get(victim_url)
+    changed = v_before != v_after
+    return ImpactEvidence(
+        "victim-state",
+        changed,
+        (f"the victim's resource changed after the attacker request ({marker or 'state change'})"
+         if changed else
+         "the victim's resource did not change; no victim impact observed"),
+        _body(v_status, v_before),
+        _body(v_status2, v_after),
+    )
