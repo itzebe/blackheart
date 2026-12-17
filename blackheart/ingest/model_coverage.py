@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping, Optional
 
@@ -1533,6 +1534,17 @@ def protocol_coverage(targets: dict[str, Any],
             for item in statements
         ]
 
+    # A link replaces the unresolved edge it resolves: the composition runs the
+    # callee, so the original EXTERNAL/LINKED edge is the same call site measured
+    # twice. Leaving it in the ledger reported a call the composition models as a
+    # permanent gap, which made every linked protocol read INCOMPLETE.
+    resolved_keys = {(link.caller, link.caller_op, link.callee_op)
+                     for link in links
+                     if link.caller in targets and link.callee in targets}
+    if resolved_keys:
+        edges = [e for e in edges
+                 if (e.caller, e.caller_op, e.callee_op) not in resolved_keys]
+
     link_by_key: dict[tuple[str, str, str], Any] = {}
     for link in links:
         link_by_key[(link.caller, link.caller_op, link.callee_op)] = link
@@ -1610,6 +1622,41 @@ def protocol_coverage(targets: dict[str, Any],
                     ))
                     continue
         resolved.append(edge)
+
+    # The callgraph reads the receiver's *declared type*, while the model records
+    # the receiver *variable*; both describe the same call site. A call the model
+    # itself modelled (a native value transfer, a getter read) must not reappear
+    # as an unresolved gap through the coarse callgraph edge. Count the modelled
+    # edges per key so an extra, genuinely unmodelled call still keeps its gap.
+    modelled_count: Counter = Counter()
+    receiver_cache: dict[str, dict[str, str]] = {}
+
+    def declared_type(caller: str, callee: str) -> str:
+        if caller not in receiver_cache:
+            surface = surfaces.get(caller) or getattr(
+                targets.get(caller), "contract", None)
+            receiver_cache[caller] = (
+                receiver_contracts(surface, surfaces) if surface is not None else {})
+        return receiver_cache[caller].get(str(callee), str(callee))
+
+    for e in resolved:
+        if e.status == MODELLED:
+            modelled_count[(e.caller, e.caller_op, e.callee_op,
+                            declared_type(e.caller, e.callee))] += 1
+    if modelled_count:
+        kept: list[CallEdgeCoverage] = []
+        consumed: Counter = Counter()
+        for e in resolved:
+            if e.status == MODELLED:
+                kept.append(e)
+                continue
+            key = (e.caller, e.caller_op, e.callee_op,
+                   declared_type(e.caller, e.callee))
+            if modelled_count.get(key, 0) > consumed[key]:
+                consumed[key] += 1
+                continue
+            kept.append(e)
+        resolved = kept
 
     if graph is not None:
         # The callgraph reads receiver names from stripped text, so it sees
