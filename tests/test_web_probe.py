@@ -383,6 +383,8 @@ def test_changed_fields_reaches_nested_json():
     after = b'{"user": {"balance": 2, "name": "a"}, "role": "user"}'
     assert changed_fields(before, after) == ["user.balance"]
     assert classify_change(before, after) == "value:user.balance"
+    assert changed_fields(b'{"items": [1, 2]}', b'{"items": [1, 3]}') == ["items.1"]
+    assert changed_fields(b'{"xs": [{"v": 1}]}', b'{"xs": [{"v": 2}]}') == ["xs.0.v"]
 
 
 def test_web_setup_verifies_an_explicit_browser(tmp_path):
