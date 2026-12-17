@@ -182,3 +182,52 @@ def test_an_unreadable_record_is_a_gap_not_a_crash(tmp_path):
     config = read_deployment_config(tmp_path)
     assert not config.found
     assert any("run-latest.json" in gap for gap in config.gaps)
+
+
+def test_a_value_moving_contract_beats_a_fully_modelled_base_without_a_deployment(tmp_path):
+    """With no deployment config, the money-moving contract must win.
+
+    ``MathBase`` models fully (share 1.0) and holds no value; ``ValueVault``
+    holds balances and a supply and moves them, but one function defeats the
+    model. Ranking by fit alone would pick the base -- the failure AGENTS.md
+    records. The value-moving surface ranks first, and model fit is the last
+    tie-break.
+    """
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Math.sol").write_text(
+        """
+contract MathBase {
+    uint256 public constant SCALE = 1e18;
+    function add(uint256 a, uint256 b) external pure returns (uint256) {
+        return a + b;
+    }
+    function mul(uint256 a, uint256 b) external pure returns (uint256) {
+        return a * b;
+    }
+}
+""", encoding="utf-8")
+    (tmp_path / "src" / "Vault.sol").write_text(
+        """
+contract ValueVault {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    function deposit(uint256 amount) external payable {
+        balances[msg.sender] += amount;
+        totalSupply += amount;
+    }
+    function withdraw(uint256 amount) external {
+        assembly { let x := sload(0) }
+        balances[msg.sender] -= amount;
+        totalSupply -= amount;
+    }
+}
+""", encoding="utf-8")
+
+    ranking = choose_contract(tmp_path)
+    rows = ranking["rows"]
+    assert rows[0]["contract"] == "ValueVault", rows
+    assert rows[0]["value_moving"] > next(
+        r["value_moving"] for r in rows if r["contract"] == "MathBase")
+    # The base is still the better-modelled contract, so fit alone would differ.
+    assert next(r["share"] for r in rows if r["contract"] == "MathBase") > \
+        next(r["share"] for r in rows if r["contract"] == "ValueVault")

@@ -19,6 +19,7 @@ PAYABLE``; the artifacts say so rather than implying more.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -74,6 +75,39 @@ def recruit_plan(candidate: Any, *, read: Optional[Callable[..., Any]] = None,
     return assess(candidate, facts)
 
 
+#: State that holds value: a balance, a supply, a debt, an asset, a claim.
+_VALUE_STATE_RE = re.compile(
+    r"(balance|supply|asset|debt|share|amount|reserve|liquidity|collateral|"
+    r"borrow|deposit|loan|fund|credit|claim|owed|total|value)", re.IGNORECASE)
+#: An operation that moves it.
+_VALUE_OP_RE = re.compile(
+    r"(transfer|mint|burn|deposit|withdraw|borrow|repay|stake|unstake|"
+    r"liquidat|swap|claim|redeem|send|payout|collect|sweep|rescue)",
+    re.IGNORECASE)
+
+
+def _value_moving(surface) -> int:
+    """How much value the surface holds and moves, from its own declarations.
+
+    State that holds value counts once per declaration; an externally-callable
+    operation that moves it counts more. A fully modelled maths or base contract
+    scores 0, so model fit alone cannot put it ahead of the money-moving
+    contract. It is a heuristic over the recovered surface, not a claim.
+    """
+    score = 2 * sum(1 for name in getattr(surface, "state_vars", ())
+                    if _VALUE_STATE_RE.search(name or ""))
+    for fn in getattr(surface, "functions", ()):
+        if not getattr(fn, "externally_callable", False):
+            continue
+        body = getattr(fn, "body", "") or ""
+        name = getattr(fn, "name", "") or ""
+        if "payable" in (getattr(fn, "mutability", "") or "") or "payable" in body:
+            score += 4
+        if _VALUE_OP_RE.search(name) or _VALUE_OP_RE.search(body):
+            score += 2
+    return score
+
+
 def choose_contract(root: str | Path, *, limit: int = 0) -> dict:
     """Rank the pipeline's own top contracts by how much the model can represent.
 
@@ -123,6 +157,7 @@ def choose_contract(root: str | Path, *, limit: int = 0) -> dict:
                      "modelled": modelled,
                      "unmodelled": len(report.unmodelled_ops),
                      "share": round(modelled / total, 3) if total else 0.0,
+                     "value_moving": _value_moving(surface),
                      "path": getattr(surface, "path", "")})
     # The tree's own deployment configuration outranks both signals: it is the
     # only thing in the tree that says which contract the program deployed, and
@@ -131,7 +166,11 @@ def choose_contract(root: str | Path, *, limit: int = 0) -> dict:
     deployed = set(hint["deployed"])
     for row in rows:
         row["deployed"] = row["contract"] in deployed
-    rows.sort(key=lambda r: (not r["deployed"], -r["share"], r["priority"]))
+    # The deployment configuration, then the value-moving surface, then the
+    # sweep order, then model fit. Fit is last on purpose: a fully modelled base
+    # class is not the target.
+    rows.sort(key=lambda r: (not r["deployed"], -r["value_moving"],
+                             r["priority"], -r["share"]))
     return {"total": len(ordered), "rows": rows[:limit] if limit else rows,
             "deployment": hint}
 
