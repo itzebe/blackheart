@@ -696,13 +696,26 @@ def _coverage_for_contract(
                                 if fb in names:
                                     callee_op = fb
                                     break
-                    edge = replace(
-                        edge, status=LINKED, kind="link", callee=linked_name,
-                        callee_op=callee_op,
-                        evidence=f"{contract.name}.{func.name} -> {linked_name}.{callee_op}",
-                        reason=("the receiver's declared type is this contract; the "
-                                "protocol composition models the call, a single-contract "
-                                "search does not"))
+                    if (linked_name == contract.name and callee_op in op_models
+                            and op_models[callee_op].modelled):
+                        # A receiver of the contract's own type runs this
+                        # contract's code -- on ``this`` or a child instance of
+                        # the same type -- and that operation is modelled, so the
+                        # call is covered without a composition.
+                        edge = replace(
+                            edge, status=MODELLED, kind="self-call", callee=linked_name,
+                            callee_op=callee_op,
+                            evidence=f"{contract.name}.{func.name} -> {linked_name}.{callee_op}",
+                            reason=("a self-typed call runs this contract's own "
+                                    "modelled operation (on this or a child instance)"))
+                    else:
+                        edge = replace(
+                            edge, status=LINKED, kind="link", callee=linked_name,
+                            callee_op=callee_op,
+                            evidence=f"{contract.name}.{func.name} -> {linked_name}.{callee_op}",
+                            reason=("the receiver's declared type is this contract; the "
+                                    "protocol composition models the call, a single-contract "
+                                    "search does not"))
                 edge_cov.append(edge)
 
         branches = len([e for e in (model.effects if model is not None else ())
