@@ -47,8 +47,18 @@ contract Held {
 }
 """
 
+def _solc_installed() -> bool:
+    """The positive tests need the standalone ``solc``, not any compiler.
+
+    ``find_compiler`` prefers ``solc`` but falls back to ``forge``; a host with
+    only ``forge`` cannot run the solc-path assertions, so the guard must name
+    ``solc`` specifically or the test runs and fails.
+    """
+    return (find_compiler() or ("",))[0] == "solc"
+
+
 HAVE_SOLC = pytest.mark.skipif(
-    find_compiler() is None, reason="no solc/forge installed on this host")
+    not _solc_installed(), reason="no solc installed on this host")
 
 
 def _tree(tmp_path, source: str = LEDGER):
