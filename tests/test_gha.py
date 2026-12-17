@@ -191,6 +191,224 @@ def test_trusted_trigger_not_flagged_for_injection(tmp_path):
     assert _analyze(tmp_path, text) == []
 
 
+# --- Rule 4: unauthenticated comment drives a privileged action ---------------
+
+# The shape of bazelbuild/bazel-central-registry's skip_check.yml and
+# handle_comment.yml: any account may comment '@bot <command>' on any PR, and the
+# job hands a PAT to the command handler. The comment-prefix test is not an actor
+# check, so the workflow is unguarded.
+COMMENT_BOT = """\
+name: skip_check
+on:
+  issue_comment:
+    types: [created, edited]
+permissions:
+  contents: read
+jobs:
+  comment_bot:
+    if: startsWith(github.event.comment.body, '@bazel-io skip_check ')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+      - uses: bazelbuild/continuous-integration/actions/bcr-pr-reviewer@7afbb2fc86b7d22df3372009919f467086cce73d
+        with:
+          token: ${{ secrets.BCR_PR_REVIEW_HELPER_TOKEN }}
+          action-type: skip_check
+"""
+
+COMMENT_BOT_GUARDED = COMMENT_BOT.replace(
+    "    if: startsWith(github.event.comment.body, '@bazel-io skip_check ')\n",
+    "    if: |\n"
+    "      startsWith(github.event.comment.body, '@bazel-io skip_check ') &&\n"
+    "      contains(fromJSON('[\"OWNER\", \"MEMBER\", \"COLLABORATOR\"]'), "
+    "github.event.comment.author_association)\n",
+)
+
+# A state-changing command with a write-scoped token is the same class without
+# an action in between.
+COMMENT_GH_CLI = """\
+name: close duplicate
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  pull-requests: write
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr close "${{ github.event.issue.number }}"
+"""
+
+
+def test_flags_unauthenticated_comment_action(tmp_path):
+    (c,) = _analyze(tmp_path, COMMENT_BOT)
+    assert c.rule_id == gha.RULE_UNAUTHENTICATED_COMMENT_ACTION
+    assert c.severity == "high"
+    assert "BCR_PR_REVIEW_HELPER_TOKEN" in c.message
+    assert c.source and c.trust_transition and c.impact
+    assert any("credential:" in e for e in c.evidence)
+
+
+def test_author_association_guard_suppresses(tmp_path):
+    """The guarded twin: the sibling gemini-review workflow carries this check."""
+    assert _analyze(tmp_path, COMMENT_BOT_GUARDED) == []
+
+
+def test_step_level_actor_guard_suppresses(tmp_path):
+    guarded = COMMENT_BOT.replace(
+        "      - uses: bazelbuild/continuous-integration",
+        "      - if: github.event.comment.author_association == 'OWNER'\n"
+        "        uses: bazelbuild/continuous-integration",
+    )
+    assert _analyze(tmp_path, guarded) == []
+
+
+def test_flags_state_changing_command_with_write_token(tmp_path):
+    (c,) = _analyze(tmp_path, COMMENT_GH_CLI)
+    assert c.rule_id == gha.RULE_UNAUTHENTICATED_COMMENT_ACTION
+    assert c.severity == "medium"
+    assert "gh pr close" in c.consumer or "state-changing command" in c.consumer
+
+
+def test_command_without_write_permission_not_flagged(tmp_path):
+    text = COMMENT_GH_CLI.replace("permissions:\n  pull-requests: write\n", "permissions:\n  contents: read\n")
+    assert _analyze(tmp_path, text) == []
+
+
+def test_read_only_comment_bot_not_flagged(tmp_path):
+    """A comment prefix test plus an echo is not a privileged write."""
+    text = COMMENT_BOT.replace(
+        "      - uses: bazelbuild/continuous-integration/actions/bcr-pr-reviewer@7afbb2fc86b7d22df3372009919f467086cce73d\n"
+        "        with:\n"
+        "          token: ${{ secrets.BCR_PR_REVIEW_HELPER_TOKEN }}\n"
+        "          action-type: skip_check\n",
+        "      - run: echo \"thanks\"\n")
+    assert _analyze(tmp_path, text) == []
+
+
+def test_workflow_token_to_an_action_is_medium(tmp_path):
+    """`secrets.GITHUB_TOKEN` is the workflow token, not a custom PAT."""
+    text = COMMENT_BOT.replace("${{ secrets.BCR_PR_REVIEW_HELPER_TOKEN }}",
+                               "${{ secrets.GITHUB_TOKEN }}")
+    (c,) = _analyze(tmp_path, text)
+    assert c.severity == "medium"
+
+
+GUARD_ACTION_BOT = """\
+name: benchmark
+on:
+  issue_comment:
+    types: [created]
+permissions: read-all
+jobs:
+  benchmark-compare:
+    runs-on: ubuntu-latest
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/benchmark ')
+    steps:
+      - uses: TheModdingInquisition/actions-team-membership@057d91bb80f2976a1bc6dfab5b4ae1da9aebbd89
+        with:
+          team: team
+          organization: angular
+          token: ${{ secrets.MEMBERSHIP_TOKEN }}
+          exit: true
+      - uses: peter-evans/create-or-update-comment@e8674b075228eee787fea43ef493e45ece1004c9
+        with:
+          comment-id: ${{ github.event.comment.id }}
+          token: ${{ secrets.RESULTS_TOKEN }}
+          reactions: rocket
+"""
+
+NEEDS_GATED_BOT = """\
+name: review
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    if: contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association)
+    outputs:
+      authorized: ${{ steps.check.outputs.ok }}
+    steps:
+      - id: check
+        run: echo "ok=true" >> "$GITHUB_OUTPUT"
+  review:
+    needs: authorize
+    if: needs.authorize.outputs.authorized == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: bazelbuild/continuous-integration/actions/bcr-pr-reviewer@7afbb2fc86b7d22df3372009919f467086cce73d
+        with:
+          token: ${{ secrets.REVIEW_TOKEN }}
+          action-type: handle_comment
+"""
+
+SWEEP_BOT = """\
+name: close inactive issues
+on:
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: "5 0 * * *"
+permissions:
+  issues: write
+jobs:
+  noResponse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: lee-dohm/no-response@9bb0a4b5e6a45046f00353d5de7d90fb8bd773bb
+        with:
+          token: ${{ github.token }}
+          daysUntilClose: 14
+"""
+
+
+def test_guard_action_before_the_credential_suppresses(tmp_path):
+    """A team-membership action with exit:true gates the steps after it."""
+    assert _analyze(tmp_path, GUARD_ACTION_BOT) == []
+
+
+def test_needs_gated_authorization_suppresses(tmp_path):
+    """A job whose dependency authorizes the actor is gated by it."""
+    assert _analyze(tmp_path, NEEDS_GATED_BOT) == []
+
+
+def test_comment_only_nudging_a_sweep_is_not_a_command(tmp_path):
+    assert _analyze(tmp_path, SWEEP_BOT) == []
+
+
+def test_comment_rule_needs_a_comment_trigger(tmp_path):
+    text = COMMENT_BOT.replace("  issue_comment:\n    types: [created, edited]\n", "  pull_request:\n")
+    assert _analyze(tmp_path, text) == []
+
+
+def test_comment_rule_ignores_protected_environment(tmp_path):
+    text = COMMENT_BOT.replace(
+        "    runs-on: ubuntu-latest\n",
+        "    runs-on: ubuntu-latest\n    environment: production\n")
+    assert _analyze(tmp_path, text) == []
+
+
+def test_the_two_real_bcr_workflows_are_flagged():
+    """The finding this rule was written for must be reproducible from the clone."""
+    root = Path("/workspace/targets/bcr/.github/workflows")
+    if not root.is_dir():
+        pytest.skip("the read-only BCR clone is not present")
+    cands = [c for c in gha.analyze_tree(root.parent.parent)
+             if c.rule_id == gha.RULE_UNAUTHENTICATED_COMMENT_ACTION]
+    assert {Path(c.file).name for c in cands} == {"skip_check.yml", "handle_comment.yml"}
+    assert all(c.severity == "high" for c in cands)
+    # The sibling workflow that does check author_association must stay quiet.
+    assert gha.analyze_file(root / "gemini_review.yml") == []
+
+
 def test_real_oss001_workflow_is_detected():
     """The actual OSS-001 finding must be reproducible by this analyzer."""
     ev = Path(__file__).resolve().parent.parent / "research/private/findings/OSS-001/evidence"

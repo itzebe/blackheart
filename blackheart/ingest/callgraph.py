@@ -329,6 +329,16 @@ def declared_receiver_type(receiver: str, surface: ContractSurface,
     return _bare_type(current)
 
 
+_VALUE_ONLY_CALL_TAIL = re.compile(r"[^()]*\)\s*\(\s*\)")
+
+
+def _value_only_call_text(text: str, match: "re.Match[str]") -> bool:
+    """True when the matched call is ``x.call.value(v)()`` with no calldata."""
+    if ".value" not in match.group(0):
+        return False
+    return _VALUE_ONLY_CALL_TAIL.match(text, match.end()) is not None
+
+
 def _is_address_receiver(receiver: str, surface: ContractSurface,
                          contracts: Mapping[str, ContractSurface],
                          params: Optional[Mapping[str, str]] = None) -> bool:
@@ -677,6 +687,12 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                     # receiver's declared type decides, so a token typed in the
                     # tree keeps its edge.
                     if op in ("value", "gas"):
+                        continue
+                    # ``x.call.value(v)()`` with no calldata pays ``x`` and runs
+                    # only its ether intake: a native payment, not ``x.call``.
+                    # Linking the non-existent ``Sink.call`` blocked the DAO's
+                    # ``extraBalance.call.value(...)()``.
+                    if op == "call" and _value_only_call_text(text, match):
                         continue
                     if op in getter_ops:
                         continue
