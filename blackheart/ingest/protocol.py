@@ -168,12 +168,17 @@ class ProtocolTarget(Target, PureState):
 
     def __init__(self, targets: dict[str, SynthesizedTarget], links: tuple[Link, ...] = (),
                  name: str = "protocol", assumed: tuple[str, ...] = (),
-                 roots: tuple[str, ...] = ()) -> None:
+                 roots: tuple[str, ...] = (),
+                 children: tuple[str, ...] = ()) -> None:
         self.targets = dict(targets)
         #: Contracts the operator named as the target. A rooted run may only
         #: *call* a sibling through a link; it may not start a transaction on
         #: one, so a sibling's own bug is never attributed to this target.
         self.roots = tuple(n for n in roots if n in self.targets)
+        #: Fresh instances the source deploys at run time (the DAO's child DAO).
+        #: They are reachable only through the call that names them, never as a
+        #: top-level transaction, so ``ops()`` leaves them out.
+        self.children = tuple(n for n in children if n in self.targets)
         #: Interfaces the composition assumed a standard ERC20 for; their actors
         #: hold a seeded balance instead of minting one.
         self.assumed = tuple(assumed)
@@ -291,7 +296,7 @@ class ProtocolTarget(Target, PureState):
         addresses = list(self.targets)
         implementation = self._implementation_ancestors()
         for contract, target in self.targets.items():
-            if contract in implementation:
+            if contract in implementation or contract in self.children:
                 continue
             for op in target.ops():
                 domain = {name: list(values) for name, values in op.param_domain.items()}
@@ -711,6 +716,11 @@ class ProtocolTarget(Target, PureState):
             value = _eval(node, caller_state, actor, params, call_ctx)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError):
             return ()
+        if isinstance(value, str):
+            # A string literal evaluates with its surrounding quotes; a state or
+            # seed value is bare. Normalise so a child-instance name resolves
+            # whether it was written as ``"T#2"`` or held in the state as ``T#2``.
+            value = value.strip("\"'")
         if (isinstance(value, str) and value in self.targets
                 and self._concrete(self.targets[value])):
             return (value,)
@@ -1476,6 +1486,32 @@ def _referenced_type_surfaces(
     return out
 
 
+def _child_instance_markers(targets: dict[str, SynthesizedTarget]) -> set[str]:
+    """The ``T#2`` names a synthesized target deploys (a ``new T(...)`` marker)."""
+    names: set[str] = set()
+
+    def add(value: object) -> None:
+        if (isinstance(value, tuple) and len(value) == 2 and value[0] == "str"
+                and isinstance(value[1], str)):
+            text = value[1].strip("\"'")
+            if text.endswith("#2"):
+                names.add(text)
+
+    def scan(model: object) -> None:
+        for item in getattr(model, "ordered", ()) or ():
+            add(getattr(item, "value", None))
+        add(getattr(model, "return_expr", None))
+        for expr in getattr(model, "return_exprs", ()) or ():
+            add(expr)
+
+    for target in targets.values():
+        for model in target.op_models():
+            scan(model)
+        for model in getattr(target, "_callables", {}).values():
+            scan(model)
+    return names
+
+
 def build_protocol(
     contracts: dict[str, ContractSurface],
     *,
@@ -1580,9 +1616,21 @@ def build_protocol(
     from .model_coverage import protocol_coverage
 
     coverage = protocol_coverage(targets, selected, graph, tree=all_contracts)
+    # A source that deploys a contract at run time (``new T(...)``) names the
+    # child ``T#2``; register a fresh instance of ``T`` under that name so a
+    # call the parent makes on the child runs the child's own code and state.
+    # The child is reachable only through that call, never as a top-level
+    # transaction, so ``ops()`` leaves it out.
+    children: list[str] = []
+    for marker in sorted(_child_instance_markers(targets)):
+        parent = marker[:-2]
+        if parent in targets and marker not in targets:
+            targets[marker] = targets[parent].fresh_instance()
+            children.append(marker)
     protocol = ProtocolTarget(targets, tuple(selected), name,
                               assumed=tuple(sorted(assumed)),
-                              roots=tuple(n for n in roots if n in targets))
+                              roots=tuple(n for n in roots if n in targets),
+                              children=tuple(children))
     protocol.model_coverage = coverage.to_dict()
     report = ProtocolReport(
         reports, tuple(selected), unmodelled, tuple(notes), graph.to_dict(),

@@ -4311,6 +4311,55 @@ def _expand_statement(stmt: str) -> list[str]:
     return out
 
 
+_NEW_DEPLOY_RE = re.compile(r"\bnew\s+([A-Za-z_]\w*)\s*\(")
+
+
+def _replace_new_deployments(text: str) -> str:
+    """Rewrite a ``new T(...)`` deployment to the string literal ``"T#2"``.
+
+    A contract the source deploys at run time (the DAO's ``new DAO(...)`` inside
+    ``DAO_Creator.createDAO``) is a *fresh instance* of ``T``. The model has no
+    deployment, so it names the child with a second-instance marker the
+    composition registers; a call on the result then runs the child's code
+    instead of being silently dropped -- which left the local at 0 and fired a
+    caller's ``if (address(x) == 0) throw``, a false clean. Only a capitalised
+    type is a contract: ``new bytes(n)``/``new uint[](n)`` are values, left as
+    written. An unbalanced call is left untouched, never half-rewritten.
+    """
+    if "new " not in text:
+        return text
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        m = _NEW_DEPLOY_RE.search(text, i)
+        if m is None:
+            out.append(text[i:])
+            break
+        name = m.group(1)
+        if not name[:1].isupper():
+            # ``new bytes(...)`` / a primitive: not a deployment.
+            out.append(text[i:m.end()])
+            i = m.end()
+            continue
+        open_idx = m.end() - 1
+        depth, j = 0, open_idx
+        while j < n:
+            if text[j] == "(":
+                depth += 1
+            elif text[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if depth != 0:
+            out.append(text[i:])
+            break
+        out.append(text[i:m.start()])
+        out.append(f'"{name}#2"')
+        i = j + 1
+    return "".join(out)
+
+
 def _parse_block(text: str, condition: Optional[tuple],
                  guards: list[tuple], guard_text: list[str],
                  effects: list[_Effect], calls: list[_Call],
@@ -6200,6 +6249,7 @@ def interpret(func: FunctionSurface, owner_var: str,
     aliases: dict[str, str] = {}
 
     body = func.body
+    body = _replace_new_deployments(body)
     body = _opaque_type_members(body, opaques)
     body = _opaque_abi_decode(
         body, opaques, frozenset(structs or ()))
