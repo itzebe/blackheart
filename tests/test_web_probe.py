@@ -363,3 +363,74 @@ def test_victim_impact_detects_a_state_change():
         assert ev.differential is True
     finally:
         server.shutdown()
+
+
+def test_classify_change_names_the_kind():
+    from blackheart.web.impact import classify_change
+
+    assert classify_change(b"balance: 1", b"balance: 2") == "value"
+    assert classify_change(b"role: user", b"role: admin") == "privilege"
+    assert classify_change(b"session: a", b"session: b") == "identity"
+    assert classify_change(b"x", b"y") == "state"
+
+
+def test_playwright_captures_the_actual_xhr():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    try:
+        import playwright  # noqa: F401
+    except Exception:
+        return
+    from blackheart.web.js_runtime import capture_js_endpoints
+
+    class _App(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/api/"):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(
+                b"<html><script>setTimeout(function(){fetch('/api/xhr')},20)</script></html>"
+            )
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _App)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        cap = capture_js_endpoints(f"http://127.0.0.1:{srv.server_port}/", timeout=30)
+        assert cap.available is True
+        assert any("/api/xhr" in e for e in cap.endpoints)
+    finally:
+        srv.shutdown()
+
+
+class _Victim2(_Base):
+    value = b"<html>balance: 1</html>"
+
+    def do_GET(self):
+        if self._q():
+            _Victim2.value = b"<html>balance: 2</html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(_Victim2.value)
+
+
+def test_victim_impact_defaults_to_the_probe_surface():
+    from blackheart.web.impact import victim_impact
+
+    _Victim2.value = b"<html>balance: 1</html>"
+    server, base = _serve(_Victim2)
+    try:
+        probe = WebProbe(_record(base), base, "q", allow_private=True)
+        ev = victim_impact(probe)
+        assert ev.differential is True and ev.kind.startswith("victim-")
+    finally:
+        server.shutdown()
