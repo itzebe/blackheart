@@ -12281,8 +12281,11 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
         print(f"web-probe: cannot load authorization record: {exc}", file=sys.stderr)
         return 2
     try:
-        results = WebProbe(record, args.url, args.param, allow_private=args.allow_private,
-                           timeout=args.timeout).probe_all()
+        probe = WebProbe(record, args.url, args.param, allow_private=args.allow_private,
+                         timeout=args.timeout)
+        results = probe.probe_all()
+        if args.collaborator and args.collaborator_poll:
+            results.append(probe.ssrf_remote(args.collaborator, args.collaborator_poll))
     except Exception as exc:  # noqa: BLE001
         print(f"web-probe: {exc}", file=sys.stderr)
         return 2
@@ -12308,7 +12311,7 @@ def cmd_web_crawl(args: argparse.Namespace) -> int:
     try:
         result = crawl(args.url, record=record, allow_private=args.allow_private,
                        max_pages=args.max_pages, max_depth=args.max_depth,
-                       timeout=args.timeout)
+                       timeout=args.timeout, runtime=args.runtime)
     except Exception as exc:  # noqa: BLE001
         print(f"web-crawl: {exc}", file=sys.stderr)
         return 2
@@ -16751,6 +16754,8 @@ def build_parser() -> argparse.ArgumentParser:
     wp.add_argument("--authorization", required=True, metavar="RECORD")
     wp.add_argument("--allow-private", action="store_true")
     wp.add_argument("--timeout", type=float, default=10.0)
+    wp.add_argument("--collaborator", metavar="URL", help="remote collaborator URL for blind SSRF")
+    wp.add_argument("--collaborator-poll", metavar="URL", help="poll URL that reports collaborator hits")
     wp.add_argument("--json", action="store_true")
     wp.set_defaults(func=cmd_web_probe)
     wc = sub.add_parser("web-crawl", help="bounded same-origin read-only crawl (endpoints + params)")
@@ -16760,6 +16765,7 @@ def build_parser() -> argparse.ArgumentParser:
     wc.add_argument("--max-pages", type=int, default=20)
     wc.add_argument("--max-depth", type=int, default=2)
     wc.add_argument("--timeout", type=float, default=10.0)
+    wc.add_argument("--runtime", action="store_true", help="capture JS API calls with Playwright")
     wc.add_argument("--json", action="store_true")
     wc.set_defaults(func=cmd_web_crawl)
 

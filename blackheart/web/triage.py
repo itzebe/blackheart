@@ -9,6 +9,7 @@ FINDING_CANDIDATE, and a probe that saw nothing is REFUTED.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Optional
 
 from .probe import WebProbeResult
 
@@ -41,7 +42,8 @@ class WebTriage:
         }
 
 
-def triage_web(result: WebProbeResult, *, victim_path: str = "") -> WebTriage:
+def triage_web(result: WebProbeResult, *, victim_path: str = "",
+               evidence: Optional[dict] = None) -> WebTriage:
     impact, severity, victim = _IMPACT.get(result.kind, ("unknown", "info", ""))
     if not result.finding:
         return WebTriage(result.kind, "REFUTED", impact, severity, victim,
@@ -55,4 +57,7 @@ def triage_web(result: WebProbeResult, *, victim_path: str = "") -> WebTriage:
         "impact": impact,
     }
     verdict = "FINDING_CANDIDATE" if victim_path else "INFORMATIONAL"
+    if evidence is not None and not evidence.get("differential", True):
+        verdict = "INFORMATIONAL"
+        questions["impact"] = "no differential observed; the attack response equals the benign one"
     return WebTriage(result.kind, verdict, impact, severity, victim, questions)
