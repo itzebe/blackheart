@@ -5423,6 +5423,17 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         unread_sources,
     )
 
+    tool_report = None
+    if getattr(args, "provision", False) or getattr(args, "install_tools", False):
+        from .toolchain.autoprovision import provision as provision_tools
+        from .toolchain.autoprovision import render as render_tools
+
+        tool_report = provision_tools(
+            args.path, install=bool(getattr(args, "install_tools", False)))
+        print(render_tools(tool_report), file=sys.stderr)
+        if tool_report["status"] == "BLOCKED":
+            return 2
+
     if getattr(args, "fetch_deps", False):
         from .ingest.fetch_deps import fetch_dependencies
         print(fetch_dependencies(args.path).render(), file=sys.stderr)
@@ -5669,6 +5680,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     flags = evaluate(report)
     payload = as_dict(report, flags)
     payload["language_coverage"] = coverage.to_dict()
+    if tool_report is not None:
+        payload["toolchain"] = tool_report
     if getattr(args, "ir", False):
         from .ingest.ir import build_ir, compile_ast
 
@@ -13089,6 +13102,11 @@ def build_parser() -> argparse.ArgumentParser:
     ing.add_argument("--fetch-deps", action="store_true",
                      help="materialise the tree's pinned git submodules (https-only) "
                           "before scanning, so inherited bases resolve for real")
+    ing.add_argument("--provision", action="store_true",
+                     help="plan the verified toolchain the detected stack needs")
+    ing.add_argument("--install-tools", action="store_true",
+                     help="with --provision, install the missing tools through the "
+                          "repository's own pinned installers (fail-closed)")
     ing.add_argument("--out", help="write surface.md (or surface.json) into this directory")
     ing.add_argument("--synthesize", action="store_true",
                      help="build an executable model from each contract and certify it")

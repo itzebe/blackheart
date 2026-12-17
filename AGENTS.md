@@ -87,7 +87,15 @@ by file extension as **unconfirmed**. Execution is reported with exactly one of
 `PASS` / `BLOCKED` / `INCOMPLETE` / `NO_FINDINGS`; a parser failure is not a failed
 reproduction and a clean scan is not a secure protocol. Policy and registry:
 `docs/SECURITY_TOOL_COMPATIBILITY.md`; acceptance bar:
-`tests/test_tool_compatibility.py`.
+`tests/test_tool_compatibility.py`. **The install half is `ingest --install-tools`**
+(also `blackheart tools provision --source <path> --install`): `toolchain/autoprovision.py`
+plans the tools from `detect_stack`, installs only the missing ones through the
+repository's own pinned installers (`engines bootstrap`, official package
+managers; `install.sh` only with explicit consent), re-plans, and reports
+installed versus could-not-install fail-closed — a command that exits zero but
+whose tool the resolver still cannot find is not installed. A `manual` tool is
+reported with its docs, never run; a raw `curl | bash` is never used. Skill:
+`skills/toolchain-autoprovision/`; acceptance bar: `tests/test_autoprovision.py`.
 
 **The gate is enforced at the engine boundary, not only at the CLI**
 (`blackheart/toolchain/enforce.py`). `run_sequence` in both executors, the statespace
