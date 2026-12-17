@@ -511,7 +511,16 @@ def _coverage_for_contract(
             else:
                 modelled_statements = len(model.effects) + len(model.calls)
         elif reachable:
-            if not func.state_changing:
+            if getattr(func, "declaration_only", False):
+                # A body-less internal declaration is an abstract base's virtual
+                # override point: a concrete contract cannot carry one, so the
+                # base is never deployed and a concrete subclass's override is
+                # where the code runs. Not a gap in the base.
+                reachable = False
+                status, reason = UNREACHABLE, (
+                    "abstract virtual declaration with no body; a concrete "
+                    "subclass carries the implementation")
+            elif not func.state_changing:
                 status = MODELLED
                 reason = ("read-only internal helper: it cannot change state and "
                           "is not part of the state search")
@@ -545,6 +554,10 @@ def _coverage_for_contract(
         # the synthesizer resolved is the exception -- it runs at the call point.
         for callee in sorted(internal_targets.get(func.name, ())):
             callee_func = _helper_named(callee, contract.functions)
+            if callee_func is not None and getattr(callee_func, "declaration_only", False):
+                # A body-less callee is a virtual override point; the concrete
+                # subclass's own coverage checks the override.
+                continue
             if callee_func is None or not callee_func.externally_callable:
                 if callee in resolved_helpers:
                     continue
@@ -592,6 +605,8 @@ def _coverage_for_contract(
         for callee in sorted(internal_targets.get(func.name, ())):
             callee_func = _helper_named(callee, contract.functions)
             if callee_func is None:
+                continue
+            if getattr(callee_func, "declaration_only", False):
                 continue
             edge_cov.append(CallEdgeCoverage(
                 caller=contract.name,

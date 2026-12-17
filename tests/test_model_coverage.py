@@ -1016,3 +1016,28 @@ def test_a_self_typed_call_to_a_modelled_op_is_modelled():
     status = {(e.caller_op, e.callee_op, e.status)
               for e in cov.call_edges if e.caller == "Node"}
     assert ("poke", "ping", MODELLED) in status, status
+
+
+_VIRTUAL_BASE = """
+pragma solidity ^0.8.0;
+abstract contract Base {
+    function _hook() internal virtual;
+    function act() external { _hook(); }
+}
+contract Impl is Base {
+    uint256 public x;
+    function _hook() internal override { x += 1; }
+}
+"""
+
+
+def test_an_abstract_base_virtual_declaration_is_not_a_gap():
+    """``Base.act`` calls a body-less ``virtual internal`` -- an abstract base's
+    override point. A concrete contract cannot carry one, so the base is never
+    deployed and that call is not a gap; the subclass override is where it runs."""
+    surfaces = {s.name: s for s in scan_source(_VIRTUAL_BASE, "Base.sol")}
+    base = surfaces["Base"]
+    target, report = synthesize(base, registry=surfaces)
+    cov = coverage_for_contract(base, report, target, tree=surfaces)
+    bad = {(f.name, f.status, f.reason) for f in cov.functions if f.status == UNMODELLED}
+    assert not bad, bad
