@@ -9,8 +9,8 @@ the six pre-report questions.
 
 from .collaborator import CollaboratorHit, CollaboratorServer, LocalCollaborator, RemoteCollaborator
 from .crawl import CrawlResult, crawl
-from .impact import ImpactEvidence, classify_change, impact_evidence, victim_impact
-from .js_runtime import JsCapture, capture_js_endpoints
+from .impact import ImpactEvidence, changed_fields, classify_change, impact_evidence, victim_impact
+from .js_runtime import JsCapture, capture_js_endpoints, ensure_browser
 from .probe import WebProbe, WebProbeResult, probe_web
 from .triage import WebTriage, triage_web
 

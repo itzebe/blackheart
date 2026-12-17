@@ -12324,6 +12324,17 @@ def cmd_web_crawl(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_web_setup(args: argparse.Namespace) -> int:
+    from .web.js_runtime import ensure_browser
+
+    available, detail = ensure_browser(install=args.install)
+    if args.json:
+        print(json.dumps({"available": available, "detail": detail}, indent=2))
+    else:
+        print(f"web runtime capture: {'AVAILABLE' if available else 'UNAVAILABLE'} — {detail}")
+    return 0 if available else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -16768,6 +16779,10 @@ def build_parser() -> argparse.ArgumentParser:
     wc.add_argument("--runtime", action="store_true", help="capture JS API calls with Playwright")
     wc.add_argument("--json", action="store_true")
     wc.set_defaults(func=cmd_web_crawl)
+    ws = sub.add_parser("web-setup", help="check or install the JS runtime capture (Playwright)")
+    ws.add_argument("--install", action="store_true", help="install Playwright and its browser")
+    ws.add_argument("--json", action="store_true")
+    ws.set_defaults(func=cmd_web_setup)
 
     return p
 

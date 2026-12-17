@@ -366,12 +366,22 @@ def test_victim_impact_detects_a_state_change():
 
 
 def test_classify_change_names_the_kind():
-    from blackheart.web.impact import classify_change
+    from blackheart.web.impact import changed_fields, classify_change
 
-    assert classify_change(b"balance: 1", b"balance: 2") == "value"
-    assert classify_change(b"role: user", b"role: admin") == "privilege"
-    assert classify_change(b"session: a", b"session: b") == "identity"
+    assert classify_change(b"balance: 1", b"balance: 2").startswith("value")
+    assert classify_change(b"role: user", b"role: admin").startswith("privilege")
+    assert classify_change(b"session: a", b"session: b").startswith("identity")
     assert classify_change(b"x", b"y") == "state"
+    assert changed_fields(b'{"a": 1, "b": 2}', b'{"a": 9, "b": 2}') == ["a"]
+    assert changed_fields(b"a=1\nb=2", b"a=1\nb=3") == ["b"]
+
+
+def test_ensure_browser_reports_availability():
+    from blackheart.web.js_runtime import ensure_browser
+
+    available, detail = ensure_browser()
+    assert isinstance(available, bool)
+    assert detail
 
 
 def test_playwright_captures_the_actual_xhr():
