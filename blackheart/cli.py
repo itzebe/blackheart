@@ -12311,7 +12311,8 @@ def cmd_web_crawl(args: argparse.Namespace) -> int:
     try:
         result = crawl(args.url, record=record, allow_private=args.allow_private,
                        max_pages=args.max_pages, max_depth=args.max_depth,
-                       timeout=args.timeout, runtime=args.runtime)
+                       timeout=args.timeout, runtime=args.runtime,
+                       browser=getattr(args, "browser", None))
     except Exception as exc:  # noqa: BLE001
         print(f"web-crawl: {exc}", file=sys.stderr)
         return 2
@@ -12327,6 +12328,19 @@ def cmd_web_crawl(args: argparse.Namespace) -> int:
 def cmd_web_setup(args: argparse.Namespace) -> int:
     from .web.js_runtime import ensure_browser
 
+    browser = getattr(args, "browser", None)
+    if browser:
+        import os
+
+        if not os.path.isfile(browser):
+            detail = f"browser not found: {browser}"
+            print(json.dumps({"available": False, "detail": detail}, indent=2)
+                  if args.json else f"web runtime capture: UNAVAILABLE — {detail}")
+            return 2
+        detail = f"using {browser}"
+        print(json.dumps({"available": True, "detail": detail}, indent=2)
+              if args.json else f"web runtime capture: AVAILABLE — {detail}")
+        return 0
     available, detail = ensure_browser(install=args.install)
     if args.json:
         print(json.dumps({"available": available, "detail": detail}, indent=2))
@@ -16777,10 +16791,12 @@ def build_parser() -> argparse.ArgumentParser:
     wc.add_argument("--max-depth", type=int, default=2)
     wc.add_argument("--timeout", type=float, default=10.0)
     wc.add_argument("--runtime", action="store_true", help="capture JS API calls with Playwright")
+    wc.add_argument("--browser", metavar="PATH", help="Chromium binary for runtime capture")
     wc.add_argument("--json", action="store_true")
     wc.set_defaults(func=cmd_web_crawl)
     ws = sub.add_parser("web-setup", help="check or install the JS runtime capture (Playwright)")
     ws.add_argument("--install", action="store_true", help="install Playwright and its browser")
+    ws.add_argument("--browser", metavar="PATH", help="verify a Chromium binary instead")
     ws.add_argument("--json", action="store_true")
     ws.set_defaults(func=cmd_web_setup)
 

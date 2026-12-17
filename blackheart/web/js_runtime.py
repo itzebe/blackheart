@@ -86,9 +86,14 @@ class JsCapture:
 
 
 def capture_js_endpoints(url: str, *, timeout: float = 20.0,
-                         same_origin_only: bool = True) -> JsCapture:
-    """Load ``url`` in a real browser and record the requests it makes."""
-    chromium = chromium_path()
+                         same_origin_only: bool = True,
+                         browser: str | None = None) -> JsCapture:
+    """Load ``url`` in a real browser and record the requests it makes.
+
+    ``browser`` overrides the Chromium path, so a host with a browser but no network
+    can still capture without installing anything.
+    """
+    chromium = browser or chromium_path()
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
     except Exception:  # noqa: BLE001 - Playwright is optional
@@ -97,13 +102,13 @@ def capture_js_endpoints(url: str, *, timeout: float = 20.0,
         seen: set[str] = set()
         try:
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(headless=True, executable_path=chromium)
+                pw_browser = pw.chromium.launch(headless=True, executable_path=chromium)
                 try:
-                    page = browser.new_page()
+                    page = pw_browser.new_page()
                     page.on("request", lambda req: seen.add(req.url))
                     page.goto(url, wait_until="networkidle", timeout=int(timeout * 1000))
                 finally:
-                    browser.close()
+                    pw_browser.close()
             endpoints = _same_origin(list(seen), url, same_origin_only)
             return JsCapture(url, endpoints, True, f"playwright captured {len(endpoints)} request(s)")
         except Exception as exc:  # noqa: BLE001

@@ -368,12 +368,38 @@ def test_victim_impact_detects_a_state_change():
 def test_classify_change_names_the_kind():
     from blackheart.web.impact import changed_fields, classify_change
 
-    assert classify_change(b"balance: 1", b"balance: 2").startswith("value")
-    assert classify_change(b"role: user", b"role: admin").startswith("privilege")
-    assert classify_change(b"session: a", b"session: b").startswith("identity")
+    assert classify_change(b"balance: 1", b"balance: 2") == "value:balance"
+    assert classify_change(b"role: user", b"role: admin") == "privilege:role"
+    assert classify_change(b"session: a", b"session: b") == "identity:session"
     assert classify_change(b"x", b"y") == "state"
     assert changed_fields(b'{"a": 1, "b": 2}', b'{"a": 9, "b": 2}') == ["a"]
     assert changed_fields(b"a=1\nb=2", b"a=1\nb=3") == ["b"]
+
+
+def test_changed_fields_reaches_nested_json():
+    from blackheart.web.impact import changed_fields, classify_change
+
+    before = b'{"user": {"balance": 1, "name": "a"}, "role": "user"}'
+    after = b'{"user": {"balance": 2, "name": "a"}, "role": "user"}'
+    assert changed_fields(before, after) == ["user.balance"]
+    assert classify_change(before, after) == "value:user.balance"
+    assert changed_fields(b'{"items": [1, 2]}', b'{"items": [1, 3]}') == ["items.1"]
+    assert changed_fields(b'{"xs": [{"v": 1}]}', b'{"xs": [{"v": 2}]}') == ["xs.0.v"]
+
+
+def test_web_setup_verifies_an_explicit_browser(tmp_path):
+    import json as _json
+    import subprocess as _sp
+    import sys as _sys
+
+    browser = tmp_path / "chromium"
+    browser.write_text("#!/bin/sh\n")
+    browser.chmod(0o755)
+    result = _sp.run([_sys.executable, "-m", "blackheart", "web-setup",
+                      "--browser", str(browser), "--json"],
+                     capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert _json.loads(result.stdout)["available"] is True
 
 
 def test_ensure_browser_reports_availability():
