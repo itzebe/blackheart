@@ -932,3 +932,59 @@ def test_a_cast_alias_read_is_modelled():
     cov = coverage_for_contract(contract, report, target, tree=surfaces)
     edge = next(e for e in cov.call_edges if e.callee_op == "getAccountSnapshot")
     assert edge.status == MODELLED and edge.kind == "external-read"
+
+
+def test_a_resolved_link_is_measured_once_not_twice():
+    """A link replaces the edge it resolves; the ledger must not count it twice."""
+    source = """
+contract Token {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+    function transfer(address to, uint256 amount) external returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+}
+contract Vault {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+    Token internal token;
+    function deposit(uint256 amount) external {
+        token.transfer(msg.sender, amount);
+        balanceOf[msg.sender] += amount;
+        totalSupply += amount;
+    }
+}
+"""
+    contracts = {c.name: c for c in scan_source(source, "Protocol.sol")}
+    target, _report = build_protocol(
+        contracts, links=(Link("Vault", "deposit", "Token", "transfer"),),
+        name="protocol")
+    edges = [e for e in target.model_coverage["call_edges"]
+             if e["caller_op"] == "deposit" and e["callee_op"] == "transfer"]
+    assert len(edges) == 1, edges
+    assert edges[0]["status"] == MODELLED, edges
+
+
+def test_a_modelled_native_transfer_is_not_a_duplicate_gap():
+    """The callgraph's LINKED edge is the model's own payment, not a second gap."""
+    source = """
+contract Payee {
+    uint256 public received;
+}
+contract Payer {
+    Payee internal payee;
+    function pay() external {
+        payee.call.value(1)();
+    }
+}
+"""
+    contracts = {c.name: c for c in scan_source(source, "P.sol")}
+    target, _report = build_protocol(contracts, infer_links=True, name="protocol")
+    cov = target.model_coverage
+    native = [e for e in cov["call_edges"]
+              if e["caller_op"] == "pay" and e["kind"] == "native-transfer"]
+    assert native, cov["call_edges"]
+    assert not any(e["status"] == "LINKED" and e["caller_op"] == "pay"
+                   for e in cov["call_edges"]), cov["call_edges"]
