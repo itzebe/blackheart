@@ -54,6 +54,10 @@ _ETHER = "__balance__"
 #: says so: a drain of it is a true statement about the code, and no solvency is
 #: asserted from a ledger it cannot account for.
 EXOGENOUS_ETHER = 1
+#: Fixed-point scale for the ether-per-share price an invariant compares. The
+#: price is ``balance * SCALE // supply``; an integer ratio loses a division of
+#: dust that a 20x-share token would otherwise round to the same price.
+PRICE_SCALE = 10 ** 18
 #: Per-actor net ether flow, as a state slot: ``{actor: received - sent}``.
 #: Materialised beside the ether ledger so the value accounting can attribute the
 #: cash a sequence moves. Without it a drain is only visible as a contract going
@@ -3512,6 +3516,16 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         return True
     m = _IF_REVERT_RE.match(stmt)
     if m:
+        # A brace-less ``if (!x.call(...)) throw;`` is a require on the call's
+        # success. Lower it to a ``require_return`` call so the call actually
+        # runs (and can re-enter); the guard path below would read a return
+        # value the call never produced and revert every time -- the DAO's
+        # ``createTokenProxy`` came out as an unconditional revert.
+        lowered = _revert_on_failed_call(m.group(1), "revert;", "", condition)
+        if lowered is not None:
+            calls.append(lowered)
+            ordered.append(lowered)
+            return True
         cond_source = _first_arg(m.group(1))
         try:
             cond = parse_expression(cond_source)
@@ -6237,10 +6251,15 @@ def interpret(func: FunctionSurface, owner_var: str,
             continue
         body_text = (modifier_bodies or {}).get(mod)
         if body_text is not None:
-            params = (modifier_params or {}).get(mod, ())
+            # The modifier's own parameters are bound from its invocation; they
+            # are not inputs of the operation. Overwriting ``params`` here dropped
+            # every argument of a function carrying an in-tree modifier -- the
+            # DAO's ``splitDAO(_proposalID, _newCurator)`` came out with no
+            # parameters, so the proposal it splits could never be chosen.
+            mod_params = (modifier_params or {}).get(mod, ())
             invocation = invocations.get(mod)
-            if params and invocation:
-                body_text = bind_modifier_arguments(body_text, params, invocation)
+            if mod_params and invocation:
+                body_text = bind_modifier_arguments(body_text, mod_params, invocation)
             # Inline the modifier faithfully: its body runs before the function
             # body, and its ``if (...) throw`` is a precondition. Assuming every
             # ``only*`` modifier guards the owner slot is wrong for a guard like
@@ -6345,7 +6364,15 @@ def interpret(func: FunctionSurface, owner_var: str,
         return_names=tuple(_param_name(value) for value in func.returns),
         return_text=return_text,
         non_reentrant=any(mod == "nonReentrant" for mod in func.modifiers),
-        payable=func.mutability == "payable",
+        # Pre-0.5 sources have no ``payable`` keyword: a function that reads
+        # ``msg.value`` accepts ether all the same (0.5+ rejects the combination,
+        # so a non-view function reading it is always a payable entry). The DAO's
+        # ``receiveEther`` is exactly this, and without the flag its ``msg.value``
+        # guard evaluated at zero and the function could never fund the contract.
+        payable=(func.mutability == "payable"
+                 or (("msg.value" in (func.body or "")
+                      or "__value__" in (func.body or ""))
+                     and func.mutability not in ("view", "pure", "constant"))),
         mutability=func.mutability,
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),
@@ -6473,6 +6500,7 @@ class SynthesizedTarget(Target, PureState):
                  wrap: bool = False,
                  stale_rate: Optional[tuple[str, tuple, str]] = None,
                  share_issuance: Optional[tuple[str, tuple[str, ...]]] = None,
+                 share_price: Optional[tuple[str, str]] = None,
                  array_vars: tuple[tuple[str, str], ...] = (),
                  array_length: int = 2) -> None:
         self.contract = contract
@@ -6509,6 +6537,11 @@ class SynthesizedTarget(Target, PureState):
         #: that refreshes it first (``stored = live(); use(stored)``) is clean.
         self._stale_rate = stale_rate
         self._share_issuance = share_issuance
+        #: ``(share supply scalar, ether slot)`` when the contract's ether backs a
+        #: share token. The price ``ether / supply`` is the claim each share has
+        #: on the balance; a payout that leaves without burning its shares lowers
+        #: it, and the remaining holders absorb the difference.
+        self._share_price = share_price
         #: A declared initial deployment state, merged on every reset.
         self.seed: dict = {}
         #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
@@ -7212,6 +7245,8 @@ class SynthesizedTarget(Target, PureState):
             self._note_stale_rate(state, op_name, actor, params)
         if completed and supply_before is not None:
             self._note_share_issuance(state, params, supply_before)
+        if completed and self._share_price:
+            self._note_share_price(state)
         return completed
 
     def _note_share_issuance(self, state: dict, params: dict,
@@ -7237,6 +7272,29 @@ class SynthesizedTarget(Target, PureState):
             return
         if int(state.get(supply, 0) or 0) == supply_before:
             state["__zero_shares__"] = 1
+
+    def _note_share_price(self, state: dict) -> None:
+        """Flag an operation that lowered the ether backing each share.
+
+        The price is ``balance * SCALE // totalSupply``. A payout that leaves the
+        contract without burning the shares it paid for lowers it, so the
+        remaining holders absorb the difference -- the DAO ``splitDAO`` re-entry,
+        where the second payout runs before ``balances``/``totalSupply`` are
+        decremented. The high-water mark is state, so a replay is deterministic.
+        """
+        supply, ether = self._share_price
+        shares = int(state.get(supply, 0) or 0)
+        if shares <= 0:
+            return
+        balance = int(state.get(ether, 0) or 0)
+        price = balance * PRICE_SCALE // shares
+        high = state.get("__price_high__")
+        if high is None:
+            state["__price_high__"] = price
+        elif price < high:
+            state["__price_fell__"] = 1
+        else:
+            state["__price_high__"] = price
 
     def _note_stale_rate(self, state: dict, op_name: str, actor: str,
                          params: dict) -> None:
@@ -8712,6 +8770,37 @@ def _share_issuance_invariant(state: Any) -> Optional[bool]:
     return flag == 0
 
 
+def _share_price_invariant(state: Any) -> Optional[bool]:
+    """``__price_fell__`` is set when a payout lowered the ether-per-share price.
+
+    The share price is the ether each share can claim. A contract that pays a
+    share's ether without burning the share leaves the others backing it, so the
+    price falls and the remaining holders absorb the difference.
+    """
+    if not isinstance(state, dict):
+        return None
+    return state.get("__price_fell__", 0) == 0
+
+
+def _share_price_check(models: tuple["OpModel", ...],
+                       scalars: tuple[str, ...],
+                       uses_ether: bool) -> Optional[tuple[str, str]]:
+    """``(share supply, ether slot)`` when the ether backs a share token, or None.
+
+    Derived only when the contract reads its own balance, has a share supply and
+    a payable operation funds the ledger. A contract with no ether entry cannot
+    have a price the ether is supposed to cover, and inventing one would be a
+    false positive.
+    """
+    if not uses_ether or not any(model.payable for model in models):
+        return None
+    supply = next((s for s in scalars if s.lower() in (
+        "totalsupply", "totalshares", "supply", "total", "totaltokens")), "")
+    if not supply:
+        return None
+    return supply, _ETHER
+
+
 #: A view that converts assets to shares -- the vault accounting the DVDF
 #: "Unstoppable" flash-loan check compares against ``totalAssets()``.
 _ACCOUNTING_VIEW_NAME = re.compile(r"(?i)(converttoshares|sharesforassets|assetstoshares)")
@@ -8938,6 +9027,7 @@ def _amount_like(name: str, hints: tuple[str, ...]) -> bool:
 def _ether_solvency_invariants(mappings: tuple[str, ...],
                                claim_fields: dict[str, str] | None = None,
                                funded: frozenset[str] | set[str] | None = None,
+                               exclude: frozenset[str] = frozenset(),
                                ) -> list[InvariantSpec]:
     """The contract's ether must cover the claims it records.
 
@@ -8952,6 +9042,10 @@ def _ether_solvency_invariants(mappings: tuple[str, ...],
     claim_fields = claim_fields or {}
     claims: list[tuple[str, str]] = []
     for mapping in mappings:
+        if mapping in exclude:
+            # A share ledger's value is the price, not a 1:1 ether amount; the
+            # ``share-price-never-falls`` invariant covers it instead.
+            continue
         if funded is not None and mapping not in funded:
             # The claim is not denominated in the ether the contract takes in:
             # no payable operation credits it, so its amounts are not a debt the
@@ -9813,7 +9907,18 @@ def synthesize(contract: ContractSurface, *,
                  for slot in _delegation_slots(contract)
                  if slot in scalars and slot in written}
     invariants.extend(_authorization_invariants(owner_var, scalars, delegated))
-    if _models_use_ether(tuple(models)):
+    uses_ether = _models_use_ether(tuple(models))
+    share_price = _share_price_check(tuple(models), scalars, uses_ether)
+    if share_price is not None:
+        supply, _ = share_price
+        invariants.append(InvariantSpec(
+            "share-price-never-falls",
+            f"the ether per share ({_ETHER}/{supply}) never falls, so no holder "
+            "absorbs another's payout",
+            _share_price_invariant,
+            severity_if_broken="critical",
+        ))
+    if uses_ether:
         # A *credit* by a payable operation is what makes a ledger an ether
         # claim. A payable ``claim`` that zeroes a token reward ledger is not a
         # funder: nothing about it says the amounts were ether.
@@ -9855,6 +9960,7 @@ def synthesize(contract: ContractSurface, *,
                                no_effect=no_effect,
                                wrap=wrap, stale_rate=stale,
                                share_issuance=issuance,
+                               share_price=share_price,
                                array_vars=_looped_state_arrays(contract))
 
     # A declaration's initialiser is part of the deployed state. Seeding it is

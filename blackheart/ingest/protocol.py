@@ -1237,6 +1237,12 @@ class ProtocolTarget(Target, PureState):
                     if self.last_outcome != UNMODELLED:
                         self.last_outcome = REVERTED
                     return
+                # The composed target applies the operation directly, so the
+                # per-target note hooks the single-contract path runs in
+                # ``step`` must run here too -- a share-price payout that
+                # lowered the ether backing is only visible after the apply.
+                if getattr(target, "_share_price", None):
+                    target._note_share_price(state[contract])
             for link in self.links:
                 if link.caller != contract or link.caller_op != func:
                     continue
