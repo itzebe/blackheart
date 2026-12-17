@@ -1281,6 +1281,11 @@ _ASM_TRAILING_PARAM_RE = re.compile(
     r"^(?:let\s+)?(?P<target>[A-Za-z_]\w*)\s*:=\s*shr\s*\(\s*96\s*,\s*"
     r"calldataload\s*\(\s*sub\s*\(\s*calldatasize\s*\(\s*\)\s*,\s*\d+\s*\)\s*\)"
     r"\s*\)$", re.S)
+#: ``chainId := chainid()`` reads the EIP-155 chain id, a constant per chain. The
+#: model treats it as a bounded declared input (it cannot know which chain the
+#: target runs on) rather than guessing one, so a chain-id comparison is explored.
+_ASM_CHAINID_RE = re.compile(
+    r"^(?:let\s+)?(?P<target>[A-Za-z_]\w*)\s*:=\s*chainid\s*\(\s*\)$", re.S)
 #: ``origFreeMemPtr := mload(0x40)`` / ``mstore(0x40, origFreeMemPtr)`` save and
 #: restore the free-memory pointer. It is not contract state, so neither moves
 #: anything the invariant search reads.
@@ -2753,6 +2758,13 @@ def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
         match = _ASM_TRAILING_PARAM_RE.match(line)
         if match is not None:
             value = _opaque_assignment(match.group("target"), opaques, "address")
+            if value is None:
+                return False
+            pending.append(("assign", match.group("target"), None, value, True))
+            continue
+        match = _ASM_CHAINID_RE.match(line)
+        if match is not None:
+            value = _opaque_assignment(match.group("target"), opaques, "num")
             if value is None:
                 return False
             pending.append(("assign", match.group("target"), None, value, True))
