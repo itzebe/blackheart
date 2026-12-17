@@ -94,9 +94,11 @@ def test_the_cli_renders_and_emits_the_ranking(capsys):
     assert main(["capability", "--rank", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["can_find_payable_bug_unaided"] is False
-    assert payload["binding_constraint"] == "control-synthesis"
+    # control-synthesis reached BOUND (4), so the widest remaining blockage is
+    # source-model; the ordering is recomputed from the numbers, never pinned.
+    assert payload["binding_constraint"] == "source-model"
     assert [row["key"] for row in payload["ranking"]][:2] == [
-        "control-synthesis", "source-model"]
+        "source-model", "control-synthesis"]
     assert payload["ranking"][0]["priority"] >= payload["ranking"][1]["priority"]
 
 

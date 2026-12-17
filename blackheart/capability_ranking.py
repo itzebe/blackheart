@@ -231,7 +231,7 @@ RANKING: tuple[CapabilityRank, ...] = (
     CapabilityRank(
         "control-synthesis",
         "Manufacture the guarded control",
-        3, 5,
+        4, 5,
         ("poc-generation", "independent-review", "autonomy"),
         "`blackheart patch` derives the missing guard from an "
         "`authorization:<slot>` witness and proves it on the model: the target "
@@ -270,20 +270,29 @@ RANKING: tuple[CapabilityRank, ...] = (
         "`poc-control FAIL` -- with no tree supplied by hand. A real twin in the "
         "tree still wins: `--derive-control` reports `SKIPPED` and names it, "
         "because a second implementation is stronger evidence than a patched "
-        "copy.",
+        "copy. Measured on the real Rubixi 2016 source (`benchmarks/historical/"
+        "vendor/rubixi-2016-constructor`): `pipeline --source ... --patch "
+        "--derive-control --poc --in-scope --authorized` derives the patch "
+        "(`PROVEN`), renders the control, runs both tests (`poc PASS`, "
+        "`poc-control FAIL`), and the verifier records `INDEPENDENTLY_VERIFIED` "
+        "with `INDEPENDENT_ENGINE` -- the Foundry PoC is a distinct family from "
+        "the declarative model. The distinct engine is now required, not "
+        "optional: a model-only run (`--no-poc`) stays `REPRODUCED` even when "
+        "the asset is declared in scope.",
         "a conservation violation implies no missing write and stays "
         "`NOT_APPLICABLE`; the debit is a zeroing write, so a defect that needs "
-        "a partial debit is not expressed; and the rendered control has only "
-        "been executed on the fixture, not on a deployed target whose twin a "
-        "verifier could price.",
-        "run the derived control against a deployed target on a fork: the "
-        "fixture chain (derive -> render -> PoC passes on the target and fails "
-        "on the derived control) is measured in one command, so the next step is "
-        "a real target's witness controlled by its own rendered patch, recorded "
-        "as evidence.",
-        ("tests/test_patch.py", "docs/PATCH.md"),
-        "a witness controlled by a derived patch on a deployed target, the patch "
-        "recorded as evidence",
+        "a partial debit is not expressed; and the derived control has been "
+        "executed on the fixture and on a real historical source, not on a "
+        "deployed target whose twin a verifier could price. Level 5 (`PAYABLE`) "
+        "needs that deployed target and a policy-gated determination.",
+        "run the derived control against a deployed target on a fork and carry "
+        "the independently verified witness (derived control, distinct Foundry "
+        "engine, `INDEPENDENTLY_VERIFIED`) to `bounty gate`; the source chain is "
+        "measured end to end, so the remaining step is the deployment binding "
+        "and the policy-gated determination.",
+        ("tests/test_patch.py", "tests/test_poc_control_run.py", "docs/PATCH.md"),
+        "a derived patch controls a real source tree's witness and a distinct "
+        "engine re-runs it (`INDEPENDENT_ENGINE`), recorded as evidence",
     ),
     CapabilityRank(
         "contract-selection",
