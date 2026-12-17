@@ -988,3 +988,31 @@ contract Payer {
     assert native, cov["call_edges"]
     assert not any(e["status"] == "LINKED" and e["caller_op"] == "pay"
                    for e in cov["call_edges"]), cov["call_edges"]
+
+
+_SELF_CALL = """
+pragma solidity ^0.8.0;
+contract Node {
+    Node public child;
+    uint256 public hits;
+    function ping() external { hits += 1; }
+    function poke() external { child.ping(); }
+}
+"""
+
+
+def test_a_self_typed_call_to_a_modelled_op_is_modelled():
+    """A call on a receiver of the contract's own type runs this contract's
+    modelled code (on ``this`` or a child instance of the same type), so it is
+    covered -- not a LINKED gap the composition must resolve."""
+    from types import SimpleNamespace
+
+    surfaces = {s.name: s for s in scan_source(_SELF_CALL, "Node.sol")}
+    targets = {}
+    for name, surface in surfaces.items():
+        target, _ = synthesize(surface, registry=surfaces, constants=surfaces)
+        targets[name] = target
+    cov = protocol_coverage(targets, (), SimpleNamespace(unresolved=[]), tree=surfaces)
+    status = {(e.caller_op, e.callee_op, e.status)
+              for e in cov.call_edges if e.caller == "Node"}
+    assert ("poke", "ping", MODELLED) in status, status
