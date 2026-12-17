@@ -45,6 +45,18 @@ _ARRAY_LOCAL_DECL = re.compile(
     r"(?:memory|storage|calldata)\s+([A-Za-z_]\w*)\s*=")
 
 
+#: ``T[] memory name = ...`` / ``T[] storage name;``: any function-local array,
+#: used to recognise the ``push``/``pop`` builtins on a local.
+_LOCAL_ARRAY_DECL = re.compile(
+    r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\[\s*\]\s*"
+    r"(?:memory|storage|calldata)?\s*([A-Za-z_]\w*)\s*[=;]")
+
+
+def _local_array_names(body: str) -> frozenset[str]:
+    """Names of function-local arrays declared in ``body``."""
+    return frozenset(m.group(1) for m in _LOCAL_ARRAY_DECL.finditer(body or ""))
+
+
 def _array_local_element(body: str, name: str, contracts: Mapping[str, "ContractSurface"]) -> str:
     """The contract an array local's elements run, if the source declares one.
 
@@ -543,7 +555,14 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                     # compared.
                     root = receiver.split("[", 1)[0]
                     declared_type = _inherited(surface, contracts, "state_types").get(root, "")
-                    if op in ("push", "pop") and declared_type.endswith("]"):
+                    # ``push``/``pop`` are dynamic-array builtins. A state array
+                    # is caught by its declared type; a function-local array
+                    # (``uint[] storage s = m[k]; s.pop()``, the Compound
+                    # ``exitMarket`` shape) is caught by its declaration, so the
+                    # builtin never reads as an unresolved receiver.
+                    if (op in ("push", "pop")
+                            and (declared_type.endswith("]")
+                                 or root in _local_array_names(text))):
                         continue
                     evidence = f"{caller}.{func.name}: {receiver}.{op}()"
                     if _self_dispatch(caller, receiver, contracts):

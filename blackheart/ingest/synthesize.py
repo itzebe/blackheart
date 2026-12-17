@@ -1044,6 +1044,16 @@ _DELETE_RE = re.compile(
     r"(?:\.(?P<member>[A-Za-z_]\w*))?"
     r"(?:\[(?P<index3>[^\]]+)\])?$")
 _PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
+#: ``stored.pop()`` / ``accountAssets[msg.sender].pop()``: Solidity's array
+#: length mutation. ``pop`` is a dynamic-array builtin exactly like ``push``, so
+#: it is modelled as an array effect, never as an external call to a contract
+#: named after the array (which read as an unresolved receiver and made a
+#: function like Compound's ``exitMarket`` a coverage gap).
+_POP_RE = re.compile(
+    r"^(?P<base>[A-Za-z_]\w*)"
+    r"(?:\[(?P<index>[^\]]+)\])?"
+    r"(?:\[(?P<index2>[^\]]+)\])?"
+    r"\.pop\s*\(\s*\)$")
 _CALL_STMT_RE = re.compile(
     r"^(.+?)\.([A-Za-z_]\w*)"
     r"\s*(\{[^{}]*\})?\s*\((.*)\)$", re.S)
@@ -3840,6 +3850,21 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         effects.append(effect)
         ordered.append(effect)
         return True
+    m = _POP_RE.match(stmt)
+    if m:
+        try:
+            index = (parse_expression(m.group("index"))
+                     if m.group("index") else None)
+            index2 = (parse_expression(m.group("index2"))
+                      if m.group("index2") else None)
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        effect = _Effect("pop", m.group("base"), index, ("num", 0),
+                         condition, index2=index2)
+        effects.append(effect)
+        ordered.append(effect)
+        return True
     parts = _split_call(stmt)
     if parts and "=" not in parts[0]:
         receiver, op, opts, args_text = parts
@@ -5016,7 +5041,7 @@ def _strip_increment(body: str, var: str) -> str:
 
 
 def _iteration_cap(bound_text: Optional[str],
-                   safe_bounds: frozenset[str]) -> int:
+                   array_bounds: frozenset[str]) -> int:
     """How many guarded iterations a dynamic loop needs to be exact.
 
     An array in the model never holds more than ``MAX_ARRAY`` elements, so
@@ -5025,18 +5050,22 @@ def _iteration_cap(bound_text: Optional[str],
     cost ``MAX_UNROLL ** 2`` statements and blew the per-function loop budget,
     which is why Compound's ``claimComp`` (an outer loop over markets, an inner
     loop over holders) kept both loops unmodelled and every operation calling it
-    with them. A bound that is *not* an array length can be any value a caller
-    supplies, so it keeps the full ``MAX_UNROLL``.
+    with them. ``array_bounds`` carries the same fact through an alias: a local
+    assigned ``<array>.length`` (``uint len = userAssetList.length``) is bounded
+    by ``MAX_ARRAY`` exactly as the ``.length`` it mirrors, so following the
+    alias keeps the unroll small. A bound that is *not* an array length can be
+    any value a caller supplies, so it keeps the full ``MAX_UNROLL``.
     """
     if bound_text is None:
         return MAX_UNROLL
-    if bound_text.endswith(".length"):
+    if bound_text.endswith(".length") or bound_text in array_bounds:
         return MAX_ARRAY
     return MAX_UNROLL
 
 
 def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
-            notes: Optional[list[str]] = None) -> tuple[str, bool]:
+            notes: Optional[list[str]] = None,
+            array_bounds: Optional[frozenset[str]] = None) -> tuple[str, bool]:
     """Unroll a bounded ``for`` loop, or leave it for ``interpret`` to report.
 
     A literal bound within ``MAX_UNROLL`` is unrolled exactly. A dynamic bound is
@@ -5048,6 +5077,8 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
     passed off as complete; the earlier rule refused every state-derived bound,
     which left the whole reward distribution of a staking protocol unmodelled.
     """
+    if array_bounds is None:
+        array_bounds = safe_bounds
     changed = False
     for _ in range(MAX_LOOPS_PER_FUNCTION):
         dofound = _find_do_while(body)
@@ -5137,7 +5168,7 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
                 body = body[:start] + " ".join(iterations) + body[end:]
                 changed = True
                 continue
-            cap = _iteration_cap(init_text, safe_bounds)
+            cap = _iteration_cap(init_text, array_bounds)
             chunks = []
             for k in range(cap):
                 index = f"({init_text}) - {k}"
@@ -5167,7 +5198,7 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
             body = body[:start] + " ".join(iterations) + body[end:]
             changed = True
             continue
-        cap = _iteration_cap(bound_text, safe_bounds)
+        cap = _iteration_cap(bound_text, array_bounds)
         chunks = []
         for k in range(cap):
             chunk = _rewrite_continue(_subst_loop_var(inner.strip(), var, k))
@@ -5729,15 +5760,38 @@ def _rewrite_continue(chunk: str) -> Optional[str]:
     return text
 
 
-def _length_local_bounds(body: str, array_params: frozenset[str]) -> frozenset[str]:
-    """Locals that mirror an array *parameter* length, so a loop bound on them
-    is provably within the array bound. A local mirroring a state array's length
-    is not included: a state array is not bounded by the model."""
+#: ``T[] memory name = ...`` / ``T[] storage name;``: a function-local array.
+#: An array in the model never holds more than ``MAX_ARRAY`` elements (a contract
+#: array is seeded there, ``new T[](n)`` is capped there), so a local that
+#: mirrors its length is bounded by ``MAX_ARRAY``, not by a caller-supplied
+#: ``MAX_UNROLL``.
+_ARRAY_LOCAL_DECL_RE = re.compile(
+    r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\[\s*\]\s*"
+    r"(?:memory|storage|calldata)?\s*([A-Za-z_]\w*)\s*[=;]")
+
+
+def _array_local_names(body: str) -> frozenset[str]:
+    """Names of function-local arrays declared in ``body``."""
+    return frozenset(m.group(1) for m in _ARRAY_LOCAL_DECL_RE.finditer(body or ""))
+
+
+def _length_local_bounds(body: str, array_names: frozenset[str]) -> frozenset[str]:
+    """Locals that mirror an array length, so a loop bound on them is provably
+    within the array bound.
+
+    ``array_names`` is every array the model holds at ``MAX_ARRAY``: array
+    parameters and function-local arrays. A local that mirrors one of their
+    ``.length`` (``uint len = userAssetList.length;``) is bounded the same way,
+    so following the alias keeps the unroll at ``MAX_ARRAY`` instead of the
+    larger ``MAX_UNROLL``. A local mirroring a *state* array's length is not
+    included: a state array's source length is not bounded by the model, so its
+    alias keeps the conservative cap.
+    """
     safe: set[str] = set()
     for match in re.finditer(
             r"(?:uint\d*|int\d*|var)?\s*([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\.length\b",
             body):
-        if match.group(2) in array_params:
+        if match.group(2) in array_names:
             safe.add(match.group(1))
     return frozenset(safe)
 
@@ -6164,9 +6218,15 @@ def interpret(func: FunctionSurface, owner_var: str,
     param_decls = tuple(func.params) + tuple(struct_decls)
     params = tuple(_param_name(p) for p in param_decls)
     if "{" in body:
-        safe_bounds = (array_params | bounded
-                       | _length_local_bounds(source_body, array_params))
-        body, unrolled = _unroll(body, safe_bounds, loop_notes)
+        # Arrays the model holds at ``MAX_ARRAY``: array parameters and local
+        # arrays, plus any local that mirrors one of their ``.length``.
+        array_bounds = (array_params | _array_local_names(source_body)
+                        | _length_local_bounds(
+                            source_body,
+                            array_params | _array_local_names(source_body)))
+        safe_bounds = array_bounds | bounded
+        body, unrolled = _unroll(body, safe_bounds, loop_notes,
+                                 array_bounds=array_bounds)
         if unrolled:
             func = replace(func, body=body)
 
@@ -7195,6 +7255,39 @@ class SynthesizedTarget(Target, PureState):
         if current != live:
             state["__stale_rate__"] = int(state.get("__stale_rate__", 0) or 0) + 1
 
+    def _apply_pop(self, state: dict, effect: _Effect, actor: str, params: dict,
+                   ctx: dict) -> None:
+        """``arr.pop()``: drop the highest-index element, or revert if empty.
+
+        An array in the model is a ``{index: value}`` map, so the last element is
+        the highest integer key. A local memory array is a Python list and loses
+        its tail. An empty array reverts, exactly as Solidity's ``pop`` does, so
+        the operation does not apply rather than inventing a shrink.
+        """
+        locals_ = ctx.setdefault("locals", {})
+        if (effect.index is None and effect.target in locals_
+                and isinstance(locals_[effect.target], list)):
+            frame = locals_[effect.target]
+            if not frame:
+                raise ValueError("pop on an empty local array")
+            frame.pop()
+            return
+        if effect.index is not None:
+            key = _eval(effect.index, state, actor, params, ctx)
+            container = state.setdefault(effect.target, {})
+            array = container.get(key, {})
+            if effect.index2 is not None:
+                key2 = _eval(effect.index2, state, actor, params, ctx)
+                array = array.get(key2, {}) if isinstance(array, dict) else {}
+        else:
+            array = state.get(effect.target, {})
+        if not isinstance(array, dict):
+            raise ValueError("pop on a non-array")
+        keys = [k for k in array if isinstance(k, int)]
+        if not keys:
+            raise ValueError("pop on an empty array")
+        del array[max(keys)]
+
     def _apply(self, state: dict, effect: _Effect, actor: str, params: dict,
                ctx: Optional[dict] = None) -> None:
         ctx = ctx or {}
@@ -7202,6 +7295,9 @@ class SynthesizedTarget(Target, PureState):
         wrapping = self._wrap if effect.wrapping is None else effect.wrapping
         # A SafeMath/compound operation is checked at the outer operator; its
         # arguments still use the target's own arithmetic mode.
+        if effect.kind == "pop":
+            self._apply_pop(state, effect, actor, params, ctx)
+            return
         expr_wrap = (self._wrap if effect.kind in ("add", "sub", "mul", "div", "mod")
                      else wrapping)
         previous_wrap = ctx.get("wrap", _MISSING)

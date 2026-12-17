@@ -412,3 +412,72 @@ contract Unread {{
         assert result.status == "INCOMPLETE", (body, result.to_dict())
         reason = result.reasons[0]
         assert "outside the model" in reason or "untested" in reason.lower(), reason
+
+
+POP_ARRAY = """
+pragma solidity 0.8.20;
+contract T {
+    uint256[] public stored;
+    mapping(address => uint256[]) public lists;
+
+    function add(uint256 a) external { stored.push(a); }
+    function drop() external { stored.pop(); }
+    function addMine(uint256 a) external { lists[msg.sender].push(a); }
+    function dropMine() external { lists[msg.sender].pop(); }
+}
+"""
+
+
+def test_array_pop_is_a_length_mutation_not_an_external_call():
+    """``arr.pop()`` is Solidity's array builtin, not a call to a contract
+    named after the array. Modelled as a call it read as an unresolved receiver
+    and made Compound's ``exitMarket`` a coverage gap."""
+    target, report = _single(POP_ARRAY)
+    for op in ("drop", "dropMine"):
+        assert op in report.modelled_ops, report.unmodelled_ops
+        model = next(m for m in target.op_models() if m.name == op)
+        assert not [c for c in model.calls if c.op == "pop"], model.calls
+        assert any(e.kind == "pop" for e in model.effects), model.effects
+
+    # A push then a pop returns the model's array to its earlier size.
+    state = target.reset()
+    assert target.step(state, "add", "attacker", {"a": 7})
+    assert state["stored"]
+    before = len(state["stored"])
+    assert target.step(state, "drop", "attacker", {})
+    assert len(state["stored"]) == before - 1
+
+
+def test_the_callgraph_does_not_treat_an_array_pop_as_a_call():
+    surfaces = {c.name: c for c in scan_source(POP_ARRAY, "T.sol")}
+    graph = infer_calls(surfaces)
+    unresolved_ops = {u["callee_op"] for u in graph.unresolved}
+    assert "pop" not in unresolved_ops, graph.unresolved
+
+
+ALIAS_LENGTH = """
+pragma solidity 0.8.20;
+contract T {
+    mapping(address => uint256) public m;
+    mapping(address => T[]) public accountAssets;
+
+    function walk() external {
+        T[] memory userAssetList = accountAssets[msg.sender];
+        uint256 len = userAssetList.length;
+        for (uint256 i = 0; i < len; i++) { m[msg.sender] += 1; }
+    }
+}
+"""
+
+
+def test_a_local_alias_of_a_local_array_length_caps_the_unroll_at_max_array():
+    """A local assigned ``<local array>.length`` is bounded by the array the
+    model holds (``MAX_ARRAY``), not the larger caller-supplied ``MAX_UNROLL``.
+    Following the alias keeps Compound's ``exitMarket`` loop small instead of
+    blowing the per-function budget on dead iterations."""
+    target, report = _single(ALIAS_LENGTH)
+    assert "walk" in report.modelled_ops, report.unmodelled_ops
+    model = next(m for m in target.op_models() if m.name == "walk")
+    # Two guarded iterations (MAX_ARRAY), each a guard + a write, not eight.
+    assert len(model.effects) <= 4, len(model.effects)
+    assert not [n for n in report.notes if "unrolled to at most 8" in n], report.notes
