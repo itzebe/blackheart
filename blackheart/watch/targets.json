@@ -3192,16 +3192,22 @@
       "slug": "google-oss-vrp",
       "name": "Google Open Source Software (OSS) VRP",
       "group": "D",
-      "program_status": "UNVERIFIED",
+      "program_status": "ACTIVE",
       "platforms": [
         "bughunters"
       ],
       "policy_urls": [
         {
-          "url": "https://bughunters.google.com/about/rules/google-friends/google-and-alphabet-vulnerability-reward-program-vrp-rules",
+          "url": "https://bughunters.google.com/about/rules/open-source/google-open-source-software-vulnerability-reward-program-rules",
           "kind": "program",
           "official": true,
-          "note": "Resolves (301) to the Google & Alphabet VRP rules. The OSS-VRP-specific scope list is served by the JS-rendered program page and could not be read from this host; the operator must confirm the official OSS scope and rules before any submission."
+          "note": "Read in a browser 2026-12-16. Scope = all latest versions of Google OSS in Google-owned GitHub orgs + selected repos elsewhere, plus repo configuration (GitHub Actions, access control, GitHub app configs)."
+        },
+        {
+          "url": "https://github.com/google/bughunters",
+          "kind": "scope",
+          "official": true,
+          "note": "The official OT0/OT1 repository lists named by the policy. OT2 is everything else active and published; OT3 (google-research/archived etc.) pays nothing."
         }
       ],
       "repos": [
@@ -3223,31 +3229,36 @@
       ],
       "contracts": [],
       "eligibility": {
-        "ai_agent_allowed": "unknown",
+        "ai_agent_allowed": "true",
         "participation_authorized": false,
         "platform_participation_allowed": false,
         "nigeria_eligible": "unknown",
         "kyc_required": "unknown",
         "notes": [
-          "AI-agent participation is not confirmed from the official policy; treat as unknown, never as allowed.",
-          "Source review is read-only; no live testing, no submission without operator authorization."
+          "The policy states no AI/automation restriction; it only discourages tools that generate significant traffic (a network concern, not local source analysis).",
+          "Participation and platform gates remain operator decisions and stay false."
         ]
       },
       "restrictions": [
-        "Read-only local source review only; never probe a live Google service.",
-        "The OSS VRP scope is a per-project list: a project not on the official list is out of scope.",
-        "No submission without the operator's explicit authorization and a verified official policy snapshot."
+        "MATERIAL (verified 2026-12-16): as of 2026-10-01 product vulnerabilities are NOT accepted; only supply-chain compromises and 'other security issues' (credential leaks, insider risk) pay.",
+        "A supply-chain finding must be exploitable WITHOUT maintainer approval of a PR (org/repo that does not enforce it, a TOCTOU, or another bypass); approval-gated impact is 'Credit' only.",
+        "3rd-party dependency bugs: fix upstream first, report no earlier than 30 days after the upstream fix, and demonstrate the bug in a Google project.",
+        "3rd-party services/platforms (SCM, CI/CD, package managers) are out of scope; only Google's configuration/integration is in scope.",
+        "OT2/OT3 product vulnerabilities pay nothing; OT3 pays nothing at all.",
+        "Read-only local source review only; no DoS, no high-volume automated traffic against Google.",
+        "No submission without the operator's explicit authorization."
       ],
       "known_issues": [],
       "focus": [
         "supply-chain",
-        "memory-safety",
-        "injection",
-        "secrets",
-        "dependency-vulnerability"
+        "github-actions",
+        "build-integrity",
+        "release-signing",
+        "credential-leak",
+        "insider-risk"
       ],
       "value_class": "high",
-      "notes": "Supply-chain tier pays up to ~$31,337 depending on project tier (per the operator's brief). program_status is UNVERIFIED because the official OSS scope list is JS-rendered and could not be read here; monitoring/research only until the operator confirms the policy and scope."
+      "notes": "Verified in a browser 2026-12-16. Rewards: supply chain OT0 $3,133.7-$31,337, OT1 $1,337-$13,337, OT2 $500-$3,133.7, OT3 none. The Oct-2026 removal of product vulnerabilities makes this a SUPPLY-CHAIN program: BLACKHEART's in-scope surfaces are the GitHub Actions / repo-config / secrets / provenance packs, not the C/C++ product scanners."
     }
   ]
 }
