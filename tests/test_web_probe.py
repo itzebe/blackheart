@@ -1,0 +1,233 @@
+"""The read-only web prober: it fires on a vulnerable fixture and not on the guarded twin."""
+
+import threading
+from html import escape
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from blackheart.authz import AuthorizationError
+from blackheart.models import AuthorizationRecord
+from blackheart.web.probe import WebProbe
+
+
+def _record(base_url):
+    return AuthorizationRecord(
+        program="fixture", platform="local", target_url=base_url,
+        scope_url=base_url + "/", checked_at="2026-12-16T00:00:00+00:00",
+        verified=True, evidence=["fixture"],
+        program_active=True, safe_harbor=True, poc_required=True,
+        nigerian_eligible=True, payout_feasible=True, zero_cost=True,
+        assets={base_url: "AUTHORIZED"}, asset_classes={base_url: "AUTHORIZED"},
+    )
+
+
+class _Base(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _q(self):
+        return parse_qs(urlsplit(self.path).query).get("q", [""])[0]
+
+
+class _Vulnerable(_Base):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin", ""))
+        self.send_header("Access-Control-Allow-Credentials", "true")
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(("<html>" + self._q() + "</html>").encode())
+
+
+class _Guarded(_Base):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(("<html>" + escape(self._q()) + "</html>").encode())
+
+
+def _serve(handler):
+    server = HTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+
+@pytest.mark.parametrize("handler,expect", [(_Vulnerable, True), (_Guarded, False)])
+def test_reflected_xss_and_cors(handler, expect):
+    server, base = _serve(handler)
+    try:
+        results = WebProbe(_record(base), base, allow_private=True).probe_all()
+        by_kind = {r.kind: r for r in results}
+        assert by_kind["reflected-xss"].finding is expect
+        assert by_kind["cors-credentials"].finding is expect
+        assert by_kind["open-redirect"].finding is False
+    finally:
+        server.shutdown()
+
+
+def test_out_of_scope_asset_is_refused_before_any_request():
+    server, base = _serve(_Guarded)
+    try:
+        other = AuthorizationRecord(program="x", platform="y", target_url="https://a.example",
+                                    scope_url="https://a.example/", assets={"https://a.example": "AUTHORIZED"},
+                                    asset_classes={"https://a.example": "AUTHORIZED"})
+        with pytest.raises(AuthorizationError):
+            WebProbe(other, base, allow_private=True).reflected_xss()
+    finally:
+        server.shutdown()
+
+
+def test_private_host_refused_without_allow_private():
+    with pytest.raises(ValueError):
+        WebProbe(_record("http://127.0.0.1:1"), "http://127.0.0.1:1").reflected_xss()
+
+
+class _SqlError(_Base):
+    def do_GET(self):
+        q = self._q()
+        body = ("You have an error in your SQL syntax near 'blk9c1f'"
+                if "'" in q else "<html>ok</html>")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(("<html>" + body + "</html>").encode())
+
+
+class _Ssrf(_Base):
+    def do_GET(self):
+        q = self._q()
+        body = "ami-id\ninstance-id\n" if "169.254.169.254" in q else "<html>ok</html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(("<html>" + body + "</html>").encode())
+
+
+class _Linked(_Base):
+    def do_GET(self):
+        body = ('<html><a href="/page2">x</a>'
+                '<form action="/search"><input name="q"></form></html>')
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+def test_sql_injection_and_ssrf_fire():
+    server, base = _serve(_SqlError)
+    try:
+        r = {x.kind: x for x in WebProbe(_record(base), base, allow_private=True).probe_all()}
+        assert r["sql-injection"].finding is True
+    finally:
+        server.shutdown()
+    server, base = _serve(_Ssrf)
+    try:
+        r = {x.kind: x for x in WebProbe(_record(base), base, allow_private=True).probe_all()}
+        assert r["ssrf"].finding is True
+    finally:
+        server.shutdown()
+
+
+def test_crawl_discovers_params_and_links():
+    from blackheart.web.crawl import crawl
+
+    server, base = _serve(_Linked)
+    try:
+        result = crawl(base, record=_record(base), allow_private=True)
+        assert base in result.pages
+        assert "q" in result.params.get(base, [])
+        assert any(p.endswith("/page2") for p in result.pages)
+    finally:
+        server.shutdown()
+
+
+def test_triage_refutes_clean_and_promotes_a_lead():
+    from blackheart.web.probe import WebProbeResult
+    from blackheart.web.triage import triage_web
+
+    lead = WebProbeResult("sql-injection", "http://x", True, 200, True, "", "")
+    clean = WebProbeResult("sql-injection", "http://x", True, 200, False, "", "")
+    # A mechanism-only lead with no named victim is INFORMATIONAL, not a candidate.
+    assert triage_web(lead).verdict == "INFORMATIONAL"
+    assert triage_web(lead, victim_path="the database behind /search").verdict == "FINDING_CANDIDATE"
+    assert triage_web(clean).verdict == "REFUTED"
+
+
+def test_js_endpoints_extracts_api_paths():
+    from blackheart.web.crawl import js_endpoints
+
+    text = "fetch('/api/users'); axios.get('/v2/orders'); $.ajax({url: '/api/pay'});"
+    found = js_endpoints(text)
+    assert "/api/users" in found and "/v2/orders" in found and "/api/pay" in found
+
+
+class _JsApp(_Base):
+    def do_GET(self):
+        body = "<html><script>fetch('/api/secret')</script></html>"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+def test_crawl_finds_a_spa_api_endpoint():
+    from blackheart.web.crawl import crawl
+
+    server, base = _serve(_JsApp)
+    try:
+        result = crawl(base, record=_record(base), allow_private=True)
+        assert any(p.endswith("/api/secret") for p in result.js_endpoints)
+    finally:
+        server.shutdown()
+
+
+class _SsrfFetcher(_Base):
+    def do_GET(self):
+        import urllib.request
+        from urllib.parse import parse_qs, urlsplit
+
+        q = parse_qs(urlsplit(self.path).query).get("q", [""])[0]
+        if q.startswith("http://127.0.0.1:"):
+            try:
+                urllib.request.urlopen(q, timeout=2).read()
+            except Exception:  # noqa: BLE001
+                pass
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<html>ok</html>")
+
+
+def test_ssrf_collaborator_detects_a_back_fetch():
+    server, base = _serve(_SsrfFetcher)
+    try:
+        r = WebProbe(_record(base), base, allow_private=True).ssrf_collaborator()
+        assert r.finding is True
+    finally:
+        server.shutdown()
+
+
+class _NeedsCookie(_Base):
+    def do_GET(self):
+        if "session=abc" not in (self.headers.get("Cookie") or ""):
+            self.send_response(403)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(("<html>" + self._q() + "</html>").encode())
+
+
+def test_auth_header_reaches_the_probe():
+    server, base = _serve(_NeedsCookie)
+    try:
+        r = WebProbe(_record(base), base, allow_private=True,
+                     headers={"Cookie": "session=abc"}).reflected_xss()
+        assert r.status == 200 and r.finding is True
+    finally:
+        server.shutdown()

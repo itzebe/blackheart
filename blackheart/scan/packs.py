@@ -1151,6 +1151,15 @@ from .infra import INFRA_RULES  # noqa: E402  (import after ScanRule is defined)
 
 RULES.update(INFRA_RULES)
 
+# Web-application packs are *appended* to the existing language packs (never
+# replacing them), so a web tree is opened for the XSS / XXE / CRLF / CORS /
+# JWT / prototype-pollution classes a web bounty pays for, on top of the
+# per-language shapes already present.
+from .web_packs import WEB_RULES  # noqa: E402  (import after ScanRule is defined)
+
+for _web_lang, _web_rules in WEB_RULES.items():
+    RULES[_web_lang] = RULES.get(_web_lang, ()) + _web_rules
+
 #: The languages with a pack come from the one registry
 #: (:mod:`blackheart.languages`), which also states each language's tier; the
 #: registry is validated *against these keys* right here, so a pack without a

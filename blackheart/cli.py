@@ -12270,6 +12270,57 @@ def cmd_lessons(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_web_probe(args: argparse.Namespace) -> int:
+    """Read-only web probe: reflected XSS, open redirect, CORS-credentials."""
+    from .models import AuthorizationRecord
+    from .web.probe import WebProbe
+    try:
+        with open(args.authorization, encoding="utf-8") as fh:
+            record = AuthorizationRecord(**json.load(fh))
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"web-probe: cannot load authorization record: {exc}", file=sys.stderr)
+        return 2
+    try:
+        results = WebProbe(record, args.url, args.param, allow_private=args.allow_private,
+                           timeout=args.timeout).probe_all()
+    except Exception as exc:  # noqa: BLE001
+        print(f"web-probe: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps([r.to_dict() for r in results], indent=2))
+    else:
+        for r in results:
+            print(f"{'LEAD' if r.finding else 'clean':5} {r.kind:18} HTTP {r.status:3} {r.detail}")
+    return 1 if any(r.finding for r in results) else 0
+
+
+def cmd_web_crawl(args: argparse.Namespace) -> int:
+    """Bounded, same-origin, read-only crawl to discover endpoints and parameters."""
+    from .models import AuthorizationRecord
+    from .web.crawl import crawl
+
+    try:
+        with open(args.authorization, encoding="utf-8") as fh:
+            record = AuthorizationRecord(**json.load(fh))
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"web-crawl: cannot load authorization record: {exc}", file=sys.stderr)
+        return 2
+    try:
+        result = crawl(args.url, record=record, allow_private=args.allow_private,
+                       max_pages=args.max_pages, max_depth=args.max_depth,
+                       timeout=args.timeout)
+    except Exception as exc:  # noqa: BLE001
+        print(f"web-crawl: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"crawled {len(result.pages)} page(s) from {result.base}")
+        for page, params in result.params.items():
+            print(f"  {page}  params={', '.join(params)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -16693,6 +16744,24 @@ def build_parser() -> argparse.ArgumentParser:
                      help="source tree to scan (default: current directory)")
     sib.add_argument("--json", action="store_true", help="render leads as JSON")
     sib.set_defaults(func=cmd_siblings)
+
+    wp = sub.add_parser("web-probe", help="read-only web probes (reflected XSS, open redirect, CORS)")
+    wp.add_argument("url", help="the authorized base URL to probe")
+    wp.add_argument("--param", default="q")
+    wp.add_argument("--authorization", required=True, metavar="RECORD")
+    wp.add_argument("--allow-private", action="store_true")
+    wp.add_argument("--timeout", type=float, default=10.0)
+    wp.add_argument("--json", action="store_true")
+    wp.set_defaults(func=cmd_web_probe)
+    wc = sub.add_parser("web-crawl", help="bounded same-origin read-only crawl (endpoints + params)")
+    wc.add_argument("url")
+    wc.add_argument("--authorization", required=True, metavar="RECORD")
+    wc.add_argument("--allow-private", action="store_true")
+    wc.add_argument("--max-pages", type=int, default=20)
+    wc.add_argument("--max-depth", type=int, default=2)
+    wc.add_argument("--timeout", type=float, default=10.0)
+    wc.add_argument("--json", action="store_true")
+    wc.set_defaults(func=cmd_web_crawl)
 
     return p
 
