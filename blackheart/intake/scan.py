@@ -132,6 +132,14 @@ def _scan_python(root: str) -> tuple[int, list[str]]:
     return units, []
 
 
+def _scan_c_cpp(root: str) -> tuple[int, list[str]]:
+    from ..scan.engine import scan_tree
+
+    report = scan_tree(root, languages={"C/C++"})
+    units = sum(c.files for c in report.coverage if c.language == "C/C++")
+    return units, []
+
+
 def _scan_java(root: str) -> tuple[int, list[str]]:
     from ..ingest.java import ingest_java
 
@@ -161,6 +169,8 @@ _SCANNERS = {
     "javascript": ("scan_tree", _scan_js_ts),
     "typescript": ("scan_tree", _scan_js_ts),
     "python": ("scan_tree", _scan_python),
+    "c": ("scan_tree", _scan_c_cpp),
+    "cpp": ("scan_tree", _scan_c_cpp),
     "java": ("ingest_java", _scan_java),
     "csharp": ("ingest_csharp", _scan_csharp),
     "php": ("ingest_php", _scan_php),

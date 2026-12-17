@@ -58,7 +58,7 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-56 independent records, in four groups:
+57 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
