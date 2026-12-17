@@ -49,16 +49,48 @@ def impact_evidence(probe, kind: str, benign: str, attack: str) -> ImpactEvidenc
     )
 
 
+def _parse_fields(body: bytes) -> dict[str, str]:
+    import json
+
+    text = body.decode("utf-8", "replace")
+    try:
+        data = json.loads(text)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        return {str(k): str(v) for k, v in data.items()}
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip().strip("<>/").strip()
+        if len(line) >= 200:
+            continue
+        for sep in (":", "="):
+            if sep in line:
+                k, _, v = line.partition(sep)
+                fields[k.strip()] = v.strip()
+                break
+    return fields
+
+
+def changed_fields(before: bytes, after: bytes) -> list[str]:
+    """The field names whose value differs between the two responses."""
+    b, a = _parse_fields(before), _parse_fields(after)
+    return sorted(k for k in set(b) | set(a) if b.get(k) != a.get(k))
+
+
 def classify_change(before: bytes, after: bytes) -> str:
     """Name what kind of change the victim's resource shows (a lead, not a verdict)."""
+    fields = changed_fields(before, after)
     text = (before + b" " + after).lower()
     if any(k in text for k in (b"balance", b"amount", b"credit", b"debit")):
-        return "value"
-    if any(k in text for k in (b"role", b"admin", b"owner", b"permission")):
-        return "privilege"
-    if any(k in text for k in (b"session", b"token", b"cookie", b"email")):
-        return "identity"
-    return "state"
+        kind = "value"
+    elif any(k in text for k in (b"role", b"admin", b"owner", b"permission")):
+        kind = "privilege"
+    elif any(k in text for k in (b"session", b"token", b"cookie", b"email")):
+        kind = "identity"
+    else:
+        kind = "state"
+    return f"{kind}:{fields[0]}" if fields else kind
 
 
 def victim_impact(probe, victim_url: str | None = None,

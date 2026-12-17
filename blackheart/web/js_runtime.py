@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -27,6 +28,42 @@ def chromium_path() -> str | None:
         if candidate and os.path.exists(candidate):
             return candidate
     return None
+
+
+def ensure_browser(*, install: bool = False) -> tuple[bool, str]:
+    """Report whether the runtime capture can run, optionally installing Playwright.
+
+    ``install=True`` runs ``pip install playwright`` and, when the system Chromium is
+    absent, ``playwright install chromium``. It returns ``(available, detail)``; a
+    failure is a gap with the exact remedy, never a silent static read.
+    """
+    try:
+        import playwright  # noqa: F401
+
+        return True, "playwright available"
+    except Exception:
+        if not install:
+            return False, "playwright not installed: pip install playwright"
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--quiet", "playwright"],
+            capture_output=True, timeout=600, check=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return False, f"playwright install failed: {type(exc).__name__}: {exc}"
+    if chromium_path() is None:
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "playwright", "install", "chromium"],
+                capture_output=True, timeout=900, check=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return False, f"playwright browser install failed: {type(exc).__name__}: {exc}"
+    try:
+        import playwright  # noqa: F401
+    except Exception as exc:  # noqa: BLE001
+        return False, f"playwright still unavailable after install: {type(exc).__name__}"
+    return True, "playwright installed"
 
 
 def _same_origin(endpoints: list[str], url: str, same_origin_only: bool) -> list[str]:
@@ -86,4 +123,5 @@ def capture_js_endpoints(url: str, *, timeout: float = 20.0,
                              f"chromium --dump-dom captured {len(endpoints)} endpoint(s)")
         except Exception as exc:  # noqa: BLE001
             return JsCapture(url, [], False, f"chromium dump failed: {type(exc).__name__}: {exc}")
-    return JsCapture(url, [], False, "no browser: install playwright or set BLACKHEART_CHROMIUM")
+    _available, detail = ensure_browser()
+    return JsCapture(url, [], False, f"no browser: {detail}")
