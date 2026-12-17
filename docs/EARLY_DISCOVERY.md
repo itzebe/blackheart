@@ -47,6 +47,16 @@ That is deliberate — a guessed endpoint is a lie about the toolchain.
 `GITHUB_TOKEN` is used when present (the search API is rate-limited without it).
 `defillama` is keyless.
 
+**The `github` source filters for real projects, not fresh copies.** GitHub's
+`fork` flag does not mark a repository that was *pushed* rather than forked, so
+the search otherwise returns personal dumps of somebody else's code. A
+repository whose owner is not an organisation and that has fewer than
+`--min-stars` stars (default 3) and no forks is rejected with the reason and the
+counts (`personal repository with no community signal (owner X, 0 stars, 0
+forks)`), never silently kept. `--min-stars 0` disables the filter. Measured on
+the live sources 2026-12-16: 144 candidates before the filter, 68 after, 76
+dumps rejected.
+
 ## The candidate model
 
 A `Candidate` records `source`, `source_id`, `name`, `kind` (`audit_contest`,

@@ -92,9 +92,11 @@ harnesses/*/crytic-export/
 nohup.out
 
 # Bounty watch: the lock is process-local and is never committed.
-research/bounty-monitor/state/state.lock
+research/bounty-monitor/state/
 # Early discovery: generated reports and the dedupe ledger are run output.
 research/bounty-monitor/discovery/
+research/bounty-monitor/reports/
+research/bounty-monitor/latest.md
 # Recruit output: a program's policy text, its cloned source tree and the
 # candidate record. Same rule as research/private -- unpublished research on a
 # public repository. `blackheart recruit run` defaults its --out here.

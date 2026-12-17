@@ -131,10 +131,12 @@ def test_github_keeps_supported_language_and_rejects_old_fork_archived_and_unsca
         {
             "full_name": "acme/rust", "html_url": "https://github.com/acme/rust",
             "created_at": _days_ago(4), "language": "Rust",
+            "owner": {"login": "acme", "type": "Organization"},
         },
         {
             "full_name": "acme/ts", "html_url": "https://github.com/acme/ts",
             "created_at": _days_ago(4), "language": "TypeScript",
+            "owner": {"login": "acme", "type": "Organization"},
         },
         {
             "full_name": "acme/old", "html_url": "https://github.com/acme/old",
@@ -163,6 +165,61 @@ def test_github_keeps_supported_language_and_rejects_old_fork_archived_and_unsca
     assert "fork or archived" in reasons
     assert "no scan pack" in reasons
     assert "created 400d ago" in reasons
+
+
+def test_github_rejects_a_personal_dump_and_keeps_a_real_project():
+    """A fresh copy of someone else's code is not a newer program.
+
+    GitHub's ``fork`` flag does not mark a repository that was pushed rather than
+    forked, so the owner type and the community signal decide instead.
+    """
+    payload = {"items": [
+        {   # personal, no stars, no forks -- the StakeWise-V3-Core shape
+            "full_name": "someone/StakeWise-V3-Core", "language": "Solidity",
+            "created_at": _days_ago(0), "fork": False, "archived": False,
+            "stargazers_count": 0, "forks_count": 0,
+            "owner": {"login": "someone", "type": "User"},
+        },
+        {   # personal, below the default star bar, no forks
+            "full_name": "someone/two-stars", "language": "Solidity",
+            "created_at": _days_ago(1), "stargazers_count": 2, "forks_count": 0,
+            "owner": {"login": "someone", "type": "User"},
+        },
+        {   # personal but somebody already forked it: a real project
+            "full_name": "someone/forked", "language": "Solidity",
+            "created_at": _days_ago(1), "stargazers_count": 0, "forks_count": 1,
+            "owner": {"login": "someone", "type": "User"},
+        },
+        {   # organisation with no stars yet: a real project
+            "full_name": "acme/brand-new", "language": "Solidity",
+            "created_at": _days_ago(2), "stargazers_count": 0, "forks_count": 0,
+            "owner": {"login": "acme", "type": "Organization"},
+        },
+    ]}
+    candidates, rejected = parse_github(payload, now=NOW, max_age_days=30)
+    kept = sorted(c.name for c in candidates)
+    assert kept == ["acme/brand-new", "someone/forked"]
+    reasons = " | ".join(r["reason"] for r in rejected)
+    assert "personal repository with no community signal" in reasons
+    assert "0 stars, 0 forks" in reasons
+    assert "2 stars, 0 forks" in reasons
+    signals = {c.name: c.raw for c in candidates}
+    assert signals["someone/forked"]["forks"] == 1
+    assert signals["acme/brand-new"]["owner_type"] == "Organization"
+
+
+def test_github_star_filter_can_be_disabled():
+    """``min_stars=0`` restores the old behaviour for an operator who wants it."""
+    payload = {"items": [
+        {
+            "full_name": "someone/dump", "language": "Solidity",
+            "created_at": _days_ago(0), "stargazers_count": 0, "forks_count": 0,
+            "owner": {"login": "someone", "type": "User"},
+        },
+    ]}
+    candidates, rejected = parse_github(payload, now=NOW, max_age_days=30, min_stars=0)
+    assert [c.name for c in candidates] == ["someone/dump"]
+    assert rejected == []
 
 
 def test_feed_maps_custom_fields_and_rejects_missing_name():

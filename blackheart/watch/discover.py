@@ -363,6 +363,7 @@ class DiscoveryConfig:
     only_sources: tuple[str, ...] = ()
     max_age_days: int = 45
     min_tvl_usd: float = 100_000.0
+    min_stars: int = 3
     timeout: int = 25
     now: str = ""
     live: bool = True
@@ -453,6 +454,7 @@ def parse_github(
     *,
     now: Optional[datetime] = None,
     max_age_days: int = 30,
+    min_stars: int = 3,
     languages: Iterable[str] = SUPPORTED_LANGUAGES,
 ) -> tuple[list[Candidate], list[dict[str, Any]]]:
     """New repositories from a GitHub search payload.
@@ -460,6 +462,12 @@ def parse_github(
     A repository's ``created_at`` is the moment new code became public. Forks and
     archived repositories are skipped; a language with no scan pack is rejected
     with its name, never silently kept.
+
+    A personal repository with no community signal -- not owned by an
+    organisation, fewer than ``min_stars`` stars and no forks -- is rejected as a
+    dump. A fresh copy of somebody else's code is not a newer program, and the
+    GitHub fork flag does not mark a copy that was pushed rather than forked.
+    ``min_stars=0`` disables the filter.
     """
     now = now or datetime.now(timezone.utc)
     wanted = {lang.lower() for lang in languages}
@@ -493,6 +501,18 @@ def parse_github(
         if age > max_age_days:
             rejected.append(_reject("github", f"created {age:.0f}d ago (> {max_age_days}d)", full_name))
             continue
+        owner = item.get("owner") if isinstance(item.get("owner"), dict) else {}
+        owner_type = str(owner.get("type") or "")
+        stars = int(item.get("stargazers_count") or 0)
+        forks = int(item.get("forks_count") or 0)
+        if owner_type != "Organization" and stars < min_stars and forks == 0:
+            rejected.append(_reject(
+                "github",
+                f"personal repository with no community signal "
+                f"(owner {owner.get('login') or 'user'}, {stars} stars, {forks} forks)",
+                full_name,
+            ))
+            continue
         html = str(item.get("html_url") or f"https://github.com/{full_name}")
         out.append(
             Candidate(
@@ -507,7 +527,9 @@ def parse_github(
                 repo_url=html,
                 authorization="operator_only",
                 raw={
-                    "stars": item.get("stargazers_count") or 0,
+                    "stars": stars,
+                    "forks": forks,
+                    "owner_type": owner_type,
                     "pushed_at": item.get("pushed_at") or "",
                     "description": item.get("description") or "",
                     "topics": list(item.get("topics") or []),
@@ -962,7 +984,10 @@ def _parse_source(
         except json.JSONDecodeError as exc:
             raise DiscoveryError(f"github payload is not JSON: {exc}") from exc
         return parse_github(
-            payload, now=now, max_age_days=spec.max_age_days or config.max_age_days
+            payload,
+            now=now,
+            max_age_days=spec.max_age_days or config.max_age_days,
+            min_stars=config.min_stars,
         )
     if spec.source in ("feed", "rss", "sherlock", "bugcrowd"):
         kind = spec.kind or "bug_bounty"
