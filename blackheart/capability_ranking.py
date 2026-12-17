@@ -234,14 +234,15 @@ RANKING: tuple[CapabilityRank, ...] = (
         "needs a real deployed protocol's certified witness to pass the bounty "
         "gate. Closing the DVDF view-total invariant and the AST custom-error "
         "parse would carry a real third-party protocol to it. The one "
-        "historical miss that raises recall is the DAO: its `splitDAO` calls the "
-        "side-effecting helper `withdrawRewardFor(msg.sender)`, which the model "
-        "evaluates for its return but never applies, so `rewardAccount.payOut` -> "
-        "`ManagedAccount.payOut` -> the actor callback is dropped; the fix is to "
-        "apply a side-effecting internal helper's effects (not only its return), "
-        "link `rewardAccount.payOut`, and compose the `newDAO.createTokenProxy` "
-        "child instance. Cream and Compound are not source bugs (verified, "
-        "recorded in the manifest), so they are not model work.",
+        "historical miss that raises recall is the DAO: under the composition "
+        "`splitDAO` already carries a `__reenter__` domain (`rewardAccount.payOut` "
+        "-> the actor) and the DAO derives `ether:solvency:balances`, but the "
+        "`newDAO.createTokenProxy` call to a dynamically-deployed child DAO "
+        "precedes it and blocks the path; the fix is a dynamic child-DAO "
+        "composition (model `new DAO(...)` and follow `createTokenProxy` -> "
+        "`extraBalance` -> the attacker's re-entry into the parent). Cream and "
+        "Compound are not source bugs (verified, recorded in the manifest), so "
+        "they are not model work.",
         ("tests/test_synthesize.py", "tests/test_ast_synthesis.py",
          "tests/test_model_coverage.py", "tests/test_struct_literal_argument.py",
          "tests/test_inherited_overloads.py", "tests/test_struct_ternary_local.py",

@@ -28,7 +28,7 @@
       ],
       "expect_function": "splitDAO",
       "impact": "a reentrant splitDAO call pays the attacker repeatedly from the same balance",
-      "notes": "The DAO reentrancy. Pinned to the 1.0.1 release, whose DAO.sol contains splitDAO; develop e50d3bc predates it. splitDAO is UNMODELLED (chained .value(...)(...) == false call condition, the withdrawRewardFor ternary and ManagedAccount.payOut composition), so the case reports UNMODELLED within its time budget rather than a false INVALID_SOURCE.",
+      "notes": "The DAO reentrancy. Pinned to the 1.0.1 release, whose DAO.sol contains splitDAO; develop e50d3bc predates it. splitDAO is now modelled (the chained .value(...)(...) call, the withdrawRewardFor ternary and ManagedAccount.payOut are read). Under the composition (protocol: true) splitDAO carries a __reenter__ domain (rewardAccount.payOut -> the actor) and the DAO derives ether:solvency:balances, but the newDAO.createTokenProxy call to a dynamically-deployed child DAO precedes it and blocks the path, so the case stays UNMODELLED until a dynamic child-DAO composition exists.",
       "time_budget": 120
     },
     {
