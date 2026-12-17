@@ -271,3 +271,65 @@ contract Auth {
     assert not result.witness, (
         "an unmodelled privilege guard must block the operation, not become an "
         "input the attacker can satisfy")
+
+
+def test_a_safe_erc20_named_call_whose_library_is_in_the_tree_is_the_token_transfer():
+    """SafeERC20's own declaration names the amount `value` and takes the token
+    first, so no declared parameter list equals the written names. The alias's
+    names are the call's order, and the wrapper is the token's `transferFrom`."""
+    source = """
+interface IERC20 {
+    function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+    function balanceOf(address account) external view returns (uint256);
+}
+
+library SafeERC20 {
+    function safeTransferFrom(IERC20 token, address from, address to, uint256 value) internal {
+        token.transferFrom(from, to, value);
+    }
+}
+
+contract Puller {
+    using SafeERC20 for IERC20;
+
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+    address public sink;
+
+    function pull(uint256 amount, address stablecoin) external {
+        IERC20(stablecoin).safeTransferFrom({ from: msg.sender, to: sink, value: amount });
+        balanceOf[msg.sender] += amount;
+    }
+}
+"""
+    target, report = _synthesize(source, "Puller")
+    assert "pull" in report.modelled_ops, report.notes
+    op = target.op_model("pull")
+    assert op is not None and op.modelled
+    call = next(c for c in op.calls if c.op == "transferFrom")
+    assert call.args == (("sender",), ("id", "sink"), ("id", "amount")), call.args
+
+
+def test_a_bytes_cast_of_a_fresh_value_is_modelled():
+    """`string(new bytes(0))` is an empty-bytes argument, not an unknown call."""
+    source = """
+contract Burner {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+
+    function burnTo(address dst, uint256 amount) external {
+        bridge(amount, address(0), string(new bytes(0)), 0);
+        balanceOf[msg.sender] -= amount;
+        totalSupply -= amount;
+    }
+
+    function bridge(uint256 amount, address ethDestination, string memory otherDestination, uint256 chainId)
+        public
+    {
+        if (chainId == 0 && ethDestination != address(0)) revert();
+    }
+}
+"""
+    _target, report = _synthesize(source)
+    assert "burnTo" in report.modelled_ops, report.notes

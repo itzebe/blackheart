@@ -92,6 +92,22 @@ def test_an_unclear_ban_is_not_read_as_permission():
     assert scope == "UNSPECIFIED"
 
 
+def test_a_payment_rule_about_scanner_output_is_not_a_ban_on_automation():
+    # TPP's policy: this sentence says scanner output is unpaid, not forbidden.
+    assert automation_restriction(
+        "Notes without a demonstrated impact — missing headers, scanner output, "
+        "best-practice comments — are welcome and are not paid.") == ("", "")
+
+
+def test_a_ban_phrased_as_an_approval_requirement_still_blocks():
+    scope, _ = automation_restriction(
+        "Automated scanning without prior written consent is forbidden.")
+    assert scope == "UNSPECIFIED"
+    scope, _ = automation_restriction(
+        "Do not run automated scanners against production without approval.")
+    assert scope == "LIVE"
+
+
 # --------------------------------------------------------------------------- #
 # The decision
 # --------------------------------------------------------------------------- #

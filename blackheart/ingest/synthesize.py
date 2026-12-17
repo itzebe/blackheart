@@ -1689,6 +1689,20 @@ def _rewrite_named_call(
         if len(matches) == 1:
             names = matches[0]
         elif not matches:
+            alias = _SAFE_ERC20_ALIAS.get(op)
+            if alias is not None:
+                alias_op, alias_names = alias
+                renamed = [{"value": "amount"}.get(name, name) for name in written]
+                if sorted(renamed) == sorted(alias_names):
+                    # The tree declares SafeERC20's own signature
+                    # (`token, from, to, value`), so no declared list can equal
+                    # the written names -- but the alias names are the order the
+                    # wrapper is written in, and `value` is the amount.
+                    provided = dict(
+                        zip(renamed, [value for _, value in pairs], strict=True))
+                    return (f"{alias_op}("
+                            + ", ".join(provided[name] for name in alias_names)
+                            + ")"), None
             candidates = sorted(set(signatures))
             if len(candidates) == 1:
                 return match.group(0), (
@@ -2191,6 +2205,12 @@ def _parse_arg(text: str, opaques: Optional[dict[str, tuple]],
         opaques[key] = (0, 1)
         return ("opaque", key)
     fresh = _NEW_VALUE_RE.match(text.strip())
+    if fresh is None:
+        # ``string(new bytes(0))`` / ``bytes(new bytes(n))`` is the freshly built
+        # value under a bytes cast, which changes nothing about it.
+        cast = _CAST_CALL_RE.fullmatch(text.strip())
+        if cast is not None and cast.group("name") in ("string", "bytes"):
+            fresh = _NEW_VALUE_RE.match(cast.group("expr").strip())
     if fresh is not None:
         # ``new bytes(n)`` / ``new T[](n)`` builds a value this model does not
         # track; it is a declared input, never a zero the callee then divides by.
@@ -4818,6 +4838,12 @@ def _lowlevel_receiver_expr(text: str,
     except ValueError:
         return None
     if not (isinstance(expr, tuple) and expr[0] in ("mcall", "call")):
+        return None
+    # `abi.decode(data, (address))` is the ABI codec, not a call to a contract:
+    # the address it yields is the caller's own bytes, so treating it as a target
+    # would let the model send the contract's ether wherever an attacker asks.
+    # `cToken.comptroller()` is a call on a named contract and stays a target.
+    if expr[0] == "mcall" and expr[1] in {("id", "abi"), ("id", "type")}:
         return None
     if opaques is None:
         return None
