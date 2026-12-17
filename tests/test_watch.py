@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 56
+    assert len(targets) == 57
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -333,6 +333,9 @@ def test_packaged_registry_is_complete_and_independent():
     assert len({t.slug for t in targets}) == len(targets)
     # The mission's participation restrictions are enforced by default.
     assert [t.slug for t in targets if t.submission_permitted] == []
+    google = next(t for t in targets if t.slug == "google-oss-vrp")
+    assert google.program_status == "UNVERIFIED"
+    assert google.research_only  # policy/scope not verifiable here: research only
     ticko = next(t for t in targets if t.slug == "ticko")
     assert ticko.program_status == "TESTNET_ONLY"
     assert any("Testnet only" in r for r in ticko.restrictions)
