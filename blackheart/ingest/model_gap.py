@@ -109,20 +109,34 @@ class ModelGapProfile:
     next_blinds: tuple[str, ...]
     resolved_dependencies: int = 0
     dependency_gaps: tuple[dict, ...] = ()
+    #: Reachable operations the model could not cover even when no *statement*
+    #: was rejected -- a call to an unmodelled helper, a guard it cannot read. A
+    #: clean statement surface is not a complete model, so the profiler says so.
+    unmodelled_functions: int = 0
+    unmodelled_reasons: tuple[tuple[str, int], ...] = ()
 
     def verdict_line(self) -> str:
-        if not self.gaps:
-            return "no unmodelled statement in the reachable surface"
-        return (
-            f"{self.statement_gaps} unmodelled statement(s) across "
-            f"{len(self.gaps)} construct(s); model next: {self.next_construct} "
-            f"(unblinds {', '.join(self.next_blinds)})")
+        if self.gaps:
+            return (
+                f"{self.statement_gaps} unmodelled statement(s) across "
+                f"{len(self.gaps)} construct(s); model next: {self.next_construct} "
+                f"(unblinds {', '.join(self.next_blinds)})")
+        if self.unmodelled_functions:
+            top = self.unmodelled_reasons[0][0] if self.unmodelled_reasons else "unrecorded"
+            return (
+                f"no unmodelled statement in the reachable surface, but "
+                f"{self.unmodelled_functions} operation(s) are unmodelled "
+                f"(top reason: {top}); a clean statement surface is not a "
+                f"complete model")
+        return "no unmodelled statement in the reachable surface"
 
     def to_dict(self) -> dict:
         return {
             "statement_gaps": self.statement_gaps,
             "functions_modelled": self.functions_modelled,
             "functions_total": self.functions_total,
+            "unmodelled_functions": self.unmodelled_functions,
+            "unmodelled_reasons": [list(r) for r in self.unmodelled_reasons],
             "next_construct": self.next_construct,
             "next_blinds": list(self.next_blinds),
             "gaps": [g.to_dict() for g in self.gaps],
@@ -162,6 +176,19 @@ def profile_gaps(gaps: Iterable[dict], *,
     rows.sort(key=lambda r: (-len(r.blinds), -r.count, r.construct))
     fn_list = list(functions)
     modelled = sum(1 for f in fn_list if getattr(f, "status", "") == "MODELLED")
+    # An interface declaration has no body, so it is not a model gap: count only
+    # the reachable operations whose *code* the model could not cover.
+    unmodelled = [
+        f for f in fn_list
+        if getattr(f, "status", "") == "UNMODELLED"
+        and "interface declaration has no body"
+        not in (getattr(f, "reason", "") or "")]
+    reason_counts: dict[str, int] = {}
+    for f in unmodelled:
+        reason = (getattr(f, "reason", "") or "unrecorded").strip()
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+    unmodelled_reasons = tuple(
+        sorted(reason_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:3])
     dep_dicts = tuple(
         g.to_dict() if hasattr(g, "to_dict") else dict(g) for g in dependency_gaps)
     return ModelGapProfile(
@@ -172,7 +199,9 @@ def profile_gaps(gaps: Iterable[dict], *,
         next_construct=rows[0].construct if rows else "",
         next_blinds=rows[0].blinds if rows else (),
         resolved_dependencies=resolved_dependencies,
-        dependency_gaps=dep_dicts)
+        dependency_gaps=dep_dicts,
+        unmodelled_functions=len(unmodelled),
+        unmodelled_reasons=unmodelled_reasons)
 
 
 def profile_coverage(coverage) -> ModelGapProfile:
