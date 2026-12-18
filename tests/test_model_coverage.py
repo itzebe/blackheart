@@ -1041,3 +1041,27 @@ def test_an_abstract_base_virtual_declaration_is_not_a_gap():
     cov = coverage_for_contract(base, report, target, tree=surfaces)
     bad = {(f.name, f.status, f.reason) for f in cov.functions if f.status == UNMODELLED}
     assert not bad, bad
+
+
+def test_a_proxy_delegatecall_to_an_in_tree_target_is_not_a_gap():
+    """A proxy's ``delegatecall`` to the implementation it names is MODELLED in
+    the proxy's own ledger: the proxy's forward is modelled, and the target's
+    code is covered by its own contract's ledger. An unknown slot stays a gap."""
+    from blackheart.ingest.model_coverage import _delegate_target
+    from blackheart.ingest.solidity import ContractSurface
+
+    def surface(name, state_vars=(), bases=()):
+        return ContractSurface(name=name, kind="contract", path=f"{name}.sol",
+                               line=1, state_vars=tuple(state_vars),
+                               bases=tuple(bases))
+
+    tree = {
+        "Unitroller": surface("Unitroller", bases=("Storage",)),
+        "Storage": surface("Storage", state_vars=(
+            "admin", "comptrollerImplementation")),
+        "Comptroller": surface("Comptroller"),
+        "UnknownProxy": surface("UnknownProxy", state_vars=("impl",)),
+    }
+    assert _delegate_target("Unitroller", tree) == "Comptroller"
+    # ``impl`` names no contract in the tree -> the delegatecall stays a gap.
+    assert _delegate_target("UnknownProxy", tree) == ""
