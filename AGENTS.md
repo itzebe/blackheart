@@ -855,6 +855,18 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `ambiguous` gap, and a cast to an interface with no body (`IWETH`, `IVaultV2`)
   stays unresolved -- never a guessed implementation. Acceptance bar:
   `tests/test_safe_erc20_positional.py`.
+- **A recorded reserve is a claim on the balance.** A contract that keeps a
+  reserve (`reserve`, `reserve0`, `_reserveA`) states how much of a token it owes
+  to hold, so the composition derives
+  `<Contract>:reserve-backing:<token>` -- the token balance it holds covers that
+  reserve (high), and a payout that moves tokens out without lowering the reserve
+  breaks it. Derived only for an **unambiguous** pairing: exactly one reserve slot
+  and exactly one token link. A two-token pool collapses both slots onto one
+  assumed token contract, so pairing them would compare merged holdings against a
+  single reserve and invent a violation; that shape stays underived (the real
+  `FraxswapPair` is exactly this), and a reserve-backed contract is not also
+  accused of a gift by the `outflow` rule. Acceptance bar:
+  `tests/test_reserve_backing.py`.
 - **A pointer parameter is a target, not a quantity.** The alphabet's covering
   set pairs parameters diagonally, so on a composed target it held
   `(receiver=NaiveReceiver, amount=2)` but never `(receiver=NaiveReceiver,

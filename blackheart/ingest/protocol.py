@@ -70,6 +70,12 @@ _SELF_CAST_ARGS = frozenset({"address(this)", "this"})
 _CLAIM_MAPPING_HINTS = TOKEN_CLAIM_HINTS
 #: Scalar state variables that record how many assets the contract believes it
 #: holds. A contract with one of these and a linked token keeps a claim ledger.
+#: A scalar that records how much of a token the contract is supposed to hold.
+#: An AMM's ``reserve0``, a staking pool's ``reserve`` -- the contract's own
+#: statement of its backing, which the token balance must cover.
+_RESERVE_SLOT_RE = re.compile(
+    r"(?i)^_?reserves?$|^_?reserves?[_]?(0|1|a|b|x|y)$")
+
 _ASSET_TOTAL_HINTS = (
     "totalassets", "totaldeposits", "totalsupplied", "totalstaked",
     "totallocked", "totalcollateral", "totalprincipal",
@@ -201,6 +207,9 @@ class ProtocolTarget(Target, PureState):
         #: Contracts the outflow invariant watches; computed once because the
         #: targets and links never change after construction.
         self._watchers: Optional[tuple[str, ...]] = None
+        #: ``(contract, token, reserve slot)`` the reserve-backing invariant
+        #: covers; computed once for the same reason as ``_watchers``.
+        self._reserve_pairs: Optional[tuple[tuple[str, str, str], ...]] = None
 
     def op_model(self, name: str):
         """The sub-target model a namespaced ``Contract.op`` names."""
@@ -397,6 +406,7 @@ class ProtocolTarget(Target, PureState):
                 self._scoped(contract, inv), inv.severity_if_broken,
             ))
         out.extend(self._solvency_invariants())
+        out.extend(self._reserve_backing_invariants())
         out.extend(self._outflow_invariants())
         return out
 
@@ -468,6 +478,53 @@ class ProtocolTarget(Target, PureState):
                     ))
         return out
 
+    def _reserve_backing_pairs(self) -> tuple[tuple[str, str, str], ...]:
+        """``(contract, token, reserve)`` where the pairing is unambiguous.
+
+        A contract that records a reserve -- its own statement of how much of a
+        token it is supposed to hold -- must hold at least that much, and a
+        payout that leaves the reserve untouched breaks it. The relation is
+        derived only when *one* reserve slot meets *one* token link: a
+        two-token pool collapses both slots onto one assumed token contract, so
+        pairing them would compare merged holdings against a single reserve and
+        invent a violation. An ambiguous shape is left underived, never guessed.
+        """
+        if self._reserve_pairs is not None:
+            return self._reserve_pairs
+        pairs: list[tuple[str, str, str]] = []
+        for contract, target in self.targets.items():
+            reset = target.reset()
+            reserves = sorted(name for name, value in reset.items()
+                              if isinstance(value, int)
+                              and _RESERVE_SLOT_RE.match(name))
+            tokens = sorted(self._token_links(contract))
+            if len(reserves) != 1 or len(tokens) != 1:
+                continue
+            pairs.append((contract, tokens[0], reserves[0]))
+        self._reserve_pairs = tuple(pairs)
+        return self._reserve_pairs
+
+    def _reserve_backing_invariants(self) -> list[InvariantSpec]:
+        """The token balance a contract holds covers the reserve it records."""
+        return [
+            InvariantSpec(
+                f"{contract}:reserve-backing:{token}",
+                (f"{contract}: {token}.balanceOf({contract}) covers "
+                 f"{contract}.{reserve}, the reserve it records"),
+                self._reserve_backing(contract, token, reserve),
+                severity_if_broken="high",
+            )
+            for contract, token, reserve in self._reserve_backing_pairs()
+        ]
+
+    def _reserve_backing(self, contract: str, token: str, reserve: str):
+        def predicate(state: dict) -> bool:
+            sub = state.get(contract) or {}
+            held = int((state.get(token) or {}).get("balanceOf", {})
+                       .get(contract, 0) or 0)
+            return held >= int(sub.get(reserve, 0) or 0)
+        return predicate
+
     def _outflow_invariants(self) -> list[InvariantSpec]:
         """A token-holding contract with no accounting must never pay tokens out.
 
@@ -479,8 +536,9 @@ class ProtocolTarget(Target, PureState):
         step records a flag and the invariant reads it.
         """
         out: list[InvariantSpec] = []
+        covered = {contract for contract, _t, _r in self._reserve_backing_pairs()}
         for contract in self.targets:
-            if self._claim_mappings(contract):
+            if contract in covered or self._claim_mappings(contract):
                 continue
             # Any ERC20 link is enough: a receiver whose only token call is an
             # ``approve`` still holds tokens, and the drain happens in another
