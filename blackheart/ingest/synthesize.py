@@ -9163,6 +9163,92 @@ def _make_ether_solvency(mapping: str, field: str = ""):
     return check
 
 
+#: Scalars that name a protocol-wide debt total, and the ledger fields that
+#: name one account's share of it. The pair is what a lending market asserts
+#: about itself: the total is the sum of the accounts, so a write to one that
+#: is not matched by the other is an accounting defect.
+DEBT_TOTAL_NAMES = frozenset({
+    "totaldebt", "totaldebts", "totaldebtamount", "totalborrows",
+    "totalborrowed", "totalborrowbalance", "totalprincipal", "totalowed",
+})
+DEBT_FIELD_NAMES = frozenset({
+    "debt", "debts", "debtamount", "debtbalance", "borrowamount", "borrowed",
+    "borrowbalance", "borrows", "principal", "amountowed",
+})
+
+
+def _debt_conservation_spec(models: tuple["OpModel", ...],
+                            scalars: tuple[str, ...],
+                            mappings: tuple[str, ...],
+                            ) -> tuple[Optional[InvariantSpec], str]:
+    """The protocol's debt total equals the sum of its accounts' debts.
+
+    Derived only when the model shows the two moving together: every operation
+    or helper that writes the total also writes the ledger field, and every one
+    that writes the ledger field also writes the total. A market that accrues
+    interest into the total alone (Compound's ``totalBorrows`` against a borrow
+    index) or reduces it against a global ratio (Alchemix's earmarked
+    redemption, which lowers ``totalDebt`` while the account keeps its debt)
+    does not claim the equality, and deriving it there would invent a
+    violation. When the pairing fails the reason is returned so the report
+    names the shape instead of staying silent.
+    """
+    totals = [name for name in scalars if name.lower() in DEBT_TOTAL_NAMES]
+    if not totals:
+        return None, ""
+    ledgers: dict[str, str] = {}
+    for model in models:
+        for effect in model.effects:
+            field = (effect.member or "").lower()
+            if (effect.target in mappings and field in DEBT_FIELD_NAMES
+                    and effect.kind in ("add", "sub", "assign", "push")):
+                ledgers.setdefault(effect.target, effect.member)
+    if not ledgers:
+        return None, ""
+
+    def writes_total(model: "OpModel", total: str) -> bool:
+        return any(effect.target == total
+                   and effect.kind in ("add", "sub", "assign")
+                   and not effect.local
+                   for effect in model.effects)
+
+    def writes_ledger(model: "OpModel", mapping: str, field: str) -> bool:
+        return any(effect.target == mapping and effect.member == field
+                   and effect.kind in ("add", "sub", "assign", "push")
+                   and not effect.local
+                   for effect in model.effects)
+
+    for total in sorted(totals):
+        for mapping, field in sorted(ledgers.items()):
+            paired = all(
+                writes_total(model, total) == writes_ledger(model, mapping, field)
+                for model in models)
+            if paired and any(writes_total(model, total) for model in models):
+                return InvariantSpec(
+                    f"debt-conservation:{total}",
+                    f"{total} equals sum({mapping}.{field})",
+                    _make_debt_conservation(total, mapping, field),
+                    severity_if_broken="high",
+                ), ""
+    total = sorted(totals)[0]
+    return None, (f"`{total}` is written by an operation that does not write the "
+                  "account ledger (or the reverse), so the model does not claim "
+                  "the total is the sum of the accounts")
+
+
+def _make_debt_conservation(total: str, mapping: str, field: str):
+    def check(state: dict) -> bool:
+        ledger = state.get(mapping) or {}
+        owed = 0
+        for entry in ledger.values():
+            if isinstance(entry, dict):
+                value = entry.get(field, 0)
+                if isinstance(value, int):
+                    owed += value
+        return int(state.get(total, 0) or 0) == owed
+    return check
+
+
 def _authorization_invariants(owner_var: str,
                               scalars: tuple[str, ...],
                               delegation: Optional[dict[str, int]] = None
@@ -10041,6 +10127,10 @@ def synthesize(contract: ContractSurface, *,
         tuple(models), scalars)
     if accounting_spec is not None:
         invariants.append(accounting_spec)
+    debt_spec, debt_note = _debt_conservation_spec(
+        tuple(models) + tuple(helpers), scalars, mappings)
+    if debt_spec is not None:
+        invariants.append(debt_spec)
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
@@ -10101,6 +10191,8 @@ def synthesize(contract: ContractSurface, *,
         notes.append(issuance_note)
     if accounting_note:
         notes.append(accounting_note)
+    if debt_note:
+        notes.append(debt_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")
