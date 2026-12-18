@@ -295,3 +295,53 @@ def test_a_missing_path_is_refused(tmp_path):
     from blackheart.cli import main
 
     assert main(["siblings", str(tmp_path / "gone")]) == 2
+
+
+# --- a guard one hop behind the modifier --------------------------------------
+# ``modifier onlyAdmin() { _onlyAdmin(); }`` with ``_onlyAdmin`` holding the
+# require is the ordinary shape. Reading only the modifier body made the guard
+# invisible, so a guarded writer of a proxy's ``pendingAdmin`` was reported as
+# the unguarded sibling of ``acceptAdminOwnership`` -- a false lead on a
+# security-critical contract (alchemix ``PermissionedProxy``).
+
+_HELPER_GUARDED = """
+pragma solidity ^0.8.28;
+contract PermissionedProxy {
+    address admin;
+    address public pendingAdmin;
+
+    modifier onlyAdmin() { _onlyAdmin(); }
+    function _onlyAdmin() internal view { require(msg.sender == admin, "PD"); }
+
+    function transferAdminOwnerShip(address _newAdmin) external onlyAdmin {
+        pendingAdmin = _newAdmin;
+    }
+    function acceptAdminOwnership() external {
+        require(msg.sender == pendingAdmin, "PD");
+        admin = pendingAdmin;
+        pendingAdmin = address(0);
+    }
+}
+"""
+
+
+def test_a_guard_one_hop_behind_the_modifier_is_resolved():
+    contract = _contract(_HELPER_GUARDED)
+    transfer = next(f for f in contract.functions
+                    if f.name == "transferAdminOwnerShip")
+    assert guard_kind(transfer, contract) == "owner"
+    assert find_contract_asymmetries(contract) == []
+
+
+_HELPER_GUARDED_BUT_REAL_SIBLING = _HELPER_GUARDED.replace(
+    "    function acceptAdminOwnership() external {",
+    "    function seizeAdmin(address n) external { admin = n; }\n"
+    "    function acceptAdminOwnership() external {",
+)
+
+
+def test_the_helper_hop_does_not_hide_a_real_unguarded_writer():
+    leads = _leads(_HELPER_GUARDED_BUT_REAL_SIBLING)
+    assert len(leads) == 1
+    assert leads[0].slot == "admin"
+    assert leads[0].unguarded == ("seizeAdmin",)
