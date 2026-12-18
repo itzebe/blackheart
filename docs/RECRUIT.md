@@ -20,7 +20,7 @@ blackheart recruit run   --slug NAME [--file programs.json] [--out DIR] [--contr
 
 | source | what it is |
 | --- | --- |
-| the watchlist registry (`blackheart/watch/targets.json`) | 57 independent target records: official policy URLs, scope URLs, repositories, contracts, participation facts, known issues |
+| the watchlist registry (`blackheart/watch/targets.json`) | 58 independent target records: official policy URLs, scope URLs, repositories, contracts, participation facts, known issues |
 | an operator file (`--file`) | `{"programs": [ ... ]}` in the candidate's own shape, for a program the registry does not know |
 
 Every candidate keeps its **own** documents. Nothing is shared between programs,

@@ -817,6 +817,30 @@ def test_a_read_only_external_call_is_a_read_not_a_state_gap():
     assert ("transfer", UNMODELLED) in status, status
 
 
+def test_a_delegatecall_with_no_tree_stays_a_gap_instead_of_raising():
+    """``tree`` is optional, so a delegatecall edge must not read ``None``.
+
+    ``protocol_coverage`` is also called for a single contract, with no tree to
+    resolve the implementation slot against. Treating the absent tree as a
+    mapping raised ``TypeError`` and took the whole ledger down; the edge has to
+    stay an honest gap instead.
+    """
+    from types import SimpleNamespace
+
+    surfaces = {s.name: s for s in scan_source(_READ_ONLY_CALLER, "Probe.sol")}
+    targets = {}
+    for name, surface in surfaces.items():
+        target, _ = synthesize(surface, registry=surfaces, constants=surfaces)
+        targets[name] = target
+    graph = SimpleNamespace(unresolved=[
+        {"caller": "Caller", "caller_op": "probe", "receiver": "impl",
+         "callee_op": "delegatecall", "reason": "receiver cannot be resolved"},
+    ])
+    cov = protocol_coverage(targets, (), graph)
+    status = {(e.callee_op, e.status) for e in cov.call_edges if e.caller == "Caller"}
+    assert ("delegatecall", UNMODELLED) in status, status
+
+
 _LOCAL_READ_CALLER = """
 pragma solidity ^0.8.0;
 interface IToken {

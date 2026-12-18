@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 57
+    assert len(targets) == 58
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -383,6 +383,15 @@ def test_packaged_registry_is_complete_and_independent():
     algonexus = next(t for t in targets if t.slug == "algonexus")
     assert algonexus.program_status == "NO_PUBLIC_PROGRAM_FOUND"
     assert algonexus.policy_urls == () and algonexus.research_only
+    # A black-box SaaS program keeps its verified scope, its payout facts and
+    # the automation ban that makes it research-only for this tool.
+    cake = next(t for t in targets if t.slug == "cake")
+    assert cake.program_status == "ACTIVE"
+    assert cake.eligibility.kyc_required == "false"
+    assert any("SWIFT" in n for n in cake.eligibility.notes)
+    assert any("automated scanning" in r for r in cake.restrictions)
+    assert any("app.clockify.me" in r for r in cake.restrictions)
+    assert cake.repos == () and cake.research_only
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):
