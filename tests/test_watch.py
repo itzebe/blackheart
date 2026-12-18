@@ -391,7 +391,11 @@ def test_packaged_registry_is_complete_and_independent():
     assert any("SWIFT" in n for n in cake.eligibility.notes)
     assert any("automated scanning" in r for r in cake.restrictions)
     assert any("app.clockify.me" in r for r in cake.restrictions)
-    assert cake.repos == () and cake.research_only
+    # The in-scope extension's public source is tracked so a change to it is
+    # detected read-only; the automation ban still keeps the target research-only.
+    assert [r.repo for r in cake.repos] == ["clockify/browser-extension"]
+    assert "source review only" in cake.repos[0].role
+    assert cake.research_only
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):

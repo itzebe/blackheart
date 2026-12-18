@@ -67,7 +67,7 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 | C | 26 | additional programs |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **70 policy URLs**, **37 repositories**, **38 contracts** across
+Recorded sources: **70 policy URLs**, **38 repositories**, **38 contracts** across
 6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Seven records
 have a named known-issue exclusion. Seven have **no public program** and say so
 rather than inventing one.

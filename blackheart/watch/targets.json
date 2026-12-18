@@ -3276,7 +3276,13 @@
           "note": "Rewards, in/out-of-scope assets, reporting rules, prohibited actions and payment options. Page dated 2026-08-27; read 2026-12-18."
         }
       ],
-      "repos": [],
+      "repos": [
+        {
+          "repo": "clockify/browser-extension",
+          "role": "public source of the in-scope Clockify Chrome/Firefox extension (v2.12.5, commit 49bb299); source review only, no runtime testing",
+          "provenance": "https://github.com/clockify/browser-extension"
+        }
+      ],
       "contracts": [],
       "eligibility": {
         "ai_agent_allowed": "unknown",
