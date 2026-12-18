@@ -389,6 +389,37 @@ def _helper_named(name: str, functions) -> Optional[Any]:
     return None
 
 
+def _delegate_target(caller: str, tree: Mapping[str, ContractSurface]) -> str:
+    """The contract a proxy delegates to, by the slot it stores it in.
+
+    A proxy stores its implementation in a slot named for it
+    (``comptrollerImplementation`` -> ``Comptroller``). The stem, with the
+    ``pending``/``implementation``/``impl``/``address`` markers stripped, must
+    equal exactly one contract's name in the tree. No match, or several, returns
+    "" so the delegatecall stays a gap -- never a guessed target.
+    """
+    seen: set[str] = set()
+    stack = [caller]
+    while stack:
+        cur = stack.pop()
+        if cur in seen or cur not in tree:
+            continue
+        seen.add(cur)
+        surface = tree[cur]
+        for var in surface.state_vars:
+            stem = var.lower()
+            for token in ("pending", "implementation", "impl", "address"):
+                stem = stem.replace(token, "")
+            if not stem:
+                continue
+            matches = sorted(n for n in tree
+                             if n != caller and n.lower() == stem)
+            if len(matches) == 1:
+                return matches[0]
+        stack.extend(surface.bases)
+    return ""
+
+
 def _coverage_for_contract(
     contract: ContractSurface,
     report: Any,
@@ -1730,6 +1761,24 @@ def protocol_coverage(targets: dict[str, Any],
             if caller_surface is not None:
                 fns = [f for f in caller_surface.functions
                        if f.name == item.get("caller_op")]
+            delegate_target = _delegate_target(caller, tree) if op == "delegatecall" else ""
+            if delegate_target:
+                # The caller is a proxy whose implementation slot names a
+                # contract in the tree. The caller's own forward is modelled,
+                # and the target's code is covered by its own contract's
+                # coverage -- so the forward is not a gap in this contract's
+                # ledger. An unknown or ambiguous slot still falls through to
+                # the gap below.
+                resolved.append(CallEdgeCoverage(
+                    caller=caller, caller_op=str(item.get("caller_op", "")),
+                    callee=delegate_target, callee_op="*", status=MODELLED,
+                    reachable=True,
+                    reason=(f"proxy delegatecall to {delegate_target} (in the "
+                            "tree): the forward is modelled and the target's "
+                            "code is covered by its own contract's ledger"),
+                    evidence="callgraph unresolved (proxy to in-tree target)",
+                    kind="delegate-proxy"))
+                continue
             if _read_only_external(receiver, op, caller_surface, surfaces, fns):
                 # A view function or public getter cannot change state, and the
                 # model already binds its return as a bounded opaque input, so the
