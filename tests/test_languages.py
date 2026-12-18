@@ -246,19 +246,41 @@ def test_a_model_without_a_scanner_is_still_workable():
     assert languages.MODEL_MODULES["JavaScript/TypeScript"].endswith("js_ts_synth")
 
 
-def test_a_language_with_neither_scanner_nor_model_says_so(tmp_path: Path):
-    """A rule pack is not a model: the coverage gate must not promise one."""
+def test_a_rule_pack_is_not_a_model_and_the_gate_says_which_it_is(tmp_path: Path):
+    """A rule pack is not a model: the gate must not promise one.
+
+    It must also not claim no tooling exists. C/C++ ships an in-engine rule
+    pack, so the reason names ``blackheart scan`` and never "no scanner".
+    """
     from blackheart import languages
-    from blackheart.ingest.coverage import assess_coverage, modelled_languages
+    from blackheart.ingest.coverage import (
+        has_rule_pack,
+        assess_coverage,
+        modelled_languages,
+    )
 
     assert not languages.has_model("C/C++")
+    assert has_rule_pack("C/C++")
+    assert has_rule_pack("cpp")  # an alias resolves to the same pack
+    assert not has_rule_pack("Haskell")  # outside the registry: nothing opens it
     tree = tmp_path / "c"
     tree.mkdir()
     (tree / "main.c").write_text("int main(void) { return 0; }\n", encoding="utf-8")
     assert modelled_languages(str(tree)) == ()
     coverage = assess_coverage(str(tree), "solidity")
     assert coverage.blocked
-    assert any("no scanner and no model" in r for r in coverage.reasons), coverage.reasons
+    reason = next(r for r in coverage.reasons if r.startswith("C/C++"))
+    assert "rule pack" in reason and "blackheart scan" in reason, reason
+    assert "no scanner" not in reason, reason
+    assert "blackheart scan" in coverage.block_message()
+
+
+def test_every_leads_only_language_has_a_rule_pack():
+    """The registry and the packs are one set, so no tier entry is tool-less."""
+    from blackheart.ingest.coverage import has_rule_pack
+
+    for language in languages.with_tier(languages.TIER_LEADS_ONLY):
+        assert has_rule_pack(language.name), language.name
 
 
 def test_an_allowed_language_is_matched_by_any_spelling(tmp_path: Path):
