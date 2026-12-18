@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-15",
+  "generated": "2026-12-18",
   "cases": [
     {
       "id": "dao-2016-reentrancy",
@@ -26,25 +26,25 @@
       "outcome": "UNMODELLED",
       "invariant_id": "",
       "model_complete": false,
-      "reason": "model coverage incomplete: 163 reachable item(s) are outside the model; first at CErc20.sol:323 (function: accrueInterest). A clean search is not a clean target"
+      "reason": "model coverage incomplete: 16 reachable item(s) are outside the model; first at : (external: initialize). A clean search is not a clean target"
     },
     {
       "id": "compound-2021-distribution",
       "kind": "historical",
       "expect_safe": false,
-      "outcome": "UNMODELLED",
+      "outcome": "BUDGET_EXHAUSTED",
       "invariant_id": "",
-      "model_complete": false,
-      "reason": "model coverage incomplete: 178 reachable item(s) are outside the model; first at Comptroller.sol:173 (function: exitMarket). A clean search is not a clean target"
+      "model_complete": true,
+      "reason": "search truncated before the requested depth 3: sequence budget 200000 reached at depth 3. A clean result over an incomplete search is not a clean target"
     },
     {
       "id": "dvdf-unstoppable",
       "kind": "training",
       "expect_safe": false,
-      "outcome": "UNMODELLED",
-      "invariant_id": "",
-      "model_complete": false,
-      "reason": "model coverage incomplete: 1 reachable item(s) are outside the model; first at : (unresolved: onFlashLoan). A clean search is not a clean target"
+      "outcome": "HIT",
+      "invariant_id": "UnstoppableVault:erc4626:nonzero-shares",
+      "model_complete": true,
+      "reason": ""
     },
     {
       "id": "dvdf-erc4626-vulnerable",
