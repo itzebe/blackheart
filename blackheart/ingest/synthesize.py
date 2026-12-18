@@ -9205,6 +9205,22 @@ def _make_conservation(mapping: str, total: str):
 #: cannot read refuses the whole derivation: a cached total with an unread
 #: writer is a gap, not an invariant. A name-based rule (``total<Field>``) would
 #: miss a total fed by two differently-named fields and report correct code.
+_UNKNOWN_IDENTIFIER_RE = re.compile(r"unknown identifier\(s\)\s+(.+)")
+
+
+def _unmodelled_cause(reason: str) -> str:
+    """The actionable root cause of an unmodelled statement.
+
+    ``assign newRewards_: unknown identifier(s) PRECISION`` names the statement
+    and the declaration it could not read; only the declaration is something an
+    operator can act on, so that is what the report leads with.
+    """
+    match = _UNKNOWN_IDENTIFIER_RE.search(reason)
+    if match:
+        return f"unknown identifier {match.group(1).split(',')[0].strip()}"
+    return reason.split(":", 1)[0].strip() or reason
+
+
 def _cached_total_path(effect: "_Effect") -> Optional[tuple]:
     """``(container, keys, member)`` a state write targets, else ``None``."""
     if effect.local or not effect.target:
@@ -10266,9 +10282,34 @@ def synthesize(contract: ContractSurface, *,
             f"{len(declarations)} interface declaration(s) have no body and are not "
             f"modelled: {', '.join(declarations)}"
         )
+    causes: dict[str, int] = {}
+    gap_helpers = 0
+    for candidate in tuple(models) + tuple(helpers):
+        if candidate.modelled:
+            continue
+        gap_helpers += 1
+        for reason in candidate.unmodelled or ("",):
+            cause = _unmodelled_cause(reason)
+            causes[cause] = causes.get(cause, 0) + 1
     if unmodelled:
-        notes.append(f"{len(unmodelled)} operation(s) are unmodelled and do not move "
-                     "state; their reachability is not explored")
+        ranked = sorted(causes.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        notes.append(
+            f"{len(unmodelled)} operation(s) are unmodelled and do not move state; "
+            "their reachability is not explored (root cause: "
+            + "; ".join(f"{cause} x{count}" for cause, count in ranked) + ")")
+    elif causes:
+        # A view helper that cannot run still yields a bounded input, so the
+        # operation is modelled -- but an operator needs the cause, not the count.
+        ranked = sorted(causes.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        notes.append(
+            f"{gap_helpers} helper(s) are unmodelled; a call to one yields a bounded "
+            "input, never a computed value (root cause: "
+            + "; ".join(f"{cause} x{count}" for cause, count in ranked) + ")")
+    if any(cause.startswith("unknown identifier") for cause in causes):
+        notes.append(
+            "an unknown identifier is a declaration outside the model -- fetch the "
+            "tree's dependencies (``--fetch-deps``) or model the constant; until "
+            "then every operation that reads it is a gap, not a clean pass")
     def _self_call(call: "_Call") -> bool:
         """The contract runs this call itself: no receiver, or ``this``/``self``."""
         return (call.receiver or "").strip() in ("", "this", "self")
