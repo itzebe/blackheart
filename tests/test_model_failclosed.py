@@ -300,6 +300,38 @@ def test_an_sstore_of_a_named_state_variable_is_a_state_write():
     assert not target.op_model("slotAndCall").modelled
 
 
+def test_a_gap_names_the_identifier_it_could_not_read():
+    """A count of unmodelled operations is not actionable; the cause is.
+
+    An identifier declared outside the tree (a dependency's file-level constant)
+    silently unmodels every operation that reads it. The report has to name the
+    identifier, because that is what an operator fixes -- fetching the tree's
+    dependencies -- and a bare count reads as a model limitation.
+    """
+    report, _ = _synthesize(
+        """
+        pragma solidity ^0.8.20;
+
+        contract Gap {
+            mapping(address => uint256) public deposits;
+
+            function _credit(uint256 amount) internal {
+                deposits[msg.sender] = deposits[msg.sender] + amount * PRECISION;
+            }
+
+            function deposit(uint256 amount) external {
+                _credit(amount);
+            }
+        }
+        """,
+        "Gap",
+    )
+    causes = [note for note in report.notes if "root cause" in note]
+    assert causes, report.notes
+    assert "unknown identifier PRECISION" in causes[0], causes[0]
+    assert any("fetch" in note for note in report.notes), report.notes
+
+
 def test_a_state_changing_helper_called_from_an_expression_is_a_gap():
     """``p.child = helper()`` where ``helper`` changes state cannot be evaluated.
 

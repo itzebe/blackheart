@@ -233,6 +233,12 @@ class StackReport:
 
 def _role_for(path: Path) -> str:
     """Classify a file by its name and path segments; production unless marked."""
+    # A dotfile is a tool's configuration (``.solcover.ts``, ``.eslintrc.js``),
+    # never source a compiler or a deployer reads. Enumerating every tool's
+    # dotfile missed ``.solcover.ts`` and made a Foundry tree's only TypeScript
+    # file a "production" language no scanner opened.
+    if path.name.startswith("."):
+        return "tooling"
     if _CONFIG_FILE.match(path.name):
         return "tooling"
     for part in path.parts[:-1]:

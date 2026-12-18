@@ -980,3 +980,55 @@ def test_no_control_is_derived_when_the_patch_is_not_proven(tmp_path):
         evidence_root=str(tmp_path / "evidence")))
 
     assert _stage(result, "control-derived") is None, [s.stage for s in result.stages]
+
+
+VENDORED_CONSTANT = """
+import {PRECISION} from "@scope/lib/Globals.sol";
+
+contract Scaled {
+    mapping(address => uint256) public balanceOf;
+    uint256 public totalSupply;
+
+    address public owner;
+
+    function deposit(uint256 amount) external {
+        uint256 scaled = amount * PRECISION / 1e18;
+        balanceOf[msg.sender] += scaled;
+        totalSupply += scaled;
+    }
+
+    function setOwner(address newOwner) external {
+        owner = newOwner;
+    }
+}
+"""
+
+
+def test_the_pipeline_resolves_a_vendored_constant(tmp_path):
+    """A constant the tree imports but does not declare is read, not a gap.
+
+    ``PRECISION`` lives in ``node_modules``, which the source-tree hygiene
+    loader skips, so the statement that reads it was reported unmodelled and the
+    operation left the search. The pipeline now follows the imports -- the
+    resolver ``model-gaps`` already used -- and fills only the names the tree
+    does not declare itself.
+    """
+    root = tmp_path / "project"
+    (root / "src").mkdir(parents=True)
+    (root / "node_modules" / "@scope" / "lib").mkdir(parents=True)
+    (root / "src" / "Scaled.sol").write_text(VENDORED_CONSTANT, encoding="utf-8")
+    (root / "node_modules" / "@scope" / "lib" / "Globals.sol").write_text(
+        "uint256 constant PRECISION = 10 ** 25;\n", encoding="utf-8")
+
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(root),
+        contract_name="Scaled",
+        max_depth=1,
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+
+    model = (result.model or {}).get("report") or {}
+    assert "PRECISION" not in " ".join(model.get("unmodelled_statements") or ())
+    assert "deposit" in (model.get("modelled_ops") or ())
+    assert "deposit" not in (model.get("unmodelled_ops") or ())

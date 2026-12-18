@@ -11,6 +11,7 @@ it searched and the command that would fetch it.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -158,14 +159,81 @@ def _candidates(import_path: str, importing_file: Path, root: Path,
             out.append((root / (target + import_path[len(prefix):])).resolve())
     for lib in libs:
         out.append((root / lib / import_path).resolve())
+    # A vendored dependency sits at the project root, not at the subdirectory an
+    # operator profiled: ``model-gaps contracts/spoke-pools`` must still find
+    # ``node_modules`` one level up. Only the dependency roots are inherited --
+    # a relative import never resolves outside the file's own tree.
+    for parent in _ancestor_roots(root):
+        for lib in libs:
+            out.append((parent / lib / import_path).resolve())
     out.append((root / import_path).resolve())
     out.append((root / "src" / import_path).resolve())
     return out
 
 
-def _remedy(import_path: str) -> str:
-    for package, command in _PACKAGE_REMEDY.items():
-        if import_path.startswith(package):
+def _ancestor_roots(root: Path, max_up: int = 4) -> list[Path]:
+    ancestors: list[Path] = []
+    for parent in root.parents:
+        if parent == parent.parent or len(ancestors) >= max_up:
+            break
+        ancestors.append(parent)
+    return ancestors
+
+
+#: The spec forms that fetch code from somewhere other than a registry. A range
+#: (``^1.19.3``) is a registry spec and safe to suggest; these are not, because an
+#: install that runs a remote checkout is a supply-chain decision, not a remedy.
+_NON_REGISTRY_SPEC_RE = re.compile(
+    r"(://|^git|git\+|^file:|^link:|^workspace:|^github:|^npm:|^\.\.?/|^/)")
+
+
+def _is_registry_spec(spec: str) -> bool:
+    return not _NON_REGISTRY_SPEC_RE.search(spec.strip())
+
+
+def _package_name(import_path: str) -> str:
+    parts = import_path.split("/")
+    if import_path.startswith("@") and len(parts) >= 2:
+        return "/".join(parts[:2])
+    return parts[0]
+
+
+def _declared_packages(root: Path) -> dict[str, str]:
+    manifest = root / "package.json"
+    if not manifest.is_file():
+        return {}
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return {}
+    declared: dict[str, str] = {}
+    for section in ("dependencies", "devDependencies"):
+        block = data.get(section)
+        if isinstance(block, dict):
+            declared.update({k: v for k, v in block.items() if isinstance(v, str)})
+    return declared
+
+
+def _remedy(import_path: str, root: Path | None = None) -> str:
+    """How to make this import resolvable, from the tree's own manifest.
+
+    A generic "vendor it" sends an operator hunting; the manifest already names
+    the package and the exact version, so the remedy is the command that installs
+    it. A non-registry spec is reported as such and never run.
+    """
+    package = _package_name(import_path)
+    spec = _declared_packages(root).get(package) if root is not None else None
+    if spec is not None:
+        if not _is_registry_spec(spec):
+            return (f"{package}@{spec} is not a registry version (a git/url/file "
+                    "spec); it is never installed automatically -- vendor it "
+                    "deliberately")
+        if root is not None and (root / "node_modules" / package).is_dir():
+            return (f"{package}@{spec} is installed but has no {import_path}; the "
+                    "package layout differs -- vendor the file or add a remapping")
+        return (f'npm install --ignore-scripts --no-save "{package}@{spec}"')
+    for known, command in _PACKAGE_REMEDY.items():
+        if import_path.startswith(known):
             return command
     return "vendor the dependency under lib/ or node_modules (or add a remapping)"
 
@@ -215,7 +283,7 @@ def resolve_dependencies(
                 gaps.append(DependencyGap(
                     import_path=import_path, imported_by=rel,
                     searched=tuple(str(c) for c in candidates),
-                    remedy=_remedy(import_path)))
+                    remedy=_remedy(import_path, root_path)))
                 continue
             queue.append((found, rel))
     return registry, tuple(gaps)

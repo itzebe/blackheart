@@ -1654,6 +1654,21 @@ def build_protocol(
             seen.add(key)
             selected.append(Link(*key, delegate=edge.delegate))
     notes.extend(graph.notes)
+    # ``x.call.value(v)()`` / ``x.send(v)`` / ``x.transfer(v)`` on a contract that
+    # declares no such function is a native payment, and the caller's own model
+    # already lowers it to one (arity, not the receiver's name, separates it from
+    # ``token.transfer(to, amount)``). Keeping it as a link made the step
+    # UNMODELLED ("no complete parameter map") on the DAO's ``extraBalance``
+    # call, which pays ether and runs only the callee's ether intake.
+    native = {"call", "send", "transfer"}
+    selected = [
+        link for link in selected
+        if not (link.callee in known and link.callee_op in native
+                and link.callee_op not in
+                {m.name for m in targets[link.callee].op_models()}
+                and link.callee_op
+                not in set(targets[link.callee].contract.state_vars))
+    ]
     for link in selected:
         if link.caller not in known or link.callee not in known:
             notes.append(f"link {link.caller}.{link.caller_op} -> "

@@ -2318,6 +2318,23 @@ def _run_protocol_source_pipeline(
     # produced one, and bound the closure so the search stays enumerable.
     for name, surface in _contract_registry(_source_contracts(files)).items():
         surfaces.setdefault(name, surface)
+    # A vendored dependency carries the declarations the tree reads but does not
+    # declare -- a file-level ``PRECISION``, an inherited base -- and the
+    # hygiene loader skips those trees. Resolve them so the composition can read
+    # the declaration; ``_vendored_surface`` still keeps them out of the node
+    # set, because a dependency is not a protocol participant.
+    from .ingest.import_resolve import resolve_tree
+
+    try:
+        resolved, dependency_gaps = resolve_tree(config.source_path)
+    except Exception:  # noqa: BLE001 - resolution must not sink the pipeline
+        resolved, dependency_gaps = {}, ()
+    for name, resolved_surface in resolved.items():
+        surfaces.setdefault(name, resolved_surface)
+    if dependency_gaps:
+        _stage(result, "dependencies", "INCOMPLETE",
+               f"{len(dependency_gaps)} import(s) not on disk: "
+               + "; ".join(gap.import_path for gap in dependency_gaps[:5]))
     protocol_name = config.contract_name or "protocol"
     identity = _source_identity_component(
         files, f"ingest:{protocol_name}", config.source_path)
@@ -3112,6 +3129,25 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
     registry = _contract_registry(contracts)
+    # A tree that keeps its constants, structs or inherited bases in a vendored
+    # dependency (``node_modules``/``lib``) is skipped by the source-tree
+    # hygiene loader, so ``PRECISION`` or an inherited ``onlyOwner`` resolves to
+    # nothing and the operation is reported unmodelled. Follow the imports into
+    # those trees -- the same resolver ``model-gaps`` uses -- and fill only the
+    # names the tree itself does not declare: a vendored copy never overrides a
+    # declaration the target's own source carries.
+    from .ingest.import_resolve import resolve_tree
+
+    try:
+        resolved, dependency_gaps = resolve_tree(config.source_path)
+    except Exception:  # noqa: BLE001 - resolution must not sink the pipeline
+        resolved, dependency_gaps = {}, ()
+    for name, resolved_surface in resolved.items():
+        registry.setdefault(name, resolved_surface)
+    if dependency_gaps:
+        _stage(result, "dependencies", "INCOMPLETE",
+               f"{len(dependency_gaps)} import(s) not on disk: "
+               + "; ".join(gap.import_path for gap in dependency_gaps[:5]))
     # SafeERC20 moves a token named only in code (``IERC20(underlying)``); when
     # the interface lives in a vendored dependency the hygiene loader skips, the
     # receiver resolved to nothing. Compose the canonical token for a standard

@@ -2479,6 +2479,35 @@ composition reaches that vault's break through `erc4626:nonzero-shares` instead
 (see the directed-beam note below). Acceptance bar:
 `tests/test_share_issuance.py`.
 
+## The cached-total invariant (`cached-total:<total>`)
+
+A protocol that keeps a total next to per-actor records moves one quantity into
+both, and the model can read that from its own write sites rather than from a
+name: an operation that writes ``S := S + X - F`` and then ``F := X`` *mirrors*
+the field, so ``S - sum(F)`` cannot change across it. `_cached_total_specs`
+(`ingest/synthesize.py`) derives ``S == sum(F)`` only when **every** write to
+``S`` in the whole model is such a mirror, and checks the predicate against the
+reset state before asserting it. A record write that clears the field without
+moving the total breaks it -- the "reset without decrement" bug, which no
+conservation rule sees when the names are not ``totalSupply``/``balances``.
+
+Two properties are load-bearing. It is **sound by induction**: a mirror preserves
+``S - sum(F)``, so the assertion holds for every sequence from a reset state that
+satisfies it. And it is **fail-closed**: a total with one writer the rule cannot
+read refuses the whole derivation, so a total fed by two differently-named fields
+(the Morpheus ``totalVirtualDeposited`` = users' ``virtualDeposited`` + referrers'
+``virtualAmountStaked``) is a named gap, never a false positive -- a name-based
+``total<Field>`` rule would omit the second term and flag correct code. The field
+write must come *after* the total's read, or the total would be a no-op and the
+invariant would break on correct code.
+
+Measured: `tests/fixtures/cached_total` breaks on the vulnerable twin
+(`deposit(1) -> withdraw()`, depth 2) and holds on the guarded one; the real
+Morpheus `BuildersV4` derives `cached-total:subnetsData.deposited` and is
+exhaustively clean to depth 3 (16,214 sequences), while `DistributionV6` and
+`DepositPool` refuse it (the referrer term). Acceptance bar:
+`tests/test_cached_total.py`.
+
 ## The vault-accounting invariant (`vault-accounting:shares-equal-assets`)
 
 `synthesize` derives an executable equality invariant when a vault has a share
