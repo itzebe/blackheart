@@ -679,7 +679,15 @@ def _coverage_for_contract(
                     evidence=f"{contract.name}.{func.name} -> {call.receiver}.{call.op}",
                     kind="external",
                 )
-                if _is_native_transfer(call, tree, receivers):
+                if (getattr(call, "op", "") == "delegatecall"
+                        and _delegate_target(contract.name, tree)):
+                    target = _delegate_target(contract.name, tree)
+                    edge = replace(
+                        edge, status=MODELLED, kind="delegate-proxy",
+                        reason=(f"proxy delegatecall to {target} (in the tree): "
+                                "the forward is modelled and the target's code "
+                                "is covered by its own contract's ledger"))
+                elif _is_native_transfer(call, tree, receivers):
                     # ``payable(x).transfer(v)`` / ``x.send(v)`` to an address that
                     # holds no contract in the tree runs no code the model could
                     # miss: the value leaves the contract and the model moves it.
