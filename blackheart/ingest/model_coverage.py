@@ -1769,8 +1769,9 @@ def protocol_coverage(targets: dict[str, Any],
             if caller_surface is not None:
                 fns = [f for f in caller_surface.functions
                        if f.name == item.get("caller_op")]
-            delegate_target = (_delegate_target(caller, tree)
-                               if op == "delegatecall" and tree else "")
+            delegate_target = ""
+            if op == "delegatecall" and tree:
+                delegate_target = _delegate_target(caller, tree)
             if delegate_target:
                 # The caller is a proxy whose implementation slot names a
                 # contract in the tree. The caller's own forward is modelled,
