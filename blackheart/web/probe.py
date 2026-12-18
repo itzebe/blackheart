@@ -299,6 +299,7 @@ class WebProbe:
             "host-header": lambda: [self.host_header_injection()],
             "csrf": self.csrf_protection,
         }
+        names: tuple[str, ...]
         if include is None:
             names = ("xss", "redirect", "cors", "sqli", "ssrf", "files")
         else:

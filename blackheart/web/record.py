@@ -27,7 +27,7 @@ from typing import Optional
 
 from ..findings import FindingRecord, FindingVerdict, FindingRepository
 from ..ingest.truth import WEB_SERVICE_VERIFIED
-from ..models import AuthorizationRecord, utcnow
+from ..models import utcnow
 from .probe import WebProbeResult
 from .triage import WebTriage, triage_web
 

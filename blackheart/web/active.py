@@ -42,7 +42,7 @@ class ActiveProbe:
     timeout: float = 10.0
 
     def __post_init__(self) -> None:
-        self.headers = dict(self.headers or {})
+        self.headers = {str(k): str(v) for k, v in (self.headers or {}).items()}
 
     def _authorize(self, url: str) -> None:
         """Authorize the operator's declared asset, not a derived path.
@@ -58,14 +58,14 @@ class ActiveProbe:
 
     def _get(self, url: str, headers: Optional[dict] = None, *,
              with_base: bool = True):
-        merged = dict(self.headers) if with_base else {}
-        merged.update(headers or {})
+        merged: dict[str, str] = dict(self.headers or {}) if with_base else {}
+        merged.update({str(k): str(v) for k, v in (headers or {}).items()})
         return get(url, headers=merged, timeout=self.timeout)
 
     def _post(self, url: str, body: bytes, headers: Optional[dict] = None):
-        merged = {"Content-Type": "application/x-www-form-urlencoded"}
-        merged.update(self.headers)
-        merged.update(headers or {})
+        merged: dict[str, str] = {"Content-Type": "application/x-www-form-urlencoded"}
+        merged.update(self.headers or {})
+        merged.update({str(k): str(v) for k, v in (headers or {}).items()})
         return post(url, body, headers=merged, timeout=self.timeout)
 
     def stored_xss(self, post_url: str, field: str, display_url: str,
