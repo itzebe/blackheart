@@ -651,6 +651,30 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                     return _eval_function_values(
                         helper, trial, actor, bound,
                         {**ctx, "locals": dict(frame)})[0]
+            if (target is not None and helper is not None and helper.modelled
+                    and helper.mutability not in ("view", "pure", "constant")):
+                # A state-changing helper called from an expression runs in the
+                # caller's frame: its writes are real and its return is the
+                # value the expression reads. ``require(redeemInternal(...) ==
+                # 0, ...)`` is how every Compound cToken spells redeem, borrow
+                # and redeemUnderlying, and ``if (!isBlocked(msg.sender))`` is
+                # how the DAO spells transfer. Skipping the body left those
+                # operations unable to run at all.
+                values = tuple(_eval(arg, state, actor, params, ctx)
+                               for arg in args)
+                bound = dict(zip(helper.params, values))
+                frame: dict = {}
+                if not target.apply_ordered(
+                        state, helper, actor, bound,
+                        on_call=ctx.get("on_call"), on_view=ctx.get("on_view"),
+                        _stack=set(ctx.get("call_stack") or ()),
+                        frame_out=frame):
+                    # The callee aborted: an internal call that fails reverts
+                    # the caller, so the operation does not apply.
+                    raise ValueError(f"{name!r} did not complete")
+                return _eval_function_values(
+                    helper, state, actor, {**bound, **frame},
+                    {**ctx, "locals": {}})[0]
             if helper is not None and not helper.modelled:
                 # A pure helper the model cannot read (fixed-point ``rpow`` in
                 # assembly) returns a value the certifier must choose. Reading a
@@ -985,6 +1009,9 @@ class OpModel:
     #: kept as the first value for callers that only need one result.
     return_exprs: tuple[tuple, ...] = ()
     return_names: tuple[str, ...] = ()
+    #: The declared return types, so a value the model cannot compute can be
+    #: read for what it is (a factory's product is a contract of its type).
+    return_types: tuple[str, ...] = ()
     return_text: str = ""
     #: A ``nonReentrant`` modifier is a real guard in the model. A recursive
     #: entry is refused instead of being silently unfolded.
@@ -6432,6 +6459,7 @@ def interpret(func: FunctionSurface, owner_var: str,
         return_expr=return_exprs[0] if return_exprs else None,
         return_exprs=return_exprs,
         return_names=tuple(_param_name(value) for value in func.returns),
+        return_types=tuple(_declared_type(value) for value in func.returns),
         return_text=return_text,
         non_reentrant=any(mod == "nonReentrant" for mod in func.modifiers),
         # Pre-0.5 sources have no ``payable`` keyword: a function that reads
@@ -6876,7 +6904,11 @@ class SynthesizedTarget(Target, PureState):
             return False
         ctx = {"functions": self._functions, "helpers": self._pure_helpers,
                "all_helpers": self._callables, "target": self,
-               "on_view": on_view, "wrap": self._wrap, "legacy": self._wrap,
+               "on_view": on_view, "on_call": on_call,
+               # An expression that calls a state-changing helper executes it
+               # in this frame; the stack it is handed must know this body.
+               "call_stack": frozenset(stack),
+               "wrap": self._wrap, "legacy": self._wrap,
                # Declared locals live in the frame: a call's return assigned to
                # one must not be written to the contract's state.
                "locals": {name: ({} if name in model.local_structs else 0)
@@ -8677,6 +8709,91 @@ def _resolve_inheritance(contract: ContractSurface,
     )
 
 
+#: A symbolic address for a contract a factory deployed. The product is not in
+#: the tree (it is created at run time), but its *type* is: a call on the value
+#: runs that contract's code, so the composition resolves it.
+CREATED_PREFIX = "__new__"
+
+_DECLARED_TYPE_SKIP = frozenset({"memory", "storage", "calldata", "payable"})
+
+
+def _declared_type(decl: str) -> str:
+    """The bare type of a declaration (``DAO _newDAO`` -> ``DAO``)."""
+    words = [word for word in (decl or "").split() if word not in _DECLARED_TYPE_SKIP]
+    return words[0] if words else ""
+
+
+def _rewrite_mcalls(node: Any, typ: str) -> Any:
+    """Replace every external call in an expression with a symbolic address."""
+    if isinstance(node, tuple):
+        if node[:1] == ("mcall",):
+            return ("str", f'"{CREATED_PREFIX}{typ}"')
+        return tuple(_rewrite_mcalls(item, typ) for item in node)
+    if isinstance(node, list):
+        return [_rewrite_mcalls(item, typ) for item in node]
+    return node
+
+
+def _symbolic_factory_returns(models: list["OpModel"],
+                              contracts: tuple[str, ...]) -> list[str]:
+    """A factory's product is a symbolic address of its declared type.
+
+    ``function createNewDAO(address _c) internal returns (DAO) {
+         return daoCreator.createDAO(_c, ...); }``
+
+    The child DAO is deployed by a contract the tree does not contain, so its
+    address is a value the model cannot compute -- and refusing the caller made
+    the DAO's ``splitDAO`` unmodelled, which blocked the re-entrancy behind it.
+    The declared return type names what the value *is*: a ``DAO``. Modelling it
+    as ``__new__DAO`` keeps the caller modelled and lets a composition resolve a
+    call on it to the DAO's own code. The assumption is narrow -- the type is
+    the one the source declares -- and it is named in the report.
+    """
+    notes: list[str] = []
+    for index, model in enumerate(models):
+        if not model.modelled or not model.return_types:
+            continue
+        typ = model.return_types[0]
+        if typ not in contracts:
+            continue
+        exprs = model.return_exprs or (
+            (model.return_expr,) if model.return_expr else ())
+        if not any(_has_node(expr, "mcall") for expr in exprs):
+            continue
+        rewritten = tuple(_rewrite_mcalls(expr, typ) for expr in exprs)
+        models[index] = replace(
+            model, return_expr=rewritten[0], return_exprs=rewritten,
+            return_text=f"symbolic {typ} address ({CREATED_PREFIX}{typ})")
+        notes.append(
+            f"{model.name}: returns {CREATED_PREFIX}{typ}, the declared type of "
+            "the contract the factory deploys (a call on it is composed when "
+            f"{typ} is in the composition)")
+    return notes
+
+
+def _has_node(node: Any, kind: str) -> bool:
+    if isinstance(node, tuple):
+        return node[:1] == (kind,) or any(_has_node(item, kind) for item in node[1:])
+    if isinstance(node, list):
+        return any(_has_node(item, kind) for item in node)
+    return False
+
+
+def _return_needs_external_call(helper: "OpModel") -> bool:
+    """True when a helper's value comes from a call the model cannot resolve.
+
+    An expression resolves a helper in the caller's frame, where an external
+    call has no outcome: ``return daoCreator.createDAO(...)`` names a value the
+    single-contract model cannot produce, so the caller is a gap rather than a
+    no-op.
+    """
+    nodes: list[Any] = []
+    for expr in (helper.return_expr,) + tuple(helper.return_exprs or ()):
+        nodes.extend(_walk_nodes(expr))
+    return any(isinstance(node, tuple) and node[:1] == ("mcall",)
+               for node in nodes)
+
+
 def _refuse_unresolvable_expression_calls(models: list["OpModel"],
                                           helpers: tuple["OpModel", ...]) -> None:
     """A call inside an expression to a helper the executor cannot run there.
@@ -8690,8 +8807,7 @@ def _refuse_unresolvable_expression_calls(models: list["OpModel"],
     """
     by_name = {helper.name: helper for helper in helpers}
     resolvable = {helper.name for helper in helpers
-                  if helper.modelled
-                  and helper.mutability in ("view", "pure", "constant")}
+                  if helper.modelled and not _return_needs_external_call(helper)}
     for index, model in enumerate(models):
         if not model.modelled:
             continue
@@ -10224,6 +10340,10 @@ def synthesize(contract: ContractSurface, *,
         tuple(models) + tuple(helpers), scalars, mappings)
     if debt_spec is not None:
         invariants.append(debt_spec)
+    factory_notes = _symbolic_factory_returns(
+        models, tuple(merge_registry) + (contract.name,))
+    factory_notes += _symbolic_factory_returns(
+        helpers, tuple(merge_registry) + (contract.name,))
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
     _refuse_unresolvable_expression_calls(models, tuple(helpers))
@@ -10326,6 +10446,7 @@ def synthesize(contract: ContractSurface, *,
             f"the call is modelled as a bounded input (both branches explored), not as "
             f"a proof: {', '.join(opaque_ops)}")
     notes.extend(fork_notes)
+    notes.extend(factory_notes)
     constructor_writes = _constructor_state_writes(contract)
     if constructor_writes:
         notes.append(

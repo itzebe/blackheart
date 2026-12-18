@@ -82,6 +82,9 @@ _ASSET_TOTAL_HINTS = (
 )
 
 
+#: A contract a factory deployed: the address is symbolic, the type is real.
+_CREATED_ADDRESS_RE = re.compile(r"^__new__([A-Za-z_]\w*)$")
+
 #: A call whose receiver is the calling actor is a call into code that actor
 #: controls, so the actor may run any operation at that point. These are the
 #: receiver spellings the statement parser produces for it.
@@ -779,6 +782,21 @@ class ProtocolTarget(Target, PureState):
             # seed value is bare. Normalise so a child-instance name resolves
             # whether it was written as ``"T#2"`` or held in the state as ``T#2``.
             value = value.strip("\"'")
+        if isinstance(value, str):
+            created = _CREATED_ADDRESS_RE.match(value)
+            if created:
+                # A factory deployed the child, so its address is a value the
+                # model cannot compute; the declared type of the return is what
+                # says which code a call on it runs. A child the composition
+                # does not carry stays unresolved rather than guessed.
+                typ = created.group(1)
+                matches = tuple(
+                    name for name, candidate in self.targets.items()
+                    if self._concrete(candidate)
+                    and (name == typ or typ in candidate.contract.bases)
+                )
+                if matches:
+                    return matches
         if (isinstance(value, str) and value in self.targets
                 and self._concrete(self.targets[value])):
             return (value,)
