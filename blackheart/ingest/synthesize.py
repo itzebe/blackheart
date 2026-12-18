@@ -9250,13 +9250,34 @@ def _make_ether_solvency(mapping: str, field: str = ""):
 #: about itself: the total is the sum of the accounts, so a write to one that
 #: is not matched by the other is an accounting defect.
 DEBT_TOTAL_NAMES = frozenset({
-    "totaldebt", "totaldebts", "totaldebtamount", "totalborrows",
+    "totaldebt", "totaldebts", "totaldebtamount", "totalborrow", "totalborrows",
     "totalborrowed", "totalborrowbalance", "totalprincipal", "totalowed",
+})
+#: Fields of a struct that can hold a debt total: ``VaultAccount.totalBorrow``
+#: carries both an ``amount`` and a ``shares`` quantity, and each is its own total.
+DEBT_TOTAL_FIELDS = frozenset({
+    "shares", "share", "amount", "debt", "borrows", "principal", "borrowed",
 })
 DEBT_FIELD_NAMES = frozenset({
     "debt", "debts", "debtamount", "debtbalance", "borrowamount", "borrowed",
     "borrowbalance", "borrows", "principal", "amountowed",
 })
+
+
+#: Suffixes that name a ledger field in a bare ``mapping(address => uint256)``:
+#: ``userBorrowShares`` is the per-account share ledger. Longest first, so
+#: ``borrowamount`` wins over ``amount``.
+_LEDGER_FIELD_SUFFIXES = tuple(sorted(
+    {"shares", "share", "debt", "borrows", "borrow", "principal",
+     "borrowamount", "amountowed"}, key=len, reverse=True))
+
+
+def _ledger_field_from_name(name: str) -> str:
+    lowered = name.lower()
+    for suffix in _LEDGER_FIELD_SUFFIXES:
+        if lowered.endswith(suffix) and len(lowered) > len(suffix):
+            return suffix
+    return ""
 
 
 def _debt_conservation_spec(models: tuple["OpModel", ...],
@@ -9275,41 +9296,74 @@ def _debt_conservation_spec(models: tuple["OpModel", ...],
     violation. When the pairing fails the reason is returned so the report
     names the shape instead of staying silent.
     """
-    totals = [name for name in scalars if name.lower() in DEBT_TOTAL_NAMES]
-    if not totals:
-        return None, ""
+    # A total is a scalar named like a protocol-wide debt, or one field of a
+    # struct named like one (``VaultAccount totalBorrow`` with ``.shares``).
+    totals: list[tuple[str, str]] = [
+        (name, "") for name in scalars if name.lower() in DEBT_TOTAL_NAMES]
+    seen_totals = set(totals)
     ledgers: dict[str, str] = {}
     for model in models:
         for effect in model.effects:
+            if effect.local or effect.target not in mappings:
+                continue
             field = (effect.member or "").lower()
-            if (effect.target in mappings and field in DEBT_FIELD_NAMES
-                    and effect.kind in ("add", "sub", "assign", "push")):
+            if effect.kind not in ("add", "sub", "assign", "push"):
+                continue
+            if field in DEBT_FIELD_NAMES:
                 ledgers.setdefault(effect.target, effect.member)
-    if not ledgers:
+            elif not effect.member:
+                # ``mapping(address => uint256) userBorrowShares`` names its
+                # field in the variable, not in a member access.
+                named = _ledger_field_from_name(effect.target)
+                if named:
+                    ledgers.setdefault(effect.target, named)
+    for model in models:
+        for effect in model.effects:
+            if effect.local or effect.kind not in ("add", "sub", "assign"):
+                continue
+            head, _, tail = effect.target.partition(".")
+            if not tail or head.lower() not in DEBT_TOTAL_NAMES:
+                continue
+            if tail.lower() not in DEBT_TOTAL_FIELDS:
+                continue
+            pair = (head, tail)
+            if pair not in seen_totals:
+                seen_totals.add(pair)
+                totals.append(pair)
+    if not totals or not ledgers:
         return None, ""
 
-    def writes_total(model: "OpModel", total: str) -> bool:
-        return any(effect.target == total
+    def writes_total(model: "OpModel", total: str, member: str) -> bool:
+        path = f"{total}.{member}" if member else total
+        return any(effect.target == path
                    and effect.kind in ("add", "sub", "assign")
                    and not effect.local
                    for effect in model.effects)
 
     def writes_ledger(model: "OpModel", mapping: str, field: str) -> bool:
-        return any(effect.target == mapping and effect.member == field
+        return any(effect.target == mapping
+                   and (effect.member == field
+                        or (not effect.member
+                            and _ledger_field_from_name(mapping) == field.lower()))
                    and effect.kind in ("add", "sub", "assign", "push")
                    and not effect.local
                    for effect in model.effects)
 
-    for total in sorted(totals):
+    for total, member in sorted(totals):
         for mapping, field in sorted(ledgers.items()):
+            # A field of a struct total asserts about that field only: shares
+            # are the sum of share balances, never of amounts.
+            if member and member.lower() != field.lower():
+                continue
             paired = all(
-                writes_total(model, total) == writes_ledger(model, mapping, field)
+                writes_total(model, total, member) == writes_ledger(model, mapping, field)
                 for model in models)
-            if paired and any(writes_total(model, total) for model in models):
+            if paired and any(writes_total(model, total, member) for model in models):
+                name = f"{total}.{member}" if member else total
                 return InvariantSpec(
-                    f"debt-conservation:{total}",
-                    f"{total} equals sum({mapping}.{field})",
-                    _make_debt_conservation(total, mapping, field),
+                    f"debt-conservation:{name}",
+                    f"{name} equals sum({mapping}.{field})",
+                    _make_debt_conservation(total, mapping, field, member),
                     severity_if_broken="high",
                 ), ""
     total = sorted(totals)[0]
@@ -9318,16 +9372,24 @@ def _debt_conservation_spec(models: tuple["OpModel", ...],
                   "the total is the sum of the accounts")
 
 
-def _make_debt_conservation(total: str, mapping: str, field: str):
+def _make_debt_conservation(total: str, mapping: str, field: str,
+                             total_field: str = ""):
     def check(state: dict) -> bool:
         ledger = state.get(mapping) or {}
         owed = 0
         for entry in ledger.values():
-            if isinstance(entry, dict):
-                value = entry.get(field, 0)
-                if isinstance(value, int):
-                    owed += value
-        return int(state.get(total, 0) or 0) == owed
+            # A ledger is either a mapping of structs (``debts[who].amount``) or a
+            # bare ``mapping(address => uint256)`` of shares.
+            value = entry.get(field, 0) if isinstance(entry, dict) else entry
+            if isinstance(value, int):
+                owed += value
+        container = state.get(total)
+        if total_field:
+            # ``totalBorrow.shares``: the total is one field of a struct.
+            have = container.get(total_field, 0) if isinstance(container, dict) else 0
+        else:
+            have = container if isinstance(container, int) else 0
+        return int(have or 0) == owed
     return check
 
 
