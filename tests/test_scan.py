@@ -247,6 +247,65 @@ def test_test_and_doc_trees_are_skipped(tmp_path: Path):
     assert report.flags == ()
 
 
+def test_a_product_lib_directory_is_scanned_for_its_own_language(tmp_path: Path):
+    """`lib/` is product source in JavaScript, not a vendored tree.
+
+    npm/cli keeps every command under `lib/`; pruning it for all languages made a
+    scan report SCANNED while the product code was never opened.
+    """
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "index.js").write_text(
+        "const { exec } = require('child_process')\nexec(cmd, { shell: true })\n"
+    )
+    report = scan_tree(tmp_path)
+    js = next(c for c in report.coverage if c.language == "JavaScript/TypeScript")
+    assert js.files == 1
+    assert any(f.rule == "js-shell-true" and f.path.endswith("lib/index.js")
+               for f in report.flags)
+
+
+def test_a_foundry_lib_is_still_vendored_for_solidity(tmp_path: Path):
+    """A Foundry dependency under `lib/` is not the target's own code."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "Main.sol").write_text("contract Main { function f() external {} }\n")
+    dep = tmp_path / "lib" / "dep" / "src"
+    dep.mkdir(parents=True)
+    (dep / "Dep.sol").write_text("contract Dep { function f() external {} }\n")
+    report = scan_tree(tmp_path)
+    solidity = next(c for c in report.coverage if c.language == "Solidity")
+    assert solidity.files == 1
+
+
+def test_lib_is_judged_per_language_in_one_tree(tmp_path: Path):
+    """The same `lib/` is product for JavaScript and vendored for Solidity."""
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "app.js").write_text("eval(userInput)\n")
+    (lib / "Dep.sol").write_text("contract Dep { function f() external {} }\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Main.sol").write_text("contract Main { function f() external {} }\n")
+    report = scan_tree(tmp_path)
+    counts = {c.language: c.files for c in report.coverage}
+    assert counts["JavaScript/TypeScript"] == 1
+    assert counts["Solidity"] == 1
+
+
+def test_a_foundry_tree_vendors_lib_for_every_language(tmp_path: Path):
+    """A declared Foundry project's `lib/` is dependencies, including its JS."""
+    (tmp_path / "foundry.toml").write_text("[profile.default]\nsrc = 'src'\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.js").write_text("eval(userInput)\n")
+    dep = tmp_path / "lib" / "dep" / "scripts"
+    dep.mkdir(parents=True)
+    (dep / "deploy.js").write_text("eval(userInput)\n")
+    report = scan_tree(tmp_path)
+    js = next(c for c in report.coverage if c.language == "JavaScript/TypeScript")
+    assert js.files == 1
+    assert all("lib/dep" not in f.path for f in report.flags)
+
+
 def test_generic_secret_runs_on_non_source_text(tmp_path: Path):
     (tmp_path / "a.txt").write_text("key = AKIAABCDEFGHIJKLMNOP\n")
     report = scan_tree(tmp_path)

@@ -76,6 +76,19 @@ EXCLUDE_DIRS: frozenset[str] = frozenset({
     ".terraform", ".tox", ".nox",
 })
 
+#: Directories that are vendored dependencies for one language only. `lib/` is a
+#: Foundry dependency tree for Solidity and Vyper, but it is product source in
+#: JavaScript/TypeScript (`npm/cli` lives in `lib/`), Python, PHP, Ruby and Go, so
+#: the prune cannot be global.
+VENDORED_DIRS: dict[str, frozenset[str]] = {
+    "Solidity": frozenset({"lib"}),
+    "Vyper": frozenset({"lib"}),
+}
+
+#: The walk the scanner uses: vendored directories are decided per language by
+#: :data:`VENDORED_DIRS`, so `lib/` stays visible until the file's language is known.
+SCAN_PRUNE_DIRS: frozenset[str] = EXCLUDE_DIRS - {"lib"}
+
 #: Non-production roles. A test fixture or a doc example is not the protocol.
 SKIP_ROLES: frozenset[str] = frozenset({
     "test", "tests", "__tests__", "spec", "specs",
@@ -106,13 +119,28 @@ TEXT_FILENAMES: frozenset[str] = frozenset({
 })
 
 
-def _walk(root: Path) -> Iterator[tuple[Path, list[str]]]:
+def _walk(root: Path, prune: frozenset[str] = EXCLUDE_DIRS) -> Iterator[tuple[Path, list[str]]]:
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [
             d for d in dirnames
-            if d not in EXCLUDE_DIRS and d.casefold() not in SKIP_ROLES
+            if d not in prune and d.casefold() not in SKIP_ROLES
         ]
         yield Path(dirpath), filenames
+
+
+def _in_vendored(relative_dir: Path, language: str,
+                 tree_vendored: frozenset[str] = frozenset()) -> bool:
+    vendored = VENDORED_DIRS.get(language, frozenset()) | tree_vendored
+    if not vendored:
+        return False
+    return any(part in vendored for part in relative_dir.parts)
+
+
+def _declared_vendored(root: Path) -> frozenset[str]:
+    """A Foundry/Hardhat project's `lib/` holds dependencies for every language."""
+    if (root / "foundry.toml").is_file() or any(root.glob("hardhat.config.*")):
+        return frozenset({"lib"})
+    return frozenset()
 
 
 #: Extension -> a language with no in-engine pack. Detected so the ledger can
@@ -129,26 +157,37 @@ DETECT_ONLY_EXTENSIONS: dict[str, str] = {
 }
 
 
-def detect_languages(root: str | os.PathLike[str]) -> dict[str, int]:
-    """Count source files by canonical language, pruning noise directories."""
+def detect_languages(root: str | os.PathLike[str], *,
+                     prune: frozenset[str] = EXCLUDE_DIRS) -> dict[str, int]:
+    """Count source files by canonical language, pruning noise directories.
+
+    ``prune`` is the directory set removed before a file's language is known. The
+    scanner passes :data:`SCAN_PRUNE_DIRS` so a language-specific vendored
+    directory can be excluded per file instead of for every language.
+    """
     root = Path(root).expanduser()
     counts: dict[str, int] = {}
     if not root.is_dir():
         return counts
-    for dirpath, filenames in _walk(root):
+    tree_vendored = _declared_vendored(root)
+    for dirpath, filenames in _walk(root, prune):
+        relative_dir = dirpath.relative_to(root)
         for name in filenames:
             path = dirpath / name
             suffix = Path(name).suffix.lower()
             language = (EXTENSIONS.get(suffix) or DETECT_ONLY_EXTENSIONS.get(suffix)
                         or infra_language(path))
-            if language:
-                counts[language] = counts.get(language, 0) + 1
+            if not language or _in_vendored(relative_dir, language, tree_vendored):
+                continue
+            counts[language] = counts.get(language, 0) + 1
     return dict(sorted(counts.items()))
 
 
 def iter_files(root: str | os.PathLike[str], language: str) -> Iterator[Path]:
     root = Path(root).expanduser()
-    for dirpath, filenames in _walk(root):
+    prune = (SCAN_PRUNE_DIRS | VENDORED_DIRS.get(language, frozenset())
+             | _declared_vendored(root))
+    for dirpath, filenames in _walk(root, prune):
         for name in filenames:
             path = dirpath / name
             if EXTENSIONS.get(Path(name).suffix.lower()) == language:
@@ -577,7 +616,7 @@ def scan_tree(
     root_path = Path(root).expanduser()
     wanted = {language for language in languages} if languages else None
     allowed = {value.casefold() for value in allow_unscanned}
-    detected = detect_languages(root_path)
+    detected = detect_languages(root_path, prune=SCAN_PRUNE_DIRS)
     checkpoint_path = Path(checkpoint).expanduser() if checkpoint else None
     cached = _load_checkpoint(checkpoint_path) if (checkpoint_path and resume) else {}
     if checkpoint_path is not None and not resume:
