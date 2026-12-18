@@ -240,6 +240,7 @@ class PolicyNormalizer:
                 self._absorb(policy, section, inline, raw, bool(bullet), inline=True)
                 continue
             self._absorb(policy, section, line, raw, bool(bullet))
+        _pair_vertical_payouts(policy, text)
         self._derive(policy)
         policy.uncertainties = list(self.uncertainties)
         return policy
@@ -389,6 +390,61 @@ class PolicyNormalizer:
             # Derive from the lowest eligible class band if any are known.
             policy.minimum_severity = policy.minimum_eligible_band()
         # If still unknown, leave UNKNOWN: do not assume a universal threshold.
+
+
+#: A line that is *only* a monetary figure ("$2,000", "30000", "up to $5,000").
+_MONEY_LINE = re.compile(
+    r"^(?:up to\s+)?\$?\s?\d{1,3}(?:,\d{3})*(?:\.\d+)?\s?\+?$", re.IGNORECASE)
+
+#: "Critical: $10,000", "High - $5,000": a band label carrying its value inline.
+_LABEL_INLINE = re.compile(r"^(?P<label>[A-Za-z]{3,15})\s*[:\u2013-]\s*(?P<rest>.+)$")
+
+
+def _band_of_label(label: str) -> Band:
+    """The band a *label* names. A sentence is never a label."""
+    word = label.strip().lower().rstrip(":").strip()
+    if not word or " " in word:
+        return Band.UNKNOWN
+    return coerce_band(word)
+
+
+def _pair_vertical_payouts(policy: NormalizedPolicy, text: str) -> None:
+    """Read a reward table flattened into labels and figures.
+
+    Published tables are often captured as a label line followed by its figures
+    ("Critical", "$10,000", "$30,000+", "High", ...), or as one line carrying
+    both ("Critical: $10,000"). The line loop reads the label as a definition and
+    each figure as a keyless payout, so the program's own table became unreadable
+    and no severity could be priced. Only an exact single-word band label is
+    paired, and an entry already recorded is never replaced.
+    """
+    lines = [ln.strip().lstrip("-*\u2022\u00b7 ").strip() for ln in _lines(text)]
+    i = 0
+    while i < len(lines):
+        band = _band_of_label(lines[i])
+        rest = ""
+        inline = _LABEL_INLINE.match(lines[i])
+        if band is Band.UNKNOWN and inline:
+            band = _band_of_label(inline.group("label"))
+            rest = inline.group("rest").strip()
+        if band is Band.UNKNOWN or band.value in policy.payouts:
+            i += 1
+            continue
+        amounts: list[str] = []
+        if rest and _MONEY_LINE.match(rest):
+            amounts.append(rest)
+            j = i + 1
+        else:
+            j = i + 1
+            while j < len(lines) and len(amounts) < 3 and _MONEY_LINE.match(lines[j]):
+                amounts.append(lines[j])
+                j += 1
+        if amounts:
+            policy.payouts[band.value] = " / ".join(amounts)
+            policy.severity_definitions.setdefault(band.value, lines[i])
+            i = j
+        else:
+            i += 1
 
 
 def _stated_floor(text: str) -> Band:
