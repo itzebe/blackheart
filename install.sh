@@ -221,6 +221,12 @@ install_rust() {
   rustup toolchain list 2>/dev/null | grep -q nightly || \
     rustup toolchain install nightly --profile minimal >/dev/null 2>&1 || \
     say "WARN: nightly toolchain install failed (cargo-fuzz will not run)"
+  # Legacy crates stop compiling on newer rustc: near-sdk 3.x pulls a `time`
+  # that needs 1.75. Install it so an old contract tree is testable instead of
+  # blocked; the version the target pins is still what its compatibility record states.
+  rustup toolchain list 2>/dev/null | grep -q '^1\.75\.0' || \
+    rustup toolchain install 1.75.0 --profile minimal >/dev/null 2>&1 || \
+    say "WARN: 1.75.0 toolchain install failed (legacy crates will not build)"
   rustup component add clippy rustfmt --toolchain stable >/dev/null 2>&1 || \
     say "WARN: clippy/rustfmt component install failed"
 }
