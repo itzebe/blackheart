@@ -155,3 +155,52 @@ contract Vault { uint256 public x; }
 
     assert gaps[0].remedy == (
         'npm install --ignore-scripts --no-save "@aave/core-v3@^1.19.3"')
+
+
+def test_a_subdirectory_profile_finds_the_root_dependency(tmp_path):
+    """Vendored dependencies live at the project root, not beside the file.
+
+    ``model-gaps contracts/spoke-pools`` reported 30 unresolved imports on a tree
+    that had every dependency installed, because the lookup only searched the
+    profiled directory. From the root the same tree resolved all but three.
+    """
+    _write(tmp_path, "node_modules/@openzeppelin/contracts/access/Ownable.sol", """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Ownable { address internal _owner; }
+""")
+    _write(tmp_path, "contracts/spoke/Vault.sol", """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+import "@openzeppelin/contracts/access/Ownable.sol";
+contract Vault is Ownable { uint256 public x; }
+""")
+
+    registry, gaps = resolve_tree(tmp_path / "contracts" / "spoke")
+
+    assert "Ownable" in registry
+    assert gaps == ()
+
+
+def test_a_relative_import_never_resolves_outside_its_own_tree(tmp_path):
+    """Inheriting an ancestor dependency root must not make ``../`` escape.
+
+    The ancestor search adds ``lib``/``node_modules`` lookups only; a relative
+    import stays relative to the importing file.
+    """
+    _write(tmp_path, "src/Outer.sol", """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Outer { uint256 public y; }
+""")
+    _write(tmp_path, "src/inner/Vault.sol", """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+import "../Missing.sol";
+contract Vault { uint256 public x; }
+""")
+
+    _, gaps = resolve_tree(tmp_path / "src" / "inner")
+
+    assert len(gaps) == 1
+    assert gaps[0].import_path == "../Missing.sol"

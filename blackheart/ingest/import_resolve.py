@@ -159,9 +159,25 @@ def _candidates(import_path: str, importing_file: Path, root: Path,
             out.append((root / (target + import_path[len(prefix):])).resolve())
     for lib in libs:
         out.append((root / lib / import_path).resolve())
+    # A vendored dependency sits at the project root, not at the subdirectory an
+    # operator profiled: ``model-gaps contracts/spoke-pools`` must still find
+    # ``node_modules`` one level up. Only the dependency roots are inherited --
+    # a relative import never resolves outside the file's own tree.
+    for parent in _ancestor_roots(root):
+        for lib in libs:
+            out.append((parent / lib / import_path).resolve())
     out.append((root / import_path).resolve())
     out.append((root / "src" / import_path).resolve())
     return out
+
+
+def _ancestor_roots(root: Path, max_up: int = 4) -> list[Path]:
+    ancestors: list[Path] = []
+    for parent in root.parents:
+        if parent == parent.parent or len(ancestors) >= max_up:
+            break
+        ancestors.append(parent)
+    return ancestors
 
 
 #: The spec forms that fetch code from somewhere other than a registry. A range
