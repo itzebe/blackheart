@@ -6559,6 +6559,7 @@ class SynthesizedTarget(Target, PureState):
                  super_helpers: tuple[OpModel, ...] = (),
                  hooks: frozenset[str] = frozenset(),
                  no_effect: frozenset[str] = frozenset(),
+                 may_revert: frozenset[str] = frozenset(),
                  wrap: bool = False,
                  stale_rate: Optional[tuple[str, tuple, str]] = None,
                  share_issuance: Optional[tuple[str, tuple[str, ...]]] = None,
@@ -6585,6 +6586,9 @@ class SynthesizedTarget(Target, PureState):
         self._hooks = frozenset(hooks)
         #: Helpers proven to write none of this contract's state: a call is a no-op.
         self._no_effect = no_effect
+        #: No-effect helpers that can still abort the caller; a call to one is
+        #: executed, never skipped, because the abort is the guard.
+        self._may_revert = frozenset(may_revert)
         self._invariants = invariants
         self._owner_var = owner_var
         self._mappings = mappings
@@ -7118,10 +7122,20 @@ class SynthesizedTarget(Target, PureState):
             # applies when nothing is bound from the call: a
             # ``(address who,) = helper()`` must reach the opaque binding below,
             # or the local it names is never set and every effect using it fails.
+            # A helper that can abort the caller is never a no-op: its revert is
+            # the guard (``_checkOwner``, ``_onlyAdmin``), so it is executed.
             if (call.op in self._no_effect
+                    and call.op not in self._may_revert
                     and not call.assign_fallbacks
                     and call.assign_fallback is None):
                 return True
+            # A revert-capable helper the model cannot read fails the caller
+            # closed: skipping it would report an unguarded write as reachable.
+            if call.op in self._may_revert and (model is None or not model.modelled):
+                self.last_failure = (
+                    f"{call.op}: a helper that can revert is not modelled, so "
+                    "the guard it performs is unknown")
+                return False
             # An unmodelled helper with no state effects is a pure unknown:
             # its return values are bounded inputs, never assumed constants.
             if (model is None or (not model.effects and not model.calls)):
@@ -7161,7 +7175,11 @@ class SynthesizedTarget(Target, PureState):
         if "__reenter__" in params:
             bound["__reenter__"] = params["__reenter__"]
         frame: dict = {}
-        if model.effects or model.calls:
+        # A helper whose only content is a guard (``_checkOwner``,
+        # ``_onlyAdmin``) has no effects and no calls, but the guard is exactly
+        # what it does: skipping it here dropped the check every caller relied
+        # on, and an ordinary caller took the owner slot.
+        if model.effects or model.calls or model.guards:
             if not self.apply_ordered(state, model, actor, bound,
                                       on_call=on_call, on_view=on_view,
                                       _stack=stack, frame_out=frame):
@@ -9820,6 +9838,16 @@ def synthesize(contract: ContractSurface, *,
         if f.mutability == "pure"
         or (not _body_writes_state(f.body, by_name)
             and not re.search(r"\brevert\b", _strip_comments(f.body))))
+    #: A helper that can abort the caller even though it writes nothing: a
+    #: ``require``/``assert``/``revert``/``throw`` outside a comment. Skipping
+    #: such a call as "no effect" erases the guard it performs -- Alchemix's
+    #: ``modifier onlyAdmin { _onlyAdmin(); }`` delegates the check to a
+    #: ``view`` helper, so the unguarded reading let an ordinary caller take the
+    #: admin slot. A call to one is executed (or, when it cannot be modelled,
+    #: fails the caller closed), never treated as a no-op.
+    may_revert = frozenset(
+        f.name for f in helper_funcs
+        if re.search(r"\b(require|assert|revert|throw)\b", _strip_comments(f.body)))
     # An overloaded helper is modelled under a signature-suffixed name, while the
     # call site writes the bare name (``newRawColl = _scaleUp(a, b)``). If every
     # overload is effect-free the bare name is effect-free too -- whichever one
@@ -9836,6 +9864,9 @@ def synthesize(contract: ContractSurface, *,
     bare_effect_free = frozenset(
         name for name, group in overloads_by_name.items()
         if len(group) > 1 and all(func.name in no_effect for func in group))
+    may_revert = may_revert | frozenset(
+        name for name, group in overloads_by_name.items()
+        if len(group) > 1 and any(func.name in may_revert for func in group))
     for name, group in overloads_by_name.items():
         if name not in callee_params and group[0].name in callee_params:
             # A named-argument call to an overloaded helper is read in the first
@@ -10020,6 +10051,7 @@ def synthesize(contract: ContractSurface, *,
                                super_helpers=tuple(super_models),
                                hooks=hooks,
                                no_effect=no_effect,
+                               may_revert=may_revert,
                                wrap=wrap, stale_rate=stale,
                                share_issuance=issuance,
                                share_price=share_price,
