@@ -1114,6 +1114,30 @@ _CALL_VALUE_RE = re.compile(r"\bvalue\s*:\s*([^,}]+)")
 #: A bare internal call statement with no receiver, e.g. ``_deposit(a, b)``.
 #: Only treated as a call when the name is a known internal helper.
 _BARE_INTERNAL_CALL_RE = re.compile(r"^([A-Za-z_]\w*)\s*\((.*)\)$", re.S)
+
+
+def _bare_callee(match, bare_names) -> str:
+    """The modelled name a bare call reaches, or ``""`` when none resolves.
+
+    A statement produced after the overload rewriter ran -- a modifier body
+    inlined as ``_checkRole(ROLE)`` -- carries the bare name while the modelled
+    helpers are keyed by signature suffix, so the plain name resolves to nothing
+    and every function behind an OZ ``onlyRole`` was unmodelled. The argument
+    count is a constraint the source states, so it selects the one overload that
+    accepts it; two candidates or none stays a gap, never a guess.
+    """
+    name = match.group(1)
+    if name in bare_names:
+        return name
+    try:
+        arity = len(_split_args(match.group(2)))
+    except ValueError:
+        return ""
+    candidates = [candidate for candidate in bare_names
+                  if candidate.startswith(name + "__")
+                  and len(bare_names[candidate]) == arity]
+    return candidates[0] if len(candidates) == 1 else ""
+
 #: A receiver: a name, a dotted path, or a cast around one (``payable(x)``).
 _RECEIVER_PAT = r"(?:(?:payable|address)\s*\([^()]*\)|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)"
 _CALL_ASSIGN_RE = re.compile(
@@ -3969,9 +3993,10 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     bare_names = bare_call_names if bare_call_names is not None else internal_names
     if bare_names:
         bare = _BARE_INTERNAL_CALL_RE.match(stmt)
-        if bare is not None and bare.group(1) in bare_names:
+        callee = _bare_callee(bare, bare_names) if bare is not None else ""
+        if callee:
             args_text = positional_named_args(
-                bare.group(2), _callee_params(bare_names, bare.group(1)))
+                bare.group(2), _callee_params(bare_names, callee))
             if args_text is None:
                 unmodelled.append(
                     f"{stmt}  [named arguments: the callee's parameter names "
@@ -3983,7 +4008,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             except ValueError:
                 unmodelled.append(stmt)
                 return False
-            call = _Call("", bare.group(1), args, condition)
+            call = _Call("", callee, args, condition)
             calls.append(call)
             ordered.append(call)
             return True
@@ -9172,6 +9197,174 @@ def _make_conservation(mapping: str, total: str):
     return predicate
 
 
+#: A cached total is read off the model's own write sites, never its name: an
+#: operation that writes ``S := S + X - F`` *and* ``F := X`` moves one quantity
+#: into both, so ``S - sum(F)`` cannot change across that operation. If every
+#: write to ``S`` in the whole model is such a mirror, ``S == sum(F)`` holds by
+#: induction from the reset state and is asserted. A single write the rule
+#: cannot read refuses the whole derivation: a cached total with an unread
+#: writer is a gap, not an invariant. A name-based rule (``total<Field>``) would
+#: miss a total fed by two differently-named fields and report correct code.
+def _cached_total_path(effect: "_Effect") -> Optional[tuple]:
+    """``(container, keys, member)`` a state write targets, else ``None``."""
+    if effect.local or not effect.target:
+        return None
+    keys = tuple(key for key in (effect.index, effect.index2, effect.index3)
+                 if key is not None)
+    return (effect.target, keys, effect.member)
+
+
+def _cached_total_read(node: Any) -> Optional[tuple]:
+    """``(container, keys, member)`` an expression reads, for ``m[a][b].field``."""
+    if not isinstance(node, tuple) or not node:
+        return None
+    if node[0] == "id":
+        return (node[1], (), "")
+    if node[0] == "index" and len(node) == 3:
+        inner = _cached_total_read(node[1])
+        return None if inner is None else (inner[0], inner[1] + (node[2],), inner[2])
+    if node[0] == "member" and len(node) == 3:
+        inner = _cached_total_read(node[1])
+        return None if inner is None else (inner[0], inner[1], node[2])
+    return None
+
+
+def _cached_total_mirror(effect: "_Effect", model: "OpModel",
+                         index: int) -> Optional[tuple]:
+    """The field this write mirrors, when it is ``S := S + X - F`` with ``F := X``.
+
+    The field write must come *after* this one: ``S`` reads ``F``'s pre-state, so
+    a mirror whose field is already updated would leave ``S`` unchanged and the
+    invariant would break -- the reverse of the bug the rule exists to find.
+    """
+    path = _cached_total_path(effect)
+    if path is None or effect.kind != "assign":
+        return None
+    node = effect.value
+    if not (isinstance(node, tuple) and len(node) == 4 and node[0] == "bin"):
+        return None
+    op, left, right = node[1], node[2], node[3]
+    moved: Optional[tuple] = None
+    if (op == "-" and isinstance(left, tuple) and len(left) == 4
+            and left[0] == "bin" and left[1] == "+"):
+        first, second = left[2], left[3]
+        if _cached_total_read(first) == path:
+            moved = (second, right)
+        elif _cached_total_read(second) == path:
+            moved = (first, right)
+    elif (op == "+" and isinstance(left, tuple) and len(left) == 4
+            and left[0] == "bin" and left[1] == "-"
+            and _cached_total_read(left[2]) == path):
+        moved = (right, left[3])
+    if moved is None:
+        return None
+    quantity, field_node = moved
+    field = _cached_total_read(field_node)
+    if field is None or field[0] == path[0]:
+        return None
+    for other_index, other in enumerate(model.effects):
+        if (other_index > index and other.kind == "assign"
+                and other.value == quantity
+                and _cached_total_path(other) == field):
+            return field
+    return None
+
+
+def _make_cached_total(container: str, member: str, joins: tuple) -> Any:
+    """``container`` (a scalar, or ``container[].member``) equals the summed fields.
+
+    ``joins`` is ``(field_container, field_member, join)``: ``join`` is the key
+    position of the summed mapping that carries the total's key, or ``None`` for
+    a scalar total, whose sum runs over every entry.
+    """
+    def entry_value(row: Any, field: str) -> int:
+        if isinstance(row, dict):
+            return row.get(field, 0) or 0
+        return row or 0
+
+    def predicate(state: dict) -> bool:
+        if not member:
+            acc = 0
+            for field_container, field_member, _ in joins:
+                for row in (state.get(field_container) or {}).values():
+                    acc += entry_value(row, field_member)
+            return (state.get(container, 0) or 0) == acc
+        for key, row in (state.get(container) or {}).items():
+            if not isinstance(row, dict):
+                continue
+            total = row.get(member, 0) or 0
+            acc = 0
+            for field_container, field_member, join in joins:
+                for k1, v1 in (state.get(field_container) or {}).items():
+                    if join == 0:
+                        if k1 == key:
+                            acc += entry_value(v1, field_member)
+                        continue
+                    if not isinstance(v1, dict):
+                        continue
+                    for k2, v2 in v1.items():
+                        if k2 == key:
+                            acc += entry_value(v2, field_member)
+            if total != acc:
+                return False
+        return True
+    return predicate
+
+
+def _cached_total_specs(models: tuple["OpModel", ...],
+                        seeded: dict) -> list[InvariantSpec]:
+    writes: dict[tuple, int] = {}
+    mirrored: dict[tuple, int] = {}
+    fields: dict[tuple, set] = {}
+    for model in models:
+        for index, effect in enumerate(model.effects):
+            path = _cached_total_path(effect)
+            if path is None or effect.kind != "assign":
+                continue
+            writes[path] = writes.get(path, 0) + 1
+            field = _cached_total_mirror(effect, model, index)
+            if field is None:
+                continue
+            mirrored[path] = mirrored.get(path, 0) + 1
+            fields.setdefault(path, set()).add(field)
+    specs: list[InvariantSpec] = []
+    for path, count in writes.items():
+        if mirrored.get(path, 0) != count:
+            continue
+        container, keys, member = path
+        scalar_total = not keys and not member
+        if not scalar_total and not (len(keys) == 1 and member):
+            continue
+        if scalar_total:
+            joins = [(field_container, field_member, None)
+                     for field_container, _keys, field_member
+                     in sorted(fields[path])]
+        else:
+            s_key = keys[0]
+            joins = []
+            for field_container, field_keys, field_member in sorted(fields[path]):
+                if s_key not in field_keys:
+                    joins = []
+                    break
+                joins.append((field_container, field_member,
+                              field_keys.index(s_key)))
+        if not joins:
+            continue
+        predicate = _make_cached_total(container, member, tuple(joins))
+        if not predicate(seeded):
+            continue
+        name = (f"cached-total:{container}" if scalar_total
+                else f"cached-total:{container}.{member}")
+        specs.append(InvariantSpec(
+            name,
+            f"{container}{'' if scalar_total else '[].' + member} equals the sum "
+            "of the per-actor fields it mirrors after every sequence",
+            predicate,
+            severity_if_broken="high",
+        ))
+    return specs
+
+
 
 _WRITE_SLOT_RE = re.compile(
     r"^[A-Za-z_]\w*(?:\s*\[[^\]]*\])*(?:\s*\.\s*[A-Za-z_]\w*)?\s*"
@@ -9998,6 +10191,8 @@ def synthesize(contract: ContractSurface, *,
         tuple(models), scalars)
     if accounting_spec is not None:
         invariants.append(accounting_spec)
+    invariants.extend(_cached_total_specs(
+        tuple(models) + tuple(helpers), seeded_preview))
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
