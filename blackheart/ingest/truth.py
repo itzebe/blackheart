@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tempfile
 
 from dataclasses import dataclass, field
@@ -504,6 +505,8 @@ def validate_deployment_truth(payload: Any) -> tuple[bool, str]:
     """
     if not isinstance(payload, dict) or not payload:
         return False, "no deployment truth record"
+    if str(payload.get("kind") or "") == "release-artifact":
+        return _validate_release_artifact(payload)
     status = str(payload.get("status") or "")
     if status not in ("SOURCE_VERIFIED", "IMPLEMENTATION_VERIFIED"):
         return False, f"deployment truth status is {status or 'missing'}"
@@ -560,3 +563,48 @@ def validate_deployment_truth(payload: Any) -> tuple[bool, str]:
                           "only the metadata tail differs, which is a binding, "
                           "not a byte-identical equivalence proof")
     return True, "verified source is bound to the deployed runtime"
+
+
+#: A hex digest of a downloaded artifact or of the executable inside it.
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _validate_release_artifact(payload: dict[str, Any]) -> tuple[bool, str]:
+    """Whether a *published release artifact* is the deployment that was tested.
+
+    Client software has no chain and no address, so the contract-shaped binding
+    cannot describe it. The honest analogue is identity of the artifact: the
+    release was fetched from an official https location, the downloaded archive
+    and the executable inside it both have a recorded SHA-256, the release names
+    the tag and commit it was built from, and the observed behaviour was produced
+    by *that* executable. This proves what was run; it does not prove the release
+    was built reproducibly from the tag, and it says so rather than implying it.
+    """
+    if str(payload.get("status") or "") != "ARTIFACT_VERIFIED":
+        return False, (
+            "release artifact status is "
+            f"{payload.get('status') or 'missing'}; expected ARTIFACT_VERIFIED")
+    url = str(payload.get("artifact_url") or "").strip()
+    if not url.lower().startswith("https://"):
+        return False, "release artifact URL is not https (a local path is not a published release)"
+    for key in ("artifact_sha256", "binary_sha256"):
+        if not _SHA256.match(str(payload.get(key) or "").strip().lower()):
+            return False, f"release artifact has no valid {key}"
+    if not str(payload.get("version") or "").strip():
+        return False, "release artifact has no version"
+    if not str(payload.get("tag") or "").strip():
+        return False, "release artifact names no source tag"
+    if not _COMMIT.match(str(payload.get("commit") or "").strip().lower()):
+        return False, "release artifact names no source commit"
+    if payload.get("observed_on_artifact") is not True:
+        return False, (
+            "the behaviour was not observed on the published artifact itself")
+    if not str(payload.get("observed") or "").strip():
+        return False, "release artifact record does not say what was observed"
+    return True, (
+        f"released artifact {payload['version']} verified: archive "
+        f"{str(payload['artifact_sha256'])[:12]}..., executable "
+        f"{str(payload['binary_sha256'])[:12]}..., built from {payload['tag']} "
+        f"({str(payload['commit'])[:12]}); behaviour observed on that executable "
+        "(artifact identity, not a reproducible build)")
