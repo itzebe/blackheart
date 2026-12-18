@@ -395,3 +395,43 @@ def test_a_mapping_write_that_reads_the_caller_is_not_a_lead():
     ])
     report = reverse_report(code)
     assert "unguarded-state-write" not in [lead.rule for lead in report.findings]
+
+
+def _two_selector(a_sel: str, a_body: list, b_sel: str, b_body: list) -> bytes:
+    """A dispatcher for two selectors, so one function can reach the other."""
+    return asm([
+        ("push", 1, 0x80),
+        ("raw", f"8063{a_sel}14"),
+        ("push_label", 2, "a"),
+        ("op", "JUMPI"),
+        ("push", 1, 0x80),
+        ("raw", f"8063{b_sel}14"),
+        ("push_label", 2, "b"),
+        ("op", "JUMPI"),
+        ("op", "STOP"),
+        ("label", "a"), ("op", "JUMPDEST"),
+        *a_body,
+        ("label", "b"), ("op", "JUMPDEST"),
+        *b_body,
+    ])
+
+
+def test_a_summary_that_reaches_another_entry_is_unknown_not_attributed():
+    """A constant jump into another selector's entry means the reachable effects
+    belong to two functions. Attributing them to the caller invented a write and
+    a call on every function of a real 47-selector dispatcher (33 of 47), so the
+    summary must read unknown rather than as a set this function may not run."""
+    code = _two_selector(
+        "11111111", [("push_label", 2, "b"), ("op", "JUMP")],
+        "22222222", UNGUARDED_WRITE,
+    )
+    report = reverse_report(code)
+    a = next(f for f in report.functions if f.selector == "11111111")
+    b = next(f for f in report.functions if f.selector == "22222222")
+    assert a.summary_unknown, "the traversal left this function"
+    assert "cannot be attributed" in " ".join(a.incomplete)
+    assert not b.summary_unknown, "b reaches only itself"
+    assert b.storage_writes == (7,), "an isolated summary keeps its real write"
+    assert not any(f.selector == "11111111" for f in report.findings), \
+        "a rule must not fire on code this selector may never run"
+    assert "cannot be attributed" in " ".join(report.incomplete)
