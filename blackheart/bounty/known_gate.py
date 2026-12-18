@@ -21,7 +21,70 @@ from ..models import utcnow
 from ..program_intel.known import (KnownIssueCorpus, KnownMatch, Verdict,
                                    root_cause_signature)
 
-__all__ = ["candidate_text", "apply_known_issues", "known_issue_screen"]
+__all__ = ["candidate_text", "apply_known_issues", "known_issue_screen",
+           "documented_exception"]
+
+#: Sentences that make a documented rule *not* a blanket exclusion. The program's
+#: own words are the only thing that can clear its own rule, so the citation must
+#: be verbatim and must read as one of these.
+_ELIGIBILITY_MARKERS = (
+    "may be eligible",
+    "is eligible",
+    "are eligible",
+    "eligible for reward",
+    "we have rewarded",
+)
+
+#: A citation shorter than this is too generic to be evidence of anything.
+_MIN_CITATION = 40
+
+
+def _normalise_space(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+def documented_exception(record: Any, issue: Optional[Any]) -> Optional[str]:
+    """The program's own sentence that makes this candidate the documented exception.
+
+    The ineligible page mixes two things: statements that a specific bug is
+    already answered, and *rules* that exclude a class while naming the case that
+    stays eligible ("A report may be eligible if you can show ..."). A rule is not
+    a restatement of the candidate, so matching one must not close a report that
+    falls inside its carve-out -- but only the program's own sentence can say so.
+
+    Returns the citation when it is (a) at least :data:`_MIN_CITATION` characters,
+    (b) present **verbatim** in the matched issue's text, and (c) an eligibility
+    sentence. Anything else returns ``None`` and the rule keeps its verdict, so a
+    paraphrase, an invented quote or an ineligible clause cannot clear anything.
+    """
+    if issue is None:
+        return None
+    cite = _normalise_space(getattr(record, "policy_citation", ""))
+    if len(cite) < _MIN_CITATION:
+        return None
+    issue_text = _normalise_space(getattr(issue, "text", ""))
+    if cite not in issue_text:
+        return None
+    lowered = cite.lower()
+    if not any(marker in lowered for marker in _ELIGIBILITY_MARKERS):
+        return None
+    return cite
+
+
+def _governing_issue(corpus: Any, citation: str) -> Optional[Any]:
+    """The corpus entry whose own text contains the candidate's citation.
+
+    A candidate that quotes a documented rule names the rule it is answering, so
+    that rule -- not whichever entry a passing component mention happens to hit --
+    is the one it is assessed against.
+    """
+    cite = _normalise_space(citation)
+    if len(cite) < _MIN_CITATION:
+        return None
+    for issue in getattr(corpus, "issues", []) or []:
+        if cite in _normalise_space(getattr(issue, "text", "")):
+            return issue
+    return None
 
 
 def candidate_text(record: Any) -> str:
@@ -81,6 +144,27 @@ def apply_known_issues(record: Any, corpus: Optional[KnownIssueCorpus]) -> Known
             match = token_match
         else:
             match = root_match
+
+    # A rule that names its own eligible case is not a restatement of a candidate
+    # that falls inside it. The citation must be the program's verbatim words, so
+    # this can only clear a candidate the document itself clears.
+    citation = documented_exception(record, match.issue)
+    if citation is None:
+        governing = _governing_issue(corpus, getattr(record, "policy_citation", ""))
+        if governing is not None:
+            scoped = KnownIssueCorpus(program=corpus.program, issues=[governing],
+                                      sources=corpus.sources, built_at=corpus.built_at)
+            match = scoped.match_root_cause(signature)
+            citation = documented_exception(record, match.issue)
+    if citation and match.verdict is not Verdict.NOVEL:
+        match = KnownMatch(
+            verdict=Verdict.NOVEL,
+            score=match.score,
+            reason=(f"the documented rule makes this case eligible in its own words: "
+                    f"\"{citation}\""
+                    + (f" ({match.issue.issue_id})" if match.issue else "")),
+            issue=match.issue,
+        )
 
     record.known_issue_check = match.to_dict()
     if match.verdict is Verdict.KNOWN:

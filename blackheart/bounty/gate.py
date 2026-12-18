@@ -338,6 +338,11 @@ class CandidateRecord:
     reward_available: Optional[bool] = None
     expected_payout: str = ""
     policy_sections: list[str] = field(default_factory=list)
+    #: The program's own sentence this candidate relies on, quoted verbatim from
+    #: the captured policy text. It is what clears a documented rule: the gate
+    #: accepts it only when it appears verbatim in the matched issue's text and
+    #: reads as an eligibility sentence (see ``known_gate.documented_exception``).
+    policy_citation: str = ""
     # ---- Gate D: disposition ----
     disposition: str = ""
     blockers: list[str] = field(default_factory=list)
