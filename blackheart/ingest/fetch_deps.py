@@ -12,7 +12,11 @@ This runs the target's own pinned ``git submodule update --init`` for the
 submodules named in ``.gitmodules`` (with the revision recorded in
 ``foundry.lock``), read-only, so ``ingest`` / ``model-gaps`` read the **real**
 dependency instead of reporting an unresolved import. It never assumes a guard:
-the point is to put the actual source on disk.
+the point is to put the actual source on disk. A vendored dependency's own pins
+are fetched one level deeper, because its inherited bases live in its own
+``lib/`` -- ``lib/v2-foundry/src`` imports
+``../lib/openzeppelin-contracts-upgradeable/...``, which a root-level fetch
+leaves unresolved.
 
 Safety. Only an ``https://`` submodule URL is fetched by default: a ``file://``,
 ``ssh://``, ``git@`` or ``ext::`` URL could read the operator's host or, for
@@ -251,30 +255,63 @@ def _fetch_one(run: Callable[..., subprocess.CompletedProcess], root: Path,
     return SubmoduleResult(sub.path, "fetched", sub.tag or sub.rev or sub.url)
 
 
+#: How many submodule levels to materialise: the root's own pins, plus the pins
+#: of a vendored dependency. A dependency's ``lib/`` is where its own bases live
+#: (``lib/v2-foundry`` imports ``../lib/openzeppelin-contracts-upgradeable/...``),
+#: and a clone does not check those out either. Deeper than one nested level is
+#: not followed -- a vendored tree's vendored tree is not part of the target.
+_MAX_DEPTH = 2
+
+
 def fetch_dependencies(root: str | Path, *, allow_local: bool = False,
                        timeout: float = 600,
                        runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
-                       npm_runner: Optional[Callable[..., subprocess.CompletedProcess]] = None
+                       npm_runner: Optional[Callable[..., subprocess.CompletedProcess]] = None,
+                       max_depth: int = _MAX_DEPTH
                        ) -> FetchReport:
     """Materialise every absent pinned submodule under ``root``, https-only.
 
     Idempotent: a submodule already on disk is ``present`` and is not touched. A
-    non-HTTPS URL is ``refused`` with its scheme, never fetched. Returns a report
-    of every submodule's outcome so the caller can render or persist it.
+    non-HTTPS URL is ``refused`` with its scheme, never fetched. A vendored
+    dependency's own pins are fetched too, one level deep (``max_depth``), because
+    its inherited bases live in its own ``lib/``. Returns a report of every
+    submodule's outcome so the caller can render or persist it.
     """
     root_path = Path(root).resolve()
     run = runner or _run_git
     results: list[SubmoduleResult] = []
-    for sub in read_pinned_submodules(root_path):
-        target = root_path / sub.path
-        if target.is_dir() and any(target.iterdir()):
-            results.append(SubmoduleResult(sub.path, "present", "already present"))
-            continue
-        allowed, reason = _url_allowed(sub.url, allow_local)
-        if not allowed:
-            results.append(SubmoduleResult(sub.path, "refused", reason))
-            continue
-        results.append(_fetch_one(run, root_path, sub, target, timeout))
+    seen: set[Path] = set()
+
+    def label_for(target: Path) -> str:
+        try:
+            return str(target.relative_to(root_path))
+        except ValueError:
+            return str(target)
+
+    def level(base: Path, depth: int) -> None:
+        for sub in read_pinned_submodules(base):
+            target = base / sub.path
+            label = label_for(target)
+            try:
+                key = target.resolve()
+            except OSError:
+                key = target
+            if key in seen:
+                continue
+            seen.add(key)
+            if target.is_dir() and any(target.iterdir()):
+                results.append(SubmoduleResult(label, "present", "already present"))
+            else:
+                allowed, reason = _url_allowed(sub.url, allow_local)
+                if not allowed:
+                    results.append(SubmoduleResult(label, "refused", reason))
+                    continue
+                outcome = _fetch_one(run, base, sub, target, timeout)
+                results.append(SubmoduleResult(label, outcome.status, outcome.detail))
+            if depth > 1 and (target / ".gitmodules").is_file():
+                level(target, depth - 1)
+
+    level(root_path, max_depth)
     npm = _fetch_npm(root_path, timeout, npm_runner)
     if npm is not None:
         results.append(npm)

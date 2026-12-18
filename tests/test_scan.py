@@ -71,6 +71,10 @@ TWINS = [
      "contract C { function f(address payable x) external { x.call{value: 1}(\"\"); } }\n",
      "contract C { function f(address payable x) external nonReentrant { x.call{value: 1}(\"\"); } }\n",
      "sol-call-value-no-guard", "sol-call-value-no-guard"),
+    ("Solidity", "reenter.sol",
+     "contract C {\n    mapping(address=>uint) b;\n    function f() external\n    { msg.sender.call(\"\"); b[msg.sender] = 0; }\n}\n",
+     "contract C {\n    mapping(address=>uint) b;\n    function f() external nonReentrant\n    { msg.sender.call(\"\"); b[msg.sender] = 0; }\n}\n",
+     "sol-call-out-no-guard", "sol-call-out-no-guard"),
     ("Vyper", "a.vy",
      "@external\ndef f():\n    self.x = 1\n    tkn.transfer(msg.sender, 1)\n",
      "@external\n@nonreentrant\ndef f():\n    self.x = 1\n    tkn.transfer(msg.sender, 1)\n",
@@ -153,6 +157,46 @@ def test_vulnerable_fires_and_guarded_twin_is_clean(
     assert not any(f.rule == guarded_rule for f in clean), (
         f"{guarded_rule} fired on the guarded twin: {[f.evidence for f in clean]}"
     )
+
+
+def test_an_unguarded_setter_beside_a_guarded_one_still_fires():
+    # Regression: the guard window reached back two lines and picked up a
+    # neighbouring function's `onlyOwner`, silently suppressing a real unguarded
+    # setter -- a false negative on a High rule, the dangerous direction.
+    src = (
+        "contract C {\n"
+        "    address o;\n"
+        "    function setAdmin(address n)\n"
+        "        external\n"
+        "        onlyOwner\n"
+        "    { o = n; }\n"
+        "    function transferOwnership(address n) external { o = n; }\n"
+        "}\n"
+    )
+    fired = scan_text(src, "adj.sol", "Solidity")
+    owner_lines = sorted(f.line for f in fired if f.rule == "sol-unguarded-owner-setter")
+    assert owner_lines == [7], (
+        "an unguarded transferOwnership two lines below a guarded setAdmin must "
+        f"still fire; got lines {owner_lines}"
+    )
+
+
+def test_a_call_out_function_beside_a_guarded_one_still_fires():
+    # Regression: the same ±2-line window reached back into the previous
+    # function's `nonReentrant`, suppressing an unguarded call-then-write (a
+    # false negative on a Medium reentrancy rule).
+    src = (
+        "contract C {\n"
+        "    mapping(address=>uint) b;\n"
+        "    function g() external nonReentrant\n"
+        "    { msg.sender.call(\"\"); b[msg.sender] = 0; }\n"
+        "    function f() external\n"
+        "    { msg.sender.call(\"\"); b[msg.sender] = 0; }\n"
+        "}\n"
+    )
+    fired = scan_text(src, "adj.sol", "Solidity")
+    lines = sorted(f.line for f in fired if f.rule == "sol-call-out-no-guard")
+    assert lines == [5], lines
 
 
 def test_every_rule_maps_to_a_known_category():

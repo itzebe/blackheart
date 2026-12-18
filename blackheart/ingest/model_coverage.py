@@ -389,6 +389,37 @@ def _helper_named(name: str, functions) -> Optional[Any]:
     return None
 
 
+def _delegate_target(caller: str, tree: Mapping[str, ContractSurface]) -> str:
+    """The contract a proxy delegates to, by the slot it stores it in.
+
+    A proxy stores its implementation in a slot named for it
+    (``comptrollerImplementation`` -> ``Comptroller``). The stem, with the
+    ``pending``/``implementation``/``impl``/``address`` markers stripped, must
+    equal exactly one contract's name in the tree. No match, or several, returns
+    "" so the delegatecall stays a gap -- never a guessed target.
+    """
+    seen: set[str] = set()
+    stack = [caller]
+    while stack:
+        cur = stack.pop()
+        if cur in seen or cur not in tree:
+            continue
+        seen.add(cur)
+        surface = tree[cur]
+        for var in surface.state_vars:
+            stem = var.lower()
+            for token in ("pending", "implementation", "impl", "address"):
+                stem = stem.replace(token, "")
+            if not stem:
+                continue
+            matches = sorted(n for n in tree
+                             if n != caller and n.lower() == stem)
+            if len(matches) == 1:
+                return matches[0]
+        stack.extend(surface.bases)
+    return ""
+
+
 def _coverage_for_contract(
     contract: ContractSurface,
     report: Any,
@@ -511,7 +542,16 @@ def _coverage_for_contract(
             else:
                 modelled_statements = len(model.effects) + len(model.calls)
         elif reachable:
-            if not func.state_changing:
+            if getattr(func, "declaration_only", False):
+                # A body-less internal declaration is an abstract base's virtual
+                # override point: a concrete contract cannot carry one, so the
+                # base is never deployed and a concrete subclass's override is
+                # where the code runs. Not a gap in the base.
+                reachable = False
+                status, reason = UNREACHABLE, (
+                    "abstract virtual declaration with no body; a concrete "
+                    "subclass carries the implementation")
+            elif not func.state_changing:
                 status = MODELLED
                 reason = ("read-only internal helper: it cannot change state and "
                           "is not part of the state search")
@@ -545,6 +585,10 @@ def _coverage_for_contract(
         # the synthesizer resolved is the exception -- it runs at the call point.
         for callee in sorted(internal_targets.get(func.name, ())):
             callee_func = _helper_named(callee, contract.functions)
+            if callee_func is not None and getattr(callee_func, "declaration_only", False):
+                # A body-less callee is a virtual override point; the concrete
+                # subclass's own coverage checks the override.
+                continue
             if callee_func is None or not callee_func.externally_callable:
                 if callee in resolved_helpers:
                     continue
@@ -593,6 +637,8 @@ def _coverage_for_contract(
             callee_func = _helper_named(callee, contract.functions)
             if callee_func is None:
                 continue
+            if getattr(callee_func, "declaration_only", False):
+                continue
             edge_cov.append(CallEdgeCoverage(
                 caller=contract.name,
                 caller_op=func.name,
@@ -633,7 +679,15 @@ def _coverage_for_contract(
                     evidence=f"{contract.name}.{func.name} -> {call.receiver}.{call.op}",
                     kind="external",
                 )
-                if _is_native_transfer(call, tree, receivers):
+                if (getattr(call, "op", "") == "delegatecall"
+                        and _delegate_target(contract.name, tree)):
+                    target = _delegate_target(contract.name, tree)
+                    edge = replace(
+                        edge, status=MODELLED, kind="delegate-proxy",
+                        reason=(f"proxy delegatecall to {target} (in the tree): "
+                                "the forward is modelled and the target's code "
+                                "is covered by its own contract's ledger"))
+                elif _is_native_transfer(call, tree, receivers):
                     # ``payable(x).transfer(v)`` / ``x.send(v)`` to an address that
                     # holds no contract in the tree runs no code the model could
                     # miss: the value leaves the contract and the model moves it.
@@ -696,13 +750,26 @@ def _coverage_for_contract(
                                 if fb in names:
                                     callee_op = fb
                                     break
-                    edge = replace(
-                        edge, status=LINKED, kind="link", callee=linked_name,
-                        callee_op=callee_op,
-                        evidence=f"{contract.name}.{func.name} -> {linked_name}.{callee_op}",
-                        reason=("the receiver's declared type is this contract; the "
-                                "protocol composition models the call, a single-contract "
-                                "search does not"))
+                    if (linked_name == contract.name and callee_op in op_models
+                            and op_models[callee_op].modelled):
+                        # A receiver of the contract's own type runs this
+                        # contract's code -- on ``this`` or a child instance of
+                        # the same type -- and that operation is modelled, so the
+                        # call is covered without a composition.
+                        edge = replace(
+                            edge, status=MODELLED, kind="self-call", callee=linked_name,
+                            callee_op=callee_op,
+                            evidence=f"{contract.name}.{func.name} -> {linked_name}.{callee_op}",
+                            reason=("a self-typed call runs this contract's own "
+                                    "modelled operation (on this or a child instance)"))
+                    else:
+                        edge = replace(
+                            edge, status=LINKED, kind="link", callee=linked_name,
+                            callee_op=callee_op,
+                            evidence=f"{contract.name}.{func.name} -> {linked_name}.{callee_op}",
+                            reason=("the receiver's declared type is this contract; the "
+                                    "protocol composition models the call, a single-contract "
+                                    "search does not"))
                 edge_cov.append(edge)
 
         branches = len([e for e in (model.effects if model is not None else ())
@@ -1327,6 +1394,37 @@ def _local_declared_type(name: str, fn: Any,
     return typ if _bare_type(typ) in surfaces else ""
 
 
+def _caller_chosen_receiver(fns: list, receiver: str) -> bool:
+    """Whether ``receiver`` is one of the calling function's own parameters.
+
+    A parameter is supplied by the caller, so the caller decides what code runs
+    at that call. A cast around it (``IFlasher(receiver)``) is identity and
+    changes nothing. A value-typed parameter can never be a call receiver, so
+    the name match is enough: the parser only produces a receiver for an
+    address-like expression.
+    """
+    name = (receiver or "").strip()
+    cast = re.match(r"^[A-Za-z_$][\w$]*\s*\(\s*([A-Za-z_$][\w$]*)\s*\)$", name)
+    if cast:
+        name = cast.group(1)
+    if not name or not name.isidentifier():
+        return False
+    return any(name in _param_names(fn) for fn in fns)
+
+
+def _caller_functions(target: Any, op: str) -> list:
+    """The surface functions a call edge's ``caller_op`` names."""
+    surface = getattr(target, "contract", None)
+    if surface is None:
+        return []
+    return [fn for fn in getattr(surface, "functions", ()) if fn.name == op]
+
+
+def _param_names(fn: Any) -> set[str]:
+    """The parameter names of a surface function, from ``"address receiver"``."""
+    return {part.split()[-1] for part in (fn.params or ()) if part.split()}
+
+
 def _read_only_external(receiver: str, op: str,
                         caller_surface: Optional[ContractSurface],
                         surfaces: Mapping[str, ContractSurface],
@@ -1599,6 +1697,24 @@ def protocol_coverage(targets: dict[str, Any],
                 evidence=edge.evidence, kind="actor-callback",
             ))
             continue
+        if edge.status == EXTERNAL and _caller_chosen_receiver(
+                _caller_functions(targets.get(edge.caller), edge.caller_op),
+                edge.callee):
+            # The receiver is one of the calling function's own parameters, so
+            # the caller decides what code runs there. The executor models that
+            # as a bounded re-entry at the call point; the ledger must agree, or
+            # a caller-chosen hook reads as a permanent gap (the DVDF
+            # Unstoppable ``receiver.onFlashLoan``).
+            resolved.append(CallEdgeCoverage(
+                caller=edge.caller, caller_op=edge.caller_op,
+                callee=edge.callee, callee_op=edge.callee_op,
+                status=MODELLED, reachable=edge.reachable,
+                reason=("receiver is a caller-supplied parameter: the actor "
+                        "chooses the callee, modelled as a bounded callback "
+                        "(re-entry) at the call point"),
+                evidence=edge.evidence, kind="actor-callback",
+            ))
+            continue
         if edge.status in (EXTERNAL, LINKED):
             # ``Base(address(this)).pay()`` dispatches virtually on the caller
             # object, so the caller's own implementation runs. The composition
@@ -1702,6 +1818,41 @@ def protocol_coverage(targets: dict[str, Any],
             if caller_surface is not None:
                 fns = [f for f in caller_surface.functions
                        if f.name == item.get("caller_op")]
+            delegate_target = ""
+            if op == "delegatecall" and tree:
+                delegate_target = _delegate_target(caller, tree)
+            if delegate_target:
+                # The caller is a proxy whose implementation slot names a
+                # contract in the tree. The caller's own forward is modelled,
+                # and the target's code is covered by its own contract's
+                # coverage -- so the forward is not a gap in this contract's
+                # ledger. An unknown or ambiguous slot still falls through to
+                # the gap below.
+                resolved.append(CallEdgeCoverage(
+                    caller=caller, caller_op=str(item.get("caller_op", "")),
+                    callee=delegate_target, callee_op="*", status=MODELLED,
+                    reachable=True,
+                    reason=(f"proxy delegatecall to {delegate_target} (in the "
+                            "tree): the forward is modelled and the target's "
+                            "code is covered by its own contract's ledger"),
+                    evidence="callgraph unresolved (proxy to in-tree target)",
+                    kind="delegate-proxy"))
+                continue
+            if _caller_chosen_receiver(fns, receiver):
+                # The executor models exactly this: when the parameter holds the
+                # actor's address the call is a bounded re-entry at the call
+                # point, and the actor may run any operation it can afford. The
+                # branch where the parameter names a stranger is a path-level
+                # outcome, not a coverage gap -- so the two must agree.
+                resolved.append(CallEdgeCoverage(
+                    caller=caller, caller_op=str(item.get("caller_op", "")),
+                    callee=receiver, callee_op=op, status=MODELLED, reachable=True,
+                    reason=("receiver is a caller-supplied parameter: the actor "
+                            "chooses the callee, modelled as a bounded callback "
+                            "(re-entry) at the call point"),
+                    evidence="callgraph unresolved (actor-chosen receiver)",
+                    kind="actor-callback"))
+                continue
             if _read_only_external(receiver, op, caller_surface, surfaces, fns):
                 # A view function or public getter cannot change state, and the
                 # model already binds its return as a bounded opaque input, so the

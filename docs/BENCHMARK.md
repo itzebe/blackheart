@@ -4,12 +4,50 @@ A measured answer to the only question that matters about a bug hunter: **on cod
 it did not write, how often does it find the bug?**
 
 > **Which numbers are current.** `benchmarks/historical/results.json` on `HEAD`
-> is the measurement of record: **7 of 11 vulnerable cases reproduced (64%),
-> historical 2 of 5, training 5 of 6, 4 of 4 controls clean, 0 false positives.**
+> is the measurement of record: **8 of 11 vulnerable cases reproduced (73%),
+> historical 2 of 5, training 6 of 6, 4 of 4 controls clean, 0 false positives.**
 > Every dated section below is a snapshot of the build it names. Where a dated
 > snapshot disagrees with `results.json`, the snapshot is history, not a claim
-> about `HEAD`; the notes on `euler-2023-donation` and `dvdf-unstoppable` say
-> exactly how those two moved and why.
+> about `HEAD`; the notes on `euler-2023-donation`, `dvdf-unstoppable` and
+> `compound-2021-distribution` say exactly how those moved and why.
+
+## Re-measured (2026-12-18, caller-chosen receiver and directed beam)
+
+`python3 -m blackheart benchmark run`: **8 of 11 vulnerable (73%), historical
+2 of 5, training 6 of 6, 4 of 4 controls clean, 0 false positives.** Before the
+change it was 7 of 11 (64%), training 5 of 6. Three cases moved, and each move is
+the honest one for the reason it moved:
+
+- `dvdf-unstoppable` **`UNMODELLED` -> `HIT`** (`erc4626:nonzero-shares`, witness
+  `mint(100) -> approve(vault,100) -> deposit(100) -> withdraw(1 share,
+  receiver=vault)`). Two fixes: the coverage ledger classified
+  `IFlasher(receiver).onFlashLoan(...)` as an unresolved callee although the
+  receiver is one of the calling function's own parameters and the executor
+  already modelled it as a bounded re-entry (1 reachable gap, which made the
+  whole tree `UNMODELLED`); and with the model complete, the witness was past the
+  enumeration's budget (~250-symbol alphabet, depth 4), so the opt-in directed
+  beam reached it in 18,400 states.
+- `compound-2021-distribution` **`UNMODELLED` -> `BUDGET_EXHAUSTED`**. Its model
+  is now complete (0 unmodelled statements in the reachable surface, `Comptroller`
+  41 of 44 operations) and the search truncates at the 200,000-sequence budget
+  before depth 3. That is not a hit and the case's own note says why it cannot
+  become one: the pinned source is correct for the distribution
+  (`distributeSupplierComp` advances `compSupplierIndex` before crediting,
+  `Comp.transfer` reverts), so the 2021 incident was a deployed-state
+  (`compAccrued` migration) bug, not a source bug. What improved is what the tool
+  can *see*, and the miss is now named as a budget rather than a blind spot.
+- `cream-2021-reentrancy` stays `UNMODELLED` but its reachable gaps fell from 163
+  to 16, and the manifest records that the pinned `borrowFresh` records the debt
+  before `doTransferOut` and `borrowInternal` is `nonReentrant`, so the 2021
+  incident is not reproducible from that source either.
+
+The two historical hits are Euler 2023 and Rubixi 2016, both real third-party
+source. **This is also the measured reason the deployed rung is not reachable
+from this corpus:** a historical exploit's pinned commit is the *vulnerable*
+code, and the contract at its address is the *patched* runtime, so binding the
+two is `STALE_SOURCE` by construction. A `PAYABLE` determination needs a live,
+currently vulnerable, authorized deployment with verified source and a published
+policy -- a research input, not an engine.
 
 ## Re-measured (2026-12-15, source-model slice)
 

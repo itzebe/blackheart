@@ -173,3 +173,76 @@ def test_npm_absent_is_a_named_gap(tmp_path, monkeypatch):
     npm = [r for r in report.results if r.path == "node_modules"]
     assert npm and npm[0].status == "failed"
     assert "npm is not installed" in npm[0].detail
+
+
+# --- a vendored dependency's own pins -----------------------------------------
+# ``lib/v2-foundry`` imports ``../lib/openzeppelin-contracts-upgradeable/...``,
+# which lives in *its own* ``lib/``. A root-level fetch leaves it unresolved, so
+# the unresolved internal call stays a model gap for a reason that is data, not
+# modelling.
+
+def _dep_repo_at(path):
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "Ownable.sol").write_text(
+        "pragma solidity ^0.8.0;\ncontract Ownable { address private _owner; }\n")
+    _git(["init", "-q"], path)
+    _git(["add", "."], path)
+    _git(["commit", "-qm", "init"], path)
+    return path
+
+
+def _mid_repo(tmp_path, inner_url):
+    """A dependency that has its own ``.gitmodules`` -- the nested case."""
+    mid = tmp_path / "mid"
+    mid.mkdir()
+    (mid / "CrossChainCanonicalBase.sol").write_text(
+        "pragma solidity ^0.8.0;\nimport '../lib/inner/Ownable.sol';\n"
+        "contract Base is Ownable { function f() public {} }\n")
+    (mid / ".gitmodules").write_text(
+        f'[submodule "lib/inner"]\n\tpath = lib/inner\n\turl = {inner_url}\n')
+    _git(["init", "-q"], mid)
+    _git(["add", "."], mid)
+    _git(["commit", "-qm", "mid"], mid)
+    return mid
+
+
+@pytest.mark.skipif(not _GIT, reason="git is required to materialise a submodule")
+def test_a_vendored_dependencys_own_submodule_is_fetched(tmp_path):
+    inner = _dep_repo_at(tmp_path / "inner")
+    mid = _mid_repo(tmp_path, str(inner))
+    target = _target_with_submodule(tmp_path, str(mid))
+
+    report = fetch_dependencies(target, allow_local=True)
+
+    by_path = {r.path: r.status for r in report.results}
+    assert by_path["lib/dep"] == "fetched", by_path
+    assert by_path["lib/dep/lib/inner"] == "fetched", by_path
+    assert (target / "lib" / "dep" / "lib" / "inner" / "Ownable.sol").is_file()
+
+
+@pytest.mark.skipif(not _GIT, reason="git is required to materialise a submodule")
+def test_the_nested_level_is_bounded_by_max_depth(tmp_path):
+    inner = _dep_repo_at(tmp_path / "inner")
+    mid = _mid_repo(tmp_path, str(inner))
+    target = _target_with_submodule(tmp_path, str(mid))
+
+    report = fetch_dependencies(target, allow_local=True, max_depth=1)
+
+    by_path = {r.path: r.status for r in report.results}
+    assert by_path["lib/dep"] == "fetched", by_path
+    assert "lib/dep/lib/inner" not in by_path
+    assert not (target / "lib" / "dep" / "lib" / "inner").exists()
+
+
+@pytest.mark.skipif(not _GIT, reason="git is required to materialise a submodule")
+def test_a_nested_non_https_url_is_refused_too(tmp_path):
+    mid = _mid_repo(tmp_path, 'ext::sh -c "touch /tmp/blackheart_nested_pwned"')
+    target = _target_with_submodule(tmp_path, str(mid))
+
+    report = fetch_dependencies(target, allow_local=True)
+
+    by_path = {r.path: r.status for r in report.results}
+    assert by_path["lib/dep"] == "fetched", by_path
+    assert by_path["lib/dep/lib/inner"] == "refused", by_path
+    assert not (target / "lib" / "dep" / "lib" / "inner").exists()
+    assert not Path("/tmp/blackheart_nested_pwned").exists()

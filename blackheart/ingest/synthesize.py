@@ -1305,6 +1305,11 @@ _ASM_TRAILING_PARAM_RE = re.compile(
     r"^(?:let\s+)?(?P<target>[A-Za-z_]\w*)\s*:=\s*shr\s*\(\s*96\s*,\s*"
     r"calldataload\s*\(\s*sub\s*\(\s*calldatasize\s*\(\s*\)\s*,\s*\d+\s*\)\s*\)"
     r"\s*\)$", re.S)
+#: ``chainId := chainid()`` reads the EIP-155 chain id, a constant per chain. The
+#: model treats it as a bounded declared input (it cannot know which chain the
+#: target runs on) rather than guessing one, so a chain-id comparison is explored.
+_ASM_CHAINID_RE = re.compile(
+    r"^(?:let\s+)?(?P<target>[A-Za-z_]\w*)\s*:=\s*chainid\s*\(\s*\)$", re.S)
 #: ``origFreeMemPtr := mload(0x40)`` / ``mstore(0x40, origFreeMemPtr)`` save and
 #: restore the free-memory pointer. It is not contract state, so neither moves
 #: anything the invariant search reads.
@@ -2777,6 +2782,13 @@ def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
         match = _ASM_TRAILING_PARAM_RE.match(line)
         if match is not None:
             value = _opaque_assignment(match.group("target"), opaques, "address")
+            if value is None:
+                return False
+            pending.append(("assign", match.group("target"), None, value, True))
+            continue
+        match = _ASM_CHAINID_RE.match(line)
+        if match is not None:
+            value = _opaque_assignment(match.group("target"), opaques, "num")
             if value is None:
                 return False
             pending.append(("assign", match.group("target"), None, value, True))
@@ -5820,8 +5832,11 @@ def _rewrite_continue(chunk: str) -> Optional[str]:
     """``PRE if (COND) continue; POST`` -> ``PRE if (!(COND)) { POST }``.
 
     An unrolled iteration is a block, so ``continue`` means "stop this block".
-    Only the guard shape is rewritten; any other ``continue`` leaves the loop
-    unmodelled rather than silently dropping statements after it.
+    Only the guard shape is rewritten -- brace-less or braced, which is how
+    ``for (...) { if (bad) { continue; } ... }`` is written -- and any other
+    ``continue`` leaves the loop unmodelled rather than silently dropping the
+    statements after it. A ``continue`` inside a nested block belongs to that
+    block's own loop, so a chunk whose prefix opens a brace is refused.
     """
     text = chunk.strip()
     match = re.search(r"\bif\s*\(", text)
@@ -5836,11 +5851,16 @@ def _rewrite_continue(chunk: str) -> Optional[str]:
                     close = i
                     break
         if close > 0:
-            tail = re.match(r"\s*continue\s*;", text[close + 1:])
-            if tail is not None:
-                condition = text[match.end():close]
-                rest = text[close + 1 + tail.end():].strip()
-                head = text[:match.start()].strip()
+            head = text[:match.start()].strip()
+            after = text[close + 1:]
+            condition = text[match.end():close]
+            for pattern in (r"\s*\{\s*continue\s*;\s*\}", r"\s*continue\s*;"):
+                tail = re.match(pattern, after)
+                if tail is None or "{" in head or "}" in head:
+                    continue
+                rest = after[tail.end():].strip()
+                if re.match(r"else\b", rest):
+                    return None
                 body = f"if (!({condition})) {{ {rest} }}" if rest else ""
                 return " ".join(part for part in (head, body) if part)
     if re.search(r"\bcontinue\s*;", text):
@@ -6572,6 +6592,7 @@ class SynthesizedTarget(Target, PureState):
                  super_helpers: tuple[OpModel, ...] = (),
                  hooks: frozenset[str] = frozenset(),
                  no_effect: frozenset[str] = frozenset(),
+                 may_revert: frozenset[str] = frozenset(),
                  wrap: bool = False,
                  stale_rate: Optional[tuple[str, tuple, str]] = None,
                  share_issuance: Optional[tuple[str, tuple[str, ...]]] = None,
@@ -6598,6 +6619,9 @@ class SynthesizedTarget(Target, PureState):
         self._hooks = frozenset(hooks)
         #: Helpers proven to write none of this contract's state: a call is a no-op.
         self._no_effect = no_effect
+        #: No-effect helpers that can still abort the caller; a call to one is
+        #: executed, never skipped, because the abort is the guard.
+        self._may_revert = frozenset(may_revert)
         self._invariants = invariants
         self._owner_var = owner_var
         self._mappings = mappings
@@ -7131,10 +7155,20 @@ class SynthesizedTarget(Target, PureState):
             # applies when nothing is bound from the call: a
             # ``(address who,) = helper()`` must reach the opaque binding below,
             # or the local it names is never set and every effect using it fails.
+            # A helper that can abort the caller is never a no-op: its revert is
+            # the guard (``_checkOwner``, ``_onlyAdmin``), so it is executed.
             if (call.op in self._no_effect
+                    and call.op not in self._may_revert
                     and not call.assign_fallbacks
                     and call.assign_fallback is None):
                 return True
+            # A revert-capable helper the model cannot read fails the caller
+            # closed: skipping it would report an unguarded write as reachable.
+            if call.op in self._may_revert and (model is None or not model.modelled):
+                self.last_failure = (
+                    f"{call.op}: a helper that can revert is not modelled, so "
+                    "the guard it performs is unknown")
+                return False
             # An unmodelled helper with no state effects is a pure unknown:
             # its return values are bounded inputs, never assumed constants.
             if (model is None or (not model.effects and not model.calls)):
@@ -7174,7 +7208,11 @@ class SynthesizedTarget(Target, PureState):
         if "__reenter__" in params:
             bound["__reenter__"] = params["__reenter__"]
         frame: dict = {}
-        if model.effects or model.calls:
+        # A helper whose only content is a guard (``_checkOwner``,
+        # ``_onlyAdmin``) has no effects and no calls, but the guard is exactly
+        # what it does: skipping it here dropped the check every caller relied
+        # on, and an ordinary caller took the owner slot.
+        if model.effects or model.calls or model.guards:
             if not self.apply_ordered(state, model, actor, bound,
                                       on_call=on_call, on_view=on_view,
                                       _stack=stack, frame_out=frame):
@@ -9158,6 +9196,92 @@ def _make_ether_solvency(mapping: str, field: str = ""):
     return check
 
 
+#: Scalars that name a protocol-wide debt total, and the ledger fields that
+#: name one account's share of it. The pair is what a lending market asserts
+#: about itself: the total is the sum of the accounts, so a write to one that
+#: is not matched by the other is an accounting defect.
+DEBT_TOTAL_NAMES = frozenset({
+    "totaldebt", "totaldebts", "totaldebtamount", "totalborrows",
+    "totalborrowed", "totalborrowbalance", "totalprincipal", "totalowed",
+})
+DEBT_FIELD_NAMES = frozenset({
+    "debt", "debts", "debtamount", "debtbalance", "borrowamount", "borrowed",
+    "borrowbalance", "borrows", "principal", "amountowed",
+})
+
+
+def _debt_conservation_spec(models: tuple["OpModel", ...],
+                            scalars: tuple[str, ...],
+                            mappings: tuple[str, ...],
+                            ) -> tuple[Optional[InvariantSpec], str]:
+    """The protocol's debt total equals the sum of its accounts' debts.
+
+    Derived only when the model shows the two moving together: every operation
+    or helper that writes the total also writes the ledger field, and every one
+    that writes the ledger field also writes the total. A market that accrues
+    interest into the total alone (Compound's ``totalBorrows`` against a borrow
+    index) or reduces it against a global ratio (Alchemix's earmarked
+    redemption, which lowers ``totalDebt`` while the account keeps its debt)
+    does not claim the equality, and deriving it there would invent a
+    violation. When the pairing fails the reason is returned so the report
+    names the shape instead of staying silent.
+    """
+    totals = [name for name in scalars if name.lower() in DEBT_TOTAL_NAMES]
+    if not totals:
+        return None, ""
+    ledgers: dict[str, str] = {}
+    for model in models:
+        for effect in model.effects:
+            field = (effect.member or "").lower()
+            if (effect.target in mappings and field in DEBT_FIELD_NAMES
+                    and effect.kind in ("add", "sub", "assign", "push")):
+                ledgers.setdefault(effect.target, effect.member)
+    if not ledgers:
+        return None, ""
+
+    def writes_total(model: "OpModel", total: str) -> bool:
+        return any(effect.target == total
+                   and effect.kind in ("add", "sub", "assign")
+                   and not effect.local
+                   for effect in model.effects)
+
+    def writes_ledger(model: "OpModel", mapping: str, field: str) -> bool:
+        return any(effect.target == mapping and effect.member == field
+                   and effect.kind in ("add", "sub", "assign", "push")
+                   and not effect.local
+                   for effect in model.effects)
+
+    for total in sorted(totals):
+        for mapping, field in sorted(ledgers.items()):
+            paired = all(
+                writes_total(model, total) == writes_ledger(model, mapping, field)
+                for model in models)
+            if paired and any(writes_total(model, total) for model in models):
+                return InvariantSpec(
+                    f"debt-conservation:{total}",
+                    f"{total} equals sum({mapping}.{field})",
+                    _make_debt_conservation(total, mapping, field),
+                    severity_if_broken="high",
+                ), ""
+    total = sorted(totals)[0]
+    return None, (f"`{total}` is written by an operation that does not write the "
+                  "account ledger (or the reverse), so the model does not claim "
+                  "the total is the sum of the accounts")
+
+
+def _make_debt_conservation(total: str, mapping: str, field: str):
+    def check(state: dict) -> bool:
+        ledger = state.get(mapping) or {}
+        owed = 0
+        for entry in ledger.values():
+            if isinstance(entry, dict):
+                value = entry.get(field, 0)
+                if isinstance(value, int):
+                    owed += value
+        return int(state.get(total, 0) or 0) == owed
+    return check
+
+
 def _authorization_invariants(owner_var: str,
                               scalars: tuple[str, ...],
                               delegation: Optional[dict[str, int]] = None
@@ -10044,6 +10168,16 @@ def synthesize(contract: ContractSurface, *,
         if f.mutability == "pure"
         or (not _body_writes_state(f.body, by_name)
             and not re.search(r"\brevert\b", _strip_comments(f.body))))
+    #: A helper that can abort the caller even though it writes nothing: a
+    #: ``require``/``assert``/``revert``/``throw`` outside a comment. Skipping
+    #: such a call as "no effect" erases the guard it performs -- Alchemix's
+    #: ``modifier onlyAdmin { _onlyAdmin(); }`` delegates the check to a
+    #: ``view`` helper, so the unguarded reading let an ordinary caller take the
+    #: admin slot. A call to one is executed (or, when it cannot be modelled,
+    #: fails the caller closed), never treated as a no-op.
+    may_revert = frozenset(
+        f.name for f in helper_funcs
+        if re.search(r"\b(require|assert|revert|throw)\b", _strip_comments(f.body)))
     # An overloaded helper is modelled under a signature-suffixed name, while the
     # call site writes the bare name (``newRawColl = _scaleUp(a, b)``). If every
     # overload is effect-free the bare name is effect-free too -- whichever one
@@ -10060,6 +10194,9 @@ def synthesize(contract: ContractSurface, *,
     bare_effect_free = frozenset(
         name for name, group in overloads_by_name.items()
         if len(group) > 1 and all(func.name in no_effect for func in group))
+    may_revert = may_revert | frozenset(
+        name for name, group in overloads_by_name.items()
+        if len(group) > 1 and any(func.name in may_revert for func in group))
     for name, group in overloads_by_name.items():
         if name not in callee_params and group[0].name in callee_params:
             # A named-argument call to an overloaded helper is read in the first
@@ -10237,6 +10374,10 @@ def synthesize(contract: ContractSurface, *,
     cached_refusals: list[str] = []
     invariants.extend(_cached_total_specs(
         tuple(models) + tuple(helpers), seeded_preview, cached_refusals))
+    debt_spec, debt_note = _debt_conservation_spec(
+        tuple(models) + tuple(helpers), scalars, mappings)
+    if debt_spec is not None:
+        invariants.append(debt_spec)
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
@@ -10247,6 +10388,7 @@ def synthesize(contract: ContractSurface, *,
                                super_helpers=tuple(super_models),
                                hooks=hooks,
                                no_effect=no_effect,
+                               may_revert=may_revert,
                                wrap=wrap, stale_rate=stale,
                                share_issuance=issuance,
                                share_price=share_price,
@@ -10296,6 +10438,8 @@ def synthesize(contract: ContractSurface, *,
         notes.append(issuance_note)
     if accounting_note:
         notes.append(accounting_note)
+    if debt_note:
+        notes.append(debt_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")

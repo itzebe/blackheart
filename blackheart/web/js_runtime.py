@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -66,6 +67,21 @@ def ensure_browser(*, install: bool = False) -> tuple[bool, str]:
     return True, "playwright installed"
 
 
+def _chromium_command(chromium: str, url: str, profile: str) -> list[str]:
+    """The headless command, with the flags a container needs to finish.
+
+    ``--disable-dev-shm-usage`` keeps Chromium off a small ``/dev/shm`` (the
+    default on a CI runner, where the browser otherwise hangs until the timeout),
+    and a private ``--user-data-dir`` avoids the profile lock and first-run setup
+    that a shared or absent profile triggers.
+    """
+    return [chromium, "--headless", "--disable-gpu", "--no-sandbox",
+            "--disable-dev-shm-usage", "--no-first-run",
+            "--no-default-browser-check", "--disable-background-networking",
+            f"--user-data-dir={profile}",
+            "--virtual-time-budget=5000", "--dump-dom", url]
+
+
 def _same_origin(endpoints: list[str], url: str, same_origin_only: bool) -> list[str]:
     if not same_origin_only:
         return sorted(set(endpoints))
@@ -114,19 +130,28 @@ def capture_js_endpoints(url: str, *, timeout: float = 20.0,
         except Exception as exc:  # noqa: BLE001
             return JsCapture(url, [], False, f"playwright run failed: {type(exc).__name__}: {exc}")
     if chromium is not None:
-        try:
-            out = subprocess.run(
-                [chromium, "--headless", "--disable-gpu", "--no-sandbox",
-                 "--virtual-time-budget=5000", "--dump-dom", url],
-                capture_output=True, timeout=timeout, check=False,
-            )
-            from .crawl import js_endpoints
+        failure = ""
+        # A browser launch is an external process and its startup failure is
+        # transient (a profile lock, a slow first paint); one retry separates that
+        # from a browser that cannot capture at all.
+        for _attempt in range(2):
+            try:
+                with tempfile.TemporaryDirectory(prefix="blackheart-chromium-") as profile:
+                    out = subprocess.run(
+                        _chromium_command(chromium, url, profile),
+                        capture_output=True, timeout=timeout + 10, check=False,
+                    )
+                text = out.stdout.decode("utf-8", "replace")
+                if not text.strip():
+                    failure = "chromium produced no output"
+                    continue
+                from .crawl import js_endpoints
 
-            text = out.stdout.decode("utf-8", "replace")
-            endpoints = _same_origin(js_endpoints(text), url, same_origin_only)
-            return JsCapture(url, endpoints, True,
-                             f"chromium --dump-dom captured {len(endpoints)} endpoint(s)")
-        except Exception as exc:  # noqa: BLE001
-            return JsCapture(url, [], False, f"chromium dump failed: {type(exc).__name__}: {exc}")
+                endpoints = _same_origin(js_endpoints(text), url, same_origin_only)
+                return JsCapture(url, endpoints, True,
+                                 f"chromium --dump-dom captured {len(endpoints)} endpoint(s)")
+            except Exception as exc:  # noqa: BLE001
+                failure = f"{type(exc).__name__}: {exc}"
+        return JsCapture(url, [], False, f"chromium dump failed: {failure}")
     _available, detail = ensure_browser()
     return JsCapture(url, [], False, f"no browser: {detail}")

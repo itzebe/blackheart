@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 56
+    assert len(targets) == 58
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -333,6 +333,12 @@ def test_packaged_registry_is_complete_and_independent():
     assert len({t.slug for t in targets}) == len(targets)
     # The mission's participation restrictions are enforced by default.
     assert [t.slug for t in targets if t.submission_permitted] == []
+    google = next(t for t in targets if t.slug == "google-oss-vrp")
+    assert google.program_status == "ACTIVE"  # verified from the official rules page
+    assert google.eligibility.ai_agent_allowed == "true"
+    # Operator gates are decisions and stay false, so it is research-only.
+    assert google.research_only
+    assert any("2026-10-01" in r for r in google.restrictions)
     ticko = next(t for t in targets if t.slug == "ticko")
     assert ticko.program_status == "TESTNET_ONLY"
     assert any("Testnet only" in r for r in ticko.restrictions)
@@ -377,6 +383,19 @@ def test_packaged_registry_is_complete_and_independent():
     algonexus = next(t for t in targets if t.slug == "algonexus")
     assert algonexus.program_status == "NO_PUBLIC_PROGRAM_FOUND"
     assert algonexus.policy_urls == () and algonexus.research_only
+    # A black-box SaaS program keeps its verified scope, its payout facts and
+    # the automation ban that makes it research-only for this tool.
+    cake = next(t for t in targets if t.slug == "cake")
+    assert cake.program_status == "ACTIVE"
+    assert cake.eligibility.kyc_required == "false"
+    assert any("SWIFT" in n for n in cake.eligibility.notes)
+    assert any("automated scanning" in r for r in cake.restrictions)
+    assert any("app.clockify.me" in r for r in cake.restrictions)
+    # The in-scope extension's public source is tracked so a change to it is
+    # detected read-only; the automation ban still keeps the target research-only.
+    assert [r.repo for r in cake.repos] == ["clockify/browser-extension"]
+    assert "source review only" in cake.repos[0].role
+    assert cake.research_only
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):

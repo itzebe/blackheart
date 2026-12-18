@@ -817,6 +817,30 @@ def test_a_read_only_external_call_is_a_read_not_a_state_gap():
     assert ("transfer", UNMODELLED) in status, status
 
 
+def test_a_delegatecall_with_no_tree_stays_a_gap_instead_of_raising():
+    """``tree`` is optional, so a delegatecall edge must not read ``None``.
+
+    ``protocol_coverage`` is also called for a single contract, with no tree to
+    resolve the implementation slot against. Treating the absent tree as a
+    mapping raised ``TypeError`` and took the whole ledger down; the edge has to
+    stay an honest gap instead.
+    """
+    from types import SimpleNamespace
+
+    surfaces = {s.name: s for s in scan_source(_READ_ONLY_CALLER, "Probe.sol")}
+    targets = {}
+    for name, surface in surfaces.items():
+        target, _ = synthesize(surface, registry=surfaces, constants=surfaces)
+        targets[name] = target
+    graph = SimpleNamespace(unresolved=[
+        {"caller": "Caller", "caller_op": "probe", "receiver": "impl",
+         "callee_op": "delegatecall", "reason": "receiver cannot be resolved"},
+    ])
+    cov = protocol_coverage(targets, (), graph)
+    status = {(e.callee_op, e.status) for e in cov.call_edges if e.caller == "Caller"}
+    assert ("delegatecall", UNMODELLED) in status, status
+
+
 _LOCAL_READ_CALLER = """
 pragma solidity ^0.8.0;
 interface IToken {
@@ -988,3 +1012,125 @@ contract Payer {
     assert native, cov["call_edges"]
     assert not any(e["status"] == "LINKED" and e["caller_op"] == "pay"
                    for e in cov["call_edges"]), cov["call_edges"]
+
+
+_SELF_CALL = """
+pragma solidity ^0.8.0;
+contract Node {
+    Node public child;
+    uint256 public hits;
+    function ping() external { hits += 1; }
+    function poke() external { child.ping(); }
+}
+"""
+
+
+def test_a_self_typed_call_to_a_modelled_op_is_modelled():
+    """A call on a receiver of the contract's own type runs this contract's
+    modelled code (on ``this`` or a child instance of the same type), so it is
+    covered -- not a LINKED gap the composition must resolve."""
+    from types import SimpleNamespace
+
+    surfaces = {s.name: s for s in scan_source(_SELF_CALL, "Node.sol")}
+    targets = {}
+    for name, surface in surfaces.items():
+        target, _ = synthesize(surface, registry=surfaces, constants=surfaces)
+        targets[name] = target
+    cov = protocol_coverage(targets, (), SimpleNamespace(unresolved=[]), tree=surfaces)
+    status = {(e.caller_op, e.callee_op, e.status)
+              for e in cov.call_edges if e.caller == "Node"}
+    assert ("poke", "ping", MODELLED) in status, status
+
+
+_VIRTUAL_BASE = """
+pragma solidity ^0.8.0;
+abstract contract Base {
+    function _hook() internal virtual;
+    function act() external { _hook(); }
+}
+contract Impl is Base {
+    uint256 public x;
+    function _hook() internal override { x += 1; }
+}
+"""
+
+
+def test_an_abstract_base_virtual_declaration_is_not_a_gap():
+    """``Base.act`` calls a body-less ``virtual internal`` -- an abstract base's
+    override point. A concrete contract cannot carry one, so the base is never
+    deployed and that call is not a gap; the subclass override is where it runs."""
+    surfaces = {s.name: s for s in scan_source(_VIRTUAL_BASE, "Base.sol")}
+    base = surfaces["Base"]
+    target, report = synthesize(base, registry=surfaces)
+    cov = coverage_for_contract(base, report, target, tree=surfaces)
+    bad = {(f.name, f.status, f.reason) for f in cov.functions if f.status == UNMODELLED}
+    assert not bad, bad
+
+
+def test_a_proxy_delegatecall_to_an_in_tree_target_is_not_a_gap():
+    """A proxy's ``delegatecall`` to the implementation it names is MODELLED in
+    the proxy's own ledger: the proxy's forward is modelled, and the target's
+    code is covered by its own contract's ledger. An unknown slot stays a gap."""
+    from blackheart.ingest.model_coverage import _delegate_target
+    from blackheart.ingest.solidity import ContractSurface
+
+    def surface(name, state_vars=(), bases=()):
+        return ContractSurface(name=name, kind="contract", path=f"{name}.sol",
+                               line=1, state_vars=tuple(state_vars),
+                               bases=tuple(bases))
+
+    tree = {
+        "Unitroller": surface("Unitroller", bases=("Storage",)),
+        "Storage": surface("Storage", state_vars=(
+            "admin", "comptrollerImplementation")),
+        "Comptroller": surface("Comptroller"),
+        "UnknownProxy": surface("UnknownProxy", state_vars=("impl",)),
+    }
+    assert _delegate_target("Unitroller", tree) == "Comptroller"
+    # ``impl`` names no contract in the tree -> the delegatecall stays a gap.
+    assert _delegate_target("UnknownProxy", tree) == ""
+
+
+def test_a_call_to_a_caller_supplied_receiver_is_a_bounded_callback():
+    """``hook.onPing()`` where ``hook`` is a parameter: the actor chooses the callee.
+
+    The executor already models this (a re-entry at the call point), so the
+    ledger must agree instead of reporting the edge as an unresolved callee --
+    which is what turned the DVDF Unstoppable composition into a permanent
+    INCOMPLETE.
+    """
+    source = """
+    interface IHook { function onPing() external; }
+    contract Pool {
+        uint256 public total;
+        function ping(IHook hook) external {
+            hook.onPing();
+            total += 1;
+        }
+    }
+    """
+    surfaces = {c.name: c for c in scan_source(source)}
+    protocol, _report = build_protocol(surfaces, name="protocol")
+    edges = [edge for edge in protocol.model_coverage["call_edges"]
+             if edge["callee_op"] == "onPing"]
+    assert edges, protocol.model_coverage["call_edges"]
+    assert all(edge["status"] == MODELLED for edge in edges), edges
+    assert all(edge["kind"] == "actor-callback" for edge in edges), edges
+
+
+def test_a_call_to_an_unknown_state_variable_stays_a_gap():
+    """Only a *parameter* is the caller's choice; a state variable is not."""
+    source = """
+    interface ITarget { function run() external; }
+    contract Router {
+        address public target;
+        function go() external { ITarget(target).run(); }
+    }
+    """
+    surfaces = {c.name: c for c in scan_source(source)}
+    protocol, _report = build_protocol(surfaces, name="protocol")
+    edges = [edge for edge in protocol.model_coverage["call_edges"]
+             if edge["callee_op"] == "run"]
+    assert edges, protocol.model_coverage["call_edges"]
+    assert all(edge["status"] != MODELLED for edge in edges), edges
+    assert all(edge["kind"] == "external" for edge in edges), edges

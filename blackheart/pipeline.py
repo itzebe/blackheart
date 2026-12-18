@@ -2151,6 +2151,7 @@ def _portfolio_fallback(target, config, identity, cert):
         # truncation is the honest bound, and the result stays INCOMPLETE.
         return None
     from .assurance import PortfolioConfig, run_portfolio
+    from .assurance.portfolio import DIRECTED, STRATEGIES
     from .toolchain.enforce import self_test_authority
 
     depth = max(config.max_depth, 4)
@@ -2163,6 +2164,10 @@ def _portfolio_fallback(target, config, identity, cert):
         adaptive_depth=depth,
         guided_depth=depth + 1,
         price_findings=False,
+        # The enumeration stopped at its sequence budget, so the one strategy
+        # that spends a beam on attack-shaped paths gets its chance here.
+        strategies=STRATEGIES + (DIRECTED,),
+        directed_depth=depth,
     )
     try:
         if config.compatibility is not None:

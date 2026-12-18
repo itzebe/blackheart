@@ -256,3 +256,37 @@ def test_an_effect_free_helper_is_a_value_not_a_refused_caller():
     assert "scale" in report.modelled_ops
     coverage = coverage_for_contract(contract, report, target, tree={contract.name: contract})
     assert not [g for g in coverage.gaps if g.get("function") == "scale"], coverage.gaps
+
+
+def _fn(status, reason):
+    from types import SimpleNamespace
+    return SimpleNamespace(status=status, reason=reason)
+
+
+def test_a_benign_interface_declaration_is_not_an_unmodelled_operation():
+    """An interface declaration has no body; it is not a model gap."""
+    from blackheart.ingest.model_gap import profile_gaps
+
+    p = profile_gaps([], functions=[
+        _fn("MODELLED", ""),
+        _fn("UNMODELLED", "interface declaration has no body; no implementation"),
+    ])
+    assert p.unmodelled_functions == 0
+    assert p.verdict_line() == "no unmodelled statement in the reachable surface"
+
+
+def test_a_real_unmodelled_operation_is_named_not_hidden():
+    """No rejected statement, but a reachable operation the model cannot cover:
+    the profiler names it rather than reading as a clean surface."""
+    from blackheart.ingest.model_gap import profile_gaps
+
+    p = profile_gaps([], functions=[
+        _fn("MODELLED", ""),
+        _fn("UNMODELLED",
+            "calls internal function 'doTransferOut', which is not an operation"),
+    ])
+    assert p.unmodelled_functions == 1
+    line = p.verdict_line()
+    assert "1 operation(s) are unmodelled" in line
+    assert "doTransferOut" in line
+    assert "clean statement surface is not a complete model" in line

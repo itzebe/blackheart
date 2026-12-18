@@ -6636,11 +6636,16 @@ def cmd_manipulation(args: argparse.Namespace) -> int:
 
     action = getattr(args, "manip_cmd", "catalog")
     if action == "model":
-        from .manipulation.model import run_model
+        from .manipulation.model import parse_declared, run_model
 
         try:
+            declared = parse_declared(getattr(args, "param", None))
+        except ValueError as exc:
+            print(f"bad --param: {exc}", file=sys.stderr)
+            return 2
+        try:
             result = run_model(args.source, args.contract, args.control_source,
-                               args.control_contract)
+                               args.control_contract, declared)
         except FileNotFoundError as exc:
             print(f"source not found: {exc}", file=sys.stderr)
             return 2
@@ -6651,6 +6656,12 @@ def cmd_manipulation(args: argparse.Namespace) -> int:
             print(f"target: {target.target.contract} ({target.target.protocol_class}) "
                   f"{target.target.path}")
             print(f"primitive: {target.primitive}")
+            declared_params = [p for p in target.target.parameters
+                               if p.source.startswith("declared:")]
+            if declared_params:
+                print("declared by the operator (not read from the source or the "
+                      "chain): "
+                      + ", ".join(f"{p.name}={p.value}" for p in declared_params))
             print(f"target status: {target.status}  {target.detail}")
             if result.control:
                 control = result.control
@@ -12685,6 +12696,10 @@ def build_parser() -> argparse.ArgumentParser:
     mmodel.add_argument("--control-source", help="the guarded twin to run the same primitive against")
     mmodel.add_argument("--control-contract",
                         help="the contract in the control source (defaults to the target's)")
+    mmodel.add_argument("--param", action="append", metavar="NAME=VALUE",
+                        help="declare a parameter the source does not state, e.g. a "
+                             "pool's live reserves (repeatable; the value is labelled "
+                             "declared, never presented as read from the source)")
     mmodel.add_argument("--json", action="store_true")
     mmodel.set_defaults(func=cmd_manipulation)
 

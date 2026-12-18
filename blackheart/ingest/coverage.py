@@ -36,6 +36,19 @@ class CoverageError(RuntimeError):
         self.coverage = coverage
 
 
+def has_rule_pack(language: str) -> bool:
+    """True when the in-engine scanner ships a rule pack for this language.
+
+    Imported here rather than at module level: ``blackheart.scan`` reads
+    ``ingest.flags``, and ``ingest/__init__`` imports this module, so a
+    top-level import would close the cycle.
+    """
+    from ..scan.packs import RULES
+
+    canonical = languages.canonical(language) or language
+    return bool(RULES.get(canonical))
+
+
 def modelled_languages(path: str | Path) -> tuple[str, ...]:
     """Detected production languages the engine can model without a surface scanner.
 
@@ -109,8 +122,9 @@ class LanguageCoverage:
             lines.append(f"- {reason}")
         lines.append(
             "A scan that did not open the language carrying production code is not "
-            "a clean result. Add a scanner for it, or pass --allow-unscanned LANG "
-            "to record an explicit, partial exception."
+            "a clean result. Run `blackheart scan PATH` for leads where a rule pack "
+            "exists, add a model, or pass --allow-unscanned LANG to record an "
+            "explicit, partial exception."
         )
         return "\n".join(lines)
 
@@ -175,6 +189,12 @@ def assess_coverage(
                 f"{language}: {count} production file(s); a model exists "
                 f"({'/'.join(languages.models_for(language))}) but not behind the "
                 f"source seam -- run `{languages.model_via(language)}`"
+            )
+        elif has_rule_pack(language):
+            reasons.append(
+                f"{language}: {count} production file(s); no model exists for this "
+                f"language, only the in-engine rule pack -- `blackheart scan PATH` "
+                f"produces leads, and a lead is never a finding"
             )
         else:
             reasons.append(

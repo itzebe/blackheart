@@ -198,14 +198,43 @@ def _guard_kind(text: str, state_vars: set[str]) -> "str | None":
     return None
 
 
+#: How many internal helper hops a guard may live behind. ``onlyAdmin`` ->
+#: ``_onlyAdmin()`` -> ``require(msg.sender == admin)`` is the ordinary shape of
+#: every OpenZeppelin-style modifier, and reading only the modifier body made
+#: that guard invisible -- which turned the guarded writer of a proxy's
+#: ``pendingAdmin`` into a reported sibling of the unguarded one.
+_MAX_GUARD_HOPS = 2
+
+_INTERNAL_CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+
+
+def _helper_text(contract: ContractSurface, text: str, depth: int = 0) -> str:
+    """``text`` plus the bodies of the internal helpers it calls, bounded."""
+    if depth >= _MAX_GUARD_HOPS:
+        return text
+    bodies = {f.name: (f.body or "") for f in contract.functions}
+    extra: list[str] = []
+    for name in set(_INTERNAL_CALL_RE.findall(text)):
+        body = bodies.get(name)
+        if body and body not in text:
+            extra.append(_helper_text(contract, body, depth + 1))
+    return " ".join([text, *extra]) if extra else text
+
+
 def guard_kind(func: FunctionSurface, contract: ContractSurface) -> "str | None":
-    """The strongest recognised access-control guard on ``func`` (modifiers first)."""
+    """The strongest recognised access-control guard on ``func`` (modifiers first).
+
+    A modifier whose body only calls a guard-only helper (``onlyAdmin`` ->
+    ``_onlyAdmin()``) is resolved through that helper, because the guard is one
+    hop away from the modifier, not absent.
+    """
     state_vars = set(contract.state_vars)
     for mod in func.modifiers:
-        kind = _guard_kind(_modifier_body(contract, mod), state_vars)
+        kind = _guard_kind(_helper_text(contract, _modifier_body(contract, mod)),
+                           state_vars)
         if kind:
             return kind
-    return _guard_kind(func.body or "", state_vars)
+    return _guard_kind(_helper_text(contract, func.body or ""), state_vars)
 
 
 def written_slots(func: FunctionSurface, contract: ContractSurface) -> set[str]:

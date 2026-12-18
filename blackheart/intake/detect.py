@@ -41,7 +41,7 @@ PRODUCTION: frozenset[str] = frozenset({
 #: set is a named gap, never "clean".
 SCANNED: frozenset[str] = frozenset({
     "solidity", "vyper", "rust", "go", "python", "javascript", "typescript",
-    "java", "php",
+    "java", "php", "csharp", "c", "cpp",
 })
 
 

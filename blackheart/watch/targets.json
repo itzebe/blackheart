@@ -760,7 +760,7 @@
         "signature"
       ],
       "value_class": "high",
-      "notes": "Policy verified 2026-12-13 (docs.across.to). Read-only pass on across-protocol/contracts @ de7476c. After the model fixes (multi-line bases, struct-typed inputs, parenthesised ternaries, struct-literal side effects) SpokePool coverage is 40/56 reachable functions (was 29/56) and the whole fill path is modelled and searched: fillRelay, fillRelayWithUpdatedDeposit, executeSlowRelayLeaf, deposit, fillV3Relay, claimRelayerRefund, speedUpV3Deposit. No witness; the pipeline reports INCOMPLETE MODEL COVERAGE, never clean. Remaining SpokePool gaps are admin-only entry points, multicall/tryMulticall (delegatecall), and the V5 abi.decode paths. HubPool stays 23/42 because executeRootBundle delegatecalls into an admin-set adapter, which the model refuses to simulate by design.\n\n2026-12-15 (source audit, candidate UNCONFIRMED): in contracts/periphery/mintburn/HyperCoreFlowExecutor.sol the signed quote field maxBpsToSponsor is enforced in _executeSimpleTransferFlow (l.516) and _fallbackHyperEVMFlow (l.910) but IGNORED in the swap path (_initiateSwapFlow l.630 / _calcAllowableAmtsSwapFlow l.1078 / _calcSwapFlowSendAmounts l.1113): isSponsored = maxBpsToSponsor > 0, and min=max=full feeless amount, so a 1% cap sponsors up to 100% of the shortfall, withdrawn from the donation box in finalizeSwapFlows (l.774). A maxBpsToSponsor=0 quote still draws up to maxUserSlippageBps from the donation box. Partial caps are real (tests use 100/250/500 bps). Exploit: a HyperCore trader fills the bot's resting limit order at its worst price (suggestedDiscountBps+feePpm), and the donation box reimburses the same discount again — protocol pays twice, repeatable, Medium. limitOrderOut is bot-supplied (trusted) and the rate is admin-bounded, so this is a contract inconsistency, not a proven drain; fix = thread maxBpsToSponsor into the swap-path amount calculation. Artifact: research/private/across-2026-12-15/FINDING_sponsorship_cap.md\n\nPoC (local, no funds): test/evm/foundry/local/SponsorshipCapPoC.t.sol PASSES — signed 1% cap -> swap path asks the donation box for 10x the cap (100e8 vs 10e8); maxBpsToSponsor=0 quote still asks 95e8. Artifact + test + output in research/private/across-2026-12-15/.\n\nEnd-to-end PoC (local, no funds): SponsorshipCapE2E.t.sol PASSES on the repo's HyperCore simulator — executeFlow (swap path) -> finalizeSwapFlows(10% shortfall) withdraws 100e8 of the final token from the donation box for a 1% (10e8) signed cap. Artifact + test + output in research/private/across-2026-12-15/.\n\nSubmission prepared 2026-12-15 (not sent): official policy captured (docs.across.to/introduction/bug-bounty, sha256 b80d4939...), known-issue screen NOVEL, deployment bound (HyperCoreFlowExecutor 0x4276... on HyperEVM chain 999 is byte-identical to commit 00eaf9a outside its immutables), independent review CONFIRM (groq/openai/gpt-oss-120b); bounty gate = A_SUBMISSION_READY / PAYABLE. Artifacts in research/private/across-2026-12-15/.\n\nRETRACTED 2026-12-15: the maxBpsToSponsor swap-path finding was DISPROVEN. The cap is enforced at initiation: estSlippagePpm (limit price deviation from 1:1 + extra fees) must be <= maxBpsToSponsor, else the flow falls back to a simple transfer (HyperCoreFlowExecutor.sol l.686-708). The limit order sits at spot*(1-discount-fee), so the worst fill leaves a shortfall <= the cap (1e8 spent against a 10e8 cap at 10 bps discount; a 1 bp cap never initialises a swap). The earlier '10x' PoC fed finalizeSwapFlows an impossible 90% fill. Gate: D_INVALID_OR_DISPROVEN. See research/private/across-2026-12-15/DISPROOF_sponsorship_cap.md.\n\nNEW FINDING 2026-12-15 (A_SUBMISSION_READY / PAYABLE, High): counterfactual deposit clones can be drained. CounterfactualDeposit.execute verifies the merkle proof and delegatecalls the implementation with no used-leaf check (deployed dispatcher 0x116e1f29...27C7 has 1 DELEGATECALL and 0 SSTORE/SLOAD), and CounterfactualDepositCCTP pays dp.executionFee from the clone's balance while the submitter chooses sd.amount. A submitter executes the same leaf repeatedly with a fresh signed quote for a small amount, taking the fee each time (PoC: 1000 USDC clone -> 900 USDC to the attacker, 90 USDC bridged). Deployed: v3 dispatcher 0x116e1f29...27C7 + CCTP impl 0xA45F9f1c...944b (srcPeriphery 0xc611D7c3...3555), v4 dispatcher 0xD4FdB093...71E2 + impl 0x26cc007E...10cD, chain 999. Source 00eaf9a byte-identical after immutables; independent review CONFIRM (groq/gpt-oss-120b); known-issue screen NOVEL. Artifacts: research/private/across-counterfactual-2026-12-15/. Fix: require amount == clone balance and/or a used-leaf flag.\n\nSUBMITTED 2026-12-15 to bugs@across.to (single evidence pack EVIDENCE_PACK_counterfactual_fee_drain.pdf, 9 pages). Gate A_SUBMISSION_READY/PAYABLE/High re-run from the record alone (known_issue_check NOVEL persisted); scoreboard event SUBMITTED recorded and the outcome ledger verifies (1 event, chain ok). Awaiting triage; retest on any fix; record ACCEPTED/PAID/REJECTED when known."
+      "notes": "Policy verified 2026-12-13 (docs.across.to). Read-only pass on across-protocol/contracts @ de7476c. After the model fixes (multi-line bases, struct-typed inputs, parenthesised ternaries, struct-literal side effects) SpokePool coverage is 40/56 reachable functions (was 29/56) and the whole fill path is modelled and searched: fillRelay, fillRelayWithUpdatedDeposit, executeSlowRelayLeaf, deposit, fillV3Relay, claimRelayerRefund, speedUpV3Deposit. No witness; the pipeline reports INCOMPLETE MODEL COVERAGE, never clean. Remaining SpokePool gaps are admin-only entry points, multicall/tryMulticall (delegatecall), and the V5 abi.decode paths. HubPool stays 23/42 because executeRootBundle delegatecalls into an admin-set adapter, which the model refuses to simulate by design.\n\n2026-12-15 (source audit, candidate UNCONFIRMED): in contracts/periphery/mintburn/HyperCoreFlowExecutor.sol the signed quote field maxBpsToSponsor is enforced in _executeSimpleTransferFlow (l.516) and _fallbackHyperEVMFlow (l.910) but IGNORED in the swap path (_initiateSwapFlow l.630 / _calcAllowableAmtsSwapFlow l.1078 / _calcSwapFlowSendAmounts l.1113): isSponsored = maxBpsToSponsor > 0, and min=max=full feeless amount, so a 1% cap sponsors up to 100% of the shortfall, withdrawn from the donation box in finalizeSwapFlows (l.774). A maxBpsToSponsor=0 quote still draws up to maxUserSlippageBps from the donation box. Partial caps are real (tests use 100/250/500 bps). Exploit: a HyperCore trader fills the bot's resting limit order at its worst price (suggestedDiscountBps+feePpm), and the donation box reimburses the same discount again \u2014 protocol pays twice, repeatable, Medium. limitOrderOut is bot-supplied (trusted) and the rate is admin-bounded, so this is a contract inconsistency, not a proven drain; fix = thread maxBpsToSponsor into the swap-path amount calculation. Artifact: research/private/across-2026-12-15/FINDING_sponsorship_cap.md\n\nPoC (local, no funds): test/evm/foundry/local/SponsorshipCapPoC.t.sol PASSES \u2014 signed 1% cap -> swap path asks the donation box for 10x the cap (100e8 vs 10e8); maxBpsToSponsor=0 quote still asks 95e8. Artifact + test + output in research/private/across-2026-12-15/.\n\nEnd-to-end PoC (local, no funds): SponsorshipCapE2E.t.sol PASSES on the repo's HyperCore simulator \u2014 executeFlow (swap path) -> finalizeSwapFlows(10% shortfall) withdraws 100e8 of the final token from the donation box for a 1% (10e8) signed cap. Artifact + test + output in research/private/across-2026-12-15/.\n\nSubmission prepared 2026-12-15 (not sent): official policy captured (docs.across.to/introduction/bug-bounty, sha256 b80d4939...), known-issue screen NOVEL, deployment bound (HyperCoreFlowExecutor 0x4276... on HyperEVM chain 999 is byte-identical to commit 00eaf9a outside its immutables), independent review CONFIRM (groq/openai/gpt-oss-120b); bounty gate = A_SUBMISSION_READY / PAYABLE. Artifacts in research/private/across-2026-12-15/.\n\nRETRACTED 2026-12-15: the maxBpsToSponsor swap-path finding was DISPROVEN. The cap is enforced at initiation: estSlippagePpm (limit price deviation from 1:1 + extra fees) must be <= maxBpsToSponsor, else the flow falls back to a simple transfer (HyperCoreFlowExecutor.sol l.686-708). The limit order sits at spot*(1-discount-fee), so the worst fill leaves a shortfall <= the cap (1e8 spent against a 10e8 cap at 10 bps discount; a 1 bp cap never initialises a swap). The earlier '10x' PoC fed finalizeSwapFlows an impossible 90% fill. Gate: D_INVALID_OR_DISPROVEN. See research/private/across-2026-12-15/DISPROOF_sponsorship_cap.md.\n\nNEW FINDING 2026-12-15 (A_SUBMISSION_READY / PAYABLE, High): counterfactual deposit clones can be drained. CounterfactualDeposit.execute verifies the merkle proof and delegatecalls the implementation with no used-leaf check (deployed dispatcher 0x116e1f29...27C7 has 1 DELEGATECALL and 0 SSTORE/SLOAD), and CounterfactualDepositCCTP pays dp.executionFee from the clone's balance while the submitter chooses sd.amount. A submitter executes the same leaf repeatedly with a fresh signed quote for a small amount, taking the fee each time (PoC: 1000 USDC clone -> 900 USDC to the attacker, 90 USDC bridged). Deployed: v3 dispatcher 0x116e1f29...27C7 + CCTP impl 0xA45F9f1c...944b (srcPeriphery 0xc611D7c3...3555), v4 dispatcher 0xD4FdB093...71E2 + impl 0x26cc007E...10cD, chain 999. Source 00eaf9a byte-identical after immutables; independent review CONFIRM (groq/gpt-oss-120b); known-issue screen NOVEL. Artifacts: research/private/across-counterfactual-2026-12-15/. Fix: require amount == clone balance and/or a used-leaf flag.\n\nSUBMITTED 2026-12-15 to bugs@across.to (single evidence pack EVIDENCE_PACK_counterfactual_fee_drain.pdf, 9 pages). Gate A_SUBMISSION_READY/PAYABLE/High re-run from the record alone (known_issue_check NOVEL persisted); scoreboard event SUBMITTED recorded and the outcome ledger verifies (1 event, chain ok). Awaiting triage; retest on any fix; record ACCEPTED/PAID/REJECTED when known."
     },
     {
       "slug": "bnb",
@@ -3103,7 +3103,7 @@
         "xss"
       ],
       "value_class": "high",
-      "notes": "Verified 2026-12-15. Instant crypto exchange (web, public API and on-chain swaps); no public source repository is published, so a source review needs the operator to point at one. Payout asset is confirmed and needs no account or KYC.\n\n2026-12-15 research (operator-authorized, read-only): reviewed the public API and SPA - CORS is fixed-origin (not reflected), CSP/HSTS/XFO present, quote math consistent (fee + network fee), split installments sum to toAmount, validation rejects junk, no source maps. Created one PENDING_DEPOSIT swap (no funds sent) to inspect installments. No vulnerability found. Observations only: TO-side fromAmount is over-precise for BTC (19 dp), and a 1-sat quote and one swap GET timed out (availability not probed further - DoS is out of scope).\n\n2026-12-15 deeper review (read-only, no funds): 156 market rates verified against the ticker table (0 inconsistencies); every buy-side implied price is 0.25-1.5% ABOVE market (spread, no external arbitrage); quote validation rejects 0/negative/NaN/Infinity/comma amounts and non-exact symbols; create is a strict schema (unknown keys rejected: toAmount/feeBps/status/quotedRate/fromAmount/depositAddress) and validates payout/refund addresses per chain; deposit addresses are unique per swap and per chain (BTC bc1q, BCH cashaddr, LTC ltc1, XMR, ETH 0x); no swap listing endpoint and IDs are unguessable; side TO/FROM arithmetic reconciles exactly (gross - fee - networkFee). BSC (BNB, USDT_BEP20) and TRON (TRX, USDT_TRC20) create returns 500 while their quotes work, and SOL/TRON quotes return 503 - a provider outage, an availability defect, not attacker profit. Remaining untested surface is the funded lifecycle (underpayment crediting, PAID_LATE rate lock), which needs a real deposit.\n\n2026-12-15 (closes the last hypothesis, no deposit): the shipped SPA bundle (assets/index-CkR7CqQd.js) proves the crediting model. The server records metadata.observedDepositAmount and metadata.payoutRequotedAt; a short deposit is surfaced as a partial ('you're still X short — send the remainder to lock this quote'), waits for the remainder, and on expiry is refunded (refund reasons below_minimum / fee_exceeds_deposit / partial_unrefundable / no_refund_address / erc20_gas_not_recoverable); an overpayment is re-quoted upward. Swap statuses are PENDING_DEPOSIT / PENDING_SETTLEMENT / COMPLETED / EXPIRED / CANCELLED (PARTIAL/PAID_OVER/PAID_LATE are merchant-payment only). Crediting is receipt-based, not quote-based: the underpayment and PAID_LATE rate-lock hypotheses are DISPROVEN, and a funded 19.5-vs-20 test would prove nothing. Admin API (/api/admin/*) returns 401 without the session cookie; no client write endpoint exists for a swap."
+      "notes": "Verified 2026-12-15. Instant crypto exchange (web, public API and on-chain swaps); no public source repository is published, so a source review needs the operator to point at one. Payout asset is confirmed and needs no account or KYC.\n\n2026-12-15 research (operator-authorized, read-only): reviewed the public API and SPA - CORS is fixed-origin (not reflected), CSP/HSTS/XFO present, quote math consistent (fee + network fee), split installments sum to toAmount, validation rejects junk, no source maps. Created one PENDING_DEPOSIT swap (no funds sent) to inspect installments. No vulnerability found. Observations only: TO-side fromAmount is over-precise for BTC (19 dp), and a 1-sat quote and one swap GET timed out (availability not probed further - DoS is out of scope).\n\n2026-12-15 deeper review (read-only, no funds): 156 market rates verified against the ticker table (0 inconsistencies); every buy-side implied price is 0.25-1.5% ABOVE market (spread, no external arbitrage); quote validation rejects 0/negative/NaN/Infinity/comma amounts and non-exact symbols; create is a strict schema (unknown keys rejected: toAmount/feeBps/status/quotedRate/fromAmount/depositAddress) and validates payout/refund addresses per chain; deposit addresses are unique per swap and per chain (BTC bc1q, BCH cashaddr, LTC ltc1, XMR, ETH 0x); no swap listing endpoint and IDs are unguessable; side TO/FROM arithmetic reconciles exactly (gross - fee - networkFee). BSC (BNB, USDT_BEP20) and TRON (TRX, USDT_TRC20) create returns 500 while their quotes work, and SOL/TRON quotes return 503 - a provider outage, an availability defect, not attacker profit. Remaining untested surface is the funded lifecycle (underpayment crediting, PAID_LATE rate lock), which needs a real deposit.\n\n2026-12-15 (closes the last hypothesis, no deposit): the shipped SPA bundle (assets/index-CkR7CqQd.js) proves the crediting model. The server records metadata.observedDepositAmount and metadata.payoutRequotedAt; a short deposit is surfaced as a partial ('you're still X short \u2014 send the remainder to lock this quote'), waits for the remainder, and on expiry is refunded (refund reasons below_minimum / fee_exceeds_deposit / partial_unrefundable / no_refund_address / erc20_gas_not_recoverable); an overpayment is re-quoted upward. Swap statuses are PENDING_DEPOSIT / PENDING_SETTLEMENT / COMPLETED / EXPIRED / CANCELLED (PARTIAL/PAID_OVER/PAID_LATE are merchant-payment only). Crediting is receipt-based, not quote-based: the underpayment and PAID_LATE rate-lock hypotheses are DISPROVEN, and a funded 19.5-vs-20 test would prove nothing. Admin API (/api/admin/*) returns 401 without the session cookie; no client write endpoint exists for a swap."
     },
     {
       "slug": "beyondmemory",
@@ -3187,6 +3187,142 @@
       "focus": [],
       "value_class": "low",
       "notes": "Unverified 2026-12-15. Only an operator-supplied listing exists: no official page, no scope and no payment method. Bookmark only - do not hunt.\n\n2026-12-15: work cannot start - no official policy, scope or payment method exists; the operator listing alone is not an authorization source. Blocked until an official program page is found."
+    },
+    {
+      "slug": "google-oss-vrp",
+      "name": "Google Open Source Software (OSS) VRP",
+      "group": "D",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "bughunters"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://bughunters.google.com/about/rules/open-source/google-open-source-software-vulnerability-reward-program-rules",
+          "kind": "program",
+          "official": true,
+          "note": "Read in a browser 2026-12-16. Scope = all latest versions of Google OSS in Google-owned GitHub orgs + selected repos elsewhere, plus repo configuration (GitHub Actions, access control, GitHub app configs)."
+        },
+        {
+          "url": "https://github.com/google/bughunters",
+          "kind": "scope",
+          "official": true,
+          "note": "The official OT0/OT1 repository lists named by the policy. OT2 is everything else active and published; OT3 (google-research/archived etc.) pays nothing."
+        }
+      ],
+      "repos": [
+        {
+          "repo": "google/re2",
+          "role": "C++ regular-expression engine (example in-scope Google OSS project)",
+          "provenance": "https://github.com/google/re2"
+        },
+        {
+          "repo": "google/leveldb",
+          "role": "C++ key-value store (example in-scope Google OSS project)",
+          "provenance": "https://github.com/google/leveldb"
+        },
+        {
+          "repo": "google/googletest",
+          "role": "C++ test framework (example in-scope Google OSS project)",
+          "provenance": "https://github.com/google/googletest"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "true",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "The policy states no AI/automation restriction; it only discourages tools that generate significant traffic (a network concern, not local source analysis).",
+          "Participation and platform gates remain operator decisions and stay false."
+        ]
+      },
+      "restrictions": [
+        "MATERIAL (verified 2026-12-16): as of 2026-10-01 product vulnerabilities are NOT accepted; only supply-chain compromises and 'other security issues' (credential leaks, insider risk) pay.",
+        "A supply-chain finding must be exploitable WITHOUT maintainer approval of a PR (org/repo that does not enforce it, a TOCTOU, or another bypass); approval-gated impact is 'Credit' only.",
+        "3rd-party dependency bugs: fix upstream first, report no earlier than 30 days after the upstream fix, and demonstrate the bug in a Google project.",
+        "3rd-party services/platforms (SCM, CI/CD, package managers) are out of scope; only Google's configuration/integration is in scope.",
+        "OT2/OT3 product vulnerabilities pay nothing; OT3 pays nothing at all.",
+        "Read-only local source review only; no DoS, no high-volume automated traffic against Google.",
+        "No submission without the operator's explicit authorization."
+      ],
+      "known_issues": [],
+      "focus": [
+        "supply-chain",
+        "github-actions",
+        "build-integrity",
+        "release-signing",
+        "credential-leak",
+        "insider-risk"
+      ],
+      "value_class": "high",
+      "notes": "Verified in a browser 2026-12-16. Rewards: supply chain OT0 $3,133.7-$31,337, OT1 $1,337-$13,337, OT2 $500-$3,133.7, OT3 none. The Oct-2026 removal of product vulnerabilities makes this a SUPPLY-CHAIN program: BLACKHEART's in-scope surfaces are the GitHub Actions / repo-config / secrets / provenance packs, not the C/C++ product scanners."
+    },
+    {
+      "slug": "cake",
+      "name": "CAKE.com (Clockify, Plaky, Pumble)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://security.cake.com/",
+          "kind": "program",
+          "official": true,
+          "note": "Rewards, in/out-of-scope assets, reporting rules, prohibited actions and payment options. Page dated 2026-08-27; read 2026-12-18."
+        }
+      ],
+      "repos": [
+        {
+          "repo": "clockify/browser-extension",
+          "role": "public source of the in-scope Clockify Chrome/Firefox extension (v2.12.5, commit 49bb299); source review only, no runtime testing",
+          "provenance": "https://github.com/clockify/browser-extension"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "false",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only.",
+          "Tiers: Critical $2,500, High $1,000, Medium $500, Low $100.",
+          "Payment method confirmed in policy: US researchers by ACH or check; international researchers by international wire transfer only (SWIFT/BIC, bank name, account number, beneficiary name and address).",
+          "Operator reports no KYC to submit or to be paid; the policy states no identity-verification step, only an invoice carrying the bank details.",
+          "AI-agent participation is not addressed by the policy, but the policy bans 'using automated scanning tools to scan assets', so BLACKHEART's automated engines are out of bounds here; the permission stays unknown, not permitted."
+        ]
+      },
+      "restrictions": [
+        "In scope (web): app.clockify.me, app.plaky.com, app.pumble.com, account.cake.com, marketplace.cake.com, developer.marketplace.cake.com.",
+        "In scope (API): *.api.clockify.me/api/, *.api.plaky.com/, *.api-ga.pumble.com/, account.cake.com/api/, *.api.marketplace.cake.com, *.api.developer.marketplace.cake.com.",
+        "In scope (clients): the Clockify, Plaky and Pumble Android and iOS apps, plus the Clockify Chrome and Firefox extensions.",
+        "Out of scope: help/blog/forum/learn subpaths, every other *.clockify.me, *.plaky.com, *.pumble.com and *.cake.com subdomain, unrelated landing pages, third-party products and integrations built on these APIs, and findings based only on archived content.",
+        "Prohibited: using automated scanning tools to scan assets, unauthorized financial transactions, social engineering, high-volume or spam-like activity, mass user creation, persistent server connections, interrupting operations, deleting or modifying any file or data, and webshells.",
+        "Out of scope classes include DoS, brute force, rate limit, race condition, CSV injection, missing security headers, user enumeration, token lifetime, password policy, pre-account takeover and unvalidated known-vulnerable libraries.",
+        "Every report needs the raw HTTP request/response, step-by-step reproduction in Burp Suite/Caido or equivalent and a PoC video, submitted only through the page's form.",
+        "No public source repository is published, so this is a black-box web/API target: source review, generated harnesses and contract fingerprinting do not apply until the operator points at a repository."
+      ],
+      "known_issues": [],
+      "focus": [
+        "xss",
+        "csrf",
+        "ssrf",
+        "sql-injection",
+        "rce",
+        "xxe",
+        "access-control",
+        "authentication",
+        "api",
+        "web"
+      ],
+      "value_class": "medium",
+      "notes": "Verified 2026-12-18 from the official policy page (dated 2026-08-27). Saved as a future target; no testing has been performed and none may be automated. The operator's summary ('3 apps + API') understates the scope: account.cake.com, the two marketplace hosts, the Android/iOS apps and the two Clockify extensions are in scope too. Rewards are paid only after the fix ships and the reporter retests it; first response is up to 2 weeks and triage decisions are final."
     }
   ]
 }

@@ -77,7 +77,19 @@ against it, and the control decides.
 ```
 blackheart manipulation model --source Vault.sol --control-source SafeVault.sol
 blackheart manipulation model --source src/ --contract Vault --json
+blackheart manipulation model --source Pool.sol \
+    --param reserve_x=1000000e18 --param reserve_y=1000000e18 --param fee_bps=30
 ```
+
+A parameter the source does not state is `INCOMPLETE`, never guessed. An AMM's
+reserves and fee are **runtime state**, not source constants, so an AMM is
+`INCOMPLETE` from source alone. `--param NAME=VALUE` (repeatable) is the
+sanctioned way to supply one -- a read-only pool read, or a published figure --
+and every such value is labelled `declared` in the output, so the price is never
+presented as something the source proved. `NAME` is the parameter the run
+reported missing (`reserve_x`, `reserve_y`, `fee_bps`); an unknown name is
+refused with the names the source does use, because a typo that silently priced
+a pool from some other number is worse than the `INCOMPLETE` it replaced.
 
 Supported classes: `erc4626` (first-depositor donation), `constant_product`
 (sandwich), `lending` (spot-oracle pump), `orderbook` (front-run), `staking`
@@ -140,6 +152,7 @@ blackheart manipulation match   --source PATH [--contract NAME] [--json]
 blackheart manipulation chains  --source PATH [--contract NAME] [--max-steps N] [--json]
 blackheart manipulation plan    --source PATH [--contract NAME] [--max-steps N] [--json]
 blackheart manipulation model   --source PATH [--contract NAME] [--control-source PATH] [--json]
+                                [--param NAME=VALUE ...]
 blackheart manipulation record  --source PATH --findings DIR [--repository URL] [--json]
 blackheart manipulation probe   --lead ID [--scenario FILE] [--template] [--render]
                                 [--rpc URL] [--compatibility RECORD] [--json]
