@@ -1,6 +1,6 @@
 # The capability ranking: what to fix first
 
-> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (BOUND at level 4, target 5), and 12 of 14 capabilities are below target.
+> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (BOUND at level 4, target 5), and 13 of 15 capabilities are below target.
 
 Priority is `blocked × distance`: the number of capabilities this one gates, times how far it still has to climb. A capability nothing depends on ranks low even when it is far from done, because closing it would not move the goal.
 
@@ -31,8 +31,9 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 | 10 | `autonomy` — One command to a determination | 4 BOUND | 5 | 0 | 0 |
 | 11 | `language-breadth` — Depth outside Solidity | 2 MODELLED | 3 | 0 | 0 |
 | 12 | `state-machine-search` — Search the model for a witness | 4 BOUND | 5 | 0 | 0 |
-| 13 | `evidence-triage` — Evidence, findings and the triage gate | 5 PAYABLE | 5 | 0 | 0 |
-| 14 | `policy-gate` — Eligibility from the program's own policy | 5 PAYABLE | 5 | 0 | 0 |
+| 13 | `web-depth` — Web application probing, scanning and finding records | 3 EXECUTED | 4 | 0 | 0 |
+| 14 | `evidence-triage` — Evidence, findings and the triage gate | 5 PAYABLE | 5 | 0 | 0 |
+| 15 | `policy-gate` — Eligibility from the program's own policy | 5 PAYABLE | 5 | 0 | 0 |
 
 ### 1. `source-model` — Statement model over real third-party source
 
@@ -126,7 +127,7 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 ### 11. `language-breadth` — Depth outside Solidity
 
 - **Now**: level 2 (MODELLED), target 3 (EXECUTED).
-- **Evidence**: 23 code languages scanned by a fail-closed rule pack, 11 derive a model, 2 are replay-only and 10 are leads-only; every tier is read from one registry. The Go pack gained four deserialization/verification rules, each with a guarded twin: an unbounded VarInt handed to `make` (a remote panic/OOM), a layout chosen by input length with no type tag, a discarded deserialize error, and a discarded signature/proof verify. The Go scanner now recovers a body after an `interface{}`/`struct{}` return type instead of reading the empty type as the body.
+- **Evidence**: 24 code languages scanned by a fail-closed rule pack, 11 derive a model, 2 are replay-only and 11 are leads-only; every tier is read from one registry. The Go pack gained four deserialization/verification rules, each with a guarded twin: an unbounded VarInt handed to `make` (a remote panic/OOM), a layout chosen by input length with no type tag, a discarded deserialize error, and a discarded signature/proof verify. The Go scanner now recovers a body after an `interface{}`/`struct{}` return type instead of reading the empty type as the body.
 - **What is lacking**: only Solidity is deep. Rust/Anchor, Go and Vyper are modelled at authorization/accounting level; the Go rules are leads, not an executable model, and the rest is a lead or a narrow two-account token shape.
 - **Next**: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
 - **Acceptance**: a non-Solidity target reaches `REPRODUCED` on its own source (`tests/test_languages.py`, `docs/LANGUAGES.md`)
@@ -139,14 +140,22 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 - **Next**: keep it bound to the model; do not raise the search budget to compensate for a model gap.
 - **Acceptance**: no witness is ever claimed outside the model's reach (`tests/test_assurance.py`, `tests/test_differential_escalation.py`, `docs/SELF_EVALUATION.md`)
 
-### 13. `evidence-triage` — Evidence, findings and the triage gate
+### 13. `web-depth` — Web application probing, scanning and finding records
+
+- **Now**: level 3 (EXECUTED), target 4 (BOUND).
+- **Evidence**: The executed rung (3) is measured on an authorized live-shaped target: `web-probe` runs eight read-only families plus three opted-in active probes (stored XSS, BOLA, GraphQL introspection) through the central gate, records each observation as evidence and, with `--record`, writes a findings-repository record carrying a web service truth record (URL, method, status, response hash, evidence id). `web-scan` crawls an origin and drives ten real tools (httpx, nuclei, dalfox, katana, wafw00f, arjun, ffuf, gobuster, sqlmap, gitleaks), parsing each tool's own output. The scanner carries 60 web rules across eight languages including a template pack, each with a guarded twin.
+- **What is lacking**: The bound rung (4) is not measured: no web finding has been independently reproduced by a distinct engine or reviewer against a control, so a web record is a lead with evidence, not a bound reproduction. The read-only probes cover one parameter per URL; a multi-step flow, an authenticated crawl and a browser-level exploit are outside the model. Six registered live tools remain undriven.
+- **Next**: reproduce one web finding with a second engine (a browser or a raw request harness) and a guarded control, then carry it to `bounty gate`.
+- **Acceptance**: a web finding carries a service truth record, reaches the findings repository and the bounty gate, and a lead without evidence is refused (`tests/test_web_probe.py`, `tests/test_web_active.py`, `tests/test_web_record.py`, `tests/test_web_scan.py`, `docs/WEB.md`)
+
+### 14. `evidence-triage` — Evidence, findings and the triage gate
 
 - **Now**: level 5 (PAYABLE), target 5 (PAYABLE).
 - **Evidence**: findings repository, SARIF 2.1.0 round-trip with a re-applied confirmation gate, content-addressed baseline, and a triage gate that refuses `STRONGLY_SUPPORTED` as a finding.
 - **Next**: nothing; keep the gate in front of every report path.
 - **Acceptance**: no report renders a `STRONGLY_SUPPORTED` record as a finding (`tests/test_findings.py`, `tests/test_sarif.py`, `tests/test_acceptance.py`, `docs/SARIF.md`)
 
-### 14. `policy-gate` — Eligibility from the program's own policy
+### 15. `policy-gate` — Eligibility from the program's own policy
 
 - **Now**: level 5 (PAYABLE), target 5 (PAYABLE).
 - **Evidence**: Gates A-D, six dispositions, the program's known-issue corpus mandatory before `POTENTIALLY PAYABLE`, and a duplicate check that must have searched; no score is read.
@@ -167,4 +176,5 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 10. `autonomy` to level 5: nothing to build here until the rows above move: the remaining human inputs are the control and the reviewer credential.
 11. `language-breadth` to level 3: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
 12. `state-machine-search` to level 5: keep it bound to the model; do not raise the search budget to compensate for a model gap.
+13. `web-depth` to level 4: reproduce one web finding with a second engine (a browser or a raw request harness) and a guarded control, then carry it to `bounty gate`.
 

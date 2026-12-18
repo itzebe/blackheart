@@ -1,0 +1,182 @@
+# Web application probing and scanning
+
+BLACKHEART's web layer turns a static web lead into a reproducible observation,
+and gives that observation a finding record the same gate accepts for a contract.
+It adds no new search engine: every step is a bounded request through the central
+authorization gate, or a real tool whose own output is parsed.
+
+- `blackheart web-probe` — read-only probe families, plus the opted-in active ones
+- `blackheart web-crawl` — a bounded same-origin crawl (endpoints and parameters)
+- `blackheart web-scan` — crawl, then drive httpx/nuclei/dalfox/katana/... on it
+- `blackheart scan PATH` — the static web rule packs (60 rules, eight languages)
+
+A probe result, a tool finding and a rule flag are **leads**, never findings.
+A lead becomes a finding only through evidence, an independent review and the
+program's own policy (`blackheart bounty gate`).
+
+## Authorization, always
+
+Every request passes `blackheart.authz.assert_authorized` before it is sent:
+
+- the asset must be `AUTHORIZED` (not `UNKNOWN`, `OUT_OF_SCOPE` or `EXCLUDED`);
+- every program check the record carries must have passed (active program, safe
+  harbor, PoC policy, eligibility, payout feasibility, cost);
+- a private or loopback destination is refused unless `--allow-private` is set,
+  which exists for a local fixture and never for a live target. The guard reads
+  the host as written: a public name that resolves to a private address is not
+  resolved by the guard, so an operator pointing at a redirector still needs
+  `--allow-private` judgement.
+
+A same-origin path derived from the authorized base (a crawled link, `/.git/config`,
+an object URL) is covered by that base, exactly as the crawler already treats it.
+A URL on **another origin** must be authorized in its own right. The probe
+reports the refusal and sends nothing.
+
+Requests are paced through `blackheart.noise` when `--noise-profile` is set
+(`quiet` / `balanced` / `aggressive`), so a live target is not hammered. The
+governor is the enforcement of the "no denial of service" rule.
+
+## Read-only probes
+
+`blackheart web-probe URL --authorization RECORD` runs six families by default
+(the five behavioural probes plus the exposed-file sweep) and two more on
+request:
+
+| family | `--probe` | what it observes |
+| --- | --- | --- |
+| reflected XSS | `xss` | a marker payload echoed verbatim |
+| open redirect | `redirect` | a `30x` `Location` to an external host |
+| CORS with credentials | `cors` | the request `Origin` reflected beside `Allow-Credentials: true` |
+| SQL injection | `sqli` | a database error, then a true/false predicate differential |
+| SSRF | `ssrf` | a metadata signature, or a hit on the operator's collaborator |
+| exposed files | `files` | `/.git/config`, `/.env`, `/.svn/entries`, `/.DS_Store`, `/.aws/credentials`, `/.ssh/id_rsa`, `/server-status`, `/actuator/env`, `/phpinfo.php`, `/backup.sql` — each confirmed by its own content signature |
+| host header injection | `host-header` | a forged `Host` / `X-Forwarded-Host` reflected in the body or a header |
+| CSRF protection | `csrf` | a `POST` form with no anti-CSRF field and a cookie with no `SameSite` |
+
+Two rules keep a probe honest. A `200` is never a disclosure: `exposed-files`
+requires the file's own signature, because a single-page app answers `200` for
+every path. And a family that observes nothing returns a negative result with
+the status it saw, so a clean run is a recorded observation rather than silence.
+
+`--header NAME:VALUE` (repeatable) supplies a session cookie or API token, so an
+authenticated surface can be probed without a login flow.
+
+## Active probes
+
+The classes a web program pays most for are not a plain GET. They are a separate,
+explicitly opted-in path (`--active`), and every one of them is bounded:
+
+- `--post-url URL --field NAME --display-url URL` — **stored XSS**. Submit the
+  payload once to the form, then read the page that renders it. The submission is
+  the only state-changing request the package makes, and it writes one field the
+  operator names.
+- `--object-url URL --marker STRING [--other-header NAME:VALUE]` — **BOLA /
+  missing authentication**. Read the object as its owner, then as a second
+  identity (or with no headers at all). The marker is what proves the response is
+  that object; without it the probe draws no conclusion, because a shared public
+  page looks identical.
+- `--graphql-url URL` — **introspection**. One query; a schema that answers it is
+  a disclosure lead.
+
+A probe that would need an input the operator did not supply is not run, and
+`--active` with no inputs is a usage error rather than a silent no-op.
+
+## The crawl and the tools
+
+`blackheart web-crawl` follows same-origin links and forms to `--max-depth`
+(default 2) and `--max-pages` (default 20), records the query parameters each page
+carries, and reads the API paths a JS bundle calls. `--runtime` adds Playwright
+capture when it is installed; without it the crawl is static and says so.
+
+`blackheart web-scan` hands that surface to the tools:
+
+| tool | what it is driven on | needs |
+| --- | --- | --- |
+| `httpx` | every discovered URL | the binary |
+| `nuclei` | the base URL (templates) | the binary |
+| `dalfox` | each URL that carries a parameter | the binary |
+| `sqlmap` | each URL that carries a parameter | the binary |
+| `katana` | the base URL (its own crawl) | the binary |
+| `wafw00f` | the base URL | the binary |
+| `arjun` | every discovered URL (parameter discovery) | the binary |
+| `ffuf` / `gobuster` | the base URL with `FUZZ` / directory mode | `--wordlist` |
+| `gitleaks` | a local path | the binary |
+
+Each adapter parses the tool's own machine-readable output, keeps the raw line as
+evidence, and records a missing binary, a timeout or a non-zero exit as it
+happened. A tool that needs a wordlist and did not get one is **skipped with its
+reason**, never run with a guessed list. Every run is stored in the evidence
+store by the CLI.
+
+## From lead to finding record
+
+`blackheart web-probe --record` writes each observed lead into the findings
+repository with:
+
+- the objective category and CWE of the class;
+- the evidence id the observation was stored under (a lead without evidence is
+  refused rather than recorded);
+- the triage verdict of the six pre-report questions — a mechanism with no victim
+  path is `INFORMATIONAL`, a lead with one is `UNCONFIRMED`;
+- a **web service truth** record: `kind: web`, `status: WEB_SERVICE_VERIFIED`,
+  the URL, the request method, the observed response status, a SHA-256 of the
+  response body, the observation time and the evidence id.
+
+That truth record is the web analogue of a deployment binding. A web target has
+no runtime bytecode to bind, so the live observation is the binding: it lets a
+web finding reach the same confirmation and bounty gate a contract finding does.
+It is narrow on purpose — it proves the service answered *this* reproduction, not
+that the service is vulnerable. `FindingRecord.confirm()` still refuses without
+evidence and an independent review, and the bounty gate still decides eligibility
+from the program's own policy.
+
+`validate_target_truth` dispatches on the record's `kind`, so a web record is
+never accepted as a contract binding and a contract record is never accepted as a
+web one.
+
+## Static web rules
+
+`blackheart scan PATH` carries 60 web rules across eight languages:
+
+- JavaScript/TypeScript, PHP, Python, Java, Ruby, C#, Go — XSS, CRLF, XXE,
+  prototype pollution, mass assignment, reflected CORS, JWT confusion, command
+  injection, SQL injection, path traversal, unsafe deserialisation, SSRF, open
+  redirect, disabled TLS verification;
+- HTML/Templates (Jinja/Django, ERB/Rails, Blade, Razor, Go templates, Angular,
+  Vue, Handlebars, JSP) — the escaping choices that turn a value into markup
+  (`|safe`, `raw`, `html_safe`, `@Html.Raw`, `template.HTML`, `mark_safe`,
+  `bypassSecurityTrustHtml`, `v-html`, triple-stash, a JSP scriptlet).
+
+Every rule maps to an objective category and has a guarded twin in
+`tests/test_scan_web_app.py`. A flag is a lead: the pack is a regex over source
+text, not a type-aware dataflow analysis, and a template's runtime context is not
+modelled.
+
+## Honest limits
+
+- The read-only surface is one parameter per URL and a GET. There is no
+  multi-step flow, no authenticated crawl beyond a supplied header, and no
+  browser-level exploitation.
+- Stored XSS needs the operator to name the form and the rendering page; BOLA
+  needs a marker that proves the response is the object; GraphQL needs the
+  endpoint.
+- A probe observes a response. It does not prove a victim, and a lead is not a
+  finding.
+- The tools are leads too. A missing binary is `unavailable`, never "clean".
+- The web truth record proves the service answered the reproduction. It does not
+  prove the service is vulnerable.
+- No path here sends a destructive request, tests a live target without an
+  authorization record, or follows a redirect.
+
+## Acceptance bars
+
+- `tests/test_web_probe.py`, `tests/test_web_probe_extra.py` — the read-only
+  families on a real local server, vulnerable and guarded.
+- `tests/test_web_active.py` — stored XSS, BOLA and introspection, vulnerable and
+  guarded, plus the out-of-scope refusal before the POST.
+- `tests/test_web_record.py` — the truth record, the target-aware validator, the
+  evidence refusal and a confirmation that needs the review.
+- `tests/test_web_scan.py` — the orchestration: which tool runs on which URL, the
+  wordlist skip, the unknown-tool refusal.
+- `tests/test_scan_web.py`, `tests/test_scan_web_app.py` — every web rule on its
+  twin.

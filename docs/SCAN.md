@@ -45,7 +45,7 @@ A language detected but not in the pack set blocks the scan until the operator
 records an explicit exception. A scan that did not open the language carrying
 production code is not a clean result.
 
-## Packs (23 languages + Generic)
+## Packs (24 languages + Generic)
 
 | family | languages |
 |---|---|
@@ -53,6 +53,7 @@ production code is not a clean result.
 | systems | C/C++, Rust/Substrate, Go, Zig, Objective-C |
 | JVM / mobile | Java, Kotlin, Scala, Dart, Swift |
 | dynamic / scripting | JavaScript/TypeScript, Python, PHP, Ruby, Perl, Lua, Elixir |
+| markup / templates | HTML/Templates (Jinja/Django, ERB/Rails, Blade, Razor, Go templates, Angular, Vue, Handlebars, JSP) |
 | generic | AWS/GitHub/Slack/Google/Stripe keys, private keys, JWTs, credentials in URLs, debug flags — every text file |
 
 Each pack covers the high-signal shapes for its language: process execution,
@@ -61,6 +62,17 @@ SQL/string interpolation, unsafe C string functions, disabled TLS, open
 redirects, SSRF/path traversal, hardcoded secrets, and the contract-specific
 shapes (`tx.origin`, `delegatecall`, missing `@nonreentrant`, signer without
 `assert!`, `public(friend)`, unchecked storage writes, and so on).
+
+Two packs are deeper than the rest because a bounty pays for them. The
+Solidity pack carries 41 rules and now names **every objective category
+except the three MCP boundary classes** (`mcp-consent-bypass`,
+`mcp-cross-tenant-disclosure`, `mcp-scope-overreach`), which are not
+contract bugs: rounding direction, decimals, storage collision, a
+governance snapshot, liquidation health, slippage, donation-inflated
+accounting, signature domain and replay, an unchecked transfer, an
+unbounded loop, `abi.encodePacked` collisions, inline assembly, permit
+deadlines and an arbitrary call target. The web pack carries 60 rules
+across eight languages (see `docs/WEB.md`). The whole pack is 287 rules.
 
 ## Static lead triage
 

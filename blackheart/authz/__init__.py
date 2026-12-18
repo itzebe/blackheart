@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 from typing import Optional
 
 from ..models import AssetStatus, AuthorizationRecord, utcnow
@@ -72,20 +73,40 @@ class GateDecision:
         }
 
 
+def _root_variants(asset: str) -> tuple[str, ...]:
+    """The asset plus its root-slash twin: ``https://h`` and ``https://h/`` name one asset.
+
+    Only the root path is normalised. ``https://h/api`` and ``https://h/api/`` are
+    different resources, so a directory scope is never widened here.
+    """
+    try:
+        parts = urlsplit(asset)
+    except ValueError:
+        return (asset,)
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return (asset,)
+    root = f"{parts.scheme}://{parts.netloc}"
+    return (asset, root) if asset.endswith("/") else (asset, root + "/")
+
+
 def classify_asset(record: AuthorizationRecord, asset: str) -> AssetStatus:
     """Return the recorded status of ``asset``, defaulting to UNKNOWN.
 
     A status that is not explicitly present is UNKNOWN -- never AUTHORIZED.
     The structured ``asset_classes`` map takes precedence over the legacy
-    ``assets`` map when both are present.
+    ``assets`` map when both are present. A trailing slash on a root URL is not
+    a different asset: an operator who authorized ``https://h`` covers
+    ``https://h/`` and the reverse.
     """
-    raw = record.asset_classes.get(asset, record.assets.get(asset))
-    if raw is None:
-        return AssetStatus.UNKNOWN
-    try:
-        return AssetStatus(raw)
-    except ValueError:
-        return AssetStatus.UNKNOWN
+    for name in _root_variants(asset):
+        raw = record.asset_classes.get(name, record.assets.get(name))
+        if raw is None:
+            continue
+        try:
+            return AssetStatus(raw)
+        except ValueError:
+            return AssetStatus.UNKNOWN
+    return AssetStatus.UNKNOWN
 
 
 def asset_classification_report(record: AuthorizationRecord) -> dict[str, str]:

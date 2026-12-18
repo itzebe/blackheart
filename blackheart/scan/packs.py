@@ -1160,6 +1160,18 @@ from .web_packs import WEB_RULES  # noqa: E402  (import after ScanRule is define
 for _web_lang, _web_rules in WEB_RULES.items():
     RULES[_web_lang] = RULES.get(_web_lang, ()) + _web_rules
 
+# The wider web-application classes (injection, deserialisation, SSRF, the
+# template engines) are appended the same way, so a web tree is opened for the
+# bugs a web program pays for and never for one the packs do not name.
+from .web_app_packs import EXTRA_WEB_RULES  # noqa: E402
+
+for _web_lang, _web_rules in EXTRA_WEB_RULES.items():
+    RULES[_web_lang] = RULES.get(_web_lang, ()) + _web_rules
+
+from .defi_packs import SOLIDITY_RULES  # noqa: E402
+
+RULES["Solidity"] = RULES.get("Solidity", ()) + SOLIDITY_RULES
+
 #: The languages with a pack come from the one registry
 #: (:mod:`blackheart.languages`), which also states each language's tier; the
 #: registry is validated *against these keys* right here, so a pack without a

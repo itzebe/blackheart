@@ -277,6 +277,18 @@ _TABLE: tuple[Language, ...] = (
     Language("Zig", extensions=(".zig",), limitation=_LEADS_LIMIT),
     Language("Objective-C", aliases=("objc", "objective-c"), extensions=(".m", ".mm"),
              limitation=_LEADS_LIMIT),
+    # A template is markup with an expression language: the rule pack reads the
+    # escaping choices (safe/raw/html_safe/v-html) and never executes the engine.
+    Language("HTML/Templates", aliases=("html", "jinja", "erb", "blade", "razor"),
+             extensions=(".html", ".htm", ".jinja", ".jinja2", ".j2", ".twig",
+                         ".erb", ".jsp", ".jspx", ".cshtml", ".hbs", ".ejs",
+                         ".pug", ".tpl", ".mustache", ".vue", ".svelte"),
+             limitation=("A rule pack only: it reads the escaping choice in a "
+                         "template (safe/raw/html_safe/v-html) and every hit is a "
+                         "lead. The engine's runtime context, a custom escaper and "
+                         "a value escaped in another layer are not modelled, so a "
+                         "clean template is not a secure page.")),
+
     # -- infrastructure: a manifest, never executed ------------------------ #
     Language("Dockerfile", kind=INFRA, aliases=("docker",), extensions=("Dockerfile",),
              limitation=_INFRA_LIMIT),

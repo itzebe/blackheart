@@ -34,7 +34,7 @@ called executable without naming the module that makes it so.
 | `LEADS_ONLY` | a rule pack yields statically triaged leads | a pack, present in `scan.packs.RULES` |
 | `INFRA` | a manifest is scanned, never executed | a pack, `kind="infra"` |
 
-Current counts (verified 2026-12-11): **30 languages** (23 code + 7
+Current counts (verified 2026-12-18): **31 languages** (24 code + 7
 infrastructure) — **11 executable**, **2 repro-only**, **10 leads only**, **7
 infrastructure**.
 

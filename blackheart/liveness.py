@@ -63,6 +63,14 @@ def classify_deployment_truth(payload: Any) -> tuple[str, str]:
     if not isinstance(payload, dict) or not payload:
         return DeploymentLiveness.UNKNOWN.value, "no deployment truth record"
 
+    if str(payload.get("kind") or "") == "web":
+        from .ingest.truth import validate_web_service_truth
+
+        ok, reason = validate_web_service_truth(payload)
+        if ok:
+            return DeploymentLiveness.LIVE.value, reason
+        return DeploymentLiveness.UNKNOWN.value, reason
+
     status = str(payload.get("status") or "")
     if status == "BYTECODE_ONLY":
         # The address does have code; what it lacks is a verified source, so the

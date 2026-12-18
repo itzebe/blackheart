@@ -493,6 +493,57 @@ def truth_from_local_source(
         equivalence=equivalence, source_origin="local-source")
 
 
+#: The liveness status of a web target: the live service answered the
+#: reproduction. It is the web analogue of ``SOURCE_VERIFIED`` for a contract,
+#: and it is deliberately a different status so the two can never be confused.
+WEB_SERVICE_VERIFIED = "WEB_SERVICE_VERIFIED"
+
+
+def validate_web_service_truth(payload: Any) -> tuple[bool, str]:
+    """Whether a web truth record proves a live service answered a reproduction.
+
+    The record must name the URL, the request method, the observed response
+    status, a SHA-256 of the response body, when it was observed, and the
+    evidence id that holds the raw exchange. It proves the service answered
+    *this* request; it does not prove the service is vulnerable, and it says
+    nothing about any contract.
+    """
+    if not isinstance(payload, dict) or not payload:
+        return False, "no web service truth record"
+    if str(payload.get("kind") or "") != "web":
+        return False, "not a web service truth record"
+    if str(payload.get("status") or "") != WEB_SERVICE_VERIFIED:
+        return False, f"web service truth status is {payload.get('status') or 'missing'}"
+    if not str(payload.get("url") or "").strip():
+        return False, "web service truth has no url"
+    if str(payload.get("method") or "").upper() not in ("GET", "POST", "HEAD", "OPTIONS"):
+        return False, "web service truth has no request method"
+    status = payload.get("response_status")
+    if not isinstance(status, int) or status <= 0:
+        return False, "web service truth has no observed response status"
+    if not str(payload.get("response_sha256") or "").strip():
+        return False, "web service truth has no response body hash"
+    if not str(payload.get("observed_at") or "").strip():
+        return False, "web service truth has no observation time"
+    if not str(payload.get("evidence_id") or "").strip():
+        return False, "web service truth has no evidence id"
+    return True, (
+        f"the service answered {payload.get('method')} {payload.get('url')} with "
+        f"HTTP {status} (sha256 {str(payload.get('response_sha256'))[:12]})")
+
+
+def validate_target_truth(payload: Any) -> tuple[bool, str]:
+    """Validate a truth record for either kind of target.
+
+    A web finding has no runtime bytecode, so its truth record is a live service
+    observation. A contract finding keeps the strict source-to-runtime check.
+    The dispatch is explicit so neither path can accept the other's record.
+    """
+    if isinstance(payload, dict) and str(payload.get("kind") or "") == "web":
+        return validate_web_service_truth(payload)
+    return validate_deployment_truth(payload)
+
+
 def validate_deployment_truth(payload: Any) -> tuple[bool, str]:
     """Whether a deployment-truth record proves source-to-runtime identity.
 
