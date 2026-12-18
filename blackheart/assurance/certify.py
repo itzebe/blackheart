@@ -47,7 +47,6 @@ Nothing here touches a network or a real system: it drives a local ``Target``.
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import itertools
 import os
@@ -58,6 +57,7 @@ from typing import Any, Iterator, Optional
 from ..invariants.engine import attacker_reachable, partition
 from ..models import AttackStep
 from .checkpoint import CertifyCheckpoint
+from ..state_copy import clone_state
 from ..value import analyse
 
 #: Cap on distinct parameter assignments kept per operation. A domain can be
@@ -783,7 +783,7 @@ def _certify_states(target: Any, cert: CoverageCertificate, cfg: CertifyConfig,
                 if cert.sequences_tested >= cfg.max_sequences:
                     budget_hit = True
                     break
-                child = copy.deepcopy(state)
+                child = clone_state(state)
                 cert.sequences_tested += 1
                 try:
                     target.step(child, entry.op, entry.actor, dict(entry.params))
