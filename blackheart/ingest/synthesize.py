@@ -8843,7 +8843,40 @@ def _no_wrap_invariant(state: dict) -> bool:
     return not state.get("__wrapped__")
 
 
-def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> list[InvariantSpec]:
+def _conservation_writers_agree(models: tuple["OpModel", ...],
+                                mapping: str, total: str) -> bool:
+    """Whether the model shows the total moving only when the ledger moves.
+
+    A transfer writes the ledger alone and that is correct -- the supply does
+    not change. What breaks the claim is the reverse: an operation that changes
+    the total without touching the ledger. A lending market's borrow-share
+    ledger and its LP-token supply both match ``share``/``supply`` by name, so
+    without this check every such pair was asserted to be equal and a mint of
+    LP tokens "violated" the borrow total.
+    """
+    def writes(m: "OpModel", name: str, members: tuple[str, ...]) -> bool:
+        return any(effect.target == name and effect.kind in members
+                   and not effect.local
+                   for effect in m.effects)
+
+    total_writers = [m for m in models if writes(m, total, ("add", "sub", "assign"))]
+    if not total_writers:
+        return False
+    return all(writes(m, mapping, ("add", "sub", "assign", "push"))
+               for m in total_writers)
+
+
+#: The exact ledger and total names that carry the ERC20/vault conservation
+#: claim by themselves. Anything else is a name coincidence until the model
+#: shows the two moving together.
+_CANONICAL_LEDGERS = frozenset({"balanceof", "balances", "balance", "shares",
+                                "amounts", "amount"})
+_CANONICAL_TOTALS = frozenset({"totalsupply", "totalshares", "supply", "total",
+                               "totaltokens", "totalbalance", "totals"})
+
+
+def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...],
+                             models: tuple["OpModel", ...] = ()) -> list[InvariantSpec]:
     specs: list[InvariantSpec] = []
     totals = [v for v in target_vars if v.lower() in (
         "totalsupply", "totalshares", "supply", "total", "totaltokens",
@@ -8853,6 +8886,15 @@ def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> li
                 or "amount" in m.lower()]
     for mapping in balances:
         for total in totals:
+            # ``balanceOf``/``balances`` against ``totalSupply`` is the ERC20 and
+            # vault shape, so the names are evidence of intent. Any other pair --
+            # a borrow-share ledger against the LP-token supply -- must be shown
+            # by the model, or a borrow would "violate" a supply it never touched.
+            canonical = (mapping.lower() in _CANONICAL_LEDGERS
+                         and total.lower() in _CANONICAL_TOTALS)
+            if models and not canonical and not _conservation_writers_agree(
+                    models, mapping, total):
+                continue
             specs.append(InvariantSpec(
                 f"conservation:{mapping}-{total}",
                 f"sum({mapping}) equals {total} after every sequence",
@@ -9006,8 +9048,13 @@ def _share_issuance_check(models: tuple["OpModel", ...],
     # deriving here would dilute the guided search on every token in a protocol.
     if not any("asset" in s.lower() for s in scalars):
         return None
+    # A view cannot issue shares, so it cannot be the operation the invariant
+    # accuses. ``previewDeposit`` matches "deposit" and is present on every
+    # ERC4626 vault, so without this filter every vault "violated" the invariant
+    # on a function that changes no state.
     ops = tuple(m.name for m in models
                 if _ISSUING_OP_NAME.search(m.name)
+                and m.mutability not in ("view", "pure", "constant")
                 and any(_AMOUNT_PARAM_NAME.search(p) for p in m.params))
     if not ops:
         return None
@@ -9366,13 +9413,34 @@ def _make_ether_solvency(mapping: str, field: str = ""):
 #: about itself: the total is the sum of the accounts, so a write to one that
 #: is not matched by the other is an accounting defect.
 DEBT_TOTAL_NAMES = frozenset({
-    "totaldebt", "totaldebts", "totaldebtamount", "totalborrows",
+    "totaldebt", "totaldebts", "totaldebtamount", "totalborrow", "totalborrows",
     "totalborrowed", "totalborrowbalance", "totalprincipal", "totalowed",
+})
+#: Fields of a struct that can hold a debt total: ``VaultAccount.totalBorrow``
+#: carries both an ``amount`` and a ``shares`` quantity, and each is its own total.
+DEBT_TOTAL_FIELDS = frozenset({
+    "shares", "share", "amount", "debt", "borrows", "principal", "borrowed",
 })
 DEBT_FIELD_NAMES = frozenset({
     "debt", "debts", "debtamount", "debtbalance", "borrowamount", "borrowed",
     "borrowbalance", "borrows", "principal", "amountowed",
 })
+
+
+#: Suffixes that name a ledger field in a bare ``mapping(address => uint256)``:
+#: ``userBorrowShares`` is the per-account share ledger. Longest first, so
+#: ``borrowamount`` wins over ``amount``.
+_LEDGER_FIELD_SUFFIXES = tuple(sorted(
+    {"shares", "share", "debt", "borrows", "borrow", "principal",
+     "borrowamount", "amountowed"}, key=len, reverse=True))
+
+
+def _ledger_field_from_name(name: str) -> str:
+    lowered = name.lower()
+    for suffix in _LEDGER_FIELD_SUFFIXES:
+        if lowered.endswith(suffix) and len(lowered) > len(suffix):
+            return suffix
+    return ""
 
 
 def _debt_conservation_spec(models: tuple["OpModel", ...],
@@ -9391,41 +9459,74 @@ def _debt_conservation_spec(models: tuple["OpModel", ...],
     violation. When the pairing fails the reason is returned so the report
     names the shape instead of staying silent.
     """
-    totals = [name for name in scalars if name.lower() in DEBT_TOTAL_NAMES]
-    if not totals:
-        return None, ""
+    # A total is a scalar named like a protocol-wide debt, or one field of a
+    # struct named like one (``VaultAccount totalBorrow`` with ``.shares``).
+    totals: list[tuple[str, str]] = [
+        (name, "") for name in scalars if name.lower() in DEBT_TOTAL_NAMES]
+    seen_totals = set(totals)
     ledgers: dict[str, str] = {}
     for model in models:
         for effect in model.effects:
+            if effect.local or effect.target not in mappings:
+                continue
             field = (effect.member or "").lower()
-            if (effect.target in mappings and field in DEBT_FIELD_NAMES
-                    and effect.kind in ("add", "sub", "assign", "push")):
+            if effect.kind not in ("add", "sub", "assign", "push"):
+                continue
+            if field in DEBT_FIELD_NAMES:
                 ledgers.setdefault(effect.target, effect.member)
-    if not ledgers:
+            elif not effect.member:
+                # ``mapping(address => uint256) userBorrowShares`` names its
+                # field in the variable, not in a member access.
+                named = _ledger_field_from_name(effect.target)
+                if named:
+                    ledgers.setdefault(effect.target, named)
+    for model in models:
+        for effect in model.effects:
+            if effect.local or effect.kind not in ("add", "sub", "assign"):
+                continue
+            head, _, tail = effect.target.partition(".")
+            if not tail or head.lower() not in DEBT_TOTAL_NAMES:
+                continue
+            if tail.lower() not in DEBT_TOTAL_FIELDS:
+                continue
+            pair = (head, tail)
+            if pair not in seen_totals:
+                seen_totals.add(pair)
+                totals.append(pair)
+    if not totals or not ledgers:
         return None, ""
 
-    def writes_total(model: "OpModel", total: str) -> bool:
-        return any(effect.target == total
+    def writes_total(model: "OpModel", total: str, member: str) -> bool:
+        path = f"{total}.{member}" if member else total
+        return any(effect.target == path
                    and effect.kind in ("add", "sub", "assign")
                    and not effect.local
                    for effect in model.effects)
 
     def writes_ledger(model: "OpModel", mapping: str, field: str) -> bool:
-        return any(effect.target == mapping and effect.member == field
+        return any(effect.target == mapping
+                   and (effect.member == field
+                        or (not effect.member
+                            and _ledger_field_from_name(mapping) == field.lower()))
                    and effect.kind in ("add", "sub", "assign", "push")
                    and not effect.local
                    for effect in model.effects)
 
-    for total in sorted(totals):
+    for total, member in sorted(totals):
         for mapping, field in sorted(ledgers.items()):
+            # A field of a struct total asserts about that field only: shares
+            # are the sum of share balances, never of amounts.
+            if member and member.lower() != field.lower():
+                continue
             paired = all(
-                writes_total(model, total) == writes_ledger(model, mapping, field)
+                writes_total(model, total, member) == writes_ledger(model, mapping, field)
                 for model in models)
-            if paired and any(writes_total(model, total) for model in models):
+            if paired and any(writes_total(model, total, member) for model in models):
+                name = f"{total}.{member}" if member else total
                 return InvariantSpec(
-                    f"debt-conservation:{total}",
-                    f"{total} equals sum({mapping}.{field})",
-                    _make_debt_conservation(total, mapping, field),
+                    f"debt-conservation:{name}",
+                    f"{name} equals sum({mapping}.{field})",
+                    _make_debt_conservation(total, mapping, field, member),
                     severity_if_broken="high",
                 ), ""
     total = sorted(totals)[0]
@@ -9434,16 +9535,24 @@ def _debt_conservation_spec(models: tuple["OpModel", ...],
                   "the total is the sum of the accounts")
 
 
-def _make_debt_conservation(total: str, mapping: str, field: str):
+def _make_debt_conservation(total: str, mapping: str, field: str,
+                             total_field: str = ""):
     def check(state: dict) -> bool:
         ledger = state.get(mapping) or {}
         owed = 0
         for entry in ledger.values():
-            if isinstance(entry, dict):
-                value = entry.get(field, 0)
-                if isinstance(value, int):
-                    owed += value
-        return int(state.get(total, 0) or 0) == owed
+            # A ledger is either a mapping of structs (``debts[who].amount``) or a
+            # bare ``mapping(address => uint256)`` of shares.
+            value = entry.get(field, 0) if isinstance(entry, dict) else entry
+            if isinstance(value, int):
+                owed += value
+        container = state.get(total)
+        if total_field:
+            # ``totalBorrow.shares``: the total is one field of a struct.
+            have = container.get(total_field, 0) if isinstance(container, dict) else 0
+        else:
+            have = container if isinstance(container, int) else 0
+        return int(have or 0) == owed
     return check
 
 
@@ -10285,7 +10394,8 @@ def synthesize(contract: ContractSurface, *,
     # The reset state's own values, so a delegation invariant compares against
     # the state the certifier starts from rather than an invented constant.
     seeded_preview, _unseeded_preview = _seed_declared_state(contract, scalars)
-    invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    invariants = _conservation_invariants(
+        {**{s: 0 for s in scalars}}, mappings, tuple(models) + tuple(helpers))
     # Only a slot some operation can write can break, and only a slot the
     # contract *delegates to* is a trust root: a plugin registry that anyone may
     # extend writes a slot it never delegates through, and is not accused.
