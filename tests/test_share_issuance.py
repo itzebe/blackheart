@@ -59,3 +59,37 @@ def test_the_certifier_breaks_it_on_the_vulnerable_and_not_the_guarded():
     guarded, _ = _model("GuardedVault")
     clean = certify(guarded, CertifyConfig(max_depth=2))
     assert not clean.violations
+
+
+PREVIEW_ONLY = """
+pragma solidity ^0.8.28;
+
+interface IAsset { function transferFrom(address, address, uint256) external returns (bool); }
+
+contract PreviewOnly {
+    IAsset public asset;
+    uint256 public totalSupply;
+    uint256 public totalAssets;
+    mapping(address => uint256) public balanceOf;
+
+    function previewDeposit(uint256 assets) external view returns (uint256) {
+        return totalSupply == 0 ? assets : assets * totalSupply / totalAssets;
+    }
+}
+"""
+
+
+def test_a_view_cannot_be_the_operation_that_issues_no_shares():
+    """``previewDeposit`` matches "deposit" and changes nothing.
+
+    Every ERC4626 vault exposes ``previewDeposit``, so counting a view among the
+    issuing operations made every vault "violate" the invariant on a function
+    that cannot issue shares. With only a view deposit-like function, the
+    contract has no issuing operation and the invariant is not derived.
+    """
+    path = Path(__file__).parent / "fixtures" / "share_issuance"
+    contracts = [c for c in scan_source(PREVIEW_ONLY, str(path / "preview.sol"))
+                 if c.kind == "contract"]
+    target, report = synthesize(contracts[0])
+    ids = {inv.inv_id for inv in target.invariants()}
+    assert "round-trip:share-issuance" not in ids

@@ -8932,8 +8932,13 @@ def _share_issuance_check(models: tuple["OpModel", ...],
     # deriving here would dilute the guided search on every token in a protocol.
     if not any("asset" in s.lower() for s in scalars):
         return None
+    # A view cannot issue shares, so it cannot be the operation the invariant
+    # accuses. ``previewDeposit`` matches "deposit" and is present on every
+    # ERC4626 vault, so without this filter every vault "violated" the invariant
+    # on a function that changes no state.
     ops = tuple(m.name for m in models
                 if _ISSUING_OP_NAME.search(m.name)
+                and m.mutability not in ("view", "pure", "constant")
                 and any(_AMOUNT_PARAM_NAME.search(p) for p in m.params))
     if not ops:
         return None
