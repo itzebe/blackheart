@@ -367,6 +367,25 @@ def test_a_project_s_own_tooling_is_not_production_source(tmp_path: Path):
     assert "ether/hardhat.config.ts" in by_language["Solidity"].manifests
 
 
+def test_a_dotfile_is_tooling_whatever_its_extension(tmp_path: Path):
+    """``.solcover.ts`` is a coverage tool's config, not protocol source.
+
+    The config pattern enumerated ``.solcover.js`` and missed ``.solcover.ts``,
+    so a Foundry repository whose only TypeScript was that dotfile reported a
+    production language no scanner opened, and the coverage gate refused the
+    tree -- a gate that fails closed on a file no compiler reads.
+    """
+    _write(tmp_path / "foundry.toml")
+    _write(tmp_path / "src" / "Vault.sol")
+    _write(tmp_path / ".solcover.ts")
+    _write(tmp_path / ".eslintrc.ts")
+    report = detect_stack(tmp_path)
+    by_language = {e.language: e for e in report.languages}
+    assert by_language["Solidity"].production_files == 1
+    assert "JavaScript/TypeScript" not in by_language or \
+        by_language["JavaScript/TypeScript"].production_files == 0
+
+
 def test_protocol_typescript_is_still_production(tmp_path: Path):
     """The tooling exemption must not excuse a protocol written in TypeScript."""
     _write(tmp_path / "package.json", "{}")
