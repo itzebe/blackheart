@@ -655,3 +655,78 @@ def test_the_relative_remapping_matches_the_source_keys(tmp_path):
     assert "my-protocol/=lib/my-protocol/" in relative, relative
     assert all(not target.startswith("/") for target in
                (r.split("=", 1)[1] for r in relative))
+
+
+def test_a_declared_pin_that_contradicts_the_pragma_is_not_used(tmp_path, monkeypatch):
+    """A stale Hardhat ``version`` must not outrank the sources' pragma.
+
+    Fraxlend pins solc 0.8.15 in ``hardhat.config.ts`` while every contract
+    declares ``pragma solidity ^0.8.19``. Trusting the pin ran a compiler that
+    cannot parse the tree, which silently dropped the AST and modelled 10 fewer
+    functions (41/47 instead of 46/47 reachable).
+    """
+    from blackheart.ingest import solc as solc_mod
+
+    (tmp_path / "hardhat.config.ts").write_text(
+        'module.exports = { solidity: { compilers: [{ version: "0.8.15" }] } };')
+    files = {"src/A.sol": "pragma solidity ^0.8.19;\ncontract A {}"}
+    seen: list[str] = []
+
+    def fake_resolve(version, entry_files=()):
+        return ("solc", f"/fake/solc-{version}")
+
+    monkeypatch.setattr(solc_mod, "_resolve_compiler", fake_resolve)
+    monkeypatch.setattr(solc_mod, "_resolve_pragma_compiler",
+                        lambda files, subset: (("solc", "/fake/solc-0.8.28"), ""))
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd[0])
+
+        class _P:
+            returncode = 1
+            stdout = ""
+            stderr = "boom"
+        return _P()
+
+    solc_mod.compile_sources(files, compiler="", project_root=tmp_path,
+                             runner=fake_run)
+    assert seen == ["/fake/solc-0.8.28"]
+
+
+def test_a_declared_pin_that_satisfies_the_pragma_is_kept(tmp_path, monkeypatch):
+    """A pin the sources accept stays authoritative: the project knows best."""
+    from blackheart.ingest import solc as solc_mod
+
+    (tmp_path / "hardhat.config.ts").write_text(
+        'module.exports = { solidity: { compilers: [{ version: "0.8.28" }] } };')
+    files = {"src/A.sol": "pragma solidity ^0.8.19;\ncontract A {}"}
+    seen: list[str] = []
+
+    monkeypatch.setattr(solc_mod, "_resolve_compiler",
+                        lambda version, entry_files=(): ("solc", f"/fake/solc-{version}"))
+    monkeypatch.setattr(solc_mod, "_resolve_pragma_compiler",
+                        lambda files, subset: (("solc", "/fake/solc-0.8.30"), ""))
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd[0])
+
+        class _P:
+            returncode = 1
+            stdout = ""
+            stderr = "boom"
+        return _P()
+
+    solc_mod.compile_sources(files, compiler="", project_root=tmp_path,
+                             runner=fake_run)
+    assert seen == ["/fake/solc-0.8.28"]
+
+
+def test_the_pragma_predicate_is_three_valued():
+    from blackheart.ingest import solc as solc_mod
+
+    files = {"A.sol": "pragma solidity ^0.8.19;\ncontract A {}"}
+    assert solc_mod._declared_meets_pragmas("0.8.15", files, ["A.sol"]) is False
+    assert solc_mod._declared_meets_pragmas("0.8.28", files, ["A.sol"]) is True
+    # No pragma to contradict: the pin stands.
+    assert solc_mod._declared_meets_pragmas(
+        "0.8.15", {"A.sol": "contract A {}"}, ["A.sol"]) is None
