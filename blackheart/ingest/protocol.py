@@ -70,6 +70,12 @@ _SELF_CAST_ARGS = frozenset({"address(this)", "this"})
 _CLAIM_MAPPING_HINTS = TOKEN_CLAIM_HINTS
 #: Scalar state variables that record how many assets the contract believes it
 #: holds. A contract with one of these and a linked token keeps a claim ledger.
+#: A scalar that records how much of a token the contract is supposed to hold.
+#: An AMM's ``reserve0``, a staking pool's ``reserve`` -- the contract's own
+#: statement of its backing, which the token balance must cover.
+_RESERVE_SLOT_RE = re.compile(
+    r"(?i)^_?reserves?$|^_?reserves?[_]?(0|1|a|b|x|y)$")
+
 _ASSET_TOTAL_HINTS = (
     "totalassets", "totaldeposits", "totalsupplied", "totalstaked",
     "totallocked", "totalcollateral", "totalprincipal",
@@ -201,6 +207,9 @@ class ProtocolTarget(Target, PureState):
         #: Contracts the outflow invariant watches; computed once because the
         #: targets and links never change after construction.
         self._watchers: Optional[tuple[str, ...]] = None
+        #: ``(contract, token, reserve slot)`` the reserve-backing invariant
+        #: covers; computed once for the same reason as ``_watchers``.
+        self._reserve_pairs: Optional[tuple[tuple[str, str, str], ...]] = None
 
     def op_model(self, name: str):
         """The sub-target model a namespaced ``Contract.op`` names."""
@@ -397,6 +406,7 @@ class ProtocolTarget(Target, PureState):
                 self._scoped(contract, inv), inv.severity_if_broken,
             ))
         out.extend(self._solvency_invariants())
+        out.extend(self._reserve_backing_invariants())
         out.extend(self._outflow_invariants())
         return out
 
@@ -468,6 +478,53 @@ class ProtocolTarget(Target, PureState):
                     ))
         return out
 
+    def _reserve_backing_pairs(self) -> tuple[tuple[str, str, str], ...]:
+        """``(contract, token, reserve)`` where the pairing is unambiguous.
+
+        A contract that records a reserve -- its own statement of how much of a
+        token it is supposed to hold -- must hold at least that much, and a
+        payout that leaves the reserve untouched breaks it. The relation is
+        derived only when *one* reserve slot meets *one* token link: a
+        two-token pool collapses both slots onto one assumed token contract, so
+        pairing them would compare merged holdings against a single reserve and
+        invent a violation. An ambiguous shape is left underived, never guessed.
+        """
+        if self._reserve_pairs is not None:
+            return self._reserve_pairs
+        pairs: list[tuple[str, str, str]] = []
+        for contract, target in self.targets.items():
+            reset = target.reset()
+            reserves = sorted(name for name, value in reset.items()
+                              if isinstance(value, int)
+                              and _RESERVE_SLOT_RE.match(name))
+            tokens = sorted(self._token_links(contract))
+            if len(reserves) != 1 or len(tokens) != 1:
+                continue
+            pairs.append((contract, tokens[0], reserves[0]))
+        self._reserve_pairs = tuple(pairs)
+        return self._reserve_pairs
+
+    def _reserve_backing_invariants(self) -> list[InvariantSpec]:
+        """The token balance a contract holds covers the reserve it records."""
+        return [
+            InvariantSpec(
+                f"{contract}:reserve-backing:{token}",
+                (f"{contract}: {token}.balanceOf({contract}) covers "
+                 f"{contract}.{reserve}, the reserve it records"),
+                self._reserve_backing(contract, token, reserve),
+                severity_if_broken="high",
+            )
+            for contract, token, reserve in self._reserve_backing_pairs()
+        ]
+
+    def _reserve_backing(self, contract: str, token: str, reserve: str):
+        def predicate(state: dict) -> bool:
+            sub = state.get(contract) or {}
+            held = int((state.get(token) or {}).get("balanceOf", {})
+                       .get(contract, 0) or 0)
+            return held >= int(sub.get(reserve, 0) or 0)
+        return predicate
+
     def _outflow_invariants(self) -> list[InvariantSpec]:
         """A token-holding contract with no accounting must never pay tokens out.
 
@@ -479,8 +536,9 @@ class ProtocolTarget(Target, PureState):
         step records a flag and the invariant reads it.
         """
         out: list[InvariantSpec] = []
+        covered = {contract for contract, _t, _r in self._reserve_backing_pairs()}
         for contract in self.targets:
-            if self._claim_mappings(contract):
+            if contract in covered or self._claim_mappings(contract):
                 continue
             # Any ERC20 link is enough: a receiver whose only token call is an
             # ``approve`` still holds tokens, and the drain happens in another
@@ -735,6 +793,17 @@ class ProtocolTarget(Target, PureState):
     def _record_unmodelled(self, message: str) -> None:
         self.unmodelled_calls.add(message)
 
+    def _unmodelled(self, reason: str) -> "CallResult":
+        """Refuse a call *and* keep the reason.
+
+        A composed step that is refused because a nested call has no link used
+        to return the refusal without recording it, so the operation read as a
+        no-op with no gap anywhere: the silent direction. Every refusal now
+        carries its reason.
+        """
+        self._record_unmodelled(reason)
+        return unmodelled(reason)
+
     def _link_params(self, link: Link, params: dict[str, Any]
                      ) -> Optional[dict[str, Any]]:
         if not link.param_map:
@@ -763,7 +832,7 @@ class ProtocolTarget(Target, PureState):
             if len(self._call_stack) >= self.reentrancy_limit:
                 reason = f"reentrancy depth limit at {frame}"
                 self._record_unmodelled(reason)
-                return unmodelled(reason)
+                return self._unmodelled(reason)
         self._call_stack += (frame,)
         return None
 
@@ -880,19 +949,19 @@ class ProtocolTarget(Target, PureState):
             reason = (f"unresolved receiver {call.receiver}.{call.op} "
                       f"in {caller_contract}.{caller_op}")
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         if len(candidates) > 1:
             reason = (f"ambiguous receiver {call.receiver}.{call.op} in "
                       f"{caller_contract}.{caller_op}: "
                       f"{', '.join(candidates)}")
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         callee_name = candidates[0]
         callee = self.targets.get(callee_name)
         if callee is None:
             reason = f"unknown callee contract {callee_name}"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         if arg_values is not None:
             args = arg_values
         elif call.op == "delegatecall":
@@ -910,7 +979,7 @@ class ProtocolTarget(Target, PureState):
             except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
                 reason = f"cannot evaluate call arguments for {callee_name}.{call.op}: {exc}"
                 self._record_unmodelled(reason)
-                return unmodelled(reason)
+                return self._unmodelled(reason)
         op_for_model = caller_op if call.op == "delegatecall" else call.op
         callee_model = callee.op_model(op_for_model)
         if callee_model is None or not callee_model.modelled:
@@ -920,7 +989,7 @@ class ProtocolTarget(Target, PureState):
                 reason = (f"callee {callee_name}.{call.op} is not modelled and "
                           "has no structural fallback")
                 self._record_unmodelled(reason)
-                return unmodelled(reason)
+                return self._unmodelled(reason)
             if not token_result:
                 return reverted(f"structural call {callee_name}.{call.op} reverted")
             self._fired.add((caller_contract, caller_op, callee_name, call.op))
@@ -933,7 +1002,7 @@ class ProtocolTarget(Target, PureState):
             reason = (f"callee {callee_name}.{call.op} expects "
                       f"{len(callee_model.params)} argument(s), got {len(args)}")
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         callee_params = dict(zip(callee_model.params, args))
         if call.value is not None:
             # A call that carries ether passes ``msg.value`` to the callee. A
@@ -967,7 +1036,7 @@ class ProtocolTarget(Target, PureState):
             )
             if not ok:
                 if self.last_outcome == UNMODELLED:
-                    return unmodelled(f"nested call in {callee_name}.{call.op} is unmodelled")
+                    return self._unmodelled(f"nested call in {callee_name}.{call.op} is unmodelled")
                 return reverted(f"{callee_name}.{call.op} reverted")
             targets = call.assign_targets or (
                 (call.assign_to,) if call.assign_to else ())
@@ -986,7 +1055,7 @@ class ProtocolTarget(Target, PureState):
                     reason = (f"return value of {callee_name}.{call.op} is not "
                               "modelled")
                     self._record_unmodelled(reason)
-                    return unmodelled(reason)
+                    return self._unmodelled(reason)
                 try:
                     values = callee.view_call_values(
                         callee_state, op_for_model, caller_contract, args,
@@ -998,12 +1067,12 @@ class ProtocolTarget(Target, PureState):
                     reason = (f"cannot evaluate return value of "
                               f"{callee_name}.{call.op}: {exc}")
                     self._record_unmodelled(reason)
-                    return unmodelled(reason)
+                    return self._unmodelled(reason)
                 if len(values) < len(targets):
                     reason = (f"{callee_name}.{call.op} returns {len(values)} "
                               f"value(s), assignment needs {len(targets)}")
                     self._record_unmodelled(reason)
-                    return unmodelled(reason)
+                    return self._unmodelled(reason)
                 self._fired.add((caller_contract, caller_op, callee_name, call.op))
                 return returned(*values)
             self._fired.add((caller_contract, caller_op, callee_name, call.op))
@@ -1011,7 +1080,7 @@ class ProtocolTarget(Target, PureState):
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
             reason = f"cannot apply {callee_name}.{call.op}: {exc}"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         finally:
             self._pop_frame()
 
@@ -1042,7 +1111,7 @@ class ProtocolTarget(Target, PureState):
         if callee is None or model is None or not model.modelled:
             reason = f"{where}: re-entry target {choice} is not modelled"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         # The re-entry is the root operation (or another the root actor can run);
         # its parameters come from the root frame, not the deeper callback frame.
         callee_params = {name: root_params[name] for name in model.params
@@ -1054,7 +1123,7 @@ class ProtocolTarget(Target, PureState):
             reason = (f"{where}: re-entry {choice} needs {', '.join(missing)}, "
                       "which the calling operation does not carry")
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         entered = self._enter_frame(contract, op_name, model)
         if entered is not None:
             if entered.status == UNMODELLED:
@@ -1083,14 +1152,14 @@ class ProtocolTarget(Target, PureState):
             )
             if not ok:
                 if self.last_outcome == UNMODELLED:
-                    return unmodelled(f"nested call in re-entry {choice} is unmodelled")
+                    return self._unmodelled(f"nested call in re-entry {choice} is unmodelled")
                 return reverted(f"re-entry {choice} reverted")
             self._fired.add((caller_contract, caller_op, contract, op_name))
             return returned(True)
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
             reason = f"{where}: cannot apply re-entry {choice}: {exc}"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         finally:
             self._pop_frame()
 
@@ -1122,7 +1191,7 @@ class ProtocolTarget(Target, PureState):
                 reason = f"call in {caller_contract}.{caller_op} failed: {exc}"
                 self._record_unmodelled(reason)
                 self.last_outcome = UNMODELLED
-                return unmodelled(reason)
+                return self._unmodelled(reason)
         return on_call
 
     def _execute_link(self, link: Link, state: dict, actor: str,
@@ -1131,7 +1200,7 @@ class ProtocolTarget(Target, PureState):
         if callee is None:
             reason = f"link callee {link.callee} is unknown"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         callee_params = self._link_params(link, params)
         if callee_params is not None and _REENTER_PARAM in params:
             callee_params[_REENTER_PARAM] = params[_REENTER_PARAM]
@@ -1139,12 +1208,12 @@ class ProtocolTarget(Target, PureState):
             reason = (f"link {link.caller}.{link.caller_op} -> "
                       f"{link.callee}.{link.callee_op} has no complete parameter map")
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         callee_model = callee.op_model(link.callee_op)
         if callee_model is None:
             reason = f"link callee {link.callee}.{link.callee_op} is not modelled"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         entered = self._enter_frame(link.callee, link.callee_op, callee_model)
         if entered is not None:
             return entered
@@ -1161,7 +1230,7 @@ class ProtocolTarget(Target, PureState):
                     on_view=self._make_on_view(link.callee, state, actor,
                                                link.callee_op)):
                 if self.last_outcome == UNMODELLED:
-                    return unmodelled(f"nested call in {link.callee}.{link.callee_op} is unmodelled")
+                    return self._unmodelled(f"nested call in {link.callee}.{link.callee_op} is unmodelled")
                 return reverted(f"{link.callee}.{link.callee_op} reverted")
             args = tuple(callee_params.get(name, 0) for name in callee_model.params)
             values: tuple[Any, ...] | None = None
@@ -1169,7 +1238,7 @@ class ProtocolTarget(Target, PureState):
                 if callee_model.return_expr is None and not callee_model.return_exprs:
                     reason = f"return value of {link.callee}.{link.callee_op} is not modelled"
                     self._record_unmodelled(reason)
-                    return unmodelled(reason)
+                    return self._unmodelled(reason)
                 try:
                     if values is None:
                         values = callee.view_call_values(
@@ -1184,19 +1253,19 @@ class ProtocolTarget(Target, PureState):
                                   f"{link.callee}.{link.callee_op} is not named "
                                   f"among {callee_model.return_names}")
                         self._record_unmodelled(reason)
-                        return unmodelled(reason)
+                        return self._unmodelled(reason)
                     value = values[index]
                 except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
                     reason = f"cannot read return value {callee_field}: {exc}"
                     self._record_unmodelled(reason)
-                    return unmodelled(reason)
+                    return self._unmodelled(reason)
                 state[link.caller][caller_field] = value
             self._fired.add((link.caller, link.caller_op, link.callee, link.callee_op))
             return returned()
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
             reason = f"cannot apply link {link.caller}.{link.caller_op}: {exc}"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         finally:
             self._pop_frame()
 

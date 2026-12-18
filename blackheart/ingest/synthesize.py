@@ -7878,6 +7878,34 @@ def _seed_state_array(typ: str, length: int = 2) -> dict:
     return {i: base[i % len(base)] for i in range(max(1, length))}
 
 
+def _constructor_state_writes(contract: ContractSurface) -> tuple[str, ...]:
+    """Contract references the constructor *creates*, which the model never runs.
+
+    The deployed state is seeded from the declarations, so ``rewardAccount =
+    new ManagedAccount(address(this), false)`` leaves the slot at address zero.
+    A call through it then resolves to nothing, which reads as "the call had no
+    effect" rather than as a gap -- the silent direction -- so the model names
+    it. An assignment of a literal or a parameter is not reported here: those
+    are covered by the declaration seed and by ``authorization`` invariants.
+    """
+    # A merged surface carries every base constructor as well as the derived
+    # one, and a base constructor initialises the state the base declares.
+    ctors = [f for f in contract.functions
+             if f.is_constructor and (f.body or "").strip()]
+    if not ctors:
+        return ()
+    names = {var for var, _typ in contract.state_types}
+    written: list[str] = []
+    for ctor in ctors:
+        for match in re.finditer(
+                r"(?m)^\s*([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*=\s*new\s+",
+                ctor.body or ""):
+            name = match.group(1)
+            if name in names and name not in written:
+                written.append(name)
+    return tuple(written)
+
+
 def _looped_state_arrays(contract: ContractSurface) -> tuple[tuple[str, str], ...]:
     """State arrays whose ``.length`` bounds a loop, with their element type.
 
@@ -8672,6 +8700,52 @@ def _resolve_inheritance(contract: ContractSurface,
         modifier_bodies=tuple(modifier_bodies.items()),
         modifier_params=tuple(modifier_params.items()),
     )
+
+
+def _refuse_unresolvable_expression_calls(models: list["OpModel"],
+                                          helpers: tuple["OpModel", ...]) -> None:
+    """A call inside an expression to a helper the executor cannot run there.
+
+    An expression is evaluated in the caller's frame, so only a ``view``/``pure``
+    helper resolves. One to a helper that changes state (or whose return comes
+    from ``new T(...)``) read as modelled and then reverted at that step with
+    "unknown function": a gap, not a no-op that reads as clean. Applied after
+    the guard fork, because a guard the model already lowered to a bounded input
+    no longer carries the call.
+    """
+    by_name = {helper.name: helper for helper in helpers}
+    resolvable = {helper.name for helper in helpers
+                  if helper.modelled
+                  and helper.mutability in ("view", "pure", "constant")}
+    for index, model in enumerate(models):
+        if not model.modelled:
+            continue
+        # The operation's own guards and effects, not its return: a value the
+        # caller needs is refused where it is used, while an effect that cannot
+        # be computed would leave the operation looking applied.
+        nodes: list[Any] = []
+        for guard in model.guards:
+            nodes.extend(_walk_nodes(guard))
+        for step in model.ordered:
+            for piece in (getattr(step, "condition", None),
+                          getattr(step, "value", None),
+                          getattr(step, "index", None),
+                          getattr(step, "index2", None),
+                          getattr(step, "index3", None),
+                          getattr(step, "args", None),
+                          getattr(step, "assign_fallbacks", None)):
+                nodes.extend(_walk_nodes(piece))
+        missing = sorted({
+            node[1] for node in nodes
+            if isinstance(node, tuple) and node[:1] == ("call",)
+            and len(node) > 1 and isinstance(node[1], str)
+            and node[1] in by_name and node[1] not in resolvable})
+        if not missing:
+            continue
+        models[index] = replace(
+            model, modelled=False,
+            unmodelled=tuple(model.unmodelled)
+            + tuple(f"calls {name}, which the model could not read" for name in missing))
 
 
 def _no_wrap_invariant(state: dict) -> bool:
@@ -9710,6 +9784,17 @@ def _model_nodes(model: "OpModel"):
         yield from walk(expr)
 
 
+def _walk_nodes(node: Any):
+    """Every node inside one expression, including the expression itself."""
+    yield node
+    if isinstance(node, tuple):
+        for part in node[1:]:
+            yield from _walk_nodes(part)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _walk_nodes(item)
+
+
 def _lift_condition_opaques(models: tuple[OpModel, ...]) -> None:
     """A helper's condition opaques become the caller's declared inputs.
 
@@ -10380,6 +10465,7 @@ def synthesize(contract: ContractSurface, *,
         invariants.append(debt_spec)
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
+    _refuse_unresolvable_expression_calls(models, tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
     _lift_unmodelled_helper_calls(tuple(models) + tuple(helpers))
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
@@ -10504,6 +10590,14 @@ def synthesize(contract: ContractSurface, *,
             f"the call is modelled as a bounded input (both branches explored), not as "
             f"a proof: {', '.join(opaque_ops)}")
     notes.extend(fork_notes)
+    constructor_writes = _constructor_state_writes(contract)
+    if constructor_writes:
+        notes.append(
+            "the constructor is not executed: "
+            + ", ".join(constructor_writes)
+            + " is created there with `new` and reads as address zero, so a call "
+              "through it does not resolve; supply the deployed address with a "
+              "seed")
     looped_arrays = _looped_state_arrays(contract)
     if looped_arrays:
         names = ", ".join(var for var, _ in looped_arrays)

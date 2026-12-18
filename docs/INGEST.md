@@ -250,7 +250,18 @@ balance records a flag in its state (a state predicate cannot see the step), and
 the flag is read from the *token's* balances, so a pull executed inside another
 contract's frame -- a lender collecting its fee from the receiver -- is caught
 too. A vault is not covered by it: its payout settles a claim, and the solvency
-invariant is the one that applies. A ledger is recognised by behaviour as well
+invariant is the one that applies.
+
+A contract that records a **reserve** -- its own statement of how much of a
+token it is supposed to hold -- gets `<Contract>:reserve-backing:<token>`: the
+token balance it holds must cover that reserve, so a payout that moves tokens
+out without lowering it breaks the claim (`reserve-backing`, high). The relation
+is derived only when the pairing is unambiguous: exactly **one** reserve slot
+(`reserve`, `reserve0`, `_reserveA`) and exactly **one** token link. A two-token
+pool collapses both slots onto one assumed token contract, so pairing them would
+compare merged holdings against a single reserve and invent a violation; that
+shape is left underived rather than guessed, and the contract is not also
+accused of a gift by the `outflow` rule. A ledger is recognised by behaviour as well
 as by name: a mapping credited by an operation that takes tokens in is a claim
 whatever it is called, so a vault that keeps `entries` is not accused of paying
 gifts, while a mapping written without any token coming in does not hide a

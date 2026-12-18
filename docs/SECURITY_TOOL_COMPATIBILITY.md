@@ -362,7 +362,10 @@ Known incompatibilities:
 
 ### Rust/Substrate
 
-- **Versions:** stable Rust for host tests; the runtime's pinned nightly for WASM builds
+- **Versions:** stable Rust for host tests; the runtime's pinned nightly for WASM builds;
+  a pinned 1.75.0 for legacy crates that no longer build on newer rustc (near-sdk 3.x
+  pulls a `time` that needs it). The version a target pins is what its compatibility
+  record states; the installer provides 1.75.0 alongside stable and nightly.
 - **Frameworks:** Substrate FRAME, ink!, Solana programs (cargo-build-sbf)
 - **Runtime:** native host tests + wasm32-unknown-unknown runtime
 - **Verified:** 2026-11-20

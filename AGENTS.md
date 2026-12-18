@@ -594,7 +594,14 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   "the operation did not apply" — an unprotected initializer came back clean.
   Boolean literals are now parsed. Conservation pairs `balanceOf`/`balances`/
   `shares`/`amounts` with `totalSupply`/`totalShares`/`supply`/`total`/
-  `totalTokens`. Acceptance bar: `tests/test_model_failclosed.py`.
+  `totalTokens`. The same rule reaches a **call inside an expression**: only a
+  view/pure helper resolves there, so `p.child = bump()` (the DAO's
+  `p.splitData[0].newDAO = createNewDAO(_curator)`, whose helper returns
+  `new DAO(...)`) is a gap rather than a modelled operation that reverts at that
+  step with `unknown function`. The check runs after the guard fork, so a guard
+  already lowered to a bounded input is untouched, and a call in statement
+  position or whose only use is the return value stays modelled. Acceptance bar:
+  `tests/test_model_failclosed.py`.
 - **The model's own backlog is a command.** `blackheart model-gaps <path>`
   (`blackheart/ingest/model_gap.py`) profiles a tree's unmodelled statements into
   named constructs, counts them, and ranks them by the objective categories they
@@ -848,6 +855,18 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `ambiguous` gap, and a cast to an interface with no body (`IWETH`, `IVaultV2`)
   stays unresolved -- never a guessed implementation. Acceptance bar:
   `tests/test_safe_erc20_positional.py`.
+- **A recorded reserve is a claim on the balance.** A contract that keeps a
+  reserve (`reserve`, `reserve0`, `_reserveA`) states how much of a token it owes
+  to hold, so the composition derives
+  `<Contract>:reserve-backing:<token>` -- the token balance it holds covers that
+  reserve (high), and a payout that moves tokens out without lowering the reserve
+  breaks it. Derived only for an **unambiguous** pairing: exactly one reserve slot
+  and exactly one token link. A two-token pool collapses both slots onto one
+  assumed token contract, so pairing them would compare merged holdings against a
+  single reserve and invent a violation; that shape stays underived (the real
+  `FraxswapPair` is exactly this), and a reserve-backed contract is not also
+  accused of a gift by the `outflow` rule. Acceptance bar:
+  `tests/test_reserve_backing.py`.
 - **A pointer parameter is a target, not a quantity.** The alphabet's covering
   set pairs parameters diagonally, so on a composed target it held
   `(receiver=NaiveReceiver, amount=2)` but never `(receiver=NaiveReceiver,
