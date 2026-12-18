@@ -67,3 +67,39 @@ def test_the_certifier_leaves_the_guarded_twin_clean():
     target, _ = _model("GuardedLedger")
     result = certify(target, CertifyConfig(max_depth=3, max_sequences=20000))
     assert result.broke is False
+
+
+def test_a_partial_mirror_is_refused_and_the_refusal_names_the_write():
+    """A total with one unreadable writer is a gap, and the gap must be visible.
+
+    The Morpheus pool total is moved by the user term (a mirror) and by a
+    referrer term that arrives through an external library delegatecall the
+    model cannot execute. Asserting the invariant would be unsound, and saying
+    nothing makes the gap indistinguishable from a target with no total at all.
+    """
+    src = """
+    pragma solidity ^0.8.20;
+
+    contract PartialLedger {
+        mapping(address => uint256) public deposits;
+        uint256 public totalDeposited;
+
+        function deposit(uint256 amount) external {
+            uint256 next = deposits[msg.sender] + amount;
+            totalDeposited = totalDeposited + next - deposits[msg.sender];
+            deposits[msg.sender] = next;
+        }
+
+        function rebase(uint256 amount) external {
+            totalDeposited = amount;
+        }
+    }
+    """
+    contract = scan_source(src, "Partial.sol")[0]
+    target, report = synthesize(contract)
+    assert "cached-total:totalDeposited" not in [
+        i.inv_id for i in target.invariants()]
+    refusals = [n for n in report.notes if "was not asserted" in n]
+    assert refusals, report.notes
+    assert "totalDeposited" in refusals[0]
+    assert "rebase#" in refusals[0], refusals[0]

@@ -9327,11 +9327,26 @@ def _make_cached_total(container: str, member: str, joins: tuple) -> Any:
     return predicate
 
 
+def _cached_total_label(path: tuple) -> str:
+    container, keys, member = path
+    if not keys and not member:
+        return container
+    return f"{container}[].{member}" if member else f"{container}[]"
+
+
 def _cached_total_specs(models: tuple["OpModel", ...],
-                        seeded: dict) -> list[InvariantSpec]:
+                        seeded: dict,
+                        refusals: Optional[list[str]] = None) -> list[InvariantSpec]:
+    """``S == sum(F)`` for every total whose writes are all mirrors.
+
+    ``refusals`` collects one line per candidate that was *rejected* and why: a
+    total with one write the model cannot read is a gap, and a gap an operator
+    cannot see is indistinguishable from a target with no total at all.
+    """
     writes: dict[tuple, int] = {}
     mirrored: dict[tuple, int] = {}
     fields: dict[tuple, set] = {}
+    unread: dict[tuple, list[str]] = {}
     for model in models:
         for index, effect in enumerate(model.effects):
             path = _cached_total_path(effect)
@@ -9340,12 +9355,24 @@ def _cached_total_specs(models: tuple["OpModel", ...],
             writes[path] = writes.get(path, 0) + 1
             field = _cached_total_mirror(effect, model, index)
             if field is None:
+                unread.setdefault(path, []).append(f"{model.name}#{index}")
                 continue
             mirrored[path] = mirrored.get(path, 0) + 1
             fields.setdefault(path, set()).add(field)
     specs: list[InvariantSpec] = []
     for path, count in writes.items():
         if mirrored.get(path, 0) != count:
+            # Only a *partial* mirror is interesting: some writes move the total
+            # with the field and one does not, so the shape is there and one
+            # writer is unreadable. A value with no mirror write at all is an
+            # ordinary variable, not a total the model failed to follow.
+            if refusals is not None and mirrored.get(path, 0):
+                shown = ", ".join(sorted(unread.get(path, ()))[:3])
+                refusals.append(
+                    f"a cached total {_cached_total_label(path)} was not asserted: "
+                    f"{len(unread.get(path, ()))} of {count} write(s) are not a "
+                    f"field mirror ({shown}); a total the model cannot follow is a "
+                    "gap, never a clean pass")
             continue
         container, keys, member = path
         scalar_total = not keys and not member
@@ -10207,8 +10234,9 @@ def synthesize(contract: ContractSurface, *,
         tuple(models), scalars)
     if accounting_spec is not None:
         invariants.append(accounting_spec)
+    cached_refusals: list[str] = []
     invariants.extend(_cached_total_specs(
-        tuple(models) + tuple(helpers), seeded_preview))
+        tuple(models) + tuple(helpers), seeded_preview, cached_refusals))
     fork_notes = _fork_unresolvable_conditions(
         tuple(models) + tuple(helpers), tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
@@ -10243,7 +10271,7 @@ def synthesize(contract: ContractSurface, *,
     modelled = tuple(m.name for m in models if m.modelled)
     unmodelled = tuple(m.name for m in models if not m.modelled)
     statements = tuple(s for m in models for s in m.unmodelled)
-    notes = []
+    notes = list(cached_refusals)
     if not _models_use_ether(tuple(models)) and any(
             _reads_own_balance(model) for model in models):
         notes.append(
