@@ -77,10 +77,16 @@ _IGNORED = ("emit", "//", "/*")
 # --------------------------------------------------------------------------- #
 
 _TOKEN_RE = re.compile(
-    r"\s*(0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?"
+    r"\s*(hex\"(?:[^\"\\]|\\.)*\"|hex'(?:[^'\\]|\\.)*'"
+    r"|unicode\"(?:[^\"\\]|\\.)*\"|unicode'(?:[^'\\]|\\.)*'"
+    r"|0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?"
     r"|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
     r"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
     r"|[-+*/%<>!\[\](),.&|^~?:{}])")
+#: ``hex"00"`` / ``unicode"..."`` are one literal, not an identifier and a
+#: string. A hex literal is bytes the model never interprets, exactly like a
+#: plain string, so it is carried as one opaque value.
+_PREFIXED_STRING_RE = re.compile(r'^(?:hex|unicode)(?=["\'])')
 #: A literal: hex, decimal with ``_`` separators, and ``1e18``/``1.5e18``.
 _NUMBER_RE = re.compile(
     r"0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?")
@@ -407,7 +413,7 @@ class _Parser:
                 self._eat()
                 factor = _UNIT_FACTORS[unit]
             return ("num", _number(token, factor))
-        if tok[0] in "\"'":
+        if tok[0] in "\"'" or _PREFIXED_STRING_RE.match(tok):
             return ("str", self._eat())
         if re.fullmatch(r"[A-Za-z_]\w*", tok):
             name = self._eat()
@@ -1339,6 +1345,21 @@ _ASM_FORWARDER_RE = re.compile(
     r"^(?P<pre>.*?)switch\s+(?P<var>[A-Za-z_$]\w*)\s+"
     r"case\s+0\s*\{[^}]*revert[^}]*\}\s*"
     r"default\s*\{[^}]*return[^}]*\}\s*$", re.S)
+#: ``s := call(gas(), target, value, inloc, inlen, outloc, outlen)`` -- a
+#: value-carrying low-level call written in assembly. ``SafeCall``, OZ's
+#: ``Address.sendValue`` and most TransferHelper libraries send ether through
+#: exactly this idiom, so a library that paid out was unreadable and every
+#: caller that paid through it was unmodelled with it.
+_ASM_VALUE_CALL_RE = re.compile(
+    r"(?P<target_var>[A-Za-z_$]\w*)\s*:=\s*call\s*\(\s*(?P<gas>[^,]+?)\s*,"
+    r"\s*(?P<target>[^,]+?)\s*,\s*(?P<value>[^,]+?)\s*,", re.S)
+#: ``if iszero(<flag>) { ... revert ... }`` in front of a value-carrying call:
+#: ``SafeCall.callWithMinGas`` refuses to run when the caller did not leave enough
+#: gas. Modelled as a conditional revert, never dropped -- the executor explores
+#: both branches, so a payout the contract would refuse is not invented.
+_ASM_ISZERO_GUARD_RE = re.compile(
+    r"^if\s+iszero\s*\(\s*(?P<var>[A-Za-z_$]\w*)\s*\)\s*"
+    r"\{.*?\brevert\s*\(.*?\}\s*", re.S)
 #: ``if eq(<ok>, 0) { revert(...) }`` -- the other spelling of the same forwarder
 #: (Compound's ``delegateTo``/``delegateToViewImplementation``): revert when the
 #: call failed, then return its data. Also ``revert if !<ok>``.
@@ -2740,6 +2761,57 @@ def _model_dispatch_result(body: str, condition: Optional[tuple], effects: list,
     return True
 
 
+def _model_value_call(body: str, condition: tuple, effects: list,
+                      ordered: list, calls: list, opaques: Optional[dict],
+                      state_names: Optional[frozenset]) -> bool:
+    """``s := call(gas(), t, v, ...)`` -> a value-carrying call, success opaque.
+
+    The call is modelled only when it is the one stateful thing in the block: a
+    guard, a switch or a second call refuses, because dropping a revert would
+    explore a payout the contract cannot make.
+    """
+    if not body:
+        return False
+    text = body.strip()
+    if re.search(r"\b(?:sstore|delegatecall|callcode|create|create2|selfdestruct"
+                 r"|log[0-4])\s*\(", text):
+        return False
+    guard = _ASM_ISZERO_GUARD_RE.match(text)
+    if guard is not None:
+        text = text[guard.end():].strip()
+    if re.search(r"\b(?:if|switch|revert)\b", text):
+        return False
+    matches = list(_ASM_VALUE_CALL_RE.finditer(text))
+    if len(matches) != 1:
+        return False
+    match = matches[0]
+    target_var = match.group("target_var")
+    try:
+        target = parse_expression(match.group("target"))
+        value = parse_expression(match.group("value"))
+    except ValueError:
+        return False
+    flag = _opaque_assignment(target_var, opaques, "bool")
+    if flag is None:
+        return False
+    if guard is not None:
+        # ``if iszero(g) { revert }`` is a real refusal: keep it as a conditional
+        # revert and model the call behind it, so both branches are explored.
+        effects.append(_Effect("revert", "", None,
+                               ("bin", "==", ("id", guard.group("var")), ("num", 0)),
+                               condition))
+        ordered.append(effects[-1])
+    call = _Call(target[1] if target[0] == "id" else "", "call", (), condition,
+                 value=value, receiver_expr=target)
+    calls.append(call)
+    ordered.append(call)
+    effect = _Effect("assign", target_var, None, flag, condition,
+                     local=(state_names is None or target_var not in state_names))
+    effects.append(effect)
+    ordered.append(effect)
+    return True
+
+
 def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
                      unmodelled: list, opaques: Optional[dict],
                      state_names: Optional[frozenset]) -> bool:
@@ -3003,6 +3075,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             return False
         if block is not None and _model_forwarder_result(
                 block, condition, effects, ordered):
+            return False
+        if block is not None and _model_value_call(
+                block, condition, effects, ordered, calls, opaques, state_names):
             return False
         if block is not None:
             # The recognised shapes: a read of an address the caller appended to
