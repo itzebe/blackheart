@@ -83,10 +83,13 @@ holds it, and this run says so.
   assembly the case needs (a trailing calldata parameter read as a declared
   input, a free-memory save/restore) is modelled, and a fractional literal is
   refused instead of truncated to zero.
-- The four remaining misses are `UNMODELLED`, never clean: `dao-2016-reentrancy`
-  (4 reachable items outside the model), `cream-2021-reentrancy` (163),
-  `compound-2021-distribution` (178) and `dvdf-unstoppable` (one unresolved
-  `onFlashLoan` hook).
+- The three remaining misses are `UNMODELLED` or `BUDGET_EXHAUSTED`, never
+  clean: `dao-2016-reentrancy` (14 reachable items outside the model, first
+  `splitDAO`, whose `createNewDAO` returns `new DAO(...)`),
+  `cream-2021-reentrancy` (36, first `CErc20.redeem`, a state-changing helper
+  called from a `require`) and `compound-2021-distribution` (model complete; the
+  search truncated at the budget, and its pinned source is correct for the 2021
+  incident, which was a deployed-state bug).
 
 ## What a case is
 
