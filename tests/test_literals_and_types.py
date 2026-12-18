@@ -25,6 +25,20 @@ def test_hex_literals_parse():
     assert parse_expression("0xFF_FF") == ("num", 0xFFFF)
 
 
+def test_hex_string_literals_are_one_opaque_value():
+    """``hex"00"`` is bytes, not the identifier ``hex`` and a string.
+
+    ``verifyInclusionProof(..., hex"", ...)`` in the OP Stack withdrawal path
+    tokenised as two tokens and refused the whole function. The bytes are never
+    interpreted, exactly like a plain string, so one opaque value is enough.
+    """
+    assert parse_expression('hex"00"') == ("str", 'hex"00"')
+    assert parse_expression("hex''") == ("str", "hex''")
+    assert parse_expression('unicode"ok"') == ("str", 'unicode"ok"')
+    # An identifier that merely starts with ``hex`` stays an identifier.
+    assert parse_expression("hexValue") == ("id", "hexValue")
+
+
 def test_type_bounds_are_the_type_width():
     assert parse_expression("type(uint8).max") == ("num", 255)
     assert parse_expression("type(uint256).max") == ("num", 2 ** 256 - 1)

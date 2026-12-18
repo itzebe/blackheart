@@ -77,10 +77,16 @@ _IGNORED = ("emit", "//", "/*")
 # --------------------------------------------------------------------------- #
 
 _TOKEN_RE = re.compile(
-    r"\s*(0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?"
+    r"\s*(hex\"(?:[^\"\\]|\\.)*\"|hex'(?:[^'\\]|\\.)*'"
+    r"|unicode\"(?:[^\"\\]|\\.)*\"|unicode'(?:[^'\\]|\\.)*'"
+    r"|0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?"
     r"|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
     r"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
     r"|[-+*/%<>!\[\](),.&|^~?:{}])")
+#: ``hex"00"`` / ``unicode"..."`` are one literal, not an identifier and a
+#: string. A hex literal is bytes the model never interprets, exactly like a
+#: plain string, so it is carried as one opaque value.
+_PREFIXED_STRING_RE = re.compile(r'^(?:hex|unicode)(?=["\'])')
 #: A literal: hex, decimal with ``_`` separators, and ``1e18``/``1.5e18``.
 _NUMBER_RE = re.compile(
     r"0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?")
@@ -407,7 +413,7 @@ class _Parser:
                 self._eat()
                 factor = _UNIT_FACTORS[unit]
             return ("num", _number(token, factor))
-        if tok[0] in "\"'":
+        if tok[0] in "\"'" or _PREFIXED_STRING_RE.match(tok):
             return ("str", self._eat())
         if re.fullmatch(r"[A-Za-z_]\w*", tok):
             name = self._eat()
