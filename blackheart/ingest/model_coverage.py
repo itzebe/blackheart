@@ -1394,6 +1394,37 @@ def _local_declared_type(name: str, fn: Any,
     return typ if _bare_type(typ) in surfaces else ""
 
 
+def _caller_chosen_receiver(fns: list, receiver: str) -> bool:
+    """Whether ``receiver`` is one of the calling function's own parameters.
+
+    A parameter is supplied by the caller, so the caller decides what code runs
+    at that call. A cast around it (``IFlasher(receiver)``) is identity and
+    changes nothing. A value-typed parameter can never be a call receiver, so
+    the name match is enough: the parser only produces a receiver for an
+    address-like expression.
+    """
+    name = (receiver or "").strip()
+    cast = re.match(r"^[A-Za-z_$][\w$]*\s*\(\s*([A-Za-z_$][\w$]*)\s*\)$", name)
+    if cast:
+        name = cast.group(1)
+    if not name or not name.isidentifier():
+        return False
+    return any(name in _param_names(fn) for fn in fns)
+
+
+def _caller_functions(target: Any, op: str) -> list:
+    """The surface functions a call edge's ``caller_op`` names."""
+    surface = getattr(target, "contract", None)
+    if surface is None:
+        return []
+    return [fn for fn in getattr(surface, "functions", ()) if fn.name == op]
+
+
+def _param_names(fn: Any) -> set[str]:
+    """The parameter names of a surface function, from ``"address receiver"``."""
+    return {part.split()[-1] for part in (fn.params or ()) if part.split()}
+
+
 def _read_only_external(receiver: str, op: str,
                         caller_surface: Optional[ContractSurface],
                         surfaces: Mapping[str, ContractSurface],
@@ -1666,6 +1697,24 @@ def protocol_coverage(targets: dict[str, Any],
                 evidence=edge.evidence, kind="actor-callback",
             ))
             continue
+        if edge.status == EXTERNAL and _caller_chosen_receiver(
+                _caller_functions(targets.get(edge.caller), edge.caller_op),
+                edge.callee):
+            # The receiver is one of the calling function's own parameters, so
+            # the caller decides what code runs there. The executor models that
+            # as a bounded re-entry at the call point; the ledger must agree, or
+            # a caller-chosen hook reads as a permanent gap (the DVDF
+            # Unstoppable ``receiver.onFlashLoan``).
+            resolved.append(CallEdgeCoverage(
+                caller=edge.caller, caller_op=edge.caller_op,
+                callee=edge.callee, callee_op=edge.callee_op,
+                status=MODELLED, reachable=edge.reachable,
+                reason=("receiver is a caller-supplied parameter: the actor "
+                        "chooses the callee, modelled as a bounded callback "
+                        "(re-entry) at the call point"),
+                evidence=edge.evidence, kind="actor-callback",
+            ))
+            continue
         if edge.status in (EXTERNAL, LINKED):
             # ``Base(address(this)).pay()`` dispatches virtually on the caller
             # object, so the caller's own implementation runs. The composition
@@ -1788,6 +1837,21 @@ def protocol_coverage(targets: dict[str, Any],
                             "code is covered by its own contract's ledger"),
                     evidence="callgraph unresolved (proxy to in-tree target)",
                     kind="delegate-proxy"))
+                continue
+            if _caller_chosen_receiver(fns, receiver):
+                # The executor models exactly this: when the parameter holds the
+                # actor's address the call is a bounded re-entry at the call
+                # point, and the actor may run any operation it can afford. The
+                # branch where the parameter names a stranger is a path-level
+                # outcome, not a coverage gap -- so the two must agree.
+                resolved.append(CallEdgeCoverage(
+                    caller=caller, caller_op=str(item.get("caller_op", "")),
+                    callee=receiver, callee_op=op, status=MODELLED, reachable=True,
+                    reason=("receiver is a caller-supplied parameter: the actor "
+                            "chooses the callee, modelled as a bounded callback "
+                            "(re-entry) at the call point"),
+                    evidence="callgraph unresolved (actor-chosen receiver)",
+                    kind="actor-callback"))
                 continue
             if _read_only_external(receiver, op, caller_surface, surfaces, fns):
                 # A view function or public getter cannot change state, and the

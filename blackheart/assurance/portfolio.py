@@ -53,6 +53,11 @@ from .oracles import OracleAudit, OracleAuditConfig, audit_oracles
 #: ``oracles`` is not a search: it audits whether the declared invariants can
 #: catch anything at all, because every other stage is bounded by them.
 STRATEGIES: tuple[str, ...] = ("oracles", "exhaustive", "adaptive", "guided", "corpus", "random")
+#: The directed beam is opt-in: it is the one strategy that reaches a witness
+#: the exhaustive enumeration cannot inside its sequence budget (a four-step
+#: attack over a large alphabet), and it costs real time, so a caller asks for it
+#: by name rather than paying for it on every target.
+DIRECTED = "directed"
 
 
 class _ActorScopedTarget:
@@ -115,6 +120,13 @@ class PortfolioConfig:
     #: Random baseline budget.
     random_runs: int = 400
     random_depth: int = 12
+    #: Directed beam budget (only used when the ``directed`` strategy is
+    #: configured). A small beam with few parameter corners per operation
+    #: reaches depth where the exhaustive enumeration runs out of sequences.
+    directed_depth: int = 4
+    directed_states: int = 60_000
+    directed_beam: int = 300
+    directed_param_sets: int = 8
     #: Price every counterexample once with the universal value engine.
     price_findings: bool = True
     #: Run the strategies concurrently. Only honoured for a target that declares
@@ -366,6 +378,26 @@ def _execute_strategy(target: Any, cfg: PortfolioConfig,
                 f"exhaustive to depth {cert.complete_to_depth} "
                 f"(space={cert.sequences_in_space}, exhaustive={cert.exhaustive})"
             )
+        elif strategy == DIRECTED:
+            from ..discovery.certify import certify_directed
+
+            cert = certify_directed(
+                target, max_depth=cfg.directed_depth,
+                max_states=cfg.directed_states, beam_width=cfg.directed_beam,
+                param_sets=cfg.directed_param_sets,
+            )
+            extras["directed_certificate"] = cert
+            stage.ran = True
+            stage.sequences = cert.explored
+            stage.note = cert.reason
+            if cert.witness:
+                steps = [s.to_dict() for s in cert.witness]
+                violations = [{
+                    "invariant_id": cert.invariant_id,
+                    "minimal_sequence": steps,
+                    "reachable_by_attacker": bool(steps) and
+                    steps[-1].get("actor") == cfg.actor,
+                }]
         elif strategy == "adaptive":
             rep = AdaptiveExplorer(target, AdaptiveConfig(
                 seed=cfg.seed, max_steps=cfg.adaptive_depth,
