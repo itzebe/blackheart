@@ -141,6 +141,147 @@ def _run_process_model(chromium: Chromium, pair, workdir: Path) -> dict:
     }
 
 
+def _run_sandbox_escape(chromium: Chromium, pair, workdir: Path) -> dict:
+    """A frame sandboxed without allow-same-origin must not escape."""
+    (pair.root / "sandbox_top.html").write_text(probes.SANDBOX_TOP, encoding="utf-8")
+    (pair.root / "sandbox_child.html").write_text(
+        probes.SANDBOX_CHILD, encoding="utf-8"
+    )
+    url = f"{pair.url_a}/sandbox_top.html?child={pair.url_b}/sandbox_child.html"
+    run = chromium.run_probe(url)
+    r = run.result
+    d = r.get("details", {}).get("child_report", {}) or {}
+    return {
+        "observations": [
+            f"child parent.document readable: {d.get('parent_document_readable')}",
+            f"child localStorage accessible: {d.get('local_storage_accessible')}",
+            f"child document.cookie accessible: {d.get('cookie_accessible')}",
+            f"child window.open allowed: {d.get('window_open_allowed')}",
+        ],
+        "violations": list(r.get("violations", [])),
+        "runs": [run.to_dict()],
+    }
+
+
+def _run_corp(chromium: Chromium, pair, workdir: Path) -> dict:
+    """CORP: same-origin must block a cross-origin script and image."""
+    (pair.root / "corp_top.html").write_text(probes.CORP_TOP, encoding="utf-8")
+    (pair.root / "corp_resource.js").write_text(
+        probes.CORP_RESOURCE, encoding="utf-8"
+    )
+    (pair.root / "corp_resource.js.headers").write_text(
+        probes.CORP_RESOURCE_HEADERS, encoding="utf-8"
+    )
+    (pair.root / "corp_pixel.svg").write_text(probes.CORP_PIXEL, encoding="utf-8")
+    (pair.root / "corp_pixel.svg.headers").write_text(
+        probes.CORP_PIXEL_HEADERS, encoding="utf-8"
+    )
+    run = chromium.run_probe(f"{pair.url_a}/corp_top.html?other={pair.url_b}")
+    r = run.result
+    d = r.get("details", {})
+    return {
+        "observations": [
+            f"cross-origin script blocked: {d.get('script_blocked')}",
+            f"cross-origin image blocked: {d.get('img_blocked')}",
+        ],
+        "violations": list(r.get("violations", [])),
+        "runs": [run.to_dict()],
+    }
+
+
+def _run_target_origin(chromium: Chromium, pair, workdir: Path) -> dict:
+    """A message whose targetOrigin does not match must not be delivered."""
+    (pair.root / "target_top.html").write_text(
+        probes.TARGET_ORIGIN_TOP, encoding="utf-8"
+    )
+    (pair.root / "target_child.html").write_text(
+        probes.TARGET_ORIGIN_CHILD, encoding="utf-8"
+    )
+    url = (
+        f"{pair.url_a}/target_top.html?child={pair.url_b}/target_child.html"
+        f"&child_origin={pair.url_b}"
+    )
+    run = chromium.run_probe(url)
+    r = run.result
+    d = r.get("details", {})
+    report = d.get("child_report", {}) or {}
+    return {
+        "observations": [
+            f"child received: {report.get('received')}",
+        ],
+        "violations": list(r.get("violations", [])),
+        "runs": [run.to_dict()],
+    }
+
+
+def _run_timer_coarsening(chromium: Chromium, pair, workdir: Path) -> dict:
+    """A non-isolated document must not expose a high-resolution clock."""
+    (pair.root / "timer.html").write_text(
+        probes.TIMER_COARSENING, encoding="utf-8"
+    )
+    run = chromium.run_probe(f"{pair.url_a}/timer.html")
+    r = run.result
+    d = r.get("details", {})
+    return {
+        "observations": [
+            f"crossOriginIsolated: {d.get('crossOriginIsolated')}",
+            f"min non-zero performance.now delta (ms): {d.get('min_nonzero_ms')}",
+            f"zero deltas: {d.get('zero_deltas')}",
+        ],
+        "violations": list(r.get("violations", [])),
+        "runs": [run.to_dict()],
+    }
+
+
+def _run_coop_opener(chromium: Chromium, pair, workdir: Path) -> dict:
+    """COOP: same-origin must sever window.opener for a cross-origin popup."""
+    (pair.root / "coop_top.html").write_text(probes.COOP_TOP, encoding="utf-8")
+    (pair.root / "coop_top.html.headers").write_text(
+        probes.COOP_HEADERS, encoding="utf-8"
+    )
+    (pair.root / "coop_child.html").write_text(probes.COOP_CHILD, encoding="utf-8")
+    url = (
+        f"{pair.url_a}/coop_top.html?child={pair.url_b}/coop_child.html"
+        f"&child_origin={pair.url_b}"
+    )
+    # Headless has no user gesture; the flag is recorded with the evidence.
+    run = chromium.run_probe(url, extra_flags=["--disable-popup-blocking"])
+    r = run.result
+    d = r.get("details", {})
+    return {
+        "observations": [
+            f"popup opened: {d.get('opened')}",
+            f"opener message: {d.get('message')}",
+        ],
+        "violations": list(r.get("violations", [])),
+        "runs": [run.to_dict()],
+    }
+
+
+def _run_document_domain(chromium: Chromium, pair, workdir: Path) -> dict:
+    """document.domain must not relax two same-host, different-port origins."""
+    (pair.root / "domain_top.html").write_text(probes.DOMAIN_TOP, encoding="utf-8")
+    (pair.root / "domain_child.html").write_text(
+        probes.DOMAIN_CHILD, encoding="utf-8"
+    )
+    url = (
+        f"http://localhost:{pair.port_a}/domain_top.html"
+        f"?child_port={pair.port_b}"
+    )
+    run = chromium.run_probe(url)
+    r = run.result
+    d = r.get("details", {})
+    return {
+        "observations": [
+            f"document.domain after set: {d.get('my_domain')}",
+            f"cross-port frame readable: {d.get('readable')}",
+            f"error: {d.get('error')}",
+        ],
+        "violations": list(r.get("violations", [])),
+        "runs": [run.to_dict()],
+    }
+
+
 HYPOTHESES: list[Hypothesis] = [
     Hypothesis(
         id="H1",
@@ -187,6 +328,88 @@ HYPOTHESES: list[Hypothesis] = [
         references=[
             "https://chromium.googlesource.com/chromium/src/+/HEAD/docs/design/sandbox.md",
             "https://chromium.googlesource.com/chromium/src/+/HEAD/docs/security/faq.md",
+        ],
+    ),
+    Hypothesis(
+        id="H5",
+        title="A sandboxed iframe cannot escape its sandbox",
+        category="sandbox",
+        invariant=(
+            "A frame sandboxed without allow-same-origin, allow-popups or "
+            "allow-top-navigation cannot read the parent DOM, reach "
+            "localStorage/cookies, or open a popup."
+        ),
+        run=_run_sandbox_escape,
+        references=[
+            "https://html.spec.whatwg.org/multipage/iframe-embed-object.html#attr-iframe-sandbox",
+            "https://developer.mozilla.org/en-US/docs/Web/HTML/Element/iframe#sandbox",
+        ],
+    ),
+    Hypothesis(
+        id="H6",
+        title="Cross-Origin-Resource-Policy blocks cross-origin no-cors loads",
+        category="resource-isolation",
+        invariant=(
+            "A resource served with Cross-Origin-Resource-Policy: same-origin "
+            "is neither executed nor rendered by a cross-origin document."
+        ),
+        run=_run_corp,
+        references=[
+            "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Resource-Policy",
+            "https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check",
+        ],
+    ),
+    Hypothesis(
+        id="H7",
+        title="postMessage targetOrigin is enforced by the sender",
+        category="origin-integrity",
+        invariant=(
+            "A message posted with a targetOrigin that does not match the "
+            "receiver's origin is not delivered."
+        ),
+        run=_run_target_origin,
+        references=["https://html.spec.whatwg.org/multipage/web-messaging.html"],
+    ),
+    Hypothesis(
+        id="H8",
+        title="performance.now() is coarsened in a non-isolated document",
+        category="side-channel-mitigation",
+        invariant=(
+            "A document that is not cross-origin isolated does not expose a "
+            "clock finer than roughly 5 microseconds."
+        ),
+        run=_run_timer_coarsening,
+        references=[
+            "https://developer.mozilla.org/en-US/docs/Web/API/Performance/now#reduced_time_precision",
+            "https://chromium.googlesource.com/chromium/src/+/HEAD/docs/security/faq.md",
+        ],
+    ),
+    Hypothesis(
+        id="H9",
+        title="COOP: same-origin severs window.opener",
+        category="isolation",
+        invariant=(
+            "A cross-origin popup opened by a document served with "
+            "Cross-Origin-Opener-Policy: same-origin cannot reach the opener."
+        ),
+        run=_run_coop_opener,
+        references=[
+            "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cross-Origin-Opener-Policy",
+            "https://html.spec.whatwg.org/multipage/browsers.html#cross-origin-opener-policies",
+        ],
+    ),
+    Hypothesis(
+        id="H10",
+        title="document.domain relaxation is disabled",
+        category="origin-integrity",
+        invariant=(
+            "Setting document.domain does not make two same-host, "
+            "different-port origins same-origin."
+        ),
+        run=_run_document_domain,
+        references=[
+            "https://developer.chrome.com/blog/document-domain",
+            "https://html.spec.whatwg.org/multipage/browsers.html#dom-document-domain",
         ],
     ),
 ]
@@ -336,12 +559,135 @@ def positive_control(
     }
 
 
+def deeper_controls(
+    binary: Optional[str] = None, *, policy: Optional[TargetPolicy] = None
+) -> dict:
+    """Prove the H5-H8 detectors can see a breach, so a clean run means something.
+
+    Each control removes exactly the protection the probe tests and requires the
+    probe to report the matching violation. H8's clock cannot be made
+    fine-grained on demand, so its control proves the measurement produced a
+    finite number rather than a parse failure.
+    """
+    chromium = Chromium(binary, policy=policy)
+    out: dict[str, dict] = {}
+    with tempfile.TemporaryDirectory(prefix="bh-chrome-deeper-controls-") as tmp:
+        root = Path(tmp)
+        with serve_origins(root) as pair:
+            (root / "sandbox_top.html").write_text(
+                probes.SANDBOX_TOP, encoding="utf-8"
+            )
+            (root / "sandbox_child.html").write_text(
+                probes.SANDBOX_CHILD, encoding="utf-8"
+            )
+            # Same origin and no sandbox: the child must then read the parent,
+            # which proves the detector sees a breach.
+            run = chromium.run_probe(
+                f"{pair.url_a}/sandbox_top.html?child={pair.url_a}/sandbox_child.html"
+                "&nosandbox=1"
+            )
+            v = list(run.result.get("violations", []))
+            out["H5"] = {
+                "detected": any("parent.document" in x for x in v),
+                "violations": v,
+            }
+
+            (root / "corp_top.html").write_text(probes.CORP_TOP, encoding="utf-8")
+            (root / "corp_resource_nocorp.js").write_text(
+                probes.CORP_RESOURCE, encoding="utf-8"
+            )
+            (root / "corp_pixel_nocorp.svg").write_text(
+                probes.CORP_PIXEL, encoding="utf-8"
+            )
+            run = chromium.run_probe(
+                f"{pair.url_a}/corp_top.html?other={pair.url_b}"
+                "&resource=corp_resource_nocorp.js&pixel=corp_pixel_nocorp.svg"
+            )
+            v = list(run.result.get("violations", []))
+            out["H6"] = {
+                "detected": any("script executed" in x for x in v),
+                "violations": v,
+            }
+
+            (root / "target_top.html").write_text(
+                probes.TARGET_ORIGIN_TOP, encoding="utf-8"
+            )
+            (root / "target_child.html").write_text(
+                probes.TARGET_ORIGIN_CHILD, encoding="utf-8"
+            )
+            run = chromium.run_probe(
+                f"{pair.url_a}/target_top.html?child={pair.url_b}/target_child.html"
+                f"&child_origin={pair.url_b}&star=1"
+            )
+            v = list(run.result.get("violations", []))
+            out["H7"] = {
+                "detected": any("targetOrigin that did not match" in x for x in v),
+                "violations": v,
+            }
+
+            (root / "timer.html").write_text(
+                probes.TIMER_COARSENING, encoding="utf-8"
+            )
+            run = chromium.run_probe(f"{pair.url_a}/timer.html")
+            details = run.result.get("details", {})
+            ms = details.get("min_nonzero_ms")
+            out["H8"] = {
+                "detected": isinstance(ms, (int, float)) and ms is not None,
+                "details": details,
+            }
+
+            # H9 control: the same page WITHOUT the COOP header must let the
+            # popup reach the opener, proving the detector sees the breach.
+            (root / "coop_top_nocop.html").write_text(
+                probes.COOP_TOP, encoding="utf-8"
+            )
+            (root / "coop_child.html").write_text(
+                probes.COOP_CHILD, encoding="utf-8"
+            )
+            run = chromium.run_probe(
+                f"{pair.url_a}/coop_top_nocop.html?child={pair.url_b}/coop_child.html"
+                f"&child_origin={pair.url_b}",
+                extra_flags=["--disable-popup-blocking"],
+            )
+            v = list(run.result.get("violations", []))
+            out["H9"] = {
+                "detected": any("did not sever" in x for x in v),
+                "violations": v,
+            }
+
+            # H10 control: Origin-Agent-Cluster: ?0 re-enables document.domain,
+            # so the cross-port frame must become readable.
+            (root / "domain_top_oac.html").write_text(
+                probes.DOMAIN_TOP, encoding="utf-8"
+            )
+            (root / "domain_top_oac.html.headers").write_text(
+                probes.DOMAIN_HEADERS, encoding="utf-8"
+            )
+            (root / "domain_child_oac.html").write_text(
+                probes.DOMAIN_CHILD, encoding="utf-8"
+            )
+            (root / "domain_child_oac.html.headers").write_text(
+                probes.DOMAIN_HEADERS, encoding="utf-8"
+            )
+            run = chromium.run_probe(
+                f"http://localhost:{pair.port_a}/domain_top_oac.html"
+                f"?child_port={pair.port_b}&child_file=domain_child_oac.html"
+            )
+            v = list(run.result.get("violations", []))
+            out["H10"] = {
+                "detected": any("relaxed a cross-port" in x for x in v),
+                "violations": v,
+            }
+    return out
+
+
 __all__ = [
     "DEFAULT_ROOT",
     "ENGAGEMENT",
     "HYPOTHESES",
     "Hypothesis",
     "TargetPolicy",
+    "deeper_controls",
     "positive_control",
     "run_engagement",
     "smoke_test",

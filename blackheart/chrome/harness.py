@@ -303,6 +303,7 @@ class ProbeRun:
     browser_version: str = ""
     flags_sha256: str = ""
     policy: dict = field(default_factory=dict)
+    extra_flags: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -315,6 +316,7 @@ class ProbeRun:
             "binary": self.binary,
             "browser_version": self.browser_version,
             "flags_sha256": self.flags_sha256,
+            "extra_flags": self.extra_flags,
             "target_policy": self.policy,
         }
 
@@ -359,17 +361,28 @@ class Chromium:
         stable = self._base_flags("<profile>")
         return hashlib.sha256("\n".join(stable).encode("utf-8")).hexdigest()
 
-    def run_probe(self, url: str, *, virtual_time_ms: int = 6000) -> ProbeRun:
+    def run_probe(
+        self,
+        url: str,
+        *,
+        virtual_time_ms: int = 6000,
+        extra_flags: Optional[list[str]] = None,
+    ) -> ProbeRun:
         """Load ``url`` headlessly, dump the DOM, parse ``#result`` JSON.
 
         The target is checked against :attr:`policy` *before* the browser is
         launched: a disallowed URL raises :class:`TargetNotAllowed` and nothing
-        is fetched.
+        is fetched. ``extra_flags`` is recorded with the run (a probe that needs
+        one, such as ``--disable-popup-blocking`` for the headless opener test,
+        says so in its evidence rather than hiding it).
         """
         decision = self.policy.check(url)
-        flags_sha256 = self._flags_digest()
+        extra = list(extra_flags or [])
+        flags_sha256 = hashlib.sha256(
+            "\n".join(self._base_flags("<profile>") + extra).encode("utf-8")
+        ).hexdigest()
         with tempfile.TemporaryDirectory(prefix="bh-chrome-") as profile:
-            flags = self._base_flags(profile) + [
+            flags = self._base_flags(profile) + extra + [
                 f"--virtual-time-budget={virtual_time_ms}",
                 "--dump-dom",
                 url,
@@ -389,6 +402,7 @@ class Chromium:
             result=_parse_result(dom),
             binary=self.binary, browser_version=self.version,
             flags_sha256=flags_sha256, policy=decision.to_dict(),
+            extra_flags=extra,
         )
 
     # -- CDP-backed facts --------------------------------------------------- #
