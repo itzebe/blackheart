@@ -980,3 +980,32 @@ def test_no_control_is_derived_when_the_patch_is_not_proven(tmp_path):
         evidence_root=str(tmp_path / "evidence")))
 
     assert _stage(result, "control-derived") is None, [s.stage for s in result.stages]
+
+
+def test_a_tree_with_no_solidity_names_its_language_and_the_engine(tmp_path):
+    """A JavaScript tree is not a Solidity target.
+
+    Reporting "Scanned: solidity" over a tree that holds no Solidity describes a
+    scan that never ran. The refusal must name the tree's own language and the
+    command that models it, so the operator has a next action.
+    """
+    (tmp_path / "token.js").write_text(
+        "export class Token {\n"
+        "  constructor() {\n"
+        "    this.balances = {};\n"
+        "    this.total = 0;\n"
+        "  }\n"
+        "  transfer(from, to, amount) {\n"
+        "    this.balances[to] += amount;\n"
+        "  }\n"
+        "}\n", encoding="utf-8")
+
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(tmp_path), write_finding=False,
+        evidence_root=str(tmp_path / "evidence")))
+
+    assert result.status == "BLOCKED", result.to_dict()
+    reason = "\n".join(result.reasons)
+    assert "JavaScript/TypeScript" in reason, reason
+    assert "hunt --source" in reason, reason
+    assert "Scanned: solidity" not in reason, reason

@@ -1442,6 +1442,29 @@ def _project_root(source_path: str, explicit: str = "") -> Path:
     return start
 
 
+def _unsupported_source_reason(path: str) -> str:
+    """Why the Solidity pipeline cannot read this tree, and which engine can.
+
+    A tree with no Solidity is not a Solidity target. The language registry names
+    the model family and the command that runs it, so the refusal points at the
+    engine that does the work instead of reporting a scan that never happened.
+    """
+    from . import languages
+    from .ingest import detect_language
+
+    detected = detect_language(str(path))
+    language = languages.canonical(detected)
+    entry = languages.get(language) if language else None
+    if entry is None:
+        return (f"no Solidity source found at {str(path)!r}, and the tree's "
+                f"language ({detected!r}) is not in the language registry: no "
+                "model is claimed")
+    command = f" Run `{entry.command}`." if entry.command else ""
+    limitation = f" Limitation: {entry.limitation}" if entry.limitation else ""
+    return (f"no Solidity source found at {str(path)!r}: its language is "
+            f"{language!r} (tier {entry.tier}).{command}{limitation}").strip()
+
+
 def _read_source_files(path: str) -> dict[str, str]:
     """Read a local Solidity file or tree, using the same hygiene as ingest.
 
@@ -3010,16 +3033,25 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
 
     from .ingest import assess_coverage
 
+    files = _read_source_files(config.source_path)
     coverage = assess_coverage(
         config.source_path, "solidity", allow_unscanned=tuple(config.allow_unscanned)
     )
     result.coverage = coverage.to_dict()
+    if coverage.blocked and not files:
+        # The tree carries no Solidity at all, so "Scanned: solidity" would
+        # describe a scan that never happened. Name the language the registry
+        # models and the command that runs it instead.
+        reason = _unsupported_source_reason(config.source_path)
+        result.status = "BLOCKED"
+        result.reasons = [reason]
+        _stage(result, "language", "BLOCKED", reason, coverage.to_dict())
+        return result
     if coverage.blocked:
         result.status = "BLOCKED"
         result.reasons = [coverage.block_message()]
         _stage(result, "coverage", "BLOCKED", coverage.block_message(), coverage.to_dict())
         return result
-    files = _read_source_files(config.source_path)
     if not files:
         result.status = "UNMODELLED"
         result.reasons = [f"no Solidity source found at {config.source_path!r}"]
