@@ -594,7 +594,14 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   "the operation did not apply" — an unprotected initializer came back clean.
   Boolean literals are now parsed. Conservation pairs `balanceOf`/`balances`/
   `shares`/`amounts` with `totalSupply`/`totalShares`/`supply`/`total`/
-  `totalTokens`. Acceptance bar: `tests/test_model_failclosed.py`.
+  `totalTokens`. The same rule reaches a **call inside an expression**: only a
+  view/pure helper resolves there, so `p.child = bump()` (the DAO's
+  `p.splitData[0].newDAO = createNewDAO(_curator)`, whose helper returns
+  `new DAO(...)`) is a gap rather than a modelled operation that reverts at that
+  step with `unknown function`. The check runs after the guard fork, so a guard
+  already lowered to a bounded input is untouched, and a call in statement
+  position or whose only use is the return value stays modelled. Acceptance bar:
+  `tests/test_model_failclosed.py`.
 - **The model's own backlog is a command.** `blackheart model-gaps <path>`
   (`blackheart/ingest/model_gap.py`) profiles a tree's unmodelled statements into
   named constructs, counts them, and ranks them by the objective categories they

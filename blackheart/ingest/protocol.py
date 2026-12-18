@@ -735,6 +735,17 @@ class ProtocolTarget(Target, PureState):
     def _record_unmodelled(self, message: str) -> None:
         self.unmodelled_calls.add(message)
 
+    def _unmodelled(self, reason: str) -> "CallResult":
+        """Refuse a call *and* keep the reason.
+
+        A composed step that is refused because a nested call has no link used
+        to return the refusal without recording it, so the operation read as a
+        no-op with no gap anywhere: the silent direction. Every refusal now
+        carries its reason.
+        """
+        self._record_unmodelled(reason)
+        return unmodelled(reason)
+
     def _link_params(self, link: Link, params: dict[str, Any]
                      ) -> Optional[dict[str, Any]]:
         if not link.param_map:
@@ -763,7 +774,7 @@ class ProtocolTarget(Target, PureState):
             if len(self._call_stack) >= self.reentrancy_limit:
                 reason = f"reentrancy depth limit at {frame}"
                 self._record_unmodelled(reason)
-                return unmodelled(reason)
+                return self._unmodelled(reason)
         self._call_stack += (frame,)
         return None
 
@@ -880,19 +891,19 @@ class ProtocolTarget(Target, PureState):
             reason = (f"unresolved receiver {call.receiver}.{call.op} "
                       f"in {caller_contract}.{caller_op}")
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         if len(candidates) > 1:
             reason = (f"ambiguous receiver {call.receiver}.{call.op} in "
                       f"{caller_contract}.{caller_op}: "
                       f"{', '.join(candidates)}")
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         callee_name = candidates[0]
         callee = self.targets.get(callee_name)
         if callee is None:
             reason = f"unknown callee contract {callee_name}"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         if arg_values is not None:
             args = arg_values
         elif call.op == "delegatecall":
@@ -910,7 +921,7 @@ class ProtocolTarget(Target, PureState):
             except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
                 reason = f"cannot evaluate call arguments for {callee_name}.{call.op}: {exc}"
                 self._record_unmodelled(reason)
-                return unmodelled(reason)
+                return self._unmodelled(reason)
         op_for_model = caller_op if call.op == "delegatecall" else call.op
         callee_model = callee.op_model(op_for_model)
         if callee_model is None or not callee_model.modelled:
@@ -920,7 +931,7 @@ class ProtocolTarget(Target, PureState):
                 reason = (f"callee {callee_name}.{call.op} is not modelled and "
                           "has no structural fallback")
                 self._record_unmodelled(reason)
-                return unmodelled(reason)
+                return self._unmodelled(reason)
             if not token_result:
                 return reverted(f"structural call {callee_name}.{call.op} reverted")
             self._fired.add((caller_contract, caller_op, callee_name, call.op))
@@ -933,7 +944,7 @@ class ProtocolTarget(Target, PureState):
             reason = (f"callee {callee_name}.{call.op} expects "
                       f"{len(callee_model.params)} argument(s), got {len(args)}")
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         callee_params = dict(zip(callee_model.params, args))
         if call.value is not None:
             # A call that carries ether passes ``msg.value`` to the callee. A
@@ -967,7 +978,7 @@ class ProtocolTarget(Target, PureState):
             )
             if not ok:
                 if self.last_outcome == UNMODELLED:
-                    return unmodelled(f"nested call in {callee_name}.{call.op} is unmodelled")
+                    return self._unmodelled(f"nested call in {callee_name}.{call.op} is unmodelled")
                 return reverted(f"{callee_name}.{call.op} reverted")
             targets = call.assign_targets or (
                 (call.assign_to,) if call.assign_to else ())
@@ -986,7 +997,7 @@ class ProtocolTarget(Target, PureState):
                     reason = (f"return value of {callee_name}.{call.op} is not "
                               "modelled")
                     self._record_unmodelled(reason)
-                    return unmodelled(reason)
+                    return self._unmodelled(reason)
                 try:
                     values = callee.view_call_values(
                         callee_state, op_for_model, caller_contract, args,
@@ -998,12 +1009,12 @@ class ProtocolTarget(Target, PureState):
                     reason = (f"cannot evaluate return value of "
                               f"{callee_name}.{call.op}: {exc}")
                     self._record_unmodelled(reason)
-                    return unmodelled(reason)
+                    return self._unmodelled(reason)
                 if len(values) < len(targets):
                     reason = (f"{callee_name}.{call.op} returns {len(values)} "
                               f"value(s), assignment needs {len(targets)}")
                     self._record_unmodelled(reason)
-                    return unmodelled(reason)
+                    return self._unmodelled(reason)
                 self._fired.add((caller_contract, caller_op, callee_name, call.op))
                 return returned(*values)
             self._fired.add((caller_contract, caller_op, callee_name, call.op))
@@ -1011,7 +1022,7 @@ class ProtocolTarget(Target, PureState):
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
             reason = f"cannot apply {callee_name}.{call.op}: {exc}"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         finally:
             self._pop_frame()
 
@@ -1042,7 +1053,7 @@ class ProtocolTarget(Target, PureState):
         if callee is None or model is None or not model.modelled:
             reason = f"{where}: re-entry target {choice} is not modelled"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         # The re-entry is the root operation (or another the root actor can run);
         # its parameters come from the root frame, not the deeper callback frame.
         callee_params = {name: root_params[name] for name in model.params
@@ -1054,7 +1065,7 @@ class ProtocolTarget(Target, PureState):
             reason = (f"{where}: re-entry {choice} needs {', '.join(missing)}, "
                       "which the calling operation does not carry")
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         entered = self._enter_frame(contract, op_name, model)
         if entered is not None:
             if entered.status == UNMODELLED:
@@ -1083,14 +1094,14 @@ class ProtocolTarget(Target, PureState):
             )
             if not ok:
                 if self.last_outcome == UNMODELLED:
-                    return unmodelled(f"nested call in re-entry {choice} is unmodelled")
+                    return self._unmodelled(f"nested call in re-entry {choice} is unmodelled")
                 return reverted(f"re-entry {choice} reverted")
             self._fired.add((caller_contract, caller_op, contract, op_name))
             return returned(True)
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
             reason = f"{where}: cannot apply re-entry {choice}: {exc}"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         finally:
             self._pop_frame()
 
@@ -1122,7 +1133,7 @@ class ProtocolTarget(Target, PureState):
                 reason = f"call in {caller_contract}.{caller_op} failed: {exc}"
                 self._record_unmodelled(reason)
                 self.last_outcome = UNMODELLED
-                return unmodelled(reason)
+                return self._unmodelled(reason)
         return on_call
 
     def _execute_link(self, link: Link, state: dict, actor: str,
@@ -1131,7 +1142,7 @@ class ProtocolTarget(Target, PureState):
         if callee is None:
             reason = f"link callee {link.callee} is unknown"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         callee_params = self._link_params(link, params)
         if callee_params is not None and _REENTER_PARAM in params:
             callee_params[_REENTER_PARAM] = params[_REENTER_PARAM]
@@ -1139,12 +1150,12 @@ class ProtocolTarget(Target, PureState):
             reason = (f"link {link.caller}.{link.caller_op} -> "
                       f"{link.callee}.{link.callee_op} has no complete parameter map")
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         callee_model = callee.op_model(link.callee_op)
         if callee_model is None:
             reason = f"link callee {link.callee}.{link.callee_op} is not modelled"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         entered = self._enter_frame(link.callee, link.callee_op, callee_model)
         if entered is not None:
             return entered
@@ -1161,7 +1172,7 @@ class ProtocolTarget(Target, PureState):
                     on_view=self._make_on_view(link.callee, state, actor,
                                                link.callee_op)):
                 if self.last_outcome == UNMODELLED:
-                    return unmodelled(f"nested call in {link.callee}.{link.callee_op} is unmodelled")
+                    return self._unmodelled(f"nested call in {link.callee}.{link.callee_op} is unmodelled")
                 return reverted(f"{link.callee}.{link.callee_op} reverted")
             args = tuple(callee_params.get(name, 0) for name in callee_model.params)
             values: tuple[Any, ...] | None = None
@@ -1169,7 +1180,7 @@ class ProtocolTarget(Target, PureState):
                 if callee_model.return_expr is None and not callee_model.return_exprs:
                     reason = f"return value of {link.callee}.{link.callee_op} is not modelled"
                     self._record_unmodelled(reason)
-                    return unmodelled(reason)
+                    return self._unmodelled(reason)
                 try:
                     if values is None:
                         values = callee.view_call_values(
@@ -1184,19 +1195,19 @@ class ProtocolTarget(Target, PureState):
                                   f"{link.callee}.{link.callee_op} is not named "
                                   f"among {callee_model.return_names}")
                         self._record_unmodelled(reason)
-                        return unmodelled(reason)
+                        return self._unmodelled(reason)
                     value = values[index]
                 except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
                     reason = f"cannot read return value {callee_field}: {exc}"
                     self._record_unmodelled(reason)
-                    return unmodelled(reason)
+                    return self._unmodelled(reason)
                 state[link.caller][caller_field] = value
             self._fired.add((link.caller, link.caller_op, link.callee, link.callee_op))
             return returned()
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
             reason = f"cannot apply link {link.caller}.{link.caller_op}: {exc}"
             self._record_unmodelled(reason)
-            return unmodelled(reason)
+            return self._unmodelled(reason)
         finally:
             self._pop_frame()
 
