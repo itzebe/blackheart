@@ -2454,9 +2454,10 @@ vulnerable vault and the guarded twin rejects it. Acceptance bars:
 supply) is deliberately **excluded** -- that is the authorization model job, and
 deriving here diluted the guided search on every token in a protocol (the
 regression is pinned by `test_the_portfolio_fallback_finds_a_witness_...`).
-Honest limit: the live `totalAssets() = token.balanceOf(address(this))` spelling is
-not yet a modelled scalar, so the DVDF Unstoppable vault still reports
-NO_VIOLATION; the fixture proves the model. Acceptance bar:
+The live `totalAssets() = token.balanceOf(address(this))` spelling is not a modelled
+scalar, so this invariant does not fire on the DVDF Unstoppable vault; the
+composition reaches that vault's break through `erc4626:nonzero-shares` instead
+(see the directed-beam note below). Acceptance bar:
 `tests/test_share_issuance.py`.
 
 ## The vault-accounting invariant (`vault-accounting:shares-equal-assets`)
@@ -2476,11 +2477,45 @@ front report a spurious `REPRODUCED` on DVDF -- a false positive caught before i
 was believed, and the reason the match is narrowed to a real total. And the
 equality is **vacuous with no shares**, so a donation to an empty vault is not
 reported. Honest limit: the DVDF `totalAssets() = asset.balanceOf(address(this))`
-spelling is still not modelled -- the immutable `asset` is not linked to the token
-and `totalAssets` is a view, not a scalar -- so DVDF stays `NO_VIOLATION` on both
-fronts. The fixture proves the model; linking the immutable and reading the view
-live balance as a total is the next step. Acceptance bar:
-`tests/test_vault_accounting.py`.
+spelling is still not a modelled total -- the immutable `asset` is not linked to
+the token and `totalAssets` is a view, not a scalar. A view-total derivation was
+written, measured and **withdrawn**: `convertToShares(totalSupply) == totalAssets`
+is not an identity of a correct vault, and it fired on the guarded
+`SafeVault` twin (which adds a virtual-shares offset), which is the one direction
+that must never happen. Acceptance bar: `tests/test_vault_accounting.py`.
+
+## A caller-chosen receiver, and the beam that reaches the witness
+
+The DVDF Unstoppable vault was `INCOMPLETE` for a reason unrelated to its code:
+`IFlasher(receiver).onFlashLoan(...)` takes the callee as a *parameter*, so the
+actor chooses what runs there. The executor already modelled that as a bounded
+re-entry, but the coverage ledger reported the edge as an unresolved callee (its
+own unresolved-reason named the actor callback), and a reachable "gap" makes
+every verdict over the tree incomplete. A call whose receiver resolves to one of
+the **calling function's own parameters** is now `MODELLED` with kind
+`actor-callback` in both places the ledger builds edges (the recorded call list
+and the callgraph's unresolved list). Only a parameter is the caller's choice: a
+call through a state variable of unknown type stays an external gap, and the
+parameter names are read with the type stripped (`"address receiver"` is
+`receiver`). Acceptance bar: `tests/test_model_coverage.py`
+(`test_a_call_to_a_caller_supplied_receiver_is_a_bounded_callback`,
+`test_a_call_to_an_unknown_state_variable_stays_a_gap`).
+
+With the model complete, the blocker was the search: the DVDF composition's
+alphabet is ~250 symbols, so depth 4 is ~4e9 sequences and the certifier stops at
+its 200,000-sequence budget at depth 3 -- `INCOMPLETE`, never clean, and the
+portfolio fallback (adaptive, guided, corpus, random) found nothing. The
+**directed beam** (`discovery/certify.py::certify_directed`) is the strategy that
+spends the budget on attack-shaped paths, and it joined the pipeline's truncation
+fallback as an opt-in strategy (`assurance.portfolio.DIRECTED`, configured by
+`PortfolioConfig.strategies`; the pipeline adds it only when the enumeration
+truncated, so no other caller pays for it). Measured on `harnesses/dvdf/src
+--protocol`: **`REPRODUCED`** on real third-party source, witness
+`mint(attacker, 100) -> approve(vault, 100) -> deposit(100) ->
+withdraw(1 share, receiver=vault)` (after which a 1-asset deposit mints 0 shares),
+found in 18,400 states at `beam_width=300, param_sets=8`; with the strategy
+removed every other portfolio strategy misses it, and the guarded `SafeVault`
+twin stays clean. Acceptance bar: `tests/test_portfolio_directed.py`.
 
 ## A false-positive Critical: a cross-contract mint is not a theft
 

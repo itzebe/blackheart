@@ -195,6 +195,16 @@ python3 -m blackheart assure portfolio --target lending-oracle --depth 3 --runs 
 python3 -m blackheart assure portfolio --target wrapper --strategies exhaustive,corpus
 ```
 
+A seventh strategy, `directed` (`assurance.portfolio.DIRECTED`), is opt-in: it
+runs `discovery.certify.certify_directed`, the beam that spends the budget on
+attack-shaped paths. It is not in the default set because it costs real time, and
+it is the strategy that reaches a witness the enumeration cannot inside its
+sequence budget -- measured on the DVDF Unstoppable composition (~250 symbols,
+depth 4, 200,000-sequence budget), where every default strategy misses the
+four-step witness and the directed beam finds it in 18,400 states. The source
+pipeline adds it to the truncation fallback, so a truncated enumeration still
+gets its chance at the witness.
+
 Each stage is isolated: a strategy that raises is recorded as an error and does not
 abort the others, so a search that crashes cannot hide the counterexamples the
 others already found.

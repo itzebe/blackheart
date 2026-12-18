@@ -1089,3 +1089,48 @@ def test_a_proxy_delegatecall_to_an_in_tree_target_is_not_a_gap():
     assert _delegate_target("Unitroller", tree) == "Comptroller"
     # ``impl`` names no contract in the tree -> the delegatecall stays a gap.
     assert _delegate_target("UnknownProxy", tree) == ""
+
+
+def test_a_call_to_a_caller_supplied_receiver_is_a_bounded_callback():
+    """``hook.onPing()`` where ``hook`` is a parameter: the actor chooses the callee.
+
+    The executor already models this (a re-entry at the call point), so the
+    ledger must agree instead of reporting the edge as an unresolved callee --
+    which is what turned the DVDF Unstoppable composition into a permanent
+    INCOMPLETE.
+    """
+    source = """
+    interface IHook { function onPing() external; }
+    contract Pool {
+        uint256 public total;
+        function ping(IHook hook) external {
+            hook.onPing();
+            total += 1;
+        }
+    }
+    """
+    surfaces = {c.name: c for c in scan_source(source)}
+    protocol, _report = build_protocol(surfaces, name="protocol")
+    edges = [edge for edge in protocol.model_coverage["call_edges"]
+             if edge["callee_op"] == "onPing"]
+    assert edges, protocol.model_coverage["call_edges"]
+    assert all(edge["status"] == MODELLED for edge in edges), edges
+    assert all(edge["kind"] == "actor-callback" for edge in edges), edges
+
+
+def test_a_call_to_an_unknown_state_variable_stays_a_gap():
+    """Only a *parameter* is the caller's choice; a state variable is not."""
+    source = """
+    interface ITarget { function run() external; }
+    contract Router {
+        address public target;
+        function go() external { ITarget(target).run(); }
+    }
+    """
+    surfaces = {c.name: c for c in scan_source(source)}
+    protocol, _report = build_protocol(surfaces, name="protocol")
+    edges = [edge for edge in protocol.model_coverage["call_edges"]
+             if edge["callee_op"] == "run"]
+    assert edges, protocol.model_coverage["call_edges"]
+    assert all(edge["status"] != MODELLED for edge in edges), edges
+    assert all(edge["kind"] == "external" for edge in edges), edges
