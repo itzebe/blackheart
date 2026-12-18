@@ -25,6 +25,7 @@ from blackheart.manipulation.model import (
     UNMODELLED,
     ModelTarget,
     model_source,
+    parse_declared,
     run_model,
     run_target,
 )
@@ -816,3 +817,62 @@ def test_a_renamed_bridge_is_recognised_from_the_shape(tmp_path):
     result = run_model(str(tmp_path))
     assert result.target.target.protocol_class == "bridge"
     assert result.target.status == PROFITABLE
+
+
+# --- a runtime parameter the operator declares --------------------------------
+# An AMM's reserves and fee are runtime state, not source constants, so the
+# extractor reports them missing and the run is INCOMPLETE. The operator may
+# declare them (a read-only pool read, a published figure); the price is then
+# computed from those numbers and every one is labelled `declared`, never
+# presented as something the source said.
+
+_RUNTIME_POOL = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Pool {
+    uint256 public reserve0;
+    uint256 public reserve1;
+    function getReserves() external view returns (uint256, uint256) {
+        return (reserve0, reserve1);
+    }
+    function swap(uint256 amount, bool xForY) external {
+        if (xForY) { reserve0 += amount; reserve1 -= amount; }
+        else { reserve1 += amount; reserve0 -= amount; }
+    }
+}
+"""
+
+
+def test_a_declared_reserve_turns_incomplete_into_a_priced_run(tmp_path):
+    source = _write(tmp_path, "Pool.sol", _RUNTIME_POOL)
+    without = run_model(str(source))
+    assert without.verdict == INCOMPLETE
+
+    result = run_model(str(source), declared={
+        "reserve_x": 10**24, "reserve_y": 10**24, "fee_bps": 30})
+    assert result.verdict != INCOMPLETE
+    assert result.target.status in (PROFITABLE, UNPROFITABLE)
+    sources = {p.name: p.source for p in result.target.target.parameters}
+    assert sources["reserve_x"] == "declared:reserve_x"
+    assert sources["fee_bps"] == "declared:fee_bps"
+    assert result.target.target.missing == ()
+    assert "declared by the operator" in result.target.target.detail
+
+
+def test_an_unknown_declared_name_is_refused_not_ignored(tmp_path):
+    source = _write(tmp_path, "Pool.sol", _RUNTIME_POOL)
+    result = run_model(str(source), declared={"reservez": 1})
+    assert result.verdict == INCOMPLETE
+    joined = ", ".join(result.target.target.missing)
+    assert "reservez" in joined and "unknown parameter" in joined
+
+
+def test_a_declared_value_must_be_a_non_negative_integer():
+    assert parse_declared(["reserve_x=1e18", "fee_bps=30"]) == {
+        "reserve_x": 10**18, "fee_bps": 30}
+    for bad in ("reserve_x", "reserve_x=-1", "reserve_x=abc", "=5"):
+        try:
+            parse_declared([bad])
+        except ValueError:
+            continue
+        raise AssertionError(f"{bad!r} was accepted")
