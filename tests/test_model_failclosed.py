@@ -298,3 +298,46 @@ def test_an_sstore_of_a_named_state_variable_is_a_state_write():
     # is state the model cannot see: both fail closed.
     assert not target.op_model("literalSlot").modelled
     assert not target.op_model("slotAndCall").modelled
+
+
+def test_a_state_changing_helper_called_from_an_expression_is_a_gap():
+    """``p.child = helper()`` where ``helper`` changes state cannot be evaluated.
+
+    An expression is evaluated in the caller's frame, so only a view/pure helper
+    resolves there. The DAO's ``splitDAO`` writes
+    ``p.splitData[0].newDAO = createNewDAO(_curator)`` and ``createNewDAO``
+    returns ``new DAO(...)``; the operation read as modelled and then reverted at
+    that step with "unknown function", which is the silent direction. A call in
+    statement position (``x = helper();`` on its own line) is ordered and runs,
+    so it stays modelled, and so does a call whose only use is the return value.
+    """
+    source = """
+    pragma solidity 0.8.20;
+    contract C {
+        struct P { address child; uint256 amount; }
+        P public p;
+        uint256 public made;
+        function bump() internal returns (address) {
+            made += 1;
+            return address(this);
+        }
+        function viewOf() internal view returns (address) { return address(this); }
+        function writesFromExpression() public { p.child = bump(); }
+        function writesFromStatement() public {
+            address child = bump();
+            p.child = child;
+        }
+        function writesView() public { p.child = viewOf(); }
+        function returnsHelper() public returns (address) { return bump(); }
+    }
+    """
+    surface = [c for c in scan_source(source, "C.sol") if c.name == "C"][0]
+    target, _report = synthesize(surface)
+    expression = target.op_model("writesFromExpression")
+    assert not expression.modelled
+    assert any("bump" in reason for reason in expression.unmodelled), expression.unmodelled
+    assert target.op_model("writesFromStatement").modelled
+    assert target.op_model("writesView").modelled
+    # A value the *caller* needs is refused where it is used, so the operation
+    # that only returns it stays modelled.
+    assert target.op_model("returnsHelper").modelled
