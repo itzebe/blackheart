@@ -11,7 +11,10 @@ control decides.
 A priced model verdict is a lead, never a finding: ``PROFITABLE`` on the target
 with ``UNPROFITABLE`` on the control means the model discriminates; it does not
 prove the deployed protocol pays. A parameter the source does not declare is
-``INCOMPLETE``, never guessed.
+``INCOMPLETE``, never guessed -- unless the operator declares it (``--param``,
+e.g. a pool's live reserves), in which case the price is computed from that
+number and the parameter is labelled ``declared`` so it is never mistaken for
+something the source said.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Mapping
 
 from ..ingest.solidity import ContractSurface, FunctionSurface, scan_source
 from .sandbox import (
@@ -476,7 +479,11 @@ def extract_erc4626(
 def extract_constant_product(
     surface: ContractSurface,
 ) -> tuple[tuple[Parameter, ...], tuple[str, ...], tuple[str, ...]]:
-    """Read a constant-product pool's reserves and fee from declared literals."""
+    """Read a constant-product pool's reserves and fee from declared literals.
+
+    ``missing`` names the *parameter* (``reserve_x``), not the source variable,
+    so an operator can declare exactly what the extractor reported missing.
+    """
     parameters: list[Parameter] = []
     missing: list[str] = []
     reserve_x = _parse_int(_declared(surface, "reserve0") or _declared(surface, "reserveX") or "")
@@ -485,11 +492,11 @@ def extract_constant_product(
         _declared(surface, "FEE_BPS") or _declared(surface, "feeBps")
         or _declared(surface, "fee") or "")
     if reserve_x is None:
-        missing.append("reserve0")
+        missing.append("reserve_x")
     else:
         parameters.append(Parameter("reserve_x", reserve_x, "state_inits:reserve0"))
     if reserve_y is None:
-        missing.append("reserve1")
+        missing.append("reserve_y")
     else:
         parameters.append(Parameter("reserve_y", reserve_y, "state_inits:reserve1"))
     if fee_bps is None:
@@ -908,48 +915,87 @@ def build_constant_product_scenario(target: ModelTarget) -> Scenario:
     )
 
 
+def parse_declared(texts: Iterable[str] | None) -> dict[str, int]:
+    """``["reserve_x=1e18"]`` -> ``{"reserve_x": 10**18}``; a bad value is refused."""
+    out: dict[str, int] = {}
+    for text in texts or ():
+        name, sep, raw = (text or "").partition("=")
+        name = name.strip()
+        if not sep or not name:
+            raise ValueError(f"expected NAME=VALUE, got {text!r}")
+        value = _parse_int(raw)
+        if value is None or value < 0:
+            raise ValueError(f"{name}: {raw!r} is not a non-negative integer")
+        out[name] = value
+    return out
+
+
+def _apply_declared(
+    parameters: tuple[Parameter, ...],
+    missing: tuple[str, ...],
+    declared: Mapping[str, int] | None,
+) -> tuple[tuple[Parameter, ...], tuple[str, ...], str]:
+    """Overlay operator-declared values on the parameters the source did not state.
+
+    An AMM's reserves and fee are runtime state, not source constants, so the
+    extractor reports them missing and the run is INCOMPLETE. The operator may
+    declare them -- a pool read read-only from the chain, or a published figure
+    -- and the price is then computed from those numbers, labelled ``declared``.
+
+    An unknown name is refused rather than ignored: a typo that silently priced
+    a pool from some other number would be worse than the INCOMPLETE it replaced.
+    """
+    if not declared:
+        return parameters, missing, ""
+    known = {p.name for p in parameters} | set(missing)
+    unknown = sorted(set(declared) - known)
+    if unknown:
+        hint = ", ".join(sorted(known)) or "none"
+        return parameters, missing + tuple(
+            f"{name} (unknown parameter; the source names: {hint})"
+            for name in unknown), ""
+    table = {p.name: p for p in parameters}
+    for name, value in declared.items():
+        table[name] = Parameter(name, int(value), f"declared:{name}")
+    order = [p.name for p in parameters] + [m for m in missing if m in declared]
+    note = ("declared by the operator, not read from the source or the chain: "
+            + ", ".join(f"{name}={int(value)}" for name, value in sorted(declared.items())))
+    return tuple(table[name] for name in order), tuple(
+        m for m in missing if m not in declared), note
+
+
 def model_contracts(
     contracts: tuple[ContractSurface, ...],
     contract: str | None = None,
     path: str = "",
+    declared: Mapping[str, int] | None = None,
 ) -> ModelTarget:
     protocol_class, surface, reason = classify(contracts, contract)
     if surface is None:
         return ModelTarget(contract or "", path, UNKNOWN, detail=reason)
     if protocol_class == ERC4626:
-        parameters, defenses, missing = extract_erc4626(surface)
-        return ModelTarget(surface.name, surface.path, protocol_class,
-                           parameters, defenses, missing)
-    if protocol_class == CONSTANT_PRODUCT:
-        parameters, defenses, missing = extract_constant_product(surface)
-        return ModelTarget(surface.name, surface.path, protocol_class,
-                           parameters, defenses, missing)
-    if protocol_class == LENDING:
-        parameters, defenses, missing = extract_lending(surface, contracts)
-        return ModelTarget(surface.name, surface.path, protocol_class,
-                           parameters, defenses, missing)
-    if protocol_class == ORDERBOOK:
-        parameters, defenses, missing = extract_orderbook(surface)
-        return ModelTarget(surface.name, surface.path, protocol_class,
-                           parameters, defenses, missing)
-    if protocol_class == STAKING:
-        parameters, defenses, missing = extract_staking(surface)
-        return ModelTarget(surface.name, surface.path, protocol_class,
-                           parameters, defenses, missing)
-    if protocol_class == BRIDGE:
-        parameters, defenses, missing = extract_bridge(surface)
-        return ModelTarget(surface.name, surface.path, protocol_class,
-                           parameters, defenses, missing)
-    if protocol_class == PERP:
-        parameters, defenses, missing = extract_perp(surface)
-        return ModelTarget(surface.name, surface.path, protocol_class,
-                           parameters, defenses, missing)
-    if protocol_class == GOVERNANCE:
-        parameters, defenses, missing = extract_governance(surface)
-        return ModelTarget(surface.name, surface.path, protocol_class,
-                           parameters, defenses, missing)
-    detail = reason or f"{protocol_class} is recognised but not modelled yet"
-    return ModelTarget(surface.name, surface.path, protocol_class, detail=detail)
+        extracted = extract_erc4626(surface)
+    elif protocol_class == CONSTANT_PRODUCT:
+        extracted = extract_constant_product(surface)
+    elif protocol_class == LENDING:
+        extracted = extract_lending(surface, contracts)
+    elif protocol_class == ORDERBOOK:
+        extracted = extract_orderbook(surface)
+    elif protocol_class == STAKING:
+        extracted = extract_staking(surface)
+    elif protocol_class == BRIDGE:
+        extracted = extract_bridge(surface)
+    elif protocol_class == PERP:
+        extracted = extract_perp(surface)
+    elif protocol_class == GOVERNANCE:
+        extracted = extract_governance(surface)
+    else:
+        detail = reason or f"{protocol_class} is recognised but not modelled yet"
+        return ModelTarget(surface.name, surface.path, protocol_class, detail=detail)
+    parameters, defenses, missing = extracted
+    parameters, missing, note = _apply_declared(parameters, missing, declared)
+    return ModelTarget(surface.name, surface.path, protocol_class,
+                       parameters, defenses, missing, detail=note)
 
 
 def contracts_from_source(path: str) -> tuple[ContractSurface, ...]:
@@ -964,8 +1010,10 @@ def contracts_from_source(path: str) -> tuple[ContractSurface, ...]:
     return tuple(contracts)
 
 
-def model_source(path: str, contract: str | None = None) -> ModelTarget:
-    return model_contracts(contracts_from_source(path), contract, str(path))
+def model_source(path: str, contract: str | None = None,
+                 declared: Mapping[str, int] | None = None) -> ModelTarget:
+    return model_contracts(contracts_from_source(path), contract, str(path),
+                           declared)
 
 
 def build_erc4626_scenario(target: ModelTarget) -> Scenario:
@@ -1148,9 +1196,17 @@ def run_model(
     contract: str | None = None,
     control_source: str | None = None,
     control_contract: str | None = None,
+    declared: Mapping[str, int] | None = None,
 ) -> ModelResult:
-    target = model_source(source, contract)
+    """Model a target (and its twin) and price the venue's canonical attack.
+
+    ``declared`` fills a parameter the source does not state -- a pool's live
+    reserves, a published fee -- and every such value is labelled ``declared``
+    in the result, so the price is never mistaken for one the source proved.
+    """
+    target = model_source(source, contract, declared)
     control = None
     if control_source:
-        control = model_source(control_source, control_contract or contract)
+        control = model_source(control_source, control_contract or contract,
+                               declared)
     return run_model_targets(target, control)
