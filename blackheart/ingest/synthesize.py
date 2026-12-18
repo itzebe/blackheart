@@ -8727,7 +8727,40 @@ def _no_wrap_invariant(state: dict) -> bool:
     return not state.get("__wrapped__")
 
 
-def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> list[InvariantSpec]:
+def _conservation_writers_agree(models: tuple["OpModel", ...],
+                                mapping: str, total: str) -> bool:
+    """Whether the model shows the total moving only when the ledger moves.
+
+    A transfer writes the ledger alone and that is correct -- the supply does
+    not change. What breaks the claim is the reverse: an operation that changes
+    the total without touching the ledger. A lending market's borrow-share
+    ledger and its LP-token supply both match ``share``/``supply`` by name, so
+    without this check every such pair was asserted to be equal and a mint of
+    LP tokens "violated" the borrow total.
+    """
+    def writes(m: "OpModel", name: str, members: tuple[str, ...]) -> bool:
+        return any(effect.target == name and effect.kind in members
+                   and not effect.local
+                   for effect in m.effects)
+
+    total_writers = [m for m in models if writes(m, total, ("add", "sub", "assign"))]
+    if not total_writers:
+        return False
+    return all(writes(m, mapping, ("add", "sub", "assign", "push"))
+               for m in total_writers)
+
+
+#: The exact ledger and total names that carry the ERC20/vault conservation
+#: claim by themselves. Anything else is a name coincidence until the model
+#: shows the two moving together.
+_CANONICAL_LEDGERS = frozenset({"balanceof", "balances", "balance", "shares",
+                                "amounts", "amount"})
+_CANONICAL_TOTALS = frozenset({"totalsupply", "totalshares", "supply", "total",
+                               "totaltokens", "totalbalance", "totals"})
+
+
+def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...],
+                             models: tuple["OpModel", ...] = ()) -> list[InvariantSpec]:
     specs: list[InvariantSpec] = []
     totals = [v for v in target_vars if v.lower() in (
         "totalsupply", "totalshares", "supply", "total", "totaltokens",
@@ -8737,6 +8770,15 @@ def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> li
                 or "amount" in m.lower()]
     for mapping in balances:
         for total in totals:
+            # ``balanceOf``/``balances`` against ``totalSupply`` is the ERC20 and
+            # vault shape, so the names are evidence of intent. Any other pair --
+            # a borrow-share ledger against the LP-token supply -- must be shown
+            # by the model, or a borrow would "violate" a supply it never touched.
+            canonical = (mapping.lower() in _CANONICAL_LEDGERS
+                         and total.lower() in _CANONICAL_TOTALS)
+            if models and not canonical and not _conservation_writers_agree(
+                    models, mapping, total):
+                continue
             specs.append(InvariantSpec(
                 f"conservation:{mapping}-{total}",
                 f"sum({mapping}) equals {total} after every sequence",
@@ -10231,7 +10273,8 @@ def synthesize(contract: ContractSurface, *,
     # The reset state's own values, so a delegation invariant compares against
     # the state the certifier starts from rather than an invented constant.
     seeded_preview, _unseeded_preview = _seed_declared_state(contract, scalars)
-    invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    invariants = _conservation_invariants(
+        {**{s: 0 for s in scalars}}, mappings, tuple(models) + tuple(helpers))
     # Only a slot some operation can write can break, and only a slot the
     # contract *delegates to* is a trust root: a plugin registry that anyone may
     # extend writes a slot it never delegates through, and is not accused.

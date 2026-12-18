@@ -187,3 +187,47 @@ def test_a_bare_ledger_name_is_read_as_its_field():
     assert _ledger_field_from_name("borrowShares") == "shares"
     assert _ledger_field_from_name("totalSupply") == ""
     assert _ledger_field_from_name("shares") == ""
+
+
+# --------------------------------------------------------------------------- #
+# Conservation claims are evidence-backed, not name coincidences
+# --------------------------------------------------------------------------- #
+
+SHARE_LEDGERS = """
+pragma solidity ^0.8.28;
+
+contract Pair {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => uint256) public userBorrowShares;
+    mapping(address => uint256) public userCollateralBalance;
+    uint256 public totalSupply;
+
+    function transfer(address to, uint256 amount) external {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+    }
+
+    function borrow(uint256 amount) external {
+        userBorrowShares[msg.sender] += amount;
+    }
+
+    function depositCollateral(uint256 amount) external {
+        userCollateralBalance[msg.sender] += amount;
+    }
+}
+"""
+
+
+def test_a_borrow_ledger_is_not_claimed_to_sum_to_the_token_supply():
+    """``userBorrowShares`` matching ``share`` does not make it the LP supply.
+
+    Every borrow raised the borrow shares and left ``totalSupply`` untouched, so
+    the claim ``sum(userBorrowShares) == totalSupply`` was false for legitimate
+    behaviour and a borrow would have been reported as a conservation violation.
+    ``balanceOf``/``totalSupply`` is the ERC20 shape and stays.
+    """
+    report, target = _synthesize(SHARE_LEDGERS)
+    ids = _invariant_ids(target)
+    assert "conservation:balanceOf-totalSupply" in ids
+    assert "conservation:userBorrowShares-totalSupply" not in ids
+    assert "conservation:userCollateralBalance-totalSupply" not in ids
