@@ -83,13 +83,22 @@ holds it, and this run says so.
   assembly the case needs (a trailing calldata parameter read as a declared
   input, a free-memory save/restore) is modelled, and a fractional literal is
   refused instead of truncated to zero.
-- The three remaining misses are `UNMODELLED` or `BUDGET_EXHAUSTED`, never
-  clean: `dao-2016-reentrancy` (14 reachable items outside the model, first
-  `splitDAO`, whose `createNewDAO` returns `new DAO(...)`),
-  `cream-2021-reentrancy` (36, first `CErc20.redeem`, a state-changing helper
-  called from a `require`) and `compound-2021-distribution` (model complete; the
-  search truncated at the budget, and its pinned source is correct for the 2021
-  incident, which was a deployed-state bug).
+- The three remaining misses are `UNMODELLED`, never clean, and each names the
+  edge it cannot read: `dao-2016-reentrancy` (4 reachable items outside the
+  model, all `executeProposal`'s `proposals[_proposalID].recipient.call`, an
+  address the actor stores with `newProposal` and nothing links; the creation
+  that used to block `splitDAO` now models -- `createNewDAO` returns
+  `__new__DAO`, the declared type of the child the factory deploys, and a call
+  on it runs the child's own code -- so `splitDAO` is modelled and the re-entry
+  behind it is gated by `proposalPassed`, which needs `block.timestamp` to pass
+  a stored voting deadline the model never advances), `cream-2021-reentrancy`
+  (16, first an external `initialize` on the `CErc20Delegate` path, a contract
+  the composition does not carry; the per-contract models are complete:
+  `CErc20` 9/9, `CToken` 32/32, `CCollateralCapErc20` 23/23, the tree 776 of 857
+  reachable functions) and `compound-2021-distribution` (6, first
+  `Comptroller.claimComp`, a nested loop over two caller-sized arrays; its
+  pinned source is correct for the 2021 incident, which was a deployed-state
+  bug, and the tree models 335 of 341 reachable functions).
 
 ## What a case is
 
@@ -178,7 +187,7 @@ Measured on the current tree (every case bounded; the full run is a few minutes)
 
 | case | kind | outcome | why |
 |---|---|---|---|
-| `dao-2016-reentrancy` | historical | UNMODELLED | source now contains `splitDAO`; the model gap is named (first: `newProposal`; `splitDAO`'s chained `.value(...)(...) == false` condition and `withdrawRewardFor`'s ternary) |
+| `dao-2016-reentrancy` | historical | UNMODELLED | `splitDAO` models (27/27 operations, 0 gaps); the 4 remaining items are `executeProposal`'s `recipient.call`, and the re-entry is gated by `proposalPassed`, which needs a block time the model does not advance |
 | `euler-2023-donation` | historical | **HIT** | `EToken:euler-solvency`, 1 step; control `NO_VIOLATION` |
 | `rubixi-2016-constructor` | historical | **HIT** | `authorization:creator`, 1 step (`DynamicPyramid`); control `NO_VIOLATION` |
 | `cream-2021-reentrancy` | historical | UNMODELLED | belief UNTESTED / 264 model gaps on a large multi-contract tree |

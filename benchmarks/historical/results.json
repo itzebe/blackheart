@@ -8,7 +8,7 @@
       "outcome": "UNMODELLED",
       "invariant_id": "",
       "model_complete": false,
-      "reason": "model coverage incomplete: 14 reachable item(s) are outside the model; first at DAO.sol:603 (function: splitDAO). A clean search is not a clean target"
+      "reason": "model coverage incomplete: 4 reachable item(s) are outside the model; first at : (external: call). A clean search is not a clean target"
     },
     {
       "id": "euler-2023-donation",
@@ -26,7 +26,7 @@
       "outcome": "UNMODELLED",
       "invariant_id": "",
       "model_complete": false,
-      "reason": "model coverage incomplete: 36 reachable item(s) are outside the model; first at CErc20.sol:57 (function: redeem). A clean search is not a clean target"
+      "reason": "model coverage incomplete: 16 reachable item(s) are outside the model; first at : (external: initialize). A clean search is not a clean target"
     },
     {
       "id": "compound-2021-distribution",
@@ -35,7 +35,7 @@
       "outcome": "UNMODELLED",
       "invariant_id": "",
       "model_complete": false,
-      "reason": "model coverage incomplete: 10 reachable item(s) are outside the model; first at Comptroller.sol:121 (function: enterMarkets). A clean search is not a clean target"
+      "reason": "model coverage incomplete: 6 reachable item(s) are outside the model; first at Comptroller.sol:1323 (function: claimComp). A clean search is not a clean target"
     },
     {
       "id": "dvdf-unstoppable",

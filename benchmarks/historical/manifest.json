@@ -28,7 +28,7 @@
       ],
       "expect_function": "splitDAO",
       "impact": "a reentrant splitDAO call pays the attacker repeatedly from the same balance",
-      "notes": "The DAO reentrancy. Pinned to the 1.0.1 release, whose DAO.sol contains splitDAO; develop e50d3bc predates it. splitDAO is now modelled (the chained .value(...)(...) call, the withdrawRewardFor ternary and ManagedAccount.payOut are read). Under the composition (protocol: true) splitDAO carries a __reenter__ domain (rewardAccount.payOut -> the actor) and the DAO derives ether:solvency:balances, but the newDAO.createTokenProxy call to a dynamically-deployed child DAO precedes it and blocks the path, so the case stays UNMODELLED until a dynamic child-DAO composition exists.",
+      "notes": "The DAO reentrancy. Pinned to the 1.0.1 release, whose DAO.sol contains splitDAO; develop e50d3bc predates it. splitDAO is now modelled (the chained .value(...)(...) call, the withdrawRewardFor ternary, ManagedAccount.payOut, and the `p.splitData[0].newDAO = createNewDAO(_curator)` write whose factory return is the symbolic address __new__DAO, so the newDAO.createTokenProxy call runs the child DAO's own code under the composition). The case stays UNMODELLED for a deeper, named reason: splitDAO's re-entry is gated by proposalPassed, which needs block.timestamp to pass the voting deadline newProposal stores, and the model never advances block time.",
       "time_budget": 120
     },
     {
