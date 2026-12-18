@@ -9,6 +9,8 @@ never a guessed contract.
 """
 from __future__ import annotations
 
+import json
+
 from blackheart.ingest.import_resolve import resolve_tree
 from blackheart.ingest.model_gap import profile_tree
 
@@ -87,3 +89,69 @@ def test_a_vendored_tree_keeps_its_own_remappings(tmp_path):
 
     assert "@aave/" in remappings, remappings
     assert remappings["@aave/"].rstrip("/") == str((vendor / "lib" / "aave").resolve())
+
+
+def test_the_remedy_is_the_install_command_the_manifest_declares(tmp_path):
+    """A generic "vendor it" sends an operator hunting; the manifest knows.
+
+    The Morpheus reward path was unmodelled for one constant from
+    ``@solarity/solidity-lib``. The tree declared the package and the exact
+    version, so the gap could have said so and did not.
+    """
+    _write(tmp_path, "package.json", json.dumps({
+        "dependencies": {"@solarity/solidity-lib": "2.5.9"}}))
+    _write(tmp_path, "src/Vault.sol", """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+import "@solarity/solidity-lib/utils/PRBMath.sol";
+contract Vault { uint256 public x; }
+""")
+
+    _, gaps = resolve_tree(tmp_path)
+
+    assert len(gaps) == 1
+    assert gaps[0].remedy == (
+        'npm install --ignore-scripts --no-save "@solarity/solidity-lib@2.5.9"')
+
+
+def test_a_non_registry_spec_is_never_suggested_as_an_install(tmp_path):
+    """An install that runs a remote checkout is a supply-chain decision.
+
+    The repository this was found in declares ``@zksync/contracts`` as
+    ``git+ssh://...``; npm refuses it, and the remedy must say why rather than
+    print a command an operator would paste.
+    """
+    _write(tmp_path, "package.json", json.dumps({
+        "dependencies": {"@zksync/contracts":
+                         "git+ssh://git@github.com/matter-labs/era-contracts.git#446d"}}))
+    _write(tmp_path, "src/Vault.sol", """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+import "@zksync/contracts/bridge/L2StandardERC20.sol";
+contract Vault { uint256 public x; }
+""")
+
+    _, gaps = resolve_tree(tmp_path)
+
+    assert len(gaps) == 1
+    assert "never installed automatically" in gaps[0].remedy
+    assert "npm install" not in gaps[0].remedy
+
+
+def test_a_registry_range_is_a_registry_spec(tmp_path):
+    """``^1.19.3`` is what npm installs; only a remote-checkout spec is refused.
+
+    The first cut of the remedy denied every spec that was not a bare version
+    and so called six real npm ranges "git/url/file spec" -- a remedy that
+    refuses a normal install is worse than no remedy.
+    """
+    _write(tmp_path, "package.json", json.dumps({
+        "dependencies": {"@aave/core-v3": "^1.19.3"}}))
+    _write(tmp_path, "src/Vault.sol", """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+import "@aave/core-v3/contracts/interfaces/IPool.sol";
+contract Vault { uint256 public x; }
+""")
+
+    _, gaps = resolve_tree(tmp_path)
+
+    assert gaps[0].remedy == (
+        'npm install --ignore-scripts --no-save "@aave/core-v3@^1.19.3"')
