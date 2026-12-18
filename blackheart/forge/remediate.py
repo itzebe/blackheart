@@ -1,0 +1,282 @@
+"""Find -> verify -> fix: a certified witness becomes a proven patch and a diff.
+
+This is the local form of an autonomous remediation agent (CodeMender's shape).
+It is composed from :mod:`blackheart.assurance.certify` (find),
+:func:`blackheart.patch.control_for` (verify the patch against the same witness)
+and :func:`blackheart.patch.render_control` (render the patch into the source).
+
+The patch is a *model* patch: it proves the witness is specific to a missing
+precondition, and it is never a finding. The rendered source is a proposal an
+operator reviews, not a fix that was applied.
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..assurance.certify import CertifyConfig, certify
+from ..control import load_source_tree
+from ..ingest.solidity import ContractSurface, scan_source
+from ..ingest.synthesize import synthesize
+from ..patch import _body_open, control_for, render_control, render_statement
+from ..toolchain.enforce import load_record
+
+STATUSES = ("PROVEN", "STILL_VIOLATES", "NOT_APPLICABLE", "BLOCKED", "NO_WITNESS")
+
+
+@dataclass
+class Remediation:
+    """One find -> verify -> fix run."""
+
+    target: str
+    contract: str = ""
+    status: str = "BLOCKED"
+    invariant: str = ""
+    operation: str = ""
+    condition: str = ""
+    strategy: str = ""
+    target_violations: list[str] = field(default_factory=list)
+    patched_violations: list[str] = field(default_factory=list)
+    reason: str = ""
+    diff: str = ""
+    control_contract: str = ""
+    source_patch: dict | None = None
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def proven(self) -> bool:
+        return self.status == "PROVEN"
+
+    def to_dict(self) -> dict:
+        return {
+            "target": self.target, "contract": self.contract,
+            "status": self.status, "proven": self.proven,
+            "invariant": self.invariant, "operation": self.operation,
+            "condition": self.condition, "strategy": self.strategy,
+            "target_violations": list(self.target_violations),
+            "patched_violations": list(self.patched_violations),
+            "reason": self.reason, "diff": self.diff,
+            "control_contract": self.control_contract,
+            "source_patch": self.source_patch, "notes": list(self.notes),
+        }
+
+    def render(self) -> str:
+        lines = [f"# Remediation — {self.contract or self.target}", ""]
+        lines.append(f"status: {self.status}")
+        if self.invariant:
+            lines.append(f"invariant: {self.invariant}")
+        if self.operation:
+            lines.append(f"operation: {self.operation}")
+        if self.condition:
+            lines.append(f"patch: {self.strategy or 'precondition'} — `{self.condition}`")
+        if self.target_violations:
+            lines.append("target violations: " + ", ".join(self.target_violations))
+        if self.patched_violations:
+            lines.append("patched violations: " + ", ".join(self.patched_violations))
+        if self.reason:
+            lines.append(f"reason: {self.reason}")
+        if self.diff:
+            lines.append("")
+            lines.append("```diff")
+            lines.append(self.diff.rstrip("\n"))
+            lines.append("```")
+        for note in self.notes:
+            lines.append(f"note: {note}")
+        if self.proven:
+            lines.append("")
+            lines.append(
+                "The patch is a model patch, proven against the same witness; "
+                "review it before applying it.")
+        return "\n".join(lines) + "\n"
+
+
+def remediate(
+    source: str | Path,
+    *,
+    contract: str = "",
+    depth: int = 4,
+    max_sequences: int = 200_000,
+    out_dir: str = "",
+    compatibility: Any = None,
+    repository: str = "",
+    commit: str = "",
+    protocol: bool = False,
+) -> Remediation:
+    """Certify a contract, derive the patch its witness implies, and render it.
+
+    ``compatibility`` is mandatory: the certifier refuses to touch a target
+    without a validated record bound to it, so a missing record is ``BLOCKED``
+    with the remedy, not a silent run.
+    """
+    root = Path(source)
+    if compatibility is None:
+        return Remediation(
+            target=str(root), contract=contract, status="BLOCKED",
+            reason=("no compatibility record: pass --compatibility RECORD; the "
+                    "certifier refuses to touch an unbound target"))
+    try:
+        record = load_record(compatibility)
+    except (FileNotFoundError, TypeError, ValueError) as exc:
+        return Remediation(
+            target=str(root), contract=contract, status="BLOCKED",
+            reason=f"compatibility record could not be loaded: {exc}")
+    surfaces = _surfaces(root)
+    if not surfaces:
+        return Remediation(
+            target=str(root), contract=contract, status="BLOCKED",
+            reason="no Solidity contract surface was recovered from this tree")
+    if contract:
+        candidates = [surface for surface in surfaces if surface.name == contract]
+        if not candidates:
+            return Remediation(
+                target=str(root), contract=contract, status="BLOCKED",
+                reason=f"contract {contract!r} is not in the tree")
+        surface = candidates[0]
+    else:
+        surface = sorted(surfaces, key=lambda item: (item.name, item.path))[0]
+        contract = surface.name
+    registry = {item.name: item for item in surfaces}
+    target: Any
+    _report: Any
+    try:
+        if protocol:
+            from ..ingest.protocol import build_protocol
+
+            target, _report = build_protocol(
+                registry, infer_links=True,
+                roots=(contract,) if contract else ())
+        else:
+            target, _report = synthesize(surface, registry=registry)
+    except Exception as exc:
+        return Remediation(
+            target=str(root), contract=contract, status="BLOCKED",
+            reason=f"the model could not be derived: {type(exc).__name__}: {exc}")
+    certificate = certify(target, CertifyConfig(
+        max_depth=depth, max_sequences=max_sequences, price_findings=False))
+    if not certificate.violations:
+        return Remediation(
+            target=str(root), contract=contract, status="NO_WITNESS",
+            notes=[f"no witness within depth {depth} and {max_sequences} sequences; "
+                   "a bounded negative is not a fix"])
+    result = control_for(certificate, target, compatibility=record,
+                         repository=repository, commit=commit)
+    patch = result.patch
+    remediation = Remediation(
+        target=str(root), contract=contract, status=result.status,
+        invariant=result.invariant,
+        operation=patch.operation if patch else "",
+        condition=patch.condition if patch else "",
+        strategy=patch.strategy if patch else "",
+        target_violations=list(result.target_violations),
+        patched_violations=list(result.patched_violations),
+        reason=result.reason,
+        notes=[f"bounded to depth {depth} and {max_sequences} sequences"],
+    )
+    if not result.proven or patch is None:
+        return remediation
+    owner = patch.operation.rpartition(".")[0]
+    patch_surface = next(
+        (item for item in surfaces if item.name == owner), surface)
+    statement = render_statement(patch)
+    function_name = patch.operation.rpartition(".")[2] or patch.operation
+    function_line = next(
+        (item.line for item in patch_surface.functions
+         if item.name == function_name), 0)
+    original_path = Path(patch_surface.path)
+    if not original_path.is_absolute() and not original_path.is_file():
+        original_path = root / original_path
+    try:
+        original = original_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        remediation.notes.append(f"the original file could not be read for a diff: {exc}")
+        return remediation
+    if patch.strategy == "debit-before-payout":
+        # The model inserts the debit before the payout. The top of the body is
+        # before the guard that reads the claim, so a debit there makes every
+        # withdrawal revert -- a denial of service that looks like a fix.
+        try:
+            patched, landed = _debit_before_payout_source(
+                original, function_name, statement, function_line)
+        except ValueError as exc:
+            remediation.notes.append(f"the debit could not be placed: {exc}")
+            return remediation
+        remediation.source_patch = {
+            "contract": patch_surface.name, "operation": patch.operation,
+            "path": patch_surface.path, "line": landed, "statement": statement}
+        remediation.diff = "".join(difflib.unified_diff(
+            original.splitlines(keepends=True), patched.splitlines(keepends=True),
+            fromfile=f"a/{patch_surface.path}", tofile=f"b/{patch_surface.path}"))
+        if out_dir:
+            from ..patch import write_control_tree
+
+            write_control_tree(root, patch_surface.path, patched, out_dir)
+            remediation.control_contract = patch_surface.name + "Control"
+        return remediation
+    try:
+        source_patch = render_control(
+            patch, patch_surface, source_root=str(root), out_dir=out_dir)
+    except Exception as exc:
+        remediation.notes.append(
+            f"the patch proved but could not be rendered into source: "
+            f"{type(exc).__name__}: {exc}")
+        return remediation
+    remediation.source_patch = source_patch.to_dict()
+    remediation.control_contract = source_patch.control_contract
+    remediation.diff = source_patch.diff(original)
+    return remediation
+
+
+#: The call a debit must run in front of: value leaves, or code runs elsewhere.
+_CALL = re.compile(r"\.(?:transfer|transferFrom|send|call)\s*[\({]|\.delegatecall\s*\(")
+
+
+def _debit_before_payout_source(
+    text: str, function: str, statement: str, line: int,
+) -> tuple[str, int]:
+    """Insert a debit immediately before the first external call in ``function``.
+
+    The guard that reads the claim runs first, so the debit cannot zero it
+    before the read; the payout then sends the amount it read. Returns the
+    patched text and the 1-based line the statement landed on.
+    """
+    lines = text.splitlines(keepends=True)
+    offsets, running = [], 0
+    for line_text in lines:
+        offsets.append(running)
+        running += len(line_text)
+    starts = (range(max(0, (line or 1) - 1), len(lines))
+              if line else range(len(lines)))
+    pattern = re.compile(r"\bfunction\s+" + re.escape(function) + r"\s*\(")
+    for index in starts:
+        match = pattern.search(lines[index])
+        if match is None:
+            continue
+        opened = _body_open(text, offsets[index] + match.start())
+        if opened < 0:
+            continue
+        call = _CALL.search(text, opened)
+        if call is None:
+            raise ValueError(
+                f"{function!r} has no external call to debit in front of")
+        line_start = text.rfind("\n", opened, call.start()) + 1
+        indent_match = re.match(r"[ \t]*", text[line_start:])
+        indent = indent_match.group(0) if indent_match else ""
+        patched = text[:line_start] + f"{indent}{statement}\n" + text[line_start:]
+        landed = text.count("\n", 0, line_start) + 1
+        return patched, landed
+    raise ValueError(f"no function body for {function!r} was found in the source")
+
+
+def _surfaces(root: Path) -> list[ContractSurface]:
+    surfaces: list[ContractSurface] = []
+    for relative, text in load_source_tree(root).items():
+        try:
+            surfaces.extend(scan_source(text, relative))
+        except Exception:
+            continue
+    return surfaces

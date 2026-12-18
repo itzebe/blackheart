@@ -296,7 +296,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     ),
     "Operations": (
         "queue", "schedule", "trigger", "research", "learn", "continuous",
-        "tactics", "pursue", "patch",
+        "tactics", "pursue", "patch", "forge",
         "improve", "lessons", "provision", "agents", "agents-verify", "models", "environment",
         "conformance", "regress", "adversarial",
     ),

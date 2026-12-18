@@ -7551,6 +7551,62 @@ def cmd_retest(args: argparse.Namespace) -> int:
     }.get(rec.verdict.value, 2)
 
 
+def cmd_forge(args: argparse.Namespace) -> int:
+    """Compose the frontier security-model strengths locally.
+
+    ``context`` packs the tree, ``review`` audits a change, ``remediate`` turns a
+    witness into a proven patch and its diff, ``fuse`` ranks the context. Every
+    stage returns the verdict of the tested module it calls.
+    """
+    from .forge import build_context, fuse, remediate, review
+
+    action = getattr(args, "forge_action", "")
+    if action == "context":
+        context = build_context(
+            args.source, contract=args.contract,
+            changed=tuple(args.changed or ()), since=args.since,
+            protocol=args.protocol)
+        text = (json.dumps(context.to_dict(), indent=2, sort_keys=True)
+                if args.json else context.render())
+        if args.out:
+            Path(args.out).write_text(text, encoding="utf-8")
+            print(f"wrote {args.out}", file=sys.stderr)
+        print(text)
+        return 0
+    if action == "review":
+        report = review(args.source, since=args.since, contract=args.contract,
+                        depth=args.depth, protocol=args.protocol)
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True)
+              if args.json else report.render())
+        return 0 if report.has_witness else 1
+    if action == "remediate":
+        from .toolchain.enforce import load_record
+
+        try:
+            record = load_record(args.compatibility)
+        except (FileNotFoundError, TypeError, ValueError) as exc:
+            print(f"forge remediate: {exc}", file=sys.stderr)
+            return 2
+        remediation = remediate(
+            args.source, contract=args.contract, depth=args.depth,
+            max_sequences=args.max_sequences, out_dir=args.out_dir,
+            compatibility=record, repository=args.repository,
+            commit=args.commit, protocol=args.protocol)
+        print(json.dumps(remediation.to_dict(), indent=2, sort_keys=True)
+              if args.json else remediation.render())
+        if remediation.proven:
+            return 0
+        return 2 if remediation.status == "BLOCKED" else 1
+    if action == "fuse":
+        context = build_context(args.source, since=args.since)
+        plan = fuse(context)
+        print(json.dumps(plan.to_dict(), indent=2, sort_keys=True)
+              if args.json else plan.render())
+        return 0
+    print(f"forge: unknown action {action!r}", file=sys.stderr)
+    return 2
+
+
 def cmd_graph(args: argparse.Namespace) -> int:
     """Query the dual research graph: asset coverage or a finding's lineage."""
     from .graph import ResearchGraph
@@ -12550,6 +12606,60 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--evidence", action="append", help="evidence id to attach (repeatable)")
     rt.add_argument("--json", action="store_true")
     rt.set_defaults(func=cmd_retest)
+
+    fg = sub.add_parser(
+        "forge",
+        help="compose the frontier security-model strengths locally: "
+             "context, review, remediate, fuse",
+    )
+    fgsub = fg.add_subparsers(dest="forge_action", required=True)
+
+    fc = fgsub.add_parser(
+        "context", help="build the compact attack context of a source tree")
+    fc.add_argument("source")
+    fc.add_argument("--contract", default="")
+    fc.add_argument("--changed", action="append", default=None,
+                    help="changed path (repeatable)")
+    fc.add_argument("--since", default="", help="git ref: derive the changed surface")
+    fc.add_argument("--json", action="store_true")
+    fc.add_argument("--out", help="write the context to this file")
+    fc.add_argument("--protocol", action="store_true",
+                    help="compose the tree's contracts and derive their invariants")
+    fc.set_defaults(func=cmd_forge)
+
+    fr = fgsub.add_parser(
+        "review", help="review a change: a witness or a residual, never clean")
+    fr.add_argument("source")
+    fr.add_argument("--since", default="")
+    fr.add_argument("--contract", default="")
+    fr.add_argument("--depth", type=int, default=4)
+    fr.add_argument("--json", action="store_true")
+    fr.add_argument("--protocol", action="store_true",
+                    help="compose the tree's contracts")
+    fr.set_defaults(func=cmd_forge)
+
+    fm = fgsub.add_parser(
+        "remediate", help="find -> verify -> fix: a proven patch and its diff")
+    fm.add_argument("source")
+    fm.add_argument("--contract", default="")
+    fm.add_argument("--depth", type=int, default=4)
+    fm.add_argument("--max-sequences", type=int, default=200_000)
+    fm.add_argument("--compatibility", required=True,
+                    help="validated compatibility record")
+    fm.add_argument("--repository", default="")
+    fm.add_argument("--commit", default="")
+    fm.add_argument("--out-dir", default="")
+    fm.add_argument("--json", action="store_true")
+    fm.add_argument("--protocol", action="store_true",
+                    help="compose the tree's contracts before certifying")
+    fm.set_defaults(func=cmd_forge)
+
+    ff = fgsub.add_parser(
+        "fuse", help="rank the context into a transparent plan")
+    ff.add_argument("source")
+    ff.add_argument("--since", default="")
+    ff.add_argument("--json", action="store_true")
+    ff.set_defaults(func=cmd_forge)
 
     gr = sub.add_parser("graph", help="query the dual research graph (asset + exploration + coverage)")
     gr.add_argument("--db", default="research/private/graph.db", help="SQLite graph path")

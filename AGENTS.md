@@ -2154,6 +2154,17 @@ silently reporting zero artifacts. It also reads the solc standard JSON
   --json --ast` actually emits — the missing shape made every `deployment
   bind` a `RECOMPILE_FAILED`.
 
+## FORGE — the local strengths of the frontier security models
+
+`blackheart/forge/` (`blackheart forge {context,review,remediate,fuse}`) builds
+the local form of four model strengths and adds no search engine: `context`
+packs the whole tree (entry points, guards, sinks, invariants, delta); `review`
+audits a change and ends in a witness or a residual; `remediate` turns a
+certified witness into a proven patch and a diff, placing a debit before the
+payout and after the guard; `fuse` ranks the surface by independent signals. A
+rank is not eligibility, a patch is not a finding, and a bounded negative is not
+clean. Acceptance bar: `tests/test_forge.py`; see `docs/FORGE.md`.
+
 ## The financial model is part of the attack surface
 
 A contract can do exactly what its author specified and still hand an ordinary
