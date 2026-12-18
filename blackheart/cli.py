@@ -437,11 +437,15 @@ def _reverse_render(report, *, as_json: bool) -> str:
              f"proxy: {report.proxy.get('kind', 'NONE')}"]
     lines.append(f"functions ({len(report.functions)}):")
     for fn in report.functions:
-        caller = "checked" if fn.caller_checked else ("seen" if fn.caller_seen else "none")
-        calls = ", ".join(c.kind for c in fn.calls) or "-"
-        slots = ["dynamic" if s is None else hex(s) for s in fn.storage_writes]
-        lines.append(f"  0x{fn.selector} {fn.signature or '(unresolved)'}"
-                     f"  writes={slots or '-'}  calls={calls}  caller={caller}")
+        if fn.summary_unknown:
+            lines.append(f"  0x{fn.selector} {fn.signature or '(unresolved)'}"
+                         "  writes=unknown  calls=unknown  caller=unknown")
+        else:
+            caller = "checked" if fn.caller_checked else ("seen" if fn.caller_seen else "none")
+            calls = ", ".join(c.kind for c in fn.calls) or "-"
+            slots = ["dynamic" if s is None else hex(s) for s in fn.storage_writes]
+            lines.append(f"  0x{fn.selector} {fn.signature or '(unresolved)'}"
+                         f"  writes={slots or '-'}  calls={calls}  caller={caller}")
         for reason in fn.incomplete:
             lines.append(f"    incomplete: {reason}")
     if report.findings:

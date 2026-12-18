@@ -86,6 +86,9 @@ class FunctionBehaviour:
     creates: int = 0
     #: Slots that could not be resolved to a constant.
     dynamic_slots: int = 0
+    #: True when the traversal left this function and reached another dispatch
+    #: entry, so the reachable effects belong to more than one function.
+    summary_unknown: bool = False
     #: Reasons the summary is not a complete account of the function.
     incomplete: tuple[str, ...] = ()
 
@@ -109,6 +112,7 @@ class FunctionBehaviour:
             "logs": self.logs,
             "creates": self.creates,
             "dynamic_slots": self.dynamic_slots,
+            "summary_unknown": self.summary_unknown,
             "body_modelled": self.body_modelled,
             "incomplete": list(self.incomplete),
         }
@@ -200,18 +204,24 @@ def summarise(
     resolve = resolve or resolve_signature
     cfg = cfg or build_cfg(code)
     report = analyse_selectors(code)
-    out: list[FunctionBehaviour] = []
-    for entry in report.reachable:
+
+    def _entry_start(entry) -> int:
         # The dispatch comparison sits inside the dispatcher block; the function
         # begins at the jump *destination*, which is the next JUMPDEST after it.
         compare = entry.dispatch_offsets[0] if entry.dispatch_offsets else -1
         block = cfg.block_containing(compare) if compare >= 0 else None
-        entry_start = entry.destinations[0] if entry.destinations else -1
-        if entry_start < 0 and block is not None:
+        start = entry.destinations[0] if entry.destinations else -1
+        if start < 0 and block is not None:
             # No recorded destination: fall back to the block's jump edge (the
             # *larger* successor), never the fall-through revert stub.
             jumps = [s for s in block.successors if s > block.start]
-            entry_start = max(jumps) if jumps else -1
+            start = max(jumps) if jumps else -1
+        return start
+
+    resolved = [(entry, _entry_start(entry)) for entry in report.reachable]
+    entry_starts = {start for _, start in resolved if start >= 0}
+    out: list[FunctionBehaviour] = []
+    for entry, entry_start in resolved:
         behaviour = FunctionBehaviour(
             selector=entry.selector,
             signature=resolve(entry.selector).signature,
@@ -224,6 +234,18 @@ def summarise(
             out.append(behaviour)
             continue
         behaviour.blocks = tuple(sorted(starts))
+        others = (entry_starts - {behaviour.entry}) & starts
+        if others:
+            # The traversal followed a constant jump into code another selector
+            # also enters. Without a stack model the two bodies cannot be told
+            # apart, so the reachable effects belong to more than one function
+            # and must not be reported as this one's: attributing them invented
+            # a write and a call on every function of a 47-selector dispatcher.
+            behaviour.summary_unknown = True
+            behaviour.incomplete = behaviour.incomplete + (
+                f"reaches {len(others)} other function "
+                f"{'entry' if len(others) == 1 else 'entries'}; the summary "
+                "cannot be attributed to this function",)
         for start in sorted(starts):
             block = cfg.block_at(start)
             if block is None:

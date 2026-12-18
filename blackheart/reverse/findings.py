@@ -119,6 +119,10 @@ def _is_initializer(behaviour: FunctionBehaviour) -> bool:
 
 def _findings_for(behaviour: FunctionBehaviour, proxy_kind: str,
                   proxy_slots: set[int]) -> list[ReverseFinding]:
+    if behaviour.summary_unknown:
+        # The reachable effects belong to more than one function, so a rule that
+        # fired here would be a lead about code this selector may never run.
+        return []
     out: list[ReverseFinding] = []
     base = dict(selector=behaviour.selector, signature=behaviour.signature)
 
@@ -255,4 +259,10 @@ def reverse_report(code: str | bytes, *, with_cfg: bool = False) -> ReverseRepor
                                  "the dispatcher could not be fully resolved")
     if not functions:
         report.incomplete.append("no dispatch-reachable function was recovered")
+    unknown = [f for f in functions if f.summary_unknown]
+    if unknown:
+        report.incomplete.append(
+            f"{len(unknown)} of {len(functions)} function summaries cannot be "
+            "attributed: their traversal reaches another selector's entry, so "
+            "their reachable effects belong to more than one function")
     return report
