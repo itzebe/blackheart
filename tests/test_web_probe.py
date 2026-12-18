@@ -294,6 +294,87 @@ def test_js_runtime_uses_the_installed_browser():
         srv.shutdown()
 
 
+def test_the_chromium_command_carries_the_container_flags():
+    """A CI runner has a small /dev/shm and no Chrome profile; both can stall it.
+
+    The capture timed out on `main`, so the flags that avoid those two stalls are
+    pinned here instead of being left to whatever a host happens to configure.
+    """
+    from blackheart.web.js_runtime import _chromium_command
+
+    argv = _chromium_command("/usr/bin/chromium", "http://127.0.0.1:8080/", "/tmp/p")
+    assert "--disable-dev-shm-usage" in argv
+    assert "--user-data-dir=/tmp/p" in argv
+    assert "--no-first-run" in argv
+    assert "--dump-dom" in argv and argv[-1] == "http://127.0.0.1:8080/"
+
+
+def test_the_chromium_fallback_gives_the_browser_a_startup_grace(monkeypatch):
+    """The page budget must not also be the process budget.
+
+    Startup and teardown sit outside ``--virtual-time-budget``; a subprocess
+    timeout equal to the page budget killed a capture that was still working.
+    """
+    import blackheart.web.js_runtime as js_runtime
+
+    try:
+        import playwright  # noqa: F401
+    except Exception:
+        pass
+    else:
+        pytest.skip("playwright takes the other capture path")
+
+    seen = {}
+
+    class _Completed:
+        stdout = b"<html></html>"
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        seen["timeout"] = kwargs.get("timeout")
+        return _Completed()
+
+    monkeypatch.setattr(js_runtime.subprocess, "run", fake_run)
+    capture = js_runtime.capture_js_endpoints(
+        "http://127.0.0.1:9/", timeout=20, browser="/usr/bin/chromium"
+    )
+    assert capture.available is True
+    assert seen["timeout"] == 30
+    assert "--disable-dev-shm-usage" in seen["argv"]
+
+
+def test_a_transient_browser_failure_is_retried_once(monkeypatch):
+    """One retry separates a stalled launch from a browser that cannot capture."""
+    import subprocess
+
+    import blackheart.web.js_runtime as js_runtime
+
+    try:
+        import playwright  # noqa: F401
+    except Exception:
+        pass
+    else:
+        pytest.skip("playwright takes the other capture path")
+
+    calls = {"n": 0}
+
+    class _Completed:
+        stdout = b"<html></html>"
+
+    def fake_run(argv, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=kwargs.get("timeout"))
+        return _Completed()
+
+    monkeypatch.setattr(js_runtime.subprocess, "run", fake_run)
+    capture = js_runtime.capture_js_endpoints(
+        "http://127.0.0.1:9/", timeout=5, browser="/usr/bin/chromium"
+    )
+    assert capture.available is True
+    assert calls["n"] == 2
+
+
 class _Diff(_Base):
     def do_GET(self):
         body = "<html>benign</html>" if self._q() == "benign" else "<html>attack-marker</html>"
