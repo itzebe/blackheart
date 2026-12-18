@@ -28,7 +28,7 @@
       ],
       "expect_function": "splitDAO",
       "impact": "a reentrant splitDAO call pays the attacker repeatedly from the same balance",
-      "notes": "The DAO reentrancy. Pinned to the 1.0.1 release, whose DAO.sol contains splitDAO; develop e50d3bc predates it. splitDAO is now modelled (the chained .value(...)(...) call, the withdrawRewardFor ternary, ManagedAccount.payOut, and the `p.splitData[0].newDAO = createNewDAO(_curator)` write whose factory return is the symbolic address __new__DAO, so the newDAO.createTokenProxy call runs the child DAO's own code under the composition). The case stays UNMODELLED for a deeper, named reason: splitDAO's re-entry is gated by proposalPassed, which needs block.timestamp to pass the voting deadline newProposal stores, and the model never advances block time.",
+      "notes": "The DAO reentrancy. Pinned to the 1.0.1 release, whose DAO.sol contains splitDAO; develop e50d3bc predates it. splitDAO is now modelled (the chained .value(...)(...) call, the withdrawRewardFor ternary, ManagedAccount.payOut, and the `p.splitData[0].newDAO = createNewDAO(_curator)` write whose factory return is the symbolic address __new__DAO, so the newDAO.createTokenProxy call runs the child DAO's own code under the composition). The case stays UNMODELLED for two deeper, named reasons: four reachable items remain outside the model (executeProposal's proposals[_id].recipient.call -- an address the actor stores with newProposal and nothing links), and the search would need a deeper bound than this case's. The clock that gates proposalPassed's deadline is now an input (__block_timestamp__), so the guard can pass where it never could.",
       "time_budget": 120
     },
     {

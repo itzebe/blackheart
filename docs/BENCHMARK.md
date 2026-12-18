@@ -90,8 +90,9 @@ holds it, and this run says so.
   that used to block `splitDAO` now models -- `createNewDAO` returns
   `__new__DAO`, the declared type of the child the factory deploys, and a call
   on it runs the child's own code -- so `splitDAO` is modelled and the re-entry
-  behind it is gated by `proposalPassed`, which needs `block.timestamp` to pass
-  a stored voting deadline the model never advances), `cream-2021-reentrancy`
+  behind it is gated by `proposalPassed`, whose deadline comparison now takes
+  the clock as an input, so what remains is the actor-chosen
+  `recipient.call` and a deeper bound), `cream-2021-reentrancy`
   (16, first an external `initialize` on the `CErc20Delegate` path, a contract
   the composition does not carry; the per-contract models are complete:
   `CErc20` 9/9, `CToken` 32/32, `CCollateralCapErc20` 23/23, the tree 776 of 857
@@ -187,7 +188,7 @@ Measured on the current tree (every case bounded; the full run is a few minutes)
 
 | case | kind | outcome | why |
 |---|---|---|---|
-| `dao-2016-reentrancy` | historical | UNMODELLED | `splitDAO` models (27/27 operations, 0 gaps); the 4 remaining items are `executeProposal`'s `recipient.call`, and the re-entry is gated by `proposalPassed`, which needs a block time the model does not advance |
+| `dao-2016-reentrancy` | historical | UNMODELLED | `splitDAO` models (27/27 operations, 0 gaps) and the `proposalPassed` deadline takes the clock as an input; the 4 remaining items are `executeProposal`'s `recipient.call`, and the search then needs a deeper bound |
 | `euler-2023-donation` | historical | **HIT** | `EToken:euler-solvency`, 1 step; control `NO_VIOLATION` |
 | `rubixi-2016-constructor` | historical | **HIT** | `authorization:creator`, 1 step (`DynamicPyramid`); control `NO_VIOLATION` |
 | `cream-2021-reentrancy` | historical | UNMODELLED | belief UNTESTED / 264 model gaps on a large multi-contract tree |

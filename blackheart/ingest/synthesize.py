@@ -68,6 +68,13 @@ _ETHER_FLOW = "__ether__"
 #: Zero is included so a ``require(msg.value == 0)`` path is reachable rather
 #: than silently unexplored.
 VALUE_DOMAIN = [0, 1, 2, 100]
+#: ``block.timestamp`` is an input the caller picks by choosing *when* to send:
+#: waiting is free and needs no privilege. It is offered only to an operation
+#: whose reachability depends on the clock (a guard compares it), so an accrual
+#: that merely reads the time is not multiplied by it. The base is the model's
+#: constant ``1``; the rest are +1s, +1 day, +30 days and +1 year, which pass any
+#: deadline the contract stored at the base time.
+TIME_DOMAIN = [1, 2, 86401, 2592001, 31536001]
 _MISSING = object()
 _IGNORED = ("emit", "//", "/*")
 
@@ -6504,6 +6511,68 @@ def _param_domain(param: str, wrap: bool = False) -> list[Any]:
     return ["0x"]
 
 
+_COMPARISON_KINDS = ("<", ">", "<=", ">=", "==", "!=")
+
+
+def _reads_time(node: Any) -> bool:
+    return (isinstance(node, tuple) and node[:1] == ("member",)
+            and len(node) == 3 and node[1] == ("id", "block")
+            and node[2] == "timestamp")
+
+
+def _time_gate(node: Any) -> tuple[bool, set[str]]:
+    """``(compares the clock, called function names)`` for an expression tree.
+
+    A guard that *compares* ``block.timestamp`` decides whether the operation
+    applies at all, so the time the caller sends at is an input of that
+    operation. A timestamp read inside arithmetic (an accrual) gates nothing and
+    is deliberately not offered: multiplying every rate calculation by five
+    would pay for itself in search cost and buy nothing.
+    """
+    hit = False
+    calls: set[str] = set()
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, tuple):
+            if _reads_time(item):
+                continue
+            if (item[:1] == ("bin",) and len(item) == 4
+                    and item[1] in _COMPARISON_KINDS
+                    and any(_reads_time(side) for side in item[2:])):
+                hit = True
+            if item[:1] == ("call",) and len(item) > 1 and isinstance(item[1], str):
+                calls.add(item[1])
+            stack.extend(part for part in item[1:] if isinstance(part, tuple))
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return hit, calls
+
+
+def _reads_time_gate(model: Any, callables: dict, seen: Optional[set] = None) -> bool:
+    """True when ``model``'s reachability depends on the clock, directly or
+    through a helper it calls (``proposalPassed(id)`` is where the DAO's
+    deadline lives)."""
+    seen = set() if seen is None else seen
+    if model is None or model.name in seen:
+        return False
+    seen.add(model.name)
+    exprs: list[Any] = [*getattr(model, "guards", ())]
+    for st in getattr(model, "ordered", ()):
+        exprs.extend(value for value in vars(st).values() if isinstance(value, tuple))
+    if model.return_expr is not None:
+        exprs.append(model.return_expr)
+    for expr in exprs:
+        hit, calls = _time_gate(expr)
+        if hit:
+            return True
+        for name in calls:
+            helper = callables.get(name)
+            if helper is not None and _reads_time_gate(helper, callables, seen):
+                return True
+    return False
+
+
 #: The longest array a parameter may hold, so the alphabet (and a loop over it)
 #: stays finite. A longer runtime array is outside the model and is reported.
 MAX_ARRAY = 2
@@ -6761,6 +6830,8 @@ class SynthesizedTarget(Target, PureState):
                 domain[name] = list(declared.get(name, (0, 1, 10 ** 18)))
             if model.payable:
                 domain["__value__"] = list(VALUE_DOMAIN)
+            if _reads_time_gate(model, self._callables):
+                domain["__block_timestamp__"] = list(TIME_DOMAIN)
             specs.append(OpSpec(model.name, list(ACTORS), domain,
                                 description="ingested contract function"))
         return specs
