@@ -5807,8 +5807,11 @@ def _rewrite_continue(chunk: str) -> Optional[str]:
     """``PRE if (COND) continue; POST`` -> ``PRE if (!(COND)) { POST }``.
 
     An unrolled iteration is a block, so ``continue`` means "stop this block".
-    Only the guard shape is rewritten; any other ``continue`` leaves the loop
-    unmodelled rather than silently dropping statements after it.
+    Only the guard shape is rewritten -- brace-less or braced, which is how
+    ``for (...) { if (bad) { continue; } ... }`` is written -- and any other
+    ``continue`` leaves the loop unmodelled rather than silently dropping the
+    statements after it. A ``continue`` inside a nested block belongs to that
+    block's own loop, so a chunk whose prefix opens a brace is refused.
     """
     text = chunk.strip()
     match = re.search(r"\bif\s*\(", text)
@@ -5823,11 +5826,16 @@ def _rewrite_continue(chunk: str) -> Optional[str]:
                     close = i
                     break
         if close > 0:
-            tail = re.match(r"\s*continue\s*;", text[close + 1:])
-            if tail is not None:
-                condition = text[match.end():close]
-                rest = text[close + 1 + tail.end():].strip()
-                head = text[:match.start()].strip()
+            head = text[:match.start()].strip()
+            after = text[close + 1:]
+            condition = text[match.end():close]
+            for pattern in (r"\s*\{\s*continue\s*;\s*\}", r"\s*continue\s*;"):
+                tail = re.match(pattern, after)
+                if tail is None or "{" in head or "}" in head:
+                    continue
+                rest = after[tail.end():].strip()
+                if re.match(r"else\b", rest):
+                    return None
                 body = f"if (!({condition})) {{ {rest} }}" if rest else ""
                 return " ".join(part for part in (head, body) if part)
     if re.search(r"\bcontinue\s*;", text):

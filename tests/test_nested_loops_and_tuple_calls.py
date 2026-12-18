@@ -301,3 +301,74 @@ def test_a_failing_guard_discards_the_hoisted_increment():
     failed = target.reset()
     assert not target.step(failed, "plain", "attacker", {"digest": 5})
     assert failed.get("nonces") in ({}, None)
+
+
+# --- a braced ``continue`` guard ----------------------------------------------
+# ``for (...) { if (bad) { continue; } ... }`` is how a batch loop skips an
+# element (AlchemistV3 ``batchLiquidate``), and the rewriter only understood the
+# brace-less ``if (bad) continue;``. The whole function was a coverage gap.
+
+BRACED_CONTINUE = """
+pragma solidity 0.8.20;
+contract Batch {
+    mapping(address => uint256) public balances;
+    uint256 public total;
+
+    function run(uint256[] calldata ids) external {
+        for (uint256 i = 0; i < ids.length; i++) {
+            uint256 id = ids[i];
+            if (id == 0) {
+                continue;
+            }
+            balances[msg.sender] += id;
+            total += id;
+        }
+    }
+}
+"""
+
+
+def test_a_braced_continue_guard_is_modelled():
+    target, report = _synthesize(BRACED_CONTINUE, "Batch")
+    assert "run" in report.modelled_ops
+    assert not report.unmodelled_statements
+
+
+def test_a_braced_continue_guard_keeps_its_meaning():
+    target, _ = _synthesize(BRACED_CONTINUE, "Batch")
+    # A skipped element writes nothing ...
+    skipped = target.reset()
+    assert target.step(skipped, "run", "attacker", {"ids": [0]})
+    assert skipped["balances"] == {}
+    assert skipped["total"] == 0
+    # ... and a real element still moves value.
+    moved = target.reset()
+    assert target.step(moved, "run", "attacker", {"ids": [5]})
+    assert moved["balances"] == {"attacker": 5}
+    assert moved["total"] == 5
+
+
+NESTED_CONTINUE = """
+pragma solidity 0.8.20;
+contract Nested {
+    uint256 public total;
+
+    function run(uint256[] calldata ids) external {
+        for (uint256 i = 0; i < ids.length; i++) {
+            for (uint256 j = 0; j < ids.length; j++) {
+                if (ids[j] == 0) {
+                    continue;
+                }
+                total += ids[j];
+            }
+        }
+    }
+}
+"""
+
+
+def test_a_continue_that_belongs_to_an_inner_loop_is_not_rewritten():
+    # The outer iteration's chunk opens a brace, so the ``continue`` belongs to
+    # the inner loop; rewriting it would move it to the outer one.
+    _, report = _synthesize(NESTED_CONTINUE, "Nested")
+    assert "run" in report.unmodelled_ops
