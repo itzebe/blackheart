@@ -98,6 +98,9 @@ class VerifiedModel:
     source_bound: bool = False
     #: The model-coverage ledger for the synthesized surface.
     model_coverage: dict = field(default_factory=dict)
+    #: Which contract of the bundle the model was built from, and on what
+    #: evidence: the deployment's own dispatch table when there is runtime code.
+    selection: dict = field(default_factory=dict)
 
     @property
     def certified(self) -> bool:
@@ -114,6 +117,7 @@ class VerifiedModel:
             "reasons": list(self.reasons),
             "report": (self.report.__dict__ if self.report is not None else None),
             "model_coverage": dict(self.model_coverage),
+            "selection": dict(self.selection),
         }
 
 
@@ -310,6 +314,51 @@ def bind_verified_source(
     return _bind_source(files, attestation.compiler, bytes(runtime_code), recompile)
 
 
+def _choose_contract(
+    contracts: tuple[ContractSurface, ...],
+    runtime_code: Optional[bytes],
+    storage: Optional[dict[int, int]],
+    chain_id: int,
+    address: str,
+) -> tuple[Optional[ContractSurface], dict]:
+    """Pick the component from the deployment's dispatch table, not by surface size.
+
+    ``_best_contract`` answers "which contract looks most interesting", which is
+    a guess: a base class with a wide inherited surface wins over the child that
+    is actually deployed. The runtime says which selectors are dispatched, so the
+    selection is evidence. A proxy dispatches nothing, so the fallback is
+    recorded with the implementation it resolved rather than presented as a
+    choice.
+    """
+    selection: dict = {}
+    if runtime_code is not None:
+        from ..select_contract import select_contract as _select
+        implementation = resolve_proxy(runtime_code, storage or {})
+        picked = _select(
+            "", surfaces=contracts, runtime_code=runtime_code,
+            chain=str(chain_id), address=address,
+            implementation=(f"0x{implementation:040x}" if implementation else ""))
+        selection = picked.to_dict()
+        if picked.status == "MATCH":
+            chosen = next((c for c in contracts if c.name == picked.chosen), None)
+            if chosen is not None:
+                return chosen, selection
+    fallback = _best_contract(contracts)
+    if selection:
+        selection["fallback"] = (
+            "the dispatch table did not select one contract "
+            f"({selection.get('status', '')}); the model is built from "
+            f"{fallback.name if fallback else 'nothing'}, the widest external "
+            "surface -- not a selection")
+    elif runtime_code is None:
+        selection = {"status": "NO_RUNTIME", "fallback": (
+            "no deployed runtime code, so nothing says which contract is "
+            f"deployed; the model is built from "
+            f"{fallback.name if fallback else 'nothing'}, the widest external "
+            "surface -- not a selection")}
+    return fallback, selection
+
+
 def build_verified_model(
     chain_id: int,
     address: str,
@@ -374,7 +423,8 @@ def build_verified_model(
         elif runtime.status == "RECOMPILE_FAILED":
             extra_reasons = (f"recompilation failed: {runtime.detail}",)
 
-    contract = _best_contract(contracts)
+    contract, selection = _choose_contract(
+        contracts, runtime_code, storage, chain_id, address)
     if contract is None:
         return VerifiedModel(status="UNMODELLED", attestation=att.to_dict(),
                              binding=binding, source_bound=source_bound,
@@ -395,6 +445,7 @@ def build_verified_model(
         return VerifiedModel(status="UNMODELLED", attestation=att.to_dict(),
                              binding=binding, contract=contract.name, report=report,
                              source_bound=source_bound, model_coverage=coverage,
+                             selection=selection,
                              reasons=("no externally callable function could be modelled",)
                              + extra_reasons)
 
@@ -407,11 +458,13 @@ def build_verified_model(
         return VerifiedModel(status="BLOCKED", attestation=att.to_dict(),
                              binding=binding, contract=contract.name, report=report,
                              source_bound=source_bound, model_coverage=coverage,
+                             selection=selection,
                              reasons=(str(exc),) + extra_reasons)
     except Exception as exc:  # noqa: BLE001
         return VerifiedModel(status="ERROR", attestation=att.to_dict(),
                              binding=binding, contract=contract.name, report=report,
                              source_bound=source_bound, model_coverage=coverage,
+                             selection=selection,
                              reasons=(f"certification failed: {exc}",) + extra_reasons)
 
     if certificate.proven:
@@ -437,7 +490,7 @@ def build_verified_model(
                          certificate=certificate.to_dict(),
                          reasons=reasons + extra_reasons,
                          target=target, source_bound=source_bound,
-                         model_coverage=coverage)
+                         model_coverage=coverage, selection=selection)
 
 
 def build_decompiled_model(text: str, *, name: str = "Decompiled") -> VerifiedModel:

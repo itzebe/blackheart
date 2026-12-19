@@ -23,6 +23,7 @@ lead: it is a selection, and the pipeline still has to model and certify.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -36,6 +37,20 @@ NO_MATCH = "NO_MATCH"
 NO_DISPATCH = "NO_DISPATCH"
 NO_SOURCE = "NO_SOURCE"
 BLOCKED = "BLOCKED"
+
+#: Solidity's aliases for the canonical ABI types. ``deposit(uint)`` hashes as
+#: ``deposit(uint256)`` -- the selector the compiler dispatches -- so a
+#: signature read from source is canonicalised before it is hashed. Without
+#: this, a contract declaring ``uint`` (the common spelling) could never match
+#: its own dispatch table.
+_ALIASES = {"uint": "uint256", "int": "int256", "byte": "bytes1"}
+_ALIAS_RE = re.compile(r"(?<![\w$.])(uint|int|byte)(?![\w$])")
+
+
+def canonical_signature(signature: str) -> str:
+    """A source signature as the ABI hashes it."""
+    return _ALIAS_RE.sub(lambda m: _ALIASES[m.group(1)], signature)
+
 
 #: Visibilities that put a function in the dispatch table. An internal or
 #: private function has no selector, so counting one would overstate coverage.
@@ -52,7 +67,7 @@ def contract_selectors(surface: ContractSurface) -> tuple[str, ...]:
             continue
         if not fn.signature:
             continue
-        out.add(selector_from_signature(fn.signature))
+        out.add(selector_from_signature(canonical_signature(fn.signature)))
     return tuple(sorted(out))
 
 
@@ -141,6 +156,23 @@ def _as_code(runtime_code: str | bytes) -> bytes:
         return b""
 
 
+def with_inherited(surfaces):
+    """Each candidate as the deployed contract dispatches it: bases included.
+
+    A child's own declarations are not its dispatch table -- every inherited
+    public function is dispatched too. Scoring a child on its declared functions
+    alone under-counts it against its base, which is exactly the wrong answer
+    (the base is not deployed). The merge is the synthesiser's own
+    ``_resolve_inheritance``, so the selectors scored are the ones the model
+    will execute.
+    """
+    from .ingest.solidity import tree_registry
+    from .ingest.synthesize import _resolve_inheritance
+
+    registry = tree_registry(surfaces)
+    return tuple(_resolve_inheritance(s, registry) for s in surfaces)
+
+
 def rank_candidates(
     surfaces: tuple[ContractSurface, ...] | list[ContractSurface],
     deployed: set[str],
@@ -181,6 +213,7 @@ def select_contract(
             return Selection(BLOCKED, reason=f"no such source tree: {source}",
                              chain=chain, address=address)
         surfaces = ingest(source).contracts
+    surfaces = with_inherited(surfaces)
     root = str(source)
     if not surfaces:
         return Selection(NO_SOURCE, reason="the tree declares no contract",

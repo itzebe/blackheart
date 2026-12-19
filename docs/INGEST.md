@@ -543,7 +543,19 @@ Each candidate is scored on two evidence numbers, never on a threshold:
 | `NO_SOURCE` | the tree declares no contract |
 
 Coverage alone would pick a base class when the child adds nothing external;
-precision breaks that tie. A proxy is resolved through a second read-only read of
+precision breaks that tie. Two rules make the numbers answerable on real source:
+a candidate is scored on its **inherited** table (a deployed child dispatches
+every inherited selector, so scoring it on its own declarations would hand the
+answer to a base class that is not deployed), and a signature is canonicalised
+before hashing — `deposit(uint)` hashes as `deposit(uint256)`, the selector the
+compiler dispatches.
+
+`verified-model CHAIN ADDRESS --runtime FILE` uses the same selection to decide
+*which* contract of a verified bundle to model, so the chain from an address to
+a certified model has no hand-picked contract in it. When the table selects
+nothing (a proxy, a computed dispatch) the model is still built from the widest
+surface, and `selection.fallback` says so in the result — a guess that is
+labelled, never a selection. A proxy is resolved through a second read-only read of
 its implementation, because a proxy's own dispatch table says nothing about the
 logic. The selection names a component — it is not a deployment binding, and
 `deployment bind` must still prove the tree is that runtime. Acceptance bar:

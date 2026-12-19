@@ -6,7 +6,9 @@ tie is ambiguous, a proxy dispatches nothing, and a guess is never returned as a
 match.
 """
 
+from blackheart.ingest import ingest
 from blackheart.ingest.equivalence import selector_from_signature
+from blackheart.ingest.verified import best_contract
 from blackheart.select_contract import (
     AMBIGUOUS,
     BLOCKED,
@@ -14,8 +16,10 @@ from blackheart.select_contract import (
     NO_DISPATCH,
     NO_MATCH,
     NO_SOURCE,
+    contract_selectors,
     select_contract,
     select_from_deployment,
+    with_inherited,
 )
 
 _VAULT = """
@@ -217,3 +221,51 @@ def test_the_selection_is_serialisable_and_never_claims_a_finding(tmp_path):
     assert payload["chosen"] == "Vault"
     assert payload["candidates"][0]["coverage"] == 1.0
     assert "finding" not in payload
+
+
+INHERITED = """
+contract Base {
+    mapping(address => uint) internal balance;
+    function deposit(uint amount) public { balance[msg.sender] += amount; }
+    function total() public view returns (uint) { return balance[msg.sender]; }
+}
+contract Child is Base {
+    address public owner;
+    function sweep(address to) public { balance[to] = 0; }
+}
+"""
+
+
+def test_a_child_dispatches_its_bases_selectors_too(tmp_path):
+    """A deployed child's table holds every inherited selector, not only its own."""
+    tree = _tree(tmp_path, {"Inherited.sol": INHERITED})
+    surfaces = ingest(tree).contracts
+    child = next(c for c in surfaces if c.name == "Child")
+    own = set(contract_selectors(child))
+    merged = set(contract_selectors(
+        next(c for c in with_inherited(surfaces) if c.name == "Child")))
+    assert len(merged) > len(own)
+    assert own <= merged
+
+
+def test_the_inherited_child_wins_over_its_base(tmp_path):
+    """The base has the wider declared surface; the child is what is deployed."""
+    tree = _tree(tmp_path, {"Inherited.sol": INHERITED})
+    surfaces = ingest(tree).contracts
+    child = next(c for c in surfaces if c.name == "Child")
+    table = "".join("63" + s + "14" for s in contract_selectors(with_inherited((child,))[0]))
+    runtime = bytes.fromhex(table)
+    # ``_best_contract`` would take the base: more declared external functions.
+    assert best_contract(surfaces).name == "Base"
+    result = select_contract(tree, runtime_code=runtime, surfaces=surfaces)
+    assert result.status == MATCH
+    assert result.chosen == "Child"
+
+
+def test_a_uint_parameter_hashes_as_the_abi_spells_it():
+    """``deposit(uint)`` and ``deposit(uint256)`` are one selector."""
+    from blackheart.select_contract import canonical_signature
+    assert canonical_signature("deposit(uint)") == "deposit(uint256)"
+    assert canonical_signature("f(uint8,int128,uint256,byte,bytes)") == \
+        "f(uint8,int128,uint256,bytes1,bytes)"
+    assert canonical_signature("g(uint[],int[2])") == "g(uint256[],int256[2])"
