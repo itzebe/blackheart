@@ -824,28 +824,35 @@ RANKING: tuple[CapabilityRank, ...] = (
         "after four steps) returns 67 at a=1000, whose square exceeds the input "
         "(`algorithm` attribution); `math-rounding` (a vault that rounds up on "
         "both sides) returns 2 for a 1-wei deposit (`integer-vs-exact`, exact 1). "
-        "Both guarded twins are `NO_WITNESS` with a zero integer-vs-exact error, "
-        "and the state-machine differential passes both pairs too. Derived from "
+        "Both guarded twins are `NO_WITNESS` (the closed-form one with a zero "
+        "integer-vs-exact error; the iterative one is `integer-only`, because a "
+        "data-dependent loop has no exact fixed point), and the state-machine "
+        "differential passes both pairs too. Derived from "
         "real third-party source: Uniswap V3 `LowGasSafeMath.add`/`sub` model and "
         "run (the `(z = x + y) >= x` guard hoists to a write plus a guard; with "
         "0.7 wrapping the overflow inputs revert, so the guard is what makes them "
-        "safe), while `UnsafeMath.divRoundingUp` is `UNMODELLED` with "
-        "`UnsafeMath.sol:13 [inline-assembly]` -- a named gap, never a clean "
-        "result.",
-        "the exact reference covers `+ - * / **` and comparisons; bitwise, shifts "
-        "and modulo are `UNSUPPORTED`, so an assembly fixed-point library "
-        "(`FullMath.mulDiv`, `UnsafeMath.divRoundingUp`) cannot be referenced "
-        "exactly, and the source extractor reads only assignments, `while` loops, "
-        "guards and single-return helpers.",
-        "read `assembly { ... }` fixed-point blocks by translating the common "
-        "`div`/`mod`/`mulmod`/`add` idioms into the same model, then bind a "
-        "witness to a deployed runtime (the `BOUND` rung).",
+        "safe), `UnsafeMath.divRoundingUp` models its Yul ceiling "
+        "(`add(div(x, y), gt(mod(x, y), 0))`) and is `NO_WITNESS` over 56 derived "
+        "inputs, and `FullMath.mulDiv` models the 512-bit routine: 412 inputs, "
+        "100 reverts, result equal to `floor(a*b/d)` with tolerance 0. Two "
+        "fixture pairs carry the class: an assembly ceiling whose floor twin "
+        "returns 0 for `divRoundingUp(1, 2)`, and a multiply-divide whose "
+        "overflow branch wraps while its guarded twin refuses the input.",
+        "the exact reference covers `+ - * / ** %` and comparisons; bitwise and "
+        "shift operations are `UNSUPPORTED`, so a function using them is checked "
+        "on the integer side against an independent formula (`integer-only`, "
+        "never 'matched exact'), a data-dependent loop has no exact counterpart "
+        "beyond 16 steps, and a Yul `for`/`if`/`mstore` is still a named gap. No "
+        "witness is bound to a deployed runtime yet.",
+        "read Yul `for`/`if`/memory constructs, then bind a witness to a deployed "
+        "runtime (the `BOUND` rung).",
         ("tests/test_mathref.py", "docs/MATH.md",
-         "tests/fixtures/math/NewtonSolver.sol"),
+         "tests/fixtures/math/AssemblyRounding.sol",
+         "tests/fixtures/math/MulDivBranch.sol"),
         "a vulnerable fixture breaks and its guarded twin is clean under both the "
         "state machine and the exact-rational differential, a real third-party "
-        "function is modelled, and an assembly function is an `UNMODELLED` gap "
-        "with `file:line`",
+        "fixed-point function (including its inline assembly) is modelled, and an "
+        "unreadable Yul construct is an `UNMODELLED` gap with `file:line`",
     ),
 )
 

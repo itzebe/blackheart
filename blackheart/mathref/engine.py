@@ -20,12 +20,15 @@ from typing import Any
 from .expr import (EXACT, INT, Evaluator, MathRevert, Unsupported, Unknown, _parse)
 from .model import (
     ALGORITHM, BLOCKED, INCOMPLETE, INTEGER_ONLY, INTEGER_VS_EXACT, NO_WITNESS,
-    UNMODELLED, WITNESS, Assign, Guard, If, Iterate, MathInvariant, MathModel,
+    UNMODELLED, WITNESS, Assign, Branch, Guard, Iterate, MathInvariant, MathModel,
     MathResult, MathWitness,
 )
 
 DEFAULT_BUDGET = 20_000
 MAX_WITNESSES = 8
+#: Exact rationals cannot execute an unbounded data-dependent loop; see the
+#: ``Iterate`` branch in ``_run_steps`` for why this is a named limit.
+EXACT_ITERATION_CAP = 16
 
 
 class ModelError(Exception):
@@ -41,46 +44,61 @@ def _run_steps(model: MathModel, env: dict[str, Any], mode: str) -> Any:
     def value(text: str) -> Any:
         return evaluator.evaluate(_parse(text), local)
 
-    for step in model.steps:
-        if isinstance(step, Assign):
-            local[step.name] = value(step.expr)
-            continue
-        if isinstance(step, Guard):
-            holds = bool(value(step.cond))
-            if step.ret:
-                if holds:
-                    return value(step.ret)
+    def execute(steps) -> Any:
+        for step in steps:
+            if isinstance(step, Assign):
+                local[step.name] = value(step.expr)
                 continue
-            if not holds:
-                raise MathRevert(f"guard failed: {step.cond}")
-            continue
-        if isinstance(step, If):
-            if bool(value(step.cond)):
-                for assign in step.body:
-                    local[assign.name] = value(assign.expr)
-            continue
-        if isinstance(step, Iterate):
-            for _ in range(step.max_iter):
-                if not step.check_after and bool(value(step.until)):
-                    break
-                for assign in step.body:
-                    local[assign.name] = value(assign.expr)
-                if step.check_after and bool(value(step.until)):
-                    break
-            else:
-                # The loop exhausted its bound without meeting the stop
-                # condition. Integer truncation is often what makes such a loop
-                # terminate, so the exact reference cannot converge -- that is an
-                # unsupported reference; on the integer side it is a run that
-                # produced no value, counted with the reverts.
-                if mode == EXACT:
-                    raise Unsupported(
+            if isinstance(step, Guard):
+                holds = bool(value(step.cond))
+                if step.ret:
+                    if holds:
+                        return value(step.ret)
+                    continue
+                if not holds:
+                    raise MathRevert(f"guard failed: {step.cond}")
+                continue
+            if isinstance(step, Branch):
+                if bool(value(step.cond)):
+                    returned = execute(step.steps)
+                    if returned is not None:
+                        return returned
+                    if step.ret:
+                        return value(step.ret)
+                continue
+            if isinstance(step, Iterate):
+                # An exact rational iteration cannot decide a data-dependent
+                # stop condition: Newton on sqrt(2) decreases forever, and each
+                # step doubles the denominator. Sixteen exact steps is where the
+                # reference stops being a reference and becomes an attempt to
+                # prove irrational convergence -- so the loop is checked on the
+                # integer side only beyond that, never silently.
+                cap = step.max_iter if mode != EXACT else min(
+                    step.max_iter, EXACT_ITERATION_CAP)
+                for _ in range(cap):
+                    if not step.check_after and bool(value(step.until)):
+                        break
+                    for assign in step.body:
+                        local[assign.name] = value(assign.expr)
+                    if step.check_after and bool(value(step.until)):
+                        break
+                else:
+                    if mode == EXACT:
+                        raise Unsupported(
+                            f"iteration has no exact counterpart beyond "
+                            f"{EXACT_ITERATION_CAP} step(s)")
+                    # The loop exhausted its bound without meeting the stop
+                    # condition. Integer truncation is often what makes such a
+                    # loop terminate, so the integer run produced no value --
+                    # counted with the reverts, never read as a result.
+                    raise MathRevert(
                         f"iteration did not converge in {step.max_iter} step(s)")
-                raise MathRevert(
-                    f"iteration did not converge in {step.max_iter} step(s)")
-            continue
-        raise ModelError(f"unknown step {step!r}")
-    return value(model.result)
+                continue
+            raise ModelError(f"unknown step {step!r}")
+        return None
+
+    returned = execute(model.steps)
+    return value(model.result) if returned is None else returned
 
 
 def _check(inv: MathInvariant, int_env: dict[str, Any],
@@ -122,8 +140,13 @@ def _check(inv: MathInvariant, int_env: dict[str, Any],
         detail = f"{inv.expr} rounds {inv.direction}"
         if inv.direction not in ("up", "down"):
             raise ModelError(f"{inv.inv_id}: rounding needs up/down")
+        # ``other`` names the exact-side formula when it differs from the integer
+        # side (``z`` against ``x / y``); without it the same expression is
+        # evaluated twice, once per arithmetic.
         int_value = safe(int_eval, int_env, inv.expr)
-        exact_value = safe(exact_eval, exact_env, inv.expr)
+        exact_value = safe(exact_eval, exact_env, inv.other or inv.expr)
+        if inv.other:
+            detail = f"{inv.expr} rounds {inv.direction} the exact {inv.other}"
         if int_value is None or exact_value is None:
             return None, None, detail
         if inv.direction == "up":

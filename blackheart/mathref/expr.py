@@ -60,6 +60,12 @@ def ceil_div(left: int, right: int) -> int:
     return -((-left) // right)
 
 
+def exact_div(left: Any, right: Any) -> Fraction:
+    """Exact division. ``int / int`` in Python is a *float*, which loses the
+    precision the reference exists to provide."""
+    return Fraction(left) / Fraction(right)
+
+
 def _int_checked(value: int, wrap: bool, what: str) -> int:
     if wrap:
         return value % UINT_MOD
@@ -170,7 +176,15 @@ class Evaluator:
             if op == "/":
                 if right == 0:
                     raise MathRevert("division by zero")
-                return left / right
+                return exact_div(left, right)
+            if op == "%":
+                if right == 0:
+                    raise MathRevert("modulo by zero")
+                # The mathematical remainder: ``x - y * floor(x / y)``. For
+                # integer inputs this is Solidity's ``%``; for a rational left
+                # operand it is a declared extension, not a guess at EVM
+                # semantics (the integer side is the one being judged).
+                return left - right * (left // right)
             if op == "**":
                 if right.denominator != 1 or right < 0:
                     raise Unsupported("fractional exponent")
@@ -225,22 +239,24 @@ class Evaluator:
         def mul_div(v):
             if v[2] == 0:
                 raise MathRevert("mulDiv denominator zero")
-            return (v[0] * v[1] / v[2]) if exact else div_trunc(v[0] * v[1], v[2])
+            return (exact_div(v[0] * v[1], v[2]) if exact
+                    else div_trunc(v[0] * v[1], v[2]))
 
         def mul_div_up(v):
             if v[2] == 0:
                 raise MathRevert("mulDiv denominator zero")
-            return (v[0] * v[1] / v[2]) if exact else ceil_div(v[0] * v[1], v[2])
+            return (exact_div(v[0] * v[1], v[2]) if exact
+                    else ceil_div(v[0] * v[1], v[2]))
 
         def div_up(v):
             if v[1] == 0:
                 raise MathRevert("division by zero")
-            return (v[0] / v[1]) if exact else ceil_div(v[0], v[1])
+            return exact_div(v[0], v[1]) if exact else ceil_div(v[0], v[1])
 
         def div_down(v):
             if v[1] == 0:
                 raise MathRevert("division by zero")
-            return (v[0] / v[1]) if exact else div_trunc(v[0], v[1])
+            return exact_div(v[0], v[1]) if exact else div_trunc(v[0], v[1])
 
         def add(v):
             return (v[0] + v[1]) if exact else _int_checked(
@@ -254,14 +270,60 @@ class Evaluator:
             return (v[0] * v[1]) if exact else _int_checked(
                 v[0] * v[1], self.wrap, "mul")
 
+        def mulmod(v):
+            if v[2] == 0:
+                raise MathRevert("mulmod modulus zero")
+            product = v[0] * v[1]
+            # ``mulmod`` exists to avoid the 256-bit overflow, so the product is
+            # not range-checked: only the remainder is in the domain.
+            return (product - v[2] * (product // v[2])) if exact else mod_trunc(
+                product, v[2])
+
+        def addmod(v):
+            if v[2] == 0:
+                raise MathRevert("addmod modulus zero")
+            total = v[0] + v[1]
+            return (total - v[2] * (total // v[2])) if exact else mod_trunc(
+                total, v[2])
+
+        def integer_only(name, fn):
+            def run(v):
+                if exact:
+                    raise Unsupported(f"{name} has no exact counterpart")
+                return fn(v)
+            return run
+
+        def bit_not(v):
+            return (~v[0]) % UINT_MOD
+
+        def shl(v):
+            return 0 if v[1] >= 256 else (v[0] % UINT_MOD) << v[1]
+
+        def shr(v):
+            return 0 if v[1] >= 256 else (v[0] % UINT_MOD) >> v[1]
+
+        def sar(v):
+            if v[0] < 0:
+                raise Unsupported("signed sar")
+            shift = min(v[1], 255)
+            return (v[0] % UINT_MOD) >> shift
+
         table = {
             "min": lambda v: min(v), "max": lambda v: max(v),
             "abs": lambda v: abs(v),
             "mulDiv": mul_div, "mulDivRoundingUp": mul_div_up,
             "divRoundingUp": div_up, "divRoundingDown": div_down,
             "add": add, "sub": sub, "mul": mul,
-            "div": lambda v: ((v[0] / v[1]) if exact
+            "div": lambda v: (exact_div(v[0], v[1]) if exact
                               else div_trunc(v[0], v[1])),
+            "mulmod": mulmod, "addmod": addmod,
+            "not": integer_only("not", bit_not),
+            "and": integer_only("and", lambda v: (v[0] % UINT_MOD) & (v[1] % UINT_MOD)),
+            "or": integer_only("or", lambda v: (v[0] % UINT_MOD) | (v[1] % UINT_MOD)),
+            "xor": integer_only("xor", lambda v: (v[0] % UINT_MOD) ^ (v[1] % UINT_MOD)),
+            "shl": integer_only("shl", shl),
+            "shr": integer_only("shr", shr),
+            "sar": integer_only("sar", sar),
         }
         return table.get(name)
 

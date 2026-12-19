@@ -13,10 +13,14 @@ is ``NO_WITNESS`` -- never "safe".
 
 Honest limits, printed with every result:
 
-* the exact reference covers ``+ - * / **`` and comparisons; bit operations,
-  shifts and modulo have no rational counterpart and are ``UNSUPPORTED``;
-* the input grid is declared, not discovered -- the engine cannot prove the grid
-  contains the adversarial corner, only that it checked what it was given;
+* the exact reference covers ``+ - * / ** %`` and comparisons; bit operations
+  and shifts have no rational counterpart and are ``UNSUPPORTED``, so a function
+  using them is asserted on the integer side alone (``integer-only``);
+* a data-dependent iteration has no exact fixed point -- the exact run stops at
+  sixteen steps and is ``UNSUPPORTED`` beyond them;
+* the input grid is declared or derived from the source, never discovered -- the
+  engine cannot prove the grid contains the adversarial corner, only that it
+  checked what it was given (and it says which parameters were derived);
 * a source function is read only when its body is in the documented subset; every
   other statement is a named ``UNMODELLED`` gap with ``file:line``.
 """

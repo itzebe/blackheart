@@ -31,6 +31,7 @@ from blackheart.mathref import (
     MathRevert,
     extract_function,
     run_math,
+    with_invariants,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "math"
@@ -50,10 +51,17 @@ def test_the_vulnerable_model_breaks_its_declared_property(name):
 
 
 @pytest.mark.parametrize("name", ["math-iteration-guarded", "math-rounding-guarded"])
-def test_the_guarded_twin_is_clean_and_exact(name):
+def test_the_guarded_twin_is_clean(name):
     result = run_math(model_for(name))
     assert result.verdict == NO_WITNESS, result.verdict_line()
-    assert result.max_relative_error == 0, "the guarded twin must not drift from exact"
+    if name == "math-rounding-guarded":
+        assert result.max_relative_error == 0, "a closed-form twin must not drift"
+    else:
+        # A data-dependent loop has no exact fixed point: the exact reference
+        # stops at sixteen steps, so the twin is checked on the integer side and
+        # the result says so instead of claiming an exact match.
+        assert result.unsupported >= 1
+        assert "not a safe target" in result.verdict_line()
 
 
 def test_the_rounding_defect_is_attributed_to_integer_vs_exact():
@@ -168,7 +176,7 @@ def test_the_guarded_rounding_fixture_is_clean():
     assert run_math(extracted.model).verdict == NO_WITNESS
 
 
-def test_inline_assembly_is_a_named_gap_with_its_file_and_line(tmp_path):
+def test_a_readable_assembly_assignment_models(tmp_path):
     source = tmp_path / "UnsafeMath.sol"
     source.write_text(
         "pragma solidity ^0.8.0;\n"
@@ -181,10 +189,31 @@ def test_inline_assembly_is_a_named_gap_with_its_file_and_line(tmp_path):
         "    }\n"
         "}\n", encoding="utf-8")
     extracted = extract_function(str(source), "divRoundingUp",
-                                 params={"x": (1,), "y": (1,)})
+                                 params={"x": (1, 2, 3), "y": (1, 2)})
+    assert extracted.ok, extracted.reason
+    assert extracted.model.result == "z"
+    ceiling = MathInvariant("rounding-z", "the ceiling", "rounding", "z",
+                            other="x / y", direction="up")
+    result = run_math(with_invariants(extracted.model, (ceiling,)))
+    assert result.verdict == NO_WITNESS, result.verdict_line()
+
+
+def test_an_unreadable_assembly_construct_is_a_named_gap_with_its_line(tmp_path):
+    source = tmp_path / "Memory.sol"
+    source.write_text(
+        "pragma solidity ^0.8.0;\n"
+        "library Memory {\n"
+        "    function store(uint256 x) internal pure returns (uint256 z) {\n"
+        "        assembly {\n"
+        "            mstore(0, x)\n"
+        "            z := mload(0)\n"
+        "        }\n"
+        "    }\n"
+        "}\n", encoding="utf-8")
+    extracted = extract_function(str(source), "store", params={"x": (1,)})
     assert not extracted.ok
     gap = extracted.gaps[0]
-    assert gap.construct == "inline-assembly"
+    assert gap.construct == "inline-assembly-statement"
     assert gap.line == 4
     assert str(source) in gap.label()
 
@@ -216,15 +245,34 @@ def test_a_guard_assignment_is_hoisted_and_the_guard_holds(tmp_path):
     assert result.revert_divergences >= 1
 
 
-def test_a_parameter_with_no_sweep_is_unnmodelled_not_assumed(tmp_path):
+def test_a_parameter_with_no_sweep_is_swept_over_a_derived_grid_and_says_so(tmp_path):
+    """A declared grid is preferred; an undeclared one is derived and recorded.
+
+    The grid is read from the source (zero, one, the unit, ``uint256`` max and
+    every declared constant +/- 1), printed with the result, and still a bounded
+    sweep: a miss is "not found in these inputs", never safety.
+    """
     source = tmp_path / "One.sol"
     source.write_text(
         "pragma solidity ^0.8.0;\n"
         "contract One { function f(uint256 a) public pure returns (uint256) "
         "{ return a; } }\n", encoding="utf-8")
     extracted = extract_function(str(source), "f", params={})
+    assert extracted.ok, extracted.reason
+    assert extracted.derived_params == ("a",)
+    assert "derived grid for a" in extracted.model.provenance
+    assert 2 ** 256 - 1 in extracted.model.params[0].values
+
+
+def test_an_unreadable_parameter_is_still_unnmodelled(tmp_path):
+    source = tmp_path / "Bad.sol"
+    source.write_text(
+        "pragma solidity ^0.8.0;\n"
+        "contract Bad { function f(uint256) public pure returns (uint256) "
+        "{ return 1; } }\n", encoding="utf-8")
+    extracted = extract_function(str(source), "f", params={})
     assert not extracted.ok
-    assert "no sweep" in extracted.reason
+    assert "unreadable parameter" in extracted.reason
 
 
 # --------------------------------------------------------------------------- #
@@ -280,3 +328,129 @@ def test_every_registered_math_model_runs():
     for name in MATH_MODELS:
         result = run_math(model_for(name))
         assert result.verdict in (WITNESS, NO_WITNESS, UNMODELLED), name
+
+
+# --------------------------------------------------------------------------- #
+# Inline assembly: the shape every fixed-point library writes
+# --------------------------------------------------------------------------- #
+
+UINT_MAX = (1 << 256) - 1
+
+
+def _source(name: str, function: str, contract: str, invariant: MathInvariant,
+            *, wrap: bool = False, params=None):
+    extracted = extract_function(
+        str(FIXTURES / name), function, contract=contract,
+        params=params or {}, invariants=(invariant,), wrap=wrap)
+    assert extracted.ok, extracted.reason
+    return extracted
+
+
+def test_an_assembly_ceiling_models_and_its_floor_twin_is_caught():
+    """``z := add(div(x, y), gt(mod(x, y), 0))`` is Uniswap's ``divRoundingUp``."""
+    ceiling = MathInvariant("rounding-z", "the result is the ceiling", "rounding",
+                            "z", other="x / y", direction="up")
+    good = run_math(_source("AssemblyRounding.sol", "divRoundingUp",
+                            "AssemblyRounding", ceiling).model)
+    assert good.verdict == NO_WITNESS, good.verdict_line()
+    assert good.reverts, "division by zero must be counted, not hidden"
+
+    floor = run_math(_source("AssemblyRoundingBroken.sol", "divRoundingUp",
+                             "AssemblyRoundingBroken", ceiling).model)
+    assert floor.verdict == WITNESS
+    witness = floor.witnesses[0]
+    assert witness.params == {"x": 1, "y": 2}
+    assert witness.int_value == 0 and witness.exact_value == Fraction(1, 2)
+    assert witness.attribution == INTEGER_VS_EXACT
+
+
+def test_the_ceiling_holds_at_uint256_max_where_a_float_reference_would_drift():
+    """``int / int`` in Python is a float; at 2**256 the reference must not be."""
+    ceiling = MathInvariant("rounding-z", "the result is the ceiling", "rounding",
+                            "z", other="x / y", direction="up")
+    result = run_math(_source(
+        "AssemblyRounding.sol", "divRoundingUp", "AssemblyRounding", ceiling,
+        params={"x": (UINT_MAX, 1), "y": (1, 3)}).model)
+    assert result.verdict == NO_WITNESS, result.verdict_line()
+
+
+def test_a_branch_with_a_guard_and_an_assembly_write_models():
+    """``if (prod1 == 0) { require(...); assembly {...} return result; }``."""
+    exact = MathInvariant("residual-result", "the result is floor(a*b/d)",
+                          "residual", "result - mulDiv(a, b, d)", tol=Fraction(0))
+    # ``b = 1, 2`` keeps the non-overflow branch reachable, so the guarded twin
+    # has inputs that return; the overflow inputs are the ones it refuses.
+    params = {"a": (2, UINT_MAX), "b": (1, 2, UINT_MAX), "d": (2, 3)}
+    broken = run_math(_source("MulDivBranch.sol", "mulDiv", "MulDivBranch",
+                              exact, wrap=True, params=params).model)
+    assert broken.verdict == WITNESS, broken.verdict_line()
+    witness = broken.witnesses[0]
+    assert witness.attribution == INTEGER_ONLY, (
+        "the exact run cannot read bit operations; the property is asserted on "
+        "the integer run against an independent exact-integer formula")
+    assert witness.params["a"] == 2 and witness.params["b"] == UINT_MAX
+
+    guarded = run_math(_source("MulDivBranchGuarded.sol", "mulDiv",
+                               "MulDivBranchGuarded", exact, wrap=True,
+                               params=params).model)
+    assert guarded.verdict == NO_WITNESS, guarded.verdict_line()
+    assert guarded.reverts, "the guarded twin refuses the overflow instead"
+
+
+def test_a_yul_for_loop_is_a_named_gap_not_a_model():
+    extracted = extract_function(str(FIXTURES / "AssemblyLoop.sol"), "sumTo",
+                                 contract="AssemblyLoop")
+    assert not extracted.ok
+    assert extracted.gaps
+    assert extracted.gaps[0].construct == "inline-assembly-statement"
+    assert "for" in extracted.gaps[0].statement
+
+
+def test_a_bare_local_declaration_is_zero():
+    extracted = _source("MulDivBranch.sol", "mulDiv", "MulDivBranch",
+                        MathInvariant("r", "r", "residual", "result", tol=Fraction(0)),
+                        wrap=True)
+    names = [step.name for step in extracted.model.steps if isinstance(step, Assign)]
+    assert names[:2] == ["prod0", "prod1"]
+    assert extracted.model.steps[0].expr == "0"
+
+
+def test_an_undeclared_parameter_is_swept_over_a_derived_grid():
+    extracted = extract_function(str(FIXTURES / "AssemblyRounding.sol"),
+                                 "divRoundingUp", contract="AssemblyRounding")
+    assert extracted.ok, extracted.reason
+    assert extracted.derived_params == ("x", "y")
+    assert "derived grid for x, y" in extracted.model.provenance
+    values = dict((p.name, p.values) for p in extracted.model.params)
+    assert 0 in values["x"] and 1 in values["x"] and UINT_MAX in values["x"]
+    assert len(values["x"]) >= 6
+
+
+def test_a_declared_parameter_is_not_replaced_by_the_derived_grid():
+    extracted = extract_function(
+        str(FIXTURES / "AssemblyRounding.sol"), "divRoundingUp",
+        contract="AssemblyRounding", params={"x": (7,), "y": (2,)})
+    assert extracted.derived_params == ()
+    values = dict((p.name, p.values) for p in extracted.model.params)
+    assert values == {"x": (7,), "y": (2,)}
+
+
+def test_the_cli_reports_the_derived_grid(capsys):
+    from blackheart.cli import main
+
+    code = main(["math", "source", str(FIXTURES / "AssemblyRounding.sol"),
+                 "--function", "divRoundingUp", "--contract", "AssemblyRounding",
+                 "--invariant", "rounding:z:x / y:up"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "grid: derived for x, y" in out
+    assert "NO WITNESS" in out
+
+
+def test_the_cli_rounding_spec_accepts_an_exact_side_formula():
+    from blackheart.cli import _math_invariant
+
+    inv = _math_invariant("rounding:z:x / y:up")
+    assert inv.expr == "z" and inv.other == "x / y" and inv.direction == "up"
+    legacy = _math_invariant("rounding:assets * totalShares / totalAssets:down")
+    assert legacy.other == "" and legacy.direction == "down"
