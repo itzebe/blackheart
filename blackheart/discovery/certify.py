@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import time
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -615,7 +616,19 @@ def _directed_ops(target: SequenceTarget) -> list[Any]:
         if op.name.split(".")[-1] not in _VIEW_OPS
         and (op.name.split(".")[-1] in _VALUE_OPS
              or any(str(key) in _VALUE_PARAMS
-                    for key in (getattr(op, "param_domain", {}) or {})))
+                    for key in (getattr(op, "param_domain", {}) or {}))
+             # Two shapes are attack-shaped by construction even when no
+             # parameter is named like an amount. A payable entry is how the
+             # contract is funded at all (`__value__`), and an operation that
+             # calls back to the actor can run arbitrary code mid-operation
+             # (`__reenter__`) -- which is every reentrancy drain. Selecting
+             # only amount-named operations made the DAO's `splitDAO` invisible
+             # to the directed search: it has `_proposalID`, `_newCurator` and a
+             # callback, so the beam never tried the one operation the 2016
+             # attack uses.
+             or "__value__" in (getattr(op, "param_domain", {}) or {})
+             or len([v for v in (getattr(op, "param_domain", {}) or {}).get(
+                 "__reenter__", []) if v != "none"]) > 0)
     ]
     return selected or ops
 
@@ -709,6 +722,7 @@ def certify_directed(
     beam_width: int = 2_000,
     param_sets: int = 64,
     invariant_id: str = "",
+    time_budget_s: float | None = None,
 ) -> Certificate:
     """Search attack-relevant paths first, with a bounded beam.
 
@@ -732,6 +746,7 @@ def certify_directed(
     visited = {_state_key(target, start)}
     frontier: list[tuple[Any, list[AttackStep]]] = [(start, [])]
     explored = 0
+    began = time.monotonic()
 
     for depth in range(max_depth):
         next_frontier: list[tuple[Any, list[AttackStep]]] = []
@@ -741,6 +756,15 @@ def certify_directed(
                 actor = "attacker" if "attacker" in actors else (actors[0] if actors else "attacker")
                 for params in _directed_param_sets(op, contracts)[:param_sets]:
                     explored += 1
+                    if (time_budget_s is not None and not explored & 31
+                            and time.monotonic() - began >= time_budget_s):
+                        bound["time_budget_s"] = time_budget_s
+                        return Certificate(
+                            name, invariant_id, proven=False, exhausted=False,
+                            bound=bound, explored=explored,
+                            reason=(f"directed time budget {time_budget_s:.0f}s "
+                                    f"reached after {explored} states; this is "
+                                    "not a proof of safety"))
                     if explored > max_states:
                         return Certificate(
                             name, invariant_id, proven=False, exhausted=False,

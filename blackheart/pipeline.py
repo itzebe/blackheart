@@ -2206,6 +2206,12 @@ def _portfolio_fallback(target, config, identity, cert, started=None):
         strategy_order=learned_strategy_order(
             (DIRECTED,) if budgeted else STRATEGIES + (DIRECTED,)),
         directed_depth=depth,
+        # The beam is the only strategy that runs under a budget, so it must
+        # respect it: without a clock it expanded a 9-operation callback target
+        # past the operator's whole budget and reported nothing.
+        directed_time_budget=(max(1.0, config.time_budget
+                                  - (time.monotonic() - started))
+                              if budgeted else None),
     )
     try:
         if config.compatibility is not None:

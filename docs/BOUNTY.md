@@ -364,3 +364,34 @@ pipeline's truncation fallback) and by the hypothesis ranking. A missing or
 unreadable file is *no lesson*: the run proceeds with its configured order, and
 nothing is claimed about a file that was not read. Web findings carry the same
 `category` mapping as contract findings, so a web outcome teaches the same loop.
+
+## Learning from the outcome, continuously
+
+`blackheart learn bounty` derives the lessons; `blackheart learn loop` keeps them
+current. The loop is **incremental by content, not by schedule**: it digests the
+outcome ledger's rows and re-derives only when the digest moves, so a cron can run
+it every hour without churning the file or claiming progress that did not happen.
+A decision that flips from `SUBMITTED` to `ACCEPTED` keeps the row count, so the
+digest is over `(finding, program, event, amount)`, never a counter.
+
+Every derivation is appended to a hash-chained history (`bounty-lessons-history.log`
+beside the lessons, or `--history`), recording the event count, the decided count,
+the changes and the digest of the lesson set — so "the engine learned X on date Y"
+is auditable, and a rewritten lesson file is detectable. The changes it reports are
+the ones an operator acts on: the strategy order moving, a class prior crossing
+0.25, a (program, class) pair becoming crowded.
+
+```
+blackheart learn loop --events research/private/scoreboard \
+                      --findings research/private/findings --json
+```
+
+An hourly job needs nothing more:
+
+```cron
+17 * * * * cd /path/to/blackheart && python3 -m blackheart learn loop >> /var/log/bh-learn.log 2>&1
+```
+
+Nothing is learned from a ledger that has not changed, and nothing moves on fewer
+than three decided outcomes — a prior from two data points is a guess with a
+decimal point.

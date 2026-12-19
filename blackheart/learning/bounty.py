@@ -39,6 +39,7 @@ The rules that keep it honest are the point of the module:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass
@@ -393,3 +394,129 @@ def load_lessons(path: Optional[str | Path] = None) -> BountyLessons:
         unattributed=tuple((str(u["finding_id"]), str(u["reason"]))
                            for u in data.get("unattributed") or ()),
     )
+
+
+# --------------------------------------------------------------------------- #
+# Continuous learning: derive again only when the ledger moved, and record it
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class LoopResult:
+    """One turn of the continuous loop, and what it changed."""
+
+    ran: bool
+    new_events: int
+    decided: int
+    changed: tuple[str, ...]
+    reason: str
+    lessons: BountyLessons = BountyLessons()
+    history: Optional[str] = None
+
+
+def _ledger_digest(events: Iterable[object]) -> tuple[str, int]:
+    """A content digest of the outcome ledger, so "new" means new content.
+
+    Counting events is not enough: a ledger rewritten with the same number of
+    rows is a different ledger, and a decision that flips from `SUBMITTED` to
+    `ACCEPTED` keeps the count identical. The digest is over the sorted
+    (finding, program, event, amount) rows, so an edit is seen and a reordering
+    is not.
+    """
+    rows = []
+    for event in events:
+        rows.append((
+            str(getattr(event, "finding_id", "")),
+            str(getattr(event, "program", "")),
+            str(getattr(event, "event", "")),
+            str(getattr(event, "amount", "")),
+        ))
+    rows.sort()
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest(), len(rows)
+
+
+def _changes(before: BountyLessons, after: BountyLessons,
+             configured: Iterable[str]) -> tuple[str, ...]:
+    """What the new derivation changed, in the terms an operator acts on."""
+    out: list[str] = []
+    names = tuple(configured)
+    if names:
+        old = before.strategy_order(names)
+        new = after.strategy_order(names)
+        if old != new:
+            moved = [f"{name} -> #{new.index(name) + 1}"
+                     for name in new if old.index(name) != new.index(name)]
+            out.append("strategy order changed: " + ", ".join(moved[:4]))
+    old_prior = dict(before.class_prior())
+    new_prior = dict(after.class_prior())
+    for key in sorted(set(old_prior) | set(new_prior)):
+        was, now = old_prior.get(key, 1.0), new_prior.get(key, 1.0)
+        if abs(now - was) >= 0.25:
+            out.append(f"class prior {key}: {was:.2f} -> {now:.2f}")
+    old_crowded = set(before.crowded)
+    for pair in sorted(set(after.crowded) - old_crowded):
+        out.append(f"now crowded: {pair[0]} / {pair[1]}")
+    return tuple(out)
+
+
+def loop(events: Iterable[object], findings: Iterable[object], *,
+         path: Optional[str | Path] = None,
+         history: Optional[str | Path] = None,
+         configured: Iterable[str] = ()) -> LoopResult:
+    """Re-derive the lessons when the ledger moved, and record the change.
+
+    This is what makes learning *continuous* rather than a command an operator
+    remembers to run. It is incremental by content, not by schedule: the same
+    ledger derived twice writes nothing the second time, so a cron can run it
+    every hour without churning the file or claiming progress that did not
+    happen. Each derivation that changes something is appended to a hash-chained
+    history, so "the engine learned X on date Y" is auditable and a rewritten
+    lesson file is detectable.
+    """
+    rows = list(events)
+    digest, count = _ledger_digest(rows)
+    target = Path(path) if path else lessons_path()
+    previous = load_lessons(target)
+    stored = {}
+    if target.exists():
+        try:
+            stored = json.loads(target.read_text())
+        except (OSError, ValueError):
+            stored = {}
+    mark = stored.get("watermark") or {}
+    if mark.get("digest") == digest:
+        return LoopResult(
+            ran=False, new_events=0, decided=sum(
+                t.decided for t in previous.by_category),
+            changed=(),
+            reason="the outcome ledger has not changed since the last derivation",
+            lessons=previous)
+
+    lessons = learn(rows, findings)
+    changes = _changes(previous, lessons, configured)
+    payload = lessons.to_dict()
+    if configured:
+        payload["strategy_order"] = list(lessons.strategy_order(configured))
+    payload["watermark"] = {"digest": digest, "events": count}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, indent=2) + "\n")
+
+    history_path = Path(history) if history else target.with_name(
+        target.stem + "-history.log")
+    from ..chainedlog import ChainedLog
+
+    log = ChainedLog(history_path)
+    log.append("bounty-lessons", {
+        "kind": "bounty-lessons",
+        "events": count,
+        "decided": sum(t.decided for t in lessons.by_category),
+        "changed": list(changes),
+        "lessons_digest": hashlib.sha256(
+            json.dumps(payload, sort_keys=True).encode()).hexdigest(),
+    })
+    return LoopResult(
+        ran=True, new_events=count - int(mark.get("events") or 0),
+        decided=sum(t.decided for t in lessons.by_category),
+        changed=changes,
+        reason=("derived from the current ledger" if changes
+                else "derived; the evidence is too thin to move anything"),
+        lessons=lessons, history=str(history_path))
