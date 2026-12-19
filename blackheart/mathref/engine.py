@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from fractions import Fraction
-from typing import Any
+from typing import Any, Optional
 
 from .expr import (EXACT, INT, Evaluator, MathRevert, Unsupported, Unknown, _parse)
 from .model import (
@@ -37,6 +37,18 @@ class ModelError(Exception):
 
 def _run_steps(model: MathModel, env: dict[str, Any], mode: str) -> Any:
     """Execute the steps in one mode and return the model's result value."""
+    return _run_steps_with_env(model, env, mode)[0]
+
+
+def _run_steps_with_env(model: MathModel, env: dict[str, Any],
+                        mode: str) -> tuple[Any, dict[str, Any]]:
+    """Execute the steps and return the result *and* the final local frame.
+
+    The frame is returned because an invariant may name a local the function
+    computed on the way (``ratio`` before the final shift), not only its return
+    value. An invariant over a name the model never bound is unevaluable, and
+    the run reports that as a blind model rather than a clean negative.
+    """
     evaluator = Evaluator(mode=mode, constants=model.constants,
                           helpers=model.helpers, wrap=model.wrap)
     local = dict(env)
@@ -65,6 +77,12 @@ def _run_steps(model: MathModel, env: dict[str, Any], mode: str) -> Any:
                         return returned
                     if step.ret:
                         return value(step.ret)
+                elif step.otherwise:
+                    returned = execute(step.otherwise)
+                    if returned is not None:
+                        return returned
+                    if step.otherwise_ret:
+                        return value(step.otherwise_ret)
                 continue
             if isinstance(step, Iterate):
                 # An exact rational iteration cannot decide a data-dependent
@@ -98,7 +116,8 @@ def _run_steps(model: MathModel, env: dict[str, Any], mode: str) -> Any:
         return None
 
     returned = execute(model.steps)
-    return value(model.result) if returned is None else returned
+    result = value(model.result) if returned is None else returned
+    return result, local
 
 
 def _check(inv: MathInvariant, int_env: dict[str, Any],
@@ -167,27 +186,34 @@ def _check(inv: MathInvariant, int_env: dict[str, Any],
 
 
 def run_math(model: MathModel, *, budget: int = DEFAULT_BUDGET,
-             invariants: tuple[MathInvariant, ...] = ()) -> MathResult:
-    """Sweep ``model`` and report a witness or an honest bounded negative."""
+             invariants: tuple[MathInvariant, ...] = (),
+             binding: Optional[dict] = None) -> MathResult:
+    """Sweep ``model`` and report a witness or an honest bounded negative.
+
+    ``binding`` is the deployment record a witness is proven against (see
+    :mod:`blackheart.mathref.binding`); it is copied onto the result, so a
+    witness carries the runtime it was bound to and a run without one says so.
+    """
     invariants = invariants or model.invariants
+    bound = dict(binding or {})
     if not invariants:
         return MathResult(
             model=model.name, verdict=BLOCKED, checked=0, budget=budget,
             exhausted=False, unsupported=0, reverts=0, revert_divergences=0,
             max_relative_error=Fraction(0), witnesses=(),
             reason="no invariant was declared, so nothing can be asserted",
-            provenance=model.provenance)
+            provenance=model.provenance, binding=bound)
     grid = model.parameter_grid()
     exhausted = len(grid) > budget
     grid = grid[:budget]
-    checked = unsupported = reverts = divergences = 0
+    checked = unsupported = reverts = divergences = asserted = 0
     max_error = Fraction(0)
     witnesses: list[MathWitness] = []
     seen: set[tuple] = set()
 
     for assignment in grid:
         try:
-            int_value = _run_steps(model, assignment, INT)
+            int_value, int_local = _run_steps_with_env(model, assignment, INT)
         except MathRevert:
             reverts += 1
             try:
@@ -205,29 +231,35 @@ def run_math(model: MathModel, *, budget: int = DEFAULT_BUDGET,
         except Unknown as exc:
             raise ModelError(f"unbound identifier {exc}") from exc
         try:
-            exact_value = _run_steps(model, assignment, EXACT)
+            exact_value, exact_local = _run_steps_with_env(
+                model, assignment, EXACT)
         except Unsupported:
             unsupported += 1
             exact_value = None
+            exact_local = None
         except MathRevert:
             # Exact arithmetic cannot revert on a guard the integer run passed
             # unless the guard itself is input-dependent; report it as a
             # divergence and still assert the property on the integer run.
             divergences += 1
             exact_value = None
+            exact_local = None
         checked += 1
         if isinstance(int_value, int) and isinstance(exact_value, Fraction):
             error = (abs(Fraction(int_value) - exact_value)
                      / max(abs(exact_value), Fraction(1)))
             max_error = max(max_error, error)
-        int_env = {**assignment, model.result: int_value}
-        exact_env = (None if exact_value is None
-                     else {**assignment, model.result: exact_value})
+        int_env = {**int_local, model.result: int_value}
+        exact_env = (None if exact_local is None
+                     else {**exact_local, model.result: exact_value})
+        evaluated = False
         for inv in invariants:
             key = (inv.inv_id, tuple(sorted(assignment.items())))
             if key in seen:
                 continue
             int_holds, exact_holds, detail = _check(inv, int_env, exact_env, model)
+            if int_holds is not None:
+                evaluated = True
             if int_holds is not False:
                 continue
             seen.add(key)
@@ -244,6 +276,7 @@ def run_math(model: MathModel, *, budget: int = DEFAULT_BUDGET,
                 detail=detail))
             if len(witnesses) >= MAX_WITNESSES:
                 break
+        asserted += int(evaluated)
         if len(witnesses) >= MAX_WITNESSES:
             break
 
@@ -252,7 +285,21 @@ def run_math(model: MathModel, *, budget: int = DEFAULT_BUDGET,
             model=model.name, verdict=WITNESS, checked=checked, budget=budget,
             exhausted=exhausted, unsupported=unsupported, reverts=reverts,
             revert_divergences=divergences, max_relative_error=max_error,
-            witnesses=tuple(witnesses), provenance=model.provenance)
+            witnesses=tuple(witnesses), provenance=model.provenance,
+            asserted=asserted, binding=bound)
+    if checked > 0 and asserted == 0:
+        # The model ran, but the declared property could not be evaluated on a
+        # single input (typically: the exact side needs arithmetic the reference
+        # cannot express). That is not a negative; it is a blind model.
+        return MathResult(
+            model=model.name, verdict=UNMODELLED, checked=checked, budget=budget,
+            exhausted=exhausted, unsupported=unsupported, reverts=reverts,
+            revert_divergences=divergences, max_relative_error=max_error,
+            witnesses=(),
+            reason=(f"{checked} input(s) ran but no declared property could be "
+                    f"evaluated on any of them; a property the model cannot "
+                    f"evaluate is a blind model, not a clean one"),
+            provenance=model.provenance, asserted=0, binding=bound)
     if checked == 0:
         reason = (f"{unsupported} input(s) used arithmetic the exact reference "
                   f"cannot express" if unsupported else
@@ -261,7 +308,8 @@ def run_math(model: MathModel, *, budget: int = DEFAULT_BUDGET,
             model=model.name, verdict=UNMODELLED, checked=0, budget=budget,
             exhausted=exhausted, unsupported=unsupported, reverts=reverts,
             revert_divergences=divergences, max_relative_error=max_error,
-            witnesses=(), reason=reason, provenance=model.provenance)
+            witnesses=(), reason=reason, provenance=model.provenance,
+            asserted=asserted, binding=bound)
     return MathResult(
         model=model.name,
         verdict=INCOMPLETE if exhausted else NO_WITNESS,
@@ -271,7 +319,7 @@ def run_math(model: MathModel, *, budget: int = DEFAULT_BUDGET,
         witnesses=(),
         reason=(f"{len(model.parameter_grid())} input(s) in the declared grid, "
                 f"{budget} checked" if exhausted else ""),
-        provenance=model.provenance)
+        provenance=model.provenance, asserted=asserted, binding=bound)
 
 
 def with_invariants(model: MathModel, invariants: tuple[MathInvariant, ...]) -> MathModel:

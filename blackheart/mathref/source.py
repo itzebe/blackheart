@@ -17,7 +17,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Optional
 
-from .expr import Helper
+from .expr import Helper, _parse
 from .model import (Assign, Branch, Guard, Iterate, MathInvariant, MathModel,
                     MathParam)
 
@@ -34,7 +34,9 @@ _COMPOUND_RE = re.compile(
     r"^(?P<name>[A-Za-z_]\w*)\s*(?P<op>[+\-*/|&^]|<<|>>)=\s*(?P<expr>.+)$", re.S)
 _DECL_BARE_RE = re.compile(r"^(?P<type>[A-Za-z_]\w*)\s+(?P<name>[A-Za-z_]\w*)$")
 _CONST_RE = re.compile(
-    r"\b(?:uint\d*|int\d*)\s+constant\s+(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>[^;]+);")
+    r"\b(?:uint\d*|int\d*)\s+"
+    r"(?:(?:public|private|internal|constant|immutable)\s+)*"
+    r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>[^;]+);")
 _STATE_LITERAL_RE = re.compile(
     r"\b(?:uint\d*|int\d*)\s+(?:(?:public|private|internal|constant|immutable)\s+)*"
     r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>[0-9_]+(?:\s*\*\*\s*[0-9_]+)?)\s*;")
@@ -51,8 +53,13 @@ _YUL_BINARY = {
 _YUL_COMPARE = {"lt": "<", "gt": ">", "eq": "=="}
 #: Yul builtins with an exact counterpart in the evaluator's builtin table.
 _YUL_CALL = {"mulmod", "addmod", "min", "max", "not", "sar"}
-_YUL_TOKEN_RE = re.compile(r"\s*(?:(?P<num>0x[0-9a-fA-F_]+|\d[\d_]*)|"
-                           r"(?P<id>[A-Za-z_$][\w$]*)|(?P<punct>:=|[(),]))")
+_YUL_TOKEN_RE = re.compile(
+    r"\s*(?:(?P<num>0x[0-9a-fA-F_]+|\d[\d_]*)|"
+    r"(?P<id>[A-Za-z_$][\w$]*)|(?P<punct>:=|[(),{};]))")
+#: A Yul ``for`` loop is executed at most this many times. A Yul loop is
+#: data-dependent by construction, so the bound is part of the model and an
+#: iteration that does not stop inside it is reported, never accepted.
+_YUL_LOOP_CAP = 256
 
 
 class YulUnsupported(Exception):
@@ -64,8 +71,23 @@ class YulUnsupported(Exception):
         self.detail = detail
 
 
+def _yul_literal(text: str) -> Optional[int]:
+    try:
+        return int(text.replace("_", ""), 0)
+    except ValueError:
+        return None
+
+
 class _YulParser:
-    """A minimal Yul expression reader: ``name(arg, ...)``, identifiers, numbers."""
+    """A Yul reader: expressions *and* the statements a fixed-point library uses.
+
+    A block of assignments is arithmetic; an ``if`` is a branch, a ``switch`` is
+    a branch per case, a ``for`` is a bounded iteration, and ``mstore``/``mload``
+    on a constant offset is a local variable (memory as a slot map). Everything
+    else -- ``sstore``, ``sload``, ``call``, a tuple ``let`` -- is named by
+    :class:`YulUnsupported`, so the function becomes a gap rather than a model
+    with a step missing.
+    """
 
     def __init__(self, text: str, known: set[str]) -> None:
         self.tokens: list[tuple[str, str]] = []
@@ -83,8 +105,10 @@ class _YulParser:
         self.pos = 0
         self.known = known
 
-    def _peek(self) -> Optional[tuple[str, str]]:
-        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+    # -- tokens ---------------------------------------------------------- #
+    def _peek(self, offset: int = 0) -> Optional[tuple[str, str]]:
+        index = self.pos + offset
+        return self.tokens[index] if index < len(self.tokens) else None
 
     def _eat(self, value: str = "") -> str:
         tok = self._peek()
@@ -93,6 +117,7 @@ class _YulParser:
         self.pos += 1
         return tok[1]
 
+    # -- expressions ----------------------------------------------------- #
     def expression(self) -> str:
         kind, text = self._peek() or ("", "")
         if kind == "punct" and text == "(":
@@ -128,47 +153,141 @@ class _YulParser:
             return f"(({args[0]} {_YUL_COMPARE[name]} {args[1]}) ? 1 : 0)"
         if name == "iszero" and len(args) == 1:
             return f"(({args[0]} == 0) ? 1 : 0)"
+        if name == "mload" and len(args) == 1:
+            slot = _yul_literal(args[0])
+            if slot is None:
+                raise YulUnsupported("mload", args[0])
+            if f"__mem_{slot}" not in self.known:
+                raise YulUnsupported("mload-unwritten", args[0])
+            return f"__mem_{slot}"
         if name in _YUL_CALL:
             return f"{name}({', '.join(args)})"
         raise YulUnsupported("call", name)
 
+    # -- statements ------------------------------------------------------ #
+    def program(self) -> list:
+        """A bare statement list (an ``assembly { ... }`` body, braces stripped)."""
+        steps: list = []
+        while True:
+            self._skip_semicolons()
+            if self._peek() is None:
+                return steps
+            steps.extend(self.statement())
 
-def _yul_assignments(block: str, known: set[str]) -> list[Assign]:
-    """Read a block of ``let x := e`` / ``x := e`` Yul statements.
+    def block(self) -> list:
+        self._skip_semicolons()
+        self._eat("{")
+        steps: list = []
+        while True:
+            self._skip_semicolons()
+            tok = self._peek()
+            if tok is None:
+                raise YulUnsupported("syntax", "unterminated block")
+            if tok == ("punct", "}"):
+                self._eat("}")
+                return steps
+            steps.extend(self.statement())
 
-    Every other Yul construct -- ``for``, ``if``, ``switch``, ``mstore``,
-    ``sstore``, a call, a tuple ``let`` -- is named by :class:`YulUnsupported`,
-    so the function becomes a gap instead of a model with a missing step.
-    """
-    statements: list[str] = []
-    current: list[str] = []
-    depth = 0
-    for line in block.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        current.append(stripped)
-        depth += stripped.count("(") - stripped.count(")")
-        if depth <= 0:
-            statements.append(" ".join(current))
-            current = []
-            depth = 0
-    if current:
-        statements.append(" ".join(current))
-    out: list[Assign] = []
-    for statement in statements:
-        text = statement.strip().rstrip(";").strip()
-        if not text:
-            continue
-        match = re.match(r"^(?:let\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*:=\s*(?P<expr>.+)$",
-                         text, re.S)
-        if match is None:
-            raise YulUnsupported("statement", text.split()[0])
-        name = match.group("name")
-        value = _YulParser(match.group("expr"), known).expression()
-        known.add(name)
-        out.append(Assign(name, value))
-    return out
+    def _skip_semicolons(self) -> None:
+        while self._peek() == ("punct", ";"):
+            self.pos += 1
+
+    def statement(self) -> list:
+        tok = self._peek()
+        if tok is None:
+            raise YulUnsupported("syntax", "unexpected end of block")
+        kind, text = tok
+        if kind == "id" and text == "let":
+            self._eat("let")
+            name = self._eat()
+            self._eat(":=")
+            value = self.expression()
+            self.known.add(name)
+            return [Assign(name, value)]
+        if kind == "id" and text == "if":
+            self._eat("if")
+            cond = self.expression()
+            inner = self.block()
+            if not inner:
+                raise YulUnsupported("if", "an empty branch decides nothing")
+            return [Branch(cond, tuple(inner))]
+        if kind == "id" and text == "switch":
+            return [self._switch()]
+        if kind == "id" and text == "for":
+            return self._for()
+        if kind == "punct" and text == "{":
+            return self.block()
+        if kind == "id" and self._peek(1) == ("punct", ":="):
+            name = self._eat()
+            self._eat(":=")
+            value = self.expression()
+            return [Assign(name, value)]
+        if kind == "id" and self._peek(1) == ("punct", "("):
+            return [self._call_statement()]
+        raise YulUnsupported("statement", text)
+
+    def _call_statement(self) -> Assign:
+        name = self._eat()
+        if name not in ("mstore", "mstore8"):
+            raise YulUnsupported("statement", name)
+        self._eat("(")
+        slot = _yul_literal(self.expression())
+        self._eat(",")
+        value = self.expression()
+        self._eat(")")
+        if slot is None:
+            raise YulUnsupported("mstore", "a non-constant offset")
+        self.known.add(f"__mem_{slot}")
+        return Assign(f"__mem_{slot}", value)
+
+    def _switch(self) -> Branch:
+        self._eat("switch")
+        value = self.expression()
+        arms: list[tuple[str, list]] = []
+        default: list = []
+        while True:
+            tok = self._peek()
+            if tok is None:
+                break
+            if tok == ("id", "case"):
+                self._eat("case")
+                literal = _yul_literal(self._eat())
+                if literal is None:
+                    raise YulUnsupported("case", "a non-literal value")
+                arms.append((str(literal), self.block()))
+                continue
+            if tok == ("id", "default"):
+                self._eat("default")
+                default = self.block()
+                continue
+            break
+        if not arms:
+            raise YulUnsupported("switch", "no case")
+        step: Branch = Branch(f"({value}) == {arms[-1][0]}", tuple(arms[-1][1]),
+                              otherwise=tuple(default))
+        for literal, body in reversed(arms[:-1]):
+            step = Branch(f"({value}) == {literal}", tuple(body),
+                          otherwise=(step,))
+        return step
+
+    def _for(self) -> list:
+        self._eat("for")
+        init = self.block()
+        cond = self.expression()
+        post = self.block()
+        body = self.block()
+        for step in init + post + body:
+            if not isinstance(step, Assign):
+                raise YulUnsupported("for", "a loop body this reader cannot bound")
+        steps: list = list(init)
+        steps.append(Iterate(tuple(list(body) + list(post)), f"!({cond})",
+                             _YUL_LOOP_CAP))
+        return steps
+
+
+def _yul_steps(block: str, known: set[str]) -> list:
+    """Read a Yul block into model steps (branches, iterations, assignments)."""
+    return _YulParser(block, known).program()
 
 
 def _normalise_helper(body: str) -> str:
@@ -204,6 +323,11 @@ class SourceModel:
     function: str = ""
     reason: str = ""
     derived_params: tuple[str, ...] = ()
+    #: Signed inputs and locals. The model is unsigned, so a signed parameter is
+    #: swept over the non-negative grid only and a signed local makes the run
+    #: revert where the value goes negative -- both are printed with the result.
+    signed_params: tuple[str, ...] = ()
+    signed_locals: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -268,7 +392,34 @@ def _condition(text: str) -> str:
     return match.group("cond").strip() if match else ""
 
 
-_ASSIGN_IN_EXPR = re.compile(r"\(\s*(?P<name>[A-Za-z_]\w*)\s*=(?!=)\s*(?P<expr>[^()]+)\)")
+def _if_parts(text: str) -> Optional[tuple[str, str]]:
+    """``if (cond) rest`` -> ``(cond, rest)``, with balanced parentheses.
+
+    A greedy ``.*`` inside ``\\(...\\)`` reads ``if (a && (b)) x = 1;`` as the
+    condition ``a && (b)) x = 1``, so the condition is taken by matching the
+    first ``(`` with its own ``)``.
+    """
+    match = re.match(r"^if\s*\(", text)
+    if match is None:
+        return None
+    depth = 0
+    for i in range(match.end() - 1, len(text)):
+        if text[i] == "(":
+            depth += 1
+        elif text[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return text[match.end():i].strip(), text[i + 1:].strip()
+    return None
+
+
+_TUPLE_ASSIGN_RE = re.compile(r"^\((?P<lhs>[^()]*)\)\s*=\s*\((?P<rhs>[^()]*)\)$")
+_ASSIGN_IN_EXPR = re.compile(r"\(\s*(?P<name>[A-Za-z_]\w*)\s*=(?!=)\s*")
+_INCDEC_RE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*(?P<op>\+\+|--)$")
+_PRE_INCDEC_RE = re.compile(r"^(?P<op>\+\+|--)\s*(?P<name>[A-Za-z_]\w*)$")
+_SIGNED_DECL_RE = re.compile(
+    r"\bint(?:8|16|24|32|64|128|256)?\s+(?:memory\s+|storage\s+)?"
+    r"(?P<name>[A-Za-z_]\w*)\s*[=;]")
 
 
 def _hoist(cond: str) -> tuple[list[Assign], str, bool]:
@@ -281,12 +432,28 @@ def _hoist(cond: str) -> tuple[list[Assign], str, bool]:
     """
     assigns: list[Assign] = []
     rewritten = cond
-    for match in _ASSIGN_IN_EXPR.finditer(cond):
-        name, expr = match.group("name"), match.group("expr").strip()
+    while True:
+        match = _ASSIGN_IN_EXPR.search(rewritten)
+        if match is None:
+            break
+        depth = 0
+        end = None
+        for i in range(match.start(), len(rewritten)):
+            if rewritten[i] == "(":
+                depth += 1
+            elif rewritten[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        if end is None:
+            return [], cond, False
+        expr = rewritten[match.end():end].strip()
         if "=" in expr or "," in expr:
             return [], cond, False
+        name = match.group("name")
         assigns.append(Assign(name, expr))
-        rewritten = rewritten.replace(match.group(0), name)
+        rewritten = rewritten[:match.start()] + name + rewritten[end + 1:]
     if re.search(r"(?<![=!<>])=(?!=)", rewritten):
         return [], cond, False
     return assigns, rewritten, True
@@ -381,11 +548,30 @@ def _parse_body(body: str, path: str, start_line: int, *,
             if not block.strip():
                 continue
             try:
-                steps.extend(_yul_assignments(block, known | _assigned(steps)))
+                yul_steps = _yul_steps(block, known | _assigned(steps))
+                steps.extend(yul_steps)
+                known.update(_assigned(yul_steps))
             except YulUnsupported as exc:
                 gaps.append(ExtractionGap(
                     path, _line_of(body, clean, start_line),
                     f"inline-assembly-{exc.construct}", clean))
+            continue
+        if lowered.startswith("else"):
+            rest = lowered[len("else"):].strip()
+            if rest.startswith("{") and _block(rest) is not None:
+                rest = _block(rest) or ""
+            inner_steps, inner_result, inner_gaps = _parse_body(
+                rest, path, _line_of(body, clean, start_line),
+                known=known | _assigned(steps), wrap=wrap)
+            if (inner_gaps or not inner_steps or not steps
+                    or not isinstance(steps[-1], Branch)):
+                gaps.extend(inner_gaps or [ExtractionGap(
+                    path, _line_of(body, clean, start_line),
+                    "unreadable-else", clean)])
+                continue
+            previous = steps[-1]
+            steps[-1] = Branch(previous.cond, previous.steps, previous.ret,
+                               tuple(inner_steps), inner_result)
             continue
         if lowered.startswith("unchecked"):
             block = _block(clean)
@@ -405,6 +591,19 @@ def _parse_body(body: str, path: str, start_line: int, *,
                          lowered, re.S)
         if match:
             steps.append(Guard(match.group("c").strip(), match.group("ret").strip()))
+            continue
+        parts = _if_parts(lowered)
+        if parts is not None and not parts[1].startswith("{"):
+            cond, rest = parts
+            inner_steps, inner_result, inner_gaps = _parse_body(
+                rest, path, _line_of(body, clean, start_line),
+                known=known | _assigned(steps), wrap=wrap)
+            if inner_gaps or not inner_steps:
+                gaps.extend(inner_gaps or [ExtractionGap(
+                    path, _line_of(body, clean, start_line),
+                    "unreadable-conditional", clean)])
+                continue
+            steps.append(Branch(cond, tuple(inner_steps), inner_result))
             continue
         match = re.match(r"^if\s*\((?P<c>.*)\)\s*\{", lowered, re.S)
         if match and _block(clean) is not None:
@@ -457,6 +656,32 @@ def _parse_body(body: str, path: str, start_line: int, *,
                     path, _line_of(body, clean, start_line),
                     "unreadable-loop-control", lowered))
             continue
+        match = _INCDEC_RE.match(lowered) or _PRE_INCDEC_RE.match(lowered)
+        if match:
+            delta = "1" if match.group("op") == "++" else "- 1"
+            steps.append(Assign(match.group("name"),
+                                f"({match.group('name')} + {delta})"))
+            continue
+        match = _TUPLE_ASSIGN_RE.match(lowered)
+        if match:
+            lhs = [item.strip() for item in match.group("lhs").split(",")]
+            rhs = [item.strip() for item in match.group("rhs").split(",")]
+            names = lhs + rhs
+            if (len(lhs) == len(rhs)
+                    and all(re.fullmatch(r"[A-Za-z_]\w*", name) for name in names)
+                    and set(rhs) <= (set(lhs) | known)):
+                # A swap is a temporary per target, so both writes see the
+                # values from before the statement (``(a, b) = (b, a)``).
+                for i, value in enumerate(rhs):
+                    steps.append(Assign(f"__swap{i}", value))
+                for i, name in enumerate(lhs):
+                    steps.append(Assign(name, f"__swap{i}"))
+                known.update(lhs)
+                continue
+            gaps.append(ExtractionGap(
+                path, _line_of(body, clean, start_line),
+                "unreadable-tuple-assignment", clean))
+            continue
         match = _COMPOUND_RE.match(lowered)
         if match:
             op = match.group("op")
@@ -489,7 +714,68 @@ def _assigned(steps: list) -> set[str]:
             names.update(assign.name for assign in step.body)
         elif isinstance(step, Branch):
             names.update(_assigned(list(step.steps)))
+            names.update(_assigned(list(step.otherwise)))
     return names
+
+
+_ENV_MEMBERS = {"msg", "block", "tx", "abi", "address", "type", "this", "super"}
+
+
+def _expressions(steps) -> list[str]:
+    """Every expression a step evaluates, including the arms of a branch."""
+    out: list[str] = []
+    for step in steps:
+        if isinstance(step, Assign):
+            out.append(step.expr)
+        elif isinstance(step, Guard):
+            out.extend([step.cond, step.ret])
+        elif isinstance(step, Branch):
+            out.extend([step.cond, step.ret, step.otherwise_ret])
+            out.extend(_expressions(step.steps))
+            out.extend(_expressions(step.otherwise))
+        elif isinstance(step, Iterate):
+            out.append(step.until)
+            out.extend(assign.expr for assign in step.body)
+    return [expr for expr in out if expr]
+
+
+def _identifiers(node, out: set[str]) -> None:
+    if isinstance(node, tuple):
+        if node and node[0] == "id":
+            out.add(node[1])
+            return
+        for item in node[1:]:
+            _identifiers(item, out)
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            _identifiers(item, out)
+
+
+def _audit(steps, known: set[str], path: str, line: int) -> list[ExtractionGap]:
+    """Fail closed on a name the model cannot bind.
+
+    An unbound identifier used to surface as a ``ModelError`` from ``run_math``
+    -- a crash, not a verdict. It is a named gap at extraction now, so the
+    function is reported unmodelled with the name that is missing.
+    """
+    gaps: list[ExtractionGap] = []
+    bound = set(known) | _assigned(steps) | _ENV_MEMBERS
+    seen: set[str] = set()
+    for expr in _expressions(steps):
+        try:
+            tree = _parse(expr)
+        except Exception:  # noqa: BLE001 - an unreadable expression is a gap
+            if expr not in seen:
+                seen.add(expr)
+                gaps.append(ExtractionGap(path, line, "unparseable-expression",
+                                          expr))
+            continue
+        names: set[str] = set()
+        _identifiers(tree, names)
+        for name in sorted(names - bound - seen):
+            seen.add(name)
+            gaps.append(ExtractionGap(path, line, "unbound-identifier", name))
+    return gaps
 
 
 UINT_MAX = (1 << 256) - 1
@@ -528,18 +814,51 @@ def _literal(raw: str) -> Optional[int]:
     return int(value) if value == value.to_integral_value() else None
 
 
+def _constant_value(raw: str, known: dict[str, int]) -> Optional[int]:
+    """A literal, or a small expression over constants already read.
+
+    TickMath writes ``MAX_TICK = -MIN_TICK`` and every protocol writes
+    ``WAD = 10 ** 18``; a literal-only reader leaves both unbound, and a guard
+    that reads one then fails at run time instead of being modelled.
+    """
+    value = _literal(raw)
+    if value is not None:
+        return value
+    if not re.fullmatch(r"[-+*/%() \w]+", raw.strip()):
+        return None
+    try:
+        from .expr import INT, Evaluator
+        return Evaluator(mode=INT, constants=known).evaluate(_parse(raw), {})
+    except Exception:  # noqa: BLE001 - an unresolvable constant is simply absent
+        return None
+
+
+def _without_bodies(text: str, bodies: list[str]) -> str:
+    """The file with every function body removed, so a local is never a constant."""
+    for body in bodies:
+        if body.strip():
+            text = text.replace(body, "", 1)
+    return text
+
+
 def _constants(text: str, extra: Optional[dict[str, int]] = None) -> dict[str, int]:
     out: dict[str, int] = dict(extra or {})
-    for match in _CONST_RE.finditer(text):
-        value = _literal(match.group("value"))
-        if value is not None:
-            out[match.group("name")] = value
-    # A state variable with a literal initialiser is part of the deployed state
-    # (``totalAssets = 1e18 + 1``), and a function reads it without declaring it.
-    for match in _STATE_LITERAL_RE.finditer(text):
-        value = _literal(match.group("value"))
-        if value is not None:
-            out.setdefault(match.group("name"), value)
+    for _ in range(3):
+        # A constant defined over another one resolves once its base is known.
+        before = dict(out)
+        for match in _CONST_RE.finditer(text):
+            value = _constant_value(match.group("value"), out)
+            if value is not None:
+                out.setdefault(match.group("name"), value)
+        # A state variable with a literal initialiser is part of the deployed
+        # state (``totalAssets = 1e18 + 1``), and a function reads it without
+        # declaring it.
+        for match in _STATE_LITERAL_RE.finditer(text):
+            value = _constant_value(match.group("value"), out)
+            if value is not None:
+                out.setdefault(match.group("name"), value)
+        if out == before:
+            break
     return out
 
 
@@ -599,7 +918,20 @@ def extract_function(path: str, function: str, *, contract: str = "",
             return SourceModel(None, (), chosen.name, function,
                                reason=f"unreadable parameter {declaration!r}")
         declared.append(words[-1])
-    constants_table = _constants(text, constants)
+    bodies = [candidate.body for surface in surfaces
+              for candidate in surface.functions if candidate.body]
+    constants_table = _constants(_without_bodies(text, bodies), constants)
+    # A name a function declares locally is never a constant, even when the
+    # body text did not strip cleanly: a frozen local would be a silent model.
+    locals_declared: set[str] = set()
+    for body in bodies:
+        for line in body.splitlines():
+            match = (_DECL_RE.match(line.strip())
+                     or _DECL_BARE_RE.match(line.strip()))
+            if match and match.group("type") in _INT_TYPES:
+                locals_declared.add(match.group("name"))
+    for name in locals_declared - set(constants or {}):
+        constants_table.pop(name, None)
     sweep = dict(params or {})
     derived = tuple(name for name in declared if not sweep.get(name))
     if derived:
@@ -608,22 +940,38 @@ def extract_function(path: str, function: str, *, contract: str = "",
             sweep[name] = grid
     known = set(declared) | set(constants_table) | {
         decl.split()[-1] for decl in fn.returns if decl.split()}
+    signed_params = tuple(
+        name for declaration, name in zip(
+            fn.params, [d.replace("memory", " ").split()[-1] for d in fn.params])
+        if re.fullmatch(r"int(?:8|16|24|32|64|128|256)?",
+                        declaration.replace("memory", " ").split()[0]))
+    signed_locals = tuple(
+        match.group("name") for match in _SIGNED_DECL_RE.finditer(fn.body or ""))
     steps, result, gaps = _parse_body(fn.body or "", str(source), fn.line,
                                       known=known, wrap=wrap)
+    returned = [decl.split()[-1] for decl in fn.returns if decl.split()]
     if not result and not any(isinstance(s, Guard) and s.ret for s in steps):
         # A named return (``returns (uint256 z)``) assigns the variable and never
         # writes ``return``; that is how every SafeMath function is spelled.
         assigned = _assigned(steps)
-        returned = [decl.split()[-1] for decl in fn.returns if decl.split()]
         named = [name for name in returned if name in assigned]
         if len(named) == 1:
             result = named[0]
         else:
             gaps.append(ExtractionGap(str(source), fn.line, "no-return",
                                       "the function has no readable return"))
+    # Solidity zero-initialises a named return variable, so a body that reads it
+    # before writing (``z := add(z, i)`` in Yul) starts from zero.
+    seeds = [Assign(name, "0") for name in returned if name not in declared]
+    if seeds:
+        steps = seeds + steps
+    gaps.extend(_audit(steps, known | set(constants_table) | set(returned),
+                       str(source), fn.line))
     if gaps:
         return SourceModel(None, tuple(gaps), chosen.name, function,
-                           reason=gaps[0].label())
+                           reason=gaps[0].label(),
+                           signed_params=signed_params,
+                           signed_locals=signed_locals)
     model = MathModel(
         name=f"{chosen.name}.{function}",
         params=tuple(MathParam(name, tuple(sweep[name])) for name in declared),
@@ -633,4 +981,5 @@ def extract_function(path: str, function: str, *, contract: str = "",
         provenance=(f"{path}:{fn.line} {chosen.name}.{function}"
                     + (f"; derived grid for {', '.join(derived)}" if derived else "")),
         wrap=wrap)
-    return SourceModel(model, (), chosen.name, function, derived_params=derived)
+    return SourceModel(model, (), chosen.name, function, derived_params=derived,
+                       signed_params=signed_params, signed_locals=signed_locals)

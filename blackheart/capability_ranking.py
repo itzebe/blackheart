@@ -815,7 +815,7 @@ RANKING: tuple[CapabilityRank, ...] = (
         "numeric-model",
         "Numerics-defined invariants: the contract's own fixed-point maths against "
         "an exact rational reference",
-        3, 4,
+        4, 4,
         (),
         "`blackheart math` executes a function's arithmetic twice -- Solidity "
         "integers and `fractions.Fraction` -- and reports the smallest input where "
@@ -824,35 +824,54 @@ RANKING: tuple[CapabilityRank, ...] = (
         "after four steps) returns 67 at a=1000, whose square exceeds the input "
         "(`algorithm` attribution); `math-rounding` (a vault that rounds up on "
         "both sides) returns 2 for a 1-wei deposit (`integer-vs-exact`, exact 1). "
-        "Both guarded twins are `NO_WITNESS` (the closed-form one with a zero "
-        "integer-vs-exact error; the iterative one is `integer-only`, because a "
-        "data-dependent loop has no exact fixed point), and the state-machine "
-        "differential passes both pairs too. Derived from "
-        "real third-party source: Uniswap V3 `LowGasSafeMath.add`/`sub` model and "
-        "run (the `(z = x + y) >= x` guard hoists to a write plus a guard; with "
-        "0.7 wrapping the overflow inputs revert, so the guard is what makes them "
-        "safe), `UnsafeMath.divRoundingUp` models its Yul ceiling "
-        "(`add(div(x, y), gt(mod(x, y), 0))`) and is `NO_WITNESS` over 56 derived "
-        "inputs, and `FullMath.mulDiv` models the 512-bit routine: 412 inputs, "
-        "100 reverts, result equal to `floor(a*b/d)` with tolerance 0. Two "
-        "fixture pairs carry the class: an assembly ceiling whose floor twin "
-        "returns 0 for `divRoundingUp(1, 2)`, and a multiply-divide whose "
-        "overflow branch wraps while its guarded twin refuses the input.",
-        "the exact reference covers `+ - * / ** %` and comparisons; bitwise and "
-        "shift operations are `UNSUPPORTED`, so a function using them is checked "
-        "on the integer side against an independent formula (`integer-only`, "
-        "never 'matched exact'), a data-dependent loop has no exact counterpart "
-        "beyond 16 steps, and a Yul `for`/`if`/`mstore` is still a named gap. No "
-        "witness is bound to a deployed runtime yet.",
-        "read Yul `for`/`if`/memory constructs, then bind a witness to a deployed "
-        "runtime (the `BOUND` rung).",
-        ("tests/test_mathref.py", "docs/MATH.md",
+        "Both guarded twins are `NO_WITNESS` and both now *assert* their property "
+        "on every checked input (`asserted == checked`): the guarded iteration "
+        "twin used to name a variable its model never bound, so its invariants "
+        "were never evaluated -- a vacuous `NO_WITNESS` -- and an unevaluable "
+        "property is `UNMODELLED` now, not a negative. Derived from real "
+        "third-party source, the whole Uniswap V3 maths library models: "
+        "`TickMath.getSqrtRatioAtTick` (twenty single-statement `if`s over a "
+        "Yul-adjacent body, `MAX_TICK = -MIN_TICK` resolved over another "
+        "constant) holds `MIN_SQRT_RATIO <= result <= MAX_SQRT_RATIO` on 8 of 8 "
+        "inputs including tick 887272, `FullMath.mulDivRoundingUp` is "
+        "`integer-vs-exact` on 436 of 436 inputs (76 reverts, max error 1/2) so "
+        "the ceiling is checked against the exact quotient, `LiquidityMath."
+        "addDelta` is exact on 10 of 10, and `SqrtPriceMath.getAmount0Delta`/"
+        "`getAmount1Delta` model (a `(a, b) = (b, a)` swap and the `roundUp` "
+        "ternary). A Yul `for` is a bounded `Iterate` (cap printed), a Yul "
+        "`if`/`switch` is a `Branch`, and `mstore`/`mload` on a constant offset is "
+        "a memory slot; `sstore`/`sload`/`call` stay named gaps. A witness is "
+        "BOUND to a deployment: `math source --deployment RECORD` claims the "
+        "runtime only when the record proves the source is the deployed code -- "
+        "measured on a local anvil deployment (chain 31337, block 1, code sha256 "
+        "recorded, `source_origin=local-source`), where `divUp(1, 2)` returns 0 "
+        "against an exact 1/2 and the guarded twin is clean; a record for another "
+        "component is `UNBOUND` with its reason. Honest limits: the exact "
+        "reference covers `+ - * / ** %` and comparisons, so bitwise and shift "
+        "operations are `UNSUPPORTED` and such a function is asserted on the "
+        "integer side against an independent formula (`integer-only`, never "
+        "'matched exact'); a data-dependent loop has no exact counterpart beyond "
+        "16 steps; a Yul `sstore`/`sload`/`call` is a named gap; and the model is "
+        "unsigned, so a signed local (`TickMath.getTickAtSqrtRatio`'s `log_2`) "
+        "makes the run revert where the value goes negative and a signed "
+        "parameter is swept over the non-negative grid only -- both printed as "
+        "`domain:`.",
+        "",
+        "model signed arithmetic (two's-complement wrapping) so "
+        "`getTickAtSqrtRatio` certifies instead of reverting, and read Yul "
+        "`sstore`/`sload` as a storage slot map.",
+        ("tests/test_mathref.py", "tests/test_mathref_binding.py", "docs/MATH.md",
          "tests/fixtures/math/AssemblyRounding.sol",
-         "tests/fixtures/math/MulDivBranch.sol"),
+         "tests/fixtures/math/MulDivBranch.sol",
+         "tests/fixtures/math/DeployedRounding.sol",
+         "tests/fixtures/math/DeployedRoundingGuarded.sol"),
         "a vulnerable fixture breaks and its guarded twin is clean under both the "
         "state machine and the exact-rational differential, a real third-party "
-        "fixed-point function (including its inline assembly) is modelled, and an "
-        "unreadable Yul construct is an `UNMODELLED` gap with `file:line`",
+        "fixed-point library (including its inline assembly and its "
+        "single-statement conditionals) is modelled and its documented bound is "
+        "asserted, an unreadable construct is an `UNMODELLED` gap with "
+        "`file:line`, and a witness is BOUND to a deployment only through a "
+        "record that proves the source is the deployed runtime",
     ),
 )
 

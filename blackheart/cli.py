@@ -6466,6 +6466,7 @@ def cmd_math(args: argparse.Namespace) -> int:
 
     action = getattr(args, "math_cmd", "")
     derived: tuple[str, ...] = ()
+    binding = None
     if action == "models":
         rows = models()
         if args.json:
@@ -6512,11 +6513,23 @@ def cmd_math(args: argparse.Namespace) -> int:
             return 2
         model = extracted.model
         derived = extracted.derived_params
+        if getattr(args, "deployment", ""):
+            from .mathref import bind_math_source
+            try:
+                record = json.loads(Path(args.deployment).read_text(
+                    encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                print(f"math: cannot read {args.deployment}: {exc}",
+                      file=sys.stderr)
+                return 2
+            binding = bind_math_source(record, component=extracted.contract,
+                                       files=[args.path])
     else:
         print("usage: blackheart math {models,run,source}", file=sys.stderr)
         return 2
     try:
-        result = run_math(model, budget=args.budget)
+        result = run_math(model, budget=args.budget,
+                          binding=(binding.to_dict() if binding else None))
     except ModelError as exc:
         print(f"math: the model is wrong: {exc}", file=sys.stderr)
         return 2
@@ -6524,12 +6537,24 @@ def cmd_math(args: argparse.Namespace) -> int:
         payload = result.to_dict()
         if derived:
             payload["derived_grid"] = list(derived)
+        if action == "source" and (extracted.signed_params
+                                   or extracted.signed_locals):
+            payload["signed"] = {"params": list(extracted.signed_params),
+                                 "locals": list(extracted.signed_locals)}
         print(json.dumps(payload, indent=2))
     else:
         print(result.verdict_line())
         if derived:
             print(f"  grid: derived for {', '.join(derived)} "
                   f"(declare --param to override)")
+        if action == "source" and extracted.signed_params:
+            print(f"  domain: signed parameter(s) "
+                  f"{', '.join(extracted.signed_params)} swept over the "
+                  f"non-negative grid only; the model is unsigned")
+        if action == "source" and extracted.signed_locals:
+            print(f"  domain: signed local(s) "
+                  f"{', '.join(extracted.signed_locals)}; the unsigned model "
+                  f"reverts where the value goes negative")
         for witness in result.witnesses:
             params = ", ".join(f"{k}={v}" for k, v in witness.params.items())
             print(f"  {witness.inv_id}: {params} -> integer {witness.int_value}, "
@@ -13249,6 +13274,10 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--invariant", action="append", default=[],
                     metavar="KIND:EXPR[:OTHER][:TOL]",
                     help="residual|rounding|no-gain|bound; repeatable")
+    ms.add_argument("--deployment", default="",
+                    help="a `deployment bind` record: a witness is BOUND to it "
+                         "only when the record proves this tree is the deployed "
+                         "runtime (fail-closed)")
     ms.add_argument("--budget", type=int, default=20000)
     ms.add_argument("--wrap", action="store_true",
                     help="model pre-0.8 wrapping arithmetic (a 0.7 project's '+' "

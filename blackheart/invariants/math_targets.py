@@ -39,6 +39,20 @@ SOLVER_INVARIANTS = (
                   "bound", "a", "(y + 1) * (y + 1)", severity="medium"),
 )
 
+#: The guarded twin returns ``previous``, not ``y``. The property is the same
+#: one written over the value the function actually returns: an invariant that
+#: names a variable the model never bound is unevaluable, and the engine now
+#: reports that as a blind model instead of a clean negative.
+GUARDED_SOLVER_INVARIANTS = (
+    MathInvariant("integer-sqrt-lower",
+                  "the solver result is at most the integer square root",
+                  "bound", "previous * previous", "a", severity="medium"),
+    MathInvariant("integer-sqrt-upper",
+                  "the next integer exceeds the square root",
+                  "bound", "a", "(previous + 1) * (previous + 1)",
+                  severity="medium"),
+)
+
 
 # --------------------------------------------------------------------------- #
 # 1. Under-iterated solver -- the Newton loop stops before it converges
@@ -157,7 +171,7 @@ class GuardedIterationSolver(IterationSolver):
                         "y >= previous", 255, check_after=True),
             ),
             result="previous",
-            invariants=SOLVER_INVARIANTS,
+            invariants=GUARDED_SOLVER_INVARIANTS,
             provenance="blackheart/invariants/math_targets.py::GuardedIterationSolver",
         )
 
