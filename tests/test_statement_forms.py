@@ -17,6 +17,8 @@ from blackheart.ingest.solidity import scan_source
 from blackheart.ingest.synthesize import synthesize
 from blackheart.toolchain.enforce import self_test_authority
 
+HERE = Path(__file__).parent / "fixtures"
+
 
 def _single(source: str):
     surfaces = {contract.name: contract for contract in scan_source(source, "T.sol")}
@@ -481,3 +483,37 @@ def test_a_local_alias_of_a_local_array_length_caps_the_unroll_at_max_array():
     # Two guarded iterations (MAX_ARRAY), each a guard + a write, not eight.
     assert len(model.effects) <= 4, len(model.effects)
     assert not [n for n in report.notes if "unrolled to at most 8" in n], report.notes
+
+
+def _forms_target():
+    """The ``model_forms`` fixture: the two shapes that were read silently wrong."""
+    path = HERE / "model_forms" / "IndexAndLength.sol"
+    contracts = [c for c in scan_source(path.read_text(), str(path))
+                 if c.kind == "contract"]
+    target, _ = synthesize(contracts[0])
+    return target
+
+
+def test_a_postfix_increment_in_an_assignment_reads_the_old_length():
+    """``uint id = xs.length++`` is ``uint id = xs.length; xs.length += 1``.
+
+    Rewriting the whole statement to ``uint id = xs.length += 1`` made the
+    assignment read the *post*-increment length, so the DAO created
+    ``proposals[1]`` as its first proposal and every later index missed.
+    """
+    target = _forms_target()
+    state = target.reset()
+    assert target.step(state, "append", "attacker", {"v": 7}) is True
+    assert state["xs"] == {0: 7}
+
+
+def test_a_hex_literal_length_is_its_byte_length():
+    """``data.length`` on ``0x`` is 0 bytes, not two characters."""
+    target = _forms_target()
+    empty = target.reset()
+    assert target.step(empty, "takesEmpty", "attacker", {"data": "0x"}) is True
+    assert target.step(empty, "takesOneByte", "attacker", {"data": "0x"}) is False
+
+    one = target.reset()
+    assert target.step(one, "takesOneByte", "attacker", {"data": "0x00"}) is True
+    assert target.step(one, "takesEmpty", "attacker", {"data": "0x00"}) is False

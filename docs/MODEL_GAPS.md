@@ -87,6 +87,32 @@ actually read.
   resolve it": it is `unmodelled-helper-call` and carries the helper's own gap
   (`calls mulQ128, declared but not modelled: assembly { ... }`).
 
+## Deployment state the model does not carry (named, not yet closed)
+
+Two gaps are about *deployed* state rather than statements, and both were found by
+planning the 2016 DAO end to end (`blackheart solve`, `docs/PLANNER.md`):
+
+- **A base contract's constructor parameters are deployment inputs.** The DAO's
+  constructor delegates to `TokenCreation(_minTokensToCreate, _closingTime,
+  _privateCreation)`, so `closingTime` and `minTokensToCreate` are set by the
+  deployment, never by an operation. `synthesize._constructor_state` turns a
+  constructor parameter into a `__deploy__<slot>` domain value *when the slot is
+  declared on the surface it is given* -- and a lexed merged surface can carry
+  `state_types` empty (the declarations live in the base contract's own text), so
+  the DAO's constructor contributes nothing. `proposalDeposit`, `closingTime` and
+  `minTokensToCreate` then stay 0 and every guard that reads them is unreachable.
+- **A child deployment's constructor state is not carried.** `DAO.splitDAO`
+  deploys a child DAO (`createNewDAO`) and then calls into it. The composition
+  models the call edge but not the child's constructor effects, so the child's
+  `closingTime`/`balances`/`totalSupply` are zero and the split's payout path
+  reverts inside the child. That -- not the search bound -- is why the DAO plan
+  stops at `newProposal -> vote -> splitDAO`.
+
+A fixture that states its own initial state is unaffected; a real deployment is
+not. Closing them is a model task (read the base's declarations through the
+inheritance chain; apply a deployed contract's constructor effects at the call
+site), not a wider search bound.
+
 ## Honesty
 
 A construct is a **lead about the model**, never a finding: a gap is code the

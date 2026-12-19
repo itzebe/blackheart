@@ -347,7 +347,13 @@ RANKING: tuple[CapabilityRank, ...] = (
         "alphabet enumerates propose -> vote -> split too slowly (200,000 "
         "sequences truncate at depth 4, 2,000,000 at depth 5), so the next move "
         "is a directed search that orders a proposal's lifecycle instead of "
-        "enumerating it. Cream and "
+        "enumerating it -- `blackheart/discovery/planner.py` now is one "
+        "(`blackheart solve`, `pipeline --plan`), measured on a five-step gated "
+        "fixture the forward search cannot reach at depth 4 over 20 000 states, "
+        "and the DAO itself still does not plan: two model gaps remain (a base "
+        "constructor's deployment state and a child deployment's constructor "
+        "state, named in `docs/MODEL_GAPS.md`), so the bound is not the wall. "
+        "Cream and "
         "Compound are "
         "not source bugs "
         "(verified, recorded in the manifest). "
@@ -804,6 +810,42 @@ RANKING: tuple[CapabilityRank, ...] = (
         "a web lead is reproduced through a second implementation against a "
         "control that stays clean, the record carries the reproduction, and a "
         "browser run is the only path recorded as a distinct family",
+    ),
+    CapabilityRank(
+        "numeric-model",
+        "Numerics-defined invariants: the contract's own fixed-point maths against "
+        "an exact rational reference",
+        3, 4,
+        (),
+        "`blackheart math` executes a function's arithmetic twice -- Solidity "
+        "integers and `fractions.Fraction` -- and reports the smallest input where "
+        "the integer run breaks a declared property the exact run holds. Measured "
+        "on two fixture pairs: `math-iteration` (a Newton square root stopped "
+        "after four steps) returns 67 at a=1000, whose square exceeds the input "
+        "(`algorithm` attribution); `math-rounding` (a vault that rounds up on "
+        "both sides) returns 2 for a 1-wei deposit (`integer-vs-exact`, exact 1). "
+        "Both guarded twins are `NO_WITNESS` with a zero integer-vs-exact error, "
+        "and the state-machine differential passes both pairs too. Derived from "
+        "real third-party source: Uniswap V3 `LowGasSafeMath.add`/`sub` model and "
+        "run (the `(z = x + y) >= x` guard hoists to a write plus a guard; with "
+        "0.7 wrapping the overflow inputs revert, so the guard is what makes them "
+        "safe), while `UnsafeMath.divRoundingUp` is `UNMODELLED` with "
+        "`UnsafeMath.sol:13 [inline-assembly]` -- a named gap, never a clean "
+        "result.",
+        "the exact reference covers `+ - * / **` and comparisons; bitwise, shifts "
+        "and modulo are `UNSUPPORTED`, so an assembly fixed-point library "
+        "(`FullMath.mulDiv`, `UnsafeMath.divRoundingUp`) cannot be referenced "
+        "exactly, and the source extractor reads only assignments, `while` loops, "
+        "guards and single-return helpers.",
+        "read `assembly { ... }` fixed-point blocks by translating the common "
+        "`div`/`mod`/`mulmod`/`add` idioms into the same model, then bind a "
+        "witness to a deployed runtime (the `BOUND` rung).",
+        ("tests/test_mathref.py", "docs/MATH.md",
+         "tests/fixtures/math/NewtonSolver.sol"),
+        "a vulnerable fixture breaks and its guarded twin is clean under both the "
+        "state machine and the exact-rational differential, a real third-party "
+        "function is modelled, and an assembly function is an `UNMODELLED` gap "
+        "with `file:line`",
     ),
 )
 

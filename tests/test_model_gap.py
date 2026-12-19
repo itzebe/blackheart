@@ -290,3 +290,65 @@ def test_a_real_unmodelled_operation_is_named_not_hidden():
     assert "1 operation(s) are unmodelled" in line
     assert "doTransferOut" in line
     assert "clean statement surface is not a complete model" in line
+
+
+# --------------------------------------------------------------------------- #
+# A profile is a claim about code the model *read*
+# --------------------------------------------------------------------------- #
+
+def _library_first_tree(tmp_path):
+    """The shape that hid Uniswap V3's pool: libraries and interfaces sort first."""
+    (tmp_path / "AInterface.sol").write_text(
+        "pragma solidity ^0.8.0;\n"
+        "interface IA { function f() external; }\n", encoding="utf-8")
+    (tmp_path / "BLibrary.sol").write_text(
+        "pragma solidity ^0.8.0;\n"
+        "library L { function add(uint256 a, uint256 b) internal pure "
+        "returns (uint256) { return a + b; } }\n", encoding="utf-8")
+    (tmp_path / "ZPool.sol").write_text(
+        "pragma solidity ^0.8.0;\n"
+        "contract ZPool { uint256 public x; "
+        "function set(uint256 v) external { x = v; } }\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_a_tree_of_libraries_and_interfaces_is_nothing_modelled_not_clean(tmp_path):
+    """0 modelled of N read must never read as "no unmodelled statement".
+
+    This is the Uniswap V3 shape: the contracts that sort first are libraries
+    and interfaces, so a bounded profile models nothing -- and used to report
+    the reachable surface clean. Nothing was read, so nothing can be clean.
+    """
+    from blackheart.ingest.model_gap import profile_tree_detail
+
+    tree = _library_first_tree(tmp_path)
+    detail = profile_tree_detail(str(tree), limit=2)
+    profile = detail.profile()
+    assert profile.functions_total > 0
+    assert profile.functions_modelled == 0
+    line = profile.verdict_line()
+    assert line.startswith("NOTHING MODELLED")
+    assert "not a clean result" in line
+    assert detail.truncated and "ZPool" in detail.skipped_contracts
+
+
+def test_the_whole_tree_is_profiled_by_default_and_the_pool_is_modelled(tmp_path):
+    from blackheart.ingest.model_gap import profile_tree_detail
+
+    detail = profile_tree_detail(str(_library_first_tree(tmp_path)), limit=0)
+    assert not detail.truncated
+    assert detail.total_contracts == len(detail.profiled)
+    assert "ZPool" in detail.profiled
+    assert detail.profile().functions_modelled >= 1
+
+
+def test_the_cli_fails_closed_on_a_truncated_or_empty_profile(tmp_path, capsys):
+    from blackheart.cli import main
+
+    tree = _library_first_tree(tmp_path)
+    assert main(["model-gaps", str(tree), "--limit", "2"]) == 2
+    assert "TRUNCATED" in capsys.readouterr().err
+    # The default reads the whole tree, so the pool is modelled and the exit is 0.
+    assert main(["model-gaps", str(tree)]) == 0
+    out = capsys.readouterr().out
+    assert "NOTHING MODELLED" not in out

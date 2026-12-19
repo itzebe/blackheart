@@ -128,6 +128,15 @@ class ModelGapProfile:
                 f"{self.unmodelled_functions} operation(s) are unmodelled "
                 f"(top reason: {top}); a clean statement surface is not a "
                 f"complete model")
+        if self.functions_total and self.functions_modelled == 0:
+            # Zero modelled operations means the profile read no reachable
+            # surface, so "no unmodelled statement" would be a clean claim over
+            # code the model never opened. A tree of libraries and interfaces is
+            # exactly this shape, and it sorts first alphabetically.
+            return (
+                f"NOTHING MODELLED -- 0 of {self.functions_total} operation(s) "
+                f"modelled; the profile did not read a reachable surface, so "
+                f"this is not a clean result")
         return "no unmodelled statement in the reachable surface"
 
     def to_dict(self) -> dict:
@@ -220,6 +229,15 @@ class TreeProfile:
     dependency_gaps: tuple = ()
     resolved_dependencies: int = 0
     fetch_report: object = None
+    #: Contracts the tree carries but the profile did not open, because a bound
+    #: was reached. A profile that silently drops them reads as clean over code
+    #: it never read, which is the worst defect this repository can have.
+    skipped_contracts: tuple[str, ...] = ()
+    total_contracts: int = 0
+
+    @property
+    def truncated(self) -> bool:
+        return bool(self.skipped_contracts)
 
     def profile(self) -> ModelGapProfile:
         return profile_gaps(self.gaps, functions=self.functions,
@@ -298,7 +316,9 @@ def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
             resolved_count = len(resolved)
         except Exception:  # noqa: BLE001 - resolution must not sink the profile
             dep_gaps = ()
-    names = [contract] if contract else tree_names[:max(limit, 1)]
+    names = [contract] if contract else (
+        tree_names if limit <= 0 else tree_names[:limit])
+    skipped = tuple(n for n in tree_names if n not in set(names))
     gaps: list[dict] = []
     functions: list = []
     profiled: list[str] = []
@@ -318,7 +338,9 @@ def profile_tree_detail(path: str, *, contract: str = "", limit: int = 20,
                        profiled=tuple(profiled), registry=registry,
                        dependency_gaps=tuple(dep_gaps),
                        resolved_dependencies=resolved_count,
-                       fetch_report=fetch_report)
+                       fetch_report=fetch_report,
+                       skipped_contracts=skipped,
+                       total_contracts=len(tree_names))
 
 
 def profile_tree(path: str, *, contract: str = "", limit: int = 20,

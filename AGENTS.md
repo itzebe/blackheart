@@ -395,7 +395,7 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
   `differential`, `hunt`, `interrogate`, `intel`, `tools`, `arsenal`, `schedule`,
-  `compat`, `scan`, `drive`.
+  `compat`, `scan`, `drive`, `math`.
 - **Autonomy** (`blackheart/autonomy/`, `blackheart autonomy --spec`) is the
   series layer over `drive`: an authorization (program, authorizer, scope), a
   total budget, and one honest verdict across targets. It refuses a target
@@ -697,6 +697,38 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   helpers, a parameter-array loop, one `assembly` block).
   Acceptance bars: `tests/test_model_gap.py`, `tests/test_import_resolve.py`; see
   `docs/MODEL_GAPS.md`.
+
+- **A profile that read nothing is not clean, and a truncated profile is not the
+  tree's.** `blackheart model-gaps` defaulted to `--limit 20`, and
+  `tree_registry` sorts alphabetically, so on Uniswap V3 it profiled the
+  libraries and interfaces that sort first, modelled **0 of 111 operations**, and
+  printed *"no unmodelled statement in the reachable surface"* -- the worst
+  defect this repository can have, a clean verdict over code the model never
+  opened. It now profiles the whole tree by default, tracks
+  `skipped_contracts`/`total_contracts` on `TreeProfile`, and fails closed
+  (exit 2) on a truncated profile or one that modelled zero reachable
+  operations. The lesson is general: *a coverage claim is a claim about what was
+  read, so the denominator has to travel with the verdict.* Acceptance bar:
+  `tests/test_model_gap.py` (the library-first tree).
+
+- **Numerics-defined invariants are executable** (`blackheart/mathref/`,
+  `blackheart math`). The class no state machine can express: a solver that must
+  land on its curve, a conversion that must not return more than it took, a
+  rounding direction. `blackheart math` executes the contract's own integer
+  arithmetic and an exact `Fraction` reference over the same model and reports
+  the smallest input where the integer run breaks a declared property, with an
+  attribution (`integer-vs-exact` = a rounding defect; `algorithm` = the formula
+  is wrong either way; `integer-only` = the exact reference cannot express it,
+  never silently clean). `math source` derives the model from one Solidity
+  function and names every unreadable statement with `file:line`; inline
+  assembly is `UNMODELLED [inline-assembly]`, not a clean result. Two registered
+  pairs (`math-iteration`, `math-rounding`) break under the differential and
+  their guarded twins are `NO_WITNESS` with zero error; both also pass the
+  state-machine differential. The exact reference covers `+ - * / **` and
+  comparisons only -- bitwise, shifts and modulo are `UNSUPPORTED`, which is why
+  `FullMath.mulDiv` and `UnsafeMath.divRoundingUp` remain named gaps. A bounded
+  sweep is `NO_WITNESS`, never "safe". Acceptance bar: `tests/test_mathref.py`;
+  see `docs/MATH.md`.
 - **A blind region is a target, not a footnote.** `blackheart blindspot --source
   PATH [--target-code CODE] [--control-code CODE]` (`blackheart/blindspot/`) turns
   every function the model could not read into a differential target: the selector
@@ -1206,6 +1238,25 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   recompile (`truth.infer_compile_settings`), so a bundle that recorded none
   still binds `EXACT` rather than degrading to `STALE_SOURCE`. Acceptance bar:
   `tests/test_deployment_binding.py`.
+- **Failure-directed planning** lives in `blackheart/discovery/planner.py` and is
+  driven by `blackheart solve` and `pipeline --source --plan`. A bounded-exhaustive
+  certifier enumerates every operation, actor and value at every step, which is
+  what makes it complete inside its bound and why a deep, ordered lifecycle
+  (`deposit -> openRound -> vote -> finalize -> claim`) is unreachable inside a
+  benchmark budget. The planner runs the model in the other direction: it reads
+  the guard the model refused on (`last_failure`), turns it into the state paths
+  it reads, and chains the operations that write them. `certify_planned` is the
+  fourth certifier -- a plan is a *candidate* until `certify_path` re-runs and
+  minimises it, so an unproven plan changes no verdict. Four rules are
+  load-bearing: nothing is invented (only declared/plausible parameter values),
+  an operation runs at most once per plan (a flipper that succeeds at every level
+  fans the search out without moving the goal), the attempt cap is split across
+  goals (a goal that cannot break an invariant cannot starve the one that can),
+  and a miss names its bound, never "safe". Measured: the five-step gated fixture
+  is **not found** by the forward search at depth 4 over 20 000 states and is
+  **CERTIFIED** by the planner in 0.8 s / 13 719 attempts, with the guarded twin
+  unproven. Acceptance bar: `tests/test_failure_planning.py`; see
+  `docs/PLANNER.md`.
 - **Directed certification** lives in `blackheart/discovery/certify.py`
   (`certify_directed`) and is driven by `blackheart closure certify` and
   `blackheart assure directed`. It spends a bounded budget on value-moving paths:
