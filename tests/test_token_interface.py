@@ -173,3 +173,90 @@ def test_the_safe_vault_is_complete_and_clean():
     coverage = protocol.model_coverage
     assert coverage["complete"] is True, coverage.get("gaps")
     assert report.unmodelled["Vault"] == ()
+
+
+# A tree that vendors its token implementation beside a declaration-only
+# interface: the implementation exists, but a root-scoped composition may not
+# carry it. The assumption must be judged against the composition, and a cast
+# must be able to name an interface declared only in the vendored tree.
+VENDORED_VAULT = """
+pragma solidity ^0.8.0;
+
+contract Bank {
+    mapping(address => uint256) public balanceOf;
+}
+
+contract Vault {
+    address public token;
+    address public bank;
+    uint256 public totalShares;
+    mapping(address => uint256) public sharesOf;
+
+    function deposit(uint256 amount) external {
+        IERC20(token).transferFrom(msg.sender, bank, amount);
+        sharesOf[msg.sender] += amount;
+        totalShares += amount;
+    }
+}
+"""
+
+VENDORED_INTERFACE = """
+pragma solidity ^0.8.0;
+interface IERC20 {
+    function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+    function balanceOf(address who) external view returns (uint256);
+}
+"""
+
+VENDORED_IMPLEMENTATION = """
+pragma solidity ^0.8.0;
+contract ERC20 is IERC20 {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+    uint256 public totalSupply;
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+        return true;
+    }
+}
+"""
+
+
+def _vendored_composition():
+    surfaces = {}
+    for name, text in (("Vault", VENDORED_VAULT), ("Bank", VENDORED_VAULT)):
+        for surface in scan_source(text, f"{name}.sol"):
+            surfaces.setdefault(surface.name, surface)
+    declared = dict(surfaces)
+    for surface in scan_source(VENDORED_INTERFACE, "lib/IERC20.sol"):
+        declared.setdefault(surface.name, surface)
+    for surface in scan_source(VENDORED_IMPLEMENTATION, "lib/ERC20.sol"):
+        declared.setdefault(surface.name, surface)
+    return surfaces, declared
+
+
+def test_a_cast_to_a_vendored_interface_is_composed():
+    surfaces, declared = _vendored_composition()
+    target, _report = build_protocol(
+        surfaces, roots=("Vault",), declared=declared)
+    assert "IERC20" in target.targets
+
+
+def test_the_token_assumption_is_judged_against_the_composition():
+    """An implementation the closure does not carry does not implement it here."""
+    surfaces, declared = _vendored_composition()
+    assert implemented_by(declared, "IERC20")  # the tree ships one
+    target, _report = build_protocol(
+        surfaces, roots=("Vault",), declared=declared)
+    assert target.assumed == ("IERC20",)
+    assert "ERC20" not in target.targets

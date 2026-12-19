@@ -46,6 +46,10 @@ STATUSES = ("OK", "NO_COMPILER", "INCOMPLETE")
 class SourceCompile:
     status: str
     tool: str = ""
+    # The binary the resolver actually chose. ``tool`` names the family
+    # ("solc"/"forge"), which is not enough to reproduce a build: two solc
+    # releases both answer "solc" and emit different bytecode.
+    compiler_path: str = ""
     artifacts: dict[str, CompiledArtifact] = field(default_factory=dict)
     reason: str = ""
     output: str = ""
@@ -70,6 +74,7 @@ class SourceCompile:
         return {
             "status": self.status,
             "tool": self.tool,
+            "compiler_path": self.compiler_path,
             "reason": self.reason,
             "artifacts": {k: v.to_dict() for k, v in self.artifacts.items()},
             "runtimes": {k: len(v) for k, v in self.runtimes().items()},
@@ -1409,7 +1414,7 @@ def compile_sources(
                 proc = invoke(cmd, cwd=str(root), capture_output=True, text=True,
                               timeout=timeout)
             except (OSError, subprocess.TimeoutExpired) as exc:
-                return SourceCompile("INCOMPLETE", tool=tool,
+                return SourceCompile("INCOMPLETE", tool=tool, compiler_path=str(path),
                                      reason=f"compiler failed: {exc}")
             payload = None
             try:
@@ -1426,10 +1431,11 @@ def compile_sources(
                 if unresolved:
                     reason += "; unresolved imports: " + ", ".join(unresolved[:5])
                 return SourceCompile(
-                    "INCOMPLETE", tool=tool, reason=reason,
+                    "INCOMPLETE", tool=tool, compiler_path=str(path), reason=reason,
                     output=(proc.stdout or proc.stderr or "")[:2000],
                 )
-            return SourceCompile("OK", tool=tool, artifacts=artifacts,
+            return SourceCompile("OK", tool=tool, compiler_path=str(path),
+                                 artifacts=artifacts,
                                  reason=f"compiled {len(artifacts)} contract(s) with {tool}")
         else:
             version = _solc_version(Path(path).resolve())
@@ -1490,10 +1496,12 @@ def compile_sources(
                 reason = outcome.reason
                 if unresolved:
                     reason += "; unresolved imports: " + ", ".join(unresolved[:5])
-                return SourceCompile("INCOMPLETE", tool=tool, reason=reason,
+                return SourceCompile("INCOMPLETE", tool=tool,
+                                     compiler_path=str(path), reason=reason,
                                      artifacts=outcome.artifacts,
                                      output=outcome.output)
-            return SourceCompile("OK", tool=tool, artifacts=outcome.artifacts,
+            return SourceCompile("OK", tool=tool, compiler_path=str(path),
+                                 artifacts=outcome.artifacts,
                                  reason=f"compiled {len(outcome.artifacts)} contract(s) with {tool}")
     finally:
         shutil.rmtree(root, ignore_errors=True)

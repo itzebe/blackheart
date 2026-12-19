@@ -53,6 +53,11 @@ class CompileOutcome:
     artifacts: dict[str, CompiledArtifact] = field(default_factory=dict)
     reason: str = ""
     output: str = ""
+    # The binary that produced these artifacts. A caller that re-binds the
+    # result has to reproduce with it: the family name ("solc") resolves to
+    # whichever release happens to be installed, and two releases emit
+    # different bytecode for the same source.
+    compiler_path: str = ""
 
     @property
     def ok(self) -> bool:
@@ -61,6 +66,7 @@ class CompileOutcome:
     def to_dict(self) -> dict:
         return {
             "tool": self.tool,
+            "compiler_path": self.compiler_path,
             "status": self.status,
             "reason": self.reason,
             "artifacts": {k: v.to_dict() for k, v in self.artifacts.items()},
@@ -562,6 +568,7 @@ def compile_project(
                                      "(a build failure is not a clean build)",
                               output=output[:2000])
     return CompileOutcome(tool, "OK", artifacts=artifacts,
+                          compiler_path=str(path),
                           reason=f"compiled {len(artifacts)} contract(s) with {tool}")
 
 

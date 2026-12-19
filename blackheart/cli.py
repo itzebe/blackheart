@@ -11348,6 +11348,25 @@ def _closure_sources(path: str):
     return files, tree_registry(scanned)
 
 
+def _closure_dependencies(path: str, files: dict) -> dict:
+    """The vendored bases the tree inherits, read for their declarations.
+
+    The scanner reads the tree's own contracts and the hygiene skips ``lib/``, so
+    an inherited ``onlyOwner`` has no body to resolve. These surfaces are passed
+    as ``constants``: enough to read a modifier body or an enum, never enough to
+    widen the set of operations the model searches.
+    """
+    from pathlib import Path as _Path
+
+    from .ingest.import_resolve import resolve_dependencies
+
+    root = _Path(path)
+    if not root.is_dir():
+        return {}
+    deps, _gaps = resolve_dependencies(root, list(files))
+    return deps
+
+
 def _closure_steps(path: str):
     candidate = Path(path)
     text = candidate.read_text(encoding="utf-8") if candidate.exists() else path
@@ -11397,10 +11416,14 @@ def cmd_closure(args: argparse.Namespace) -> int:
             selected = {wanted: surfaces[wanted]} if wanted else surfaces
             if not selected:
                 raise SystemExit("no contract surface recovered from the source")
+            deps = _closure_dependencies(args.source, _files)
+            declared = {**deps, **surfaces}
             out: dict[str, dict] = {}
             for name, surface in selected.items():
-                target, report = synthesize(surface, registry=surfaces)
-                cov = coverage_for_contract(surface, report, target, tree=surfaces)
+                target, report = synthesize(surface, registry=surfaces,
+                                            constants=declared)
+                cov = coverage_for_contract(surface, report, target,
+                                            tree=declared)
                 out[name] = {"coverage": cov.to_dict(), "report": report.__dict__}
             return _closure_payload(args, {"contracts": out})
 

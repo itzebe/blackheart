@@ -2022,6 +2022,133 @@ def _opaque_abi_decode(text: str, opaques: dict[str, tuple],
         pos = match.start() + len(key)
 
 
+_KECCAK_RE = re.compile(r"\bkeccak256\s*\(")
+
+
+def _opaque_keccak(text: str, opaques: dict[str, tuple]) -> str:
+    """``keccak256(abi.encode(...))`` -> a deterministic declared id.
+
+    A hash is a function of its arguments: the same arguments are the same id,
+    and different arguments are different ids. Both facts are needed for a
+    withdrawal id -- ``requestWithdrawal`` writes
+    ``withdrawalRequests[withdrawId]`` and a later step recomputes the id and
+    reads the same slot -- and neither invents a value, because the id is
+    opaque and only its identity is used. Each id gets a *distinct* singleton
+    domain, so two different argument tuples can never collapse onto one id.
+    Collisions are assumed away, which is the one assumption a model of a hash
+    has to make.
+    """
+    pos = 0
+    while True:
+        match = _KECCAK_RE.search(text, pos)
+        if match is None:
+            return text
+        open_at = match.end() - 1
+        close = _match_paren(text, open_at)
+        if close < 0:
+            return text
+        if _used_as_receiver(text, close + 1):
+            # ``keccak256(x).call(...)`` names the callee: a receiver the model
+            # cannot resolve, not a value it may choose.
+            return text
+        inner = " ".join(text[open_at + 1:close].split())
+        if not inner.startswith("abi.encode("):
+            # Only the id idiom. ``abi.encodePacked`` is how a CREATE2 salt and
+            # a permit digest are built, and there the hash's *content* is the
+            # model's subject (a salt that does not depend on its arguments is
+            # a different bug), so it stays computed.
+            pos = close + 1
+            continue
+        key = "__opaque_hash_" + hashlib.sha256(inner.encode()).hexdigest()[:16]
+        if key not in opaques:
+            used = sum(1 for name in opaques if name.startswith("__opaque_hash_"))
+            opaques[key] = (0x1000 + used, 0x1000 + used)
+        text = text[:match.start()] + key + text[close + 1:]
+        pos = match.start() + len(key)
+
+
+def _opaque_view_helpers(contract, registry: dict,
+                         constants: dict) -> dict[str, tuple]:
+    """The internal view helpers whose only content is an external read.
+
+    A helper is opaque-able only when its whole body is
+    ``return <receiver>.<method>(...)``: it then holds no logic to model, and
+    the value it returns is a fact the tree does not declare. A helper with any
+    other statement is left alone, so real logic is never flattened into an
+    input. An enum return is explored over its declared members, because a guard
+    compares it against one of them and a generic domain would miss the branch.
+    """
+    enum_sizes: dict[str, int] = {}
+    for surface in (contract, *registry.values(), *constants.values()):
+        for name, members in getattr(surface, "enums", ()):
+            enum_sizes.setdefault(name.split(".")[-1], len(members))
+    helpers: dict[str, tuple] = {}
+    for func in contract.functions:
+        if func.visibility not in ("internal", "private"):
+            continue
+        if func.mutability not in ("view", "pure") or not func.returns:
+            continue
+        body = " ".join((func.body or "").split())
+        match = re.fullmatch(r"return\s+(.+?);", body)
+        if match is None:
+            continue
+        expr = match.group(1)
+        # One level of nested parentheses in the argument list is normal
+        # (``am.perm(a, o, address(this))``), and a flat character class would
+        # reject it and leave the helper unread.
+        if not re.fullmatch(
+                r"[A-Za-z_]\w*(?:\([^()]*\))?\s*\.\s*[A-Za-z_]\w*"
+                r"\s*\((?:[^()]|\([^()]*\))*\)",
+                expr):
+            continue
+        declared = " ".join(func.returns[0].split())
+        if "[" in declared or "mapping" in declared:
+            continue
+        base = declared.split(".")[-1]
+        if base in enum_sizes:
+            helpers[func.name] = tuple(range(enum_sizes[base]))
+        elif _is_elementary_value(declared):
+            helpers[func.name] = tuple(_opaque_domain(declared))
+    return helpers
+
+
+def _opaque_view_calls(text: str, helpers: dict[str, tuple],
+                       opaques: dict[str, tuple],
+                       skip: str = "") -> str:
+    """A view helper that only reads another contract yields a declared input.
+
+    ``_accountMarketPermission`` is ``return accountManager.accountMarketPermission(...)``:
+    it holds no logic to model, only a value the tree does not declare, so every
+    caller was refused outright -- including ``closePosition``, which the account
+    owner calls. Binding the value to a bounded input is the same
+    over-approximation ``abi.decode`` already uses; a struct or array return is
+    left alone, because a scalar input would erase its layout.
+    """
+    for name, domain in helpers.items():
+        if name == skip:
+            continue
+        pattern = re.compile(rf"(?<![A-Za-z0-9_$.]){re.escape(name)}\s*\(")
+        pos = 0
+        while True:
+            match = pattern.search(text, pos)
+            if match is None:
+                break
+            open_at = match.end() - 1
+            close = _match_paren(text, open_at)
+            if close < 0:
+                return text
+            if _used_as_receiver(text, close + 1):
+                # The value names the callee: a receiver the model cannot
+                # resolve, not an input it may choose.
+                return text
+            key = f"__opaque_view_{name}"
+            if key not in opaques:
+                opaques[key] = tuple(domain)
+            text = text[:match.start()] + key + text[close + 1:]
+            pos = match.start() + len(key)
+    return text
+
+
 def _match_paren(text: str, start: int) -> int:
     depth = 0
     for i in range(start, len(text)):
@@ -2085,7 +2212,15 @@ def _semicolon_end(text: str, start: int) -> int:
 
 
 def _parse_statements(text: str) -> list[tuple]:
-    """Split a block into simple statements and ``if``/``else`` constructs."""
+    """Split a block into simple statements and ``if``/``else`` constructs.
+
+    A comment is stripped first. The lexer's own body already has them removed,
+    but a compiler-AST surface slices its statements straight out of the source,
+    so a comment mentioning code -- MNX's ``setApprovedController`` documents
+    itself with ``if (_approved) { require(...) }`` -- read as a statement and
+    made five operations unmodelled for a reason the contract does not contain.
+    """
+    text = _strip_comments(text)
     out: list[tuple] = []
     i, n = 0, len(text)
     while i < n:
@@ -5776,6 +5911,12 @@ _ELEMENTARY_VALUE_RE = re.compile(
 
 
 def _is_elementary_value(typ: str) -> bool:
+    if "[" in typ:
+        # An array is not a value: ``childVaults.push(child)`` is the builtin
+        # array method, and treating the receiver as elementary rewrote it into
+        # a call to a library function nobody declares -- which refused every
+        # function that appended to an array.
+        return False
     base = " ".join(w for w in typ.strip().split("[")[0].split()
                     if w not in _LOCATION_WORDS)
     return bool(base) and bool(_ELEMENTARY_VALUE_RE.fullmatch(base))
@@ -6335,7 +6476,8 @@ def interpret(func: FunctionSurface, owner_var: str,
               modifier_bodies: Optional[dict[str, str]] = None,
               modifier_params: Optional[dict[str, tuple[str, ...]]] = None,
               expand_struct_params: bool = False,
-              loop_notes: Optional[list[str]] = None
+              loop_notes: Optional[list[str]] = None,
+              view_helpers: Optional[dict[str, tuple]] = None
               ) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
@@ -6353,6 +6495,9 @@ def interpret(func: FunctionSurface, owner_var: str,
     body = _opaque_type_members(body, opaques)
     body = _opaque_abi_decode(
         body, opaques, frozenset(structs or ()))
+    body = _opaque_keccak(body, opaques)
+    if view_helpers:
+        body = _opaque_view_calls(body, view_helpers, opaques, skip=func.name)
     func = replace(func, body=body)
     source_body = body
     if events:
@@ -6410,6 +6555,12 @@ def interpret(func: FunctionSurface, owner_var: str,
             invocation = invocations.get(mod)
             if mod_params and invocation:
                 body_text = bind_modifier_arguments(body_text, mod_params, invocation)
+            if view_helpers:
+                # A modifier body is merged here, after the function body was
+                # normalised, so its own read of a helper (``onlyValidCaller``'s
+                # permission check) must be bound to an input too.
+                body_text = _opaque_view_calls(body_text, view_helpers,
+                                               opaques, skip=func.name)
             # Inline the modifier faithfully: its body runs before the function
             # body, and its ``if (...) throw`` is a precondition. Assuming every
             # ``only*`` modifier guards the owner slot is wrong for a guard like
@@ -9392,6 +9543,61 @@ def _resolve_inheritance(contract: ContractSurface,
     )
 
 
+def _merge_declared_modifiers(contract: ContractSurface,
+                              constants: dict[str, ContractSurface]
+                              ) -> ContractSurface:
+    """Fill inherited modifier bodies from bases the closure does not model.
+
+    ``registry`` holds the code a composition will *model*; ``constants`` holds
+    the whole tree, including a vendored base the closure omitted. An inherited
+    ``onlyOwner`` needs that base's modifier *body* and nothing else, so reading
+    it here closes the guard gap without widening the model to every function the
+    base declares -- which would change which operations exist and what the
+    coverage ledger measures.
+    """
+    if not constants or not contract.bases:
+        return contract
+    bodies = dict(contract.modifier_bodies)
+    params = dict(contract.modifier_params)
+    defined = list(contract.modifiers_defined)
+    helpers: dict[str, FunctionSurface] = {}
+    seen: set[str] = set()
+
+    def visit(surface: ContractSurface) -> None:
+        if surface.name in seen:
+            return
+        seen.add(surface.name)
+        for name, body in surface.modifier_bodies:
+            bodies.setdefault(name, body)
+        for name, value in surface.modifier_params:
+            params.setdefault(name, value)
+        for mod in surface.modifiers_defined:
+            if mod not in defined:
+                defined.append(mod)
+        # ``onlyOwner``'s body is ``_checkOwner()``, so the guard resolves only
+        # when the base's internal helper does. Internal and private functions
+        # are not entry points: merging them cannot widen the operation set the
+        # search explores, only resolve a call the tree already makes.
+        for func in surface.functions:
+            if func.visibility in ("internal", "private"):
+                helpers.setdefault(func.signature, func)
+        for base_name in surface.bases:
+            base = constants.get(base_name)
+            if base is not None:
+                visit(base)
+
+    for base_name in contract.bases:
+        base = constants.get(base_name)
+        if base is not None:
+            visit(base)
+    functions = tuple(helpers.pop(func.signature, func)
+                      for func in contract.functions) + tuple(helpers.values())
+    return replace(contract, functions=functions,
+                   modifier_bodies=tuple(bodies.items()),
+                   modifier_params=tuple(params.items()),
+                   modifiers_defined=tuple(defined))
+
+
 #: A symbolic address for a contract a factory deployed. The product is not in
 #: the tree (it is created at run time), but its *type* is: a call on the value
 #: runs that contract's code, so the composition resolves it.
@@ -10566,8 +10772,12 @@ def _substitute_library_constants(contract: ContractSurface,
                     f"({value})")
         return body
 
-    return replace(contract, functions=tuple(
-        replace(func, body=rewrite(func.body)) for func in contract.functions))
+    return replace(contract,
+                   functions=tuple(replace(func, body=rewrite(func.body))
+                                   for func in contract.functions),
+                   modifier_bodies=tuple(
+                       (name, rewrite(body))
+                       for name, body in contract.modifier_bodies))
 
 
 def _qualify_array_member_calls(contract: ContractSurface,
@@ -10664,6 +10874,7 @@ def synthesize(contract: ContractSurface, *,
         wrap = _version_wraps(solc_version) if solc_version else _wrap_from_pragma(
             contract.pragma)
     contract = _resolve_inheritance(contract, registry or {})
+    contract = _merge_declared_modifiers(contract, constants or {})
     # Inherited overloads are disambiguated before anything else reads the
     # functions: a name-keyed model would otherwise run one overload's body for
     # every call to the name.
@@ -10673,7 +10884,12 @@ def synthesize(contract: ContractSurface, *,
     # receiver. Qualifying it here -- before the merge chooses which libraries
     # to inline -- is what puts ``Arrays`` in the closure; the unqualified
     # rewrite below then binds the call to its model.
-    contract = _substitute_library_constants(contract, registry or {})
+    # A library constant is readable from the whole tree, not only from the
+    # composition closure: ``BaseMath.MAX_TRADE_FEE`` sits in a library the
+    # contract never links to, and reading it from ``registry`` alone left the
+    # guard ``require(fee <= BaseMath.MAX_TRADE_FEE)`` unmodelled.
+    contract = _substitute_library_constants(
+        contract, {**dict(constants or {}), **dict(registry or {})})
     contract = _qualify_array_member_calls(contract, registry or {})
     libraries = {name: surface
                  for name, surface in (constants or registry or {}).items()
@@ -10739,6 +10955,13 @@ def synthesize(contract: ContractSurface, *,
 
     contract = replace(contract, functions=tuple(
         replace(f, body=normalise_function(f)) for f in contract.functions))
+    if contract.modifier_bodies:
+        # A modifier body is code too: ``onlyValidCaller`` compares against
+        # ``Types.MarketPermission.ACTIVE``, and a guard read before the fold
+        # was an unresolvable identifier that refused the whole function.
+        contract = replace(contract, modifier_bodies=tuple(
+            (name, normalise_body(body))
+            for name, body in contract.modifier_bodies))
     if solc_version:
         # An explicit compiler version settles the constructor spelling even
         # for a source with no pragma.
@@ -10894,6 +11117,8 @@ def synthesize(contract: ContractSurface, *,
                         if model.modelled]
     bare_names = {name: callee_params.get(name, ())
                   for name in internal_names | public_names | hooks}
+    view_helpers = _opaque_view_helpers(contract, registry or {},
+                                        constants or {})
     for func in contract.functions:
         if func.declaration_only:
             if func.externally_callable:
@@ -10905,7 +11130,8 @@ def synthesize(contract: ContractSurface, *,
                               bare_call_names=bare_names,
                               modifier_bodies=modifier_bodies,
                               modifier_params=modifier_param_map,
-                              expand_struct_params=True, loop_notes=loop_notes)
+                              expand_struct_params=True, loop_notes=loop_notes,
+                              view_helpers=view_helpers)
             tail = _tail_call_name(func.body)
             if tail and tail in by_name and tail not in internal_names:
                 # The body delegates to an internal helper this model could not
