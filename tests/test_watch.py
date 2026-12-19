@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 59
+    assert len(targets) == 60
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
