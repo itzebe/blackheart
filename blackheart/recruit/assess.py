@@ -63,10 +63,12 @@ _AUTOMATION = re.compile(
 )
 
 #: What the restricted thing is. A live asset is a testing restriction; the code
-#: itself is a restriction on reading it.
+#: itself is a restriction on reading it. "Traffic" and "mass scanning" name
+#: activity against a running service, not the reading of a repository.
 _LIVE_CUES = re.compile(
     r"\b(?:live|production|mainnet|testnet|deployed|endpoint|domain|host|api|"
-    r"website|web app|infrastructure|server|service|address)\b", re.IGNORECASE)
+    r"website|web app|infrastructure|server|service|address|traffic)\b"
+    r"|\bmass[- ]scan\w*", re.IGNORECASE)
 _SOURCE_CUES = re.compile(
     r"\b(?:source|code|repository|repo|github|static|contract code|codebase)\b",
     re.IGNORECASE)
