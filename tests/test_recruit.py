@@ -82,6 +82,17 @@ def test_a_ban_on_scanning_live_assets_is_read_as_a_testing_restriction():
     assert "live production endpoints" in evidence
 
 
+def test_a_ban_on_mass_scanning_that_generates_traffic_is_a_testing_restriction():
+    # Midas: targeted, controlled automated testing is permitted; the ban is on
+    # activity that generates traffic against a running service, not on reading
+    # a repository.
+    scope, evidence = automation_restriction(
+        "No Automated Mass Scanning: Do not perform automated mass scanning that "
+        "generates excessive traffic or could be mistaken for an attack.")
+    assert scope == "LIVE"
+    assert "excessive traffic" in evidence
+
+
 def test_an_ordinary_sentence_is_not_a_restriction():
     assert automation_restriction(
         "This program uses an automated market maker and rewards critical findings.") == ("", "")
