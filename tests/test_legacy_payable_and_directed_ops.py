@@ -43,13 +43,31 @@ def test_a_modern_fallback_without_payable_stays_nonpayable():
     assert _fallback(MODERN).mutability == "nonpayable"
 
 
-def test_the_beam_alphabet_includes_a_callback_operation():
-    """An operation that calls back to the actor is attack-shaped by construction."""
-    from blackheart.ingest.source_model import derive_model_target, source_authority
+def _target(*specs):
+    class _Target:
+        def ops(self):
+            return list(specs)
 
-    with source_authority():
-        model = derive_model_target(
-            "benchmarks/historical/vendor/dao-2016-reentrancy", contract="DAO")
-    names = [op.name for op in C._directed_ops(model.target)]
-    assert "DAO.splitDAO" in names
-    assert "DAO.fallback" in names          # the funding entry, `__value__`
+    return _Target()
+
+
+def test_the_beam_alphabet_includes_a_callback_operation():
+    """An operation that calls back to the actor is attack-shaped by construction.
+
+    The DAO's `splitDAO` takes `_proposalID` and `_newCurator` -- no
+    amount-named parameter -- so a filter that keeps only amount-named
+    operations never tries the one operation the 2016 attack uses.
+    """
+    from blackheart.invariants.engine import OpSpec
+
+    target = _target(
+        OpSpec("V.splitDAO", ["attacker"],
+               {"_proposalID": [0, 1], "_newCurator": ["attacker"],
+                "__reenter__": ["none", "V.splitDAO"]}),
+        OpSpec("V.fallback", ["attacker"], {"__value__": [1, 100]}),
+        OpSpec("V.note", ["attacker"], {"text": ["a"]}),
+    )
+    names = [op.name for op in C._directed_ops(target)]
+    assert "V.splitDAO" in names
+    assert "V.fallback" in names            # the funding entry, `__value__`
+    assert "V.note" not in names            # nothing attack-shaped about it
