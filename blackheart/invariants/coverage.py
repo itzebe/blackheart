@@ -97,6 +97,10 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "state-inconsistency": ("transient-guard-reentry",),
     # 2026: a reward paid on gross volume with no cost (Drift, "artificial trading").
     "reward-manipulation": ("wash-trade-reward",),
+    # Numerics-defined defects: the property is about the arithmetic, not the
+    # state flow, so a second engine (the exact-rational differential) executes
+    # the same pair. Additive: the primary ``rounding`` model is unchanged.
+    "rounding-precision": ("math-rounding", "math-iteration"),
 }
 
 # A representative note per kind: what the model actually demonstrates. This keeps
@@ -138,6 +142,15 @@ KIND_NOTE: dict[str, str] = {
                       "address; an unguarded renounceOwnership",
     "rounding": "share issuance that rounds in the user's favour; a fee that floors "
                 "to zero",
+    "math-iteration": "a Newton/fixed-point solver that stops after a fixed number of "
+                      "steps, so at the top of its domain it returns a value that is "
+                      "not the root it claims to be; the declared invariant is the "
+                      "solver's own residual bound, asserted by the exact-rational "
+                      "differential because no state machine can express it",
+    "math-rounding": "a conversion that rounds up on both sides of a round trip, so a "
+                     "deposit and an immediate withdrawal returns more than it brought; "
+                     "the exact-rational differential shows the integer implementation "
+                     "deviating from its own real-number formula",
     "timing": "an operation accepted after its deadline (expiry race); a claim before "
               "the vesting cliff; an allowance reduction the spender front-runs; "
               "a timestamp tolerance a miner can exploit",

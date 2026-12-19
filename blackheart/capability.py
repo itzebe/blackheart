@@ -169,8 +169,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         "a lead is a transfer-shaped dominance of one actor's value vector, not a "
         "difference.",
         "`blackheart metamorphic`; tests/test_metamorphic.py",
-        "Measured 3 of 168 registry pairs (rounding-precision, threshold-signing, "
-        "valuation-inconsistency) with 0 of 168 guarded twins firing -- high "
+        "Measured 3 of 170 registry pairs (rounding-precision, threshold-signing, "
+        "valuation-inconsistency) with 0 of 170 guarded twins firing -- high "
         "precision, low recall, because the corpus was built for the invariant "
         "engine's classes. A lead is never a finding and NO_DIVERGENCE is never a "
         "proof of equivalence.",
@@ -299,6 +299,24 @@ CAPABILITIES: tuple[Capability, ...] = (
         "flag is a lead, never a finding. The triage is static: GUARDED is not a proof "
         "of safety and UNKNOWN is not clean. Execution-level reproduction of a "
         "non-Solidity lead remains the deep engines' job (see the open diagnosis).",
+    ),
+    Capability(
+        "numeric-invariant-model",
+        "partial",
+        "Execute a contract's fixed-point arithmetic twice -- its own Solidity "
+        "integer implementation and an exact `fractions.Fraction` reference -- and "
+        "report the smallest input where the integer run breaks a declared "
+        "property the exact run holds (a solver residual, a no-gain round trip, a "
+        "rounding direction). It derives the model from one Solidity function "
+        "(assignments, `while` loops, guards, single-return helpers) and names "
+        "every statement it cannot read with `file:line`.",
+        "`python3 -m blackheart math {models,run,source}`; tests/test_mathref.py; "
+        "docs/MATH.md",
+        "The exact reference covers `+ - * / **` and comparisons; bitwise, shifts "
+        "and modulo are UNSUPPORTED, so an assembly fixed-point library "
+        "(`FullMath.mulDiv`, `UnsafeMath.divRoundingUp`) is a named gap, not a "
+        "clean result. The input grid is declared, not discovered, and a bounded "
+        "sweep with no witness is `NO_WITNESS`, never safe.",
     ),
     Capability(
         "value-accounting",
