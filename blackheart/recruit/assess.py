@@ -331,6 +331,13 @@ def assess(candidate: Any, facts: PolicyFacts) -> RecruitDecision:
                 f"({', '.join(facts.scope_assets[:4])}), so the web surface is the "
                 "target: `blackheart engage target add --address URL` then "
                 "`blackheart web-probe` under an authorization record")
+        elif facts.scope:
+            decision.reasons.append(
+                "the scope names no source repository and no machine-readable "
+                f"asset; it is published in prose ({len(facts.scope)} entr"
+                f"{'y' if len(facts.scope) == 1 else 'ies'}), so the operator must "
+                "name the URL it describes before `blackheart engage target add "
+                "--address URL` and `blackheart web-probe` can run")
         else:
             decision.reasons.append(
                 "the scope names no source repository and no live asset; there is "
