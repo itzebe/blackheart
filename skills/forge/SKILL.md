@@ -29,24 +29,32 @@ module's verdict.
 
 1. **`blackheart forge context PATH`** — pack the whole tree: entry points,
    guards, value sinks, invariants, changed lines. `--protocol` composes the
-   tree so a cross-contract invariant is visible. A sink with no guard is a
-   lead, not a finding.
+   tree so a cross-contract invariant is visible. `--certify` runs the bounded
+   certifier on each contract and on the composition and attaches the verdict
+   and its witness. A sink with no guard is a lead, not a finding.
 2. **`blackheart forge review PATH --since REF`** — read the delta first,
    certify the changed surface, end in a witness or a named residual. A review
-   that finds nothing is *not found within budget*, never clean.
+   that finds nothing is *not found within budget*, never clean. `--rounds N`
+   escalates a miss (depth and budget rise, wall-clock capped) instead of
+   accepting the first negative.
 3. **`blackheart forge remediate PATH --compatibility RECORD`** — certify,
    derive the patch the witness implies, prove it against the same witness, and
-   render it as a unified diff. The compatibility record is mandatory.
+   render it as a unified diff. `--poc` runs the witness on the target **and** on
+   the derived patched control as real Foundry tests; `VERIFIED_PATCH` means the
+   target reproduced and the control rejected it. The compatibility record is
+   mandatory.
 4. **`blackheart forge fuse PATH`** — rank each entry point by the independent
-   signals it carries. The rank is prioritisation metadata; eligibility is the
-   bounty gate's decision.
+   signals it carries. `--candidate FILE` hands a candidate record to the bounty
+   gate and reports its disposition. The rank is prioritisation metadata;
+   eligibility is the gate's decision.
 
 ## The rules
 
-- A context is a reading, not a proof.
-- A review that stops at its bound is a residual, never a clean target.
-- A remediation is a **model patch** rendered into source; it has not been
-  compiled or applied. Review the diff and run the PoC.
+- A context without `--certify` is a reading, not a proof.
+- A review that stops at its bound is a residual, never a clean target, even
+  after every escalation round.
+- A `VERIFIED_PATCH` is executed discrimination, but it is still a **proposal**
+  rendered into source, not an applied fix. Review the diff and apply it.
 - A debit is placed **before the payout** and **after** the guard that reads the
   claim. A debit at the top of the body makes every withdrawal revert and looks
   like a fix.
@@ -55,9 +63,11 @@ module's verdict.
 
 ## The honest limits
 
-The context does not execute; the review does not prove a deployment; the
-remediation does not compile; the fusion does not decide. Each stage names what
-it could not see.
+Closed by evidence: the context can certify, the review can escalate, the
+remediation can execute against its control, and the fusion can hand a candidate
+to the gate. What remains is doctrine: a patch is not applied, a miss after every
+round is not safety, and a rank is not eligibility. FORGE proves nothing about a
+deployment.
 
 ## The operator's word
 

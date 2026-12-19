@@ -10,6 +10,8 @@ within budget", never "clean".
 
 from __future__ import annotations
 
+import time
+
 from dataclasses import dataclass, field
 
 from ..delta_audit import delta_audit
@@ -33,6 +35,8 @@ class Review:
     leads: list[dict] = field(default_factory=list)
     residual: dict | None = None
     next_actions: list[dict] = field(default_factory=list)
+    rounds: list[dict] = field(default_factory=list)
+    escalated: bool = False
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -49,6 +53,8 @@ class Review:
             "leads": list(self.leads),
             "residual": self.residual,
             "next_actions": list(self.next_actions),
+            "rounds": list(self.rounds),
+            "escalated": self.escalated,
             "notes": list(self.notes),
             "has_witness": self.has_witness,
         }
@@ -61,6 +67,14 @@ class Review:
         lines.append(f"status: {self.status}")
         if self.pipeline_status:
             lines.append(f"pipeline: {self.pipeline_status}")
+        if self.rounds:
+            lines.append("rounds:")
+            for record in self.rounds:
+                invariant = record.get("invariant") or ""
+                lines.append(
+                    f"- round {record.get('round')} at depth "
+                    f"{record.get('depth')}: {record.get('status')}"
+                    + (f" ({invariant})" if invariant else ""))
         if self.invariant:
             lines.append(f"invariant: {self.invariant}")
         if self.changed_files:
@@ -103,17 +117,52 @@ def review(
     certify_budget: int = 200_000,
     protocol: bool = False,
     scan_leads: bool = True,
+    rounds: int = 1,
+    time_budget: float = 120.0,
 ) -> Review:
     """Audit a change and return its review.
 
     ``since`` is the git ref the change is measured from; with no ref the audit
     is cold and says so. The verdict is ``delta_audit``'s, verbatim.
+
+    ``rounds`` escalates a miss instead of accepting it: each round raises the
+    depth and the sequence budget, and the loop stops on a witness or when
+    ``time_budget`` closes. A miss after every round is still a residual, never a
+    clean target -- escalation makes the bound real, it does not prove safety.
     """
-    result = delta_audit(
-        source, base_ref=since, contract=contract, depth=depth,
-        certify_budget=certify_budget, protocol=protocol, scan_leads=scan_leads)
+    started = time.monotonic()
+    records: list[dict] = []
+    result = None
+    current_depth = depth
+    current_budget = certify_budget
+    for index in range(max(1, rounds)):
+        round_started = time.monotonic()
+        result = delta_audit(
+            source, base_ref=since, contract=contract, depth=current_depth,
+            certify_budget=current_budget, protocol=protocol,
+            scan_leads=scan_leads)
+        records.append({
+            "round": index + 1,
+            "depth": current_depth,
+            "status": result.status,
+            "pipeline_status": result.pipeline_status,
+            "invariant": result.invariant_id,
+            "seconds": round(time.monotonic() - round_started, 3),
+        })
+        if result.status in WITNESS_STATUSES:
+            break
+        if time.monotonic() - started >= time_budget:
+            break
+        current_depth += 2
+        current_budget = min(current_budget * 2, 1_000_000)
+    assert result is not None
     delta = result.delta or {}
     pipeline = result.pipeline or {}
+    notes = list(result.notes)
+    if len(records) > 1:
+        notes.append(
+            f"escalated over {len(records)} round(s); a miss is still a bound, "
+            "not safety")
     return Review(
         target=result.target,
         since=since,
@@ -125,5 +174,7 @@ def review(
         leads=list(pipeline.get("leads") or []),
         residual=result.residual.to_dict() if result.residual else None,
         next_actions=[action.to_dict() for action in result.next_actions],
-        notes=list(result.notes),
+        rounds=records,
+        escalated=len(records) > 1,
+        notes=notes,
     )

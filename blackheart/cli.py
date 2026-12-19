@@ -7565,7 +7565,8 @@ def cmd_forge(args: argparse.Namespace) -> int:
         context = build_context(
             args.source, contract=args.contract,
             changed=tuple(args.changed or ()), since=args.since,
-            protocol=args.protocol)
+            protocol=args.protocol, certify=args.certify,
+            depth=args.depth, max_sequences=args.max_sequences)
         text = (json.dumps(context.to_dict(), indent=2, sort_keys=True)
                 if args.json else context.render())
         if args.out:
@@ -7575,7 +7576,8 @@ def cmd_forge(args: argparse.Namespace) -> int:
         return 0
     if action == "review":
         report = review(args.source, since=args.since, contract=args.contract,
-                        depth=args.depth, protocol=args.protocol)
+                        depth=args.depth, protocol=args.protocol,
+                        rounds=args.rounds, time_budget=args.time_budget)
         print(json.dumps(report.to_dict(), indent=2, sort_keys=True)
               if args.json else report.render())
         return 0 if report.has_witness else 1
@@ -7591,7 +7593,8 @@ def cmd_forge(args: argparse.Namespace) -> int:
             args.source, contract=args.contract, depth=args.depth,
             max_sequences=args.max_sequences, out_dir=args.out_dir,
             compatibility=record, repository=args.repository,
-            commit=args.commit, protocol=args.protocol)
+            commit=args.commit, protocol=args.protocol,
+            poc=args.poc, poc_timeout=args.poc_timeout)
         print(json.dumps(remediation.to_dict(), indent=2, sort_keys=True)
               if args.json else remediation.render())
         if remediation.proven:
@@ -7599,7 +7602,11 @@ def cmd_forge(args: argparse.Namespace) -> int:
         return 2 if remediation.status == "BLOCKED" else 1
     if action == "fuse":
         context = build_context(args.source, since=args.since)
-        plan = fuse(context)
+        candidate = None
+        if args.candidate:
+            candidate = json.loads(
+                Path(args.candidate).read_text(encoding="utf-8"))
+        plan = fuse(context, candidate=candidate)
         print(json.dumps(plan.to_dict(), indent=2, sort_keys=True)
               if args.json else plan.render())
         return 0
@@ -12625,6 +12632,10 @@ def build_parser() -> argparse.ArgumentParser:
     fc.add_argument("--out", help="write the context to this file")
     fc.add_argument("--protocol", action="store_true",
                     help="compose the tree's contracts and derive their invariants")
+    fc.add_argument("--certify", action="store_true",
+                    help="run the bounded certifier and attach its verdict")
+    fc.add_argument("--depth", type=int, default=3)
+    fc.add_argument("--max-sequences", type=int, default=200_000)
     fc.set_defaults(func=cmd_forge)
 
     fr = fgsub.add_parser(
@@ -12636,6 +12647,10 @@ def build_parser() -> argparse.ArgumentParser:
     fr.add_argument("--json", action="store_true")
     fr.add_argument("--protocol", action="store_true",
                     help="compose the tree's contracts")
+    fr.add_argument("--rounds", type=int, default=1,
+                    help="escalation rounds; each raises the depth and budget")
+    fr.add_argument("--time-budget", type=float, default=120.0,
+                    help="wall-clock cap for the escalation loop")
     fr.set_defaults(func=cmd_forge)
 
     fm = fgsub.add_parser(
@@ -12652,6 +12667,9 @@ def build_parser() -> argparse.ArgumentParser:
     fm.add_argument("--json", action="store_true")
     fm.add_argument("--protocol", action="store_true",
                     help="compose the tree's contracts before certifying")
+    fm.add_argument("--poc", action="store_true",
+                    help="run the target and the patched control as Foundry tests")
+    fm.add_argument("--poc-timeout", type=int, default=600)
     fm.set_defaults(func=cmd_forge)
 
     ff = fgsub.add_parser(
@@ -12659,6 +12677,8 @@ def build_parser() -> argparse.ArgumentParser:
     ff.add_argument("source")
     ff.add_argument("--since", default="")
     ff.add_argument("--json", action="store_true")
+    ff.add_argument("--candidate", default="",
+                    help="candidate record JSON to hand to the bounty gate")
     ff.set_defaults(func=cmd_forge)
 
     gr = sub.add_parser("graph", help="query the dual research graph (asset + exploration + coverage)")
