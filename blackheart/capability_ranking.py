@@ -435,15 +435,19 @@ RANKING: tuple[CapabilityRank, ...] = (
         ("state-machine-search", "poc-generation", "deployment-binding"),
         "`engines doctor` verifies every pin and exits 1 on a gap; `install.sh` "
         "installs the scanners and the Rust/Substrate and live-protocol layers; "
-        "`resolve_tool` searches the install paths explicitly. Halmos builds but "
-        "fails on forge-std 1.17 `deployCode`; aderyn was removed because its "
-        "download URL 404s.",
-        "the pins are verified on this host, not proven on a clean one: no CI "
-        "job installs them and runs `engines doctor` + `tools verify` from "
-        "scratch, and one engine (Halmos) is recorded UNSUPPORTED on a common "
-        "harness shape.",
-        "a CI job on a clean runner: install the pins, require `engines doctor` "
-        "and `tools verify` at 0 missing, run one smoke scan and one smoke PoC.",
+        "`resolve_tool` searches the install paths explicitly. The `toolchain-install` "
+        "CI job proves it on a clean runner: `./install.sh`, then `engines doctor` "
+        "and `tools verify` must both report 0 missing (green). A release download "
+        "is retried three times and one failed tool no longer aborts the rest, "
+        "because a lost TLS handshake used to cost every tool after it. Halmos "
+        "builds but fails on forge-std 1.17 `deployCode`; aderyn was removed "
+        "because its download URL 404s.",
+        "the clean-host job proves install-and-verify, not that every engine runs "
+        "on real target code: one engine (Halmos) is recorded UNSUPPORTED on a "
+        "common harness shape, and a release host that stays down past the retry "
+        "budget still fails the job (correctly -- it is a real gap, not a flake).",
+        "one smoke scan and one smoke PoC in the same clean-host job, so a tool "
+        "that installs but cannot run is caught there rather than on a target.",
         ("tests/test_toolchain.py", "tests/test_language_scanners.py",
          "docs/SECURITY_TOOL_COMPATIBILITY.md"),
         "a green clean-host job with 0 missing engines and 0 missing tools",
