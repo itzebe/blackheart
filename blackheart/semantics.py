@@ -24,6 +24,8 @@ FAMILIES = (
     "fuzz",               # a property fuzzer
     "static",             # pattern/IR scanning without execution
     "dynamic-python",     # Python/JS/Go repro harnesses, Cairo/Move test runners
+    "http-client",        # a raw HTTP re-run of a web request (stdlib or curl)
+    "browser-dom",        # a browser executes the page; the built DOM is observed
 )
 
 SEMANTICS: dict[str, str] = {
@@ -78,6 +80,11 @@ SEMANTICS: dict[str, str] = {
     "cargo-repro": "dynamic-python",
     "scarb": "dynamic-python",
     "aptos": "dynamic-python",
+    # web: a re-run and a browser are NOT one family -- the browser runs the
+    # page, so a bug in an HTTP client cannot explain an agreement with it.
+    "web-http": "http-client",
+    "web-curl": "http-client",
+    "web-browser": "browser-dom",
 }
 
 

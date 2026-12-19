@@ -134,6 +134,50 @@ from the program's own policy.
 never accepted as a contract binding and a contract record is never accepted as a
 web one.
 
+## Reproduction: a second implementation and a control
+
+A probe observes once. `web-probe --reproduce --control URL` binds that
+observation to a re-run and a control, which is the web form of the differential
+the EVM path already runs:
+
+```
+blackheart web-probe https://app.example/search?q=1 \
+    --authorization authorization.json --probe xss \
+    --reproduce --control https://hardened.example/search?q=1 \
+    --engine chromium --record
+```
+
+The same request (path, query and payload) is re-issued through a second HTTP
+implementation — `http.client` (`--engine raw`, the default) or `curl` in its own
+process (`--engine curl`) — and the signal is re-derived from that **new**
+exchange, never copied from the probe's own boolean. The identical request is
+then sent to the control origin, which must not show the signal.
+
+| verdict | meaning |
+|---|---|
+| `REPRODUCED` | the target shows the signal, the control does not |
+| `VERIFIED` | the same, run by a **browser** (a distinct semantics family) |
+| `CONTROL_ALSO_VULNERABLE` | both show it; the comparison proves nothing |
+| `NOT_REPRODUCED` | the second implementation did not see it |
+| `UNCONTROLLED` | it reproduced, but no control was supplied |
+| `NOT_APPLICABLE` | the browser cannot judge this family |
+| `UNAVAILABLE` | the engine is missing or the transport failed |
+| `BLOCKED` | the gate refused the target or the control before any request |
+
+The ceiling is stated, not implied. Two HTTP clients are one semantics family
+(`http-client`), so their agreement is `REPRODUCED` — never
+`INDEPENDENTLY_VERIFIED`. `--engine chromium` observes the **rendered DOM**
+(`browser-dom`): a page whose payload the browser parses into an element is a
+real injection, while an escaped page keeps `&lt;svg` as text and is
+`NOT_REPRODUCED`. That is the only path that can record a distinct family, and a
+missing browser is `UNAVAILABLE` with the reason — never a silent downgrade.
+
+The record carries the reproduction inside its web service truth record
+(`reproduction`: engine, family, control, both signals, body hash, verdict),
+sets `execution_result=REPRODUCED` and `verification_result` to the verdict, and
+**still refuses** `confirm()`: a reproduction is not a confirmation, and the
+independent review remains the gate.
+
 ## Static web rules
 
 `blackheart scan PATH` carries 60 web rules across eight languages:
@@ -157,6 +201,11 @@ modelled.
 - The read-only surface is one parameter per URL and a GET. There is no
   multi-step flow, no authenticated crawl beyond a supplied header, and no
   browser-level exploitation.
+- A reproduction proves the signal is stable and that the control lacks it. It
+  does not prove a victim: a reflected payload parsed into an element is a real
+  injection, not yet a stolen session, and no state-changing verification runs.
+- The browser engine is optional. Without a chromium binary the honest ceiling is
+  `REPRODUCED`, and the record says so rather than claiming a distinct family.
 - Stored XSS needs the operator to name the form and the rendering page; BOLA
   needs a marker that proves the response is the object; GraphQL needs the
   endpoint.
@@ -180,3 +229,8 @@ modelled.
   wordlist skip, the unknown-tool refusal.
 - `tests/test_scan_web.py`, `tests/test_scan_web_app.py` — every web rule on its
   twin.
+- `tests/test_web_repro.py` — the second implementation and the control: fires on
+  the vulnerable twin and not on the guarded one, `CONTROL_ALSO_VULNERABLE` when
+  both fire, `UNCONTROLLED` without a control, `BLOCKED` before the request when
+  the gate refuses, curl as a same-family re-run, and a browser run as the only
+  `VERIFIED` (distinct-family) verdict.

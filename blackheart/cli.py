@@ -12424,19 +12424,39 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
                             metadata={"media_type": "application/json"})
         evidence_ids[id(result)] = ev.evidence_id
 
+    reproductions = {}
+    reproduction_evidence = {}
+    if args.reproduce:
+        from .web.repro import reproduce_all
+        for outcome in reproduce_all(
+                results, record, control_url=args.control,
+                allow_private=args.allow_private, headers=headers,
+                engine=args.engine, timeout=args.timeout, param=args.param,
+                browser=args.browser):
+            match = next(r for r in results
+                         if r.finding and r.kind == outcome.kind and r.url == outcome.url)
+            ev = store.put_json(outcome.to_dict(),
+                                kind=f"web-repro-{outcome.kind}",
+                                description=f"{outcome.verdict} for {outcome.kind} at {outcome.url}",
+                                metadata={"media_type": "application/json"})
+            reproductions[id(match)] = outcome
+            reproduction_evidence[id(match)] = ev.evidence_id
+
     recorded = []
     if args.record:
         repo = FindingRepository(args.findings_dir or findings_root(), args.findings_name)
         recorded = record_web_results(
             repo, results, target=args.url, evidence_ids=evidence_ids,
             authorization=record.program, victim_path=args.victim_path,
-            param=args.param, repro_command=" ".join(sys.argv))
+            param=args.param, repro_command=" ".join(sys.argv),
+            reproductions=reproductions)
 
     payload = {
         "url": args.url,
         "probes": [r.to_dict() for r in results],
         "triage": [triage_web(r).to_dict() for r in results],
         "recorded": [o.to_dict() for o in recorded],
+        "reproductions": [r.to_dict() for r in reproductions.values()],
         "evidence": [{"kind": r.kind, "evidence_id": evidence_ids[id(r)]}
                      for r in results],
     }
@@ -12449,6 +12469,10 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
             if result.finding:
                 print(f"      triage={triage['verdict']} severity={triage['severity']} "
                       f"impact={triage['impact']}")
+        for outcome in reproductions.values():
+            print(f"      {outcome.summary()}")
+            if outcome.detail:
+                print(f"      {outcome.detail}")
         for outcome in recorded:
             if outcome.record is not None:
                 print(f"      recorded {outcome.record.finding_id} "
@@ -17089,6 +17113,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="pace every request through the noise governor")
     wp.add_argument("--record", action="store_true",
                     help="record each observed lead in the findings repository")
+    wp.add_argument("--reproduce", action="store_true",
+                    help="re-run every lead through a second HTTP implementation")
+    wp.add_argument("--control", default="", metavar="URL",
+                    help="control origin the same request must NOT fire against")
+    wp.add_argument("--engine", default="raw", choices=["raw", "curl", "chromium"],
+                    help="the second implementation (chromium is a distinct family)")
+    wp.add_argument("--browser", default="", metavar="PATH",
+                    help="chromium/chrome binary for --engine chromium")
     wp.add_argument("--victim-path", default="", help="the victim path that promotes a lead")
     wp.add_argument("--evidence-dir", default="")
     wp.add_argument("--findings-dir", default="")
