@@ -402,3 +402,21 @@ def test_forge_remediate_verifies_its_patch_on_a_real_evm(tmp_path, forge):
     assert result.patch_status == "VERIFIED_PATCH", data
     assert result.poc["status"] == "PASS", data
     assert result.poc_control["status"] == "FAIL", data
+
+
+def test_forge_remediate_verifies_a_protocol_patch_on_a_real_evm(forge):
+    """The composed-target PoC: a multi-contract witness and the derived
+    control both deploy and run for real. The contract-typed constructor
+    argument is inferred from the deployed token, not invented."""
+    from blackheart.forge import remediate
+
+    solvency = Path(__file__).parent / "fixtures" / "solvency"
+    result = remediate(
+        str(solvency), contract="VulnerableBank", protocol=True, depth=4,
+        max_sequences=1_000_000, compatibility=self_test_record(),
+        repository="blackheart", poc=True, poc_timeout=600)
+    data = result.to_dict()
+    assert result.status == "PROVEN", data
+    assert result.patch_status == "VERIFIED_PATCH", data
+    assert result.poc["status"] == "PASS", data
+    assert result.poc_control["status"] == "FAIL", data
