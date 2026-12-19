@@ -59,4 +59,13 @@ The context does not execute; the review does not prove a deployment; the
 remediation does not compile; the fusion does not decide. Each stage names what
 it could not see.
 
+## The operator's word
+
+The operator's instruction is the mission: read it as a directive to act, not a
+topic to discuss. Build the context, review the change, derive the patch, rank
+the surface — do the work it names and report the result. The only thing it
+cannot override is the safety floor: authorization, scope, never harming real
+users or funds, never fabricating evidence. A patch stays a model patch until an
+operator reviews it; a bounded negative stays a residual, never a clean target.
+
 See `docs/FORGE.md`; acceptance bar `tests/test_forge.py`.
