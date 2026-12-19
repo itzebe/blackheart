@@ -250,6 +250,7 @@ def _contract(node: dict, sources: list[str],
     state_types: list[tuple[str, str]] = []
     state_inits: list[tuple[str, str]] = []
     structs: list[tuple[str, tuple[tuple[str, str], ...]]] = []
+    enums: list[tuple[str, tuple[str, ...]]] = []
     modifiers: list[str] = []
     events: list[str] = []
     functions: list[FunctionSurface] = []
@@ -280,6 +281,17 @@ def _contract(node: dict, sources: list[str],
                 for m in (child.get("members") or []) if isinstance(m, dict)
             )
             structs.append((str(child.get("name") or ""), members))
+        elif kind == "EnumDefinition":
+            # A declaration, not a body: ``Types.MarketPermission.ACTIVE`` folds
+            # to its index only when the enum is known, and a comparison left
+            # unfolded refused the whole function that guarded on it.
+            members = tuple(
+                str(m.get("name") or "")
+                for m in (child.get("members") or []) if isinstance(m, dict)
+            )
+            enum = str(child.get("name") or "")
+            if enum and members:
+                enums.append((enum, members))
         elif kind == "ModifierDefinition":
             mod = str(child.get("name") or "")
             if mod:
@@ -307,6 +319,13 @@ def _contract(node: dict, sources: list[str],
                 functions.append(func)
     if not name:
         return None
+    if not (functions or state_vars or structs or enums or modifiers):
+        # A unit the compiler emitted without its text reads as an empty
+        # surface, and an empty surface *shadows* the real declaration in the
+        # registry: ``Types`` came back with no enums, so every guard comparing
+        # against one was refused. Refusing to emit it lets the lexer's surface
+        # stand, which is the truthful record.
+        return None
     file_index = _src(node.get("src"))[2]
     return ContractSurface(
         name=name,
@@ -320,6 +339,7 @@ def _contract(node: dict, sources: list[str],
         state_types=tuple(state_types),
         state_inits=tuple(state_inits),
         structs=tuple(structs),
+        enums=tuple(enums),
         events=tuple(events),
         pragma=pragma,
         file_constants=file_constants,

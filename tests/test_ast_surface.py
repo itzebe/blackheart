@@ -424,3 +424,39 @@ def test_a_multibyte_comment_does_not_shift_a_sliced_body():
     (surface,) = surfaces_from_ast(ast, [source])
     assert dict(surface.modifier_bodies)["whenNotPaused"].strip() == "require(!paused); _;"
     assert dict(surface.state_inits)["start"].strip() == "7"
+
+
+def test_an_ast_enum_declaration_is_read():
+    """A guard compares against an enum member, and it folds only if known.
+
+    ``Types.MarketPermission.ACTIVE`` in a modifier left the identifier
+    unresolved and refused every function the modifier guarded, because the AST
+    reader collected structs but never enums.
+    """
+    source = "library Types { enum Status { NONE, ACTIVE } }"
+    ast = {"nodeType": "SourceUnit", "nodes": [{
+        "nodeType": "ContractDefinition", "name": "Types",
+        "contractKind": "library", "baseContracts": [], "src": "0:45:0",
+        "nodes": [
+            {"nodeType": "EnumDefinition", "name": "Status", "src": "16:27:0",
+             "members": [{"name": "NONE"}, {"name": "ACTIVE"}]},
+        ],
+    }]}
+    surfaces = surfaces_from_ast(ast, {"<source>": source})
+    assert [s.name for s in surfaces] == ["Types"]
+    assert surfaces[0].enums == (("Status", ("NONE", "ACTIVE")),)
+
+
+def test_a_contract_node_with_no_readable_content_is_not_a_surface():
+    """An empty surface shadows the real declaration in the registry.
+
+    A compiled unit emitted without its text produced a ``Types`` surface with
+    no functions and no enums; because the registry keeps one surface per name,
+    it replaced the lexer's real library and every enum comparison broke.
+    """
+    ast = {"nodeType": "SourceUnit", "nodes": [{
+        "nodeType": "ContractDefinition", "name": "Types",
+        "contractKind": "library", "baseContracts": [], "src": "0:10:0",
+        "nodes": [],
+    }]}
+    assert surfaces_from_ast(ast, {"<source>": "library Types {}"}) == ()
