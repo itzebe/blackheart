@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from blackheart.pipeline import PipelineConfig, run_source_pipeline
 
 VULNERABLE = """
@@ -1009,3 +1011,40 @@ def test_a_tree_with_no_solidity_names_its_language_and_the_engine(tmp_path):
     assert "JavaScript/TypeScript" in reason, reason
     assert "hunt --source" in reason, reason
     assert "Scanned: solidity" not in reason, reason
+
+
+def test_a_time_budgeted_run_still_gets_the_directed_fallback(monkeypatch):
+    """A truncated search under a wall-clock budget keeps its one best strategy.
+
+    The fallback used to be skipped outright whenever ``time_budget`` was set,
+    so the canonical benchmark cases -- which all carry one -- never ran the
+    directed beam at all. It now runs when time remains, and only that strategy,
+    so the fallback stays inside the budget it is given.
+    """
+    from blackheart import pipeline as P
+
+    seen = {}
+
+    def fake_portfolio(target, cfg):
+        seen["strategies"] = tuple(cfg.strategies)
+        class R:
+            violations = ()
+        return R()
+
+    monkeypatch.setattr("blackheart.assurance.run_portfolio", fake_portfolio)
+    assert P._portfolio_fallback(object(), P.PipelineConfig(time_budget=60),
+                                 {}, _truncated(), started=time.monotonic()) is None
+    assert seen["strategies"] == ("directed",)
+    seen.clear()
+    assert P._portfolio_fallback(object(), P.PipelineConfig(time_budget=0),
+                                 {}, _truncated(), started=None) is None
+    assert set(seen["strategies"]) > {"directed"}
+
+
+def _truncated():
+    class C:
+        truncated_reason = "sequence budget 10 reached at depth 4"
+        complete_to_depth = 3
+        sequences_tested = 10
+        broke = False
+    return C()
