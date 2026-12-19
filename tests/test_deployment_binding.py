@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -181,11 +182,29 @@ def test_a_real_solc_recompile_records_equivalence():
         pytest.skip(f"no solc: {outcome.reason}")
     artifact = next(iter(outcome.artifacts.values()))
     runtime = bytes.fromhex(artifact.runtime_bytecode.removeprefix("0x"))
+    # Reproduce with the binary that produced the artifact, not the family name:
+    # two solc releases both answer "solc" and emit different bytecode, and
+    # re-resolving the name picked a different one.
+    assert outcome.compiler_path, "the compile did not record the binary it used"
+    assert Path(outcome.compiler_path).exists(), outcome.compiler_path
     report = check_equivalence({"src/Vault.sol": SOURCE}, runtime,
-                               compiler=outcome.tool)
+                               compiler=outcome.compiler_path)
     assert report.equivalent, report.detail
     assert report.status == "EQUIVALENT"
     assert report.binding["status"] in ("EXACT", "METADATA_ONLY")
+
+
+def test_the_compile_records_the_binary_that_produced_the_artifact():
+    """A recorded build must be reproducible, so the binary is part of the record."""
+    from blackheart.ingest.solc import compile_sources
+
+    outcome = compile_sources({"src/Vault.sol": SOURCE}, compiler="")
+    if not outcome.ok:
+        pytest.skip(f"no solc: {outcome.reason}")
+    assert outcome.tool in ("solc", "forge")
+    assert outcome.compiler_path
+    assert Path(outcome.compiler_path).exists()
+    assert outcome.to_dict()["compiler_path"] == outcome.compiler_path
 
 
 class _NoExplorer:

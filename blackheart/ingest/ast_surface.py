@@ -285,13 +285,13 @@ def _contract(node: dict, sources: list[str],
             # A declaration, not a body: ``Types.MarketPermission.ACTIVE`` folds
             # to its index only when the enum is known, and a comparison left
             # unfolded refused the whole function that guarded on it.
-            members = tuple(
+            member_names = tuple(
                 str(m.get("name") or "")
                 for m in (child.get("members") or []) if isinstance(m, dict)
             )
             enum = str(child.get("name") or "")
-            if enum and members:
-                enums.append((enum, members))
+            if enum and member_names:
+                enums.append((enum, member_names))
         elif kind == "ModifierDefinition":
             mod = str(child.get("name") or "")
             if mod:
