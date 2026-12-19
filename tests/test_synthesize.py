@@ -3253,3 +3253,217 @@ def test_a_chainid_assembly_read_is_modelled():
     be unmodelled because of it (the chain id is a bounded declared input)."""
     _, report = synthesize(_contract(_CHAINID))
     assert "record" not in report.unmodelled_ops
+
+
+COMMENTED_BODY = """    require(_c != address(0), 'x');
+    // A controller has to be able to be a holder's controller and
+    // call this bank; owner-gated code existence plus events is the control, the
+    // same shape setBankOperator uses.
+    if (_approved) {
+      require(_c.code.length > 0, 'not contract');
+    }
+    approved[_c] = _approved;
+"""
+
+COMMENTED_SOURCE = """pragma solidity ^0.8.24;
+contract Bank {
+    mapping(address => bool) public approved;
+    function setC(address _c, bool _approved) external {
+%s    }
+}
+""" % COMMENTED_BODY
+
+
+def test_a_comment_that_mentions_code_is_not_a_statement():
+    """A ``//`` comment carrying ``if (...) { require(...) }`` is prose.
+
+    The lexer's own body has comments removed, but a compiler-AST surface slices
+    statements out of the source, so MNX's ``setApprovedController`` -- which
+    documents itself that way -- reported five operations unmodelled for a reason
+    the contract does not contain.
+    """
+    from dataclasses import replace as _replace
+
+    from blackheart.ingest.synthesize import _parse_statements
+
+    kinds = [item[0] for item in _parse_statements(COMMENTED_BODY)]
+    assert kinds == ["simple", "if", "simple"], kinds
+
+    contract = scan_source(COMMENTED_SOURCE, "Bank.sol")[0]
+    raw = _replace(contract.functions[0], body=COMMENTED_BODY)
+    _target, report = synthesize(_replace(contract, functions=(raw,)))
+
+    assert report.unmodelled_statements == ()
+    assert report.unmodelled_ops == ()
+    assert "setC" in report.modelled_ops
+
+
+_LIBRARY_CONSTANT_SOURCE = '''pragma solidity ^0.8.24;
+library BaseMath {
+    uint128 internal constant MAX_TRADE_FEE = 0.25e18;
+}
+library Types {
+    enum MarketPermission { NONE, REDUCE_ONLY, ACTIVE }
+}
+contract Fees {
+    uint128 public fee;
+    address public owner;
+    modifier onlyActive() {
+        require(permission == Types.MarketPermission.ACTIVE, 'p');
+        _;
+    }
+    Types.MarketPermission public permission;
+    function setFee(uint128 _fee) external {
+        require(_fee <= BaseMath.MAX_TRADE_FEE, 'P25');
+        fee = _fee;
+    }
+    function activate() external onlyActive {
+        fee = 1;
+    }
+}
+'''
+
+
+def test_a_library_constant_and_enum_outside_the_closure_are_still_read():
+    """A library the contract never links to still declares its constants.
+
+    ``registry`` is the code a composition will model; a library reached only by
+    a constant or an enum is not in it. Reading the constant from ``registry``
+    alone left ``require(fee <= BaseMath.MAX_TRADE_FEE)`` an unresolvable
+    identifier and refused the whole setter, and a modifier body was never
+    normalised at all, so ``Types.MarketPermission.ACTIVE`` refused its caller.
+    """
+    surfaces = {s.name: s for s in scan_source(_LIBRARY_CONSTANT_SOURCE, "F.sol")}
+    contract = surfaces["Fees"]
+    # The closure models no library: every constant and enum is out of it.
+    _target, report = synthesize(contract, registry={"Fees": contract},
+                                 constants=surfaces)
+
+    assert report.unmodelled_statements == ()
+    assert report.unmodelled_ops == ()
+    assert {"setFee", "activate"} <= set(report.modelled_ops)
+
+
+_HASH_ID_SOURCE = '''pragma solidity ^0.8.24;
+library Types {
+    struct Request { address lp; uint256 shares; }
+}
+contract Vault {
+    mapping(bytes32 => Types.Request) public requests;
+    mapping(address => uint256) public sharesOf;
+    uint256 public nonce;
+    function request(uint256 shares) external returns (bytes32 id) {
+        require(sharesOf[msg.sender] >= shares, 'x');
+        nonce += 1;
+        id = keccak256(abi.encode(block.chainid, address(this), msg.sender,
+                                  shares, nonce));
+        requests[id] = Types.Request({lp: msg.sender, shares: shares});
+    }
+    function twice() external returns (bytes32 a, bytes32 b, bytes32 c) {
+        a = keccak256(abi.encode(msg.sender, 1));
+        b = keccak256(abi.encode(msg.sender, 1));
+        c = keccak256(abi.encode(msg.sender, 2));
+    }
+}
+'''
+
+
+def test_a_hash_id_is_deterministic_in_its_arguments():
+    """A withdrawal id is a function of its arguments, not a free value.
+
+    ``requestWithdrawal`` writes ``withdrawalRequests[withdrawId]`` and a later
+    step recomputes the id and reads the same slot, so the model needs both
+    facts: the same arguments are the same id, and different arguments are
+    different ids. Each id gets a *distinct* singleton domain, so two argument
+    tuples can never collapse onto one id.
+    """
+    surfaces = {s.name: s for s in scan_source(_HASH_ID_SOURCE, "V.sol")}
+    target, report = synthesize(surfaces["Vault"], registry=surfaces,
+                                constants=surfaces)
+
+    assert report.unmodelled_statements == ()
+    assert "request" in report.modelled_ops
+
+    model = target._callables["twice"]
+    hashes = [name for name in model.opaques
+              if name.startswith("__opaque_hash_")]
+    # ``a`` and ``b`` hash the same arguments, so they are one id; ``c`` is not.
+    assert len(hashes) == 2
+    domains = dict(model.opaque_domains)
+    assert len({domains[name] for name in hashes}) == 2
+
+
+_VIEW_HELPER_SOURCE = '''pragma solidity ^0.8.24;
+library Types {
+    enum Perm { NONE, REDUCE_ONLY, ACTIVE }
+}
+interface IAccountManager {
+    function permission(address a, address o, address m)
+        external view returns (Types.Perm);
+}
+contract Perp {
+    IAccountManager public accountManager;
+    mapping(address => uint256) public size;
+    function _permission(address account, address operator)
+        internal view returns (Types.Perm) {
+        return accountManager.permission(account, operator, address(this));
+    }
+    function close(address account) external {
+        require(_permission(account, msg.sender) == Types.Perm.ACTIVE, 'p');
+        size[account] = 0;
+    }
+}
+'''
+
+
+def test_a_view_helper_that_only_reads_another_contract_is_a_declared_input():
+    """``return other.thing(...)`` holds no logic, only a value the tree lacks.
+
+    ``closePosition`` is called by the account owner and was refused because
+    ``_accountMarketPermission`` could not be read. The value is now a bounded
+    input explored over the enum's declared members, so the branch that grants
+    access is reachable instead of the whole function being a gap.
+    """
+    surfaces = {s.name: s for s in scan_source(_VIEW_HELPER_SOURCE, "P.sol")}
+    target, report = synthesize(surfaces["Perp"], registry=surfaces,
+                                constants=surfaces)
+
+    assert report.unmodelled_statements == ()
+    assert "close" in report.modelled_ops
+    model = target._callables["close"]
+    domains = dict(model.opaque_domains)
+    # ``Types.Perm.ACTIVE`` is member 2, and the guard must be satisfiable.
+    assert any(2 in domain for name, domain in domains.items()
+               if name.startswith("__opaque_view_"))
+
+
+_ARRAY_PUSH_SOURCE = '''pragma solidity ^0.8.24;
+contract Registry {
+    address[] private markets;
+    mapping(address => bool) public registered;
+    function register(address market) external {
+        require(market != address(0), 'zero');
+        if (!registered[market]) {
+            markets.push(market);
+        }
+        registered[market] = true;
+    }
+}
+'''
+
+
+def test_an_array_push_is_the_builtin_method():
+    """``arr.push(x)`` is not a library extension.
+
+    An array receiver was treated as an elementary value, so the builtin was
+    rewritten into a call to a library function nobody declares and every
+    function that appended to an array was refused.
+    """
+    surfaces = {s.name: s for s in scan_source(_ARRAY_PUSH_SOURCE, "R.sol")}
+    target, report = synthesize(surfaces["Registry"], registry=surfaces,
+                                constants=surfaces)
+
+    assert report.unmodelled_statements == ()
+    assert "register" in report.modelled_ops
+    kinds = [effect.kind for effect in target._callables["register"].effects]
+    assert "push" in kinds

@@ -1903,6 +1903,27 @@ def _implementation_score(contract):
     return implementation_score(contract)
 
 
+def _declared_dependencies(config, files: dict, registry: dict) -> dict:
+    """The vendored bases, read for their declarations only.
+
+    ``registry`` is the composition closure -- the code the model will search.
+    An inherited ``onlyOwner`` lives in ``lib/``, which the hygiene skips, so
+    without these surfaces the guard is an unmodelled gap and every guarded
+    setter reads as an unknown identifier. Passing them as ``constants`` keeps
+    the operation set unchanged: a modifier body, an enum ordinal and an
+    internal helper resolve, and nothing else widens.
+    """
+    from pathlib import Path as _Path
+
+    from .ingest.import_resolve import resolve_dependencies
+
+    root = _Path(config.source_path)
+    if not root.is_dir():
+        return dict(registry)
+    deps, _gaps = resolve_dependencies(root, list(files))
+    return {**deps, **dict(registry)}
+
+
 def _contract_registry(contracts) -> dict[str, Any]:
     """One surface per name, preferring an implementation over a stub."""
     return tree_registry(contracts)
@@ -2439,20 +2460,21 @@ def _run_protocol_source_pipeline(
     if not roots:
         roots, omitted = _protocol_roots(surfaces)
     try:
+        declared = _declared_dependencies(config, files, surfaces)
         if config.compatibility is not None:
             with _guard(config.compatibility, identity):
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
                     name=protocol_name, roots=roots,
                     max_contracts=_MAX_PROTOCOL_COMPOSITION,
-                    skip=_vendored_surface(surfaces))
+                    skip=_vendored_surface(surfaces), declared=declared)
         else:
             with self_test_authority("source-pipeline-protocol"):
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
                     name=protocol_name, roots=roots,
                     max_contracts=_MAX_PROTOCOL_COMPOSITION,
-                    skip=_vendored_surface(surfaces))
+                    skip=_vendored_surface(surfaces), declared=declared)
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]
@@ -3237,6 +3259,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
     registry = _contract_registry(contracts)
+    declared = _declared_dependencies(config, files, registry)
     # SafeERC20 moves a token named only in code (``IERC20(underlying)``); when
     # the interface lives in a vendored dependency the hygiene loader skips, the
     # receiver resolved to nothing. Compose the canonical token for a standard
@@ -3264,7 +3287,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             from .ingest.ast_synth import synthesize_ast_units
 
             ast_target, ast_report = synthesize_ast_units(
-                ast_units, files, contract_name=contract.name, registry=registry)
+                ast_units, files, contract_name=contract.name, registry=registry,
+                constants=declared)
             ast_cov = coverage_for_contract(contract, ast_report, ast_target,
                                             tree=registry)
             if ast_cov.complete:
@@ -3273,7 +3297,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             # statements than the lexer (an AST body the statement reader cannot
             # slice). Keep whichever model covers more of the contract, and name
             # the switch, so a surface limitation never reads as a clean model.
-            lex_target, lex_report = synthesize(contract, registry=registry)
+            lex_target, lex_report = synthesize(contract, registry=registry,
+                                                constants=declared)
             lex_cov = coverage_for_contract(contract, lex_report, lex_target,
                                             tree=registry)
             if _surface_preference(ast_report, ast_cov, lex_report,
@@ -3288,7 +3313,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                     f"composition reads the compiled surfaces")
                 return lex_target, lex_report
             return ast_target, ast_report
-        return synthesize(contract, registry=registry)
+        return synthesize(contract, registry=registry, constants=declared)
 
     try:
         if config.compatibility is not None:
@@ -3339,7 +3364,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     from .ingest.model_coverage import coverage_for_contract
 
     model_coverage = coverage_for_contract(
-        contract, report, target, tree=registry).to_dict()
+        contract, report, target, tree=declared).to_dict()
 
     linked = [g for g in (model_coverage.get("gaps") or [])
               if str(g.get("status", "")).upper() == "LINKED"]
