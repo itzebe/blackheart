@@ -33,10 +33,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 #: The manifest ships inside the package, so a fresh clone -- and an installed
 #: wheel -- carries its own definition of the toolchain.
@@ -437,7 +439,7 @@ def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
     provides = [str(name) for name in (spec.get("provides") or [])] or [binary_name]
     with tempfile.TemporaryDirectory() as tmp:
         download = Path(tmp) / asset
-        with urllib.request.urlopen(url, timeout=120) as response, \
+        with _fetch(url) as response, \
                 open(download, "wb") as handle:
             shutil.copyfileobj(response, handle)
 
@@ -473,6 +475,51 @@ def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
         return installed
 
 
+def _transient(exc: BaseException) -> bool:
+    """Is this transport failure worth another attempt?
+
+    A release host is not ours, and a CI network drops connections. A 4xx is not
+    transient -- a withdrawn asset stays withdrawn -- while 429 and 5xx are.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or 500 <= exc.code < 600
+    return isinstance(exc, (urllib.error.URLError, OSError))
+
+
+def _fetch(url: str, timeout: float = 120, *, attempts: int = 3,
+           backoff: float = 1.0, sleep: Callable[[float], None] = time.sleep):
+    """Open ``url``, retrying a transient failure with a doubling backoff.
+
+    One lost TLS handshake must not cost a pinned tool: the retry is bounded and
+    the last error is re-raised as a named failure, so the operator still learns
+    exactly which download failed and why.
+    """
+    last: Optional[BaseException] = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return urllib.request.urlopen(url, timeout=timeout)
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
+            if not _transient(exc) or attempt == attempts:
+                last = exc
+                break
+            last = exc
+            sleep(backoff * (2 ** (attempt - 1)))
+    raise RuntimeError(f"could not download {url}: {last}") from last
+
+
+def _attempt(say: Callable[[str], None], name: str, install: Callable[[], object]) -> None:
+    """Run one tool's install; a failed download is reported, not fatal.
+
+    One unreachable release must not cost the other tools in the same run: the
+    failure is recorded and ``doctor`` reports that tool missing, which is the
+    same honest statement a hard abort made -- without losing the rest.
+    """
+    try:
+        install()
+    except (RuntimeError, OSError, urllib.error.URLError) as exc:
+        say(f"{name}: install failed ({exc})")
+
+
 def bootstrap(*, only: Optional[list[str]] = None, python: Optional[str] = None,
               manifest: Optional[dict[str, Any]] = None,
               log=None) -> dict[str, Any]:
@@ -500,17 +547,22 @@ def bootstrap(*, only: Optional[list[str]] = None, python: Optional[str] = None,
             continue
         spec = engines[name]
         kind = str(spec.get("kind") or "")
-        if kind == "pip":
-            venv_name = str(spec.get("venv") or name)
-            venv = _ensure_venv(venv_name, interpreter)
-            packages = [str(spec["package"]), *[str(p) for p in spec.get("extra_packages") or []]]
-            say(f"installing {name} {spec['version']} into {venv}")
-            _pip_install(venv, packages)
-        elif kind == "github-release":
-            say(f"downloading {name} {spec['version']} into {BIN_ROOT}")
-            _download_release(spec, BIN_ROOT)
-        else:
-            raise ValueError(f"{name}: unsupported install kind {kind!r}")
+
+        def _install(name: str = name, spec: dict = spec, kind: str = kind) -> None:
+            if kind == "pip":
+                venv_name = str(spec.get("venv") or name)
+                venv = _ensure_venv(venv_name, interpreter)
+                packages = [str(spec["package"]),
+                            *[str(p) for p in spec.get("extra_packages") or []]]
+                say(f"installing {name} {spec['version']} into {venv}")
+                _pip_install(venv, packages)
+            elif kind == "github-release":
+                say(f"downloading {name} {spec['version']} into {BIN_ROOT}")
+                _download_release(spec, BIN_ROOT)
+            else:
+                raise ValueError(f"{name}: unsupported install kind {kind!r}")
+
+        _attempt(say, name, _install)
 
     # The compilers and the local EVM are pinned the same way as the engines: a
     # floating solc/forge makes a compile unreproducible. A `github-release`
@@ -525,7 +577,11 @@ def bootstrap(*, only: Optional[list[str]] = None, python: Optional[str] = None,
             continue
         install_dir = Path(str(spec.get("install_dir") or BIN_ROOT)).expanduser()
         say(f"downloading {name} {spec.get('version')} into {install_dir}")
-        _download_release(spec, install_dir)
+
+        def _install_tool(spec: dict[str, Any] = spec, dest: Path = install_dir) -> None:
+            _download_release(spec, dest)
+
+        _attempt(say, name, _install_tool)
 
     return doctor(manifest=data)
 
