@@ -234,3 +234,17 @@ modelled.
   both fire, `UNCONTROLLED` without a control, `BLOCKED` before the request when
   the gate refuses, curl as a same-family re-run, and a browser run as the only
   `VERIFIED` (distinct-family) verdict.
+
+## Pacing, and where a web outcome teaches the loop
+
+Every request the active probes make goes through the noise governor
+(`blackheart.noise.paced`), so with `BLACKHEART_NOISE_PROFILE` set a live probe is
+rate- and burst-limited per host, backs off on 429/503, and cannot become a load
+test against a production service. Without the variable the call is a no-op, so
+offline tests never sleep. `tests/test_web_active.py` pins it: a probe run must
+route its request through the governor, naming the host.
+
+A web finding carries the same objective `category` mapping as a contract finding
+(`web/record.py`), so `blackheart learn bounty` attributes an accepted or paid web
+outcome to its class exactly as it does a contract outcome -- one learning loop,
+both domains. See `docs/BOUNTY.md` ("Learning from the outcome").

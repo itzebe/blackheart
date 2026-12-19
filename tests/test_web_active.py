@@ -157,3 +157,34 @@ def test_an_out_of_scope_asset_is_refused_before_the_post():
         assert _Leaky.stored == {}
     finally:
         server.shutdown()
+
+
+def test_every_probe_request_is_paced_through_the_governor(monkeypatch):
+    """A live probe paces every request, so it can never become a load test.
+
+    The pacer is the enforcement of the "no DoS" rule. Without this the probe is
+    an unpaced HTTP client aimed at a production host.
+    """
+    from blackheart.web import active as active_module
+
+    hosts: list[str] = []
+
+    class Recording:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_paced(host: str):
+        hosts.append(host)
+        return Recording()
+
+    monkeypatch.setattr(active_module, "paced", fake_paced)
+    server, base = _serve(_Leaky)
+    try:
+        probe = ActiveProbe(_record(base), base, allow_private=True)
+        probe.graphql_introspection()
+    finally:
+        server.shutdown()
+    assert hosts == [urlsplit(base).netloc]

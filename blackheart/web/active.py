@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from ..models import AuthorizationRecord
+from ..noise import paced
 from .gate import authorize, get, post
 from .probe import WebProbeResult
 
@@ -60,13 +61,15 @@ class ActiveProbe:
              with_base: bool = True):
         merged: dict[str, str] = dict(self.headers or {}) if with_base else {}
         merged.update({str(k): str(v) for k, v in (headers or {}).items()})
-        return get(url, headers=merged, timeout=self.timeout)
+        with paced(urllib.parse.urlsplit(url).netloc):
+            return get(url, headers=merged, timeout=self.timeout)
 
     def _post(self, url: str, body: bytes, headers: Optional[dict] = None):
         merged: dict[str, str] = {"Content-Type": "application/x-www-form-urlencoded"}
         merged.update(self.headers or {})
         merged.update({str(k): str(v) for k, v in (headers or {}).items()})
-        return post(url, body, headers=merged, timeout=self.timeout)
+        with paced(urllib.parse.urlsplit(url).netloc):
+            return post(url, body, headers=merged, timeout=self.timeout)
 
     def stored_xss(self, post_url: str, field: str, display_url: str,
                    payload: str = _STORED_PAYLOAD) -> WebProbeResult:

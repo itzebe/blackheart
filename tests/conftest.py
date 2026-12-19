@@ -64,6 +64,9 @@ def _isolated_durable_stores(tmp_path_factory):
     root = tmp_path_factory.mktemp("stores")
     for kind in ("findings", "evidence", "reports"):
         os.environ[f"BLACKHEART_{kind.upper()}_ROOT"] = str(root / kind)
+    # A learned bounty order on the developer's machine must not reorder a
+    # fixture run: the suite reads its own (absent) lesson file.
+    os.environ["BLACKHEART_BOUNTY_LESSONS"] = str(root / "bounty-lessons.json")
     yield root
 
 

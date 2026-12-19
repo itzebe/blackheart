@@ -2179,6 +2179,7 @@ def _portfolio_fallback(target, config, identity, cert, started=None):
             return None
     from .assurance import PortfolioConfig, run_portfolio
     from .assurance.portfolio import DIRECTED, STRATEGIES
+    from .learning.bounty import learned_strategy_order
 
     # Under a wall-clock budget only the directed beam runs: it is the one
     # strategy built for an alphabet the enumeration cannot cover, and running
@@ -2200,6 +2201,10 @@ def _portfolio_fallback(target, config, identity, cert, started=None):
         # The enumeration stopped at its sequence budget, so the one strategy
         # that spends a beam on attack-shaped paths gets its chance here.
         strategies=(DIRECTED,) if budgeted else STRATEGIES + (DIRECTED,),
+        # A bounty outcome may say where money was actually made; it can only
+        # reorder, never drop a strategy (see `learning.bounty`).
+        strategy_order=learned_strategy_order(
+            (DIRECTED,) if budgeted else STRATEGIES + (DIRECTED,)),
         directed_depth=depth,
     )
     try:
