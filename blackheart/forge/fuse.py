@@ -44,12 +44,20 @@ class Fusion:
     target: str
     items: list[FusionItem] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    #: The gate's disposition for a supplied candidate, else ``NOT_ASSESSED``.
+    #: The rank never decides eligibility; the gate does.
+    eligibility: str = "NOT_ASSESSED"
+    gate_command: str = ""
+    gate: dict | None = None
 
     def to_dict(self) -> dict:
         return {
             "target": self.target,
             "items": [item.to_dict() for item in self.items],
             "notes": list(self.notes),
+            "eligibility": self.eligibility,
+            "gate_command": self.gate_command,
+            "gate": self.gate,
         }
 
     def render(self) -> str:
@@ -66,18 +74,57 @@ class Fusion:
                 lines.append(f"   - evidence: {item.evidence}")
             if item.next_command:
                 lines.append(f"   - next: {item.next_command}")
+        if self.gate:
+            lines.append("")
+            lines.append(
+                f"eligibility: {self.eligibility} — "
+                f"{self.gate.get('determination', '')}")
+            for blocker in self.gate.get("blockers", []):
+                lines.append(f"  blocker: {blocker}")
+        else:
+            lines.append("")
+            lines.append(
+                "eligibility: NOT_ASSESSED — the bounty gate decides from the "
+                "program's policy; the rank is prioritisation metadata")
+        if self.gate_command:
+            lines.append(f"gate: {self.gate_command}")
         for note in self.notes:
             lines.append(f"note: {note}")
         return "\n".join(lines) + "\n"
 
 
-def fuse(context: AttackContext, *, review: Any = None) -> Fusion:
+def fuse(context: AttackContext, *, review: Any = None,
+         candidate: Any = None) -> Fusion:
     """Rank every entry point in ``context`` by the signals it carries.
 
     ``review`` is optional and contributes its status to the notes; it never
     changes a rank, because a review is about the change and the rank is about
     the surface.
+
+    ``candidate`` (a :class:`~blackheart.bounty.gate.CandidateRecord` or its
+    dict) is handed to the bounty gate, and the gate's disposition is attached
+    to the plan. The rank is unchanged: a rank is not eligibility, and no score
+    is compared to a threshold.
     """
+    eligibility = "NOT_ASSESSED"
+    gate_command = ("blackheart bounty gate --record CANDIDATE.json "
+                    "--policy PROGRAM.json")
+    gate_result: dict | None = None
+    if candidate is not None:
+        from ..bounty.gate import CandidateRecord, gate
+
+        record = (candidate if isinstance(candidate, CandidateRecord)
+                  else CandidateRecord.from_dict(dict(candidate)))
+        outcome = gate(record)
+        eligibility = outcome.disposition
+        gate_result = {
+            "candidate_id": outcome.candidate_id,
+            "disposition": outcome.disposition,
+            "determination": outcome.determination,
+            "label": outcome.label,
+            "blockers": list(outcome.blockers),
+            "reasons": list(outcome.reasons),
+        }
     changed_files = set(context.changed_files)
     changed_functions = set(context.changed_functions)
     items: list[FusionItem] = []
@@ -115,7 +162,9 @@ def fuse(context: AttackContext, *, review: Any = None) -> Fusion:
             status = review.get("status")
         if status:
             notes.append(f"review status: {status}")
-    return Fusion(target=context.source, items=items, notes=notes)
+    return Fusion(
+        target=context.source, items=items, notes=notes,
+        eligibility=eligibility, gate_command=gate_command, gate=gate_result)
 
 
 def _next_command(context: AttackContext, contract: str,

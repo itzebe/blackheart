@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from ..assurance.certify import CertifyConfig, certify
 from ..control import load_source_tree
 from ..delta_audit import compute_delta
 from ..ingest.protocol import build_protocol
@@ -91,6 +92,11 @@ class ContractContext:
     gaps: list[str] = field(default_factory=list)
     state_vars: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    #: ``CERTIFIED`` / ``NO_VIOLATION`` / ``INCOMPLETE`` / ``BLOCKED`` when the
+    #: caller asked for a certification; empty when the context is a reading only.
+    verdict: str = ""
+    invariant: str = ""
+    witness: list[dict] = field(default_factory=list)
 
     @property
     def sinks(self) -> list[dict]:
@@ -110,6 +116,9 @@ class ContractContext:
             "gaps": list(self.gaps),
             "state_vars": list(self.state_vars),
             "notes": list(self.notes),
+            "verdict": self.verdict,
+            "invariant": self.invariant,
+            "witness": list(self.witness),
         }
 
     def render(self) -> str:
@@ -130,6 +139,10 @@ class ContractContext:
         lines.append(model)
         if self.gaps:
             lines.append(f"  gaps: {len(self.gaps)} unmodelled statement(s)")
+        if self.verdict:
+            detail = (f" — {self.invariant} ({len(self.witness)} step(s))"
+                      if self.invariant else "")
+            lines.append(f"  verdict: {self.verdict}{detail}")
         return "\n".join(lines)
 
 
@@ -142,6 +155,10 @@ class AttackContext:
     #: Invariants derived from a protocol composition, which a single-contract
     #: model cannot see (a token link is a composition, not a local invariant).
     protocol_invariants: list[str] = field(default_factory=list)
+    #: The composed target's verdict, when ``certify`` was requested.
+    protocol_verdict: str = ""
+    protocol_invariant: str = ""
+    protocol_witness: list[dict] = field(default_factory=list)
     changed_files: list[str] = field(default_factory=list)
     changed_functions: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -163,6 +180,9 @@ class AttackContext:
             "source": self.source,
             "contracts": [contract.to_dict() for contract in self.contracts],
             "protocol_invariants": list(self.protocol_invariants),
+            "protocol_verdict": self.protocol_verdict,
+            "protocol_invariant": self.protocol_invariant,
+            "protocol_witness": list(self.protocol_witness),
             "changed_files": list(self.changed_files),
             "changed_functions": list(self.changed_functions),
             "notes": list(self.notes),
@@ -188,6 +208,11 @@ class AttackContext:
             lines.append("")
             lines.append("## Protocol invariants")
             lines.extend(f"- {invariant}" for invariant in self.protocol_invariants)
+            if self.protocol_verdict:
+                detail = (f" — {self.protocol_invariant} "
+                          f"({len(self.protocol_witness)} step(s))"
+                          if self.protocol_invariant else "")
+                lines.append(f"- verdict: {self.protocol_verdict}{detail}")
         lines.append("")
         lines.append("## Contracts")
         for contract in self.contracts:
@@ -204,6 +229,9 @@ def build_context(
     since: str = "",
     include_tests: bool = False,
     protocol: bool = False,
+    certify: bool = False,
+    depth: int = 3,
+    max_sequences: int = 200_000,
 ) -> AttackContext:
     """Build the attack context of a Solidity tree.
 
@@ -211,6 +239,11 @@ def build_context(
     changed surface from a git ref; ``changed`` names paths directly (used when
     the caller already knows what moved). A tree that yields no surface is
     returned empty with the reason, never guessed at.
+
+    ``certify`` runs the bounded-exhaustive certifier on each contract and on the
+    composed protocol, so the artifact carries a verdict and a witness instead of
+    only a reading. A bounded negative is still a bound, not safety; the verdict
+    says ``INCOMPLETE`` when the search was truncated or the model is incomplete.
     """
     root = Path(source)
     files = load_source_tree(root, include_tests=include_tests)
@@ -227,11 +260,16 @@ def build_context(
         surfaces = [surface for surface in surfaces if surface.name == contract]
     contexts: list[ContractContext] = []
     for surface in sorted(surfaces, key=lambda item: (item.name, item.path)):
-        contexts.append(_contract_context(surface, registry))
+        contexts.append(_contract_context(
+            surface, registry, certify=certify, depth=depth,
+            max_sequences=max_sequences))
     changed_files: list[str] = list(changed)
     changed_functions: list[str] = []
     notes: list[str] = list(scan_notes)
     protocol_invariants: list[str] = []
+    protocol_verdict = ""
+    protocol_invariant = ""
+    protocol_witness: list[dict] = []
     if protocol and registry:
         try:
             composed, _ = build_protocol(
@@ -240,6 +278,11 @@ def build_context(
             protocol_invariants = [spec.inv_id for spec in composed.invariants()]
             notes.append(
                 f"protocol composition: {len(protocol_invariants)} invariant(s)")
+            if certify:
+                (protocol_verdict, protocol_invariant, protocol_witness,
+                 cert_note) = _certify_target(composed, depth, max_sequences)
+                if cert_note:
+                    notes.append(cert_note)
         except Exception as exc:
             notes.append(
                 f"protocol composition failed: {type(exc).__name__}: {exc}")
@@ -257,15 +300,24 @@ def build_context(
             f"{len(contexts)} contract(s), "
             f"{sum(len(c.entry_points) for c in contexts)} entry point(s), "
             f"{sum(len(c.sinks) for c in contexts)} value sink(s)")
+    if certify:
+        notes.append(
+            f"certification: bounded to depth {depth} and {max_sequences} "
+            "sequences; a bounded negative is not safety")
     return AttackContext(
         source=str(root), contracts=contexts,
         protocol_invariants=protocol_invariants,
+        protocol_verdict=protocol_verdict,
+        protocol_invariant=protocol_invariant,
+        protocol_witness=protocol_witness,
         changed_files=changed_files, changed_functions=changed_functions,
         notes=notes)
 
 
 def _contract_context(
     surface: ContractSurface, registry: dict[str, ContractSurface],
+    *, certify: bool = False, depth: int = 3,
+    max_sequences: int = 200_000,
 ) -> ContractContext:
     entry_points: list[dict] = []
     for function in surface.functions:
@@ -285,16 +337,60 @@ def _contract_context(
     unmodelled: list[str] = []
     gaps: list[str] = []
     notes: list[str] = []
+    verdict = ""
+    invariant = ""
+    witness: list[dict] = []
     try:
         target, report = synthesize(surface, registry=registry)
         invariants = [spec.inv_id for spec in target.invariants()]
         modelled = list(report.modelled_ops)
         unmodelled = list(report.unmodelled_ops)
         gaps = list(report.unmodelled_statements)
+        if certify:
+            verdict, invariant, witness, cert_note = _certify_target(
+                target, depth, max_sequences)
+            if cert_note:
+                notes.append(cert_note)
     except Exception as exc:  # a contract that will not model is a named gap
         notes.append(f"model not derivable: {type(exc).__name__}: {exc}")
     return ContractContext(
         name=surface.name, path=surface.path, kind=surface.kind,
         entry_points=entry_points, invariants=invariants,
         modelled_ops=modelled, unmodelled_ops=unmodelled, gaps=gaps,
-        state_vars=list(surface.state_vars), notes=notes)
+        state_vars=list(surface.state_vars), notes=notes,
+        verdict=verdict, invariant=invariant, witness=witness)
+
+
+def _certify_target(
+    target: object, depth: int, max_sequences: int,
+) -> tuple[str, str, list[dict], str]:
+    """Certify one target, and say exactly what the verdict rests on.
+
+    ``CERTIFIED`` carries the invariant and the witness. ``NO_VIOLATION`` is
+    claimed only when the search was exhaustive over a complete model; a
+    truncated search or an incomplete model is ``INCOMPLETE``, never clean.
+    """
+    try:
+        declared = list(target.invariants())  # type: ignore[attr-defined]
+    except Exception:
+        declared = []
+    if not declared:
+        return ("INCOMPLETE", "", [],
+                "the model derives no invariant; nothing was certified")
+    try:
+        certificate = certify(target, CertifyConfig(
+            max_depth=depth, max_sequences=max_sequences,
+            price_findings=False))
+    except Exception as exc:
+        return ("BLOCKED", "", [],
+                f"certification failed: {type(exc).__name__}: {exc}")
+    if certificate.violations:
+        first = certificate.violations[0]
+        return ("CERTIFIED", str(first.get("invariant_id", "")),
+                list(first.get("minimal_sequence") or []), "")
+    complete = bool((certificate.model_coverage or {}).get("complete", True))
+    if not complete or not certificate.exhaustive:
+        return ("INCOMPLETE", "", [],
+                "the certification bound was truncated or the model is "
+                "incomplete; this is not a clean result")
+    return ("NO_VIOLATION", "", [], "")

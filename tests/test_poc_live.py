@@ -385,3 +385,20 @@ def test_a_derived_control_with_scope_is_independently_verified(tmp_path):
     assert result.poc_control.get("status") == "FAIL", data
     assert result.verification["disposition"] == "INDEPENDENTLY_VERIFIED", data
     assert result.status == "VERIFIED", data
+
+
+def test_forge_remediate_verifies_its_patch_on_a_real_evm(tmp_path, forge):
+    """The remediate stage's execution layer: the target reproduces and the
+    *derived* patched control rejects, on a real forge run."""
+    from blackheart.forge import remediate
+
+    path = tmp_path / "Vault.sol"
+    path.write_text(VAULT, encoding="utf-8")
+    result = remediate(
+        str(path), contract="Vault", depth=3, max_sequences=200_000,
+        compatibility=self_test_record(), repository="blackheart", poc=True)
+    data = result.to_dict()
+    assert result.status == "PROVEN", data
+    assert result.patch_status == "VERIFIED_PATCH", data
+    assert result.poc["status"] == "PASS", data
+    assert result.poc_control["status"] == "FAIL", data

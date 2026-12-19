@@ -12,6 +12,9 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from blackheart.engines.solidity.base import resolve_tool
 from blackheart.forge import build_context, fuse, remediate, review
 from blackheart.product import grouped_names
 from blackheart.toolchain.enforce import self_test_record
@@ -146,6 +149,15 @@ def test_remediate_refuses_without_a_compatibility_record() -> None:
     assert "--compatibility" in result.reason
 
 
+def test_remediate_accepts_a_single_source_file(tmp_path: Path) -> None:
+    path = _access_tree(tmp_path) / "Access.sol"
+    result = remediate(
+        str(path), contract="Access", depth=2, max_sequences=10_000,
+        compatibility=self_test_record(), repository="blackheart")
+    assert result.status == "PROVEN", result.reason
+    assert "require(msg.sender == owner" in result.diff
+
+
 def test_fusion_ranks_independent_signals_and_never_an_eligibility_score(
         tmp_path: Path) -> None:
     context = build_context(_tree(tmp_path), changed=["Vault.sol"])
@@ -159,3 +171,116 @@ def test_fusion_ranks_independent_signals_and_never_an_eligibility_score(
 
 def test_the_guide_names_the_forge_command() -> None:
     assert "forge" in grouped_names()
+
+
+def _completed(payload: dict) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(["forge"], 0, json.dumps(payload), "")
+
+
+def _forge_runner(command, cwd, timeout):
+    """A forge-shaped runner: the target passes, the control fails."""
+    test = command[command.index("--match-test") + 1]
+    key = "failed" if "control" in test else "passed"
+    return _completed({"test/Poc.t.sol:T": {key: [f"{test}()"]}})
+
+
+def _access_tree(tmp_path: Path) -> Path:
+    (tmp_path / "Access.sol").write_text(
+        "pragma solidity 0.8.20;\n"
+        "contract Access {\n"
+        "    address public owner;\n"
+        "    function setOwner(address who) external { owner = who; }\n"
+        "}\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_the_context_certifies_a_contract_and_names_the_witness(
+        tmp_path: Path) -> None:
+    context = build_context(_access_tree(tmp_path), certify=True, depth=2)
+    access = next(item for item in context.contracts if item.name == "Access")
+    assert access.verdict == "CERTIFIED"
+    assert access.invariant == "authorization:owner"
+    assert access.witness
+    rendered = context.render()
+    assert "verdict: CERTIFIED" in rendered
+    assert "authorization:owner" in rendered
+
+
+def test_the_context_is_a_reading_without_certify(tmp_path: Path) -> None:
+    context = build_context(_tree(tmp_path))
+    assert all(item.verdict == "" for item in context.contracts)
+
+
+def test_a_model_with_no_invariant_is_incomplete_not_clean(tmp_path: Path) -> None:
+    (tmp_path / "Plain.sol").write_text(
+        "pragma solidity 0.8.20;\ncontract Plain { uint256 public x; }\n",
+        encoding="utf-8")
+    context = build_context(tmp_path, certify=True, depth=2)
+    plain = next(item for item in context.contracts if item.name == "Plain")
+    assert plain.verdict == "INCOMPLETE"
+    assert "no invariant" in " ".join(plain.notes)
+
+
+def test_a_review_escalates_a_bounded_miss() -> None:
+    report = review(str(SOLVENCY), depth=1, certify_budget=10_000,
+                    rounds=2, time_budget=120.0)
+    assert report.escalated
+    assert len(report.rounds) == 2
+    assert report.rounds[0]["status"] not in ("REPRODUCED", "CERTIFIED_LEAD")
+    assert report.has_witness
+    assert "rounds:" in report.render()
+
+
+def test_remediate_verifies_the_patch_against_an_executed_control(
+        tmp_path: Path) -> None:
+    result = remediate(
+        str(_access_tree(tmp_path)), contract="Access", depth=2,
+        max_sequences=10_000, compatibility=self_test_record(),
+        repository="blackheart", poc=True, poc_runner=_forge_runner)
+    assert result.status == "PROVEN"
+    assert result.patch_status == "VERIFIED_PATCH"
+    assert result.verified
+    assert result.poc["status"] == "PASS"
+    assert result.poc_control["status"] == "FAIL"
+    assert "verified by execution" in result.render()
+
+
+def test_remediate_rejects_a_patch_the_control_also_reproduces(
+        tmp_path: Path) -> None:
+    def runner(command, cwd, timeout):
+        test = command[command.index("--match-test") + 1]
+        return _completed({"test/Poc.t.sol:T": {"passed": [f"{test}()"]}})
+
+    result = remediate(
+        str(_access_tree(tmp_path)), contract="Access", depth=2,
+        max_sequences=10_000, compatibility=self_test_record(),
+        repository="blackheart", poc=True, poc_runner=runner)
+    assert result.patch_status == "PATCH_REJECTED"
+    assert not result.verified
+    assert "did not survive execution" in result.render()
+
+
+@pytest.mark.skipif(resolve_tool("forge") is not None,
+                    reason="forge is installed; the live path covers execution")
+def test_remediate_reports_poc_unavailable_without_forge(
+        tmp_path: Path) -> None:
+    result = remediate(
+        str(_access_tree(tmp_path)), contract="Access", depth=2,
+        max_sequences=10_000, compatibility=self_test_record(),
+        repository="blackheart", poc=True)
+    assert result.status == "PROVEN"
+    assert result.patch_status == "POC_UNAVAILABLE"
+    assert result.poc["status"] == "BLOCKED"
+    assert "forge is not installed" in result.poc["detail"]
+
+
+def test_fusion_hands_a_candidate_to_the_bounty_gate(tmp_path: Path) -> None:
+    context = build_context(_tree(tmp_path))
+    plan = fuse(context)
+    assert plan.eligibility == "NOT_ASSESSED"
+    assert "bounty gate" in plan.gate_command
+    assert "eligibility: NOT_ASSESSED" in plan.render()
+    gated = fuse(context, candidate={"candidate_id": "c1", "target": "Vault"})
+    assert gated.eligibility == "F_NOT_ASSESSED"
+    assert gated.gate and gated.gate["disposition"] == "F_NOT_ASSESSED"
+    assert "eligibility: F_NOT_ASSESSED" in gated.render()

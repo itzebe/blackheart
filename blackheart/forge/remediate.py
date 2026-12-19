@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import difflib
 import re
+import shutil
+import tempfile
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +25,7 @@ from ..assurance.certify import CertifyConfig, certify
 from ..control import load_source_tree
 from ..ingest.solidity import ContractSurface, scan_source
 from ..ingest.synthesize import synthesize
+from ..models import AttackStep
 from ..patch import _body_open, control_for, render_control, render_statement
 from ..toolchain.enforce import load_record
 
@@ -46,11 +49,23 @@ class Remediation:
     diff: str = ""
     control_contract: str = ""
     source_patch: dict | None = None
+    #: The execution layer over the model proof: ``VERIFIED_PATCH`` (the target
+    #: reproduces and the patched control rejects, on a real Foundry run),
+    #: ``PATCH_REJECTED`` (the proof did not survive execution),
+    #: ``POC_UNAVAILABLE`` / ``POC_UNSUPPORTED`` / ``POC_ERROR`` (no execution
+    #: evidence), or empty when the caller did not ask for a PoC.
+    patch_status: str = ""
+    poc: dict | None = None
+    poc_control: dict | None = None
     notes: list[str] = field(default_factory=list)
 
     @property
     def proven(self) -> bool:
         return self.status == "PROVEN"
+
+    @property
+    def verified(self) -> bool:
+        return self.patch_status == "VERIFIED_PATCH"
 
     def to_dict(self) -> dict:
         return {
@@ -62,7 +77,10 @@ class Remediation:
             "patched_violations": list(self.patched_violations),
             "reason": self.reason, "diff": self.diff,
             "control_contract": self.control_contract,
-            "source_patch": self.source_patch, "notes": list(self.notes),
+            "source_patch": self.source_patch,
+            "patch_status": self.patch_status, "verified": self.verified,
+            "poc": self.poc, "poc_control": self.poc_control,
+            "notes": list(self.notes),
         }
 
     def render(self) -> str:
@@ -85,9 +103,30 @@ class Remediation:
             lines.append("```diff")
             lines.append(self.diff.rstrip("\n"))
             lines.append("```")
+        if self.patch_status:
+            lines.append(f"patch verification: {self.patch_status}")
+            if self.poc:
+                lines.append(
+                    f"  poc: {self.poc.get('status', '')} — "
+                    f"{self.poc.get('detail', '')}")
+            if self.poc_control:
+                lines.append(
+                    f"  control: {self.poc_control.get('status', '')} — "
+                    f"{self.poc_control.get('detail', '')}")
         for note in self.notes:
             lines.append(f"note: {note}")
-        if self.proven:
+        if self.verified:
+            lines.append("")
+            lines.append(
+                "The patch is verified by execution: the target reproduces the "
+                "witness and the patched control rejects it. It is still a "
+                "proposal, not an applied fix.")
+        elif self.patch_status == "PATCH_REJECTED":
+            lines.append("")
+            lines.append(
+                "The model proof did not survive execution; this patch is not "
+                "accepted. Read the PoC output before changing the source.")
+        elif self.proven:
             lines.append("")
             lines.append(
                 "The patch is a model patch, proven against the same witness; "
@@ -106,6 +145,9 @@ def remediate(
     repository: str = "",
     commit: str = "",
     protocol: bool = False,
+    poc: bool = False,
+    poc_timeout: int = 600,
+    poc_runner: Any = None,
 ) -> Remediation:
     """Certify a contract, derive the patch its witness implies, and render it.
 
@@ -114,6 +156,10 @@ def remediate(
     with the remedy, not a silent run.
     """
     root = Path(source)
+    if root.is_file():
+        # A single source file is read as its tree, the same way the pipeline
+        # expands one; the control tree and the diff need the parent root.
+        root = root.parent
     if compatibility is None:
         return Remediation(
             target=str(root), contract=contract, status="BLOCKED",
@@ -216,6 +262,11 @@ def remediate(
 
             write_control_tree(root, patch_surface.path, patched, out_dir)
             remediation.control_contract = patch_surface.name + "Control"
+        if poc:
+            _verify_poc(
+                remediation, root, patch_surface, certificate,
+                result.invariant, patched, record, repository, commit,
+                protocol, poc_timeout, poc_runner)
         return remediation
     try:
         source_patch = render_control(
@@ -228,7 +279,119 @@ def remediate(
     remediation.source_patch = source_patch.to_dict()
     remediation.control_contract = source_patch.control_contract
     remediation.diff = source_patch.diff(original)
+    if poc:
+        _verify_poc(
+            remediation, root, patch_surface, certificate,
+            result.invariant, source_patch.source, record, repository, commit,
+            protocol, poc_timeout, poc_runner)
     return remediation
+
+
+def _verify_poc(
+    remediation: Remediation,
+    root: Path,
+    patch_surface: ContractSurface,
+    certificate: Any,
+    invariant: str,
+    patched_text: str,
+    record: Any,
+    repository: str,
+    commit: str,
+    protocol: bool,
+    timeout: int,
+    runner: Any,
+) -> None:
+    """Run the target and the patched control as real Foundry tests.
+
+    The model proof says the witness is specific to a missing precondition. The
+    execution layer is what makes it a *verified* patch: the same witness must
+    pass on the target and fail on the patched copy. A missing toolchain, a gate
+    refusal or an unrenderable witness is ``POC_UNAVAILABLE`` -- the model proof
+    stands, and the report says execution did not happen.
+    """
+    from ..patch import write_control_tree
+    from ..pocgen import execute_source_poc, render_protocol_poc, render_source_poc
+
+    control_contract = remediation.control_contract or (patch_surface.name + "Control")
+    remediation.control_contract = control_contract
+    temp = tempfile.mkdtemp(prefix="blackheart-forge-poc-")
+    try:
+        violation = next(
+            (item for item in certificate.violations
+             if item.get("invariant_id") == invariant),
+            certificate.violations[0] if certificate.violations else None)
+        if violation is None:
+            remediation.patch_status = "POC_UNSUPPORTED"
+            remediation.poc = {
+                "status": "UNSUPPORTED",
+                "detail": "the certificate has no witness to render",
+            }
+            return
+        steps = [AttackStep(**step) for step in violation.get("minimal_sequence") or []]
+        if not steps:
+            remediation.patch_status = "POC_UNSUPPORTED"
+            remediation.poc = {
+                "status": "UNSUPPORTED",
+                "detail": "the certificate's witness has no steps",
+            }
+            return
+        write_control_tree(root, patch_surface.path, patched_text, temp)
+        files = load_source_tree(root)
+        merged = _merge_control_files(files, load_source_tree(temp))
+        if protocol:
+            surfaces = {item.name: item for item in _surfaces(root)}
+            for item in _surfaces(Path(temp)):
+                surfaces.setdefault(item.name, item)
+            candidate = render_protocol_poc(
+                merged, surfaces, steps, invariant, control_name=control_contract)
+        else:
+            candidate = render_source_poc(
+                merged, patch_surface.name, patch_surface.path, steps, invariant,
+                control_name=control_contract)
+        remediation.poc = candidate.to_dict()
+        if not candidate.rendered:
+            remediation.patch_status = "POC_UNSUPPORTED"
+            return
+        component = str(getattr(record, "target_component", "") or "")
+        if component in ("", "*"):
+            component = patch_surface.name
+        outcome = execute_source_poc(
+            candidate, compatibility=record, target_component=component,
+            repository=repository or str(getattr(record, "repository", "") or ""),
+            commit=commit or str(getattr(record, "commit", "") or ""),
+            timeout=timeout, runner=runner)
+        remediation.poc = outcome.as_dict()
+        if outcome.control is not None:
+            remediation.poc_control = outcome.control.as_dict()
+        if (outcome.status == "PASS" and outcome.control is not None
+                and outcome.control.status == "FAIL"):
+            remediation.patch_status = "VERIFIED_PATCH"
+        elif outcome.status in ("FAIL", "CONTROL_ALSO_VULNERABLE"):
+            remediation.patch_status = "PATCH_REJECTED"
+        else:
+            remediation.patch_status = "POC_UNAVAILABLE"
+    except Exception as exc:  # noqa: BLE001 - execution is a recorded layer, not a sink
+        remediation.patch_status = "POC_ERROR"
+        remediation.poc = {
+            "status": "ERROR", "detail": f"{type(exc).__name__}: {exc}"}
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+def _merge_control_files(
+    files: dict[str, str], control_files: dict[str, str],
+) -> dict[str, str]:
+    """Merge the patched copy into the target's source map without a collision.
+
+    A derived control is the target's own file with one statement added, so the
+    two trees share a path. Re-key the copy under ``control/`` or the merge would
+    replace the target with its control and the PoC would deploy the patched code
+    twice.
+    """
+    if any(key in files for key in control_files):
+        control_files = {f"control/{key}": text
+                         for key, text in control_files.items()}
+    return {**files, **control_files}
 
 
 #: The call a debit must run in front of: value leaves, or code runs elsewhere.

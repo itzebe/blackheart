@@ -2181,12 +2181,18 @@ silently reporting zero artifacts. It also reads the solc standard JSON
 
 `blackheart/forge/` (`blackheart forge {context,review,remediate,fuse}`) builds
 the local form of four model strengths and adds no search engine: `context`
-packs the whole tree (entry points, guards, sinks, invariants, delta); `review`
-audits a change and ends in a witness or a residual; `remediate` turns a
-certified witness into a proven patch and a diff, placing a debit before the
-payout and after the guard; `fuse` ranks the surface by independent signals. A
-rank is not eligibility, a patch is not a finding, and a bounded negative is not
-clean. Acceptance bar: `tests/test_forge.py`; see `docs/FORGE.md`.
+packs the whole tree (entry points, guards, sinks, invariants, delta) and
+`--certify` attaches the certifier's verdict and witness; `review` audits a
+change and ends in a witness or a residual, and `--rounds` escalates a miss to a
+higher depth and budget; `remediate` turns a certified witness into a proven
+patch and a diff, placing a debit before the payout and after the guard, and
+`--poc` runs the witness on the target and on the derived patched control as
+real Foundry tests (`VERIFIED_PATCH` only when the control rejects it); `fuse`
+ranks the surface by independent signals and `--candidate` hands a candidate to
+`bounty.gate`. A rank is not eligibility, a verified patch is still a proposal,
+and a bounded negative is not clean. Acceptance bar: `tests/test_forge.py`
+(live execution: `tests/test_poc_live.py::test_forge_remediate_verifies_its_patch_on_a_real_evm`);
+see `docs/FORGE.md`.
 
 ## The financial model is part of the attack surface
 
