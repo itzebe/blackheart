@@ -46,7 +46,9 @@ A witness carries an **attribution**:
 
 * `residual` -- `|expr| <= tol` (a solver lands on its curve).
 * `rounding` -- `expr` in integers is `>=` (rounds up) or `<=` (rounds down) its
-  exact value.
+  exact value. With an exact-side formula the spec is
+  `rounding:<integer-expr>:<exact-expr>:up|down`, so a function *result* can be
+  compared against the true quotient (`rounding:z:x / y:up`).
 * `no-gain` -- `expr <= other` (a round trip returns no more than it brought).
 * `bound` -- `expr <= other` (a declared ceiling, e.g. `y*y <= a`).
 
@@ -67,7 +69,22 @@ readable subset is deliberately small and printed:
   `y += ...;`), compound assignments and `delete`;
 * `while (cond) { ... }` whose body is assignments, optionally ending in
   `if (cond) break;` (checked after the body);
-* `if (cond) { return expr; }`, `if (cond) { assignments }`;
+* `if (cond) { ... }` whose body is a full statement list -- assignments,
+  `require`, inline assembly and a final `return` -- which is the shape every
+  fixed-point library uses for its fast path:
+  `if (prod1 == 0) { require(d > 0); assembly { result := div(prod0, d) } return result; }`;
+* a local declaration without an initialiser (`uint256 prod0;`) is zero, as in
+  Solidity;
+* compound assignment, including the bitwise forms (`prod0 |= prod1 * twos;`,
+  `inv *= 2 - denominator * inv;`);
+* **inline assembly** whose block is a list of `let x := e` / `x := e`
+  statements over the arithmetic builtins (`add sub mul div mod exp and or xor
+  shl shr`), the comparisons (`lt gt eq iszero`, emitted as 0/1), and
+  `mulmod addmod min max not sar`. A Yul comparison used as a value is a
+  ternary, because Yul has no booleans: `add(div(x, y), gt(mod(x, y), 0))`
+  becomes `(x / y) + ((x % y) > 0 ? 1 : 0)`. Every other Yul construct -- a
+  `for`, `if`, `switch`, `mstore`, `sstore`, a call, a tuple `let` -- is a named
+  gap (`inline-assembly-statement` and the token that stopped the read);
 * `require(cond)`, including the SafeMath shape `require((z = x + y) >= x)`,
   which is hoisted to a write plus a guard;
 * `return expr;` and named returns (`returns (uint256 z)`);
@@ -76,24 +93,28 @@ readable subset is deliberately small and printed:
   the exact reference means the *mathematical* ceiling and a ceiling bug is
   attributed to rounding rather than to the algorithm.
 
-Anything else -- inline assembly, `for` with an index, tuple assignment,
+Anything else -- a Yul `for`, a `for` with an index, tuple assignment,
 `delegatecall`, an external call in the body -- is a named gap. It is never read
 as a no-op, because a numeric model that skips a statement reports a residual it
 never computed.
 
 ## Honest limits
 
-* Exact rationals model `+ - * / **` and comparisons. Bitwise, shifts and modulo
-  have no rational counterpart and are `UNSUPPORTED`. `FullMath.mulDiv` and
-  `UnsafeMath.divRoundingUp` are inline assembly, so on Uniswap V3 they are
-  reported as `UNMODELLED [inline-assembly]` with their line -- the honest wall,
-  not a clean result.
-* The input grid is declared, not discovered. The engine proves it checked the
-  inputs it was given; it cannot prove the grid contains the adversarial corner.
-  An undeclared parameter is `UNMODELLED`, never assumed.
-* The reference is a real-number model of the *written formula*. When the formula
-  is a truncation-driven loop that does not converge over the rationals, the
-  exact run is `UNSUPPORTED` and the attribution says `integer-only`.
+* Exact rationals model `+ - * / ** %` and comparisons. Bitwise, shifts and the
+  Yul-only builtins have no rational counterpart and are `UNSUPPORTED`, so a
+  function that uses them is checked on the integer side alone and the
+  attribution says `integer-only` -- never that it matched exact arithmetic.
+* The input grid is declared or **derived from the source**, never discovered.
+  An undeclared parameter is swept over a recorded grid -- zero, one, two, three,
+  `1e6`, `1e18`, `1e18 + 1`, `uint256` max, and each of the first two declared
+  constants +/- 1 -- and the result prints `grid: derived for ...`. The engine
+  proves it checked those inputs; it cannot prove the grid contains the
+  adversarial corner.
+* The reference is a real-number model of the *written formula*. A
+  data-dependent loop (Newton on an irrational root) has no exact fixed point:
+  each exact step doubles the denominator and the loop never stops. The exact
+  run therefore stops at sixteen steps and is `UNSUPPORTED` beyond them, so such
+  a loop is `integer-only`, never silently "exact".
 * A witness is a lead about the arithmetic. It becomes a finding through the same
   reproduction, evidence, independent-verification and policy gates as any other.
 
@@ -109,11 +130,27 @@ Two pairs are executable by both the state machine and the differential
   (4489) exceeds the input; attribution `algorithm` (exact Newton with four
   steps is wrong too). The guarded twin iterates while the step still decreases
   and returns the previous value; it is the floor root for every input and is
-  `NO_WITNESS` with a zero integer-vs-exact error.
+  `NO_WITNESS`. Its loop is data-dependent, so the exact reference stops at
+  sixteen steps and the twin is reported `integer-only` -- not as an exact match.
 * `math-rounding` / `math-rounding-guarded` -- a vault that rounds up on both
   sides of a deposit/withdraw round trip. A 1-wei deposit returns 2 wei:
   attribution `integer-vs-exact`, exact 1. The guarded twin rounds shares up and
   assets down, and is `NO_WITNESS` with zero error.
+
+## Measured on real source (Uniswap V3, pinned tree)
+
+| function | model | measurement |
+|---|---|---|
+| `LowGasSafeMath.add` / `.sub` | yes | `residual:z - (x + y)` holds; 3 overflow corners revert at the guard |
+| `UnsafeMath.divRoundingUp` | yes | `rounding:z:x / y:up` -- 56 derived inputs, `NO WITNESS`, 8 reverts (y=0) |
+| `FullMath.mulDiv` | yes | `residual:result - mulDiv(a, b, d)` with tol 0 -- 412 derived inputs, `NO WITNESS`, 100 reverts; the 512-bit path runs at `a=b=uint256.max` |
+| `UnsafeMath.divRoundingDown` | no | the fixture declares no such function; the library's real one models the same way |
+| `SqrtPriceMath`, `TickMath` | no | Yul `for`/`if` and shifts -- named `inline-assembly-statement` gaps with their line |
+
+The 512-bit result is checked against the builtin `mulDiv(a, b, d)`, which
+multiplies in Python's unbounded integers before dividing: an independent
+formula, not a re-run of the contract's own steps. That is why the attribution
+is `integer-only` -- the exact run of the *steps* cannot read `and`/`or`/`not`.
 
 Measured with `blackheart differential` (the state machine) and
 `blackheart math run` (the differential): both vulnerable pairs break, both
@@ -134,7 +171,10 @@ never opened.
 ## Acceptance bar
 
 `tests/test_mathref.py` -- the vulnerable fixture breaks, the guarded twin is
-clean, the source extractor reads both, inline assembly is a named gap with
-`file:line`, a guard assignment is hoisted and its overflow reverts, the coverage
-ledger names both kinds, and the CLI runs. `docs/CAPABILITY_RANKING.md` carries
+clean, the source extractor reads both, a readable assembly assignment models
+while a Yul `for` is a named gap with `file:line`, a bare declaration is zero, a
+branch with a guard and an assembly write models, an undeclared parameter is
+swept over a derived grid (and the result says so), exact division stays exact at
+`uint256` max, a guard assignment is hoisted and its overflow reverts, the
+coverage ledger names both kinds, and the CLI runs. `docs/CAPABILITY_RANKING.md` carries
 the `numeric-model` row with its measurement.

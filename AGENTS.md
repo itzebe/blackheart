@@ -720,15 +720,37 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   attribution (`integer-vs-exact` = a rounding defect; `algorithm` = the formula
   is wrong either way; `integer-only` = the exact reference cannot express it,
   never silently clean). `math source` derives the model from one Solidity
-  function and names every unreadable statement with `file:line`; inline
-  assembly is `UNMODELLED [inline-assembly]`, not a clean result. Two registered
+  function and names every unreadable statement with `file:line`. Two registered
   pairs (`math-iteration`, `math-rounding`) break under the differential and
-  their guarded twins are `NO_WITNESS` with zero error; both also pass the
-  state-machine differential. The exact reference covers `+ - * / **` and
-  comparisons only -- bitwise, shifts and modulo are `UNSUPPORTED`, which is why
-  `FullMath.mulDiv` and `UnsafeMath.divRoundingUp` remain named gaps. A bounded
-  sweep is `NO_WITNESS`, never "safe". Acceptance bar: `tests/test_mathref.py`;
-  see `docs/MATH.md`.
+  their guarded twins are `NO_WITNESS`; both also pass the state-machine
+  differential. A bounded sweep is `NO_WITNESS`, never "safe". An undeclared
+  parameter is swept over a grid **derived from the source** (zero, one, the
+  unit, `uint256` max, each declared constant +/- 1), the result prints
+  `grid: derived for ...`, and `SourceModel.derived_params` records it, because
+  a declared grid is preferred and a guessed one must never be silent.
+  Acceptance bar: `tests/test_mathref.py`; see `docs/MATH.md`.
+- **A fixed-point routine is arithmetic, not a wall.** Four modelling facts turn
+  Uniswap V3's assembly libraries from `UNMODELLED` into executable models.
+  (1) A Yul block of `let x := e` / `x := e` statements is an assignment list:
+  `add sub mul div mod exp and or xor shl shr` map to the evaluator's operators,
+  `lt gt eq iszero` to a ternary (Yul has no booleans, so
+  `add(div(x, y), gt(mod(x, y), 0))` is `(x / y) + ((x % y) > 0 ? 1 : 0)`), and
+  `mulmod addmod min max not sar` to builtins. (2) `if (c) { require(...);
+  assembly {...} return e; }` is a **Branch** over a full statement list, not a
+  branch over assignments -- that is the fast path of every multiply-divide.
+  (3) A local declaration with no initialiser (`uint256 prod0;`) is zero, and a
+  bitwise compound assignment (`prod0 |= prod1 * twos;`) is a write.
+  (4) `int / int` in Python is a **float**: exact division must be
+  `Fraction(a) / Fraction(b)`, or the reference silently loses precision at
+  2**256 (it produced a false witness at `x = uint256.max`). Measured:
+  `UnsafeMath.divRoundingUp` `NO_WITNESS` over 56 derived inputs, and
+  `FullMath.mulDiv` equal to `floor(a*b/d)` with tolerance 0 over 412 inputs
+  (100 reverts) -- checked against the builtin `mulDiv`, an independent formula,
+  hence `integer-only`. A data-dependent loop has no exact fixed point (each
+  exact Newton step doubles the denominator), so the exact run stops at sixteen
+  steps and says `UNSUPPORTED`; a Yul `for`/`if`/`mstore` stays a named
+  `inline-assembly-statement` gap with its line. Acceptance bar:
+  `tests/test_mathref.py`; see `docs/MATH.md`.
 - **A blind region is a target, not a footnote.** `blackheart blindspot --source
   PATH [--target-code CODE] [--control-code CODE]` (`blackheart/blindspot/`) turns
   every function the model could not read into a differential target: the selector

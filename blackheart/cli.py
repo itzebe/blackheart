@@ -6420,7 +6420,12 @@ def cmd_intake(args: argparse.Namespace) -> int:
 
 
 def _math_invariant(spec: str):
-    """``kind:expr[:other][:tol]`` -> a MathInvariant (rounding uses ``other``)."""
+    """``kind:expr[:other][:tol]`` -> a MathInvariant.
+
+    For ``rounding`` the fields are ``kind:integer-expr[:exact-expr]:up|down``:
+    the integer run evaluates the first expression, the exact run the second
+    (the first again when it is omitted), and the direction is the last field.
+    """
     from fractions import Fraction
 
     from .mathref import MathInvariant
@@ -6430,12 +6435,18 @@ def _math_invariant(spec: str):
         raise ValueError(f"invariant {spec!r} needs kind:expr")
     kind, expr = parts[0].strip(), parts[1].strip()
     other = parts[2].strip() if len(parts) > 2 else ""
-    tol = Fraction(parts[3].strip()) if len(parts) > 3 and parts[3].strip() else Fraction(0)
-    direction = other if kind == "rounding" else ""
+    direction = ""
+    tol = Fraction(0)
+    if kind == "rounding":
+        if len(parts) >= 4:
+            direction = parts[3].strip()
+        else:
+            direction, other = other, ""
+    elif len(parts) > 3 and parts[3].strip():
+        tol = Fraction(parts[3].strip())
     return MathInvariant(
         inv_id=f"{kind}-{expr}"[:60], title=spec, kind=kind, expr=expr,
-        other="" if kind == "rounding" else other, tol=tol,
-        direction=direction)
+        other=other, tol=tol, direction=direction)
 
 
 def _math_params(specs) -> dict[str, tuple[int, ...]]:
@@ -6454,6 +6465,7 @@ def cmd_math(args: argparse.Namespace) -> int:
     from .invariants.math_targets import MATH_MODELS, model_for, models
 
     action = getattr(args, "math_cmd", "")
+    derived: tuple[str, ...] = ()
     if action == "models":
         rows = models()
         if args.json:
@@ -6499,6 +6511,7 @@ def cmd_math(args: argparse.Namespace) -> int:
                 print(f"  gap: {gap.label()}")
             return 2
         model = extracted.model
+        derived = extracted.derived_params
     else:
         print("usage: blackheart math {models,run,source}", file=sys.stderr)
         return 2
@@ -6508,9 +6521,15 @@ def cmd_math(args: argparse.Namespace) -> int:
         print(f"math: the model is wrong: {exc}", file=sys.stderr)
         return 2
     if args.json:
-        print(json.dumps(result.to_dict(), indent=2))
+        payload = result.to_dict()
+        if derived:
+            payload["derived_grid"] = list(derived)
+        print(json.dumps(payload, indent=2))
     else:
         print(result.verdict_line())
+        if derived:
+            print(f"  grid: derived for {', '.join(derived)} "
+                  f"(declare --param to override)")
         for witness in result.witnesses:
             params = ", ".join(f"{k}={v}" for k, v in witness.params.items())
             print(f"  {witness.inv_id}: {params} -> integer {witness.int_value}, "
@@ -13224,7 +13243,9 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--function", required=True)
     ms.add_argument("--contract", default="")
     ms.add_argument("--param", action="append", default=[],
-                    metavar="NAME=v1,v2", help="the sweep for one parameter")
+                    metavar="NAME=v1,v2",
+                    help="the sweep for one parameter (an undeclared one is swept "
+                         "over a derived adversarial grid, and the result says so)")
     ms.add_argument("--invariant", action="append", default=[],
                     metavar="KIND:EXPR[:OTHER][:TOL]",
                     help="residual|rounding|no-gain|bound; repeatable")

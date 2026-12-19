@@ -66,14 +66,20 @@ class Guard:
 
 
 @dataclass(frozen=True)
-class If:
-    """``if (cond) { body... }`` with assignments in the body."""
+class Branch:
+    """``if (cond) { steps... [return ret;] }``.
+
+    The body is a full statement list, not only assignments, because the shape
+    real fixed-point code uses is ``if (prod1 == 0) { require(...); assembly
+    {...} return result; }``. A return inside the branch halts the function.
+    """
 
     cond: str
-    body: tuple[Assign, ...]
+    steps: tuple[Any, ...]
+    ret: str = ""
 
 
-Step = Any  # Assign | Iterate | Guard | If
+Step = Any  # Assign | Iterate | Guard | Branch
 
 
 @dataclass(frozen=True)

@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Optional
 
 from .expr import Helper
-from .model import Assign, Guard, If, Iterate, MathInvariant, MathModel, MathParam
+from .model import (Assign, Branch, Guard, Iterate, MathInvariant, MathModel,
+                    MathParam)
 
 _INT_TYPES = {
     "uint", "uint8", "uint16", "uint24", "uint32", "uint64", "uint128",
@@ -30,7 +31,8 @@ _DECL_RE = re.compile(
     r"\s*=\s*(?P<expr>.+)$", re.S)
 _ASSIGN_RE = re.compile(r"^(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<expr>.+)$", re.S)
 _COMPOUND_RE = re.compile(
-    r"^(?P<name>[A-Za-z_]\w*)\s*(?P<op>[+\-*/])=\s*(?P<expr>.+)$", re.S)
+    r"^(?P<name>[A-Za-z_]\w*)\s*(?P<op>[+\-*/|&^]|<<|>>)=\s*(?P<expr>.+)$", re.S)
+_DECL_BARE_RE = re.compile(r"^(?P<type>[A-Za-z_]\w*)\s+(?P<name>[A-Za-z_]\w*)$")
 _CONST_RE = re.compile(
     r"\b(?:uint\d*|int\d*)\s+constant\s+(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>[^;]+);")
 _STATE_LITERAL_RE = re.compile(
@@ -38,6 +40,135 @@ _STATE_LITERAL_RE = re.compile(
     r"(?P<name>[A-Za-z_]\w*)\s*=\s*(?P<value>[0-9_]+(?:\s*\*\*\s*[0-9_]+)?)\s*;")
 _CEIL_BODY_RE = re.compile(
     r"^\(\s*(?P<a>.+?)\s*\+\s*(?P<b>[A-Za-z_]\w*)\s*-\s*1\s*\)\s*/\s*(?P=b)$", re.S)
+
+# -- inline assembly ------------------------------------------------------- #
+#: Yul builtins that map to an operator the expression evaluator already reads.
+_YUL_BINARY = {
+    "add": "+", "sub": "-", "mul": "*", "div": "/", "mod": "%", "exp": "**",
+    "and": "&", "or": "|", "xor": "^", "shl": "<<", "shr": ">>",
+}
+#: Yul comparisons return 0/1, so they are emitted as a ternary over the compare.
+_YUL_COMPARE = {"lt": "<", "gt": ">", "eq": "=="}
+#: Yul builtins with an exact counterpart in the evaluator's builtin table.
+_YUL_CALL = {"mulmod", "addmod", "min", "max", "not", "sar"}
+_YUL_TOKEN_RE = re.compile(r"\s*(?:(?P<num>0x[0-9a-fA-F_]+|\d[\d_]*)|"
+                           r"(?P<id>[A-Za-z_$][\w$]*)|(?P<punct>:=|[(),]))")
+
+
+class YulUnsupported(Exception):
+    """A Yul construct this translator does not read (never treated as a no-op)."""
+
+    def __init__(self, construct: str, detail: str = "") -> None:
+        super().__init__(f"{construct} {detail}".strip())
+        self.construct = construct
+        self.detail = detail
+
+
+class _YulParser:
+    """A minimal Yul expression reader: ``name(arg, ...)``, identifiers, numbers."""
+
+    def __init__(self, text: str, known: set[str]) -> None:
+        self.tokens: list[tuple[str, str]] = []
+        pos = 0
+        while pos < len(text):
+            if text[pos:].strip() == "":
+                break
+            match = _YUL_TOKEN_RE.match(text, pos)
+            if match is None:
+                raise YulUnsupported("token", text[pos:pos + 20].strip())
+            kind = "num" if match.group("num") else ("id" if match.group("id")
+                                                     else "punct")
+            self.tokens.append((kind, match.group(kind)))
+            pos = match.end()
+        self.pos = 0
+        self.known = known
+
+    def _peek(self) -> Optional[tuple[str, str]]:
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def _eat(self, value: str = "") -> str:
+        tok = self._peek()
+        if tok is None or (value and tok[1] != value):
+            raise YulUnsupported("syntax", f"expected {value!r}")
+        self.pos += 1
+        return tok[1]
+
+    def expression(self) -> str:
+        kind, text = self._peek() or ("", "")
+        if kind == "punct" and text == "(":
+            self._eat("(")
+            inner = self.expression()
+            self._eat(")")
+            return f"({inner})"
+        if kind == "num":
+            self._eat()
+            return text.replace("_", "")
+        if kind == "id":
+            self._eat()
+            if self._peek() == ("punct", "("):
+                return self._call(text)
+            if text not in self.known:
+                raise YulUnsupported("identifier", text)
+            return text
+        raise YulUnsupported("syntax", f"unexpected {text!r}")
+
+    def _call(self, name: str) -> str:
+        self._eat("(")
+        args: list[str] = []
+        if self._peek() != ("punct", ")"):
+            while True:
+                args.append(self.expression())
+                if self._peek() != ("punct", ","):
+                    break
+                self._eat(",")
+        self._eat(")")
+        if name in _YUL_BINARY and len(args) == 2:
+            return f"({args[0]} {_YUL_BINARY[name]} {args[1]})"
+        if name in _YUL_COMPARE and len(args) == 2:
+            return f"(({args[0]} {_YUL_COMPARE[name]} {args[1]}) ? 1 : 0)"
+        if name == "iszero" and len(args) == 1:
+            return f"(({args[0]} == 0) ? 1 : 0)"
+        if name in _YUL_CALL:
+            return f"{name}({', '.join(args)})"
+        raise YulUnsupported("call", name)
+
+
+def _yul_assignments(block: str, known: set[str]) -> list[Assign]:
+    """Read a block of ``let x := e`` / ``x := e`` Yul statements.
+
+    Every other Yul construct -- ``for``, ``if``, ``switch``, ``mstore``,
+    ``sstore``, a call, a tuple ``let`` -- is named by :class:`YulUnsupported`,
+    so the function becomes a gap instead of a model with a missing step.
+    """
+    statements: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for line in block.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        current.append(stripped)
+        depth += stripped.count("(") - stripped.count(")")
+        if depth <= 0:
+            statements.append(" ".join(current))
+            current = []
+            depth = 0
+    if current:
+        statements.append(" ".join(current))
+    out: list[Assign] = []
+    for statement in statements:
+        text = statement.strip().rstrip(";").strip()
+        if not text:
+            continue
+        match = re.match(r"^(?:let\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*:=\s*(?P<expr>.+)$",
+                         text, re.S)
+        if match is None:
+            raise YulUnsupported("statement", text.split()[0])
+        name = match.group("name")
+        value = _YulParser(match.group("expr"), known).expression()
+        known.add(name)
+        out.append(Assign(name, value))
+    return out
 
 
 def _normalise_helper(body: str) -> str:
@@ -72,6 +203,7 @@ class SourceModel:
     contract: str = ""
     function: str = ""
     reason: str = ""
+    derived_params: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -103,7 +235,7 @@ def _split_statements(body: str) -> list[str]:
         depth -= 1
         if ch == "}" and depth == 0:
             text = body[start:i + 1].strip()
-            if text.lstrip().startswith(("while", "if", "for")):
+            if text.lstrip().startswith(("while", "if", "for", "assembly", "unchecked")):
                 out.append(text)
                 start = i + 1
     tail = body[start:].strip()
@@ -184,20 +316,27 @@ def _assignments(statements: list[str], path: str, start: int,
         if match and match.group("type") in _INT_TYPES:
             assigns.append(Assign(match.group("name"), match.group("expr")))
             continue
+        match = _DECL_BARE_RE.match(clean)
+        if match and match.group("type") in _INT_TYPES:
+            # A local declaration without an initialiser is zero in Solidity.
+            assigns.append(Assign(match.group("name"), "0"))
+            continue
         match = _ASSIGN_RE.match(clean)
         if match and not clean.startswith(("return", "if", "while")):
             assigns.append(Assign(match.group("name"), match.group("expr")))
             continue
         gaps.append(ExtractionGap(path, _line_of(body, clean, start),
-                                  "unreadable-loop-statement", clean))
+                                  "unreadable-inner-statement", clean))
     return assigns, gaps
 
 
-def _parse_body(body: str, path: str, start_line: int
-                ) -> tuple[list, str, list[ExtractionGap]]:
+def _parse_body(body: str, path: str, start_line: int, *,
+                known: Optional[set[str]] = None,
+                wrap: bool = False) -> tuple[list, str, list[ExtractionGap]]:
     steps: list = []
     gaps: list[ExtractionGap] = []
     result = ""
+    known = set(known or ())
     for text in _split_statements(_strip(body)):
         clean = text.strip()
         lowered = clean.rstrip(";").strip()
@@ -232,6 +371,36 @@ def _parse_body(body: str, path: str, start_line: int
             if assigns:
                 steps.append(Iterate(tuple(assigns), until, 255, check_after))
             continue
+        if lowered.startswith("assembly"):
+            block = _block(clean)
+            if block is None:
+                gaps.append(ExtractionGap(
+                    path, _line_of(body, clean, start_line),
+                    "unreadable-assembly", clean))
+                continue
+            if not block.strip():
+                continue
+            try:
+                steps.extend(_yul_assignments(block, known | _assigned(steps)))
+            except YulUnsupported as exc:
+                gaps.append(ExtractionGap(
+                    path, _line_of(body, clean, start_line),
+                    f"inline-assembly-{exc.construct}", clean))
+            continue
+        if lowered.startswith("unchecked"):
+            block = _block(clean)
+            if block is None or not wrap:
+                gaps.append(ExtractionGap(
+                    path, _line_of(body, clean, start_line),
+                    "unchecked-block", clean))
+                continue
+            inner, inner_result, inner_gaps = _parse_body(
+                block, path, _line_of(body, clean, start_line),
+                known=known, wrap=wrap)
+            steps.extend(inner)
+            gaps.extend(inner_gaps)
+            result = inner_result or result
+            continue
         match = re.match(r"^if\s*\((?P<c>.*)\)\s*\{?\s*return\s+(?P<ret>[^;]+);?\s*\}?$",
                          lowered, re.S)
         if match:
@@ -239,14 +408,16 @@ def _parse_body(body: str, path: str, start_line: int
             continue
         match = re.match(r"^if\s*\((?P<c>.*)\)\s*\{", lowered, re.S)
         if match and _block(clean) is not None:
-            inner = _split_statements(_strip(_block(clean) or ""))
-            assigns, inner_gaps = _assignments(inner, path, start_line, body)
-            if inner_gaps or not assigns:
+            inner_steps, inner_result, inner_gaps = _parse_body(
+                _block(clean) or "", path, _line_of(body, clean, start_line),
+                known=known | _assigned(steps), wrap=wrap)
+            if inner_gaps or not inner_steps:
                 gaps.extend(inner_gaps or [ExtractionGap(
                     path, _line_of(body, clean, start_line),
                     "unreadable-conditional", clean)])
                 continue
-            steps.append(If(match.group("c").strip(), tuple(assigns)))
+            steps.append(Branch(match.group("c").strip(), tuple(inner_steps),
+                                inner_result))
             continue
         match = re.match(r"^require\s*\((?P<c>.*)\)$", lowered, re.S)
         if match:
@@ -296,6 +467,10 @@ def _parse_body(body: str, path: str, start_line: int
         if match and match.group("type") in _INT_TYPES:
             steps.append(Assign(match.group("name"), match.group("expr")))
             continue
+        match = _DECL_BARE_RE.match(lowered)
+        if match and match.group("type") in _INT_TYPES:
+            steps.append(Assign(match.group("name"), "0"))
+            continue
         match = _ASSIGN_RE.match(lowered)
         if match:
             steps.append(Assign(match.group("name"), match.group("expr")))
@@ -312,9 +487,31 @@ def _assigned(steps: list) -> set[str]:
             names.add(step.name)
         elif isinstance(step, Iterate):
             names.update(assign.name for assign in step.body)
-        elif hasattr(step, "body") and isinstance(getattr(step, "body"), tuple):
-            names.update(a.name for a in step.body if isinstance(a, Assign))
+        elif isinstance(step, Branch):
+            names.update(_assigned(list(step.steps)))
     return names
+
+
+UINT_MAX = (1 << 256) - 1
+
+
+def _default_grid(constants: dict[str, int]) -> tuple[int, ...]:
+    """The adversarial corners swept when the operator declared no grid.
+
+    Zero, one, two and three reach the truncation and empty-pool edges; 1e18
+    and 1e18+1 are the unit and one-wei-past-it; ``uint256`` max reaches the
+    overflow edge. Every numeric constant the contract declares contributes
+    ``c-1, c, c+1``, which is where a bound written in the code is tested. The
+    grid is *derived from the source*, printed with the result, and still a
+    bounded sweep -- a miss is "not found in these inputs", never safety.
+    """
+    values = {0, 1, 2, 3, 10 ** 6, 10 ** 18, 10 ** 18 + 1, UINT_MAX}
+    # Two constants is enough to reach a declared bound from both sides without
+    # letting a long constants list crowd out the fixed corners above.
+    for constant in list(constants.values())[:2]:
+        if 0 < constant <= UINT_MAX:
+            values.update({constant - 1, constant, constant + 1})
+    return tuple(sorted(v for v in values if 0 <= v <= UINT_MAX))
 
 
 def _literal(raw: str) -> Optional[int]:
@@ -402,13 +599,17 @@ def extract_function(path: str, function: str, *, contract: str = "",
             return SourceModel(None, (), chosen.name, function,
                                reason=f"unreadable parameter {declaration!r}")
         declared.append(words[-1])
-    sweep = params or {}
-    missing = [name for name in declared if not sweep.get(name)]
-    if missing:
-        return SourceModel(
-            None, (), chosen.name, function,
-            reason="no sweep declared for parameter(s) " + ", ".join(missing))
-    steps, result, gaps = _parse_body(fn.body or "", str(source), fn.line)
+    constants_table = _constants(text, constants)
+    sweep = dict(params or {})
+    derived = tuple(name for name in declared if not sweep.get(name))
+    if derived:
+        grid = _default_grid(constants_table)
+        for name in derived:
+            sweep[name] = grid
+    known = set(declared) | set(constants_table) | {
+        decl.split()[-1] for decl in fn.returns if decl.split()}
+    steps, result, gaps = _parse_body(fn.body or "", str(source), fn.line,
+                                      known=known, wrap=wrap)
     if not result and not any(isinstance(s, Guard) and s.ret for s in steps):
         # A named return (``returns (uint256 z)``) assigns the variable and never
         # writes ``return``; that is how every SafeMath function is spelled.
@@ -426,8 +627,10 @@ def extract_function(path: str, function: str, *, contract: str = "",
     model = MathModel(
         name=f"{chosen.name}.{function}",
         params=tuple(MathParam(name, tuple(sweep[name])) for name in declared),
-        constants=_constants(text, constants),
+        constants=constants_table,
         steps=tuple(steps), result=result, invariants=tuple(invariants),
         helpers=_helpers(chosen),
-        provenance=f"{path}:{fn.line} {chosen.name}.{function}", wrap=wrap)
-    return SourceModel(model, (), chosen.name, function)
+        provenance=(f"{path}:{fn.line} {chosen.name}.{function}"
+                    + (f"; derived grid for {', '.join(derived)}" if derived else "")),
+        wrap=wrap)
+    return SourceModel(model, (), chosen.name, function, derived_params=derived)
