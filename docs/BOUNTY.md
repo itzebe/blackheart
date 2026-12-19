@@ -328,3 +328,39 @@ blackheart scoreboard verify
 - The scoreboard reports what the operator records. It cannot observe a program's
   private triage: a submission nobody recorded is invisible, and the tool says so
   rather than guessing a conversion.
+
+## Learning from the outcome, not only from the search
+
+`blackheart learn bounty` closes the loop the scoreboard opens. It joins the
+external outcome ledger (`SUBMITTED` / `ACCEPTED` / `REJECTED` / `DUPLICATE` /
+`PAID`) to the finding records and derives three things a search can use
+(`blackheart/learning/bounty.py`):
+
+- a **strategy order** — strategies with paid evidence first, for
+  `PortfolioConfig.strategy_order`; it can only reorder, never drop a strategy;
+- a **class prior** — a bounded multiplier (0.5–2.0) per objective category,
+  consumed by `hypothesis._evidence_quality`, so a class a program has actually
+  paid for is investigated sooner;
+- the **provisional set** — keys whose evidence is too thin to move anything.
+
+Four rules keep it honest:
+
+1. A `SUBMITTED` event with no decision is a **denominator**, never evidence. Only
+   `ACCEPTED` / `PAID` are positive, and `PAID` outranks `ACCEPTED`.
+2. An event naming a finding that is not in the repository is `UNATTRIBUTED`:
+   reported, never counted. A number nobody can trace to a record is not a lesson.
+3. A `DUPLICATE` is crowding **at that program**, so it lowers the prior for that
+   (program, class) pair and never the class globally.
+4. Fewer than three decided outcomes moves nothing — a prior from two data points
+   is a guess with a decimal point.
+
+```bash
+blackheart learn bounty --json                  # derive, print, and write
+blackheart learn bounty --events DIR --findings DIR --write lessons.json
+```
+
+A written lesson set is read back by `learned_strategy_order` (used by the
+pipeline's truncation fallback) and by the hypothesis ranking. A missing or
+unreadable file is *no lesson*: the run proceeds with its configured order, and
+nothing is claimed about a file that was not read. Web findings carry the same
+`category` mapping as contract findings, so a web outcome teaches the same loop.

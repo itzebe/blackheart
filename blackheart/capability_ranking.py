@@ -761,7 +761,11 @@ RANKING: tuple[CapabilityRank, ...] = (
         "is unchanged beneath it: eight read-only families plus three opted-in "
         "active probes (stored XSS, BOLA, GraphQL introspection) through the "
         "central gate, `web-scan` driving ten real tools, and 60 web rules across "
-        "eight languages, each with a guarded twin.",
+        "eight languages, each with a guarded twin. Every probe request is paced "
+        "through the noise governor (`BLACKHEART_NOISE_PROFILE`), so a live probe "
+        "cannot become a load test, and a web finding carries the same objective "
+        "category as a contract finding, so a bounty outcome on a web asset "
+        "teaches `learn bounty` the same way a contract outcome does.",
         "no web finding has reached a policy-gated `PAYABLE` determination: that "
         "needs a program whose published policy covers a web asset, and the "
         "impact proof is still bounded by design -- the probes cover one "

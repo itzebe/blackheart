@@ -8685,6 +8685,40 @@ def cmd_learn(args: argparse.Namespace) -> int:
     bench = RankingBenchmark()
     engine = LearningEngine(benchmark=bench)
 
+    if args.sub == "bounty":
+        from .findings import FindingRepository
+        from .learning.bounty import learn, write_lessons
+        from .scoreboard import Scoreboard
+        from .store_paths import findings_root
+        from .assurance.portfolio import STRATEGIES
+
+        events_root = Path(args.events) if args.events else Path("research/private/scoreboard")
+        repo_root = Path(args.findings) if args.findings else Path(findings_root())
+        try:
+            events = Scoreboard(events_root).events()
+        except Exception as exc:  # noqa: BLE001 -- a ledger that cannot be read is not zero
+            print(f"learn bounty: cannot read the outcome ledger: {exc}", file=sys.stderr)
+            return 2
+        try:
+            records = FindingRepository(repo_root).all()
+        except Exception as exc:  # noqa: BLE001
+            print(f"learn bounty: cannot read the findings repository: {exc}",
+                  file=sys.stderr)
+            return 2
+        lessons = learn(events, records)
+        payload = lessons.to_dict()
+        payload["strategy_order"] = list(lessons.strategy_order(STRATEGIES))
+        if args.write or not args.json:
+            path = write_lessons(lessons, args.write or None, STRATEGIES)
+            payload["written"] = str(path)
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(lessons.render())
+            print(f"  strategy order: {' -> '.join(payload['strategy_order'])}")
+            print(f"  written: {payload['written']}")
+        return 0
+
     if args.sub == "bench":
         baseline = bench.evaluate_all(
             lambda p, m: HypothesisEngine(p, m, strategy=BASELINE_STRATEGY)
@@ -15435,6 +15469,17 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--out")
     lb.set_defaults(func=cmd_learn)
     lns.add_parser("propose", help="show the proposed improvement").set_defaults(func=cmd_learn)
+    lb = lns.add_parser(
+        "bounty",
+        help="learn from bounty outcomes: strategy order and class priors")
+    lb.add_argument("--events", default="",
+                    help="scoreboard root holding outcomes.jsonl")
+    lb.add_argument("--findings", default="",
+                    help="findings repository root")
+    lb.add_argument("--write", default="",
+                    help="write the lessons here (default $BLACKHEART_BOUNTY_LESSONS)")
+    lb.add_argument("--json", action="store_true")
+    lb.set_defaults(func=cmd_learn)
     ld = lns.add_parser("demo", help="demonstrate the full learning loop")
     ld.add_argument("--out", help="directory to write the emitted regression test")
     ld.set_defaults(func=cmd_learn)
