@@ -124,6 +124,7 @@ class PortfolioConfig:
     #: configured). A small beam with few parameter corners per operation
     #: reaches depth where the exhaustive enumeration runs out of sequences.
     directed_depth: int = 4
+    directed_time_budget: float | None = None
     directed_states: int = 60_000
     directed_beam: int = 300
     directed_param_sets: int = 8
@@ -383,6 +384,7 @@ def _execute_strategy(target: Any, cfg: PortfolioConfig,
 
             cert = certify_directed(
                 target, max_depth=cfg.directed_depth,
+                time_budget_s=cfg.directed_time_budget,
                 max_states=cfg.directed_states, beam_width=cfg.directed_beam,
                 param_sets=cfg.directed_param_sets,
             )

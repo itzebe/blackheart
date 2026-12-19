@@ -8685,9 +8685,9 @@ def cmd_learn(args: argparse.Namespace) -> int:
     bench = RankingBenchmark()
     engine = LearningEngine(benchmark=bench)
 
-    if args.sub == "bounty":
+    if args.sub in ("bounty", "loop"):
         from .findings import FindingRepository
-        from .learning.bounty import learn, write_lessons
+        from .learning.bounty import learn, loop, write_lessons
         from .scoreboard import Scoreboard
         from .store_paths import findings_root
         from .assurance.portfolio import STRATEGIES
@@ -8705,6 +8705,31 @@ def cmd_learn(args: argparse.Namespace) -> int:
             print(f"learn bounty: cannot read the findings repository: {exc}",
                   file=sys.stderr)
             return 2
+        if args.sub == "loop":
+            # Continuous by content, not by schedule: an unchanged ledger
+            # derives nothing, so a cron can run this hourly without churning
+            # the file or claiming progress that did not happen.
+            turn = loop(events, records, path=args.write or None,
+                        history=args.history or None, configured=STRATEGIES)
+            payload = {
+                "ran": turn.ran, "new_events": turn.new_events,
+                "decided": turn.decided, "changed": list(turn.changed),
+                "reason": turn.reason, "history": turn.history,
+                "strategy_order": list(turn.lessons.strategy_order(STRATEGIES)),
+                "class_prior": dict(turn.lessons.class_prior()),
+            }
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"learn loop: {'ran' if turn.ran else 'no change'} "
+                      f"({turn.new_events:+d} event(s), {turn.decided} decided)")
+                for line in turn.changed:
+                    print(f"  {line}")
+                print(f"  {turn.reason}")
+                if turn.history:
+                    print(f"  history: {turn.history}")
+            return 0
+
         lessons = learn(events, records)
         payload = lessons.to_dict()
         payload["strategy_order"] = list(lessons.strategy_order(STRATEGIES))
@@ -15480,6 +15505,19 @@ def build_parser() -> argparse.ArgumentParser:
                     help="write the lessons here (default $BLACKHEART_BOUNTY_LESSONS)")
     lb.add_argument("--json", action="store_true")
     lb.set_defaults(func=cmd_learn)
+    ll = lns.add_parser(
+        "loop",
+        help="continuous learning: re-derive only when the outcome ledger moved")
+    ll.add_argument("--events", default="",
+                    help="scoreboard root holding outcomes.jsonl")
+    ll.add_argument("--findings", default="",
+                    help="findings repository root")
+    ll.add_argument("--write", default="",
+                    help="lessons file (default $BLACKHEART_BOUNTY_LESSONS)")
+    ll.add_argument("--history", default="",
+                    help="hash-chained history log (default beside the lessons)")
+    ll.add_argument("--json", action="store_true")
+    ll.set_defaults(func=cmd_learn)
     ld = lns.add_parser("demo", help="demonstrate the full learning loop")
     ld.add_argument("--out", help="directory to write the emitted regression test")
     ld.set_defaults(func=cmd_learn)

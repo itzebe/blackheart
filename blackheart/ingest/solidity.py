@@ -377,6 +377,14 @@ def _scan_functions(
         returns_match = re.search(r"\breturns\s*\(([^)]*)\)", header)
         returns = _split_params(returns_match.group(1)) if returns_match else ()
         visibility, mutability, modifiers, modifier_calls = _parse_header(header)
+        if (mutability == "nonpayable" and legacy_constructor
+                and name in ("fallback", "receive")):
+            # A pre-0.5 fallback accepts ether whether or not ``payable`` is
+            # written: the keyword only became meaningful in 0.5. The DAO's
+            # ``function ()`` is exactly this, and calling it non-payable left
+            # the contract unfundable -- no ether in, no payout out, and the 2016
+            # reentrancy unreachable for a reason unrelated to the code.
+            mutability = "payable"
         body = "" if declaration_only else stripped[brace + 1:_match_brace(stripped, brace)]
         yield FunctionSurface(
             contract=contract,
