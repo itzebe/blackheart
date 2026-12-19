@@ -23,6 +23,7 @@ lead: it is a selection, and the pipeline still has to model and certify.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -36,6 +37,20 @@ NO_MATCH = "NO_MATCH"
 NO_DISPATCH = "NO_DISPATCH"
 NO_SOURCE = "NO_SOURCE"
 BLOCKED = "BLOCKED"
+
+#: Solidity's aliases for the canonical ABI types. ``deposit(uint)`` hashes as
+#: ``deposit(uint256)`` -- the selector the compiler dispatches -- so a
+#: signature read from source is canonicalised before it is hashed. Without
+#: this, a contract declaring ``uint`` (the common spelling) could never match
+#: its own dispatch table.
+_ALIASES = {"uint": "uint256", "int": "int256", "byte": "bytes1"}
+_ALIAS_RE = re.compile(r"(?<![\w$.])(uint|int|byte)(?![\w$])")
+
+
+def canonical_signature(signature: str) -> str:
+    """A source signature as the ABI hashes it."""
+    return _ALIAS_RE.sub(lambda m: _ALIASES[m.group(1)], signature)
+
 
 #: Visibilities that put a function in the dispatch table. An internal or
 #: private function has no selector, so counting one would overstate coverage.
@@ -52,8 +67,40 @@ def contract_selectors(surface: ContractSurface) -> tuple[str, ...]:
             continue
         if not fn.signature:
             continue
-        out.add(selector_from_signature(fn.signature))
+        out.add(selector_from_signature(canonical_signature(fn.signature)))
     return tuple(sorted(out))
+
+
+_MAPPING_KEY_RE = re.compile(r"mapping\s*\(\s*([^=)]+?)\s*=>")
+
+
+def getter_selectors(surface: ContractSurface) -> dict[str, str]:
+    """The selectors a public state variable's generated getter dispatches.
+
+    ``uint public total`` and ``mapping(address => uint) public balanceOf`` are
+    in the dispatch table exactly as a function is, but they are not functions
+    in the recovered surface. Ignoring them made the selection miss on nearly
+    every real contract -- the table held the getters and no candidate could
+    declare them -- so a dispatched selector is explained by a state variable's
+    getter when its name and arity are that variable's. A public struct's getter
+    returns its members as a tuple and takes no key; a mapping's takes its key;
+    an array's takes an index.
+    """
+    out: dict[str, str] = {}
+    for name, typ in surface.state_types:
+        typ = typ.strip()
+        signature = ""
+        if typ.startswith("mapping"):
+            key = _MAPPING_KEY_RE.match(typ)
+            if key:
+                signature = f"{name}({canonical_signature(key.group(1).strip())})"
+        elif typ.endswith("]"):
+            signature = f"{name}(uint256)"
+        elif typ:
+            signature = f"{name}()"
+        if signature:
+            out[selector_from_signature(signature)] = name
+    return out
 
 
 @dataclass
@@ -65,6 +112,8 @@ class Candidate:
     matched: tuple[str, ...] = ()
     missing: tuple[str, ...] = ()
     extra: tuple[str, ...] = ()
+    #: Dispatched selectors explained by a public state variable's getter.
+    getters: tuple[str, ...] = ()
     coverage: float = 0.0
     precision: float = 0.0
 
@@ -77,6 +126,7 @@ class Candidate:
             "contract": self.contract, "path": self.path, "line": self.line,
             "selectors": len(self.selectors), "matched": len(self.matched),
             "missing": list(self.missing), "extra": list(self.extra),
+            "getters": list(self.getters),
             "coverage": round(self.coverage, 4),
             "precision": round(self.precision, 4),
         }
@@ -141,6 +191,23 @@ def _as_code(runtime_code: str | bytes) -> bytes:
         return b""
 
 
+def with_inherited(surfaces):
+    """Each candidate as the deployed contract dispatches it: bases included.
+
+    A child's own declarations are not its dispatch table -- every inherited
+    public function is dispatched too. Scoring a child on its declared functions
+    alone under-counts it against its base, which is exactly the wrong answer
+    (the base is not deployed). The merge is the synthesiser's own
+    ``_resolve_inheritance``, so the selectors scored are the ones the model
+    will execute.
+    """
+    from .ingest.solidity import tree_registry
+    from .ingest.synthesize import _resolve_inheritance
+
+    registry = tree_registry(surfaces)
+    return tuple(_resolve_inheritance(s, registry) for s in surfaces)
+
+
 def rank_candidates(
     surfaces: tuple[ContractSurface, ...] | list[ContractSurface],
     deployed: set[str],
@@ -149,13 +216,16 @@ def rank_candidates(
     out: list[Candidate] = []
     for surface in surfaces:
         selectors = contract_selectors(surface)
-        if not selectors:
+        getters = getter_selectors(surface)
+        if not selectors and not getters:
             continue
-        declared = set(selectors)
+        declared = set(selectors) | set(getters)
         matched = sorted(deployed & declared)
         cand = Candidate(
             contract=surface.name, path=surface.path, line=surface.line,
             selectors=selectors, matched=tuple(matched),
+            getters=tuple(sorted(getters[s] for s in matched
+                                 if s in getters and s not in set(selectors))),
             missing=tuple(sorted(deployed - declared)),
             extra=tuple(sorted(declared - deployed)),
             coverage=len(matched) / len(deployed) if deployed else 0.0,
@@ -181,6 +251,7 @@ def select_contract(
             return Selection(BLOCKED, reason=f"no such source tree: {source}",
                              chain=chain, address=address)
         surfaces = ingest(source).contracts
+    surfaces = with_inherited(surfaces)
     root = str(source)
     if not surfaces:
         return Selection(NO_SOURCE, reason="the tree declares no contract",
@@ -229,8 +300,10 @@ def select_contract(
         MATCH, chosen=best.contract, chain=chain, address=address,
         deployed=tuple(sorted(deployed)), candidates=ranked, source_root=root,
         implementation=implementation,
-        reason=(f"{best.contract!r} declares all {len(deployed)} dispatched "
-                f"selectors ({len(best.extra)} undeployed extra)"))
+        reason=(f"{best.contract!r} covers all {len(deployed)} dispatched "
+                f"selectors ({len(best.extra)} undeployed extra"
+                + (f"; {len(best.getters)} explained by a public getter: "
+                   + ", ".join(best.getters) if best.getters else "") + ")"))
 
 
 def select_from_deployment(
