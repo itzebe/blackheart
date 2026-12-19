@@ -31,7 +31,7 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 | 10 | `autonomy` — One command to a determination | 4 BOUND | 5 | 0 | 0 |
 | 11 | `language-breadth` — Depth outside Solidity | 2 MODELLED | 3 | 0 | 0 |
 | 12 | `state-machine-search` — Search the model for a witness | 4 BOUND | 5 | 0 | 0 |
-| 13 | `web-depth` — Web application probing, scanning and finding records | 3 EXECUTED | 4 | 0 | 0 |
+| 13 | `web-depth` — Web application probing, scanning and finding records | 4 BOUND | 5 | 0 | 0 |
 | 14 | `evidence-triage` — Evidence, findings and the triage gate | 5 PAYABLE | 5 | 0 | 0 |
 | 15 | `policy-gate` — Eligibility from the program's own policy | 5 PAYABLE | 5 | 0 | 0 |
 
@@ -142,11 +142,11 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 
 ### 13. `web-depth` — Web application probing, scanning and finding records
 
-- **Now**: level 3 (EXECUTED), target 4 (BOUND).
-- **Evidence**: The executed rung (3) is measured on an authorized live-shaped target: `web-probe` runs eight read-only families plus three opted-in active probes (stored XSS, BOLA, GraphQL introspection) through the central gate, records each observation as evidence and, with `--record`, writes a findings-repository record carrying a web service truth record (URL, method, status, response hash, evidence id). `web-scan` crawls an origin and drives ten real tools (httpx, nuclei, dalfox, katana, wafw00f, arjun, ffuf, gobuster, sqlmap, gitleaks), parsing each tool's own output. The scanner carries 60 web rules across eight languages including a template pack, each with a guarded twin.
-- **What is lacking**: The bound rung (4) is not measured: no web finding has been independently reproduced by a distinct engine or reviewer against a control, so a web record is a lead with evidence, not a bound reproduction. The read-only probes cover one parameter per URL; a multi-step flow, an authenticated crawl and a browser-level exploit are outside the model. Six registered live tools remain undriven.
-- **Next**: reproduce one web finding with a second engine (a browser or a raw request harness) and a guarded control, then carry it to `bounty gate`.
-- **Acceptance**: a web finding carries a service truth record, reaches the findings repository and the bounty gate, and a lead without evidence is refused (`tests/test_web_probe.py`, `tests/test_web_active.py`, `tests/test_web_record.py`, `tests/test_web_scan.py`, `docs/WEB.md`)
+- **Now**: level 4 (BOUND), target 5 (PAYABLE).
+- **Evidence**: The bound rung (4) is measured on a vulnerable/guarded pair: `web-probe --reproduce --control URL` re-issues the *same* request through a second HTTP implementation (`http.client`, or `curl` in its own process), re-derives the signal from the new raw exchange (never from the probe's own boolean), and requires the control origin not to show it -- `REPRODUCED` when it does and the control does not, `CONTROL_ALSO_VULNERABLE` when both fire, `NOT_REPRODUCED`, `UNCONTROLLED` without a control, `BLOCKED` before any request when the gate refuses. The record carries the reproduction in its web service truth record and sets `execution_result=REPRODUCED`; `confirm()` is still refused, so a reproduction is not a confirmation. Two HTTP clients are one semantics family (`http-client`), so their agreement is never called independent: `--engine chromium` observes the *rendered DOM* (`browser-dom`), which is the distinct family, and a page whose payload the browser parses into an element is `VERIFIED` while an escaped page is `NOT_REPRODUCED` -- measured on the fixture pair. The executed rung is unchanged beneath it: eight read-only families plus three opted-in active probes (stored XSS, BOLA, GraphQL introspection) through the central gate, `web-scan` driving ten real tools, and 60 web rules across eight languages, each with a guarded twin.
+- **What is lacking**: no web finding has reached a policy-gated `PAYABLE` determination: that needs a program whose published policy covers a web asset, and the impact proof is still bounded by design -- the probes cover one parameter per URL, a multi-step authenticated flow and a state-changing verification are outside the model, so a reproduced XSS is a real reflection and a real DOM element, not yet a stolen session. Six registered live tools remain undriven, and the browser engine is optional: without a chromium binary the honest ceiling is `REPRODUCED`.
+- **Next**: carry one reproduced web lead to `bounty gate` under a real program whose policy covers the asset, and drive the six remaining tools so a `web-scan` lead enters the same reproduction path as a probe lead.
+- **Acceptance**: a web lead is reproduced through a second implementation against a control that stays clean, the record carries the reproduction, and a browser run is the only path recorded as a distinct family (`tests/test_web_probe.py`, `tests/test_web_active.py`, `tests/test_web_record.py`, `tests/test_web_scan.py`, `tests/test_web_repro.py`, `docs/WEB.md`)
 
 ### 14. `evidence-triage` — Evidence, findings and the triage gate
 
@@ -176,5 +176,5 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 10. `autonomy` to level 5: nothing to build here until the rows above move: the remaining human inputs are the control and the reviewer credential.
 11. `language-breadth` to level 3: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
 12. `state-machine-search` to level 5: keep it bound to the model; do not raise the search budget to compensate for a model gap.
-13. `web-depth` to level 4: reproduce one web finding with a second engine (a browser or a raw request harness) and a guarded control, then carry it to `bounty gate`.
+13. `web-depth` to level 5: carry one reproduced web lead to `bounty gate` under a real program whose policy covers the asset, and drive the six remaining tools so a `web-scan` lead enters the same reproduction path as a probe lead.
 

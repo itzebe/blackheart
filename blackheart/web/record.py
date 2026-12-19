@@ -29,6 +29,7 @@ from ..findings import FindingRecord, FindingVerdict, FindingRepository
 from ..ingest.truth import WEB_SERVICE_VERIFIED
 from ..models import utcnow
 from .probe import WebProbeResult
+from .repro import WebReproduction
 from .triage import WebTriage, triage_web
 
 #: Re-exported so a caller reads the status from the web layer.
@@ -59,6 +60,7 @@ def web_service_truth(
     body: Optional[bytes] = None,
     observed_at: str = "",
     authorization: str = "",
+    reproduction: Optional[dict] = None,
 ) -> dict:
     """The web analogue of a deployment-truth record.
 
@@ -78,6 +80,8 @@ def web_service_truth(
         "observed_at": observed_at or utcnow(),
         "evidence_id": evidence_id,
         "authorization": authorization,
+        #: The second implementation's re-run and its control, when one was made.
+        "reproduction": dict(reproduction or {}),
     }
 
 
@@ -107,6 +111,7 @@ def finding_from_web_result(
     body: Optional[bytes] = None,
     evidence: Optional[dict] = None,
     repro_command: str = "",
+    reproduction: Optional["WebReproduction"] = None,
 ) -> WebRecordResult:
     """Build a finding record from one probe result, or explain why not."""
     if not result.finding:
@@ -121,7 +126,9 @@ def finding_from_web_result(
     truth = web_service_truth(
         result.url, evidence_id, status=result.status,
         body=result.body if body is None else body,
-        authorization=authorization)
+        authorization=authorization,
+        reproduction=reproduction.to_dict() if reproduction else None)
+    bound = bool(reproduction and reproduction.bound)
     digest = hashlib.sha256(
         f"{target}|{result.kind}|{result.url}|{param}".encode()).hexdigest()[:16]
     record = FindingRecord(
@@ -158,14 +165,22 @@ def finding_from_web_result(
         repro_commands=[repro_command] if repro_command else [],
         expected_behavior="the service rejects or neutralises the input",
         observed_behavior=result.detail,
-        execution_result="OBSERVED",
+        execution_result="REPRODUCED" if bound else "OBSERVED",
         evidence_ids=[evidence_id] if evidence_id else [],
         logs=[result.evidence] if result.evidence else [],
         before_after=result.evidence,
+        verification_result=reproduction.verdict if reproduction else "",
         verification_methodology=(
+            f"re-ran the same request through {reproduction.engine} "
+            f"({reproduction.family}) and required a control origin not to show "
+            "the signal"
+            if reproduction and reproduction.bound else
             "read-only differential probe; a lead until an independent reviewer "
             "reproduces it"),
         remaining_uncertainty=(
+            "reproduced against a control origin; an independent reviewer is "
+            "still required for confirmation"
+            if bound and status != FindingVerdict.INFORMATIONAL.value else
             "the victim path is unproven; this is a mechanism observation"
             if status == FindingVerdict.INFORMATIONAL.value else
             "an independent reproduction is still required for confirmation"),
@@ -194,6 +209,7 @@ def record_web_results(
     bodies: Optional[dict[int, bytes]] = None,
     evidence: Optional[dict] = None,
     repro_command: str = "",
+    reproductions: Optional[dict[int, "WebReproduction"]] = None,
 ) -> list[WebRecordResult]:
     """Record every probe that observed something; return one result per probe.
 
@@ -203,6 +219,7 @@ def record_web_results(
     without evidence can never be confirmed and would only look like one.
     """
     bodies = bodies or {}
+    reproductions = reproductions or {}
     out: list[WebRecordResult] = []
     for result in results:
         evidence_id = evidence_ids.get(id(result), "")
@@ -220,7 +237,8 @@ def record_web_results(
             result, target=target, evidence_id=evidence_id,
             authorization=authorization, victim_path=victim_path, param=param,
             body=bodies.get(id(result)), evidence=evidence,
-            repro_command=repro_command)
+            repro_command=repro_command,
+            reproduction=reproductions.get(id(result)))
         if outcome.record is not None:
             repo.add(outcome.record)
         out.append(outcome)
