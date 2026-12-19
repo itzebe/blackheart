@@ -3328,7 +3328,7 @@
       "slug": "belugas",
       "name": "Belugas Protocol",
       "group": "C",
-      "program_status": "UNVERIFIED",
+      "program_status": "NO_PUBLIC_PROGRAM_FOUND",
       "platforms": [
         "direct"
       ],
@@ -3342,12 +3342,15 @@
         "nigeria_eligible": "unknown",
         "kyc_required": "unknown",
         "notes": [
+          "Discovery 2026-12-19 found no public program, repository or deployment: the .io registry returns no registration record for belugas.io (so security@belugas.io cannot receive mail), belugas.xyz is a domain-for-sale page, the GitHub org `belugas-protocol` exists but has 0 public repos, no Sei token named beluga is in CoinGecko (20,737 coins), DexScreener, GeckoTerminal or Astroport's Sei list, no DefiLlama entry and no HackerOne/Bugcrowd program matches.",
+          "Seiscan, the chain's explorer, answers 'did not match any records' for beluga, belugas, 'Beluga Protocol' and belugaslabs, so no verified Sei contract carries the name.",
           "Direct disclosure: the operator supplied security@belugas.io as the submission channel. No program page, scope text, severity table or reward terms could be verified on 2026-12-19 (belugas.io has no DNS record, belugas.xyz is a domain-for-sale placeholder, no GitHub repository matches a Sei lending protocol, no DefiLlama entry).",
           "Scope as briefed by the operator: Sei mainnet contracts of a lending and asset-management protocol; liquidation, accounting, collateral and fund-freezing vulnerabilities.",
           "Operator participation gate is closed by default: monitoring and read-only source review only until an AuthorizationRecord names the authorizer and the in-scope assets."
         ]
       },
       "restrictions": [
+        "The supplied submission address cannot work: belugas.io has no registration record, no NS, no A and no MX. Any report must go to a live address the team confirms.",
         "No published policy to verify, so `blackheart bounty gate` returns BLOCKED - OFFICIAL BOUNTY POLICY NOT VERIFIED until one is retrieved or the team states the terms in writing.",
         "No public source repository and no contract address: the source pipeline, the deployment binding and the fork PoC cannot start.",
         "Read-only until an AuthorizationRecord exists; nothing here is an authorization to test a live asset."
@@ -3360,7 +3363,7 @@
         "fund-freezing"
       ],
       "value_class": "medium",
-      "notes": "Sei mainnet is EVM (chain id 1329). Discovery 2026-12-19 found no public presence. The next step is the operator's: name the deployed addresses (or the repository), or an email thread with the team that states scope and reward terms. Until then this record only makes the watchtower notice a policy page, repository or deployment appearing."
+      "notes": "Sei mainnet is EVM (chain id 1329, verified over RPC). The only public Beluga protocol is beluga.fi (github.com/belugaprotocol, last commit 2021-08-05) on BSC/Fantom/Polygon/Harmony; its own README calls the contracts outdated and not for production, and it has no lending, liquidation or collateral code. It is not this target. A private Sei deployment may exist unverified: it then has no public name, so only an address from the operator can start the work (reverse + evm-fuzz + fork)."
     }
   ]
 }
