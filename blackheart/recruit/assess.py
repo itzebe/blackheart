@@ -73,13 +73,19 @@ _SOURCE_CUES = re.compile(
     r"\b(?:source|code|repository|repo|github|static|contract code|codebase)\b",
     re.IGNORECASE)
 
-#: A scope entry that names something workable: a URL, an address, a hostname or
-#: an ``owner/name`` repository. Page furniture ("Added on", a date, a heading)
-#: fails this, which is how an unparseable scope section is detected instead of
-#: being read as a list of assets.
+#: A scope entry that names something workable: a URL, an address, a hostname
+#: (including a wildcard or a path: ``*.cleanshot.cloud/*``) or an ``owner/name``
+#: repository. Page furniture ("Added on", a date, a heading) fails this, which
+#: is how an unparseable scope section is detected instead of being read as a
+#: list of assets.
 _ASSET_LIKE = re.compile(
-    r"^(?:https?://\S+|0x[0-9a-fA-F]{40}|[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
+    r"^(?:https?://\S+|0x[0-9a-fA-F]{40}|"
+    r"(?:\*\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?:/\S*)?|"
     r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$")
+
+#: A scope line often names two assets in one sentence ("app.x.com and
+#: api.x.com"). Splitting is only safe when every part is itself asset-like.
+_ASSET_SPLIT = re.compile(r"\s+and\s+|,\s*", re.IGNORECASE)
 
 
 def asset_like(entry: str) -> bool:
@@ -132,8 +138,20 @@ class PolicyFacts:
 
     @property
     def scope_assets(self) -> list[str]:
-        """Scope entries that name a URL, address, host or repository."""
-        return [entry for entry in self.scope if asset_like(entry)]
+        """Scope entries that name a URL, address, host or repository.
+
+        A line that names two assets ("app.x.com and api.x.com") is split when
+        every part stands on its own; a prose line ("the Slack and Teams apps")
+        is not, because neither half is an asset.
+        """
+        out: list[str] = []
+        for entry in self.scope:
+            parts = [p.strip() for p in _ASSET_SPLIT.split(entry) if p.strip()]
+            if len(parts) > 1 and all(asset_like(p) for p in parts):
+                out.extend(parts)
+            elif asset_like(entry):
+                out.append(entry.strip())
+        return out
 
     @property
     def scope_parse(self) -> str:
@@ -307,9 +325,23 @@ def assess(candidate: Any, facts: PolicyFacts) -> RecruitDecision:
             f"is unaffected ({facts.automation_evidence})")
     if not candidate.repos:
         decision.status = "NO_SOURCE"
-        decision.reasons.append(
-            "the scope names no source repository; deployment-only analysis is not "
-            "automated, so there is nothing to read")
+        if facts.scope_assets:
+            decision.reasons.append(
+                "the scope names no source repository; it names live assets "
+                f"({', '.join(facts.scope_assets[:4])}), so the web surface is the "
+                "target: `blackheart engage target add --address URL` then "
+                "`blackheart web-probe` under an authorization record")
+        elif facts.scope:
+            decision.reasons.append(
+                "the scope names no source repository and no machine-readable "
+                f"asset; it is published in prose ({len(facts.scope)} entr"
+                f"{'y' if len(facts.scope) == 1 else 'ies'}), so the operator must "
+                "name the URL it describes before `blackheart engage target add "
+                "--address URL` and `blackheart web-probe` can run")
+        else:
+            decision.reasons.append(
+                "the scope names no source repository and no live asset; there is "
+                "nothing to read")
         return decision
     decision.status = "READY"
     decision.permission = "READ_ONLY_SOURCE_REVIEW"
