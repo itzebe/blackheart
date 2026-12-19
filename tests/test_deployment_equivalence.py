@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from typing import Any
+
 import pytest
 
 from blackheart.findings import FindingRecord
@@ -210,9 +212,8 @@ def _solc_present() -> bool:
     return resolve_tool("solc") is not None
 
 
-def _compiled_runtime() -> tuple[dict[str, str], bytes]:
+def _compiled_runtime() -> tuple[dict[str, str], bytes, Any]:
     from blackheart.ingest.compile import compile_project
-    from blackheart.toolchain.enforce import self_test_record
 
     outcome = compile_project(FIXTURE, compatibility=self_test_record(),
                               target_component="*", repository="blackheart")
@@ -221,7 +222,7 @@ def _compiled_runtime() -> tuple[dict[str, str], bytes]:
     runtime = bytes.fromhex(raw[2:] if raw.startswith(("0x", "0X")) else raw)
     files = {path.name: path.read_text(encoding="utf-8")
              for path in sorted(FIXTURE.glob("*.sol"))}
-    return files, runtime
+    return files, runtime, outcome
 
 
 def _retag_metadata(code: bytes) -> bytes:
@@ -239,8 +240,11 @@ def test_a_local_tree_binds_and_is_equivalent_end_to_end():
     """B4: the bind path produces both the binding and the equivalence evidence."""
     from blackheart.ingest.truth import truth_from_local_source, validate_deployment_truth
 
-    files, runtime = _compiled_runtime()
-    truth = truth_from_local_source(ADDRESS, 1, files, runtime)
+    files, runtime, compiled = _compiled_runtime()
+    # Reproduce with the binary that built the runtime: the family name
+    # re-resolves to whichever solc is installed and shifts every offset.
+    truth = truth_from_local_source(ADDRESS, 1, files, runtime,
+                                    compiler=compiled.compiler_path)
     payload = truth.to_dict()
     assert payload["source_bound"] is True
     # The two compiles differ only in the source paths recorded in the CBOR
@@ -259,8 +263,9 @@ def test_a_metadata_only_match_is_bound_but_not_equivalent():
     """The code is the code, but a trailer difference is not an equivalence proof."""
     from blackheart.ingest.truth import truth_from_local_source, validate_deployment_truth
 
-    files, runtime = _compiled_runtime()
-    truth = truth_from_local_source(ADDRESS, 1, files, _retag_metadata(runtime))
+    files, runtime, compiled = _compiled_runtime()
+    truth = truth_from_local_source(ADDRESS, 1, files, _retag_metadata(runtime),
+                                    compiler=compiled.compiler_path)
     payload = truth.to_dict()
     assert payload["source_bound"] is True, "the stripped runtimes are identical"
     assert payload["runtime_binding"]["status"] == "METADATA_ONLY"
@@ -278,8 +283,9 @@ def test_a_source_that_does_not_match_the_runtime_is_not_bound():
     """A different contract's runtime is a mismatch, never a binding."""
     from blackheart.ingest.truth import truth_from_local_source, validate_deployment_truth
 
-    files, runtime = _compiled_runtime()
-    truth = truth_from_local_source(ADDRESS, 1, files, runtime[:-8] + b"\xff" * 8)
+    files, runtime, compiled = _compiled_runtime()
+    truth = truth_from_local_source(ADDRESS, 1, files, runtime[:-8] + b"\xff" * 8,
+                                    compiler=compiled.compiler_path)
     payload = truth.to_dict()
     assert payload["source_bound"] is False
     assert payload["equivalence"]["status"] == "BYTECODE_MISMATCH"

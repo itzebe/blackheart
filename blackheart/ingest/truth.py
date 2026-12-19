@@ -456,8 +456,14 @@ def truth_from_local_source(
     recompile: Any = None,
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
+    compiler: str = "",
 ) -> DeploymentTruth:
     """Bind an operator's local tree to a runtime the caller already holds.
+
+    ``compiler`` names the binary the runtime was built with (a path from
+    :attr:`blackheart.ingest.compile.CompileOutcome.compiler_path`). Passing the
+    family name re-resolves to whichever release is installed, and two solc
+    releases do not produce the same bytes for the same source.
 
     The source pipeline's counterpart of :func:`deployment_truth`: the operator
     names a deployed address, the tree is not an explorer bundle, and the
@@ -487,7 +493,8 @@ def truth_from_local_source(
         equivalence = None
     else:
         binding, equivalence = _binding_and_equivalence(
-            files, runtime, include_paths=include_paths, remappings=remappings)
+            files, runtime, compiler=compiler, include_paths=include_paths,
+            remappings=remappings)
     return truth_for_deployment(
         deployed, attestation=att, runtime_binding=binding,
         equivalence=equivalence, source_origin="local-source")

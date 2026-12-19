@@ -143,7 +143,17 @@ def dispatches_by_selector(code: bytes) -> bool:
 
 
 def _choose_artifact(artifacts: dict[str, Any], deployed: bytes):
+    """The artifact the deployment could be, or the closest one and a named gap.
+
+    A tree compiles many contracts, and only one of them is deployed. Comparing
+    the runtime against the *largest* artifact compares it against a different
+    contract and reports a byte offset in code the deployment never had
+    (measured: a 1,575-byte bank against a 2,846-byte token). When nothing
+    binds, the closest candidate by size is the honest one to show, and the
+    caller is told which contract it was.
+    """
     best = None
+    best_gap = None
     for artifact in artifacts.values():
         raw = artifact.runtime_bytecode or artifact.bytecode
         text = raw[2:] if str(raw).startswith(("0x", "0X")) else str(raw)
@@ -153,8 +163,9 @@ def _choose_artifact(artifacts: dict[str, Any], deployed: bytes):
             continue
         if bind_runtime(code, deployed).bound:
             return artifact, code
-        if best is None or len(code) > len(best[1]):
-            best = (artifact, code)
+        gap = abs(len(code) - len(deployed))
+        if best_gap is None or gap < best_gap:
+            best, best_gap = (artifact, code), gap
     return best if best is not None else (None, b"")
 
 
