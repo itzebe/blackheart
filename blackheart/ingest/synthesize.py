@@ -560,6 +560,26 @@ def _power_value(base: int, exponent: int, wrap: Optional[bool],
     return base ** exponent
 
 
+def _zeroed_array_element(node: tuple, state: dict, actor: str,
+                          params: dict, ctx: dict) -> bool:
+    """Whether ``node`` is an in-bounds element of an array that carries a length.
+
+    An array the model grew with ``length++``/``push()`` holds its ``length``; a
+    mapping never does. An index at or past the length is Solidity's
+    out-of-bounds revert, which the model must not turn into a zero read.
+    """
+    container = _eval(node[1], state, actor, params, ctx)
+    if not isinstance(container, dict) or "length" not in container:
+        return False
+    key = _eval(node[2], state, actor, params, ctx)
+    if not isinstance(key, int) or isinstance(key, bool):
+        return False
+    length = container.get("length")
+    if not isinstance(length, int) or not 0 <= key < length:
+        return False
+    return key not in container
+
+
 def _eval(node: tuple, state: dict, actor: str, params: dict,
           ctx: Optional[dict] = None) -> Any:
     ctx = ctx or {}
@@ -769,6 +789,13 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                     raise ValueError(f"unknown identifier {name!r}")
         else:
             base = _eval(base_node, state, actor, params, ctx)
+        if (not isinstance(base, dict) and base_node[0] == "index"
+                and _zeroed_array_element(base_node, state, actor, params, ctx)):
+            # A storage array grows with ``length++``/``push()`` and every new
+            # element starts zeroed, so a field of an element the model never
+            # wrote is 0. Refusing the read made the DAO's ``splitDAO`` revert
+            # at ``p.splitData[0].newDAO`` before its payout could run.
+            return 0
         if isinstance(base, dict):
             if field in base:
                 return base[field]
@@ -7060,6 +7087,24 @@ class SynthesizedTarget(Target, PureState):
                # The frame's bindings, so a call handler can resolve a receiver
                # that is a parameter (`_pay(address to)` calls `to`).
                "params": params}
+        #: One ``if`` is one decision. The parser stamps the same condition
+        #: object on every statement of the block it guards, so the condition's
+        #: identity is the block's, and evaluating it once per block is what
+        #: Solidity does. Re-reading it per statement dropped the rest of a block
+        #: whose own first write falsified its guard: the DAO's ``splitDAO``
+        #: writes ``splitData[0].newDAO`` and then skipped
+        #: ``splitBalance``/``rewardToken``/``totalSupply``, leaving the split's
+        #: divisor at zero and the operation dead.
+        branch_conditions: dict[int, bool] = {}
+
+        def branch_passes(item: Any) -> Optional[bool]:
+            if item.condition is None:
+                return None
+            key = id(item.condition)
+            if key not in branch_conditions:
+                branch_conditions[key] = bool(
+                    _eval(item.condition, state, actor, params, ctx))
+            return branch_conditions[key]
         try:
             # A deployment input is a fact about the deployment, not about the
             # call, so the first operation that carries one fixes it in the state
@@ -7123,8 +7168,7 @@ class SynthesizedTarget(Target, PureState):
                     # any other conditional call stays an over-approximation
                     # (its effect is explored whether or not the branch runs).
                     try:
-                        passed = bool(_eval(item.condition, candidate, actor,
-                                            params, ctx))
+                        passed = branch_passes(item)
                     except (ValueError, TypeError, KeyError, ZeroDivisionError):
                         return fail()
                     self._record_branch(model.name, index, passed)
@@ -7142,8 +7186,7 @@ class SynthesizedTarget(Target, PureState):
                     # state changes (a loop body's ``if (i < n)`` credit landed
                     # even when the guard was false).
                     try:
-                        passed = bool(_eval(item.condition, candidate, actor,
-                                            params, ctx))
+                        passed = branch_passes(item)
                     except (ValueError, TypeError, KeyError, ZeroDivisionError):
                         return fail()
                     self._record_branch(model.name, index, passed)
@@ -7250,8 +7293,7 @@ class SynthesizedTarget(Target, PureState):
                     continue
                 try:
                     if item.condition is not None:
-                        passed = bool(_eval(item.condition, candidate, actor,
-                                            params, ctx))
+                        passed = branch_passes(item)
                         self._record_branch(model.name, index, passed)
                         if not passed:
                             continue

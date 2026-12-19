@@ -596,3 +596,38 @@ start. Seeding a constructor's state is the named next step.
 The precision rule is pinned by a negative: `LiteralPayeeBank`, whose `payee` is
 a fixed address, gets no `__reenter__` and no `actor-callback` edge. Acceptance
 bar: `tests/test_recipient_callback.py`.
+
+## Re-measured (2026-12-18, the split's own element)
+
+`python3 -m blackheart benchmark run --only dao-2016-reentrancy --json`:
+**`BUDGET_EXHAUSTED`** (60.7 s, `INCOMPLETE`), and the reason is now purely the
+search: "sequence budget 200000 reached at depth 4". Two model defects that the
+case exposed are closed, and neither was a budget.
+
+**A grown element is a zeroed struct.** `proposals[id].splitData.length++`
+appends an element, and `splitDAO` then reads `p.splitData[0].newDAO`. The model
+held the array as `{"length": 1}` with no element, so the *read* refused the
+operation and `splitDAO` -- 27 of 27 statements modelled -- reverted at the first
+statement that touched the split's data. An element of an array that carries a
+length and was never written now reads as a zeroed struct (`_zeroed_array_element`);
+an index at or past the length stays Solidity's out-of-bounds revert, because
+turning that into a zero read would invent a value.
+
+**One `if` is one decision.** The parser stamps a block's condition on every
+statement of the body, and the executor re-read it per statement. So a block
+whose own first write falsified its guard dropped the rest of itself: the DAO
+wrote `splitData[0].newDAO`, after which `newDAO == 0` was false and
+`splitBalance`/`rewardToken`/`totalSupply` were silently skipped -- the split's
+divisor stayed at zero and the operation died at its first division. The
+condition is now evaluated once per block (the condition object is the block's
+identity) and reused by every statement of it, which is what Solidity does.
+
+Measured directly on the DAO: `splitDAO` **completes**, with the split's
+`newDAO`, `total` and `balance` written and `proposalPassed` set -- the exact
+state the 2016 exploit then re-enters. The benchmark case still misses, and the
+honest reason is the alphabet: 200,000 sequences truncate at depth 4, and
+2,000,000 sequences at depth 5 (600 s) truncate too, with no witness. The case
+is a **search** negative now, not a model gap, and it says so instead of
+claiming a clean target. Acceptance bar:
+`tests/test_struct_array_state_element.py` (both rules; two of its three tests
+fail without the change).

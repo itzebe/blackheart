@@ -605,9 +605,27 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   constructor was invisible to the model. Measured: the DAO's `createTokenProxy`,
   `newProposal` and `vote` complete and `splitDAO` reaches its sanity guard; the
   benchmark is unchanged at 8 of 11 vulnerable cases, 4 of 4 controls clean, 0
-  false positives, because `splitDAO`'s `p.splitData[0].newDAO = createNewDAO(...)`
-  writes a struct-array element the model holds as `{length: 1}` and cannot
-  materialise (the next rule). Acceptance bar: `tests/test_constructor_state.py`.
+  false positives. Acceptance bar: `tests/test_constructor_state.py`.
+- **A grown array element is a zeroed struct, and one `if` is one decision.**
+  Two silent wrong models, both exposed by the DAO's `splitDAO`.
+  `proposals[id].splitData.length++` appends an element, and the model held the
+  array as `{"length": n}` with no element, so the *read*
+  `p.splitData[0].newDAO` refused the operation: `splitDAO` modelled 27 of 27
+  statements and reverted at its first touch of the split's data. An element of
+  an array that carries a length now reads as a zeroed struct
+  (`_zeroed_array_element`), while an index at or past the length stays
+  Solidity's out-of-bounds revert -- turning that into a zero read would invent
+  a value. And the parser stamps a block's `if` condition on every statement of
+  the body, so re-reading it per statement dropped the rest of a block whose own
+  first write falsified its guard: the DAO wrote `splitData[0].newDAO` and then
+  silently skipped `splitBalance`/`rewardToken`/`totalSupply`, leaving the
+  split's divisor at zero. The condition is evaluated once per block now
+  (`apply_ordered`'s `branch_conditions`, keyed by the condition object the whole
+  block shares) and reused by every statement of it. Measured: `splitDAO`
+  completes with the split's state written, and the DAO case is a
+  search-budget negative rather than a model gap (200,000 sequences truncate at
+  depth 4; 2,000,000 at depth 5 truncate too). Acceptance bar:
+  `tests/test_struct_array_state_element.py`.
 - **A modelled operation fails closed.** Before an `OpModel` is accepted,
   `interpret` audits every identifier its effects, guards and call arguments
   read against the function's scope (params, locals, aliases, state names,
