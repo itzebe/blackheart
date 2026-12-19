@@ -112,6 +112,7 @@ def finding_from_web_result(
     evidence: Optional[dict] = None,
     repro_command: str = "",
     reproduction: Optional["WebReproduction"] = None,
+    reproduction_evidence_id: str = "",
 ) -> WebRecordResult:
     """Build a finding record from one probe result, or explain why not."""
     if not result.finding:
@@ -166,7 +167,9 @@ def finding_from_web_result(
         expected_behavior="the service rejects or neutralises the input",
         observed_behavior=result.detail,
         execution_result="REPRODUCED" if bound else "OBSERVED",
-        evidence_ids=[evidence_id] if evidence_id else [],
+        # The reproduction is its own artifact, so its id is resolvable beside
+        # the observation's: a reviewer can re-read both exchanges.
+        evidence_ids=[i for i in (evidence_id, reproduction_evidence_id) if i],
         logs=[result.evidence] if result.evidence else [],
         before_after=result.evidence,
         verification_result=reproduction.verdict if reproduction else "",
@@ -210,6 +213,7 @@ def record_web_results(
     evidence: Optional[dict] = None,
     repro_command: str = "",
     reproductions: Optional[dict[int, "WebReproduction"]] = None,
+    reproduction_evidence: Optional[dict[int, str]] = None,
 ) -> list[WebRecordResult]:
     """Record every probe that observed something; return one result per probe.
 
@@ -220,6 +224,7 @@ def record_web_results(
     """
     bodies = bodies or {}
     reproductions = reproductions or {}
+    reproduction_evidence = reproduction_evidence or {}
     out: list[WebRecordResult] = []
     for result in results:
         evidence_id = evidence_ids.get(id(result), "")
@@ -238,7 +243,8 @@ def record_web_results(
             authorization=authorization, victim_path=victim_path, param=param,
             body=bodies.get(id(result)), evidence=evidence,
             repro_command=repro_command,
-            reproduction=reproductions.get(id(result)))
+            reproduction=reproductions.get(id(result)),
+            reproduction_evidence_id=reproduction_evidence.get(id(result), ""))
         if outcome.record is not None:
             repo.add(outcome.record)
         out.append(outcome)

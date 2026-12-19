@@ -12425,6 +12425,7 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
         evidence_ids[id(result)] = ev.evidence_id
 
     reproductions = {}
+    reproduction_evidence = {}
     if args.reproduce:
         from .web.repro import reproduce_all
         for outcome in reproduce_all(
@@ -12439,6 +12440,7 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
                                 description=f"{outcome.verdict} for {outcome.kind} at {outcome.url}",
                                 metadata={"media_type": "application/json"})
             reproductions[id(match)] = outcome
+            reproduction_evidence[id(match)] = ev.evidence_id
 
     recorded = []
     if args.record:

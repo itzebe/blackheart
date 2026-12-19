@@ -280,7 +280,8 @@ def test_a_reproduced_lead_is_recorded_with_its_control(tmp_path):
         recorded = record_web_results(
             repo, [lead], target=vurl,
             evidence_ids={id(lead): lead_ev.evidence_id},
-            authorization="fixture", reproductions={id(lead): out})
+            authorization="fixture", reproductions={id(lead): out},
+            reproduction_evidence={id(lead): repro_ev.evidence_id})
     finally:
         vuln.shutdown()
         ctrl.shutdown()
@@ -291,6 +292,8 @@ def test_a_reproduced_lead_is_recorded_with_its_control(tmp_path):
     assert record.verification_result == REPRODUCED
     assert record.deployment_truth["reproduction"]["control_url"] == curl_
     assert record.deployment_truth["reproduction"]["verdict"] == REPRODUCED
+    # Both exchanges are resolvable from the record, not just the first one.
+    assert len(record.evidence_ids) == 2
     # A reproduction is not a confirmation: the gate still names what is missing.
     assert record.status != "CONFIRMED"
     assert record.missing_confirmation_fields()
