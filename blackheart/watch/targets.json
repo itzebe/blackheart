@@ -3323,6 +3323,44 @@
       ],
       "value_class": "medium",
       "notes": "Verified 2026-12-18 from the official policy page (dated 2026-08-27). Saved as a future target; no testing has been performed and none may be automated. The operator's summary ('3 apps + API') understates the scope: account.cake.com, the two marketplace hosts, the Android/iOS apps and the two Clockify extensions are in scope too. Rewards are paid only after the fix ships and the reporter retests it; first response is up to 2 weeks and triage decisions are final."
+    },
+    {
+      "slug": "belugas",
+      "name": "Belugas Protocol",
+      "group": "C",
+      "program_status": "UNVERIFIED",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Direct disclosure: the operator supplied security@belugas.io as the submission channel. No program page, scope text, severity table or reward terms could be verified on 2026-12-19 (belugas.io has no DNS record, belugas.xyz is a domain-for-sale placeholder, no GitHub repository matches a Sei lending protocol, no DefiLlama entry).",
+          "Scope as briefed by the operator: Sei mainnet contracts of a lending and asset-management protocol; liquidation, accounting, collateral and fund-freezing vulnerabilities.",
+          "Operator participation gate is closed by default: monitoring and read-only source review only until an AuthorizationRecord names the authorizer and the in-scope assets."
+        ]
+      },
+      "restrictions": [
+        "No published policy to verify, so `blackheart bounty gate` returns BLOCKED - OFFICIAL BOUNTY POLICY NOT VERIFIED until one is retrieved or the team states the terms in writing.",
+        "No public source repository and no contract address: the source pipeline, the deployment binding and the fork PoC cannot start.",
+        "Read-only until an AuthorizationRecord exists; nothing here is an authorization to test a live asset."
+      ],
+      "known_issues": [],
+      "focus": [
+        "liquidation",
+        "accounting",
+        "collateral",
+        "fund-freezing"
+      ],
+      "value_class": "medium",
+      "notes": "Sei mainnet is EVM (chain id 1329). Discovery 2026-12-19 found no public presence. The next step is the operator's: name the deployed addresses (or the repository), or an email thread with the team that states scope and reward terms. Until then this record only makes the watchtower notice a policy page, repository or deployment appearing."
     }
   ]
 }
