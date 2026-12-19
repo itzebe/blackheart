@@ -31,6 +31,12 @@ from .attack_targets import (
 )
 from .pq_targets import PQ_MIGRATION_TARGETS, PQ_TARGETS
 from .liability_targets import GuardedTreasuryVault, TreasuryVault
+from .math_targets import (
+    GuardedIterationSolver,
+    GuardedRoundingRoundTrip,
+    IterationSolver,
+    RoundingRoundTrip,
+)
 from ..financial.targets import (
     GuardedMechanismFeedback,
     GuardedValuationInconsistency,
@@ -537,6 +543,12 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("rounding-guarded", "rounding", GuardedRoundingVault, guarded=True),
     TargetSpec("rounding-fee-ceil", "rounding", RoundedDownFee),
     TargetSpec("rounding-fee-ceil-guarded", "rounding", GuardedRoundedDownFee, guarded=True),
+    TargetSpec("math-iteration", "math-iteration", IterationSolver),
+    TargetSpec("math-iteration-guarded", "math-iteration",
+               GuardedIterationSolver, guarded=True),
+    TargetSpec("math-rounding", "math-rounding", RoundingRoundTrip),
+    TargetSpec("math-rounding-guarded", "math-rounding",
+               GuardedRoundingRoundTrip, guarded=True),
     TargetSpec("timing-expiry", "timing", ExpiringOffer),
     TargetSpec("timing-guarded", "timing", GuardedExpiringOffer, guarded=True),
     TargetSpec("timing-cliff", "timing", ClaimBeforeCliff),
@@ -923,6 +935,14 @@ DIFFERENTIAL_PAIRS: list[tuple[str, str, str]] = [
     ("rounding-fee-ceil", "rounding-fee-ceil-guarded",
      "a fee floors instead of ceiling, so a dust transfer pays zero and the protocol "
      "loses the rounding remainder"),
+    ("math-iteration", "math-iteration-guarded",
+     "a Newton square root stops after a fixed number of steps, so at the top of its "
+     "domain it returns a value whose square exceeds the input (numerics-defined "
+     "invariant: the solver never lands on its curve)"),
+    ("math-rounding", "math-rounding-guarded",
+     "a vault rounds up on both sides of a round trip, so a deposit and an immediate "
+     "withdrawal returns one wei more than it brought (numerics-defined invariant: the "
+     "integer implementation deviates from its own exact formula)"),
     ("timing-expiry", "timing-guarded",
      "an offer is accepted after its deadline because the clock is never checked "
      "(ordering/timing bug)"),

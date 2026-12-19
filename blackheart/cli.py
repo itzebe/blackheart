@@ -5869,7 +5869,13 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 
 def cmd_model_gaps(args: argparse.Namespace) -> int:
-    """Rank a tree's unmodelled constructs by the bug classes they blind."""
+    """Rank a tree's unmodelled constructs by the bug classes they blind.
+
+    A profile is a claim about code the model *read*. It therefore fails closed
+    (exit 2) when it did not read the whole tree or did not model a single
+    reachable operation -- a "no unmodelled statement" line over either state is
+    a clean verdict over code the model never opened.
+    """
     from .ingest.model_gap import profile_tree_detail
 
     detail = profile_tree_detail(
@@ -5879,15 +5885,23 @@ def cmd_model_gaps(args: argparse.Namespace) -> int:
     report = detail.fetch_report
     if args.json:
         payload = {"profiled": list(profiled), **profile.to_dict()}
+        payload["total_contracts"] = detail.total_contracts
+        payload["skipped_contracts"] = list(detail.skipped_contracts)
+        payload["truncated"] = detail.truncated
         if report is not None:
             payload["dependencies"] = report.to_dict()
         print(json.dumps(payload, indent=2))
-        return 0
+        return 2 if detail.truncated else 0
     if report is not None:
         print(report.render())
     print(profile.verdict_line())
     print(f"profiled {len(profiled)} contract(s); functions modelled "
           f"{profile.functions_modelled}/{profile.functions_total}")
+    if detail.truncated:
+        print(f"TRUNCATED: profiled {len(profiled)} of {detail.total_contracts} "
+              f"contract(s); {len(detail.skipped_contracts)} were never read "
+              f"(raise --limit or pass --limit 0 for all). This profile is not "
+              f"the tree's.", file=sys.stderr)
     if profile.resolved_dependencies or profile.dependency_gaps:
         print(f"resolved {profile.resolved_dependencies} dependency contract(s) "
               f"from lib/node_modules; {len(profile.dependency_gaps)} import(s) "
@@ -5901,6 +5915,10 @@ def cmd_model_gaps(args: argparse.Namespace) -> int:
               f"{', '.join(gap.blinds)}")
         if gap.examples:
             print(f"        e.g. {gap.examples[0]}")
+    if detail.truncated:
+        return 2
+    if profile.functions_total and profile.functions_modelled == 0:
+        return 2
     return 0
 
 
@@ -6399,6 +6417,109 @@ def cmd_intake(args: argparse.Namespace) -> int:
             print(f"  - {reason}")
         print(f"  skipped dirs: {len(result.skipped_dirs)}")
     return 0 if result.status in ("COMPLETE", "PARTIAL") else 2
+
+
+def _math_invariant(spec: str):
+    """``kind:expr[:other][:tol]`` -> a MathInvariant (rounding uses ``other``)."""
+    from fractions import Fraction
+
+    from .mathref import MathInvariant
+
+    parts = spec.split(":")
+    if len(parts) < 2:
+        raise ValueError(f"invariant {spec!r} needs kind:expr")
+    kind, expr = parts[0].strip(), parts[1].strip()
+    other = parts[2].strip() if len(parts) > 2 else ""
+    tol = Fraction(parts[3].strip()) if len(parts) > 3 and parts[3].strip() else Fraction(0)
+    direction = other if kind == "rounding" else ""
+    return MathInvariant(
+        inv_id=f"{kind}-{expr}"[:60], title=spec, kind=kind, expr=expr,
+        other="" if kind == "rounding" else other, tol=tol,
+        direction=direction)
+
+
+def _math_params(specs) -> dict[str, tuple[int, ...]]:
+    out: dict[str, tuple[int, ...]] = {}
+    for spec in specs or ():
+        if "=" not in spec:
+            raise ValueError(f"--param {spec!r} needs name=v1,v2,...")
+        name, values = spec.split("=", 1)
+        out[name.strip()] = tuple(int(v.strip(), 0) for v in values.split(",") if v.strip())
+    return out
+
+
+def cmd_math(args: argparse.Namespace) -> int:
+    """Exact-rational differential: the contract's integer maths vs a Fraction."""
+    from .mathref import ModelError, extract_function, run_math
+    from .invariants.math_targets import MATH_MODELS, model_for, models
+
+    action = getattr(args, "math_cmd", "")
+    if action == "models":
+        rows = models()
+        if args.json:
+            print(json.dumps([{"name": m.name, "params": [p.name for p in m.params],
+                               "invariants": [i.inv_id for i in m.invariants],
+                               "provenance": m.provenance} for m in rows], indent=2))
+            return 0
+        for model in rows:
+            params = ", ".join(p.name for p in model.params)
+            print(f"{model.name:26s} params: {params}")
+            for inv in model.invariants:
+                print(f"    {inv.inv_id:26s} {inv.kind:9s} {inv.expr} "
+                      f"{'<= ' + inv.other if inv.other else ''}")
+            print(f"    provenance: {model.provenance}")
+        return 0
+    if action == "run":
+        try:
+            model = model_for(args.model)
+        except KeyError:
+            print(f"math: no model {args.model!r}; known: "
+                  f"{', '.join(sorted(MATH_MODELS))}", file=sys.stderr)
+            return 2
+    elif action == "source":
+        try:
+            invariants = tuple(_math_invariant(s) for s in args.invariant)
+            sweep = _math_params(args.param)
+        except ValueError as exc:
+            print(f"math: {exc}", file=sys.stderr)
+            return 2
+        extracted = extract_function(
+            args.path, args.function, contract=args.contract,
+            params=sweep, invariants=invariants, wrap=args.wrap)
+        if not extracted.ok:
+            if args.json:
+                print(json.dumps({
+                    "verdict": "UNMODELLED",
+                    "reason": extracted.reason,
+                    "gaps": [g.label() for g in extracted.gaps],
+                }, indent=2))
+                return 2
+            print(f"UNMODELLED -- {extracted.reason}")
+            for gap in extracted.gaps:
+                print(f"  gap: {gap.label()}")
+            return 2
+        model = extracted.model
+    else:
+        print("usage: blackheart math {models,run,source}", file=sys.stderr)
+        return 2
+    try:
+        result = run_math(model, budget=args.budget)
+    except ModelError as exc:
+        print(f"math: the model is wrong: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(result.verdict_line())
+        for witness in result.witnesses:
+            params = ", ".join(f"{k}={v}" for k, v in witness.params.items())
+            print(f"  {witness.inv_id}: {params} -> integer {witness.int_value}, "
+                  f"exact {witness.exact_value} ({witness.attribution})")
+        if result.verdict != "WITNESS":
+            print(f"  checked {result.checked} input(s); integer-vs-exact max "
+                  f"error {result.max_relative_error}; unsupported "
+                  f"{result.unsupported}, reverts {result.reverts}")
+    return 2 if result.verdict in ("INCOMPLETE", "UNMODELLED", "BLOCKED") else 0
 
 
 def cmd_financial(args: argparse.Namespace) -> int:
@@ -13081,6 +13202,39 @@ def build_parser() -> argparse.ArgumentParser:
     it.add_argument("--skip-dir", action="append", default=[], metavar="NAME")
     it.set_defaults(func=cmd_intake)
 
+    mat = sub.add_parser(
+        "math",
+        help="exact-rational differential: the contract's integer maths vs a Fraction",
+    )
+    mathsub = mat.add_subparsers(dest="math_cmd", required=True)
+
+    mm = mathsub.add_parser("models", help="list the registered numeric models")
+    mm.add_argument("--json", action="store_true")
+    mm.set_defaults(func=cmd_math)
+
+    mr = mathsub.add_parser("run", help="run a registered numeric model")
+    mr.add_argument("--model", required=True)
+    mr.add_argument("--budget", type=int, default=20000)
+    mr.add_argument("--json", action="store_true")
+    mr.set_defaults(func=cmd_math)
+
+    ms = mathsub.add_parser(
+        "source", help="derive the model from one Solidity function and run it")
+    ms.add_argument("path", help="a .sol file")
+    ms.add_argument("--function", required=True)
+    ms.add_argument("--contract", default="")
+    ms.add_argument("--param", action="append", default=[],
+                    metavar="NAME=v1,v2", help="the sweep for one parameter")
+    ms.add_argument("--invariant", action="append", default=[],
+                    metavar="KIND:EXPR[:OTHER][:TOL]",
+                    help="residual|rounding|no-gain|bound; repeatable")
+    ms.add_argument("--budget", type=int, default=20000)
+    ms.add_argument("--wrap", action="store_true",
+                    help="model pre-0.8 wrapping arithmetic (a 0.7 project's '+' "
+                         "wraps silently; the guard is what makes it safe)")
+    ms.add_argument("--json", action="store_true")
+    ms.set_defaults(func=cmd_math)
+
     fin = sub.add_parser(
         "financial",
         help="the financial-model class: exploits a code review cannot see",
@@ -13586,8 +13740,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mg.add_argument("path", help="a source tree to profile")
     mg.add_argument("--contract", default="", help="profile one contract")
-    mg.add_argument("--limit", type=int, default=20,
-                    help="profile at most this many contracts (default 20)")
+    mg.add_argument("--limit", type=int, default=0,
+                    help="profile at most this many contracts (0 = the whole "
+                         "tree; a truncated profile fails closed)")
     mg.add_argument("--fetch-deps", action="store_true",
                     help="materialise the tree's pinned git submodules (https-only) "
                          "before profiling, so inherited bases resolve for real")

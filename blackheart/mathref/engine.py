@@ -1,0 +1,255 @@
+"""Run a numeric model twice: its own integer arithmetic and an exact reference.
+
+The engine's claim is narrow and checkable. For every input in a declared grid it
+executes the model's steps as Solidity integers and as exact rationals, asserts
+each declared invariant on both runs, and reports the *smallest* input where the
+integer run breaks a property the exact run holds. It also reports how far the
+integer result is from the exact one, because that number is the precision the
+protocol is actually running with.
+
+It never says "safe". A completed grid is ``NO_WITNESS`` -- "not found in this
+bounded sweep" -- and a grid the budget stopped is ``INCOMPLETE``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from fractions import Fraction
+from typing import Any
+
+from .expr import (EXACT, INT, Evaluator, MathRevert, Unsupported, Unknown, _parse)
+from .model import (
+    ALGORITHM, BLOCKED, INCOMPLETE, INTEGER_ONLY, INTEGER_VS_EXACT, NO_WITNESS,
+    UNMODELLED, WITNESS, Assign, Guard, If, Iterate, MathInvariant, MathModel,
+    MathResult, MathWitness,
+)
+
+DEFAULT_BUDGET = 20_000
+MAX_WITNESSES = 8
+
+
+class ModelError(Exception):
+    """The model itself is wrong (an unparseable formula, an unknown identifier)."""
+
+
+def _run_steps(model: MathModel, env: dict[str, Any], mode: str) -> Any:
+    """Execute the steps in one mode and return the model's result value."""
+    evaluator = Evaluator(mode=mode, constants=model.constants,
+                          helpers=model.helpers, wrap=model.wrap)
+    local = dict(env)
+
+    def value(text: str) -> Any:
+        return evaluator.evaluate(_parse(text), local)
+
+    for step in model.steps:
+        if isinstance(step, Assign):
+            local[step.name] = value(step.expr)
+            continue
+        if isinstance(step, Guard):
+            holds = bool(value(step.cond))
+            if step.ret:
+                if holds:
+                    return value(step.ret)
+                continue
+            if not holds:
+                raise MathRevert(f"guard failed: {step.cond}")
+            continue
+        if isinstance(step, If):
+            if bool(value(step.cond)):
+                for assign in step.body:
+                    local[assign.name] = value(assign.expr)
+            continue
+        if isinstance(step, Iterate):
+            for _ in range(step.max_iter):
+                if not step.check_after and bool(value(step.until)):
+                    break
+                for assign in step.body:
+                    local[assign.name] = value(assign.expr)
+                if step.check_after and bool(value(step.until)):
+                    break
+            else:
+                # The loop exhausted its bound without meeting the stop
+                # condition. Integer truncation is often what makes such a loop
+                # terminate, so the exact reference cannot converge -- that is an
+                # unsupported reference; on the integer side it is a run that
+                # produced no value, counted with the reverts.
+                if mode == EXACT:
+                    raise Unsupported(
+                        f"iteration did not converge in {step.max_iter} step(s)")
+                raise MathRevert(
+                    f"iteration did not converge in {step.max_iter} step(s)")
+            continue
+        raise ModelError(f"unknown step {step!r}")
+    return value(model.result)
+
+
+def _check(inv: MathInvariant, int_env: dict[str, Any],
+           exact_env: dict[str, Any] | None, model: MathModel
+           ) -> tuple[bool | None, bool | None, str]:
+    """Return (holds_in_int, holds_in_exact, detail). ``None`` = unevaluable.
+
+    The two sides are evaluated independently: an exact reference that cannot
+    express the formula must not hide an integer run that already broke the
+    property.
+    """
+    int_eval = Evaluator(mode=INT, constants=model.constants,
+                         helpers=model.helpers, wrap=model.wrap)
+    exact_eval = Evaluator(mode=EXACT, constants=model.constants,
+                           helpers=model.helpers, wrap=model.wrap)
+
+    def read(evaluator: Evaluator, env: dict[str, Any] | None, text: str) -> Any:
+        if env is None:
+            raise Unsupported("no exact run")
+        return evaluator.evaluate(_parse(text), env)
+
+    def safe(evaluator: Evaluator, env: dict[str, Any] | None,
+             text: str) -> Any:
+        try:
+            return read(evaluator, env, text)
+        except (MathRevert, Unsupported, Unknown, ZeroDivisionError):
+            return None
+
+    if inv.kind == "residual":
+        detail = f"|{inv.expr}| <= {inv.tol}"
+        int_value = safe(int_eval, int_env, inv.expr)
+        exact_value = safe(exact_eval, exact_env, inv.expr)
+        int_holds = (None if int_value is None
+                     else abs(Fraction(int_value)) <= inv.tol)
+        exact_holds = (None if exact_value is None
+                       else abs(Fraction(exact_value)) <= inv.tol)
+        return int_holds, exact_holds, detail
+    if inv.kind == "rounding":
+        detail = f"{inv.expr} rounds {inv.direction}"
+        if inv.direction not in ("up", "down"):
+            raise ModelError(f"{inv.inv_id}: rounding needs up/down")
+        int_value = safe(int_eval, int_env, inv.expr)
+        exact_value = safe(exact_eval, exact_env, inv.expr)
+        if int_value is None or exact_value is None:
+            return None, None, detail
+        if inv.direction == "up":
+            int_holds = Fraction(int_value) >= Fraction(exact_value)
+        else:
+            int_holds = Fraction(int_value) <= Fraction(exact_value)
+        return int_holds, True, detail
+    if inv.kind in ("no-gain", "bound"):
+        detail = f"{inv.expr} <= {inv.other}"
+        il = safe(int_eval, int_env, inv.expr)
+        ir = safe(int_eval, int_env, inv.other)
+        el = safe(exact_eval, exact_env, inv.expr)
+        er = safe(exact_eval, exact_env, inv.other)
+        int_holds = None if il is None or ir is None else il <= ir
+        exact_holds = None if el is None or er is None else el <= er
+        return int_holds, exact_holds, detail
+    raise ModelError(f"{inv.inv_id}: unknown invariant kind {inv.kind!r}")
+
+
+def run_math(model: MathModel, *, budget: int = DEFAULT_BUDGET,
+             invariants: tuple[MathInvariant, ...] = ()) -> MathResult:
+    """Sweep ``model`` and report a witness or an honest bounded negative."""
+    invariants = invariants or model.invariants
+    if not invariants:
+        return MathResult(
+            model=model.name, verdict=BLOCKED, checked=0, budget=budget,
+            exhausted=False, unsupported=0, reverts=0, revert_divergences=0,
+            max_relative_error=Fraction(0), witnesses=(),
+            reason="no invariant was declared, so nothing can be asserted",
+            provenance=model.provenance)
+    grid = model.parameter_grid()
+    exhausted = len(grid) > budget
+    grid = grid[:budget]
+    checked = unsupported = reverts = divergences = 0
+    max_error = Fraction(0)
+    witnesses: list[MathWitness] = []
+    seen: set[tuple] = set()
+
+    for assignment in grid:
+        try:
+            int_value = _run_steps(model, assignment, INT)
+        except MathRevert:
+            reverts += 1
+            try:
+                _run_steps(model, assignment, EXACT)
+            except (MathRevert, Unsupported):
+                pass
+            else:
+                # The integer run reverts where the exact one does not: a
+                # strictness divergence (a DoS-shaped lead), never a value gain.
+                divergences += 1
+            continue
+        except Unsupported:
+            unsupported += 1
+            continue
+        except Unknown as exc:
+            raise ModelError(f"unbound identifier {exc}") from exc
+        try:
+            exact_value = _run_steps(model, assignment, EXACT)
+        except Unsupported:
+            unsupported += 1
+            exact_value = None
+        except MathRevert:
+            # Exact arithmetic cannot revert on a guard the integer run passed
+            # unless the guard itself is input-dependent; report it as a
+            # divergence and still assert the property on the integer run.
+            divergences += 1
+            exact_value = None
+        checked += 1
+        if isinstance(int_value, int) and isinstance(exact_value, Fraction):
+            error = (abs(Fraction(int_value) - exact_value)
+                     / max(abs(exact_value), Fraction(1)))
+            max_error = max(max_error, error)
+        int_env = {**assignment, model.result: int_value}
+        exact_env = (None if exact_value is None
+                     else {**assignment, model.result: exact_value})
+        for inv in invariants:
+            key = (inv.inv_id, tuple(sorted(assignment.items())))
+            if key in seen:
+                continue
+            int_holds, exact_holds, detail = _check(inv, int_env, exact_env, model)
+            if int_holds is not False:
+                continue
+            seen.add(key)
+            if exact_holds is True:
+                attribution = INTEGER_VS_EXACT
+            elif exact_holds is False:
+                attribution = ALGORITHM
+            else:
+                attribution = INTEGER_ONLY
+            witnesses.append(MathWitness(
+                inv_id=inv.inv_id, title=inv.title, attribution=attribution,
+                params=dict(assignment), int_value=int_value,
+                exact_value=(exact_value if exact_value is not None else "unavailable"),
+                detail=detail))
+            if len(witnesses) >= MAX_WITNESSES:
+                break
+        if len(witnesses) >= MAX_WITNESSES:
+            break
+
+    if witnesses:
+        return MathResult(
+            model=model.name, verdict=WITNESS, checked=checked, budget=budget,
+            exhausted=exhausted, unsupported=unsupported, reverts=reverts,
+            revert_divergences=divergences, max_relative_error=max_error,
+            witnesses=tuple(witnesses), provenance=model.provenance)
+    if checked == 0:
+        reason = (f"{unsupported} input(s) used arithmetic the exact reference "
+                  f"cannot express" if unsupported else
+                  f"{reverts} input(s) reverted in both runs")
+        return MathResult(
+            model=model.name, verdict=UNMODELLED, checked=0, budget=budget,
+            exhausted=exhausted, unsupported=unsupported, reverts=reverts,
+            revert_divergences=divergences, max_relative_error=max_error,
+            witnesses=(), reason=reason, provenance=model.provenance)
+    return MathResult(
+        model=model.name,
+        verdict=INCOMPLETE if exhausted else NO_WITNESS,
+        checked=checked, budget=budget, exhausted=exhausted,
+        unsupported=unsupported, reverts=reverts,
+        revert_divergences=divergences, max_relative_error=max_error,
+        witnesses=(),
+        reason=(f"{len(model.parameter_grid())} input(s) in the declared grid, "
+                f"{budget} checked" if exhausted else ""),
+        provenance=model.provenance)
+
+
+def with_invariants(model: MathModel, invariants: tuple[MathInvariant, ...]) -> MathModel:
+    return replace(model, invariants=invariants)
