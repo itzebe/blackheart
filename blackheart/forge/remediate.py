@@ -156,6 +156,10 @@ def remediate(
     with the remedy, not a silent run.
     """
     root = Path(source)
+    if root.is_file():
+        # A single source file is read as its tree, the same way the pipeline
+        # expands one; the control tree and the diff need the parent root.
+        root = root.parent
     if compatibility is None:
         return Remediation(
             target=str(root), contract=contract, status="BLOCKED",

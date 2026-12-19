@@ -149,6 +149,15 @@ def test_remediate_refuses_without_a_compatibility_record() -> None:
     assert "--compatibility" in result.reason
 
 
+def test_remediate_accepts_a_single_source_file(tmp_path: Path) -> None:
+    path = _access_tree(tmp_path) / "Access.sol"
+    result = remediate(
+        str(path), contract="Access", depth=2, max_sequences=10_000,
+        compatibility=self_test_record(), repository="blackheart")
+    assert result.status == "PROVEN", result.reason
+    assert "require(msg.sender == owner" in result.diff
+
+
 def test_fusion_ranks_independent_signals_and_never_an_eligibility_score(
         tmp_path: Path) -> None:
     context = build_context(_tree(tmp_path), changed=["Vault.sol"])
