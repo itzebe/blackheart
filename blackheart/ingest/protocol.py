@@ -834,6 +834,12 @@ class ProtocolTarget(Target, PureState):
             # whether it was written as ``"T#2"`` or held in the state as ``T#2``.
             value = value.strip("\"'")
         if isinstance(value, str):
+            # A per-slot child (``__new__T@Parent:slot``) is its own instance:
+            # the constructor deployed a distinct contract into that slot.
+            if value.startswith(CREATED_PREFIX) and "@" in value:
+                instance = value[len(CREATED_PREFIX):]
+                if instance in self.targets and self._concrete(self.targets[instance]):
+                    return (instance,)
             created = _CREATED_ADDRESS_RE.match(value)
             if created:
                 # A factory deployed the child, so its address is a value the
@@ -969,6 +975,19 @@ class ProtocolTarget(Target, PureState):
             raise ValueError(f"{receiver}.{method} reverted")
         return result.values[0] if result.values else True
 
+    def _record_fired(self, caller: str, caller_op: str, callee: str,
+                      callee_op: str) -> None:
+        """Record a call the body made, keyed by the callee's *declared* type.
+
+        A call resolved to a child instance (``T@Parent:slot`` or ``T#2``) still
+        satisfies the static link ``caller_op -> T.callee_op``; recording the
+        base name too keeps the link from running the same call a second time.
+        """
+        self._fired.add((caller, caller_op, callee, callee_op))
+        base = callee.split("@", 1)[0].split("#", 1)[0]
+        if base != callee:
+            self._fired.add((caller, caller_op, base, callee_op))
+
     def _execute_callee(self, caller_contract: str, caller_op: str, call,
                         state: dict, actor: str, params: dict,
                         caller_state: dict, call_ctx: dict,
@@ -1062,7 +1081,7 @@ class ProtocolTarget(Target, PureState):
                 return self._unmodelled(reason)
             if not token_result:
                 return reverted(f"structural call {callee_name}.{call.op} reverted")
-            self._fired.add((caller_contract, caller_op, callee_name, call.op))
+            self._record_fired(caller_contract, caller_op, callee_name, call.op)
             return returned()
         if args is None:
             # A delegatecall forwarded the caller's calldata: the same-named
@@ -1119,7 +1138,7 @@ class ProtocolTarget(Target, PureState):
                     # A low-level delegatecall reports its own success flag, not
                     # the delegated body's (absent) return value: ``(bool ok,) =
                     # impl.delegatecall(data)`` reads success, not a return.
-                    self._fired.add((caller_contract, caller_op, callee_name, call.op))
+                    self._record_fired(caller_contract, caller_op, callee_name, call.op)
                     return returned(*((True,) * len(targets)))
                 if callee_model.return_expr is None and not callee_model.return_exprs:
                     reason = (f"return value of {callee_name}.{call.op} is not "
@@ -1143,9 +1162,9 @@ class ProtocolTarget(Target, PureState):
                               f"value(s), assignment needs {len(targets)}")
                     self._record_unmodelled(reason)
                     return self._unmodelled(reason)
-                self._fired.add((caller_contract, caller_op, callee_name, call.op))
+                self._record_fired(caller_contract, caller_op, callee_name, call.op)
                 return returned(*values)
-            self._fired.add((caller_contract, caller_op, callee_name, call.op))
+            self._record_fired(caller_contract, caller_op, callee_name, call.op)
             return returned()
         except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
             reason = f"cannot apply {callee_name}.{call.op}: {exc}"
@@ -1798,11 +1817,24 @@ def build_protocol(
     # instance inherits the applied state, and again on ``T#2`` for its own args.
     creation_seeds, creation_notes = _creation_seeds(reports)
     notes.extend(creation_notes)
+    # A per-slot instance (``T@Parent:slot``) is a *distinct* deployment: a
+    # constructor that deploys the same type into several slots deploys several
+    # contracts, so each gets its own instance seeded from its own creation. It
+    # stays a top-level target because a factory-deployed contract is a public
+    # contract in its own right, not a child reachable only through one call.
+    for marker in sorted(creation_seeds):
+        if marker.startswith(CREATED_PREFIX) and "@" in marker:
+            instance = marker[len(CREATED_PREFIX):]
+            typ = instance.split("@", 1)[0]
+            if typ in targets and instance not in targets:
+                targets[instance] = targets[typ].fresh_instance()
     for marker, seed in creation_seeds.items():
         if marker.startswith(CREATED_PREFIX):
             child = targets.get(marker[len(CREATED_PREFIX):])
             if child is not None:
                 child.seed.update(seed)
+                if "@" in marker:
+                    child.retarget_authority(seed)
     for marker in sorted(_child_instance_markers(targets)):
         parent = marker[:-2]
         if parent in targets and marker not in targets:
@@ -1811,6 +1843,7 @@ def build_protocol(
     for marker, seed in creation_seeds.items():
         if marker.endswith("#2") and marker in targets:
             targets[marker].seed.update(seed)
+            targets[marker].retarget_authority(seed)
     protocol = ProtocolTarget(targets, tuple(selected), name,
                               assumed=tuple(sorted(assumed)),
                               roots=tuple(n for n in roots if n in targets),
