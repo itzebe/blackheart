@@ -1047,7 +1047,10 @@ def _protocol_body(
         if "." in action:
             prefix, suffix = action.split(".", 1)
             if prefix in concrete:
-                contract = contract or prefix
+                # The certifier names the composed target ("protocol") in every
+                # step; the action's own prefix is the concrete contract.
+                if contract not in concrete:
+                    contract = prefix
                 action = suffix
         if not contract:
             contract = target_name if len(concrete) == 1 else ""
