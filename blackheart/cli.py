@@ -11055,6 +11055,11 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
         time_budget=getattr(args, "time_budget", 0.0),
+        plan=getattr(args, "plan", False),
+        plan_depth=getattr(args, "plan_depth", 6),
+        plan_attempts=getattr(args, "plan_attempts", 20_000),
+        plan_time_budget=getattr(args, "plan_budget", 0.0),
+        plan_goals=tuple(getattr(args, "plan_goals", []) or ()),
         profile=getattr(args, "profile", "") or "",
         actor=getattr(args, "actor", "") or "",
         repository=args.repository,
@@ -11938,6 +11943,44 @@ def cmd_tactics(args: argparse.Namespace) -> int:
     print("usage: blackheart tactics {status,ingest,compose,match,gaps,edges,explain}",
           file=sys.stderr)
     return 2
+
+
+def cmd_solve(args: argparse.Namespace) -> int:
+    """Plan backwards from a refused guard, and certify the plan it produces."""
+    from .pipeline import PipelineConfig, run_source_pipeline
+
+    result = run_source_pipeline(PipelineConfig(
+        source_path=args.source,
+        contract_name=args.contract or "",
+        protocol=args.protocol,
+        max_depth=args.certify_depth,
+        plan=True,
+        plan_goals=tuple(args.goal or ()),
+        plan_depth=args.depth,
+        plan_attempts=args.attempts,
+        plan_time_budget=args.budget,
+        write_finding=False,
+    ))
+    plan = result.plan or {}
+    payload = {"status": result.status, "plan": plan,
+               "invariant_id": result.invariant_id,
+               "witness": plan.get("witness", []),
+               "stages": [s.to_dict() for s in result.stages]}
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True, default=str))
+    else:
+        if not plan:
+            print("no plan was attempted")
+        elif plan.get("proven"):
+            print(f"CERTIFIED {plan['invariant']} -- {plan['reason']}")
+            for i, step in enumerate(plan.get("witness", [])):
+                params = ", ".join(f"{k}={v!r}" for k, v in step["params"].items())
+                print(f"  {i + 1}. {step['actor']} {step['action']}({params})")
+        else:
+            print(f"NO PLAN -- {plan.get('reason', '')}")
+    # A certified plan is a witness the run priced and verified; an unproven one
+    # is a bounded miss and exits 2, exactly like a pursuit residual.
+    return 0 if plan.get("proven") else 2
 
 
 def cmd_pursue(args: argparse.Namespace) -> int:
@@ -15440,6 +15483,28 @@ def build_parser() -> argparse.ArgumentParser:
     _tactic_args(_exp, needs_id=True)
     _exp.set_defaults(func=cmd_tactics, sub="explain")
 
+    pp = sub.add_parser(
+        "solve",
+        help="plan backwards from a refused guard, and certify the plan it finds")
+    pp.add_argument("--source", required=True, help="a local source tree or file")
+    pp.add_argument("--contract", default="", help="a single root contract")
+    pp.add_argument("--protocol", action="store_true",
+                    help="compose the tree's contracts before planning")
+    pp.add_argument("--goal", action="append", default=[],
+                    help="the operation the plan ends on (repeatable; default: every "
+                         "modelled operation)")
+    pp.add_argument("--depth", type=int, default=6,
+                    help="how far back the planner chains operations (default 6)")
+    pp.add_argument("--attempts", type=int, default=20_000,
+                    help="attempt cap for the planner (default 20,000)")
+    pp.add_argument("--budget", type=float, default=0.0,
+                    help="wall-clock seconds for the planner (0 = no budget)")
+    pp.add_argument("--certify-depth", type=int, default=2, dest="certify_depth",
+                    help="forward-certifier depth run first (default 2: the planner "
+                         "is the escalation, not the first search)")
+    pp.add_argument("--json", action="store_true")
+    pp.set_defaults(func=cmd_solve)
+
     ps = sub.add_parser("pursue", help="work a target until proven, and name what is unseen")
     ps.add_argument("--source", required=True, help="a local source tree or file")
     ps.add_argument("--contract", default="", help="a single root contract")
@@ -16369,6 +16434,19 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--time-budget", type=float, default=0.0,
                     help="wall-clock seconds for the source run; on expiry it stops "
                          "between contracts and reports INCOMPLETE (0 = no budget)")
+    pl.add_argument("--plan", action="store_true",
+                    help="escalate a bounded negative to failure-directed planning: "
+                         "plan backwards from each refused guard instead of "
+                         "enumerating forwards (reaches a deep ordered lifecycle)")
+    pl.add_argument("--plan-depth", type=int, default=6,
+                    help="how far back the planner chains operations (default 6)")
+    pl.add_argument("--plan-attempts", type=int, default=20_000,
+                    help="attempt cap for the planner (default 20,000)")
+    pl.add_argument("--plan-budget", type=float, default=0.0,
+                    help="wall-clock seconds for the planner (0 = no budget)")
+    pl.add_argument("--plan-goal", action="append", default=[], dest="plan_goals",
+                    help="the operation the plan ends on (repeatable; default: every "
+                         "modelled operation)")
     pl.add_argument("--profile", default="", choices=[""] + sorted(_ADVERSARY_PROFILES),
                     help="condition the certifier with an adversary profile "
                          "(derives the depth and the one-transaction actor filter)")

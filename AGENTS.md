@@ -1197,6 +1197,25 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   recompile (`truth.infer_compile_settings`), so a bundle that recorded none
   still binds `EXACT` rather than degrading to `STALE_SOURCE`. Acceptance bar:
   `tests/test_deployment_binding.py`.
+- **Failure-directed planning** lives in `blackheart/discovery/planner.py` and is
+  driven by `blackheart solve` and `pipeline --source --plan`. A bounded-exhaustive
+  certifier enumerates every operation, actor and value at every step, which is
+  what makes it complete inside its bound and why a deep, ordered lifecycle
+  (`deposit -> openRound -> vote -> finalize -> claim`) is unreachable inside a
+  benchmark budget. The planner runs the model in the other direction: it reads
+  the guard the model refused on (`last_failure`), turns it into the state paths
+  it reads, and chains the operations that write them. `certify_planned` is the
+  fourth certifier -- a plan is a *candidate* until `certify_path` re-runs and
+  minimises it, so an unproven plan changes no verdict. Four rules are
+  load-bearing: nothing is invented (only declared/plausible parameter values),
+  an operation runs at most once per plan (a flipper that succeeds at every level
+  fans the search out without moving the goal), the attempt cap is split across
+  goals (a goal that cannot break an invariant cannot starve the one that can),
+  and a miss names its bound, never "safe". Measured: the five-step gated fixture
+  is **not found** by the forward search at depth 4 over 20 000 states and is
+  **CERTIFIED** by the planner in 0.8 s / 13 719 attempts, with the guarded twin
+  unproven. Acceptance bar: `tests/test_failure_planning.py`; see
+  `docs/PLANNER.md`.
 - **Directed certification** lives in `blackheart/discovery/certify.py`
   (`certify_directed`) and is driven by `blackheart closure certify` and
   `blackheart assure directed`. It spends a bounded budget on value-moving paths:
