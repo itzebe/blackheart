@@ -35,7 +35,8 @@ from typing import Any, Iterable, Mapping, Optional
 
 from .solidity import ContractSurface, FunctionSurface, strip_noise
 from .callgraph import declared_receiver_type, _split_cast, _param_types
-from .synthesize import is_native_transfer, is_value_only_call
+from .synthesize import (_actor_chosen_slots, is_native_transfer,
+                         is_value_only_call)
 
 MODELLED = "MODELLED"
 UNMODELLED = "UNMODELLED"
@@ -698,7 +699,7 @@ def _coverage_for_contract(
                         reason=("native ether transfer to a non-contract address: "
                                 "the model debits the contract and credits the "
                                 "recipient, and no callee code runs"))
-                elif _is_actor_callback(edge):
+                elif _is_actor_callback(edge, _actor_chosen_slots(op_models.values())):
                     # The actor chooses the code at the other end; the model
                     # explores a bounded re-entry and moves the value, so the
                     # edge is covered even though no contract is named.
@@ -1319,9 +1320,14 @@ def _is_getter_read(edge: Any, contract: ContractSurface,
     return bool(surface) and op in (getattr(surface, "state_vars", ()) or ())
 
 
-def _is_actor_callback(edge: Any) -> bool:
-    return (str(getattr(edge, "callee", "")) in _ACTOR_RECEIVERS
-            and str(getattr(edge, "callee_op", "")) in _ACTOR_CALL_OPS)
+def _is_actor_callback(edge: Any, slots: frozenset[str] = frozenset()) -> bool:
+    callee = str(getattr(edge, "callee", ""))
+    op = str(getattr(edge, "callee_op", ""))
+    if callee in _ACTOR_RECEIVERS and op in _ACTOR_CALL_OPS:
+        return True
+    # Only a low-level ``call`` re-enters; ``transfer``/``send`` forward 2300 gas
+    # and are already covered as a native transfer.
+    return op == "call" and _stored_actor_receiver(callee, slots)
 
 
 def _self_dispatch(caller: str, receiver: str, op: str, target: Any) -> bool:
@@ -1392,6 +1398,29 @@ def _local_declared_type(name: str, fn: Any,
         return ""
     typ = match.group(1)
     return typ if _bare_type(typ) in surfaces else ""
+
+
+def _trailing_identifier(text: str) -> str:
+    """The last name of an lvalue path: ``p[id].recipient`` -> ``recipient``."""
+    for part in reversed(re.split(r"[.\[\]()]", str(text))):
+        part = part.strip()
+        if part.isidentifier():
+            return part
+    return ""
+
+
+def _stored_actor_receiver(receiver: str, slots: frozenset[str]) -> bool:
+    """Whether ``receiver`` names a slot the actor stores an address into.
+
+    ``p.recipient = _recipient`` makes ``p.recipient.call(...)`` a call the actor
+    is on the other end of -- the callback ``msg.sender.call`` already models,
+    one hop removed. The executor decides at run time whether the stored address
+    is the actor; a stranger's address is a path outcome, not a coverage gap.
+    """
+    if not slots:
+        return False
+    name = _trailing_identifier(receiver)
+    return bool(name) and name in slots
 
 
 def _caller_chosen_receiver(fns: list, receiver: str) -> bool:
@@ -1650,12 +1679,20 @@ def protocol_coverage(targets: dict[str, Any],
     # callee, so the original EXTERNAL/LINKED edge is the same call site measured
     # twice. Leaving it in the ledger reported a call the composition models as a
     # permanent gap, which made every linked protocol read INCOMPLETE.
-    resolved_keys = {(link.caller, link.caller_op, link.callee_op)
-                     for link in links
-                     if link.caller in targets and link.callee in targets}
+    resolved_keys: set[tuple[str, str, str, str]] = set()
+    for link in links:
+        if link.caller not in targets or link.callee not in targets:
+            continue
+        resolved_keys.add((link.caller, link.caller_op, link.callee,
+                           link.callee_op))
+        # A source that deploys a child names it ``T#2``; the edge records the
+        # *declared* type ``T``. Both are the same call site.
+        resolved_keys.add((link.caller, link.caller_op,
+                           link.callee.split("#")[0], link.callee_op))
     if resolved_keys:
         edges = [e for e in edges
-                 if (e.caller, e.caller_op, e.callee_op) not in resolved_keys]
+                 if (e.caller, e.caller_op, e.callee, e.callee_op)
+                 not in resolved_keys]
 
     link_by_key: dict[tuple[str, str, str], Any] = {}
     for link in links:
@@ -1734,6 +1771,28 @@ def protocol_coverage(targets: dict[str, Any],
                 ))
                 continue
             link = link_for(edge)
+            if (link is None and edge.status == LINKED
+                    and edge.callee_op in ("fallback", "receive")):
+                # A creation (``new T(...)``) names its type and runs its
+                # constructor; there is no call to link. The edge records the
+                # type's fallback, which the composition runs from the callee's
+                # own ledger, so the single-contract ``LINKED`` status cannot
+                # stand here. A *call* through a declared type still needs its
+                # declared link: the link names which operation and how the
+                # parameters map, and without it the edge stays a named gap.
+                callee = targets.get(edge.callee)
+                model = (callee.op_model(edge.callee_op)
+                         if callee is not None else None)
+                if callee is not None and (model is None or model.modelled):
+                    resolved.append(CallEdgeCoverage(
+                        caller=edge.caller, caller_op=edge.caller_op,
+                        callee=edge.callee, callee_op=edge.callee_op,
+                        status=MODELLED, reachable=edge.reachable,
+                        reason=(f"composed contract {edge.callee} runs this call; "
+                                "its code is measured by its own ledger"),
+                        evidence=edge.evidence, kind="composed-link",
+                    ))
+                    continue
             if link is not None:
                 callee = targets.get(link.callee)
                 model = callee.op_model(link.callee_op) if callee is not None else None
@@ -1838,7 +1897,11 @@ def protocol_coverage(targets: dict[str, Any],
                     evidence="callgraph unresolved (proxy to in-tree target)",
                     kind="delegate-proxy"))
                 continue
-            if _caller_chosen_receiver(fns, receiver):
+            if (_caller_chosen_receiver(fns, receiver)
+                    or _stored_actor_receiver(
+                        receiver,
+                        getattr(targets.get(caller), 'actor_chosen_slots',
+                                frozenset()))):
                 # The executor models exactly this: when the parameter holds the
                 # actor's address the call is a bounded re-entry at the call
                 # point, and the actor may run any operation it can afford. The

@@ -188,7 +188,7 @@ Measured on the current tree (every case bounded; the full run is a few minutes)
 
 | case | kind | outcome | why |
 |---|---|---|---|
-| `dao-2016-reentrancy` | historical | UNMODELLED | `splitDAO` models (27/27 operations, 0 gaps) and the `proposalPassed` deadline takes the clock as an input; the 4 remaining items are `executeProposal`'s `recipient.call`, and the search then needs a deeper bound |
+| `dao-2016-reentrancy` | historical | BUDGET_EXHAUSTED | the composed model is complete (50/50 reachable functions, 0 gaps: the stored-recipient `call` is a bounded re-entry and the `proposalPassed` deadline takes the clock as an input) and an exhaustive depth-4 certificate over 19.6e9 sequences is CLEAN; depth 5 exceeds the budget, and the constructor's deployment state is unseeded, so `createTokenProxy` reverts before an attack can start |
 | `euler-2023-donation` | historical | **HIT** | `EToken:euler-solvency`, 1 step; control `NO_VIOLATION` |
 | `rubixi-2016-constructor` | historical | **HIT** | `authorization:creator`, 1 step (`DynamicPyramid`); control `NO_VIOLATION` |
 | `cream-2021-reentrancy` | historical | UNMODELLED | belief UNTESTED / 264 model gaps on a large multi-contract tree |
@@ -564,3 +564,35 @@ move. The three misses are `UNMODELLED` with the gap named (`model coverage
 incomplete: 37 reachable ...`; `belief is UNTESTED`), never `NO_VIOLATION`.
 `dao-2016-reentrancy` now reports the model-coverage gap directly instead of
 `INVALID_SOURCE`, and no case is reported clean without having been searched.
+
+## Re-measured (2026-12-18, the stored recipient)
+
+`python3 -m blackheart benchmark run --json`: **8 of 11 vulnerable (73%),
+historical 2 of 5, training 6 of 6, 4 of 4 controls clean, 0 false positives** --
+unchanged, and the DAO's *verdict* moved from `UNMODELLED` to
+`BUDGET_EXHAUSTED`.
+
+A low-level call to an address the actor **stored** is a callback, not a gap.
+`executeProposal` calls `proposals[_id].recipient`, and `newProposal` writes that
+address from its own parameter, so the actor can be on the other end of the call
+-- the same bounded re-entry `msg.sender.call` already gets, one hop removed.
+`_actor_chosen_slots` records the slots an operation stores a parameter or
+`msg.sender` into; `_may_call_actor` resolves the receiver against the **live
+state** and only then treats the call as a callback (a stranger's address stays a
+third-party call, never a guessed one); and the ledger counts the edge
+`MODELLED` as an `actor-callback` instead of an unresolved gap. A creation's
+fallback edge (`new ManagedAccount(...)`, whose type the composition carries)
+resolves to the child's own ledger rather than staying `LINKED`.
+
+Measured on the DAO: **50 of 50 reachable functions, 0 gaps** (from 4 reachable
+items outside the model), and `certify` at depth 4 is **exhaustive and CLEAN**
+over 19,610,000,000 sequences (state dedup, ~6 minutes); depth 5 exceeds a
+2,000,000-sequence budget in ~10 minutes. The case still misses, and the reason
+is no longer the code model: the constructor's deployment state is unseeded
+(`extraBalance = 0`, `closingTime = 0`, `minQuorumDivisor = 0`), so
+`createTokenProxy` reverts on its `extraBalance.call` before any attack can
+start. Seeding a constructor's state is the named next step.
+
+The precision rule is pinned by a negative: `LiteralPayeeBank`, whose `payee` is
+a fixed address, gets no `__reenter__` and no `actor-callback` edge. Acceptance
+bar: `tests/test_recipient_callback.py`.

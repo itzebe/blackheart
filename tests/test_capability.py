@@ -354,7 +354,8 @@ def test_the_dao_gap_count_in_the_sentence_matches_the_recorded_run():
     The sentence says how many reachable items the DAO leaves outside the model.
     That number moves every time a receiver is resolved, and a stale figure is a
     claim about work that was not done. The per-case row in ``results.json``
-    carries the count the run actually produced, so the two are compared.
+    carries the count the run actually produced, so the two are compared -- and
+    when the model is complete the sentence must say so and name what is left.
     """
     import json
     import re
@@ -366,6 +367,14 @@ def test_the_dao_gap_count_in_the_sentence_matches_the_recorded_run():
         (Path(__file__).resolve().parents[1] / "benchmarks/historical/results.json")
         .read_text(encoding="utf-8"))["cases"]
     dao = next(r for r in rows if r["id"] == "dao-2016-reentrancy")
-    match = re.search(r"(\d+) reachable item\(s\)", dao.get("reason") or "")
-    assert match is not None, dao.get("reason")
-    assert f"DAO: {match.group(1)} reachable items outside the model" in MEASUREMENT[0]
+    if dao["model_complete"]:
+        count = 0
+    else:
+        match = re.search(r"(\d+) reachable item\(s\)", dao.get("reason") or "")
+        assert match is not None, dao.get("reason")
+        count = match.group(1)
+    assert f"DAO: {count} reachable items outside the model" in MEASUREMENT[0]
+    assert dao["outcome"] in MEASUREMENT[0]
+    # A complete model that still misses must name the wall in the same breath.
+    if dao["model_complete"] and dao["outcome"] != "HIT":
+        assert "constructor" in MEASUREMENT[0]

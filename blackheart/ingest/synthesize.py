@@ -6573,6 +6573,51 @@ def _reads_time_gate(model: Any, callables: dict, seen: Optional[set] = None) ->
     return False
 
 
+#: Effect kinds that write a state slot. A ``revert``/``require`` aborts; a
+#: ``call`` moves value or runs code. Neither stores an address for a later call.
+_WRITE_EFFECT_KINDS = frozenset({"assign", "add", "sub", "mul", "div", "mod"})
+#: A bare state-variable name (no index, member or call).
+_IDENT_ONLY = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+
+
+def _is_actor_value(value: Any, params: tuple[str, ...]) -> bool:
+    """Whether an expression is a parameter or ``msg.sender`` (an actor choice)."""
+    if not isinstance(value, tuple) or not value:
+        return False
+    if value[0] == "sender":
+        return True
+    return value[0] == "id" and len(value) > 1 and value[1] in params
+
+
+def _slot_written_name(effect: Any) -> str:
+    """The name a write stores into: a struct member, else a bare state slot."""
+    if effect.member:
+        return effect.member
+    target = effect.target or ""
+    return target if _IDENT_ONLY.fullmatch(target) else ""
+
+
+def _actor_chosen_slots(models: Any) -> frozenset[str]:
+    """State slots an operation stores a parameter or ``msg.sender`` into.
+
+    ``newProposal(recipient, ...)`` writes ``p.recipient = _recipient``, so a
+    later ``p.recipient.call(...)`` reaches an address the actor picked -- the
+    same callback ``msg.sender.call`` already models, one hop removed. A slot
+    written only from a literal or from another slot is not one of these: the
+    actor does not choose the code at the other end.
+    """
+    out: set[str] = set()
+    for model in models:
+        params = tuple(getattr(model, "params", ()))
+        for effect in getattr(model, "effects", ()):
+            if effect.local or effect.kind not in _WRITE_EFFECT_KINDS:
+                continue
+            name = _slot_written_name(effect)
+            if name and _is_actor_value(effect.value, params):
+                out.add(name)
+    return frozenset(out)
+
+
 #: The longest array a parameter may hold, so the alphabet (and a loop over it)
 #: stays finite. A longer runtime array is outside the model and is reported.
 MAX_ARRAY = 2
@@ -6839,6 +6884,20 @@ class SynthesizedTarget(Target, PureState):
     def op_models(self) -> tuple[OpModel, ...]:
         """The interpreted operations, for a symbolic pass over the same model."""
         return tuple(self._op_models.values())
+
+    @property
+    def actor_chosen_slots(self) -> frozenset[str]:
+        """Slots the actor stores an address into (``p.recipient = _recipient``).
+
+        A later ``p.recipient.call(...)`` reaches code the actor picked, so the
+        composition offers it the bounded re-entry ``msg.sender.call`` already
+        gets, and the ledger counts the edge as modelled rather than unresolved.
+        """
+        cached = self.__dict__.get("_actor_chosen_cache")
+        if cached is None:
+            cached = _actor_chosen_slots(self._callables.values())
+            self.__dict__["_actor_chosen_cache"] = cached
+        return cached
 
     def op_model(self, name: str) -> Optional[OpModel]:
         return self._op_models.get(name)

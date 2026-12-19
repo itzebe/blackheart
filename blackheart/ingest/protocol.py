@@ -101,24 +101,56 @@ _REENTRY_OPS = frozenset({"call"})
 _REENTER_PARAM = "__reenter__"
 
 
+def _receiver_value(state: dict, receiver: str, actor: str,
+                    params: dict) -> Any:
+    """The address a receiver expression names in the live state, else ``None``."""
+    try:
+        node = parse_expression(receiver)
+        return _eval(node, state, actor, params, {})
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return None
+
+
+def _last_name(text: str) -> str:
+    """The trailing identifier of an lvalue path: ``p[id].recipient`` -> ``recipient``."""
+    for part in reversed(re.split(r"[.\[\]()]", str(text))):
+        part = part.strip()
+        if part.isidentifier():
+            return part
+    return ""
+
+
 def _may_call_actor(call, model: Any = None, params: Optional[dict] = None,
-                    actor: str = "") -> bool:
+                    actor: str = "", state: Optional[dict] = None,
+                    slots: frozenset[str] = frozenset()) -> bool:
     """Whether this call may reach code the actor controls.
 
     ``msg.sender``/``tx.origin`` are the actor by construction. A helper that
     pays an ``address`` parameter is a callback too -- when the caller passes the
     actor -- so the receiver is resolved through the parameters at run time; the
-    candidate scan uses the same rule to decide whether to offer a choice.
+    candidate scan uses the same rule to decide whether to offer a choice. An
+    address the actor *stored* (``p.recipient = _recipient``) is the same
+    callback one hop removed: the live state says whether it is the actor, and a
+    path the state does not resolve to the actor is a third party's call, never
+    a guessed callback.
     """
     # A cast around the receiver is identity: ``IFlasher(receiver)`` calls the
     # contract ``receiver`` names, so a cast of a parameter is still a callback.
     receiver = _unwrap_receiver(call.receiver)
     if receiver in _ACTOR_RECEIVERS:
         return True
+    if state is not None:
+        resolved = _receiver_value(state, receiver, actor, params or {})
+        if resolved is not None:
+            if isinstance(resolved, str):
+                return resolved.strip("\"'") == actor
+            return False
     if params is not None:
         return params.get(receiver) == actor
     declared = getattr(model, "params", ())
-    return receiver in declared
+    if receiver in declared:
+        return True
+    return bool(slots) and _last_name(receiver) in slots
 
 
 def _is_erc20_state(reset: dict) -> bool:
@@ -344,7 +376,7 @@ class ProtocolTarget(Target, PureState):
         # the operation entirely.
         link_map = {(l.caller, l.caller_op, l.callee_op): l.callee
                     for l in self.links}
-        models: list[Any] = []
+        models: list[tuple[Any, frozenset[str]]] = []
         seen: set[tuple[str, str, str]] = set()
         frontier: list[tuple[str, str, str]] = [(contract, op_name, op_name)]
         while frontier:
@@ -358,7 +390,10 @@ class ProtocolTarget(Target, PureState):
             candidate = ctarget.op_model(name) or ctarget._callables.get(name)
             if candidate is None:
                 continue
-            models.append(candidate)
+            # A slot the actor stores an address into is a callback the actor can
+            # be on the other end of, so the choice is offered for it too.
+            models.append((candidate, getattr(ctarget, "actor_chosen_slots",
+                                              frozenset())))
             for call in candidate.calls:
                 if call.receiver == "":
                     frontier.append((cname, call.op, root_op))
@@ -368,8 +403,9 @@ class ProtocolTarget(Target, PureState):
         # A re-entry is offered only where the EVM allows one: a low-level
         # ``call`` forwards the gas; ``transfer``/``send`` forward 2300 and
         # cannot pay for a state write, so the actor can only accept those.
-        if not any(call.op in _REENTRY_OPS and _may_call_actor(call, candidate)
-                   for candidate in models for call in candidate.calls):
+        if not any(call.op in _REENTRY_OPS
+                   and _may_call_actor(call, candidate, slots=slots)
+                   for candidate, slots in models for call in candidate.calls):
             return ()
         available = set(model.params)
         out: list[str] = []
@@ -939,7 +975,8 @@ class ProtocolTarget(Target, PureState):
             return returned(False)
         # A callback to the actor is checked first: ``_recipient.call.value(v)()``
         # is the reentry point, not a plain payment.
-        if _may_call_actor(call, params=frame, actor=real_actor):
+        if _may_call_actor(call, params=frame, actor=real_actor,
+                            state=caller_state):
             return self._reenter(call, caller_contract, caller_op, state,
                                  caller_state, real_actor, params, call_ctx,
                                  real_actor=real_actor,
