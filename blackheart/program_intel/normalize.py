@@ -72,6 +72,11 @@ def _lines(text: str) -> list[str]:
 _SCOPE_HEADING_CUES = ("in scope", "in-scope", "assets in scope", "out of scope",
                        "out-of-scope", "scope")
 
+#: A numbered heading ("## 14. Responsible disclosure", "## 14Responsible
+#: disclosure"). The number is page furniture; leaving it in place hid every
+#: numbered section from the cue match.
+_SECTION_NUMBER = re.compile(r"^\d+(?:\.\d+)*[.)]?\s*")
+
 
 def _current_section(line: str, current: str) -> tuple[str, str]:
     """Split a heading-like line into ``(new_section, inline_content)``.
@@ -95,6 +100,9 @@ def _current_section(line: str, current: str) -> tuple[str, str]:
             or base.lower().strip(": ").startswith(cue)
             for cue in _SCOPE_HEADING_CUES):
         stripped = line.strip().strip("#").strip()
+    heading = line.lstrip().startswith("#")
+    if heading:
+        stripped = _SECTION_NUMBER.sub("", stripped).strip()
     low = stripped.lower().strip(": ")
     if not low or len(low) > 160:
         return current, ""
@@ -112,7 +120,16 @@ def _current_section(line: str, current: str) -> tuple[str, str]:
                 # it at a word boundary, so "scoped" is not a heading.
                 if remainder[:1].isspace() and len(remainder.split()) <= 12:
                     return section, remainder.strip()
-                return current, ""
+                break
+    if heading:
+        # A real heading often names its section mid-phrase ("Responsible
+        # disclosure and bug bounty", "Program rules"). Containment is confined
+        # to markdown headings, so a body sentence mentioning "scope" is not
+        # mistaken for a section boundary.
+        for section, cues in _SECTION_CUES.items():
+            for cue in sorted(cues, key=len, reverse=True):
+                if re.search(rf"\b{re.escape(cue)}\b", low):
+                    return section, ""
     return current, ""
 
 
@@ -368,10 +385,24 @@ class PolicyNormalizer:
         ))
 
     def _absorb_severity(self, policy: NormalizedPolicy, line: str, raw: str) -> None:
+        # A rewards table's header row names every band and no amount; reading it
+        # as a definition would file "Critical | High | Medium | Low" as the
+        # definition of Critical.
+        if "|" in line:
+            header = [coerce_band(part) for part in line.split("|")]
+            named = {band for band in header if band is not Band.UNKNOWN}
+            if len(named) > 1:
+                return
         band = coerce_band(line)
         if band is Band.UNKNOWN:
             if "payout" in raw.lower() or "$" in line or "usd" in line.lower():
-                policy.payouts[line.split(":")[0].strip()] = line
+                # A prose range ("a reward from US$150 to US$5,000") names no
+                # band. It is still a published payout statement, and dropping it
+                # made the recruiter report "no payout table" for a program that
+                # publishes one. Keep it under a key that is not a severity, so
+                # the per-band pricing never reads it as one.
+                key = line.split(":")[0].strip() if ":" in line else "stated"
+                policy.payouts[key] = line
             return
         # "Critical: $10,000" or "High - up to $5000" -> payout/severity map.
         key = band.value

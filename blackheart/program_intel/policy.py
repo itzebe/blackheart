@@ -25,6 +25,7 @@ The lowest payable class is derived from *this program's* policy
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -70,7 +71,9 @@ def coerce_band(text: str) -> Band:
     if t in _BAND_SYNONYMS:
         return _BAND_SYNONYMS[t]
     for word, band in _BAND_SYNONYMS.items():
-        if word in t:
+        # Whole words only: a substring match read "the amounts below" as Low
+        # and filed a header sentence as a Low payout.
+        if re.search(rf"\b{re.escape(word)}\b", t):
             return band
     return Band.UNKNOWN
 
