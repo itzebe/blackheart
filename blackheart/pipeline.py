@@ -139,6 +139,17 @@ class PipelineConfig:
     #: run stops between contracts and reports INCOMPLETE with the budget as its
     #: reason; it never returns NO_VIOLATION for work it did not do.
     time_budget: float = 0.0
+    #: Escalate a bounded negative to failure-directed *planning*
+    #: (:func:`blackheart.discovery.certify.certify_planned`): plan backwards
+    #: from each operation's refused guard instead of enumerating forwards. It is
+    #: opt-in because it spends a per-attempt cost on the whole model, and it is
+    #: the only strategy that reaches a deep, ordered lifecycle inside a budget.
+    plan: bool = False
+    plan_depth: int = 6
+    plan_attempts: int = 20_000
+    plan_time_budget: float = 0.0
+    #: Operations the plan ends on. Empty plans from every modelled operation.
+    plan_goals: tuple[str, ...] = ()
     #: Condition the certifier with an adversary profile (``opportunist`` /
     #: ``organized`` / ``state-grade``). The profile derives the search depth and,
     #: for a one-transaction actor, restricts the alphabet to that actor's own
@@ -318,6 +329,9 @@ class PipelineResult:
     auto_control: dict = field(default_factory=dict)
     #: The derived control (``patch.control_for``) when ``--patch`` was asked.
     patch: dict = field(default_factory=dict)
+    #: The failure-directed plan when ``plan`` was asked (a candidate, proven or
+    #: not by the certificate it produced).
+    plan: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
     verification: dict = field(default_factory=dict)
     finding_id: str = ""
@@ -374,6 +388,7 @@ class PipelineResult:
             "invariant_id": self.invariant_id,
             "model_coverage": self.model_coverage,
             "belief": self.belief,
+            "plan": self.plan,
             "verification": self.verification,
             "deployment": self.deployment,
             "poc_control": self.poc_control,
@@ -2158,6 +2173,56 @@ class _PortfolioCertificate:
         self.complete_for_all_depths = None
 
 
+def _plan_escalation(result: "PipelineResult", target: Any, config: "PipelineConfig") -> Any:
+    """Escalate a bounded negative to failure-directed planning (``plan``).
+
+    The exhaustive certifier and the portfolio both search *forwards*: every
+    operation, actor and parameter value at every step. That is what makes them
+    complete inside their bound, and it is also why a deep ordered lifecycle is
+    unreachable inside a benchmark budget. Planning runs the same model backwards
+    from the guard it refused on. It is opt-in because it spends a per-attempt
+    cost over the whole model, and a plan is a candidate until ``certify_path``
+    proves it, so an unproven plan is recorded as one and changes no verdict.
+    """
+    if not config.plan:
+        return None
+    from .discovery.certify import certify_planned
+
+    try:
+        cert = certify_planned(
+            target, goals=tuple(config.plan_goals),
+            max_depth=config.plan_depth, attempts_cap=config.plan_attempts,
+            time_budget=config.plan_time_budget)
+    except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+        result.plan = {"status": "ERROR",
+                       "detail": f"{type(exc).__name__}: {exc}"}
+        _stage(result, "plan", "ERROR", result.plan["detail"])
+        return None
+    result.plan = {
+        "proven": cert.proven,
+        "invariant": cert.invariant_id,
+        "reason": cert.reason,
+        "bound": dict(cert.bound or {}),
+        "witness": [{"action": s.action, "actor": s.actor,
+                     "params": dict(s.params),
+                     "target_contract": s.target_contract}
+                    for s in cert.witness],
+    }
+    _stage(result, "plan", "CERTIFIED" if cert.proven else "NO_PLAN",
+           cert.reason, result.plan)
+    if not cert.proven:
+        return None
+    # A certificate-shaped view, so the run continues through the same
+    # downstream stages (price, verify, finding) as any other witness.
+    return _PortfolioCertificate([{
+        "invariant_id": cert.invariant_id,
+        "minimal_sequence": [s.to_dict() for s in cert.witness],
+        "reachable_by_attacker": bool(cert.witness)
+        and cert.witness[-1].actor == (config.actor or "attacker"),
+        "reason": cert.reason,
+    }])
+
+
 def _portfolio_fallback(target, config, identity, cert, started=None):
     """A bounded guided search when the exhaustive bound truncated.
 
@@ -2532,6 +2597,10 @@ def _run_protocol_source_pipeline(
                                        started=_started)
         if fallback is not None:
             cert = fallback
+    if not cert.broke:
+        planned = _plan_escalation(result, target, config)
+        if planned is not None:
+            cert = planned
     if cert.broke and config.patch:
         try:
             from .patch import control_for

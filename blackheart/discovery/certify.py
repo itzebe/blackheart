@@ -31,6 +31,13 @@ Three certifiers, each with an explicit and *recorded* limit:
     find a multi-contract witness inside a small budget, records
     ``exhaustive=False``, and never calls a miss a proof of safety.
 
+  * :func:`certify_planned` -- plan *backwards* from a goal operation. It reads
+    the guard the model refused on, finds the operations that write what that
+    guard reads, and chains them until the goal completes and an invariant
+    breaks; :func:`certify_path` then proves the resulting candidate. It is what
+    reaches a deep, ordered lifecycle no forward budget enumerates, and it claims
+    only the plan it proved.
+
 None of the certifiers is a general symbolic solver: the target's ``step`` is opaque
 Python, so there is no SMT model to solve. What is offered instead is an honest,
 bounded, *complete-within-the-bound* enumeration plus boundary-value analysis --
@@ -848,6 +855,60 @@ def certify_concolic(
     return Certificate(name, invariant_id, proven=False, explored=tried,
                        bound={"max_rounds": max_rounds, "rounds": rounds},
                        reason="no in-domain perturbation of the seed produced a violation")
+
+
+def certify_planned(
+    target: SequenceTarget,
+    *,
+    goals: tuple[str, ...] = (),
+    invariants: Any = (),
+    max_depth: int = 6,
+    per_level: int = 3,
+    attempts_cap: int = 20_000,
+    time_budget: float = 0.0,
+    actor: str = "",
+) -> Certificate:
+    """Certify by *planning backwards* from a goal operation, then proving it.
+
+    The exhaustive certifier enumerates every sequence inside a bound; that is
+    what makes it complete, and what makes a four-step lifecycle
+    (``deposit -> open -> vote -> claim``) unreachable inside a benchmark budget,
+    because the alphabet is hundreds of branches per step and the chain is four
+    specific ones. This certifier runs the same model in the other direction:
+    :func:`blackheart.discovery.planner.plan_to_violation` reads the guard the
+    model refused on, works backwards to the operations that satisfy it, and
+    returns one candidate path. That path is then certified by
+    :func:`certify_path`, which re-runs it, records the first violated step and
+    reduces it to the shortest violating prefix.
+
+    A plan is a candidate until ``certify_path`` proves it, so a plan that does
+    not reproduce is reported as unproven -- never as a finding. A miss is a
+    bounded miss: the certificate carries the depth and attempt bound the
+    planner used.
+    """
+    from .planner import plan_to_violation
+
+    name = getattr(target, "name", "target")
+    plan = plan_to_violation(target, goals=goals, invariants=invariants,
+                             max_depth=max_depth, per_level=per_level,
+                             attempts_cap=attempts_cap,
+                             time_budget=time_budget, actor=actor)
+    bound = {"max_depth": max_depth, "per_level": per_level,
+             "attempts_cap": attempts_cap, "attempts": plan.attempts,
+             "goal": plan.goal, "planning": plan.reason}
+    if not plan.steps:
+        return Certificate(name, "", proven=False, explored=plan.attempts,
+                           bound=bound, reason=plan.reason)
+    cert = certify_path(target, plan.steps, invariant_id=plan.invariant)
+    cert.explored = plan.attempts
+    cert.bound = dict(cert.bound, **bound)
+    if cert.proven:
+        cert.reason = (f"planned {len(plan.steps)} step(s) backwards from "
+                       f"{plan.goal}, certified: {cert.reason}")
+    else:
+        cert.reason = (f"planned {len(plan.steps)} step(s) from {plan.goal} but "
+                       f"the path did not reproduce: {cert.reason}")
+    return cert
 
 
 def _in_domain_candidates(param: str, current: Any, domain: dict[str, list[Any]]) -> list[Any]:

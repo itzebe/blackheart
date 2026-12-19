@@ -803,6 +803,12 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 keys = [int(key) for key in base if isinstance(key, int)]
                 return max(keys) + 1 if keys else 0
             return 0
+        if field == "length" and isinstance(base, str) and _HEX_LITERAL_RE.match(base):
+            # A bytes literal's length is its *byte* length: ``0x`` is empty and
+            # ``0x00`` is one byte. Counting characters made ``0x`` two bytes, so
+            # every split proposal in the DAO read ``_transactionData.length != 0``
+            # and refused -- the branch that creates the split was unreachable.
+            return (len(base) - 2) // 2
         if field == "length" and isinstance(base, (list, str, bytes)):
             # ``returndata.length`` on a call's returned bytes, and on a string.
             return len(base)
@@ -1255,6 +1261,7 @@ def _split_tuple_call(stmt: str) -> Optional[tuple[str, str, str, str, str]]:
             args_text)
 
 
+_HEX_LITERAL_RE = re.compile(r"^0x[0-9a-fA-F]*$")
 _TUPLE_CALL_ASSIGN_RE = re.compile(
     r"^\(([^()]*)\)\s*=\s*(?:(" + _RECEIVER_PAT + r")(?:\([^()]*\))?\.)?"
     r"([A-Za-z_]\w*)\s*(\{[^{}]*\})?\s*\((.*)\)$", re.S)
@@ -2974,9 +2981,13 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         # alone it was an opaque value, and the operation read as modelled.
         unmodelled.append(stmt)
         return False
-    if stmt.endswith(("++", "--")) and ("[" in stmt or "." in stmt):
-        # ``proposals[id].votes++`` is ``+= 1`` on a complex lvalue; the unary
-        # rule only names a simple identifier.
+    if stmt.endswith(("++", "--")) and _POSTFIX_PATH_RE.fullmatch(stmt.strip()):
+        # A *bare* ``proposals[id].votes++`` is ``+= 1`` on a complex lvalue; the
+        # unary rule only names a simple identifier. A statement that merely ends
+        # in an increment (``uint id = proposals.length++;``) is not a bare
+        # increment: rewriting it to ``uint id = proposals.length += 1`` made the
+        # assignment read the *post*-increment length, so the DAO created
+        # ``proposals[1]`` as its first proposal and every later index missed.
         op = "+=" if stmt.endswith("++") else "-="
         stmt = f"{stmt[:-2].rstrip()} {op} 1"
     if not stmt.startswith(("for", "while", "do")):
