@@ -194,7 +194,8 @@ def run_math(model: MathModel, *, budget: int = DEFAULT_BUDGET,
             exact_value = None
         checked += 1
         if isinstance(int_value, int) and isinstance(exact_value, Fraction):
-            error = abs(Fraction(int_value) - exact_value) / max(abs(exact_value), 1)
+            error = (abs(Fraction(int_value) - exact_value)
+                     / max(abs(exact_value), Fraction(1)))
             max_error = max(max_error, error)
         int_env = {**assignment, model.result: int_value}
         exact_env = (None if exact_value is None

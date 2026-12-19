@@ -391,7 +391,7 @@ def extract_function(path: str, function: str, *, contract: str = "",
                 break
         if fn is not None:
             break
-    if fn is None:
+    if fn is None or chosen is None:
         return SourceModel(None, (), contract, function,
                            reason=f"function {function!r} not found"
                                   + (f" in contract {contract!r}" if contract else ""))
