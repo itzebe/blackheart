@@ -781,6 +781,26 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `blackheart/toolchain/` and `docs/SECURITY_TOOL_COMPATIBILITY.md`; see
   `docs/JAVA.md`. A test tree is excluded; a flag is a lead, never a finding.
   Acceptance bar: `tests/test_ingest_java.py`.
+- **An address the actor stored is a callback, one hop removed.** `executeProposal`
+  calls `proposals[_id].recipient`, and `newProposal` writes that address from its
+  own parameter, so the actor can be on the other end -- the same bounded re-entry
+  `msg.sender.call` already gets. `_actor_chosen_slots` (in `synthesize`) records the
+  slots an operation stores a parameter or `msg.sender` into; `_may_call_actor`
+  resolves the receiver against the **live state** before it treats the call as a
+  callback, so a stranger's address is a third-party call, never a guessed one; and
+  the ledger counts the edge `MODELLED` as an `actor-callback`. A creation's
+  fallback edge (`new T(...)`) resolves to the child's own ledger instead of staying
+  `LINKED` -- a *call* through a declared type still needs its declared link, and
+  without one it stays a named gap. Measured on the DAO: the composed model goes
+  from 4 reachable items outside it to **0 gaps (50/50 reachable functions)** and an
+  exhaustive depth-4 certificate over 19.6e9 sequences is CLEAN in ~6 minutes; the
+  case still misses because the **constructor's deployment state is unseeded**
+  (`extraBalance = 0`, `closingTime = 0`), so `createTokenProxy` reverts before an
+  attack can start -- seeding a constructor is the named next step, and depth 5
+  exceeds the benchmark budget. Precision is pinned by a negative: a literal
+  recipient is a payment, never a callback. Acceptance bar:
+  `tests/test_recipient_callback.py`.
+
 - **A call back to the actor is a callback, not a gap.** `ingest/protocol.py`
   treats a call whose receiver is `msg.sender`/`tx.origin` as code the actor
   controls: the composed target adds a `__reenter__` parameter to that

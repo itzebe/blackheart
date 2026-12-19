@@ -5,10 +5,10 @@
       "id": "dao-2016-reentrancy",
       "kind": "historical",
       "expect_safe": false,
-      "outcome": "UNMODELLED",
+      "outcome": "BUDGET_EXHAUSTED",
       "invariant_id": "",
-      "model_complete": false,
-      "reason": "model coverage incomplete: 4 reachable item(s) are outside the model; first at : (external: call). A clean search is not a clean target"
+      "model_complete": true,
+      "reason": "search truncated before the requested depth 4: sequence budget 200000 reached at depth 4. A clean result over an incomplete search is not a clean target"
     },
     {
       "id": "euler-2023-donation",
@@ -26,7 +26,7 @@
       "outcome": "UNMODELLED",
       "invariant_id": "",
       "model_complete": false,
-      "reason": "model coverage incomplete: 16 reachable item(s) are outside the model; first at : (external: initialize). A clean search is not a clean target"
+      "reason": "model coverage incomplete: 12 reachable item(s) are outside the model; first at : (external: initialize). A clean search is not a clean target"
     },
     {
       "id": "compound-2021-distribution",

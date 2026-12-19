@@ -1,0 +1,84 @@
+"""A call to an address the actor stored is a callback, not a gap.
+
+``p.recipient = _recipient`` stores an address the caller chose, so a later
+``p.recipient.call(...)`` reaches code the actor can be on the other end of --
+the same callback ``msg.sender.call`` already models, one hop removed. The
+composition offers the same bounded re-entry there, the executor decides at run
+time whether the stored address is the actor, and the ledger counts the edge as
+modelled.
+
+The precision rule is the negative: a recipient the actor does not choose (a
+literal, or another contract's address) is a payment, never a callback.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from blackheart.assurance.certify import CertifyConfig, certify
+from blackheart.ingest.model_coverage import coverage_for_target
+from blackheart.ingest.protocol import _REENTER_PARAM, build_protocol
+from blackheart.ingest.solidity import scan_source
+
+FIXTURES = Path(__file__).parent / "fixtures" / "recipient"
+
+
+def _compose(name: str):
+    path = FIXTURES / f"{name}.sol"
+    surfaces = {c.name: c for c in scan_source(path.read_text(), path.name)}
+    return build_protocol(surfaces)[0]
+
+
+def _domain(target, op: str) -> dict:
+    for spec in target.ops():
+        if spec.name == op or spec.name.endswith("." + op):
+            return spec.param_domain
+    raise AssertionError(f"{op} is not an operation of the composed target")
+
+
+def test_the_actor_chosen_slot_is_recorded():
+    target = _compose("RecipientBank")
+    assert "payee" in target.targets["RecipientBank"].actor_chosen_slots
+
+
+def test_a_stored_recipient_call_offers_the_bounded_reentry():
+    domain = _domain(_compose("RecipientBank"), "pay")
+    assert _REENTER_PARAM in domain
+    assert "none" in domain[_REENTER_PARAM]
+    assert len(domain[_REENTER_PARAM]) > 1
+
+
+def test_the_ledger_counts_the_stored_recipient_edge_as_modelled():
+    target = _compose("RecipientBank")
+    ledger = coverage_for_target(target.targets["RecipientBank"])
+    edges = [e for e in ledger.call_edges if e.callee_op == "call"]
+    assert edges, "the payout call must be an edge"
+    assert all(e.status == "MODELLED" for e in edges), [
+        (e.callee, e.status, e.reason) for e in edges
+    ]
+
+
+def test_the_stored_recipient_bank_is_broken_and_its_twin_is_clean():
+    vulnerable = _compose("RecipientBank")
+    report = certify(vulnerable, CertifyConfig(max_depth=3, max_sequences=200_000))
+    assert report.violations, report.verdict_line()
+    witness = report.violations[0]["minimal_sequence"]
+    actions = [step["action"].split(".")[-1] for step in witness]
+    assert actions == ["setPayee", "deposit", "pay"], actions
+    assert witness[0]["params"]["who"] == "attacker"
+    assert witness[-1]["params"][_REENTER_PARAM] != "none"
+
+    guarded = _compose("RecipientBankGuarded")
+    clean = certify(guarded, CertifyConfig(max_depth=3, max_sequences=200_000))
+    assert not clean.violations, clean.verdict_line()
+
+
+def test_a_literal_recipient_is_a_payment_not_a_callback():
+    target = _compose("LiteralPayeeBank")
+    assert "payee" not in target.targets["LiteralPayeeBank"].actor_chosen_slots
+    assert _REENTER_PARAM not in _domain(target, "pay")
+    ledger = coverage_for_target(target.targets["LiteralPayeeBank"])
+    edges = [e for e in ledger.call_edges if e.callee_op == "call"]
+    assert edges and all(e.kind != "actor-callback" for e in edges), [
+        (e.callee, e.kind) for e in edges
+    ]
