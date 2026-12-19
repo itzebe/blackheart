@@ -91,6 +91,41 @@ def test_section_ends_at_the_next_heading():
     assert texts == ["one real issue"]
 
 
+def test_a_known_issue_section_keeps_its_subsections():
+    """Every `## item` under one `# Known issues` heading is an issue.
+
+    Chainflip publishes its known issues this way; closing the section at the
+    second subsection dropped all but the first.
+    """
+    text = (
+        "# Known Issues and Deliberate Design Decisions\n\n"
+        "This list is not exhaustive.\n\n"
+        "## Boost risk model\n\n"
+        "Boosted deposits are credited before the deposit is final.\n\n"
+        "## External reorgs beyond safety margins\n\n"
+        "A reorged transaction may be processed again.\n\n"
+        "## KeyManager\n\n"
+        "Zero-address keys and genesis governor rotation are deliberate.\n"
+    )
+    texts = [i.text for i in extract_known_issues(text)]
+    assert any("Boosted deposits" in t for t in texts)
+    assert any("reorged transaction" in t for t in texts)
+    assert any("Zero-address keys" in t for t in texts)
+
+
+def test_a_sibling_section_still_ends_the_known_issue_section():
+    text = (
+        "## Known issues\n\n"
+        "### Alpha\n\nAlpha is accepted.\n\n"
+        "### Beta\n\nBeta is accepted.\n\n"
+        "## Rewards\n\n- 1000 USD\n"
+    )
+    texts = [i.text for i in extract_known_issues(text)]
+    assert "Alpha is accepted." in texts
+    assert "Beta is accepted." in texts
+    assert not any("1000 USD" in t for t in texts)
+
+
 def test_status_is_read_from_the_program_wording():
     by_text = {i.text: i.status for i in extract_known_issues(POLICY)}
     assert by_text["Session cookie missing SameSite flag on the legacy /v1 endpoints "

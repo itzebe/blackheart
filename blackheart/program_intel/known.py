@@ -392,7 +392,11 @@ def extract_known_issues(
     seen: set[str] = set()
     section_open = False
     section_name = ""
-    previous_heading_level = 0
+    # The level of the heading that opened the section. A deeper heading is a
+    # subsection of it; a heading at the same or a higher level ends it. Using
+    # the previous heading's level instead closed the section at its second
+    # subsection, so every known issue after the first was silently dropped.
+    section_level = 0
 
     def add(raw: str, section: str) -> None:
         line = " ".join(raw.split())
@@ -417,19 +421,18 @@ def extract_known_issues(
         if heading:
             level = len(heading.group(1))
             title = heading.group(2).strip().lower()
-            if section_open and level <= previous_heading_level:
+            if section_open and level <= section_level:
                 section_open = False
                 section_name = ""
             if any(cue in title for cue in _KNOWN_CUES):
                 section_open = True
                 section_name = "known" if kind == "policy" else kind
-                previous_heading_level = level
+                section_level = level
                 inline = re.sub(r"^(known issues?|known bugs?)\s*[:\-]\s*", "", title)
                 if inline and inline != title:
                     for part in re.split(r"[;]", inline):
                         add(part, section_name)
                 continue
-            previous_heading_level = level
             continue
 
         stripped = raw.strip()
@@ -444,6 +447,8 @@ def extract_known_issues(
                 and any(cue == plain or cue in plain for cue in _KNOWN_CUES)):
             section_open = True
             section_name = "known" if kind == "policy" else kind
+            # A plain line carries no level: any structured heading ends it.
+            section_level = 6
             continue
 
         if not section_open:
