@@ -8,6 +8,8 @@ reverted, and a real drain read as a bounded negative.
 
 This is the acceptance bar for the creation-effect model:
 * an applied creation writes the child's constructor state (``owner = creator``);
+* a constructor that deploys the same type into several slots yields one instance
+  per slot, each with its own bound state (``__new__T@Parent:slot``);
 * an argument the model cannot resolve leaves the creation ``UNMODELLED`` with its
   ``file:line`` and makes the run ``INCOMPLETE`` -- never a zero read as clean;
 * the fixture's drain is reachable *only* because the creation is applied.
@@ -57,7 +59,7 @@ def test_a_constructor_creation_binds_its_arguments():
     assert len(effects) == 1
     effect = effects[0]
     assert effect.child_type == "ChildVault"
-    assert effect.marker == "__new__ChildVault"
+    assert effect.marker == "__new__ChildVault@FactoryVault:child"
     assert effect.args == ("address(this)",)
     assert effect.function == "constructor"
     assert effect.file.endswith("FactoryVault.sol")
@@ -106,7 +108,7 @@ def test_an_operation_level_creation_binds_into_the_child_instance():
 def test_the_composition_seeds_the_created_child():
     protocol, _ = build_protocol(
         _surfaces(), roots=("FactoryVault",), infer_links=True)
-    assert protocol.targets["ChildVault"].seed.get("owner") == "FactoryVault"
+    assert protocol.targets["ChildVault@FactoryVault:child"].seed.get("owner") == "FactoryVault"
 
 
 # --------------------------------------------------------------------------- #
@@ -153,3 +155,52 @@ def test_the_creation_effect_is_load_bearing(monkeypatch, tmp_path):
     result = _run("FactoryVault", tmp_path)
     assert result.status in {"INCOMPLETE", "NO_VIOLATION"}, result.to_dict()
     assert "solvency" not in (result.invariant_id or "")
+
+
+def test_a_type_deployed_into_two_slots_is_two_instances():
+    """A constructor that deploys the same type twice deploys two contracts.
+
+    The single-instance model conflated ``extra`` and ``reward``: the two
+    creations passed different arguments, the conflict rule applied neither, and
+    an authority slot stayed zero. The slot is part of the marker now, so each
+    deployment is its own instance with its own bound constructor state.
+    """
+    source = """
+    contract Acct {
+        address public owner;
+        uint256 public payOwnerOnly;
+        constructor(address _owner, bool _payOwnerOnly) {
+            owner = _owner;
+            payOwnerOnly = _payOwnerOnly ? 1 : 0;
+        }
+        function poke() external {}
+    }
+    contract Parent {
+        Acct public extra;
+        Acct public reward;
+        constructor() {
+            extra = new Acct(address(this), true);
+            reward = new Acct(address(this), false);
+        }
+        function touch() external {
+            extra.poke();
+            reward.poke();
+        }
+    }
+    """
+    surfaces = {c.name: c for c in scan_source(source, "Two.sol")}
+    parent, report = synthesize(surfaces["Parent"], registry=surfaces)
+    assert sorted(b.effect.marker for b in report.creations) == [
+        "__new__Acct@Parent:extra", "__new__Acct@Parent:reward"]
+    assert parent.seed["extra"] == "__new__Acct@Parent:extra"
+    assert parent.seed["reward"] == "__new__Acct@Parent:reward"
+
+    protocol, _ = build_protocol(surfaces, roots=("Parent",), infer_links=True)
+    assert protocol.targets["Acct@Parent:extra"].seed.get("payOwnerOnly") == 1
+    assert protocol.targets["Acct@Parent:reward"].seed.get("payOwnerOnly") == 0
+    # The creator is the account's legitimate owner, so the deployment is not an
+    # authorization violation; an unprivileged write to it still is.
+    inv = {i.inv_id: i for i in protocol.invariants()}
+    reward_inv = inv["Acct@Parent:reward:authorization:owner"]
+    assert reward_inv.evaluate({"Acct@Parent:reward": {"owner": "Parent"}}) is True
+    assert reward_inv.evaluate({"Acct@Parent:reward": {"owner": "attacker"}}) is False

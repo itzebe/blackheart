@@ -615,20 +615,29 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   read every in-tree creation's arguments and bind the child's constructor
   parameters to them, evaluating `address(this)`/`msg.sender` to the creating
   contract (never the actor) and seeding an authority slot only with that
-  contract. `build_protocol` applies the bound state to the child instance (before
-  `fresh_instance`, so `T#2` inherits it), and two creations of one type with
-  different arguments are ambiguous and apply neither. An argument or an
-  argument-derived slot the model cannot resolve leaves the creation unapplied:
-  `model_coverage` reports it `UNMODELLED` at its `file:line` and the run is
-  `INCOMPLETE`, never a zero read as clean. Measured: `tests/fixtures/factory_vault`
-  is `REPRODUCED` on `ChildVault:ether:solvency:balanceOf` only because the child's
-  owner is bound to the factory, and `INCOMPLETE` without the binding; the guarded
-  twin is not a violation; the unresolvable twin is `INCOMPLETE` with the creation
-  gap at `FactoryVaultUnresolvable.sol`. The DAO's `new ManagedAccount(address(this),
-  ...)` now binds its owner to the DAO, and the remaining `new DAO(...)` in
-  `DAO_Creator.createDAO` (its arguments are the caller's parameters) is a named
-  gap at `DAO.sol:893`, so the case is `UNMODELLED`, never clean. Acceptance bar:
-  `tests/test_creation_effect.py`.
+  contract. A constructor that deploys the same type into several slots
+  (`extraBalance`, `rewardAccount`, `DAOrewardAccount`) deploys *distinct*
+  instances, so the marker names the slot (`__new__T@Parent:slot`):
+  `build_protocol` registers one instance per slot, seeds each from its own
+  creation (so `T#2` inherits it too), and `retarget_authority` moves that
+  instance's `authorization:<slot>` invariant from `OWNER_SENTINEL` to the
+  creator -- the deployment is not a violation, an unprivileged write still is.
+  The instance stays a top-level target, because a factory-deployed contract is
+  a public contract in its own right, so its operations are reachable. An
+  argument or an argument-derived slot the model cannot resolve leaves the
+  creation unapplied: `model_coverage` reports it `UNMODELLED` at its
+  `file:line` and the run is `INCOMPLETE`, never a zero read as clean. Measured:
+  `tests/fixtures/factory_vault` is `REPRODUCED` on
+  `ChildVault@FactoryVault:child:ether:solvency:balanceOf` only because the
+  child's owner is bound to the factory, and `INCOMPLETE` without the binding;
+  the guarded twin is not a violation; the unresolvable twin is `INCOMPLETE`
+  with the creation gap at `FactoryVaultUnresolvable.sol`. The DAO's three
+  `new ManagedAccount(address(this), ...)` now bind distinct accounts, each owned
+  by the DAO, so `rewardAccount.payOut` is reachable. The remaining `new DAO(...)`
+  in `DAO_Creator.createDAO` takes the caller's parameters (`_curator`, ...),
+  which are runtime inputs of `splitDAO`; applying them soundly needs
+  creation-time inputs, so it stays a named gap at `DAO.sol:893` and the case is
+  `INCOMPLETE`, never clean. Acceptance bar: `tests/test_creation_effect.py`.
 - **A grown array element is a zeroed struct, and one `if` is one decision.**
   Two silent wrong models, both exposed by the DAO's `splitDAO`.
   `proposals[id].splitData.length++` appends an element, and the model held the

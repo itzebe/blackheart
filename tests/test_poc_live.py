@@ -325,7 +325,7 @@ def test_a_round_trip_witness_runs_and_the_guarded_twin_rejects_it(forge):
     assert outcome.control.status == "FAIL", outcome.control.as_dict()
 
 
-def test_a_real_pair_binds_to_a_control_and_the_twin_rejects(tmp_path):
+def test_a_real_pair_binds_to_a_control_and_the_twin_rejects(tmp_path, forge):
     """The full pipeline on a real 0.8 pair reaches level 4 -- ``REPRODUCED``
     with a Foundry PoC that PASSes, the guarded twin rejecting the same
     sequence (``poc-control FAIL``), and a *distinct* verifier engine
@@ -357,7 +357,7 @@ def test_a_real_pair_binds_to_a_control_and_the_twin_rejects(tmp_path):
 
 
 
-def test_a_derived_control_with_scope_is_independently_verified(tmp_path):
+def test_a_derived_control_with_scope_is_independently_verified(tmp_path, forge):
     """The whole chain with the operator's scope declaration reaches the
     ``INDEPENDENTLY_VERIFIED`` disposition: a proven patch is rendered into a
     guarded twin from the target's own source, the witness PASSes on the target

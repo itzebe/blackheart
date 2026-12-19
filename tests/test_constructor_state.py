@@ -48,11 +48,11 @@ def test_each_constructor_assignment_is_classified():
 def test_a_call_through_a_created_contract_resolves():
     """``ledger.credit(...)`` moves the created contract's own state."""
     target = _composed()
-    assert target.targets["Factory"].seed["ledger"] == "__new__Ledger"
+    assert target.targets["Factory"].seed["ledger"] == "__new__Ledger@Factory:ledger"
     state = target.reset()
     target.step(state, "Factory.deposit", "attacker", {"amount": 2})
-    assert state["Ledger"]["balances"] == {"attacker": 2}
-    assert state["Ledger"]["total"] == 2
+    assert state["Ledger@Factory:ledger"]["balances"] == {"attacker": 2}
+    assert state["Ledger@Factory:ledger"]["total"] == 2
 
 
 def test_a_constructor_parameter_is_a_deployment_input_the_search_chooses():

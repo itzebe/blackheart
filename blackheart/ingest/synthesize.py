@@ -7027,6 +7027,29 @@ class SynthesizedTarget(Target, PureState):
     def invariants(self) -> list[InvariantSpec]:
         return list(self._invariants)
 
+    def retarget_authority(self, seed: dict) -> None:
+        """A created child's authority slot starts at its creator, not the sentinel.
+
+        The reset state uses ``OWNER_SENTINEL`` so an unprivileged write to the
+        owner slot is a real violation. A child deployed by an in-tree contract
+        legitimately starts with that contract as its owner, so the invariant is
+        retargeted to "stays the creator" -- still broken by an unprivileged
+        write, never by the deployment that created it.
+        """
+        out: list[InvariantSpec] = []
+        for inv in self._invariants:
+            if inv.inv_id.startswith("authorization:"):
+                slot = inv.inv_id.split(":", 1)[1]
+                if slot in seed:
+                    out.append(InvariantSpec(
+                        inv.inv_id, inv.title,
+                        (lambda name, value: lambda state: state.get(name) == value)(
+                            slot, seed[slot]),
+                        inv.severity_if_broken))
+                    continue
+            out.append(inv)
+        self._invariants = tuple(out)
+
     def snapshot(self, state: dict) -> dict:
         snap = {}
         for key, value in state.items():
@@ -8303,10 +8326,24 @@ def _iter_new_sites(text: str) -> Iterable[tuple[str, int, int]]:
         i = j + 1
 
 
+def _creation_marker(parent: str, slot: str, typ: str,
+                     in_constructor: bool) -> str:
+    """The symbolic name of the instance a creation deploys.
+
+    A constructor that deploys the same type into several slots (``extraBalance``,
+    ``rewardAccount``, ``DAOrewardAccount``) deploys *distinct* instances, so the
+    slot is part of the name: one model instance per slot, each seeded from its
+    own creation. A creation with no receiving slot keeps the bare marker.
+    """
+    base = f"{CREATED_PREFIX}{typ}" if in_constructor else f"{typ}#2"
+    return f"{base}@{parent}:{slot}" if slot else base
+
+
 def _creation_effects(contract: ContractSurface,
                       tree: dict[str, ContractSurface]) -> tuple[CreationEffect, ...]:
     """Every in-tree creation the contract makes, from its constructor and ops."""
     names = set(tree)
+    state_names = {var for var, _typ in contract.state_types}
     out: list[CreationEffect] = []
     for func in contract.functions:
         body = func.body or ""
@@ -8315,13 +8352,32 @@ def _creation_effects(contract: ContractSurface,
         # A merged base constructor's line belongs to the file that declares it,
         # not to the derived contract, so the gap names the real ``file:line``.
         declaring = tree.get(func.contract, contract)
-        for child_type, open_idx, close_idx in _iter_new_sites(strip_noise(body)):
-            if child_type not in names:
+        clean = strip_noise(body)
+        recorded: set[int] = set()
+        if func.is_constructor:
+            # ``slot = new T(...)`` deploys into that slot's own instance.
+            for match in _CTOR_ASSIGN_RE.finditer(clean):
+                slot, rhs_start = match.group(1), match.start(2)
+                if slot not in state_names:
+                    continue
+                for typ, open_idx, close_idx in _iter_new_sites(match.group(2)):
+                    if typ not in names:
+                        continue
+                    recorded.add(rhs_start + open_idx)
+                    out.append(CreationEffect(
+                        parent=contract.name, child_type=typ,
+                        marker=_creation_marker(contract.name, slot, typ, True),
+                        args=_split_args(body[rhs_start + open_idx + 1:
+                                              rhs_start + close_idx]),
+                        function=func.name, file=declaring.path or "",
+                        line=func.line + body[:rhs_start + open_idx].count("\n")))
+        for typ, open_idx, close_idx in _iter_new_sites(clean):
+            if typ not in names or open_idx in recorded:
                 continue
-            marker = (f"{CREATED_PREFIX}{child_type}" if func.is_constructor
-                      else f"{child_type}#2")
+            marker = (f"{CREATED_PREFIX}{typ}" if func.is_constructor
+                      else f"{typ}#2")
             out.append(CreationEffect(
-                parent=contract.name, child_type=child_type, marker=marker,
+                parent=contract.name, child_type=typ, marker=marker,
                 args=_split_args(body[open_idx + 1:close_idx]), function=func.name,
                 file=declaring.path or "",
                 line=func.line + body[:open_idx].count("\n")))
@@ -10940,7 +10996,7 @@ def synthesize(contract: ContractSurface, *,
     carried = tuple(merge_registry) + (contract.name,)
     for slot, typ in ctor_state.created.items():
         if typ in carried:
-            target.seed[slot] = f"__new__{typ}"
+            target.seed[slot] = _creation_marker(contract.name, slot, typ, True)
     for slot, value in ctor_state.literals.items():
         target.seed.setdefault(slot, value)
     if ctor_state.params:
