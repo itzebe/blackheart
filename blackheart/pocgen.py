@@ -1334,6 +1334,8 @@ def render_protocol_poc(
         # patch.
         control_of = {name: f"{name}Control" for name in concrete
                       if f"{name}Control" in concrete}
+        if target_name and control_name in concrete:
+            control_of[target_name] = control_name
         remapped = []
         for step in steps:
             action = step.action

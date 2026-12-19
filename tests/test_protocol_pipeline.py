@@ -169,6 +169,24 @@ def test_a_certifier_step_naming_the_composition_resolves_its_contract():
     assert "vault.deposit(1);" in candidate.solidity
 
 
+def test_an_explicit_protocol_control_runs_the_witness_against_it():
+    from pathlib import Path
+
+    from blackheart.ingest.solidity import scan_source
+
+    text = (Path(__file__).parent / "fixtures" / "solvency" / "Solvency.sol").read_text(
+        encoding="utf-8")
+    surfaces = {c.name: c for c in scan_source(text, "Solvency.sol")}
+    steps = [AttackStep(index=0, actor="attacker", action="VulnerableBank.deposit",
+                        params={"amount": 1})]
+    candidate = render_protocol_poc(
+        {"Solvency.sol": text}, surfaces, steps,
+        "VulnerableBank:solvency:balanceOf-SolvencyToken", control_name="SafeBank")
+    assert candidate.rendered, candidate.to_dict()
+    assert "test_control_rejects" in candidate.solidity
+    assert "safeBank.deposit(1);" in candidate.solidity
+
+
 def test_the_protocol_pipeline_is_reachable_from_the_cli(tmp_path):
     from blackheart.cli import main
 
