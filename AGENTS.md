@@ -748,9 +748,44 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   (100 reverts) -- checked against the builtin `mulDiv`, an independent formula,
   hence `integer-only`. A data-dependent loop has no exact fixed point (each
   exact Newton step doubles the denominator), so the exact run stops at sixteen
-  steps and says `UNSUPPORTED`; a Yul `for`/`if`/`mstore` stays a named
-  `inline-assembly-statement` gap with its line. Acceptance bar:
-  `tests/test_mathref.py`; see `docs/MATH.md`.
+  steps and says `UNSUPPORTED`. Acceptance bar: `tests/test_mathref.py`; see
+  `docs/MATH.md`.
+- **A witness that asserts nothing is not a negative, and a witness is not a
+  deployment.** Three lessons from closing the numeric class on Uniswap V3.
+  (1) **A Yul block is a program, not an assignment list.** A `for` whose body is
+  assignments is a bounded `Iterate` (cap printed; a loop that does not stop
+  inside it is reported, never accepted), an `if` is a `Branch`, a `switch` is one
+  `Branch` per `case` with `default` as the else arm, and `mstore`/`mload` on a
+  constant offset is a memory slot (`__mem_<n>`) -- a library spills to memory,
+  not storage. `sstore`/`sload`/`call` stay named gaps. Solidity's
+  **single-statement** `if (c) x = ...;` and its `else` are read too (TickMath
+  writes twenty in a row, and the braced-only reader made the whole function a
+  wall), the condition taken by matching the first `(` with its own `)`; a tuple
+  swap `(a, b) = (b, a)` is a temporary per target; `result++` is `result + 1`;
+  a named return is **seeded to zero** (Solidity initialises it, so
+  `z := add(z, i)` starts at 0).
+  (2) **An invariant over a name the model never bound is a vacuous clean.** The
+  guarded iteration twin's `y * y <= a` named `y` while its result was
+  `previous`, so the property was never evaluated and the run reported
+  `NO_WITNESS` over an empty assertion set. The engine now carries
+  `MathResult.asserted` (the inputs a property was actually evaluated on), a
+  sweep that asserted nothing is `UNMODELLED`, and the final local frame is in
+  scope for invariants. The guarded twin has its own invariants over the value it
+  returns.
+  (3) **A witness is a model claim; `BOUND` needs a record.** `math source
+  --deployment RECORD` (`mathref/binding.py::bind_math_source`) claims the runtime
+  only when the record is `BOUND`, its truth proved `source_bound`, it names the
+  same component, it carries the code hash and it lists the file the model was
+  read from -- anything else is `UNBOUND` with the reason beside the witness.
+  Measured: the whole Uniswap V3 maths library models (`FullMath.mulDivRoundingUp`
+  `integer-vs-exact` on 436 of 436 inputs, `TickMath.getSqrtRatioAtTick` holding
+  its `MIN_SQRT_RATIO..MAX_SQRT_RATIO` bound on 8 of 8 including tick 887272), and
+  `divUp(1, 2) -> 0` vs exact `1/2` is bound to a local anvil deployment (chain
+  31337, block 1, code sha256, `source_origin=local-source`). The model is
+  unsigned: a signed local reverts where it goes negative and a signed parameter
+  is swept over the non-negative half, both printed as `domain:`. Acceptance
+  bars: `tests/test_mathref.py`, `tests/test_mathref_binding.py`; the
+  `numeric-model` capability row is at its `BOUND` target.
 - **A blind region is a target, not a footnote.** `blackheart blindspot --source
   PATH [--target-code CODE] [--control-code CODE]` (`blackheart/blindspot/`) turns
   every function the model could not read into a differential target: the selector

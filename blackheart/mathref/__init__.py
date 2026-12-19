@@ -27,6 +27,7 @@ Honest limits, printed with every result:
 
 from __future__ import annotations
 
+from .binding import MathBinding, bind_math_source
 from .engine import ModelError, run_math, with_invariants
 from .expr import EXACT, INT, Evaluator, Helper, MathRevert, Unsupported
 from .model import (
@@ -39,6 +40,7 @@ from .model import (
     UNMODELLED,
     WITNESS,
     Assign,
+    Branch,
     Guard,
     Iterate,
     MathInvariant,
@@ -52,8 +54,8 @@ from .source import ExtractionGap, SourceModel, extract_function
 __all__ = [
     "ALGORITHM", "BLOCKED", "EXACT", "Evaluator", "ExtractionGap", "Guard",
     "Helper", "INCOMPLETE", "INT", "INTEGER_ONLY", "INTEGER_VS_EXACT", "Assign",
-    "Iterate", "MathInvariant", "MathModel", "MathParam", "MathResult",
+    "Branch", "Iterate", "MathBinding", "MathInvariant", "MathModel", "MathParam", "MathResult",
     "MathRevert", "MathWitness", "ModelError", "NO_WITNESS", "SourceModel",
     "UNMODELLED", "Unsupported", "WITNESS", "extract_function", "run_math",
-    "with_invariants",
+    "with_invariants", "bind_math_source",
 ]

@@ -308,20 +308,27 @@ CAPABILITIES: tuple[Capability, ...] = (
         "report the smallest input where the integer run breaks a declared "
         "property the exact run holds (a solver residual, a no-gain round trip, a "
         "rounding direction). It derives the model from one Solidity function "
-        "(assignments, `while` loops, guards, single-return helpers, branches with "
-        "a guard and an assembly write, and the Yul arithmetic an assembly block "
-        "is written in) and names every statement it cannot read with "
-        "`file:line`.",
+        "(assignments, increments, `while` and Yul `for` loops, guards, "
+        "single-return helpers, `if`/`else` in both the braced and the "
+        "single-statement form, tuple swaps, and the Yul an assembly block is "
+        "written in: `if`/`switch`/`for`, `mstore`/`mload` on a constant offset, "
+        "and the arithmetic builtins) and names every statement it cannot read "
+        "with `file:line`. A witness can be BOUND to a deployment: `--deployment` "
+        "takes a `deployment bind` record and the witness claims that runtime "
+        "only when the record proves the source is the deployed code.",
         "`python3 -m blackheart math {models,run,source}`; tests/test_mathref.py; "
-        "docs/MATH.md",
+        "tests/test_mathref_binding.py; docs/MATH.md",
         "The exact reference covers `+ - * / ** %` and comparisons; bitwise and "
         "shift operations are UNSUPPORTED, so a function that uses them is "
         "asserted on the integer side against an independent formula and the "
         "attribution says `integer-only`, never that it matched exact arithmetic. "
         "A data-dependent loop has no exact counterpart beyond sixteen steps, and "
-        "a Yul `for`/`if`/`mstore` is a named gap. An undeclared parameter is "
-        "swept over a grid derived from the source and the result says so; a "
-        "bounded sweep with no witness is `NO_WITNESS`, never safe.",
+        "a Yul `sstore`/`sload`/`call` is a named gap. The model is unsigned: a "
+        "signed parameter is swept over the non-negative grid only and a signed "
+        "local makes the run revert where the value goes negative, both printed "
+        "as `domain:`. An undeclared parameter is swept over a grid derived from "
+        "the source and the result says so; a bounded sweep with no witness is "
+        "`NO_WITNESS`, never safe.",
     ),
     Capability(
         "value-accounting",

@@ -66,13 +66,22 @@ statement it cannot read as a gap, with `file:line` and the construct. The
 readable subset is deliberately small and printed:
 
 * integer local declarations and assignments (`uint256 y = a;`, `y = ...;`,
-  `y += ...;`), compound assignments and `delete`;
+  `y += ...;`), compound assignments and `delete`, a statement-level increment
+  (`result++;`, `--i;`) as `result + 1`, and a tuple swap
+  (`(a, b) = (b, a);`) as a temporary per target, so both writes see the values
+  from before the statement -- the shape every `SqrtPriceMath` function opens
+  with;
 * `while (cond) { ... }` whose body is assignments, optionally ending in
   `if (cond) break;` (checked after the body);
 * `if (cond) { ... }` whose body is a full statement list -- assignments,
   `require`, inline assembly and a final `return` -- which is the shape every
   fixed-point library uses for its fast path:
   `if (prod1 == 0) { require(d > 0); assembly { result := div(prod0, d) } return result; }`;
+* the **single-statement** form with no braces, and its `else`:
+  `if (absTick & 0x1 != 0) ratio = (ratio * 0xfff...) >> 128;`. `TickMath` writes
+  twenty of these in a row, and reading only the braced form made the whole
+  function an unmodelled wall. The condition is taken by matching the first `(`
+  with its own `)`, so `if (a && (b)) x = 1;` is read exactly;
 * a local declaration without an initialiser (`uint256 prod0;`) is zero, as in
   Solidity;
 * compound assignment, including the bitwise forms (`prod0 |= prod1 * twos;`,
@@ -82,9 +91,15 @@ readable subset is deliberately small and printed:
   shl shr`), the comparisons (`lt gt eq iszero`, emitted as 0/1), and
   `mulmod addmod min max not sar`. A Yul comparison used as a value is a
   ternary, because Yul has no booleans: `add(div(x, y), gt(mod(x, y), 0))`
-  becomes `(x / y) + ((x % y) > 0 ? 1 : 0)`. Every other Yul construct -- a
-  `for`, `if`, `switch`, `mstore`, `sstore`, a call, a tuple `let` -- is a named
-  gap (`inline-assembly-statement` and the token that stopped the read);
+  becomes `(x / y) + ((x % y) > 0 ? 1 : 0)`. Beyond the arithmetic, the block is
+  read as **statements**: a Yul `if` is a `Branch`, a `switch` is one `Branch`
+  per `case` with `default` as the else arm, a `for` is a bounded `Iterate`
+  (cap `_YUL_LOOP_CAP = 256`, and a loop that does not stop inside it is
+  reported, never accepted), and `mstore`/`mload` on a **constant** offset is a
+  memory slot (`__mem_<n>`), because a fixed-point library spills to memory
+  rather than to storage. `sstore`, `sload`, a call, a tuple `let`, or an
+  `mload` of an unwritten slot stays a named gap
+  (`inline-assembly-statement` and the token that stopped the read);
 * `require(cond)`, including the SafeMath shape `require((z = x + y) >= x)`,
   which is hoisted to a write plus a guard;
 * `return expr;` and named returns (`returns (uint256 z)`);
@@ -93,10 +108,23 @@ readable subset is deliberately small and printed:
   the exact reference means the *mathematical* ceiling and a ceiling bug is
   attributed to rounding rather than to the algorithm.
 
-Anything else -- a Yul `for`, a `for` with an index, tuple assignment,
-`delegatecall`, an external call in the body -- is a named gap. It is never read
-as a no-op, because a numeric model that skips a statement reports a residual it
-never computed.
+A named return variable is **seeded to zero** before the body, as Solidity
+initialises it, so `z := add(z, i)` in Yul starts from zero rather than from an
+unbound name.
+
+Anything else -- a `for` with an index, `delegatecall`, an external call in the
+body -- is a named gap. It is never read as a no-op, because a numeric model
+that skips a statement reports a residual it never computed.
+
+Every identifier the model evaluates is **audited at extraction**: a name that is
+not a parameter, a local the model binds, a contract constant or an environment
+member (`msg`, `block`, `tx`, `abi`, `address`, `type`, `this`, `super`) is an
+`unbound-identifier` gap naming the name and the function's line. An unbound
+name used to surface as a crash from `run_math`; it is a named gap now, which is
+the difference between "I could not read this" and "I read it and it was fine".
+A constant defined over another constant (`MAX_TICK = -MIN_TICK`,
+`WAD = 10 ** 18`) is resolved, in passes, so a guard that reads one is modelled
+rather than failing at run time.
 
 ## Honest limits
 
@@ -115,6 +143,16 @@ never computed.
   each exact step doubles the denominator and the loop never stops. The exact
   run therefore stops at sixteen steps and is `UNSUPPORTED` beyond them, so such
   a loop is `integer-only`, never silently "exact".
+* The model is **unsigned**. A signed parameter (`int24 tick`) is swept over the
+  non-negative grid only, and a signed local (`int256 log_2`) makes the integer
+  run revert where the value goes negative -- which is honest (a revert, not a
+  wrong number) but means `TickMath.getTickAtSqrtRatio` cannot certify yet. Both
+  are printed as `domain:` with the result.
+* A property that could not be evaluated is not a negative. `asserted` counts the
+  inputs on which a declared property was actually evaluated, and a sweep that
+  asserted nothing is `UNMODELLED`, never `NO_WITNESS`. (The guarded iteration
+  twin named a variable its model never bound and reported `NO_WITNESS` over an
+  empty assertion set; that is the vacuous clean this rule removes.)
 * A witness is a lead about the arithmetic. It becomes a finding through the same
   reproduction, evidence, independent-verification and policy gates as any other.
 
@@ -137,6 +175,33 @@ Two pairs are executable by both the state machine and the differential
   attribution `integer-vs-exact`, exact 1. The guarded twin rounds shares up and
   assets down, and is `NO_WITNESS` with zero error.
 
+## Binding a witness to a deployment
+
+`--deployment RECORD` takes the record `blackheart deployment bind` writes. The
+witness claims the runtime only when the record proves it:
+
+* the record is `BOUND` and its truth step proved `source_bound`;
+* it binds the same component the model was read from;
+* it carries the runtime code hash and lists the file the model was read from.
+
+Any other case is `UNBOUND` with the reason, printed beside the witness. The
+witness itself is still reported -- a model witness is not withdrawn because the
+deployment claim failed -- but it never says `BOUND`.
+
+Measured end to end on a local `anvil` deployment (chain 31337, block 1,
+`source_origin=local-source`, runtime code sha256 recorded by the truth step):
+
+```
+WITNESS rounding-z at x=1, y=2: integer 0 vs exact 0.5 (integer-vs-exact) -- rounding:z:x / y:up
+  [BOUND to 0x5FbDB2315678afecb367f032d93F642f64180aa3 on chain 31337 at block 1
+   (code sha256 e9e1f578d180bc39..., local-source)]
+```
+
+The guarded twin (`divUp` with `(x % y == 0 ? 0 : 1)`) is `NO_WITNESS` on the
+same property, and handing the vulnerable model a record for the guarded
+component is `UNBOUND -- the record binds 'DeployedRounding', not
+'DeployedRoundingGuarded'`.
+
 ## Measured on real source (Uniswap V3, pinned tree)
 
 | function | model | measurement |
@@ -144,8 +209,11 @@ Two pairs are executable by both the state machine and the differential
 | `LowGasSafeMath.add` / `.sub` | yes | `residual:z - (x + y)` holds; 3 overflow corners revert at the guard |
 | `UnsafeMath.divRoundingUp` | yes | `rounding:z:x / y:up` -- 56 derived inputs, `NO WITNESS`, 8 reverts (y=0) |
 | `FullMath.mulDiv` | yes | `residual:result - mulDiv(a, b, d)` with tol 0 -- 412 derived inputs, `NO WITNESS`, 100 reverts; the 512-bit path runs at `a=b=uint256.max` |
-| `UnsafeMath.divRoundingDown` | no | the fixture declares no such function; the library's real one models the same way |
-| `SqrtPriceMath`, `TickMath` | no | Yul `for`/`if` and shifts -- named `inline-assembly-statement` gaps with their line |
+| `FullMath.mulDivRoundingUp` | yes | `rounding:result:a * b / denominator:up` -- **436 inputs, asserted on 436, `integer-vs-exact`, 76 reverts, max error 1/2**: the ceiling is checked against the exact quotient |
+| `TickMath.getSqrtRatioAtTick` | yes | `MIN_SQRT_RATIO <= result <= MAX_SQRT_RATIO` -- 8 inputs including `887272`, asserted on 8, `NO WITNESS`; `integer-only` (the body shifts) |
+| `LiquidityMath.addDelta` | yes | `residual:z - x - y` -- 10 inputs, asserted on 10, exact error 0 (for the non-negative half of the signed `y`) |
+| `SqrtPriceMath.getAmount0Delta` / `.getAmount1Delta` | yes | the `(a, b) = (b, a)` swap and the `roundUp` ternary model; no gap |
+| `TickMath.getTickAtSqrtRatio` | no | `int256 log_2` -- the unsigned model reverts where it goes negative; printed as `domain: signed local(s) log_2` |
 
 The 512-bit result is checked against the builtin `mulDiv(a, b, d)`, which
 multiplies in Python's unbounded integers before dividing: an independent
@@ -171,10 +239,23 @@ never opened.
 ## Acceptance bar
 
 `tests/test_mathref.py` -- the vulnerable fixture breaks, the guarded twin is
-clean, the source extractor reads both, a readable assembly assignment models
-while a Yul `for` is a named gap with `file:line`, a bare declaration is zero, a
-branch with a guard and an assembly write models, an undeclared parameter is
-swept over a derived grid (and the result says so), exact division stays exact at
-`uint256` max, a guard assignment is hoisted and its overflow reverts, the
-coverage ledger names both kinds, and the CLI runs. `docs/CAPABILITY_RANKING.md` carries
-the `numeric-model` row with its measurement.
+clean **and asserts its property on every checked input**, the source extractor
+reads both, a readable assembly assignment models while `sstore` is a named gap
+with `file:line`, `mstore`/`mload` on a constant offset models, a Yul `for` is a
+bounded `Iterate`, a Yul `if` is a branch, a Yul `switch` is one branch per case,
+the single-statement `if`/`else` and the tuple swap model, a bare declaration is
+zero, a branch with a guard and an assembly write models, an undeclared parameter
+is swept over a derived grid (and the result says so), exact division stays exact
+at `uint256` max, a guard assignment is hoisted and its overflow reverts, a
+property over an unbound name is `UNMODELLED` and not a negative, the coverage
+ledger names both kinds, and the CLI runs.
+
+`tests/test_mathref_binding.py` -- a bound record binds, and a `BLOCKED` record,
+a record whose truth never proved `source_bound`, a record for another component,
+a record that does not list the file, and a record with no code hash all leave
+the witness `UNBOUND` with their reason; the guarded twin is clean on the same
+property; and the live test deploys to a local `anvil`, binds, and asserts the
+witness carries the address, chain, block and code hash.
+
+`docs/CAPABILITY_RANKING.md` carries the `numeric-model` row with its
+measurement (now at its `BOUND` target).
