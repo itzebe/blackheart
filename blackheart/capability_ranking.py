@@ -410,31 +410,45 @@ RANKING: tuple[CapabilityRank, ...] = (
     CapabilityRank(
         "contract-selection",
         "Choose the contract that is actually deployed",
-        3, 4,
+        4, 5,
         ("source-model", "autonomy"),
-        "`ingest/deployment_config.py` reads the tree's own deployment "
+        "The bound rung (4) is measured on the deployment's own dispatch table: "
+        "`select-contract --runtime FILE` (or `--chain/--address`, read-only) "
+        "extracts the 4-byte selectors the runtime actually dispatches on, "
+        "derives each candidate's selectors from its declared public/external "
+        "signatures, and picks the contract whose declarations cover the table "
+        "-- `MATCH` only when one candidate covers all of it, `AMBIGUOUS` when "
+        "two cover it equally (two identical implementations are a real "
+        "ambiguity, never a coin flip), `NO_MATCH` with the missing selectors "
+        "named, `NO_DISPATCH` for a proxy (with its implementation named, then "
+        "resolved through a second read), `BLOCKED` with no runtime and "
+        "`NO_SOURCE` for a tree with no contract. Coverage is evidence, not a "
+        "score: a base class covers the table only if the child adds nothing "
+        "external, and precision breaks the tie when it does. Beneath it, "
+        "`ingest/deployment_config.py` still reads the tree's own deployment "
         "configuration -- a Foundry `broadcast/**/run-latest.json` (what actually "
         "ran, CREATEs only), a Foundry script's `new X(...)`/`deployCode`/"
         "`deploy(type(X))`, a Hardhat ignition `m.contract('X')`, a deploy "
         "script's `getContractFactory('X')` and a `deployments/` directory -- "
-        "with the file and line it read, and names the proxy an implementation "
-        "sits behind. `recruit.choose_contract` ranks a configured deployment "
-        "above model fit and sweep priority, so a fully modelled OpenZeppelin "
-        "base no longer wins: measured on the fixture, `Bridge` (deployed, less "
-        "modelled) outranks `ERC20Base` (undeclared, fully modelled). With no "
-        "configuration at all, the value-moving surface (assets, balances, "
-        "supply, debt) outranks model fit, so a vault that moves value is "
-        "chosen over a fully modelled math base.",
-        "the configuration names a contract, not an address: the proxy is not "
-        "resolved to a deployed runtime, so `BOUND` still needs the read-only "
-        "address resolution, and a tree with no configuration says so rather "
-        "than guessing.",
-        "join the configured name to the deployed address: resolve the proxy "
-        "read-only (EIP-1967) and record the implementation as the target, so "
-        "the selection is bound to a runtime instead of to a name.",
-        ("tests/test_deployment_config.py", "tests/test_recruit.py"),
-        "the whitechain ranking names the deployed bridge implementation, and "
-        "a base class is never selected as the target",
+        "with the file and line it read, and `recruit.choose_contract` ranks a "
+        "configured deployment above model fit and sweep priority (measured on "
+        "the fixture: deployed `Bridge` outranks undeclared, fully modelled "
+        "`ERC20Base`).",
+        "the dispatch table is a PUSH4 heuristic over runtime bytecode, so a "
+        "contract whose selectors are computed (a fallback-only router, a "
+        "diamond facet table) is `NO_DISPATCH` rather than matched, and the "
+        "selection is still not a deployment binding: it names the component, "
+        "and `deployment bind` must prove the tree is that runtime. No selection "
+        "has yet been carried into a live program's own address end to end.",
+        "run `select-contract --chain/--address` on a real program's in-scope "
+        "address, then feed the chosen component straight into `deployment bind` "
+        "and `pipeline --source --contract`, so one command goes from an address "
+        "to a certified model with no hand-picked contract.",
+        ("tests/test_deployment_config.py", "tests/test_recruit.py",
+         "tests/test_select_contract.py"),
+        "the deployed dispatch table selects one contract, an ambiguity is "
+        "reported as one, a proxy names its implementation, and a base class is "
+        "never selected as the target",
     ),
     CapabilityRank(
         "toolchain-portability",

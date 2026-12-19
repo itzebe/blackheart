@@ -515,6 +515,40 @@ be modelled is listed in `GeneratedInvariant.skipped`, never silently dropped.
 Acceptance bars: `tests/test_protocol_erc4626.py`,
 `tests/test_generated_invariant.py`, `tests/test_generated_invariant_general.py`.
 
+## Choosing the deployed contract (`select-contract`)
+
+A repository holds many contracts and a deployment is one of them. Picking by
+name or by "looks like the entry point" is a guess, and a guess is how an
+engagement spends a day on a library. The deployment answers the question
+itself: a runtime contract dispatches on a finite set of 4-byte selectors, and
+each candidate in the tree declares a finite set of canonical signatures.
+
+```
+blackheart select-contract PATH --runtime runtime.hex      # offline
+blackheart select-contract PATH --chain mainnet --address 0x...   # read-only
+```
+
+Each candidate is scored on two evidence numbers, never on a threshold:
+
+- **coverage** — the share of dispatched selectors the candidate declares;
+- **precision** — the share of the candidate's selectors that are dispatched.
+
+| status | meaning |
+|---|---|
+| `MATCH` | one candidate covers the whole dispatch table |
+| `AMBIGUOUS` | two cover it equally; a real ambiguity, never a coin flip |
+| `NO_MATCH` | the best candidate misses selectors, which are named |
+| `NO_DISPATCH` | the runtime dispatches nothing (a proxy); its implementation is named, then read |
+| `BLOCKED` | no runtime code to compare against |
+| `NO_SOURCE` | the tree declares no contract |
+
+Coverage alone would pick a base class when the child adds nothing external;
+precision breaks that tie. A proxy is resolved through a second read-only read of
+its implementation, because a proxy's own dispatch table says nothing about the
+logic. The selection names a component — it is not a deployment binding, and
+`deployment bind` must still prove the tree is that runtime. Acceptance bar:
+`tests/test_select_contract.py`.
+
 ## Rust / Substrate: the second environment
 
 The EVM engines cannot read a runtime, and a Polkadot-SDK target is a different

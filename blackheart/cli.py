@@ -2318,6 +2318,41 @@ def cmd_deployment_check(args: argparse.Namespace) -> int:
     return 0 if result.live else 2
 
 
+def cmd_select_contract(args: argparse.Namespace) -> int:
+    """Pick the contract whose declared selectors cover the deployment's dispatch.
+
+    Read-only. A proxy dispatches nothing itself, so its implementation is read
+    and named rather than guessed at. The selection is evidence for the next
+    step, never a finding.
+    """
+    from .select_contract import select_contract, select_from_deployment
+
+    if args.address:
+        selection = select_from_deployment(
+            args.source, args.address, chain=args.chain, rpc_url=args.rpc or None)
+    elif args.runtime:
+        try:
+            code = Path(args.runtime).read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"select-contract: {exc}", file=sys.stderr)
+            return 2
+        selection = select_contract(args.source, runtime_code=code, chain=args.chain)
+    else:
+        print("select-contract: pass --runtime FILE or --address 0x...",
+              file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(selection.to_dict(), indent=2))
+    else:
+        print(selection.render())
+    if selection.status == "MATCH":
+        return 0
+    if selection.status in {"BLOCKED", "NO_SOURCE"}:
+        return 2
+    return 1
+
+
 def cmd_rpc(args: argparse.Namespace) -> int:
     """Resolve a usable free RPC endpoint, or report every candidate's health.
 
@@ -17127,6 +17162,17 @@ def build_parser() -> argparse.ArgumentParser:
     wp.add_argument("--findings-name", default="findings")
     wp.add_argument("--json", action="store_true")
     wp.set_defaults(func=cmd_web_probe)
+    selc = sub.add_parser(
+        "select-contract",
+        help="pick the contract whose selectors cover the deployment's dispatch table")
+    selc.add_argument("source", help="the source tree to choose from")
+    selc.add_argument("--runtime", metavar="FILE",
+                      help="runtime bytecode as hex (offline, no RPC)")
+    selc.add_argument("--chain", default="mainnet")
+    selc.add_argument("--address", default="", help="the deployed address to read")
+    selc.add_argument("--rpc", default="", help="an explicit RPC endpoint")
+    selc.add_argument("--json", action="store_true")
+    selc.set_defaults(func=cmd_select_contract)
     wc = sub.add_parser("web-crawl", help="bounded same-origin read-only crawl (endpoints + params)")
     wc.add_argument("url")
     wc.add_argument("--authorization", required=True, metavar="RECORD")
