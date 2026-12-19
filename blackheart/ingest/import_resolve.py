@@ -18,7 +18,10 @@ from typing import Iterable
 
 from .solidity import ContractSurface, scan_source
 
-_IMPORT_RE = re.compile(r'import\s+(?:\{[^}]*\}\s+from\s+)?"([^"]+)"\s*;')
+# Solidity accepts single and double quotes, and the other two import readers
+# (``ingest/imports.py``, ``ingest/solc.py``) already take both; this one did
+# not, so a tree written with ``import '...'`` resolved no dependency at all.
+_IMPORT_RE = re.compile(r"""import\s+(?:[^;'"]*?\bfrom\s+)?["']([^"']+)["']""")
 _MAX_FILES = 4000
 
 _PACKAGE_REMEDY = {
@@ -221,13 +224,36 @@ def resolve_dependencies(
     return registry, tuple(gaps)
 
 
+_PROJECT_MANIFESTS = (
+    "foundry.toml", "remappings.txt",
+    "hardhat.config.js", "hardhat.config.ts", "package.json",
+)
+
+
+def discover_project_root(path: str | Path) -> Path:
+    """The project a path lives in, not the directory it names.
+
+    ``model-gaps src/contracts`` must find ``node_modules`` and ``lib`` beside
+    the project's manifest; resolving them relative to ``src/contracts`` reported
+    32 dependency gaps on a tree whose 187 dependency sources were on disk.
+    """
+    start = Path(path).expanduser().resolve()
+    if start.is_file():
+        start = start.parent
+    for candidate in (start, *start.parents):
+        if any((candidate / manifest).is_file()
+               for manifest in _PROJECT_MANIFESTS):
+            return candidate
+    return start
+
+
 def resolve_tree(root: str | Path, *,
                  libs: tuple[str, ...] = ("lib", "node_modules"),
                  max_files: int = _MAX_FILES
                  ) -> tuple[dict[str, ContractSurface],
                             tuple[DependencyGap, ...]]:
     """Resolve every ``.sol`` file under ``root/src`` (and ``root`` itself)."""
-    root_path = Path(root).resolve()
+    root_path = discover_project_root(root)
     seeds: list[str] = []
     for base in (root_path / "src", root_path):
         if not base.is_dir():

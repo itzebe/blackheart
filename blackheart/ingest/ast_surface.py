@@ -48,6 +48,13 @@ def _path_for(paths: Any, index: int, fallback: str) -> str:
     """The file's name for evidence. A surface must never carry its own text."""
     if isinstance(paths, str):
         return paths
+    if isinstance(paths, (list, tuple)) and len(paths) == 1:
+        # One path means this AST *is* that file. A compiler artifact's AST keeps
+        # the file index of the whole compile (12 of 23, say), so an index check
+        # against a one-entry list always failed and every contract of a compiled
+        # tree was labelled ``<source>`` -- which no coverage ledger can bind to
+        # a file, so the AST was built and then thrown away for the lexer.
+        return paths[0]
     if 0 <= index < len(paths):
         return paths[index]
     return fallback

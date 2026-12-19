@@ -87,3 +87,27 @@ def test_a_vendored_tree_keeps_its_own_remappings(tmp_path):
 
     assert "@aave/" in remappings, remappings
     assert remappings["@aave/"].rstrip("/") == str((vendor / "lib" / "aave").resolve())
+
+
+def test_a_subtree_path_finds_the_project_it_lives_in(tmp_path):
+    """``model-gaps src/contracts`` must read the project's node_modules.
+
+    Resolving ``lib``/``node_modules`` relative to the named directory reported
+    32 dependency gaps on Fraxlend, whose 187 OpenZeppelin sources were on disk
+    one level up; the profile then modelled 41/47 functions instead of 47/47.
+    """
+    from blackheart.ingest.import_resolve import discover_project_root, resolve_tree
+
+    root = tmp_path / "proj"
+    (root / "src" / "contracts").mkdir(parents=True)
+    (root / "foundry.toml").write_text("[profile.default]\nsrc = 'src/contracts'\n")
+    (root / "node_modules" / "@scope" / "pkg").mkdir(parents=True)
+    (root / "node_modules" / "@scope" / "pkg" / "Base.sol").write_text(
+        "pragma solidity ^0.8.0;\ncontract Base { function owner() public view returns (address) {} }\n")
+    (root / "src" / "contracts" / "A.sol").write_text(
+        "pragma solidity ^0.8.0;\nimport '@scope/pkg/Base.sol';\ncontract A is Base {}\n")
+
+    assert discover_project_root(root / "src" / "contracts") == root.resolve()
+    resolved, gaps = resolve_tree(str(root / "src" / "contracts"))
+    assert "Base" in resolved
+    assert not [gap for gap in gaps if "Base.sol" in str(gap.import_path)]

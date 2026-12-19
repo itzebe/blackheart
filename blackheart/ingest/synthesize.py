@@ -34,6 +34,7 @@ from decimal import Decimal
 from typing import Any, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
+from ..state_copy import clone_state
 from .semantics import CallResult
 from .solidity import (ContractSurface, FunctionSurface,
                        _legacy_constructor_pragma)
@@ -641,7 +642,7 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                         bound[key] = params[key]
                     elif key not in bound and domain:
                         bound[key] = domain[0]
-                trial = copy.deepcopy(state)
+                trial = clone_state(state)
                 frame: dict = {}
                 if target.apply_ordered(trial, helper, actor, bound,
                                         frame_out=frame):
@@ -6554,7 +6555,7 @@ def _restore_in_place(target: dict, snapshot: dict) -> None:
         if isinstance(current, dict) and isinstance(value, dict):
             _restore_in_place(current, value)
         else:
-            target[key] = copy.deepcopy(value)
+            target[key] = clone_state(value)
 
 
 class SynthesizedTarget(Target, PureState):
@@ -6865,7 +6866,7 @@ class SynthesizedTarget(Target, PureState):
         # detaches a storage-pointer local from the state it aliases, so a
         # write through a pointer a helper returned (Euler's
         # ``assetStorage = CALLER()``) was silently lost.
-        snapshot = copy.deepcopy(state)
+        snapshot = clone_state(state)
 
         def fail() -> bool:
             # Restore in place. Replacing the whole mapping would orphan every

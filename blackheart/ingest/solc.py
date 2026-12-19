@@ -444,6 +444,28 @@ def _constraint_text(files: dict[str, str], subset: Iterable[str]) -> str:
     return " || ".join(seen)
 
 
+def _declared_meets_pragmas(
+    declared: str, files: dict[str, str], subset: Iterable[str]
+) -> Optional[bool]:
+    """Whether a declared compiler satisfies every file's pragma.
+
+    ``None`` when no pragma is readable, so a project that declares a compiler
+    and ships no pragma keeps its pin. A declared version that contradicts the
+    sources is a stale pin -- a Hardhat ``version`` is for its own build and is
+    routinely older than the code -- and the pragma is the source of truth.
+    """
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", declared.strip())
+    if not match:
+        return None
+    version = tuple(int(part) for part in match.groups())
+    alternatives = _pragma_alternatives(files, subset)
+    if not alternatives:
+        return None
+    return all(
+        any(_satisfies(version, alt) for alt in file_alternatives)
+        for file_alternatives in alternatives)
+
+
 def _resolve_pragma_compiler(
     files: dict[str, str], subset: Iterable[str]
 ) -> tuple[Optional[tuple[str, str]], str]:
@@ -1368,10 +1390,24 @@ def compile_sources(
 
     requested = compiler.strip()
     declared = ""
+    declared_contradicted = ""
     if not requested and project is not None:
         declared = discover_declared_compiler(project)
     if not requested and declared:
         resolved = _resolve_compiler(declared, entry_files)
+        if resolved is not None and _declared_meets_pragmas(
+                declared, files, subset or list(files)) is False:
+            # The pin contradicts the code it is supposed to compile. Falling
+            # through to it drops the AST and models the tree with the lexer.
+            pragma_resolved, _why = _resolve_pragma_compiler(
+                files, subset or list(files))
+            if pragma_resolved is not None:
+                resolved = pragma_resolved
+                declared_contradicted = declared
+            else:
+                declared_contradicted = ""
+        else:
+            declared_contradicted = ""
         if resolved is None:
             resolved = _fallback_compiler(declared)
             if resolved is None:
@@ -1429,8 +1465,11 @@ def compile_sources(
                     "INCOMPLETE", tool=tool, reason=reason,
                     output=(proc.stdout or proc.stderr or "")[:2000],
                 )
+            note = (f" (the declared compiler {declared_contradicted} does not "
+                    f"satisfy the sources' pragma, so it was not used)"
+                    if declared_contradicted else "")
             return SourceCompile("OK", tool=tool, artifacts=artifacts,
-                                 reason=f"compiled {len(artifacts)} contract(s) with {tool}")
+                                 reason=f"compiled {len(artifacts)} contract(s) with {tool}{note}")
         else:
             version = _solc_version(Path(path).resolve())
             unknown = version == (0, 0, 0)
@@ -1454,6 +1493,14 @@ def compile_sources(
             origins: dict[str, Path] = {}
             for written in src.rglob("*.sol"):
                 key = str(written.relative_to(root))
+                if not canonical_remaps and not tuple(entry_files) and key.startswith("src/"):
+                    # With no remapping to honour, the scratch layout is
+                    # irrelevant: the input map already carries every imported
+                    # file under the path its import names, so keying it that way
+                    # makes solc resolve each import from the map exactly. The
+                    # ``src/`` prefix made ``@openzeppelin/...`` unresolvable,
+                    # which read as a false mismatch on a correct deployment.
+                    key = key[len("src/"):]
                 sources[key] = written.read_text(encoding="utf-8", errors="replace")
                 origins[key] = written
             # The import closure is inlined under the name each import writes,
@@ -1493,8 +1540,11 @@ def compile_sources(
                 return SourceCompile("INCOMPLETE", tool=tool, reason=reason,
                                      artifacts=outcome.artifacts,
                                      output=outcome.output)
+            note = (f" (the declared compiler {declared_contradicted} does not "
+                    f"satisfy the sources' pragma, so it was not used)"
+                    if declared_contradicted else "")
             return SourceCompile("OK", tool=tool, artifacts=outcome.artifacts,
-                                 reason=f"compiled {len(outcome.artifacts)} contract(s) with {tool}")
+                                 reason=f"compiled {len(outcome.artifacts)} contract(s) with {tool}{note}")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
