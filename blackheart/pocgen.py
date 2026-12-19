@@ -1327,18 +1327,32 @@ def render_protocol_poc(
     control_function = ""
     control_test_name = ""
     if wanted_control and control_name in concrete:
-        remapped = [
-            AttackStep(
-                index=step.index, actor=step.actor,
-                action=(f"{control_name}." + step.action.split(".", 1)[1]
-                        if "." in step.action and step.action.split(".", 1)[0] == target_name
-                        else step.action),
-                params=dict(step.params),
-                target_contract=(control_name if step.target_contract.split(":")[-1]
-                                 == target_name else step.target_contract),
-            )
-            for step in steps
-        ]
+        # The patched tree renames every declaration (Token -> TokenControl,
+        # Bank -> BankControl), so the control test must run the whole witness
+        # against the control contracts -- a setup step left on the target token
+        # would approve the wrong token and fail for a reason unrelated to the
+        # patch.
+        control_of = {name: f"{name}Control" for name in concrete
+                      if f"{name}Control" in concrete}
+        remapped = []
+        for step in steps:
+            action = step.action
+            contract = step.target_contract.split(":")[-1] if step.target_contract else ""
+            if "." in action:
+                prefix, suffix = action.split(".", 1)
+                if prefix in control_of:
+                    action = f"{control_of[prefix]}.{suffix}"
+                    contract = control_of[prefix]
+            elif contract in control_of:
+                contract = control_of[contract]
+            params = {
+                key: (control_of[value] if isinstance(value, str) and value in control_of
+                      else value)
+                for key, value in step.params.items()
+            }
+            remapped.append(AttackStep(
+                index=step.index, actor=step.actor, action=action,
+                params=params, target_contract=contract))
         cbody, csnapshot, cassertion, cerror = _protocol_body(
             remapped, files, concrete, control_name, assertion_id, _types)
         if cerror is None:

@@ -17,7 +17,7 @@ import re
 import shutil
 import tempfile
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -341,7 +341,13 @@ def _verify_poc(
         if protocol:
             surfaces = {item.name: item for item in _surfaces(root)}
             for item in _surfaces(Path(temp)):
-                surfaces.setdefault(item.name, item)
+                # The patched copy was re-keyed under control/ by the merge;
+                # a surface that kept its original path would be imported from
+                # the target's file, where the control's declarations do not
+                # exist (a PoC that does not compile).
+                key = f"control/{item.path}"
+                surfaces.setdefault(
+                    item.name, replace(item, path=key) if key in merged else item)
             candidate = render_protocol_poc(
                 merged, surfaces, steps, invariant, control_name=control_contract)
         else:
