@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+import urllib.parse
+from dataclasses import dataclass, field
 from typing import Optional
 
 from ..models import AuthorizationRecord
@@ -36,6 +37,30 @@ _SSRF_SIGNATURES = re.compile(
     re.I,
 )
 
+#: Sensitive paths a deployment leaks by accident, each with the signature that
+#: proves the response is the file and not a soft-404 page. A 200 alone is never
+#: a finding: a single-page app answers 200 for every path.
+_EXPOSED_FILES: tuple[tuple[str, bytes, str], ...] = (
+    ("/.git/config", b"[core]", "git configuration (repository disclosure)"),
+    ("/.env", b"APP_KEY=", "environment file (application secrets)"),
+    ("/.svn/entries", b"dir\n", "Subversion metadata"),
+    ("/.DS_Store", b"Bud1", "macOS directory index"),
+    ("/.aws/credentials", b"aws_access_key_id", "AWS credentials"),
+    ("/.ssh/id_rsa", b"PRIVATE KEY", "private key"),
+    ("/server-status", b"Apache Server Status", "Apache server-status"),
+    ("/actuator/env", b"propertySources", "Spring Boot environment"),
+    ("/phpinfo.php", b"phpinfo()", "PHP configuration"),
+    ("/backup.sql", b"CREATE TABLE", "database dump"),
+)
+
+_FORM = re.compile(r"<form[^>]*>(.*?)</form>", re.I | re.S)
+_FORM_TAG = re.compile(r"<form([^>]*)>", re.I)
+_METHOD = re.compile(r'method\s*=\s*["\']?(\w+)', re.I)
+_ACTION = re.compile(r'action\s*=\s*["\']([^"\']*)', re.I)
+_CSRF_FIELD = re.compile(
+    r'name\s*=\s*["\'][^"\']*(?:csrf|xsrf|token|authenticity|_token)[^"\']*["\']', re.I)
+
+
 
 @dataclass
 class WebProbeResult:
@@ -48,6 +73,9 @@ class WebProbeResult:
     finding: bool = False
     detail: str = ""
     evidence: str = ""
+    #: The response body the observation came from. Not serialised: it is the
+    #: input to the truth record's hash, not report content.
+    body: bytes = field(default=b"", repr=False, compare=False)
 
     def to_dict(self) -> dict:
         return {
@@ -90,7 +118,8 @@ class WebProbe:
             evidence = text[max(0, i - 40):i + 120]
         return WebProbeResult("reflected-xss", url, status > 0, status, reflected,
                               "payload reflected verbatim (unescaped)" if reflected
-                              else "payload not reflected unescaped", evidence)
+                              else "payload not reflected unescaped", evidence,
+                              body=body)
 
     def open_redirect(self, target: str = _REDIRECT_TARGET) -> WebProbeResult:
         url = with_param(self.base_url, self.param, target)
@@ -122,7 +151,8 @@ class WebProbe:
         m = _SQL_ERRORS.search(text)
         if m:
             return WebProbeResult("sql-injection", url, status > 0, status, True,
-                                  "database error surfaced by a quote payload", m.group(0))
+                                  "database error surfaced by a quote payload", m.group(0),
+                                  body=body)
         true_url = with_param(self.base_url, self.param, "blk9c1f' AND '1'='1")
         false_url = with_param(self.base_url, self.param, "blk9c1f' AND '1'='2")
         _s, _h, t_body = self._get(true_url)
@@ -130,7 +160,8 @@ class WebProbe:
         differential = t_body != f_body
         return WebProbeResult("sql-injection", url, status > 0, status, differential,
                               "true/false predicate changed the response" if differential
-                              else "no database error and no predicate differential", "")
+                              else "no database error and no predicate differential", "",
+                              body=f_body)
 
     def ssrf(self, target: Optional[str] = None, collaborator: Optional[str] = None) -> WebProbeResult:
         """Reflected metadata signature, or a blind probe to the operator's collaborator."""
@@ -142,7 +173,8 @@ class WebProbe:
         m = _SSRF_SIGNATURES.search(text)
         if m:
             return WebProbeResult("ssrf", url, status > 0, status, True,
-                                  "response contains cloud-metadata content", m.group(0))
+                                  "response contains cloud-metadata content", m.group(0),
+                                  body=body)
         if collaborator:
             return WebProbeResult("ssrf", url, status > 0, status, False,
                                   "blind SSRF probe sent to the collaborator; verify a hit out-of-band",
@@ -180,15 +212,113 @@ class WebProbe:
             poll.detail[:200],
         )
 
-    def probe_all(self) -> list[WebProbeResult]:
-        return [
-            self.reflected_xss(), self.open_redirect(), self.cors_credentials(),
-            self.sql_injection(), self.ssrf(),
-        ]
+    def exposed_files(self) -> list[WebProbeResult]:
+        """Well-known sensitive paths, each confirmed by its own signature.
+
+        A 200 is never enough: a single-page app answers 200 for every path, so
+        the probe requires the file's own content signature before it calls the
+        response a disclosure.
+        """
+        parts = urllib.parse.urlsplit(self.base_url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        results: list[WebProbeResult] = []
+        for path, signature, label in _EXPOSED_FILES:
+            url = origin + path
+            self._authorize()
+            status, headers, body = self._get(url)
+            matched = status == 200 and signature in body
+            results.append(WebProbeResult(
+                "exposed-file", url, status > 0, status, matched,
+                (f"{label} is served without authentication" if matched
+                 else f"not disclosed (HTTP {status})"),
+                (f"signature {signature.decode('ascii', 'replace')!r}; "
+                 f"content-type={headers.get('content-type', '')!r}; {len(body)} bytes")
+                if matched else "",
+                body=body if matched else b""))
+        return results
+
+    def host_header_injection(self, evil: str = "evil.example") -> WebProbeResult:
+        """A forged Host / X-Forwarded-Host that the application echoes."""
+        self._authorize()
+        status, headers, body = self._get(
+            self.base_url, headers={"Host": evil, "X-Forwarded-Host": evil})
+        text = body.decode("utf-8", "replace")
+        location = headers.get("location", "")
+        reflected = evil in text or evil in location
+        return WebProbeResult(
+            "host-header-injection", self.base_url, status > 0, status, reflected,
+            "the forged host is reflected in the response" if reflected
+            else "the forged host is not reflected",
+            (location or text[:200]) if reflected else "", body=body)
+
+    def csrf_protection(self) -> list[WebProbeResult]:
+        """A state-changing form with no anti-CSRF token and no SameSite cookie.
+
+        This is a lead, not a proof: a token may be checked out of band, and the
+        absence of a cookie attribute is only meaningful when the form is
+        authenticated. The result names exactly what was observed.
+        """
+        self._authorize()
+        status, headers, body = self._get(self.base_url)
+        text = body.decode("utf-8", "replace")
+        set_cookie = headers.get("set-cookie", "")
+        samesite = "samesite" in set_cookie.lower()
+        results: list[WebProbeResult] = []
+        for form_body, attrs in zip(_FORM.findall(text), _FORM_TAG.findall(text)):
+            method_match = _METHOD.search(attrs)
+            method = method_match.group(1).lower() if method_match else "get"
+            if method != "post":
+                continue
+            if _CSRF_FIELD.search(form_body):
+                continue
+            if samesite:
+                continue
+            action_match = _ACTION.search(attrs)
+            action = action_match.group(1) if action_match else ""
+
+            results.append(WebProbeResult(
+                "csrf-missing-token", self.base_url, status > 0, status, True,
+                "a POST form carries no anti-CSRF token and the session cookie "
+                "sets no SameSite attribute",
+                f"action={action!r}; set-cookie={set_cookie[:160]!r}", body=body))
+        return results
+
+    def probe_all(self, *, include: Optional[tuple[str, ...]] = None) -> list[WebProbeResult]:
+        """Run the read-only probes, or the named subset.
+
+        ``include`` names probe families; an unknown name raises so a typo cannot
+        silently run fewer probes than the operator asked for.
+        """
+        families = {
+            "xss": lambda: [self.reflected_xss()],
+            "redirect": lambda: [self.open_redirect()],
+            "cors": lambda: [self.cors_credentials()],
+            "sqli": lambda: [self.sql_injection()],
+            "ssrf": lambda: [self.ssrf()],
+            "files": self.exposed_files,
+            "host-header": lambda: [self.host_header_injection()],
+            "csrf": self.csrf_protection,
+        }
+        names: tuple[str, ...]
+        if include is None:
+            names = ("xss", "redirect", "cors", "sqli", "ssrf", "files")
+        else:
+            unknown = sorted(set(include) - set(families))
+            if unknown:
+                raise ValueError(
+                    f"unknown web probe(s) {', '.join(unknown)}; known: "
+                    + ", ".join(sorted(families)))
+            names = tuple(include)
+        results: list[WebProbeResult] = []
+        for name in names:
+            results.extend(families[name]())
+        return results
 
 
 def probe_web(record: AuthorizationRecord, base_url: str, param: str = "q",
-              *, allow_private: bool = False, headers: Optional[dict] = None) -> list[WebProbeResult]:
-    """Run every probe against ``base_url`` under ``record``'s authorization."""
+              *, allow_private: bool = False, headers: Optional[dict] = None,
+              include: Optional[tuple[str, ...]] = None) -> list[WebProbeResult]:
+    """Run the selected read-only probes against ``base_url`` under ``record``."""
     return WebProbe(record, base_url, param, allow_private=allow_private,
-                    headers=headers).probe_all()
+                    headers=headers).probe_all(include=include)
+

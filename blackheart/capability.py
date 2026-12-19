@@ -32,7 +32,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "Register a target in any form -- a local tree or file, a repository, a "
         "deployed address, or a name to search for -- and model what can be "
-        "modelled: intake, the rule pack over 30 languages -- 23 code languages "
+        "modelled: intake, the rule pack over 31 languages -- 24 code languages "
         "plus 7 infrastructure kinds (container, manifest, IaC, CI, proxy, unit "
         "file), "
         "the surface scanner for Solidity/Vyper/Rust/Go/Java, the program's "
@@ -49,6 +49,93 @@ CAPABILITIES: tuple[Capability, ...] = (
         "repro-only one as REPRO_ONLY -- never as MODELLED. A language without "
         "a pack is BLOCKED -- never clean. A repository or address target "
         "cannot be run until the operator declares it authorized.",
+    ),
+    Capability(
+        "web-probing",
+        "partial",
+        "Eight read-only probe families against an authorized origin -- reflected "
+        "XSS, open redirect, CORS with credentials, SQL-injection error/boolean, "
+        "SSRF (reflected or blind through a collaborator), exposed sensitive "
+        "files, host-header injection and missing CSRF protection -- plus the "
+        "explicitly opted-in active probes: a stored payload submitted once and "
+        "read back, an object read by a second identity or unauthenticated, and "
+        "GraphQL introspection. Every request passes the central authorization "
+        "gate and the shared noise governor, and a result is a lead with a "
+        "benign-vs-attack differential, never a finding.",
+        "`blackheart web-probe --authorization RECORD URL` (read-only); "
+        "`--active` for the POST/BOLA/introspection probes; "
+        "tests/test_web_probe.py, tests/test_web_active.py",
+        "The read-only surface is one parameter per URL and a GET: no multi-step "
+        "flow, no stored XSS without the operator naming the form and the display "
+        "page, no BOLA without a marker that proves the response is that object, "
+        "and no session replay beyond a header the operator supplies. A probe "
+        "observes a response; it does not prove a victim.",
+    ),
+    Capability(
+        "web-crawl-and-tooling",
+        "partial",
+        "One bounded scan: a same-origin crawl (links, forms, inputs, query "
+        "parameters and the API paths a JS bundle calls, with optional Playwright "
+        "runtime capture), then ten driven tools -- httpx, nuclei, dalfox, "
+        "katana, wafw00f, arjun, ffuf, gobuster, sqlmap, gitleaks -- each parsed "
+        "from its own machine-readable output and stored as evidence. A tool that "
+        "is missing, unauthorized or needs a wordlist is reported, never faked.",
+        "`blackheart web-scan --authorization RECORD URL --tools httpx nuclei`; "
+        "tests/test_web_scan.py, tests/test_tool_adapters.py",
+        "Crawling is bounded (20 pages, depth 2, same origin) and static unless "
+        "Playwright is installed; there is no sitemap/robots handling and no form "
+        "submission. Six of the registered live tools are still undriven, and a "
+        "tool finding is a lead that still needs verification.",
+    ),
+    Capability(
+        "web-findings-and-gate",
+        "yes",
+        "A web lead becomes a findings-repository record with the evidence id it "
+        "was stored under, the objective category, the CWE, the repro command and "
+        "a *web service truth* record (URL, method, status, response hash, "
+        "observation time, evidence id). That truth is the web analogue of a "
+        "deployment binding: it lets a web finding reach the same confirmation "
+        "and bounty gate a contract finding does, while still refusing CONFIRMED "
+        "without evidence and an independent review.",
+        "`blackheart web-probe --record`; `blackheart findings confirm`; "
+        "`blackheart bounty gate`; tests/test_web_record.py",
+        "The truth proves the service answered the reproduction, not that the "
+        "service is vulnerable; confirmation still needs an independent reviewer, "
+        "and the gate's policy and known-issue inputs are still the operator's.",
+    ),
+    Capability(
+        "web-rule-coverage",
+        "partial",
+        "60 web-application rules across eight languages -- JavaScript/TypeScript, "
+        "PHP, Python, Java, Ruby, C#, Go and a template pack for Jinja/Django, "
+        "ERB/Rails, Blade, Razor, Go templates, Angular, Vue, Handlebars and JSP "
+        "-- covering XSS, CRLF, XXE, prototype pollution, mass assignment, "
+        "reflected CORS, JWT confusion, command/SQL/path injection, unsafe "
+        "deserialisation, SSRF, open redirect and disabled TLS verification. "
+        "Every rule maps to an objective category and has a guarded twin.",
+        "`blackheart scan PATH`; tests/test_scan_web.py, "
+        "tests/test_scan_web_app.py",
+        "A rule is a regex over source text, not a type-aware dataflow analysis, "
+        "and a flag is a lead, never a finding. A template's runtime context and "
+        "a value escaped in another layer are not modelled.",
+    ),
+    Capability(
+        "defi-rule-coverage",
+        "yes",
+        "Every objective category has a source rule except the three MCP boundary "
+        "classes: 41 Solidity rules cover the DeFi classes a contract program "
+        "pays for (rounding direction, decimals, storage collision, a governance "
+        "snapshot, liquidation health, slippage, donation-inflated accounting, "
+        "signature domain and replay, an unchecked transfer, an unbounded loop, "
+        "`abi.encodePacked` collisions, inline assembly, permit deadlines, an "
+        "arbitrary call target) beside the existing authorization, reentrancy, "
+        "oracle, bridge and unbacked-debt rules. Each rule maps to a modelled "
+        "category and has a guarded twin.",
+        "`blackheart scan PATH`; tests/test_scan_defi.py, tests/test_scan.py",
+        "A rule is a distinctive regex over source text, not a dataflow proof, "
+        "and a flag is a lead. The three MCP classes are authorization-logic "
+        "boundaries of an MCP server, not Solidity, and are covered by their own "
+        "live fixture (`blackheart mcp fixture`), not by the scanner.",
     ),
     Capability(
         "research-doctrine",
@@ -1362,7 +1449,7 @@ def as_dict() -> dict:
         "verdict": (
             "Partially capable. BLACKHEART drives the methodology, "
             + _model_coverage_sentence()
-            + "scans any tree with a fail-closed rule pack for 30 languages (23 code "
+            + "scans any tree with a fail-closed rule pack for 31 languages (24 code "
             "languages plus 7 infrastructure kinds in one ledger), "
             "searches state machines, ingests real source, synthesises an executable model "
             "for a common statement subset (branches, struct fields, arrays, inheritance, "
@@ -1464,7 +1551,7 @@ def render_markdown() -> str:
     lines = ["# What BLACKHEART can and cannot do", ""]
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
-        "classes, scan any tree with a fail-closed rule pack for 30 languages (23 code "
+        "classes, scan any tree with a fail-closed rule pack for 31 languages (24 code "
         "languages plus 7 infrastructure kinds), search "
         "state machines, read real source, synthesise a model for a common "
         "statement subset (branches, struct fields, arrays, inheritance, source-ordered "

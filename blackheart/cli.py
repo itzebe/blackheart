@@ -202,7 +202,9 @@ def cmd_tools_run(args: argparse.Namespace) -> int:
 
     payload = run.to_dict()
     store = EvidenceStore(Path(args.evidence_dir))
-    ev = store.put_json(payload, name=f"tool-run-{args.tool}", media_type="application/json")
+    ev = store.put_json(payload, kind=f"tool-run-{args.tool}",
+                        description=f"{args.tool} run on {getattr(args, 'asset', '')}",
+                        metadata={"media_type": "application/json"})
     print(json.dumps({
         "tool": run.tool, "target": run.target, "available": run.available,
         "authorized": run.authorized, "findings": len(run.findings),
@@ -12341,31 +12343,165 @@ def cmd_lessons(args: argparse.Namespace) -> int:
     return 0
 
 
+def _web_headers(values) -> dict:
+    headers: dict = {}
+    for item in values or []:
+        if ":" not in item:
+            raise ValueError(f"header {item!r} is not NAME:VALUE")
+        name, value = item.split(":", 1)
+        headers[name.strip()] = value.strip()
+    return headers
+
+
+def _web_noise(args) -> None:
+    profile = getattr(args, "noise_profile", "")
+    if profile:
+        os.environ["BLACKHEART_NOISE_PROFILE"] = profile
+
+
 def cmd_web_probe(args: argparse.Namespace) -> int:
-    """Read-only web probe: reflected XSS, open redirect, CORS-credentials."""
+    """Read-only web probes, plus the explicitly opted-in active probes.
+
+    A result is a lead, never a finding. ``--record`` gives it a findings-repository
+    record with the evidence id it was stored under; a record without evidence is
+    refused, and no path here can set CONFIRMED.
+    """
+    from .evidence import EvidenceStore
+    from .findings import FindingRepository
     from .models import AuthorizationRecord
+    from .store_paths import evidence_root, findings_root
+    from .web.active import ActiveProbe
     from .web.probe import WebProbe
+    from .web.record import record_web_results
+    from .web.triage import triage_web
+
     try:
         with open(args.authorization, encoding="utf-8") as fh:
             record = AuthorizationRecord(**json.load(fh))
+        headers = _web_headers(args.header)
     except (OSError, TypeError, ValueError) as exc:
-        print(f"web-probe: cannot load authorization record: {exc}", file=sys.stderr)
+        print(f"web-probe: {exc}", file=sys.stderr)
         return 2
+
+    _web_noise(args)
     try:
         probe = WebProbe(record, args.url, args.param, allow_private=args.allow_private,
-                         timeout=args.timeout)
-        results = probe.probe_all()
+                         timeout=args.timeout, headers=headers)
+        results = probe.probe_all(include=tuple(args.probe) if args.probe else None)
+        if args.active:
+            active = ActiveProbe(record, args.url, headers=headers,
+                                 allow_private=args.allow_private, timeout=args.timeout)
+            other = _web_headers(args.other_header)
+            active_results = active.probe_all(
+                post_url=args.post_url, field=args.field,
+                display_url=args.display_url, object_url=args.object_url,
+                marker=args.marker, other_headers=other or None,
+                graphql_url=args.graphql_url)
+            if not active_results:
+                print("web-probe: --active needs at least one of "
+                      "--post-url/--field/--display-url, --object-url/--marker, "
+                      "or --graphql-url", file=sys.stderr)
+                return 2
+            results.extend(active_results)
         if args.collaborator and args.collaborator_poll:
             results.append(probe.ssrf_remote(args.collaborator, args.collaborator_poll))
     except Exception as exc:  # noqa: BLE001
         print(f"web-probe: {exc}", file=sys.stderr)
         return 2
+
+    store = EvidenceStore(Path(args.evidence_dir or evidence_root()))
+    evidence_ids: dict[int, str] = {}
+    for result in results:
+        ev = store.put_json(result.to_dict(), kind=f"web-{result.kind}",
+                            description=f"{result.kind} observed at {result.url}",
+                            metadata={"media_type": "application/json"})
+        evidence_ids[id(result)] = ev.evidence_id
+
+    recorded = []
+    if args.record:
+        repo = FindingRepository(args.findings_dir or findings_root(), args.findings_name)
+        recorded = record_web_results(
+            repo, results, target=args.url, evidence_ids=evidence_ids,
+            authorization=record.program, victim_path=args.victim_path,
+            param=args.param, repro_command=" ".join(sys.argv))
+
+    payload = {
+        "url": args.url,
+        "probes": [r.to_dict() for r in results],
+        "triage": [triage_web(r).to_dict() for r in results],
+        "recorded": [o.to_dict() for o in recorded],
+        "evidence": [{"kind": r.kind, "evidence_id": evidence_ids[id(r)]}
+                     for r in results],
+    }
     if args.json:
-        print(json.dumps([r.to_dict() for r in results], indent=2))
+        print(json.dumps(payload, indent=2))
     else:
-        for r in results:
-            print(f"{'LEAD' if r.finding else 'clean':5} {r.kind:18} HTTP {r.status:3} {r.detail}")
+        for result, triage in zip(results, payload["triage"]):
+            print(f"{'LEAD' if result.finding else 'clean':5} {result.kind:22} "
+                  f"HTTP {result.status:3} {result.detail}")
+            if result.finding:
+                print(f"      triage={triage['verdict']} severity={triage['severity']} "
+                      f"impact={triage['impact']}")
+        for outcome in recorded:
+            if outcome.record is not None:
+                print(f"      recorded {outcome.record.finding_id} "
+                      f"({outcome.record.status})")
     return 1 if any(r.finding for r in results) else 0
+
+
+def cmd_web_scan(args: argparse.Namespace) -> int:
+    """Crawl an authorized origin, then drive the named tools against what it found."""
+    from .evidence import EvidenceStore
+    from .models import AuthorizationRecord
+    from .store_paths import evidence_root
+    from .web.scan import web_scan
+
+    try:
+        with open(args.authorization, encoding="utf-8") as fh:
+            record = AuthorizationRecord(**json.load(fh))
+        headers = _web_headers(args.header)
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"web-scan: {exc}", file=sys.stderr)
+        return 2
+    _web_noise(args)
+    try:
+        result = web_scan(
+            record, args.url, asset=args.asset or args.url, headers=headers,
+            allow_private=args.allow_private, tools=tuple(args.tools),
+            wordlist=args.wordlist or "", max_pages=args.max_pages,
+            max_depth=args.max_depth, max_targets=args.max_targets,
+            timeout=args.timeout, tool_timeout=args.tool_timeout,
+            runtime=args.runtime, browser=args.browser, severity=args.severity)
+    except Exception as exc:  # noqa: BLE001
+        print(f"web-scan: {exc}", file=sys.stderr)
+        return 2
+
+    store = EvidenceStore(Path(args.evidence_dir or evidence_root()))
+    evidence = []
+    for run in result.runs:
+        ev = store.put_json(run.to_dict(), kind=f"web-scan-{run.tool}",
+                            description=f"{run.tool} scan of {run.target}",
+                            metadata={"media_type": "application/json"})
+        evidence.append({"tool": run.tool, "available": run.available,
+                         "authorized": run.authorized, "findings": len(run.findings),
+                         "evidence_id": ev.evidence_id, "reason": run.reason,
+                         "parse_notes": run.parse_notes})
+    payload = {"scan": result.to_dict(), "evidence": evidence}
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"crawled {len(result.crawl.pages)} page(s), "
+              f"{len(result.crawl.js_endpoints)} JS endpoint(s) from {result.base}")
+        for entry in evidence:
+            state = "ran" if entry["available"] else "unavailable"
+            print(f"  {entry['tool']:8} {state:12} findings={entry['findings']} "
+                  f"{entry['reason']}")
+        for skip in result.skipped:
+            print(f"  {skip['tool']:8} skipped      {skip['reason']}")
+        for finding in result.findings():
+            print(f"  LEAD {finding.get('tool', '')}: {finding.get('detail', '')} "
+                  f"{finding.get('target', '')}")
+    return 1 if result.findings() else 0
 
 
 def cmd_web_crawl(args: argparse.Namespace) -> int:
@@ -12376,11 +12512,14 @@ def cmd_web_crawl(args: argparse.Namespace) -> int:
     try:
         with open(args.authorization, encoding="utf-8") as fh:
             record = AuthorizationRecord(**json.load(fh))
+        headers = _web_headers(getattr(args, "header", []))
     except (OSError, TypeError, ValueError) as exc:
         print(f"web-crawl: cannot load authorization record: {exc}", file=sys.stderr)
         return 2
+    _web_noise(args)
     try:
         result = crawl(args.url, record=record, allow_private=args.allow_private,
+                       headers=headers,
                        max_pages=args.max_pages, max_depth=args.max_depth,
                        timeout=args.timeout, runtime=args.runtime,
                        browser=getattr(args, "browser", None))
@@ -16902,14 +17041,38 @@ def build_parser() -> argparse.ArgumentParser:
     sib.add_argument("--json", action="store_true", help="render leads as JSON")
     sib.set_defaults(func=cmd_siblings)
 
-    wp = sub.add_parser("web-probe", help="read-only web probes (reflected XSS, open redirect, CORS)")
+    wp = sub.add_parser("web-probe", help="read-only web probes plus opted-in active probes")
     wp.add_argument("url", help="the authorized base URL to probe")
     wp.add_argument("--param", default="q")
     wp.add_argument("--authorization", required=True, metavar="RECORD")
     wp.add_argument("--allow-private", action="store_true")
     wp.add_argument("--timeout", type=float, default=10.0)
+    wp.add_argument("--header", action="append", default=[], metavar="NAME:VALUE",
+                    help="a request header (a session cookie or API token), repeatable")
+    wp.add_argument("--probe", action="append", default=[],
+                    choices=["xss", "redirect", "cors", "sqli", "ssrf", "files",
+                             "host-header", "csrf"],
+                    help="run only this read-only probe family (repeatable)")
+    wp.add_argument("--active", action="store_true",
+                    help="also run the opted-in active probes (POST/BOLA/introspection)")
+    wp.add_argument("--post-url", default="", help="form action for the stored-XSS probe")
+    wp.add_argument("--field", default="", help="form field the stored payload is written to")
+    wp.add_argument("--display-url", default="", help="page that renders the stored payload")
+    wp.add_argument("--object-url", default="", help="object URL for the BOLA probe")
+    wp.add_argument("--marker", default="", help="a string that proves the response is that object")
+    wp.add_argument("--other-header", action="append", default=[], metavar="NAME:VALUE",
+                    help="the second identity's headers (omitted = unauthenticated)")
+    wp.add_argument("--graphql-url", default="", help="GraphQL endpoint to introspect")
     wp.add_argument("--collaborator", metavar="URL", help="remote collaborator URL for blind SSRF")
     wp.add_argument("--collaborator-poll", metavar="URL", help="poll URL that reports collaborator hits")
+    wp.add_argument("--noise-profile", choices=["quiet", "balanced", "aggressive"],
+                    help="pace every request through the noise governor")
+    wp.add_argument("--record", action="store_true",
+                    help="record each observed lead in the findings repository")
+    wp.add_argument("--victim-path", default="", help="the victim path that promotes a lead")
+    wp.add_argument("--evidence-dir", default="")
+    wp.add_argument("--findings-dir", default="")
+    wp.add_argument("--findings-name", default="findings")
     wp.add_argument("--json", action="store_true")
     wp.set_defaults(func=cmd_web_probe)
     wc = sub.add_parser("web-crawl", help="bounded same-origin read-only crawl (endpoints + params)")
@@ -16919,15 +17082,41 @@ def build_parser() -> argparse.ArgumentParser:
     wc.add_argument("--max-pages", type=int, default=20)
     wc.add_argument("--max-depth", type=int, default=2)
     wc.add_argument("--timeout", type=float, default=10.0)
+    wc.add_argument("--header", action="append", default=[], metavar="NAME:VALUE")
     wc.add_argument("--runtime", action="store_true", help="capture JS API calls with Playwright")
     wc.add_argument("--browser", metavar="PATH", help="Chromium binary for runtime capture")
+    wc.add_argument("--noise-profile", choices=["quiet", "balanced", "aggressive"])
     wc.add_argument("--json", action="store_true")
     wc.set_defaults(func=cmd_web_crawl)
-    ws = sub.add_parser("web-setup", help="check or install the JS runtime capture (Playwright)")
-    ws.add_argument("--install", action="store_true", help="install Playwright and its browser")
-    ws.add_argument("--browser", metavar="PATH", help="verify a Chromium binary instead")
-    ws.add_argument("--json", action="store_true")
-    ws.set_defaults(func=cmd_web_setup)
+    wsc = sub.add_parser(
+        "web-scan",
+        help="crawl an authorized origin, then drive httpx/nuclei/dalfox/... on it")
+    wsc.add_argument("url")
+    wsc.add_argument("--authorization", required=True, metavar="RECORD")
+    wsc.add_argument("--asset", default="", help="the authorized asset name the gate checks")
+    wsc.add_argument("--header", action="append", default=[], metavar="NAME:VALUE")
+    wsc.add_argument("--allow-private", action="store_true")
+    wsc.add_argument("--tools", nargs="+", default=["httpx", "nuclei"],
+                     choices=["httpx", "nuclei", "dalfox", "katana", "wafw00f",
+                              "arjun", "ffuf", "gobuster", "sqlmap"])
+    wsc.add_argument("--wordlist", help="wordlist for ffuf/gobuster")
+    wsc.add_argument("--max-pages", type=int, default=20)
+    wsc.add_argument("--max-depth", type=int, default=2)
+    wsc.add_argument("--max-targets", type=int, default=10)
+    wsc.add_argument("--timeout", type=float, default=10.0)
+    wsc.add_argument("--tool-timeout", type=int, default=600)
+    wsc.add_argument("--severity", default="", help="nuclei severity filter")
+    wsc.add_argument("--runtime", action="store_true")
+    wsc.add_argument("--browser", metavar="PATH")
+    wsc.add_argument("--noise-profile", choices=["quiet", "balanced", "aggressive"])
+    wsc.add_argument("--evidence-dir", default="")
+    wsc.add_argument("--json", action="store_true")
+    wsc.set_defaults(func=cmd_web_scan)
+    wsetup = sub.add_parser("web-setup", help="check or install the JS runtime capture (Playwright)")
+    wsetup.add_argument("--install", action="store_true", help="install Playwright and its browser")
+    wsetup.add_argument("--browser", metavar="PATH", help="verify a Chromium binary instead")
+    wsetup.add_argument("--json", action="store_true")
+    wsetup.set_defaults(func=cmd_web_setup)
 
     return p
 

@@ -1,8 +1,12 @@
 """Shared gate for the web prober and crawler.
 
-One scope gate, one private-host guard, one read-only GET that never follows a
-redirect (so an open redirect stays observable). Both the prober and the crawler
-call these, so an out-of-scope or private destination is refused in one place.
+One scope gate, one private-host guard, one HTTP request that never follows a
+redirect (so an open redirect stays observable) and one pacer. The prober, the
+crawler, the active probes and the tool drivers all call these, so an
+out-of-scope or private destination is refused in one place and every outbound
+request is paced through the shared :func:`blackheart.noise.paced` governor when
+``BLACKHEART_NOISE_PROFILE`` is set -- a live target is a shared resource and
+hammering it is a denial of service even when the requests are read-only.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from typing import Optional
 
 from ..authz import assert_authorized
 from ..models import AuthorizationRecord
+from ..noise import paced
 
 
 def is_private_host(host: str) -> bool:
@@ -41,21 +46,55 @@ def authorize(record: Optional[AuthorizationRecord], url: str, allow_private: bo
         )
 
 
-def get(url: str, headers: Optional[dict] = None, timeout: float = 10.0):
-    """One read-only GET. Redirects are NOT followed (an open redirect is the signal)."""
+def request(
+    url: str,
+    *,
+    method: str = "GET",
+    data: Optional[bytes] = None,
+    headers: Optional[dict] = None,
+    timeout: float = 10.0,
+):
+    """One HTTP request, paced and never redirect-following.
+
+    The body read is capped so a hostile or broken endpoint cannot exhaust the
+    process. A transport failure is returned as ``status 0`` with the error in
+    the body: a probe reports, it never raises.
+    """
     class _NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, hdrs, newurl):
             return None
 
     opener = urllib.request.build_opener(_NoRedirect)
-    req = urllib.request.Request(url, method="GET", headers=headers or {})
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read(65536)
-    except urllib.error.HTTPError as exc:
-        return exc.code, {k.lower(): v for k, v in (exc.headers or {}).items()}, b""
-    except Exception as exc:  # noqa: BLE001 - a probe reports, it never raises
-        return 0, {}, f"__error__:{type(exc).__name__}: {exc}".encode()
+    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    host = urllib.parse.urlsplit(url).hostname or ""
+    with paced(host) as slot:
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                status, hdrs, body = resp.status, resp.headers, resp.read(65536)
+        except urllib.error.HTTPError as exc:
+            status, hdrs = exc.code, exc.headers
+            try:
+                body = exc.read(65536)
+            except Exception:  # noqa: BLE001 - the status is the observation
+                body = b""
+        except Exception as exc:  # noqa: BLE001 - a probe reports, it never raises
+            status, hdrs, body = 0, {}, f"__error__:{type(exc).__name__}: {exc}".encode()
+        report = getattr(slot, "report", None)
+        if report is not None:
+            report(status)
+    return status, {k.lower(): v for k, v in (hdrs or {}).items()}, body
+
+
+def get(url: str, headers: Optional[dict] = None, timeout: float = 10.0):
+    """One read-only GET. Redirects are NOT followed (an open redirect is the signal)."""
+    return request(url, method="GET", headers=headers, timeout=timeout)
+
+
+def post(url: str, data: bytes, headers: Optional[dict] = None,
+         timeout: float = 10.0):
+    """One POST, used only by the active probes behind the active-testing gate."""
+    return request(url, method="POST", data=data, headers=headers, timeout=timeout)
+
 
 
 def with_param(base: str, param: str, value: str) -> str:

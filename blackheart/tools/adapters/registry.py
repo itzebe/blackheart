@@ -12,12 +12,16 @@ from typing import Callable, Optional
 
 from .base import locate
 from .web import (
+    run_arjun,
     run_dalfox,
     run_ffuf,
     run_gitleaks,
     run_gobuster,
+    run_httpx,
+    run_katana,
     run_nuclei,
     run_sqlmap,
+    run_wafw00f,
 )
 
 
@@ -42,6 +46,14 @@ ADAPTERS: dict[str, AdapterSpec] = {
                           description="XSS scanning"),
     "gitleaks": AdapterSpec("gitleaks", run_gitleaks,
                             description="secret scanning of a local path"),
+    "httpx": AdapterSpec("httpx", run_httpx,
+                         description="live-host probe (status, title, technology)"),
+    "katana": AdapterSpec("katana", run_katana,
+                          description="crawl (including the JS-rendered surface)"),
+    "wafw00f": AdapterSpec("wafw00f", run_wafw00f,
+                           description="WAF fingerprinting"),
+    "arjun": AdapterSpec("arjun", run_arjun,
+                         description="HTTP parameter discovery"),
 }
 
 

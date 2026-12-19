@@ -468,8 +468,11 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,
   Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#,
   Go, Rust/Substrate, TON FunC/Tact, Kotlin, Swift, Scala, Dart, Elixir, Perl,
-  Lua, Zig, Objective-C — 23 languages) plus a generic secrets/debug pack over
-  every text file. Every rule has a guard so the guarded twin stays clean, every
+  Lua, Zig, Objective-C, HTML/Templates — 24 languages) plus a generic
+  secrets/debug pack over every text file. 287 rules in total: the Solidity pack
+  carries 41 and names every objective category except the three MCP boundary
+  classes, and the web pack carries 60 across eight languages (`docs/WEB.md`).
+  Every rule has a guard so the guarded twin stays clean, every
   category is validated against `objectives._OBJECTIVE_CATALOG`, and every lead
   is statically triaged (entry reachability + guard dominance + taint) and
   exportable as SARIF 2.1.0 (`--sarif`). The coverage ledger is fail-closed: a
@@ -954,7 +957,7 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   ledger and the capability statement all read it, and `tests/test_languages.py`
   fails if any layer drifts. `languages.validate(packs=...)` runs at import from
   `scan/packs.py`, so a pack without an entry cannot be imported. Current:
-  **30 languages** (23 code + 7 infra) — 11 executable, 2 repro-only, 10 leads
+  **31 languages** (24 code + 7 infra) — 11 executable, 2 repro-only, 11 leads
   only, 7 infra. Closing the boundary fixed three real lies: the arsenal claimed
   "no FunC scanner yet" after the TON pack shipped, the capability counted "four
   deep environments" while eleven had a model, and `hunt --source` refused a
@@ -2342,6 +2345,47 @@ the class ledger and the stateful search -- and adds no search engine.
   task. The engine never generates a model: a generated model is a fake model.
 
 Acceptance bar: `tests/test_lessons.py`; doc `docs/LESSONS.md`.
+
+
+## Web application work (`web-probe`, `web-crawl`, `web-scan`)
+
+The web layer turns a static web lead into a reproducible observation and gives
+that observation a finding record the same gate accepts for a contract. It adds
+no engine: every step is a bounded request through the central authorization gate,
+or a real tool whose own output is parsed. `docs/WEB.md` is the reference; the
+load-bearing rules are:
+
+- **Every request passes `authz.assert_authorized` before it is sent.** A private
+  or loopback destination needs `--allow-private` (a local fixture, never a live
+  target), and requests are paced through the noise governor with
+  `--noise-profile`. A same-origin path derived from the authorized base is
+  covered by that base, exactly as the crawler already treats it; another origin
+  must be authorized in its own right.
+- **Eight read-only families** -- reflected XSS, open redirect, CORS with
+  credentials, SQL injection, SSRF, exposed sensitive files, host-header
+  injection, missing CSRF protection -- and **three opted-in active probes**
+  (`--active`): one stored payload submitted and read back, one object read by a
+  second identity or unauthenticated (a marker is required, or no conclusion is
+  drawn), and one GraphQL introspection query.
+- **A 200 is never a disclosure.** `exposed-files` requires the file's own content
+  signature, because a single-page app answers 200 for every path. A family that
+  observes nothing returns a negative result with the status it saw.
+- **`web-scan` is the composition that was missing**: crawl the origin (links,
+  forms, query parameters, JS API paths, optional Playwright capture), then drive
+  httpx, nuclei, dalfox, sqlmap, katana, wafw00f, arjun, ffuf, gobuster and
+  gitleaks on what it found, parsing each tool's own output. A tool that needs a
+  wordlist and did not get one is `SKIPPED` with its reason; a missing binary is
+  `unavailable`, never clean.
+- **A web finding carries a *web service truth* record** (`kind: web`, status
+  `WEB_SERVICE_VERIFIED`, URL, method, response status, body SHA-256, observation
+  time, evidence id). It is the analogue of a deployment binding, and
+  `validate_target_truth` dispatches on `kind` so a web record is never accepted
+  as a contract binding or the reverse. Confirmation still needs evidence and an
+  independent review; `--record` refuses a lead with no evidence id.
+- A probe result, a tool finding and a rule flag are **leads, never findings**.
+  Acceptance bars: `tests/test_web_probe.py`, `tests/test_web_probe_extra.py`,
+  `tests/test_web_active.py`, `tests/test_web_record.py`, `tests/test_web_scan.py`,
+  `tests/test_scan_web_app.py`.
 
 ## Copied from ARTEX (operational depth)
 

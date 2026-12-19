@@ -15,6 +15,8 @@ from .probe import WebProbeResult
 
 _IMPACT: dict[str, tuple[str, str, str]] = {
     "reflected-xss": ("client-side injection", "high", "the victim's session / data"),
+    "stored-xss": ("stored client-side injection", "high",
+                   "any user who views the affected page"),
     "open-redirect": ("phishing / OAuth redirect", "medium",
                       "the victim, redirected to an attacker host"),
     "cors-credentials": ("cross-origin data theft", "high",
@@ -22,7 +24,18 @@ _IMPACT: dict[str, tuple[str, str, str]] = {
     "sql-injection": ("database read/write", "critical", "the database behind the endpoint"),
     "ssrf": ("server-side request forgery", "high",
              "internal services and the cloud metadata endpoint"),
+    "exposed-file": ("sensitive file disclosure", "high",
+                     "the service's credentials and configuration"),
+    "host-header-injection": ("host header injection / cache poisoning", "medium",
+                              "users whose reset links or cached pages are poisoned"),
+    "csrf-missing-token": ("cross-site request forgery", "medium",
+                           "an authenticated user who visits the attacker's page"),
+    "bola": ("broken object-level authorization", "high",
+             "the owner of the object another identity can read"),
+    "graphql-introspection": ("schema disclosure", "low",
+                              "the service's API surface"),
 }
+
 
 
 @dataclass
@@ -42,22 +55,34 @@ class WebTriage:
         }
 
 
+#: A class whose victim is the asset's own owner, so the tool can name it without
+#: inventing a third party: a disclosure is suffered by whoever the data belongs to.
+_OWNER_VICTIM: dict[str, str] = {
+    "exposed-file": "the service owner, whose configuration or secrets are readable "
+                    "by any unauthenticated caller",
+    "graphql-introspection": "the service owner, whose schema and type surface is "
+                             "disclosed to any unauthenticated caller",
+}
+
+
 def triage_web(result: WebProbeResult, *, victim_path: str = "",
                evidence: Optional[dict] = None) -> WebTriage:
     impact, severity, victim = _IMPACT.get(result.kind, ("unknown", "info", ""))
     if not result.finding:
         return WebTriage(result.kind, "REFUTED", impact, severity, victim,
                          {"evidence": "the probe observed no vulnerable behaviour"})
+    resolved_victim = victim_path or _OWNER_VICTIM.get(result.kind, "")
     questions = {
         "documented_behaviour": "confirm the endpoint is not intended to do this",
-        "victim_path": victim_path or "UNPROVEN — name the victim to promote this lead",
+        "victim_path": resolved_victim or "UNPROVEN — name the victim to promote this lead",
         "atomicity": "one read-only GET; no state-changing request",
         "root_cause_dedup": f"dedupe on (kind={result.kind!r}, url, param)",
         "privilege": "the request is unauthenticated",
         "impact": impact,
     }
-    verdict = "FINDING_CANDIDATE" if victim_path else "INFORMATIONAL"
+    verdict = "FINDING_CANDIDATE" if resolved_victim else "INFORMATIONAL"
     if evidence is not None and not evidence.get("differential", True):
         verdict = "INFORMATIONAL"
         questions["impact"] = "no differential observed; the attack response equals the benign one"
-    return WebTriage(result.kind, verdict, impact, severity, victim, questions)
+    return WebTriage(result.kind, verdict, impact, severity,
+                     resolved_victim or victim, questions)

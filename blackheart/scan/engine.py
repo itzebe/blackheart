@@ -65,6 +65,16 @@ EXTENSIONS: dict[str, str] = {
     ".lua": "Lua",
     ".zig": "Zig",
     ".m": "Objective-C", ".mm": "Objective-C",
+    # Template/markup engines: the rule pack reads the escaping choice, it does
+    # not execute the engine.
+    ".html": "HTML/Templates", ".htm": "HTML/Templates",
+    ".jinja": "HTML/Templates", ".jinja2": "HTML/Templates", ".j2": "HTML/Templates",
+    ".twig": "HTML/Templates", ".erb": "HTML/Templates",
+    ".jsp": "HTML/Templates", ".jspx": "HTML/Templates",
+    ".cshtml": "HTML/Templates", ".hbs": "HTML/Templates",
+    ".ejs": "HTML/Templates", ".pug": "HTML/Templates",
+    ".tpl": "HTML/Templates", ".mustache": "HTML/Templates",
+    ".vue": "HTML/Templates", ".svelte": "HTML/Templates",
 }
 
 #: Dependency, build and VCS directories are not target source.

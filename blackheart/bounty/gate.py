@@ -41,7 +41,7 @@ from typing import Any, Optional
 
 from ..doctrine import (BOUNTY_GATES, BOUNTY_KNOWN_ISSUE_UNVERIFIED,
                         BOUNTY_POLICY_UNVERIFIED)
-from ..ingest.truth import validate_deployment_truth
+from ..ingest.truth import validate_target_truth
 from . import Severity, sha256_text
 from .known_gate import known_issue_screen
 
@@ -622,7 +622,7 @@ def gate(record: CandidateRecord) -> GateOutcome:
                 "affected deployment not verified: source-level defect only so far"
             )
         return out
-    truth_ok, truth_reason = validate_deployment_truth(record.deployment_truth)
+    truth_ok, truth_reason = validate_target_truth(record.deployment_truth)
     if not truth_ok:
         out.disposition = Disposition.POTENTIALLY_PAYABLE
         out.blockers.append(

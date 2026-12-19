@@ -38,7 +38,7 @@ records what was *actually* modelled:
 | step | engine | what it establishes |
 |---|---|---|
 | `intake` | `blackheart.intake` | every file is classified; a language it cannot open is a gap |
-| `scan` | `blackheart.scan` | the fail-closed rule pack, 23 code languages **and 7 infrastructure kinds** |
+| `scan` | `blackheart.scan` | the fail-closed rule pack, 24 code languages **and 7 infrastructure kinds** |
 | `infra` | `blackheart.scan.infra` | container, compose, Kubernetes, Terraform, nginx, CI, systemd |
 | `surface` | `ingest.*` | contracts / modules / packages / classes for Solidity, Vyper, Rust, Go, Java |
 | `policy` | `program_intel` | the program's scope and its uncertainties |

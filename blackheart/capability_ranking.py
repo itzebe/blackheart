@@ -605,8 +605,8 @@ RANKING: tuple[CapabilityRank, ...] = (
         "Depth outside Solidity",
         2, 3,
         (),
-        "23 code languages scanned by a fail-closed rule pack, 11 derive a "
-        "model, 2 are replay-only and 10 are leads-only; every tier is read "
+        "24 code languages scanned by a fail-closed rule pack, 11 derive a "
+        "model, 2 are replay-only and 11 are leads-only; every tier is read "
         "from one registry. The Go pack gained four deserialization/verification "
         "rules, each with a guarded twin: an unbounded VarInt handed to `make` "
         "(a remote panic/OOM), a layout chosen by input length with no type tag, "
@@ -687,6 +687,34 @@ RANKING: tuple[CapabilityRank, ...] = (
         ("tests/test_findings.py", "tests/test_sarif.py", "tests/test_acceptance.py",
          "docs/SARIF.md"),
         "no report renders a `STRONGLY_SUPPORTED` record as a finding",
+    ),
+    CapabilityRank(
+        "web-depth",
+        "Web application probing, scanning and finding records",
+        3, 4,
+        (),
+        "The executed rung (3) is measured on an authorized live-shaped target: "
+        "`web-probe` runs eight read-only families plus three opted-in active "
+        "probes (stored XSS, BOLA, GraphQL introspection) through the central "
+        "gate, records each observation as evidence and, with `--record`, writes "
+        "a findings-repository record carrying a web service truth record "
+        "(URL, method, status, response hash, evidence id). `web-scan` crawls an "
+        "origin and drives ten real tools (httpx, nuclei, dalfox, katana, "
+        "wafw00f, arjun, ffuf, gobuster, sqlmap, gitleaks), parsing each tool's "
+        "own output. The scanner carries 60 web rules across eight languages "
+        "including a template pack, each with a guarded twin.",
+        "The bound rung (4) is not measured: no web finding has been independently "
+        "reproduced by a distinct engine or reviewer against a control, so a web "
+        "record is a lead with evidence, not a bound reproduction. The read-only "
+        "probes cover one parameter per URL; a multi-step flow, an authenticated "
+        "crawl and a browser-level exploit are outside the model. Six registered "
+        "live tools remain undriven.",
+        "reproduce one web finding with a second engine (a browser or a raw "
+        "request harness) and a guarded control, then carry it to `bounty gate`.",
+        ("tests/test_web_probe.py", "tests/test_web_active.py",
+         "tests/test_web_record.py", "tests/test_web_scan.py", "docs/WEB.md"),
+        "a web finding carries a service truth record, reaches the findings "
+        "repository and the bounty gate, and a lead without evidence is refused",
     ),
 )
 
