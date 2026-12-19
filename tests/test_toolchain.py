@@ -422,3 +422,107 @@ def test_a_mismatched_digest_is_refused(tmp_path) -> None:
     with pytest.raises(RuntimeError) as excinfo:
         tc._verify_sha256(asset, "0" * 64, "thing")
     assert "does not match" in str(excinfo.value)
+
+
+def test_a_transient_download_failure_is_retried(monkeypatch) -> None:
+    """One lost TLS handshake must not cost a pinned tool.
+
+    CI lost a release download to `_ssl.c:994: The handshake operation timed
+    out`, and that single failure aborted every tool installed after it.
+    """
+    import urllib.error
+
+    from blackheart.engines import toolchain as tc
+
+    calls: list[str] = []
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def _flaky(url, timeout=120):
+        calls.append(url)
+        if len(calls) < 3:
+            raise urllib.error.URLError(TimeoutError("handshake operation timed out"))
+        return _Response()
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(tc.urllib.request, "urlopen", _flaky)
+    with tc._fetch("https://example.invalid/thing.tar.gz",
+                   sleep=lambda s: sleeps.append(s)):
+        pass
+    assert len(calls) == 3
+    assert sleeps == [1.0, 2.0]          # bounded, doubling, no sleep on success
+
+
+def test_a_withdrawn_release_is_not_retried(monkeypatch) -> None:
+    """A 404 stays 404: retrying it would only delay the honest failure."""
+    import urllib.error
+
+    from blackheart.engines import toolchain as tc
+
+    calls: list[str] = []
+
+    def _gone(url, timeout=120):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(tc.urllib.request, "urlopen", _gone)
+    with pytest.raises(RuntimeError) as excinfo:
+        tc._fetch("https://example.invalid/thing.tar.gz", sleep=lambda _s: None)
+    assert len(calls) == 1
+    assert "404" in str(excinfo.value)
+
+
+def test_a_server_error_is_retried_and_then_reported(monkeypatch) -> None:
+    import urllib.error
+
+    from blackheart.engines import toolchain as tc
+
+    calls: list[str] = []
+
+    def _down(url, timeout=120):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, None)
+
+    monkeypatch.setattr(tc.urllib.request, "urlopen", _down)
+    with pytest.raises(RuntimeError) as excinfo:
+        tc._fetch("https://example.invalid/thing.tar.gz",
+                  sleep=lambda _s: None, attempts=2)
+    assert len(calls) == 2
+    assert "503" in str(excinfo.value)
+
+
+def test_one_failed_tool_does_not_stop_the_rest(monkeypatch) -> None:
+    """`bootstrap` reports the failed tool and installs the others."""
+    from blackheart.engines import toolchain as tc
+
+    manifest = {
+        "engines": {
+            "broken": {"version": "1", "kind": "github-release",
+                       "repo": "example/broken", "asset_template": "b",
+                       "sha256_by_arch": {"x86_64": "0" * 64},
+                       "asset_is_binary": True, "binary": "broken"},
+            "fine": {"version": "1", "kind": "github-release",
+                     "repo": "example/fine", "asset_template": "f",
+                     "sha256_by_arch": {"x86_64": "0" * 64},
+                     "asset_is_binary": True, "binary": "fine"},
+        },
+        "toolchain": {},
+    }
+    installed: list[str] = []
+
+    def _fake_download(spec, _dest):
+        if "broken" in str(spec.get("repo")):
+            raise RuntimeError("could not download https://example.invalid/b: timed out")
+        installed.append(str(spec["repo"]))
+
+    monkeypatch.setattr(tc, "_download_release", _fake_download)
+    monkeypatch.setattr(tc, "host_arch", lambda: "x86_64")
+    logs: list[str] = []
+    tc.bootstrap(manifest=manifest, log=logs.append)
+    assert installed == ["example/fine"]
+    assert any("broken: install failed" in line for line in logs)
