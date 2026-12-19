@@ -424,3 +424,26 @@ def test_a_multibyte_comment_does_not_shift_a_sliced_body():
     (surface,) = surfaces_from_ast(ast, [source])
     assert dict(surface.modifier_bodies)["whenNotPaused"].strip() == "require(!paused); _;"
     assert dict(surface.state_inits)["start"].strip() == "7"
+
+
+def test_a_single_unit_ast_is_labelled_with_its_own_file():
+    """A compiler artifact's AST keeps the file index of the whole compile.
+
+    With one path supplied the index (say 12 of 23 sources) is out of range, so
+    every contract of a compiled tree was labelled ``<source>``; the coverage
+    ledger cannot bind that to a file, so the AST was built and then discarded
+    for the lexer on Fraxlend.
+    """
+    from blackheart.ingest.ast_surface import surfaces_from_ast
+
+    text = "contract A { uint256 x; function f() public { x = 1; } }"
+    ast = {
+        "absolutePath": "src/contracts/A.sol",
+        "nodes": [{
+            "nodeType": "ContractDefinition", "name": "A",
+            "contractKind": "contract", "baseContracts": [],
+            "nodes": [], "src": "0:60:12",
+        }],
+    }
+    (surface,) = surfaces_from_ast(ast, {"A.sol": text}, paths="A.sol")
+    assert surface.path == "A.sol"
