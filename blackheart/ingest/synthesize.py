@@ -6692,6 +6692,10 @@ class SynthesisReport:
     external_calls: tuple[str, ...] = ()
     #: The model-coverage ledger (see :mod:`blackheart.ingest.model_coverage`).
     model_coverage: dict = field(default_factory=dict)
+    #: Every in-tree creation this contract makes, with the constructor state it
+    #: applies to the child (or the reason it cannot). The composition applies
+    #: the seed; an unapplied creation is a named coverage gap.
+    creations: tuple[CreationBinding, ...] = ()
     #: True when arithmetic wraps (pre-0.8 semantics).
     wrap: bool = False
     #: The Solidity pragma the semantics were derived from, if any.
@@ -8205,6 +8209,219 @@ def _constructor_state(contract: ContractSurface) -> ConstructorState:
                 unread.append(f"{name} = {rhs}")
     return ConstructorState(state.created, state.params, state.literals,
                             tuple(authorities), tuple(unread))
+
+
+@dataclass(frozen=True)
+class CreationEffect:
+    """An in-tree ``new T(...)`` whose constructor state the model must apply.
+
+    ``_constructor_state`` reads the *parent's* constructor, but a deployment in
+    an operation body (``Child c = new Child(arg)``) is rewritten to a marker and
+    its arguments were discarded, so the child was modelled with T's declared
+    seed and never with the values this creation passed. This records the site
+    (type, arguments, ``file:line``) so the composition can apply it.
+    """
+
+    parent: str
+    child_type: str
+    #: The symbolic name the model uses for the child (``__new__T`` in a
+    #: constructor, ``T#2`` in an operation).
+    marker: str
+    args: tuple[str, ...]
+    function: str
+    file: str
+    line: int
+
+    def to_dict(self) -> dict:
+        return {"parent": self.parent, "child_type": self.child_type,
+                "marker": self.marker, "args": list(self.args),
+                "function": self.function, "file": self.file, "line": self.line}
+
+
+@dataclass(frozen=True)
+class CreationBinding:
+    """The constructor state a creation writes into the child, or why not.
+
+    ``applied`` is False when an argument or an argument-derived slot cannot be
+    resolved statically: the model must then say so, never leave the slot at zero
+    and call the child modelled. ``unknown`` names the slots left unknown.
+    """
+
+    effect: CreationEffect
+    applied: bool
+    seed: tuple[tuple[str, Any], ...] = ()
+    unknown: tuple[str, ...] = ()
+    reason: str = ""
+
+    def to_dict(self) -> dict:
+        return {**self.effect.to_dict(), "applied": self.applied,
+                "seed": dict(self.seed), "unknown": list(self.unknown),
+                "reason": self.reason}
+
+
+def _iter_new_sites(text: str) -> Iterable[tuple[str, int, int]]:
+    """Every ``new T(...)`` in ``text``: ``(type, open_paren, close_paren)``.
+
+    Only a capitalised type is a contract; ``new bytes(n)``/``new uint[](n)`` are
+    values. An unbalanced call is skipped, never half-read. ``text`` is expected
+    to be comment/string-stripped (offsets preserved), so a ``new`` in a comment
+    never counts; the caller slices the real arguments from the original body.
+    """
+    i, n = 0, len(text)
+    while i < n:
+        m = _NEW_DEPLOY_RE.search(text, i)
+        if m is None:
+            return
+        name = m.group(1)
+        open_idx = m.end() - 1
+        if not name[:1].isupper():
+            i = m.end()
+            continue
+        depth, j = 0, open_idx
+        while j < n:
+            if text[j] == "(":
+                depth += 1
+            elif text[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        if depth != 0:
+            return
+        yield name, open_idx, j
+        i = j + 1
+
+
+def _creation_effects(contract: ContractSurface,
+                      tree: dict[str, ContractSurface]) -> tuple[CreationEffect, ...]:
+    """Every in-tree creation the contract makes, from its constructor and ops."""
+    names = set(tree)
+    out: list[CreationEffect] = []
+    for func in contract.functions:
+        body = func.body or ""
+        if "new " not in body:
+            continue
+        # A merged base constructor's line belongs to the file that declares it,
+        # not to the derived contract, so the gap names the real ``file:line``.
+        declaring = tree.get(func.contract, contract)
+        for child_type, open_idx, close_idx in _iter_new_sites(strip_noise(body)):
+            if child_type not in names:
+                continue
+            marker = (f"{CREATED_PREFIX}{child_type}" if func.is_constructor
+                      else f"{child_type}#2")
+            out.append(CreationEffect(
+                parent=contract.name, child_type=child_type, marker=marker,
+                args=_split_args(body[open_idx + 1:close_idx]), function=func.name,
+                file=declaring.path or "",
+                line=func.line + body[:open_idx].count("\n")))
+    return tuple(out)
+
+
+def _ctor_for_args(child: ContractSurface, arity: int) -> Optional[FunctionSurface]:
+    """The child constructor that takes ``arity`` arguments, if one does."""
+    ctors = [f for f in child.functions if f.is_constructor]
+    exact = [f for f in ctors if len(f.params) == arity]
+    if exact:
+        return exact[0]
+    if not ctors and arity == 0:
+        return None
+    return ctors[0] if ctors and len(ctors[0].params) == arity else None
+
+
+def _reads_any(text: str, names: Iterable[str]) -> bool:
+    return any(re.search(rf"(?<![\w.]){re.escape(name)}(?![\w])", text)
+               for name in names)
+
+
+def _creation_binding(effect: CreationEffect, child: ContractSurface,
+                      creator: str) -> CreationBinding:
+    """Bind the child's constructor parameters to this creation's arguments.
+
+    The deployer of an in-tree ``new T(...)`` is the creating contract, so the
+    child's ``msg.sender``/``address(this)`` is ``creator`` -- never the external
+    actor. An authority slot is seeded only with that creator (a known contract,
+    not a fabricated privilege); an argument the model cannot evaluate leaves the
+    whole creation unapplied, so the child is reported as a gap, not left at zero.
+    """
+    ctor = _ctor_for_args(child, len(effect.args))
+    if ctor is None:
+        if not effect.args and not any(f.is_constructor for f in child.functions):
+            # An implicit default constructor takes no arguments and writes
+            # nothing: the creation is applied with an empty seed.
+            return CreationBinding(effect, True)
+        return CreationBinding(
+            effect, False,
+            reason=(f"no constructor of {effect.child_type} matches "
+                    f"{len(effect.args)} argument(s)"))
+    pnames = tuple(_param_name(p) for p in ctor.params)
+    frame: dict[str, Any] = {}
+    unknown_args: list[str] = []
+    for pname, arg in zip(pnames, effect.args):
+        try:
+            value = _eval(parse_expression(arg), {}, creator, {}, {})
+        except (ValueError, TypeError, KeyError, ZeroDivisionError,
+                OverflowError, AttributeError, IndexError):
+            unknown_args.append(arg.strip())
+            continue
+        frame[pname] = creator if value == "this" else value
+    if unknown_args:
+        return CreationBinding(
+            effect, False,
+            reason=("constructor argument(s) cannot be resolved statically: "
+                    + ", ".join(sorted(set(unknown_args)))))
+
+    names = {var for var, _typ in child.state_types}
+    seed: dict[str, Any] = {}
+    unknown: list[str] = []
+    for candidate in (f for f in child.functions
+                      if f.is_constructor and (f.body or "").strip()):
+        for match in _CTOR_ASSIGN_RE.finditer(strip_noise(candidate.body or "")):
+            name, rhs = match.group(1), match.group(2).strip()
+            if name not in names:
+                continue
+            if _NEW_RE.match(rhs):
+                continue  # a nested creation, applied on its own site
+            try:
+                value = _eval(parse_expression(rhs), {}, creator, frame, {})
+            except (ValueError, TypeError, KeyError, ZeroDivisionError,
+                    OverflowError, AttributeError, IndexError):
+                if _reads_any(rhs, pnames):
+                    unknown.append(f"{name} = {rhs}")
+                continue
+            if value == "this":
+                value = creator
+            if _AUTHORITY_SLOT_RE.search(name) and value != creator:
+                # Never hand an unprivileged actor an authority the deployment
+                # did not give it; the child's own constructor rule applies.
+                continue
+            if isinstance(value, (bool, int, str)):
+                seed[name] = int(value) if isinstance(value, bool) else value
+    if unknown:
+        return CreationBinding(
+            effect, False, unknown=tuple(unknown),
+            reason=("constructor slot(s) depend on an argument the model cannot "
+                    "resolve: " + ", ".join(unknown)))
+    return CreationBinding(effect, True, seed=tuple(sorted(seed.items())))
+
+
+def _creation_bindings(contract: ContractSurface,
+                       registry: dict[str, ContractSurface],
+                       constants: Optional[dict[str, ContractSurface]] = None
+                       ) -> tuple[CreationBinding, ...]:
+    """Bind every in-tree creation the contract makes, or name why it cannot."""
+    pool = dict(constants or {})
+    pool.update(registry)
+    out: list[CreationBinding] = []
+    for effect in _creation_effects(contract, pool):
+        child = pool.get(effect.child_type)
+        if child is None:
+            continue
+        # The child's state and constructor may be declared on a base it inherits
+        # (``ManagedAccount`` declares ``owner`` on its interface); resolve the
+        # inheritance so the constructor assignment is bound, not dropped.
+        child = _resolve_inheritance(child, pool)
+        out.append(_creation_binding(effect, child, contract.name))
+    return tuple(out)
 
 
 def _reads_slot(exprs: Iterable[Any], slot: str,
@@ -10852,6 +11069,8 @@ def synthesize(contract: ContractSurface, *,
         notes.append(
             "callInternalModule targets are unmodelled module ids (a named gap, "
             "not resolved): " + ", ".join(module_calls))
+    creations = _creation_bindings(contract, registry or {},
+                                   constants or merge_registry)
     report = SynthesisReport(
         contract=contract.name,
         path=contract.path,
@@ -10861,6 +11080,7 @@ def synthesize(contract: ContractSurface, *,
         invariants=tuple(i.inv_id for i in invariants),
         notes=tuple(notes),
         external_calls=external_calls,
+        creations=creations,
         wrap=wrap,
         pragma=contract.pragma,
     )

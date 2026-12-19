@@ -31,6 +31,7 @@ from .solidity import ContractSurface
 from .synthesize import (
     _unwrap_receiver,
     ACTORS,
+    CREATED_PREFIX,
     TOKEN_CLAIM_HINTS,
     SynthesisReport,
     SynthesizedTarget,
@@ -1650,6 +1651,37 @@ def _child_instance_markers(targets: dict[str, SynthesizedTarget]) -> set[str]:
     return names
 
 
+def _creation_seeds(reports: dict[str, "SynthesisReport"]
+                    ) -> tuple[dict[str, dict], list[str]]:
+    """Group every applied creation's bound constructor state by child marker.
+
+    Two creations of one type with different seeds are ambiguous: the model keeps
+    a single instance per type, so it cannot apply both. Such a marker is left
+    unseeded and named -- a guess between two real deployments would be worse than
+    the honest gap.
+    """
+    seeds: dict[str, dict] = {}
+    conflicted: set[str] = set()
+    for report in reports.values():
+        for binding in getattr(report, "creations", ()) or ():
+            if not binding.applied:
+                continue
+            marker = binding.effect.marker
+            values = dict(binding.seed)
+            if marker in seeds and seeds[marker] != values:
+                conflicted.add(marker)
+            else:
+                seeds.setdefault(marker, values)
+    notes: list[str] = []
+    for marker in sorted(conflicted):
+        seeds.pop(marker, None)
+        notes.append(
+            f"{marker}: more than one creation of the same type passes different "
+            "constructor arguments; the model keeps one instance, so none is "
+            "applied and the child's constructor state is not asserted")
+    return seeds, notes
+
+
 def build_protocol(
     contracts: dict[str, ContractSurface],
     *,
@@ -1760,11 +1792,25 @@ def build_protocol(
     # The child is reachable only through that call, never as a top-level
     # transaction, so ``ops()`` leaves it out.
     children: list[str] = []
+    # The child's constructor state is the *creation's*, not a zero: apply every
+    # in-tree creation's bound constructor values to the instance it deployed.
+    # This runs before ``fresh_instance`` copies ``T``'s seed, so the ``T#2``
+    # instance inherits the applied state, and again on ``T#2`` for its own args.
+    creation_seeds, creation_notes = _creation_seeds(reports)
+    notes.extend(creation_notes)
+    for marker, seed in creation_seeds.items():
+        if marker.startswith(CREATED_PREFIX):
+            child = targets.get(marker[len(CREATED_PREFIX):])
+            if child is not None:
+                child.seed.update(seed)
     for marker in sorted(_child_instance_markers(targets)):
         parent = marker[:-2]
         if parent in targets and marker not in targets:
             targets[marker] = targets[parent].fresh_instance()
             children.append(marker)
+    for marker, seed in creation_seeds.items():
+        if marker.endswith("#2") and marker in targets:
+            targets[marker].seed.update(seed)
     protocol = ProtocolTarget(targets, tuple(selected), name,
                               assumed=tuple(sorted(assumed)),
                               roots=tuple(n for n in roots if n in targets),
