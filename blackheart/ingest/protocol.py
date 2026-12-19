@@ -1683,6 +1683,12 @@ def build_protocol(
     dropped: tuple[str, ...] = ()
     vendored: tuple[str, ...] = ()
     before = dict(contracts)
+    # The interfaces a composed contract names as a type may be declared only in
+    # the vendored tree (``lib/openzeppelin``'s ``IERC20``). They are declarations
+    # the model must be able to read, so the whole-tree map is what the
+    # referenced-type collector searches -- a cast ``IERC20(token)`` is the code
+    # that runs, wherever the interface happens to be declared.
+    available_types = {**(declared or {}), **before}
     if roots:
         closure, left_out, vendored_out = _link_closure(
             tuple(roots), graph, tuple(links), contracts,
@@ -1690,7 +1696,17 @@ def build_protocol(
         dropped = tuple(sorted(left_out))
         vendored = tuple(vendored_out)
         contracts = {n: s for n, s in contracts.items() if n in closure}
-        contracts.update(_referenced_type_surfaces(contracts, before, assumed))
+        contracts.update(_referenced_type_surfaces(contracts, available_types, assumed))
+        # A token interface whose implementation the closure does not carry is
+        # not implemented *by this model*: resolving it to a contract outside the
+        # composition leaves every transfer an unresolved external, and on MNX
+        # that made the LP deposit path unreachable while the withdrawal path
+        # searched clean. Judge the assumption against the closure, not the tree,
+        # and judge it after the referenced interface surfaces are in the map --
+        # before that the interface is not there to be replaced at all.
+        contracts, closure_notes, closure_assumed = assume_standard_erc20(contracts)
+        assumed_notes = [*assumed_notes, *closure_notes]
+        assumed = tuple(dict.fromkeys((*assumed, *closure_assumed)))
         if infer_links and not graph_supplied:
             graph = infer_calls(contracts)
     targets: dict[str, SynthesizedTarget] = {}
