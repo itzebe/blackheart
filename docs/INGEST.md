@@ -548,7 +548,11 @@ a candidate is scored on its **inherited** table (a deployed child dispatches
 every inherited selector, so scoring it on its own declarations would hand the
 answer to a base class that is not deployed), and a signature is canonicalised
 before hashing — `deposit(uint)` hashes as `deposit(uint256)`, the selector the
-compiler dispatches.
+compiler dispatches. A **public state variable is in the table too**: its
+generated getter (`total()`, `balanceOf(address)`, `holders(uint256)`) is
+dispatched exactly as a function is, so it is credited to that variable and
+named in the reason — without it a function-only count misses on nearly every
+real contract.
 
 `verified-model CHAIN ADDRESS --runtime FILE` uses the same selection to decide
 *which* contract of a verified bundle to model, so the chain from an address to

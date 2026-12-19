@@ -71,6 +71,38 @@ def contract_selectors(surface: ContractSurface) -> tuple[str, ...]:
     return tuple(sorted(out))
 
 
+_MAPPING_KEY_RE = re.compile(r"mapping\s*\(\s*([^=)]+?)\s*=>")
+
+
+def getter_selectors(surface: ContractSurface) -> dict[str, str]:
+    """The selectors a public state variable's generated getter dispatches.
+
+    ``uint public total`` and ``mapping(address => uint) public balanceOf`` are
+    in the dispatch table exactly as a function is, but they are not functions
+    in the recovered surface. Ignoring them made the selection miss on nearly
+    every real contract -- the table held the getters and no candidate could
+    declare them -- so a dispatched selector is explained by a state variable's
+    getter when its name and arity are that variable's. A public struct's getter
+    returns its members as a tuple and takes no key; a mapping's takes its key;
+    an array's takes an index.
+    """
+    out: dict[str, str] = {}
+    for name, typ in surface.state_types:
+        typ = typ.strip()
+        signature = ""
+        if typ.startswith("mapping"):
+            key = _MAPPING_KEY_RE.match(typ)
+            if key:
+                signature = f"{name}({canonical_signature(key.group(1).strip())})"
+        elif typ.endswith("]"):
+            signature = f"{name}(uint256)"
+        elif typ:
+            signature = f"{name}()"
+        if signature:
+            out[selector_from_signature(signature)] = name
+    return out
+
+
 @dataclass
 class Candidate:
     contract: str
@@ -80,6 +112,8 @@ class Candidate:
     matched: tuple[str, ...] = ()
     missing: tuple[str, ...] = ()
     extra: tuple[str, ...] = ()
+    #: Dispatched selectors explained by a public state variable's getter.
+    getters: tuple[str, ...] = ()
     coverage: float = 0.0
     precision: float = 0.0
 
@@ -92,6 +126,7 @@ class Candidate:
             "contract": self.contract, "path": self.path, "line": self.line,
             "selectors": len(self.selectors), "matched": len(self.matched),
             "missing": list(self.missing), "extra": list(self.extra),
+            "getters": list(self.getters),
             "coverage": round(self.coverage, 4),
             "precision": round(self.precision, 4),
         }
@@ -181,13 +216,16 @@ def rank_candidates(
     out: list[Candidate] = []
     for surface in surfaces:
         selectors = contract_selectors(surface)
-        if not selectors:
+        getters = getter_selectors(surface)
+        if not selectors and not getters:
             continue
-        declared = set(selectors)
+        declared = set(selectors) | set(getters)
         matched = sorted(deployed & declared)
         cand = Candidate(
             contract=surface.name, path=surface.path, line=surface.line,
             selectors=selectors, matched=tuple(matched),
+            getters=tuple(sorted(getters[s] for s in matched
+                                 if s in getters and s not in set(selectors))),
             missing=tuple(sorted(deployed - declared)),
             extra=tuple(sorted(declared - deployed)),
             coverage=len(matched) / len(deployed) if deployed else 0.0,
@@ -262,8 +300,10 @@ def select_contract(
         MATCH, chosen=best.contract, chain=chain, address=address,
         deployed=tuple(sorted(deployed)), candidates=ranked, source_root=root,
         implementation=implementation,
-        reason=(f"{best.contract!r} declares all {len(deployed)} dispatched "
-                f"selectors ({len(best.extra)} undeployed extra)"))
+        reason=(f"{best.contract!r} covers all {len(deployed)} dispatched "
+                f"selectors ({len(best.extra)} undeployed extra"
+                + (f"; {len(best.getters)} explained by a public getter: "
+                   + ", ".join(best.getters) if best.getters else "") + ")"))
 
 
 def select_from_deployment(

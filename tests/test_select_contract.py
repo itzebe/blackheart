@@ -17,6 +17,7 @@ from blackheart.select_contract import (
     NO_MATCH,
     NO_SOURCE,
     contract_selectors,
+    getter_selectors,
     select_contract,
     select_from_deployment,
     with_inherited,
@@ -269,3 +270,32 @@ def test_a_uint_parameter_hashes_as_the_abi_spells_it():
     assert canonical_signature("f(uint8,int128,uint256,byte,bytes)") == \
         "f(uint8,int128,uint256,bytes1,bytes)"
     assert canonical_signature("g(uint[],int[2])") == "g(uint256[],int256[2])"
+
+
+_PUBLIC_GETTERS = """
+pragma solidity ^0.8.0;
+contract Vault {
+    mapping(address => uint256) public balanceOf;
+    uint256 public total;
+    address[] public holders;
+    function deposit(uint amount) external { balanceOf[msg.sender] += amount; }
+}
+contract Other { function ping() external {} }
+"""
+
+
+def test_a_public_state_variable_is_in_the_dispatch_table(tmp_path):
+    """``total`` and ``balanceOf`` are dispatched as surely as ``deposit``."""
+    tree = _tree(tmp_path, {"Vault.sol": _PUBLIC_GETTERS})
+    surfaces = ingest(tree).contracts
+    vault = next(c for c in surfaces if c.name == "Vault")
+    getters = getter_selectors(vault)
+    assert set(getters.values()) == {"balanceOf", "total", "holders"}
+    table = bytes.fromhex("".join(
+        "63" + selector_from_signature(sig) + "14" for sig in
+        ["deposit(uint256)", "total()", "balanceOf(address)", "holders(uint256)"]))
+    result = select_contract(tree, runtime_code=table, surfaces=surfaces)
+    assert result.status == MATCH
+    assert result.chosen == "Vault"
+    # The reason names what a function-only count would have missed.
+    assert "public getter" in result.reason
