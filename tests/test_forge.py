@@ -158,6 +158,21 @@ def test_remediate_accepts_a_single_source_file(tmp_path: Path) -> None:
     assert "require(msg.sender == owner" in result.diff
 
 
+def test_remediate_verifies_a_protocol_patch_against_an_executed_control(
+        tmp_path: Path) -> None:
+    """The composed-target PoC: the certifier names ``protocol`` in the steps,
+    the action prefix resolves the concrete contract, and the derived control
+    rejects the same witness."""
+    result = remediate(
+        str(_access_tree(tmp_path)), contract="Access", protocol=True,
+        depth=2, max_sequences=10_000, compatibility=self_test_record(),
+        repository="blackheart", poc=True, poc_runner=_forge_runner)
+    assert result.status == "PROVEN"
+    assert result.patch_status == "VERIFIED_PATCH"
+    assert result.poc["status"] == "PASS"
+    assert result.poc_control["status"] == "FAIL"
+
+
 def test_fusion_ranks_independent_signals_and_never_an_eligibility_score(
         tmp_path: Path) -> None:
     context = build_context(_tree(tmp_path), changed=["Vault.sol"])

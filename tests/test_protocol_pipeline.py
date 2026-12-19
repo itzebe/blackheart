@@ -154,6 +154,21 @@ def test_protocol_poc_deploys_each_called_contract_and_routes_the_step():
     assert "token.balance(attacker)" in candidate.solidity
 
 
+def test_a_certifier_step_naming_the_composition_resolves_its_contract():
+    """The certifier names the composed target in every step; the action's own
+    ``Contract.function`` prefix is the concrete contract to deploy."""
+    from blackheart.ingest.solidity import scan_source
+
+    surfaces = {c.name: c for c in scan_source(VULNERABLE, "Protocol.sol")}
+    steps = [AttackStep(index=0, actor="attacker", action="Vault.deposit",
+                        params={"amount": 1}, target_contract="protocol")]
+    candidate = render_protocol_poc(
+        {"Protocol.sol": VULNERABLE}, surfaces, steps,
+        "Token:conservation:balance-totalSupply")
+    assert candidate.rendered, candidate.to_dict()
+    assert "vault.deposit(1);" in candidate.solidity
+
+
 def test_the_protocol_pipeline_is_reachable_from_the_cli(tmp_path):
     from blackheart.cli import main
 
