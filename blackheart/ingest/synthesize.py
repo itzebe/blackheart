@@ -3067,13 +3067,20 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         # treating it as a no-op would apply code Solidity never reaches.
         if allow_locals:
             return False
-        if stmt.startswith("return ") and internal_names:
+        # A bare call to a function of the same contract is an *internal* call
+        # even when the function is public: ``return createTokenProxy(x)`` in the
+        # DAO's fallback runs the token issuance before it returns. Keying only on
+        # ``internal_names`` dropped every public callee, so the fallback credited
+        # no tokens and the whole deposit path was invisible to the search.
+        callable_names = (bare_call_names if bare_call_names is not None
+                          else internal_names)
+        if stmt.startswith("return ") and callable_names:
             # ``return self._helper(args)`` runs the helper's effects before it
             # returns; a bare halt dropped them and modelled the whole
             # delegating body (Curve's exchange -> _exchange) as a no-op.
             expr = stmt[len("return "):].strip()
             tail = re.match(r"^([A-Za-z_]\w*)\s*\((.*)\)$", expr, re.S)
-            if tail and tail.group(1) in internal_names:
+            if tail and tail.group(1) in callable_names:
                 try:
                     tail_args: Optional[tuple] = tuple(
                         _parse_arg(arg, opaques, structs=structs)
@@ -6925,11 +6932,15 @@ class SynthesizedTarget(Target, PureState):
             if _reads_time_gate(model, self._callables):
                 domain["__block_timestamp__"] = list(TIME_DOMAIN)
             readable = {**self._pure_helpers, **self._callables}
-            # Only a guard makes a deployment value matter: a value the body
-            # merely reads changes arithmetic, a value a guard compares changes
-            # what is reachable.
+            # A deployment value matters when it gates reachability: a guard, or
+            # the condition on a state write or a call. A value the body merely
+            # reads changes arithmetic, not what is reachable, so it is not
+            # offered. ``createTokenProxy`` writes ``balances`` only inside
+            # ``if (now < closingTime && ...)``, so ``closingTime`` gates the
+            # deposit without appearing in a ``guards`` list.
+            gate_exprs = _gate_exprs(model)
             for slot in self.deploy_inputs:
-                if _reads_slot(tuple(model.guards or ()), slot, readable):
+                if _reads_slot(gate_exprs, slot, readable):
                     domain["__deploy__" + slot] = list(DEPLOY_DOMAIN)
             specs.append(OpSpec(model.name, list(ACTORS), domain,
                                 description="ingested contract function"))
@@ -7076,7 +7087,8 @@ class SynthesizedTarget(Target, PureState):
                       on_call: Optional[Any] = None,
                       on_view: Optional[Any] = None,
                       _stack: Optional[set[str]] = None,
-                      frame_out: Optional[dict] = None) -> bool:
+                      frame_out: Optional[dict] = None,
+                      credit_value: bool = True) -> bool:
         """Apply guards and source-ordered effects, delegating calls.
 
         ``on_call(call, caller_state)`` handles an external call; an internal
@@ -7165,9 +7177,12 @@ class SynthesizedTarget(Target, PureState):
                     chosen = chosen + (slot,)
                     state[_DEPLOY_CHOSEN] = chosen
                 params = {**params, key: state[slot]}
-            if model.payable:
+            if model.payable and credit_value:
                 # ``msg.value`` arrives with the call, before the first guard:
                 # a revert still rolls it back with the rest of the snapshot.
+                # An *internal* call does not re-credit it: the value came with
+                # the transaction, and the DAO's fallback forwarding it to
+                # ``createTokenProxy`` must not double the contract's balance.
                 sent = params.get("__value__", 0)
                 state[_ETHER] = state.get(_ETHER, 0) + sent
                 if sent and _ETHER_FLOW in state:
@@ -7213,20 +7228,28 @@ class SynthesizedTarget(Target, PureState):
                     if not passed:
                         continue
                 if (isinstance(item, _Call) and item.condition is not None
-                        and item.receiver in ("", "super")
                         and not item.branch_value
-                        and not self._is_conditional_revert(item)):
-                    # An *internal* call's body is modelled, so its branch is
-                    # exact: evaluate the condition and skip the callee when it
-                    # is false. The over-approximation above exists because an
-                    # external call's outcome is unknown; applying it here
-                    # executed a guarded helper unconditionally and invented
-                    # state changes (a loop body's ``if (i < n)`` credit landed
-                    # even when the guard was false).
+                        and not self._is_conditional_revert(item)
+                        and (item.receiver in ("", "super")
+                             or params.get("__reenter__", "none") == "none")):
+                    # A call's condition is the enclosing ``if`` -- a *guard*
+                    # deciding whether the call happens, which is not the same
+                    # as the call's unknown outcome. An internal call's body is
+                    # modelled, so its branch is exact. A plain external transfer
+                    # (no re-entry chosen) also has an evaluable guard: skipping
+                    # a payout whose guard is false stops ``refund`` paying when
+                    # ``now > closingTime && !isFueled`` is false. A chosen
+                    # re-entry keeps the over-approximation -- the callback's
+                    # effect is the unknown part, and exploring it is the point
+                    # of the re-entrancy model. A condition the model cannot
+                    # evaluate fails closed for an internal call and keeps the
+                    # over-approximation for an external one.
                     try:
                         passed = branch_passes(item)
                     except (ValueError, TypeError, KeyError, ZeroDivisionError):
-                        return fail()
+                        if item.receiver in ("", "super"):
+                            return fail()
+                        passed = True
                     self._record_branch(model.name, index, passed)
                     if not passed:
                         continue
@@ -7458,6 +7481,14 @@ class SynthesizedTarget(Target, PureState):
                     bound[plain] = params[key]
         if "__reenter__" in params:
             bound["__reenter__"] = params["__reenter__"]
+        # ``msg.value`` and ``block.timestamp`` belong to the transaction, not to
+        # the callee: an internal call preserves them. The DAO's fallback forwards
+        # ``msg.value`` to ``createTokenProxy``, whose ``msg.value > 0`` guard is
+        # what issues tokens; without the binding the condition raised and every
+        # deposit reverted.
+        for implicit in ("__value__", "__block_timestamp__"):
+            if implicit in params:
+                bound[implicit] = params[implicit]
         frame: dict = {}
         # A helper whose only content is a guard (``_checkOwner``,
         # ``_onlyAdmin``) has no effects and no calls, but the guard is exactly
@@ -7466,7 +7497,8 @@ class SynthesizedTarget(Target, PureState):
         if model.effects or model.calls or model.guards:
             if not self.apply_ordered(state, model, actor, bound,
                                       on_call=on_call, on_view=on_view,
-                                      _stack=stack, frame_out=frame):
+                                      _stack=stack, frame_out=frame,
+                                      credit_value=False):
                 # A view/pure helper cannot change state; if it cannot run,
                 # its return is a bounded input, never an assumed success.
                 if model.mutability not in ("view", "pure", "constant"):
@@ -8156,6 +8188,11 @@ class ConstructorState:
     params: dict[str, str] = field(default_factory=dict)
     #: slot -> literal value, evaluated by the model's own arithmetic.
     literals: dict[str, int] = field(default_factory=dict)
+    #: array slot -> length the constructor gives it (``proposals.length = 1``).
+    #: An array the constructor pre-sizes starts with that many zeroed elements,
+    #: so an index the constructor reserved (proposal 0) exists instead of being
+    #: out of bounds.
+    array_lengths: dict[str, int] = field(default_factory=dict)
     #: authority slots the constructor sets (``owner = msg.sender``). Never
     #: seeded and never a search input: an unprivileged actor must not be handed
     #: a privilege by a guessed deployment value.
@@ -8165,10 +8202,13 @@ class ConstructorState:
 
     def __bool__(self) -> bool:
         return bool(self.created or self.params or self.literals
-                    or self.authorities or self.unread)
+                    or self.array_lengths or self.authorities or self.unread)
 
 
 _CTOR_ASSIGN_RE = re.compile(r"(?m)^\s*([A-Za-z_]\w*)\s*=\s*([^;]+);")
+#: ``proposals.length = 1;`` -- an array the constructor pre-sizes.
+_CTOR_ARRAY_LEN_RE = re.compile(
+    r"(?m)^\s*([A-Za-z_]\w*)\.length\s*=\s*(\d+)\s*;")
 _NEW_RE = re.compile(r"new\s+([A-Za-z_]\w*)")
 #: A constructor parameter that is a quantity the deployment chose. A reference
 #: (contract, address, array, struct) is not: no number fabricates a pointer.
@@ -8196,11 +8236,18 @@ def _constructor_state(contract: ContractSurface) -> ConstructorState:
         return ConstructorState()
     names = {var for var, _typ in contract.state_types}
     state = ConstructorState(created={}, params={}, literals={},
-                             authorities=(), unread=())
+                             array_lengths={}, authorities=(), unread=())
     unread: list[str] = []
     authorities: list[str] = []
     for ctor in ctors:
         body = strip_noise(ctor.body or "")
+        # ``proposals.length = 1`` reserves index 0, so the first real element
+        # is 1. Ignoring it made the DAO's first proposal land at index 0 and
+        # every vote/split on proposal 1 missed it.
+        for match in _CTOR_ARRAY_LEN_RE.finditer(body):
+            arr, length = match.group(1), int(match.group(2))
+            if arr in names and length > 0:
+                state.array_lengths[arr] = length
         # ``params`` carries the declaration (``address _curator``), not the name.
         # Only a value-typed parameter is a quantity the search may choose;
         # a contract, address, array or struct parameter names a reference,
@@ -8242,7 +8289,8 @@ def _constructor_state(contract: ContractSurface) -> ConstructorState:
             else:
                 unread.append(f"{name} = {rhs}")
     return ConstructorState(state.created, state.params, state.literals,
-                            tuple(authorities), tuple(unread))
+                            state.array_lengths, tuple(authorities),
+                            tuple(unread))
 
 
 @dataclass(frozen=True)
@@ -8530,6 +8578,22 @@ def _model_exprs(model: Any) -> list[Any]:
         exprs.append(model.return_expr)
     exprs.extend(getattr(model, "return_exprs", ()) or ())
     return exprs
+
+
+def _gate_exprs(model: Any) -> tuple[Any, ...]:
+    """Expressions whose truth gates whether a write or a call applies.
+
+    A guard is one; so is the condition on an ordered effect or call. A value a
+    condition compares is a deployment input the search may choose, because it
+    decides reachability. Plain reads (a call argument, an arithmetic operand)
+    are not gates and are deliberately excluded.
+    """
+    out: list[Any] = [*getattr(model, "guards", ())]
+    for st in getattr(model, "ordered", ()):
+        condition = getattr(st, "condition", None)
+        if isinstance(condition, tuple):
+            out.append(condition)
+    return tuple(out)
 
 
 def _looped_state_arrays(contract: ContractSurface) -> tuple[tuple[str, str], ...]:
@@ -10999,6 +11063,11 @@ def synthesize(contract: ContractSurface, *,
             target.seed[slot] = _creation_marker(contract.name, slot, typ, True)
     for slot, value in ctor_state.literals.items():
         target.seed.setdefault(slot, value)
+    # A pre-sized array (``proposals.length = 1``) exists with that many zeroed
+    # elements, so an index the constructor reserved reads as Solidity's zeroed
+    # struct rather than as an out-of-bounds gap.
+    for slot, length in ctor_state.array_lengths.items():
+        target.seed.setdefault(slot, {index: {} for index in range(length)})
     if ctor_state.params:
         target.deploy_inputs = tuple(sorted(ctor_state.params))
     const_values, const_unseeded = _evaluate_constants(

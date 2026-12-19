@@ -676,11 +676,13 @@ def _directed_param_sets(op, contracts: tuple[str, ...]) -> list[dict[str, Any]]
                 seen.append(value)
         lists.append(seen)
     out: list[dict[str, Any]] = []
+    _seen: set[tuple[Any, ...]] = set()
 
     def add(values: tuple[Any, ...]) -> None:
-        params = dict(zip(keys, values))
-        if params not in out:
-            out.append(params)
+        if values in _seen:
+            return
+        _seen.add(values)
+        out.append(dict(zip(keys, values)))
 
     # Every address value against the top numeric values. The target contract
     # is often last in the declaration order, so a four-way product alone would
@@ -754,6 +756,12 @@ def certify_directed(
     frontier: list[tuple[Any, list[AttackStep]]] = [(start, [])]
     explored = 0
     began = time.monotonic()
+    # The parameter sets depend on the operation, not the state, so build them
+    # once. Rebuilding them per (state, op) made a large model's fallback spend
+    # its whole budget hashing parameter dictionaries instead of exploring.
+    param_sets_by_op = {
+        id(op): _directed_param_sets(op, contracts)[:param_sets] for op in ops
+    }
 
     for depth in range(max_depth):
         next_frontier: list[tuple[Any, list[AttackStep]]] = []
@@ -761,7 +769,7 @@ def certify_directed(
             for op in ops:
                 actors = list(getattr(op, "actors", []) or [])
                 actor = "attacker" if "attacker" in actors else (actors[0] if actors else "attacker")
-                for params in _directed_param_sets(op, contracts)[:param_sets]:
+                for params in param_sets_by_op[id(op)]:
                     explored += 1
                     if (time_budget_s is not None and not explored & 31
                             and time.monotonic() - began >= time_budget_s):
