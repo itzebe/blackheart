@@ -18,7 +18,19 @@ from typing import Iterable
 
 from .solidity import ContractSurface, scan_source
 
-_IMPORT_RE = re.compile(r'import\s+(?:\{[^}]*\}\s+from\s+)?"([^"]+)"\s*;')
+#: Solidity has five import forms -- ``import "p";``, ``import "p" as N;``,
+#: ``import * as N from "p";``, ``import {A, B} from "p";`` (which may span
+#: lines), and each of them in either quote style. A formatter decides the quote:
+#: ``prettier-plugin-solidity`` defaults to single quotes, which is what the
+#: MNX, Uniswap, Aave and Morpho trees use. Matching only a double-quoted bare
+#: import read *no* imports at all on such a tree, so every inherited
+#: ``onlyOwner`` stayed an unmodelled guard.
+_IMPORT_RE = re.compile(
+    r"""import\s+(?:[^;'"]*?\bfrom\s+)?['"]([^'"\n]+)['"]"""
+    r"""(?:\s+as\s+[A-Za-z_$][\w$]*)?\s*;""",
+    re.S,
+)
+
 _MAX_FILES = 4000
 
 _PACKAGE_REMEDY = {

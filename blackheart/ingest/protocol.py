@@ -1660,6 +1660,7 @@ def build_protocol(
     roots: tuple[str, ...] = (),
     max_contracts: Optional[int] = None,
     skip: Optional[Callable[[str], bool]] = None,
+    declared: Optional[dict[str, ContractSurface]] = None,
 ) -> tuple[ProtocolTarget, ProtocolReport]:
     """Synthesize each contract and compose them with explicit and/or inferred links.
 
@@ -1697,7 +1698,8 @@ def build_protocol(
     unmodelled: dict[str, tuple[str, ...]] = {}
     for contract_name, surface in contracts.items():
         target, report = synthesize(surface, registry=contracts,
-                                    constants=all_contracts)
+                                    constants={**(declared or {}),
+                                               **all_contracts})
         targets[contract_name] = target
         reports[contract_name] = report
         unmodelled[contract_name] = report.unmodelled_ops

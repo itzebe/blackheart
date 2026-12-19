@@ -87,3 +87,94 @@ def test_a_vendored_tree_keeps_its_own_remappings(tmp_path):
 
     assert "@aave/" in remappings, remappings
     assert remappings["@aave/"].rstrip("/") == str((vendor / "lib" / "aave").resolve())
+
+
+#: Solidity's import syntax has five forms, and a real project uses whichever its
+#: formatter picked. ``prettier-plugin-solidity`` defaults to single quotes, which
+#: is what MNX, Uniswap, Aave and Morpho trees use, so a resolver that reads only
+#: double-quoted imports reads *no* imports at all on a modern tree: every
+#: inherited ``onlyOwner`` stays an unmodelled guard and the model reports an
+#: honest but needless coverage gap.
+_IMPORT_FORMS = {
+    "bare single": "import '@openzeppelin/contracts/access/Ownable.sol';",
+    "named single": "import {Ownable} from '@openzeppelin/contracts/access/Ownable.sol';",
+    "named multiline": (
+        "import {\n  Ownable\n} from '@openzeppelin/contracts/access/Ownable.sol';"),
+    "star": "import * as OZ from '@openzeppelin/contracts/access/Ownable.sol';",
+    "aliased": "import '@openzeppelin/contracts/access/Ownable.sol' as O;",
+}
+
+
+def test_every_import_form_is_read(tmp_path):
+    import pytest
+
+    from blackheart.ingest.import_resolve import _IMPORT_RE
+
+    for label, line in _IMPORT_FORMS.items():
+        assert _IMPORT_RE.findall(line) == [
+            "@openzeppelin/contracts/access/Ownable.sol"], label
+
+
+def test_a_single_quoted_tree_resolves_its_inherited_guard(tmp_path):
+    """The same tree as ``test_resolution_lets_the_profiler_model_the_guard``,
+    written the way a formatter writes it."""
+    single_quoted = VAULT.replace('"', "'")
+    _write(tmp_path, "src/Vault.sol", single_quoted)
+    _write(tmp_path, "lib/openzeppelin-contracts/contracts/access/Ownable.sol",
+           OWNABLE)
+
+    registry, gaps = resolve_tree(tmp_path)
+
+    assert "Ownable" in registry
+    assert gaps == ()
+    with_deps, _ = profile_tree(str(tmp_path))
+    assert with_deps.statement_gaps == 0
+
+
+_OWNABLE_WITH_HELPER = """pragma solidity ^0.8.24;
+abstract contract Ownable {
+    address private _owner;
+    modifier onlyOwner() { _checkOwner(); _; }
+    function _checkOwner() internal view { require(owner() == msg.sender, "owner"); }
+    function owner() public view returns (address) { return _owner; }
+    function transferOwnership(address) public virtual onlyOwner { }
+}
+"""
+
+_VAULT_WITH_HELPER = """pragma solidity ^0.8.24;
+import {Ownable} from '@openzeppelin/contracts/access/Ownable.sol';
+contract Vault is Ownable {
+    uint256 public total;
+    function sweep() external onlyOwner { total = 1; }
+}
+"""
+
+
+def test_a_declared_base_closes_the_guard_without_widening_the_operations(tmp_path):
+    """``onlyOwner``'s body is ``_checkOwner()``, so resolving the modifier alone
+    still leaves the guard unmodelled. The base's *internal* helper has to come
+    with it -- and nothing else: an inherited ``transferOwnership`` is not one of
+    this contract's operations, and adding it would change what the search
+    explores and what the coverage ledger measures.
+    """
+    from blackheart.ingest.import_resolve import resolve_tree
+    from blackheart.ingest.solidity import tree_registry
+    from blackheart.ingest.synthesize import synthesize
+
+    _write(tmp_path, "src/Vault.sol", _VAULT_WITH_HELPER)
+    _write(tmp_path, "lib/openzeppelin-contracts/contracts/access/Ownable.sol",
+           _OWNABLE_WITH_HELPER)
+
+    deps, gaps = resolve_tree(tmp_path)
+    assert "Ownable" in deps and gaps == ()
+
+    from blackheart.ingest.solidity import scan_source
+
+    surfaces = tree_registry(scan_source(_VAULT_WITH_HELPER, "src/Vault.sol"))
+    _target, report = synthesize(surfaces["Vault"], registry=surfaces,
+                                 constants=deps)
+
+    assert not any("onlyOwner" in note for note in report.unmodelled_statements)
+    assert not any("_checkOwner" in note for note in report.unmodelled_statements)
+    assert "sweep" in report.modelled_ops
+    assert "transferOwnership" not in report.modelled_ops

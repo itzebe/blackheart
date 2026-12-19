@@ -434,6 +434,7 @@ def synthesize_ast_units(
     units: Iterable[tuple[str, dict]], files: dict[str, str], *,
     contract_name: str = "",
     registry: dict[str, ContractSurface] | None = None,
+    constants: dict[str, ContractSurface] | None = None,
     solc_version: str = "",
 ) -> tuple[SynthesizedTarget, SynthesisReport]:
     """Synthesise a target from AST units, using the AST statement structure.
@@ -469,6 +470,9 @@ def synthesize_ast_units(
     contract = _pick(tuple(surfaces), contract_name)
     resolved = _resolve_inheritance(
         contract, registry or {c.name: c for c in surfaces})
+    from .synthesize import _merge_declared_modifiers
+
+    resolved = _merge_declared_modifiers(resolved, constants or {})
     owner_var = _owner_var(resolved)
     mappings, scalars = _state_shape(resolved)
     state_names = frozenset(mappings) | frozenset(scalars)
