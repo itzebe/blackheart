@@ -582,6 +582,29 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   with a remapping look like a compiler failure and drop to the lexer. The remaining
   blocker on a vendored tree is the remapping's *base path*, not the flag.
 
+- **The deployed state is what the constructor wrote, not the declaration.**
+  `ingest/synthesize.py::_constructor_state` classifies every bare-slot
+  constructor assignment: `new T()` seeds the slot `__new__T` (a created contract
+  the composition resolves, instead of a call that silently did nothing), a
+  literal is seeded exactly (so `require(minQuorum > 0)` passes on the deployed
+  state rather than reverting at zero), a **value-typed** parameter becomes a
+  declared deployment input (`__deploy__<slot>`, domain `[0, 1, 31536001]`)
+  offered only to the operations whose **guard** reads it -- a value the body
+  merely reads changes the arithmetic, not what is reachable -- an authority slot
+  (`owner`/`admin`/`curator`/...) is never seeded, because a guessed deployment
+  value must not hand an unprivileged actor a privilege, and an assignment the
+  model cannot evaluate is a named gap. A reference parameter (contract, address,
+  array, struct) is not a quantity and never becomes one; the DAO's `Token`
+  address and the DVDF vault's `MockERC20` are references, and turning them into
+  numbers widened the alphabet until the benchmark lost a case. The scanner also
+  reads the 0.5+ `constructor(...)` **keyword**, which it did not: it saw only
+  the legacy `function <ContractName>` form, so every modern contract's
+  constructor was invisible to the model. Measured: the DAO's `createTokenProxy`,
+  `newProposal` and `vote` complete and `splitDAO` reaches its sanity guard; the
+  benchmark is unchanged at 8 of 11 vulnerable cases, 4 of 4 controls clean, 0
+  false positives, because `splitDAO`'s `p.splitData[0].newDAO = createNewDAO(...)`
+  writes a struct-array element the model holds as `{length: 1}` and cannot
+  materialise (the next rule). Acceptance bar: `tests/test_constructor_state.py`.
 - **A modelled operation fails closed.** Before an `OpModel` is accepted,
   `interpret` audits every identifier its effects, guards and call arguments
   read against the function's scope (params, locals, aliases, state names,

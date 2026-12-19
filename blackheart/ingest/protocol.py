@@ -111,6 +111,20 @@ def _receiver_value(state: dict, receiver: str, actor: str,
         return None
 
 
+def _with_deploy(params: dict, names: Any,
+                 mapped: Optional[dict] = None) -> dict:
+    """A callee's frame, carrying the deployment inputs the caller chose.
+
+    ``__deploy__<slot>`` is a fact about the deployment, not about the call, so
+    it travels into every nested frame. A callee that reads the slot sees the
+    value the caller's operation chose instead of the unseeded zero.
+    """
+    frame = {name: (mapped or params)[name] for name in names}
+    frame.update({key: value for key, value in params.items()
+                  if key.startswith("__deploy__")})
+    return frame
+
+
 def _last_name(text: str) -> str:
     """The trailing identifier of an lvalue path: ``p[id].recipient`` -> ``recipient``."""
     for part in reversed(re.split(r"[.\[\]()]", str(text))):
@@ -729,7 +743,7 @@ class ProtocolTarget(Target, PureState):
         # invariant fail for a call that never happened.
         if any(name not in params for name in model.params):
             return None
-        return {name: params[name] for name in model.params}
+        return _with_deploy(params, model.params)
 
     def _receiver_candidates(self, caller: str, receiver: str) -> tuple[str, ...]:
         """Resolve an interface/base-typed receiver to its concrete contract.
@@ -875,7 +889,7 @@ class ProtocolTarget(Target, PureState):
             mapped[callee_name] = params[caller_name]
         if any(name not in mapped for name in model.params):
             return None
-        return {name: mapped[name] for name in model.params}
+        return _with_deploy(params, model.params, mapped)
 
     def _enter_frame(self, contract: str, func: str,
                      model: Any) -> Optional[CallResult]:

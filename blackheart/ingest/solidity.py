@@ -29,8 +29,11 @@ _CONTRACT_RE = re.compile(
     r"([^{;]*)\{"
 )
 _FUNCTION_RE = re.compile(r"\bfunction\s+([A-Za-z_]\w*)\s*\(")
-#: ``receive()``/``fallback()`` are keywords, not ``function`` declarations.
-_SPECIAL_FUNCTION_RE = re.compile(r"\b(receive|fallback)\s*(?P<paren>\()")
+#: ``receive()``/``fallback()`` and ``constructor()`` are keywords, not
+#: ``function`` declarations. A 0.5+ constructor has no name, so without it the
+#: scanner never saw the deployed state's initial values.
+_SPECIAL_FUNCTION_RE = re.compile(
+    r"\b(receive|fallback|constructor)\s*(?P<paren>\()")
 #: A pre-0.6 fallback has no name: ``function () public payable { ... }``.
 _UNNAMED_FALLBACK_RE = re.compile(r"\bfunction\s*(?P<paren>\()\s*\)")
 _MODIFIER_RE = re.compile(
@@ -387,8 +390,9 @@ def _scan_functions(
             line=line_of(stripped, body_start + start),
             returns=returns,
             declaration_only=declaration_only,
-            is_constructor=(legacy_constructor and name == contract
-                            and not declaration_only),
+            is_constructor=(not declaration_only
+                            and (name == "constructor"
+                                 or (legacy_constructor and name == contract))),
             modifier_calls=modifier_calls,
         )
 
