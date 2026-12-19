@@ -2158,7 +2158,7 @@ class _PortfolioCertificate:
         self.complete_for_all_depths = None
 
 
-def _portfolio_fallback(target, config, identity, cert):
+def _portfolio_fallback(target, config, identity, cert, started=None):
     """A bounded guided search when the exhaustive bound truncated.
 
     The certifier is the only search allowed to say "no counterexample within
@@ -2169,12 +2169,22 @@ def _portfolio_fallback(target, config, identity, cert):
     """
     if not _certificate_truncation(cert, config):
         return None
-    if config.time_budget > 0:
-        # A time-bounded run does not start an unbounded fallback: the certifier's
-        # truncation is the honest bound, and the result stays INCOMPLETE.
-        return None
+    if config.time_budget > 0 and started is not None:
+        # The portfolio is deterministic and every strategy in it has a fixed
+        # depth and sequence budget, so it is bounded -- but it is not free. A
+        # run that has already spent its wall-clock budget does not start it;
+        # a run with time left does, because the alternative is losing a witness
+        # the enumeration could not reach for a reason unrelated to the code.
+        if time.monotonic() - started >= config.time_budget:
+            return None
     from .assurance import PortfolioConfig, run_portfolio
     from .assurance.portfolio import DIRECTED, STRATEGIES
+
+    # Under a wall-clock budget only the directed beam runs: it is the one
+    # strategy built for an alphabet the enumeration cannot cover, and running
+    # the other four as well is what turned a bounded fallback into an unbounded
+    # overrun on the DAO's 250-symbol model.
+    budgeted = config.time_budget > 0 and started is not None
     from .toolchain.enforce import self_test_authority
 
     depth = max(config.max_depth, 4)
@@ -2189,7 +2199,7 @@ def _portfolio_fallback(target, config, identity, cert):
         price_findings=False,
         # The enumeration stopped at its sequence budget, so the one strategy
         # that spends a beam on attack-shaped paths gets its chance here.
-        strategies=STRATEGIES + (DIRECTED,),
+        strategies=(DIRECTED,) if budgeted else STRATEGIES + (DIRECTED,),
         directed_depth=depth,
     )
     try:
@@ -2328,6 +2338,7 @@ def _run_protocol_source_pipeline(
     result is still a model-level reproduction; a Foundry PoC is rendered from
     the same witness when possible.
     """
+    _started = time.monotonic()
     from .assurance.certify import certify
     from .ingest.protocol import build_protocol
     from .toolchain.enforce import CompatibilityError, self_test_authority
@@ -2512,7 +2523,8 @@ def _run_protocol_source_pipeline(
         return result
 
     if not cert.broke:
-        fallback = _portfolio_fallback(target, config, identity, cert)
+        fallback = _portfolio_fallback(target, config, identity, cert,
+                                       started=_started)
         if fallback is not None:
             cert = fallback
     if cert.broke and config.patch:
@@ -2952,6 +2964,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     (``source_bound``); a run that names none stays source-only and says so.
     """
     from .assurance.certify import certify
+    _started = time.monotonic()
     from .toolchain.enforce import CompatibilityError, self_test_authority
 
     result = PipelineResult(
@@ -3361,7 +3374,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
 
     if not cert.broke:
-        fallback = _portfolio_fallback(target, config, identity, cert)
+        fallback = _portfolio_fallback(target, config, identity, cert,
+                                       started=_started)
         if fallback is not None:
             cert = fallback
     if cert.broke and config.patch:
