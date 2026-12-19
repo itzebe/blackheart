@@ -31,12 +31,12 @@ import posixpath
 import re
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 from .semantics import CallResult
 from .solidity import (ContractSurface, FunctionSurface,
-                       _legacy_constructor_pragma)
+                       _legacy_constructor_pragma, strip_noise)
 
 ACTORS = ("attacker", "victim")
 OWNER_SENTINEL = "admin"
@@ -610,7 +610,8 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         if name in params:
             return params[name]
         if name in state:
-            return state[name]
+            chosen = params.get("__deploy__" + name)
+            return state[name] if chosen is None else chosen
         prefix = name + "."
         fields = {key[len(prefix):]: value for key, value in state.items()
                   if key.startswith(prefix)}
@@ -6760,6 +6761,10 @@ class SynthesizedTarget(Target, PureState):
         self._share_price = share_price
         #: A declared initial deployment state, merged on every reset.
         self.seed: dict = {}
+        #: State slots the constructor copies from its own parameters. They are
+        #: deployment inputs the search chooses (``__deploy__<slot>``), never a
+        #: value the model assumes.
+        self.deploy_inputs: tuple[str, ...] = ()
         #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
         #: never "complete".
         self.model_coverage: dict = {}
@@ -6877,6 +6882,13 @@ class SynthesizedTarget(Target, PureState):
                 domain["__value__"] = list(VALUE_DOMAIN)
             if _reads_time_gate(model, self._callables):
                 domain["__block_timestamp__"] = list(TIME_DOMAIN)
+            readable = {**self._pure_helpers, **self._callables}
+            # Only a guard makes a deployment value matter: a value the body
+            # merely reads changes arithmetic, a value a guard compares changes
+            # what is reachable.
+            for slot in self.deploy_inputs:
+                if _reads_slot(tuple(model.guards or ()), slot, readable):
+                    domain["__deploy__" + slot] = list(DEPLOY_DOMAIN)
             specs.append(OpSpec(model.name, list(ACTORS), domain,
                                 description="ingested contract function"))
         return specs
@@ -6965,6 +6977,7 @@ class SynthesizedTarget(Target, PureState):
                            stale_rate=self._stale_rate)
         fresh.model_coverage = dict(self.model_coverage)
         fresh.seed = copy.deepcopy(self.seed)
+        fresh.deploy_inputs = self.deploy_inputs
         fresh.branch_hits = None
         fresh.guard_hits = None
         return fresh
@@ -7048,6 +7061,27 @@ class SynthesizedTarget(Target, PureState):
                # that is a parameter (`_pay(address to)` calls `to`).
                "params": params}
         try:
+            # A deployment input is a fact about the deployment, not about the
+            # call, so the first operation that carries one fixes it in the state
+            # and every later read -- this body, a helper (``divisor()`` reads
+            # ``closingTime``), a nested frame -- sees the same value. Without it
+            # a helper's frame has no ``__deploy__`` key and falls back to the
+            # unseeded zero.
+            chosen = state.get(_DEPLOY_CHOSEN)
+            if not isinstance(chosen, tuple):
+                chosen = ()
+            for key in [k for k in params if k.startswith("__deploy__")]:
+                slot = key[len("__deploy__"):]
+                if slot not in state:
+                    continue
+                if slot not in chosen:
+                    # The value lives in the slot, never in a numeric map: a
+                    # dict of slot -> number would read as an asset map and
+                    # invent value for the attacker.
+                    state[slot] = params[key]
+                    chosen = chosen + (slot,)
+                    state[_DEPLOY_CHOSEN] = chosen
+                params = {**params, key: state[slot]}
             if model.payable:
                 # ``msg.value`` arrives with the call, before the first guard:
                 # a revert still rolls it back with the rest of the snapshot.
@@ -8015,32 +8049,161 @@ def _seed_state_array(typ: str, length: int = 2) -> dict:
     return {i: base[i % len(base)] for i in range(max(1, length))}
 
 
-def _constructor_state_writes(contract: ContractSurface) -> tuple[str, ...]:
-    """Contract references the constructor *creates*, which the model never runs.
+#: Where the state records the deployment value it fixed, so a later operation
+#: reads the deployment's own value instead of choosing another.
+_DEPLOY_CHOSEN = "__deploy_chosen__"
 
-    The deployed state is seeded from the declarations, so ``rewardAccount =
-    new ManagedAccount(address(this), false)`` leaves the slot at address zero.
-    A call through it then resolves to nothing, which reads as "the call had no
-    effect" rather than as a gap -- the silent direction -- so the model names
-    it. An assignment of a literal or a parameter is not reported here: those
-    are covered by the declaration seed and by ``authorization`` invariants.
+#: The alphabet a deployment value gets. The distinction that matters is which
+#: side of a guard comparison it falls on, so zero, one and "a year out" cover
+#: it; the whole clock domain cost the DAO benchmark one search level.
+DEPLOY_DOMAIN = [0, 1, 31536001]
+
+
+@dataclass(frozen=True)
+class ConstructorState:
+    """What a contract's constructors write into the deployed state.
+
+    The model never *runs* a constructor, so a slot it fills is otherwise left at
+    zero -- and a call through it then reads as "no effect" rather than as a gap,
+    the silent direction. Three kinds are distinguishable from the source alone:
+    a created contract (``extraBalance = new ManagedAccount(...)``), a parameter
+    (``closingTime = _closingTime``) and a literal (``minQuorumDivisor = 5``).
     """
-    # A merged surface carries every base constructor as well as the derived
-    # one, and a base constructor initialises the state the base declares.
+
+    #: slot -> declared type of the contract the constructor creates there.
+    created: dict[str, str] = field(default_factory=dict)
+    #: slot -> constructor parameter the slot is copied from.
+    params: dict[str, str] = field(default_factory=dict)
+    #: slot -> literal value, evaluated by the model's own arithmetic.
+    literals: dict[str, int] = field(default_factory=dict)
+    #: authority slots the constructor sets (``owner = msg.sender``). Never
+    #: seeded and never a search input: an unprivileged actor must not be handed
+    #: a privilege by a guessed deployment value.
+    authorities: tuple[str, ...] = ()
+    #: assignments the model cannot classify (named, never guessed at).
+    unread: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return bool(self.created or self.params or self.literals
+                    or self.authorities or self.unread)
+
+
+_CTOR_ASSIGN_RE = re.compile(r"(?m)^\s*([A-Za-z_]\w*)\s*=\s*([^;]+);")
+_NEW_RE = re.compile(r"new\s+([A-Za-z_]\w*)")
+#: A constructor parameter that is a quantity the deployment chose. A reference
+#: (contract, address, array, struct) is not: no number fabricates a pointer.
+_VALUE_PARAM_RE = re.compile(r"^(u?int\d*|bool|bytes\d+)$")
+
+#: A slot that decides *who* may act. Its constructor value is never a search
+#: input: fabricating an authority is the one assumption that turns an
+#: unprivileged attack into a privileged one.
+_AUTHORITY_SLOT_RE = re.compile(
+    r"(?i)(owner|admin|curator|governor|authority|operator|manager|guardian"
+    r"|controller|keeper)$")
+
+
+def _constructor_state(contract: ContractSurface) -> ConstructorState:
+    """Classify every bare-slot assignment a constructor makes.
+
+    A merged surface carries every base constructor as well as the derived one,
+    and a base constructor initialises the state the base declares. An indexed or
+    member write (``allowedRecipients[curator] = true``) is not a scalar seed and
+    is left to the model's own operations.
+    """
     ctors = [f for f in contract.functions
              if f.is_constructor and (f.body or "").strip()]
     if not ctors:
-        return ()
+        return ConstructorState()
     names = {var for var, _typ in contract.state_types}
-    written: list[str] = []
+    state = ConstructorState(created={}, params={}, literals={},
+                             authorities=(), unread=())
+    unread: list[str] = []
+    authorities: list[str] = []
     for ctor in ctors:
-        for match in re.finditer(
-                r"(?m)^\s*([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*=\s*new\s+",
-                ctor.body or ""):
-            name = match.group(1)
-            if name in names and name not in written:
-                written.append(name)
-    return tuple(written)
+        body = strip_noise(ctor.body or "")
+        # ``params`` carries the declaration (``address _curator``), not the name.
+        # Only a value-typed parameter is a quantity the search may choose;
+        # a contract, address, array or struct parameter names a reference,
+        # and a number would be a fabricated pointer.
+        declared = {}
+        for param in ctor.params:
+            words = param.split()
+            if len(words) < 2:
+                continue
+            typ = " ".join(w for w in words[:-1]
+                           if w not in ("memory", "calldata", "storage", "payable"))
+            if _VALUE_PARAM_RE.match(typ):
+                declared[words[-1]] = param
+        for match in _CTOR_ASSIGN_RE.finditer(body):
+            name, rhs = match.group(1), match.group(2).strip()
+            if name not in names or name in state.created or name in state.params:
+                continue
+            created = _NEW_RE.match(rhs)
+            if created:
+                state.created[name] = created.group(1)
+                continue
+            if rhs == "msg.sender" or _AUTHORITY_SLOT_RE.search(name):
+                if name not in authorities:
+                    authorities.append(name)
+                continue
+            if rhs in declared:
+                state.params[name] = rhs
+                continue
+            if name in state.literals:
+                continue
+            try:
+                value = _eval(parse_expression(rhs), {}, "", {}, {})
+            except (ValueError, TypeError, KeyError, ZeroDivisionError,
+                    OverflowError, AttributeError, IndexError):
+                unread.append(f"{name} = {rhs}")
+                continue
+            if isinstance(value, (bool, int)):
+                state.literals[name] = int(value)
+            else:
+                unread.append(f"{name} = {rhs}")
+    return ConstructorState(state.created, state.params, state.literals,
+                            tuple(authorities), tuple(unread))
+
+
+def _reads_slot(exprs: Iterable[Any], slot: str,
+                callables: dict, seen: Optional[set] = None) -> bool:
+    """Whether any expression reads the state slot ``slot``, directly or in a
+    helper it calls (a guard's deadline may live in the callee)."""
+    seen = set() if seen is None else seen
+    for expr in exprs:
+        if not isinstance(expr, tuple):
+            continue
+        stack = [expr]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, tuple) or not node:
+                continue
+            if node[0] == "id" and len(node) > 1 and node[1] == slot:
+                return True
+            callee = ""
+            if node[0] == "call" and len(node) > 1 and isinstance(node[1], str):
+                callee = node[1]
+            elif node[0] == "mcall" and len(node) > 2 and isinstance(node[2], str):
+                callee = node[2]
+            helper = callables.get(callee) if callee else None
+            if (helper is not None and helper.name not in seen
+                    and _reads_slot(_model_exprs(helper), slot, callables,
+                                    seen | {helper.name})):
+                return True
+            stack.extend(child for child in node[1:] if isinstance(child, tuple))
+    return False
+
+
+def _model_exprs(model: Any) -> list[Any]:
+    """Every expression a modelled operation carries, guards included."""
+    exprs: list[Any] = [*getattr(model, "guards", ())]
+    for st in getattr(model, "ordered", ()):
+        exprs.extend(value for value in vars(st).values()
+                     if isinstance(value, tuple))
+    if getattr(model, "return_expr", None) is not None:
+        exprs.append(model.return_expr)
+    exprs.extend(getattr(model, "return_exprs", ()) or ())
+    return exprs
 
 
 def _looped_state_arrays(contract: ContractSurface) -> tuple[tuple[str, str], ...]:
@@ -10498,6 +10661,20 @@ def synthesize(contract: ContractSurface, *,
     seeded, unseeded = _seed_declared_state(contract, scalars)
     if seeded:
         target.seed.update(seeded)
+    # The deployed state is also what the constructor wrote. A slot it creates a
+    # contract in holds that contract (the same bounded assumption a factory's
+    # return already carries), a literal is exact, and a slot copied from a
+    # constructor parameter is a *deployment input* the search chooses -- never a
+    # value the model invents.
+    ctor_state = _constructor_state(contract)
+    carried = tuple(merge_registry) + (contract.name,)
+    for slot, typ in ctor_state.created.items():
+        if typ in carried:
+            target.seed[slot] = f"__new__{typ}"
+    for slot, value in ctor_state.literals.items():
+        target.seed.setdefault(slot, value)
+    if ctor_state.params:
+        target.deploy_inputs = tuple(sorted(ctor_state.params))
     const_values, const_unseeded = _evaluate_constants(
         {name: text for name, text in file_constants.items()
          if name not in scalars and name not in mappings})
@@ -10577,14 +10754,44 @@ def synthesize(contract: ContractSurface, *,
             f"a proof: {', '.join(opaque_ops)}")
     notes.extend(fork_notes)
     notes.extend(factory_notes)
-    constructor_writes = _constructor_state_writes(contract)
-    if constructor_writes:
+    if ctor_state.created:
+        seeded = [(slot, typ) for slot, typ in sorted(ctor_state.created.items())
+                  if typ in carried]
+        unresolved = [f"{slot} = new {typ}"
+                      for slot, typ in sorted(ctor_state.created.items())
+                      if typ not in carried]
+        if seeded:
+            notes.append(
+                "the constructor is not executed; its created contract(s) are "
+                "seeded as the type the source declares ("
+                + ", ".join(f"{slot} = new {typ}" for slot, typ in seeded)
+                + "), a bounded assumption like a factory's return")
+        if unresolved:
+            notes.append(
+                "the constructor creates a contract this model does not compose, "
+                "so the slot stays at address zero and a call through it does not "
+                "resolve until the tree is composed: " + ", ".join(unresolved))
+    if ctor_state.literals:
         notes.append(
-            "the constructor is not executed: "
-            + ", ".join(constructor_writes)
-            + " is created there with `new` and reads as address zero, so a call "
-              "through it does not resolve; supply the deployed address with a "
-              "seed")
+            "constructor literal(s) seeded exactly: "
+            + ", ".join(f"{slot} = {value}"
+                        for slot, value in sorted(ctor_state.literals.items())))
+    if ctor_state.params:
+        notes.append(
+            "constructor parameter(s) are declared deployment inputs the search "
+            "chooses on the operations whose guard reads them (a bounded "
+            "over-approximation, never an assumed value): "
+            + ", ".join(f"{slot} <- {param}"
+                        for slot, param in sorted(ctor_state.params.items())))
+    if ctor_state.authorities:
+        notes.append(
+            "constructor authority slot(s) stay at zero and are never a search "
+            "input (an unprivileged actor must not be handed a privilege by a "
+            "guessed deployment value): " + ", ".join(ctor_state.authorities))
+    if ctor_state.unread:
+        notes.append(
+            "constructor assignment(s) the model cannot evaluate stay at zero and "
+            "are a named gap: " + ", ".join(ctor_state.unread))
     looped_arrays = _looped_state_arrays(contract)
     if looped_arrays:
         names = ", ".join(var for var, _ in looped_arrays)
