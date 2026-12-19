@@ -6450,8 +6450,6 @@ def _math_params(specs) -> dict[str, tuple[int, ...]]:
 
 def cmd_math(args: argparse.Namespace) -> int:
     """Exact-rational differential: the contract's integer maths vs a Fraction."""
-    from fractions import Fraction
-
     from .mathref import ModelError, extract_function, run_math
     from .invariants.math_targets import MATH_MODELS, model_for, models
 

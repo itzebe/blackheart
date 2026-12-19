@@ -17,6 +17,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Optional
 
+from .expr import Helper
 from .model import Assign, Guard, If, Iterate, MathInvariant, MathModel, MathParam
 
 _INT_TYPES = {
@@ -353,8 +354,6 @@ def _helpers(surface) -> dict[str, Helper]:
     evaluating ``(x + y - 1) / y`` as a rational would include the bias and turn
     every ceiling into an "algorithm" defect instead of a rounding one.
     """
-    from .expr import Helper
-
     helpers: dict[str, Helper] = {}
     for fn in getattr(surface, "functions", ()):
         if fn.declaration_only:
