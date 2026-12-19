@@ -606,6 +606,29 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `newProposal` and `vote` complete and `splitDAO` reaches its sanity guard; the
   benchmark is unchanged at 8 of 11 vulnerable cases, 4 of 4 controls clean, 0
   false positives. Acceptance bar: `tests/test_constructor_state.py`.
+- **A creation applies its constructor, and an unapplied creation is a named gap.**
+  `new T(...)` was rewritten to a bare marker (`__new__T` in a constructor, `T#2`
+  in an operation) and its arguments discarded, so the child's state came from
+  T's *declared* seed and never from the values this deployment passed: an
+  authority slot stayed zero, the operation behind it reverted, and a real drain
+  read as a bounded negative. `CreationEffect`/`CreationBinding` (in `synthesize`)
+  read every in-tree creation's arguments and bind the child's constructor
+  parameters to them, evaluating `address(this)`/`msg.sender` to the creating
+  contract (never the actor) and seeding an authority slot only with that
+  contract. `build_protocol` applies the bound state to the child instance (before
+  `fresh_instance`, so `T#2` inherits it), and two creations of one type with
+  different arguments are ambiguous and apply neither. An argument or an
+  argument-derived slot the model cannot resolve leaves the creation unapplied:
+  `model_coverage` reports it `UNMODELLED` at its `file:line` and the run is
+  `INCOMPLETE`, never a zero read as clean. Measured: `tests/fixtures/factory_vault`
+  is `REPRODUCED` on `ChildVault:ether:solvency:balanceOf` only because the child's
+  owner is bound to the factory, and `INCOMPLETE` without the binding; the guarded
+  twin is not a violation; the unresolvable twin is `INCOMPLETE` with the creation
+  gap at `FactoryVaultUnresolvable.sol`. The DAO's `new ManagedAccount(address(this),
+  ...)` now binds its owner to the DAO, and the remaining `new DAO(...)` in
+  `DAO_Creator.createDAO` (its arguments are the caller's parameters) is a named
+  gap at `DAO.sol:893`, so the case is `UNMODELLED`, never clean. Acceptance bar:
+  `tests/test_creation_effect.py`.
 - **A grown array element is a zeroed struct, and one `if` is one decision.**
   Two silent wrong models, both exposed by the DAO's `splitDAO`.
   `proposals[id].splitData.length++` appends an element, and the model held the

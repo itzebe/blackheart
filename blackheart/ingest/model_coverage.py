@@ -161,6 +161,39 @@ class PathCoverage:
         }
 
 
+@dataclass(frozen=True)
+class CreationCoverage:
+    """An in-tree ``new T(...)`` and whether the model applied its constructor.
+
+    A creation whose arguments or argument-derived slots the model cannot resolve
+    leaves the child's state unknown; reporting it ``UNMODELLED`` at ``file:line``
+    is what stops that unknown from being read as a zero and the target as clean.
+    """
+
+    contract: str
+    function: str
+    path: str
+    line: int
+    child_type: str
+    marker: str
+    statement: str
+    status: str
+    reason: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "contract": self.contract,
+            "function": self.function,
+            "path": self.path,
+            "line": self.line,
+            "child_type": self.child_type,
+            "marker": self.marker,
+            "statement": self.statement,
+            "status": self.status,
+            "reason": self.reason,
+        }
+
+
 @dataclass
 class ModelCoverage:
     contracts: tuple[str, ...] = ()
@@ -168,6 +201,7 @@ class ModelCoverage:
     statements: tuple[StatementCoverage, ...] = ()
     call_edges: tuple[CallEdgeCoverage, ...] = ()
     paths: tuple[PathCoverage, ...] = ()
+    creations: tuple[CreationCoverage, ...] = ()
     notes: tuple[str, ...] = ()
     available: bool = True
 
@@ -190,6 +224,9 @@ class ModelCoverage:
         for e in self.call_edges:
             if e.reachable and e.status != MODELLED:
                 out.append({"kind": "call_edge", **e.to_dict()})
+        for c in self.creations:
+            if c.status != MODELLED:
+                out.append({"kind": "creation", **c.to_dict()})
         return out
 
     @property
@@ -208,6 +245,9 @@ class ModelCoverage:
             "call_edges": len(self.call_edges),
             "unmodelled_call_edges": sum(1 for e in self.call_edges
                                          if e.reachable and e.status != MODELLED),
+            "creations": len(self.creations),
+            "unmodelled_creations": sum(1 for c in self.creations
+                                        if c.status != MODELLED),
             "gaps": len(self.gaps),
         }
 
@@ -219,6 +259,7 @@ class ModelCoverage:
             "statements": [s.to_dict() for s in self.statements],
             "call_edges": [e.to_dict() for e in self.call_edges],
             "paths": [p.to_dict() for p in self.paths],
+            "creations": [c.to_dict() for c in self.creations],
         }
         return hashlib.sha256(
             json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
@@ -246,6 +287,7 @@ class ModelCoverage:
             "statements": [s.to_dict() for s in self.statements],
             "call_edges": [e.to_dict() for e in self.call_edges],
             "paths": [p.to_dict() for p in self.paths],
+            "creations": [c.to_dict() for c in self.creations],
             "gaps": self.gaps,
             "notes": list(self.notes),
         }
@@ -263,6 +305,7 @@ class ModelCoverage:
             statements=tuple(StatementCoverage(**s) for s in payload.get("statements") or ()),
             call_edges=tuple(CallEdgeCoverage(**e) for e in payload.get("call_edges") or ()),
             paths=tuple(PathCoverage(**p) for p in payload.get("paths") or ()),
+            creations=tuple(CreationCoverage(**c) for c in payload.get("creations") or ()),
             notes=tuple(notes),
             available=bool(payload.get("available", True)),
         )
@@ -806,12 +849,48 @@ def _coverage_for_contract(
         notes.append("external calls are unresolved in this single-contract ledger; "
                      "compose the protocol to resolve them")
 
+    # An in-tree ``new T(...)`` whose constructor state the model could not bind
+    # leaves the child's slots unknown, not zero. It is a reachable gap with its
+    # ``file:line`` so the target is never reported clean on the strength of it.
+    creation_cov: list[CreationCoverage] = []
+    reachable_names = {f.name for f in contract.functions
+                       if f.externally_callable or f.name in reachable_internal
+                       or f.is_constructor}
+    for binding in getattr(report, "creations", ()) or ():
+        effect = binding.effect
+        if effect.function not in reachable_names:
+            continue
+        statement = (f"new {effect.child_type}(" + ", ".join(effect.args) + ")")
+        if binding.applied:
+            status = MODELLED
+            reason = ("the creation's constructor state is bound from its "
+                      "arguments and applied to the child instance")
+        else:
+            status = UNMODELLED
+            reason = binding.reason or "the creation's constructor state is unknown"
+        creation_cov.append(CreationCoverage(
+            contract=contract.name,
+            function=effect.function,
+            path=effect.file or contract.path,
+            line=effect.line,
+            child_type=effect.child_type,
+            marker=effect.marker,
+            statement=statement,
+            status=status,
+            reason=reason,
+        ))
+    if any(c.status == UNMODELLED for c in creation_cov):
+        notes.append(
+            "an in-tree creation's constructor state could not be bound; the "
+            "child is not modelled at zero, it is a named gap")
+
     return ModelCoverage(
         contracts=(contract.name,),
         functions=tuple(function_cov),
         statements=tuple(statement_cov),
         call_edges=tuple(edge_cov),
         paths=tuple(path_cov),
+        creations=tuple(creation_cov),
         notes=tuple(notes),
     )
 
@@ -1224,6 +1303,9 @@ def render_gap(gap: Mapping[str, Any]) -> str:
     kind = str(gap.get("kind") or "")
     if kind == "statement":
         subject = f"{gap.get('function', '')}: {gap.get('statement') or ''}"
+    elif kind == "creation":
+        subject = (f"{gap.get('function', '')}: {gap.get('statement') or ''} "
+                   f"({gap.get('child_type', '')})")
     elif gap.get("caller_op") or gap.get("callee_op"):
         subject = (f"{gap.get('caller', '')}.{gap.get('caller_op', '')} -> "
                    f"{gap.get('callee', '')}.{gap.get('callee_op', '')}")
@@ -1506,6 +1588,25 @@ def _read_only_external(receiver: str, op: str,
     return False
 
 
+def _dedupe_creations(creations: list[CreationCoverage]
+                      ) -> list[CreationCoverage]:
+    """One entry per creation site.
+
+    A child instance (``T#2``) carries a copy of ``T``'s ledger, so the same
+    creation would otherwise be counted twice in the composition. The site
+    (contract, function, path, line, child type, status) identifies it uniquely.
+    """
+    seen: set[tuple] = set()
+    out: list[CreationCoverage] = []
+    for c in creations:
+        key = (c.contract, c.function, c.path, c.line, c.child_type, c.status)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
+    return out
+
+
 def protocol_coverage(targets: dict[str, Any],
                       links: Iterable[Any] = (),
                       graph: Optional[Any] = None,
@@ -1528,6 +1629,7 @@ def protocol_coverage(targets: dict[str, Any],
     statements: list[StatementCoverage] = []
     edges: list[CallEdgeCoverage] = []
     paths: list[PathCoverage] = []
+    creations: list[CreationCoverage] = []
     contracts: list[str] = []
     notes: list[str] = []
     for name, target in targets.items():
@@ -1537,6 +1639,7 @@ def protocol_coverage(targets: dict[str, Any],
         statements.extend(part.statements)
         edges.extend(part.call_edges)
         paths.extend(part.paths)
+        creations.extend(part.creations)
         notes.extend(part.notes)
 
     # A declaration-only interface is not an executable entry point when a
@@ -1952,6 +2055,7 @@ def protocol_coverage(targets: dict[str, Any],
         statements=tuple(statements),
         call_edges=tuple(resolved),
         paths=tuple(paths),
+        creations=tuple(_dedupe_creations(creations)),
         notes=tuple(dict.fromkeys(notes)),
     )
     if not cov.complete:

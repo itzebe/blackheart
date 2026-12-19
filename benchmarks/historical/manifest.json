@@ -28,7 +28,7 @@
       ],
       "expect_function": "splitDAO",
       "impact": "a reentrant splitDAO call pays the attacker repeatedly from the same balance",
-      "notes": "The DAO reentrancy. Pinned to the 1.0.1 release, whose DAO.sol contains splitDAO; develop e50d3bc predates it. The composed model is COMPLETE (50 of 50 reachable functions, 0 gaps) and the split now executes end to end: an element of an array that carries a length and was never written reads as a zeroed struct (p.splitData[0].newDAO read 0 instead of refusing the operation), and a block's if is evaluated once instead of per statement -- re-reading it per statement dropped splitBalance/rewardToken/totalSupply after the block's own first write falsified its guard, which left the split's divisor at zero and the operation dead. Measured: splitDAO completes with the split's newDAO, total and balance written. The case is now a pure search-budget negative, not a model gap: 200,000 sequences truncate at depth 4 and 2,000,000 at depth 5 (600 s) truncate too, so the verdict is 'not found within budget', never clean.",
+      "notes": "The DAO reentrancy. Pinned to the 1.0.1 release, whose DAO.sol contains splitDAO; develop e50d3bc predates it. The split executes end to end: an element of an array that carries a length and was never written reads as a zeroed struct (p.splitData[0].newDAO read 0 instead of refusing the operation), and a block's if is evaluated once instead of per statement -- re-reading it per statement dropped splitBalance/rewardToken/totalSupply after the block's own first write falsified its guard, which left the split's divisor at zero and the operation dead. The creation effect now applies the child account's constructor state: the DAO's new ManagedAccount(address(this), ...) binds the account owner to the DAO, where it used to be left at zero (a false clean). What remains is a named gap, not a budget negative: DAO_Creator.createDAO deploys new DAO(_curator, ..., msg.sender) with its own parameters, so the child DAO's constructor state cannot be bound statically and the composition reports it UNMODELLED at DAO.sol:893. The case is therefore UNMODELLED -- a named gap -- never clean; closing it needs creation arguments threaded from the call site into the child's constructor.",
       "time_budget": 120
     },
     {
@@ -185,7 +185,7 @@
     },
     {
       "id": "dvdf-unstoppable",
-      "title": "Damn Vulnerable DeFi \u2014 Unstoppable: a donation breaks the vault's accounting",
+      "title": "Damn Vulnerable DeFi — Unstoppable: a donation breaks the vault's accounting",
       "class": "accounting",
       "kind": "training",
       "source": "../../harnesses/dvdf/src",
