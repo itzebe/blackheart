@@ -272,7 +272,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "evaluate", "evmbench", "symbolic-harness", "differential-fuzz", "properties",
         "search", "dedupe", "manipulation", "financial", "metamorphic", "market", "incidents", "falsify", "semantic", "plan", "solve",
         "chain-matrix", "pqc", "logic-review",
-        "web-probe", "web-crawl", "web-scan", "web-setup",
+        "web-probe", "web-crawl", "web-scan", "web-congruence", "web-setup",
     ),
     "Ingest & model": (
         "ingest", "model-gaps", "blindspot", "synthesis-metric", "scan", "siblings", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "delta-audit", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure", "math",

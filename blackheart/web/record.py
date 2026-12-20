@@ -47,6 +47,7 @@ _KIND_META: dict[str, tuple[str, str, str]] = {
     "host-header-injection": ("info-disclosure", "CWE-644", "host-header"),
     "csrf-missing-token": ("auth-bypass", "CWE-352", "csrf"),
     "bola": ("access-control", "CWE-639", "bola"),
+    "authz-congruence": ("auth-bypass", "CWE-706", "congruence"),
     "graphql-introspection": ("info-disclosure", "CWE-200", "graphql"),
 }
 

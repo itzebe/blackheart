@@ -32,6 +32,8 @@ _IMPACT: dict[str, tuple[str, str, str]] = {
                            "an authenticated user who visits the attacker's page"),
     "bola": ("broken object-level authorization", "high",
              "the owner of the object another identity can read"),
+    "authz-congruence": ("authorization bypass via request normalisation", "high",
+                         "every object the bypassed route protects"),
     "graphql-introspection": ("schema disclosure", "low",
                               "the service's API surface"),
 }
