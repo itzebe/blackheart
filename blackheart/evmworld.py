@@ -237,6 +237,12 @@ class FrameResult:
     code_address: int = 0
     storage_address: int = 0
     static: bool = False
+    #: The ``CALLVALUE`` this frame was entered with. Recorded so a trace can
+    #: show the value flow (who paid whom) without re-reading the stack.
+    value: int = 0
+    #: The address that entered this frame (``CALLER``), so a value transfer can
+    #: be attributed to the frame that made it.
+    caller: int = 0
 
     @property
     def succeeded(self) -> bool:
@@ -252,6 +258,8 @@ class FrameResult:
             "depth": self.depth,
             "error": self.error,
             "static": self.static,
+            "value": self.value,
+            "caller": f"0x{self.caller:040x}",
             "code_address": f"0x{self.code_address:040x}",
             "storage_address": f"0x{self.storage_address:040x}",
             "writes": self.writes,
@@ -357,6 +365,13 @@ class Machine:
         self.world.clear_transient()
         self.env["origin"] = caller
         self.trace = []
+        # The top-level ``msg.value`` is a real transfer from the caller to the
+        # contract. An internal CALL already credits the callee; the top-level
+        # message must match, or a contract that forwards ``msg.value`` to a
+        # child (``target.call{value: msg.value}``) has no balance to do it and
+        # reverts for a reason unrelated to its code.
+        if value and not static:
+            self.world.account(to).balance += value
         result = self._call(
             caller=caller,
             code_address=to,
@@ -393,6 +408,8 @@ class Machine:
                 code_address=code_address,
                 storage_address=storage_address,
                 static=static,
+                value=value,
+                caller=caller,
             )
         code = self.world.account(code_address).code
         if not code:
@@ -405,6 +422,8 @@ class Machine:
                 code_address=code_address,
                 storage_address=storage_address,
                 static=static,
+                value=value,
+                caller=caller,
             )
             self.trace.append(res)
             return res
@@ -614,6 +633,8 @@ class _Frame:
             code_address=self.code_address,
             storage_address=self.storage_address,
             static=self.static,
+            value=self.value,
+            caller=self.caller,
         )
 
     def _run(self) -> FrameResult:

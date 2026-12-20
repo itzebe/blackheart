@@ -883,6 +883,18 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `tests/test_decompiled_ingest.py`,
   `tests/test_storage_layout.py`, `tests/test_venues_amm.py`,
   `tests/test_cli_evm.py`.
+- **An offline execution trace** lives in `blackheart/trace.py` and is driven by
+  `blackheart debug trace --code HEX [--calldata HEX]`. `debug tx` replays a
+  *live* transaction over JSON-RPC and asks the node for a `callTracer`; `debug
+  trace` is its offline twin — it runs one message on the local multi-frame
+  `evmworld` and renders the call tree, every storage write, every log, the
+  state diff and the value flow, with no RPC and no `debug_traceTransaction`
+  needed. `FrameResult` now records each frame's `CALLVALUE` and `CALLER`, and
+  the top-level `msg.value` is credited to the contract's balance (matching an
+  internal `CALL`), so a contract that forwards `msg.value` to a child no longer
+  reverts for a reason unrelated to its code. A trace describes one message; it
+  is not a finding, and the command exits 1 on a revert. Acceptance bar:
+  `tests/test_trace.py`; see `docs/TRACE.md`.
 - **More than one environment is ingested, and each is fail-closed.** `blackheart ingest` detects the
   stack from the tree and dispatches: `blackheart/ingest/solidity.py` for Solidity,
   `blackheart/ingest/rust.py` for Rust/Substrate **and Solana/Anchor**
