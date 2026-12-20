@@ -137,6 +137,13 @@ class ModelGapProfile:
                 f"NOTHING MODELLED -- 0 of {self.functions_total} operation(s) "
                 f"modelled; the profile did not read a reachable surface, so "
                 f"this is not a clean result")
+        if not self.functions_total:
+            # No contract was opened at all (an empty tree, or a language this
+            # profiler does not read). "No unmodelled statement" over zero code
+            # is the worst possible claim: a clean verdict about nothing.
+            return (
+                "NOTHING PROFILED -- 0 operation(s) were read from this tree; "
+                "this is not a clean result")
         return "no unmodelled statement in the reachable surface"
 
     def to_dict(self) -> dict:

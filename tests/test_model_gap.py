@@ -352,3 +352,24 @@ def test_the_cli_fails_closed_on_a_truncated_or_empty_profile(tmp_path, capsys):
     assert main(["model-gaps", str(tree)]) == 0
     out = capsys.readouterr().out
     assert "NOTHING MODELLED" not in out
+
+
+def test_a_tree_this_profiler_cannot_read_is_nothing_profiled_not_clean(tmp_path, capsys):
+    """A Rust/Anchor tree carries no .sol/.vy contract.
+
+    The profiler used to print "no unmodelled statement in the reachable
+    surface" and exit 0 over a tree it had not opened -- a clean verdict about
+    nothing. It must fail closed and name the language it does not read.
+    """
+    from blackheart.cli import main
+    from blackheart.ingest.model_gap import profile_gaps
+
+    (tmp_path / "lib.rs").write_text(
+        "#[program]\npub mod p { pub fn f() {} }\n", encoding="utf-8")
+    assert profile_gaps((), functions=()).verdict_line().startswith(
+        "NOTHING PROFILED")
+    assert main(["model-gaps", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert "NOTHING PROFILED" in captured.out
+    assert "Solidity and Vyper" in captured.err
+    assert main(["model-gaps", str(tmp_path), "--json"]) == 2

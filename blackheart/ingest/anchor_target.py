@@ -36,6 +36,11 @@ class AnchorOp:
 def _is_bound(field: Any) -> bool:
     if "Signer" in getattr(field, "type", "") or "Signer" in getattr(field, "attrs", ""):
         return True
+    # `#[account(mut, signer)]` is the lowercase form of `Signer<'info>`: the
+    # account itself must sign, which is the same authorization (Squads V3's
+    # `MsAuth` uses it for the multisig PDA).
+    if re.search(r"\bsigner\b", getattr(field, "attrs", "")):
+        return True
     return any(word in getattr(field, "attrs", "") for word in _BOUND)
 
 
@@ -155,13 +160,60 @@ def _cpi_unchecked(fn: Any, modules: Any) -> bool:
 
 
 class SolanaTarget(PureState):
-    """An executable reference model of an Anchor program's account writes."""
+    """An executable reference model of an Anchor program's account writes.
+
+    ``declared`` and ``skipped`` are the denominator: every instruction the tree
+    declares, and the ones whose ``#[derive(Accounts)]`` struct could not be
+    resolved. A target built from a subset must never read as complete, so the
+    coverage ledger is carried on the target itself.
+    """
 
     name = "anchor-program"
 
-    def __init__(self, ops: tuple[AnchorOp, ...]) -> None:
+    def __init__(self, ops: tuple[AnchorOp, ...],
+                 declared: tuple[str, ...] = (),
+                 skipped: tuple[tuple[str, str], ...] = ()) -> None:
         self._ops = {op.name: op for op in ops}
+        self._declared = declared or tuple(op.name for op in ops)
+        self._skipped = skipped
         self.name = "anchor:" + (ops[0].name.split(".", 1)[0] if ops else "program")
+
+    @property
+    def declared_instructions(self) -> tuple[str, ...]:
+        return self._declared
+
+    @property
+    def skipped_instructions(self) -> tuple[tuple[str, str], ...]:
+        return self._skipped
+
+    @property
+    def model_coverage(self) -> dict:
+        """Every declared instruction, with the unresolved ones as named gaps."""
+        contract = self.name
+        functions = []
+        for name in self._declared:
+            functions.append({
+                "contract": contract, "name": name, "signature": name,
+                "path": "", "line": 0, "visibility": "external",
+                "reachable": True, "status": "MODELLED",
+                "reason": "declared operation of an Anchor accounts struct",
+                "modelled_statements": 0,
+            })
+        for name, reason in self._skipped:
+            functions.append({
+                "contract": contract, "name": name, "signature": name,
+                "path": "", "line": 0, "visibility": "external",
+                "reachable": True, "status": "UNMODELLED", "reason": reason,
+                "modelled_statements": 0,
+            })
+        return {
+            "contracts": [contract],
+            "functions": functions,
+            "notes": (f"anchor target: {len(self._declared)} of "
+                      f"{len(self._declared) + len(self._skipped)} declared "
+                      f"operation(s) modelled",),
+            "available": True,
+        }
 
     def reset(self) -> dict[str, Any]:
         return {"written": {}, "owner": {}, "signer": "", "cpi_unchecked": False}
@@ -202,10 +254,53 @@ def _cpi_checked(state: Any) -> bool:
     return not state["cpi_unchecked"]
 
 
+def _bare_type(name: str) -> str:
+    """``<'info> VaultTransactionCreate<'info>@1451`` -> ``VaultTransactionCreate``."""
+    text = str(name).split("@", 1)[0].strip()
+    while text.startswith("<"):
+        depth = 0
+        for index, char in enumerate(text):
+            if char == "<":
+                depth += 1
+            elif char == ">":
+                depth -= 1
+                if depth == 0:
+                    text = text[index + 1:].strip()
+                    break
+        else:
+            return ""
+    return text.split("<", 1)[0].strip()
+
+
+def _accounts_registry(modules: list[Any]) -> dict[str, Any]:
+    """Every ``#[derive(Accounts)]`` struct in the tree, by name.
+
+    Anchor programs commonly declare the struct in the instruction's own module
+    and the ``#[program]`` entry in ``lib.rs``; resolving only within one module
+    silently dropped every handler that used ``Context<Self>`` or an imported
+    struct.
+    """
+    registry: dict[str, Any] = {}
+    for module in modules:
+        for accounts in getattr(module, "accounts", ()) or ():
+            name = getattr(accounts, "name", "")
+            if name:
+                registry.setdefault(name, accounts)
+    return registry
+
+
 def build_solana_target(report: Any) -> Optional[SolanaTarget]:
-    """Build a :class:`SolanaTarget` from an Anchor ``RustSurfaceReport``."""
+    """Build a :class:`SolanaTarget` from an Anchor ``RustSurfaceReport``.
+
+    Every instruction the tree declares is accounted for. ``Self`` resolves to
+    the enclosing ``impl`` type, a struct declared in another module resolves
+    through the tree-wide registry, and an instruction whose struct cannot be
+    resolved is carried as a named gap rather than silently dropped.
+    """
     modules = list(getattr(report, "modules", ()))
-    ops: list[AnchorOp] = []
+    registry = _accounts_registry(modules)
+    candidates: list[tuple[bool, str, str, Any, Any]] = []
+    skipped: list[tuple[str, str]] = []
     for module in modules:
         if not getattr(module, "anchor", False):
             continue
@@ -213,18 +308,51 @@ def build_solana_target(report: Any) -> Optional[SolanaTarget]:
             struct_name = getattr(fn, "accounts_struct", "")
             if not struct_name:
                 continue
+            label = f"{module.name}.{fn.name}"
+            if struct_name == "Self":
+                struct_name = _bare_type(getattr(fn, "enclosing_impl", ""))
+                if not struct_name:
+                    own = list(getattr(module, "accounts", ()) or ())
+                    if len(own) == 1:
+                        struct_name = _bare_type(getattr(own[0], "name", ""))
+            else:
+                struct_name = _bare_type(struct_name)
+            if not struct_name:
+                skipped.append((label, "the accounts struct could not be "
+                                       "resolved from `Self`"))
+                continue
             accounts = module.accounts_for(struct_name)
             if accounts is None:
+                accounts = registry.get(struct_name)
+            if accounts is None:
+                skipped.append((label, f"the accounts struct `{struct_name}` "
+                                       f"was not resolved in this tree"))
                 continue
-            mut_fields = tuple(
-                (field.name, _is_bound(field))
-                for field in accounts.fields
-                if "mut" in getattr(field, "attrs", "")
-            )
-            cpi = _cpi_unchecked(fn, modules)
-            if mut_fields or cpi:
-                ops.append(AnchorOp(f"{module.name}.{fn.name}", mut_fields,
-                                    cpi_unchecked=cpi))
+            # The handler (a free function in the instruction's module) is the
+            # body; the `lib.rs` wrapper only forwards to it.
+            candidates.append((module.name == "lib", module.name, fn.name, fn,
+                               accounts))
+
+    ops: list[AnchorOp] = []
+    declared: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for _is_lib, module_name, fn_name, fn, accounts in sorted(
+            candidates, key=lambda c: (c[0], c[1], c[2])):
+        key = (fn_name, getattr(accounts, "name", ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        declared.append(f"{module_name}.{fn_name}")
+        mut_fields = tuple(
+            (field.name, _is_bound(field))
+            for field in accounts.fields
+            if "mut" in getattr(field, "attrs", "")
+        )
+        cpi = _cpi_unchecked(fn, modules)
+        if mut_fields or cpi:
+            ops.append(AnchorOp(f"{module_name}.{fn_name}", mut_fields,
+                                cpi_unchecked=cpi))
     if not ops:
         return None
-    return SolanaTarget(tuple(ops))
+    return SolanaTarget(tuple(ops), declared=tuple(declared),
+                        skipped=tuple(skipped))
