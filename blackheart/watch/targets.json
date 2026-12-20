@@ -3364,6 +3364,51 @@
       ],
       "value_class": "medium",
       "notes": "Sei mainnet is EVM (chain id 1329, verified over RPC). The only public Beluga protocol is beluga.fi (github.com/belugaprotocol, last commit 2021-08-05) on BSC/Fantom/Polygon/Harmony; its own README calls the contracts outdated and not for production, and it has no lending, liquidation or collateral code. It is not this target. A private Sei deployment may exist unverified: it then has no public name, so only an address from the operator can start the work (reverse + evm-fuzz + fork)."
+    },
+    {
+      "slug": "cake-com",
+      "name": "CAKE.com (Clockify / Plaky / Pumble)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "self-hosted"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://security.cake.com",
+          "kind": "program",
+          "official": true,
+          "note": "operator-supplied 2026-12-18"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "No KYC to report; rewards paid by international wire/SWIFT.",
+          "Low $100 / Medium $500 / High $1,000 / Critical $2,500.",
+          "Scope: Clockify, Plaky, Pumble and the API."
+        ]
+      },
+      "restrictions": [
+        "Saved for later at the operator's request (2026-12-18); not authorized for testing.",
+        "Policy page not yet fetched or verified by the watchtower.",
+        "Web applications: begin with intake and a scan of any public repository, never live probing without written approval."
+      ],
+      "known_issues": [],
+      "focus": [
+        "Clockify",
+        "Plaky",
+        "Pumble",
+        "API"
+      ],
+      "value_class": "medium",
+      "notes": "Operator-supplied program; scope is three web applications plus the API."
     }
   ]
 }
