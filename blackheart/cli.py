@@ -6105,6 +6105,59 @@ def cmd_debug_tx(args: argparse.Namespace) -> int:
     return 0 if payload.get("status") in ("OK", "TRACE_UNAVAILABLE") else 1
 
 
+def _trace_bytes(value: str) -> bytes:
+    """A hex string (``0x...``) or a file path holding hex or raw bytes."""
+    text = value.strip()
+    if text.startswith("0x"):
+        return bytes.fromhex(text[2:])
+    path = Path(value)
+    if path.exists():
+        raw = path.read_bytes().strip()
+        if raw.startswith(b"0x"):
+            return bytes.fromhex(raw.decode("ascii")[2:])
+        try:
+            return bytes.fromhex(raw.decode("ascii"))
+        except (UnicodeDecodeError, ValueError):
+            return raw
+    return bytes.fromhex(text)
+
+
+def _trace_int(value: str | None, default: int) -> int:
+    if value is None:
+        return default
+    try:
+        return int(value, 0)
+    except ValueError:
+        return int(value)
+
+
+def cmd_debug_trace(args: argparse.Namespace) -> int:
+    """Trace one message on the local EVM (offline) and render the call tree."""
+    from .trace import render_markdown, trace_message
+
+    try:
+        code = _trace_bytes(args.code)
+        calldata = _trace_bytes(args.calldata) if args.calldata else b""
+    except ValueError as exc:
+        print(f"trace: cannot read code/calldata as hex or a file: {exc}")
+        return 2
+    result = trace_message(
+        code, calldata,
+        caller=_trace_int(args.caller, 0xA11CE),
+        value=_trace_int(args.value, 0),
+        gas=_trace_int(args.gas, 1_000_000),
+        collect_pcs=args.pcs,
+    )
+    text = json.dumps(result, indent=2) if args.json else render_markdown(result)
+    if args.out:
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / ("trace.json" if args.json else "trace.md")).write_text(
+            text + "\n", encoding="utf-8")
+    print(text)
+    return 0 if result.get("succeeded") else 1
+
+
 def cmd_explore(args: argparse.Namespace) -> int:
     """Open an interactive shell (or run one query) over a project's surface."""
     from .explore import Session, repl
@@ -14170,6 +14223,24 @@ def build_parser() -> argparse.ArgumentParser:
     dbt.add_argument("--json", action="store_true", help="emit the replay as JSON")
     dbt.add_argument("--out", help="write debug-tx.md (or .json) into this directory")
     dbt.set_defaults(func=cmd_debug_tx)
+
+    dtr = dbs.add_parser(
+        "trace",
+        help="trace one message on the local EVM (offline, no RPC)",
+    )
+    dtr.add_argument("--code", required=True,
+                     help="runtime bytecode (0x hex) or a file holding it")
+    dtr.add_argument("--calldata", default="",
+                     help="calldata (0x hex) or a file holding it")
+    dtr.add_argument("--caller", default="0xa11ce",
+                     help="caller address (default 0xa11ce)")
+    dtr.add_argument("--value", default="0", help="msg.value in wei (default 0)")
+    dtr.add_argument("--gas", default="1000000", help="gas limit (default 1000000)")
+    dtr.add_argument("--pcs", action="store_true",
+                     help="collect executed program counters")
+    dtr.add_argument("--json", action="store_true", help="emit the trace as JSON")
+    dtr.add_argument("--out", help="write trace.md (or .json) into this directory")
+    dtr.set_defaults(func=cmd_debug_trace)
 
     exp = sub.add_parser(
         "explore",
