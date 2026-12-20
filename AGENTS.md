@@ -1307,6 +1307,24 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   recompile (`truth.infer_compile_settings`), so a bundle that recorded none
   still binds `EXACT` rather than degrading to `STALE_SOURCE`. Acceptance bar:
   `tests/test_deployment_binding.py`.
+- **One evidence chain compiles with one compiler and one set of settings.** Two
+  selection rules lived in one codebase: `compiler=""` resolved through the pragma
+  (the highest installed version that satisfies it), while a bare
+  `compiler="solc"` resolved to whatever `resolve_tool` returned -- often a
+  different, older binary on `PATH`. The compile that produced a runtime and the
+  recompile that checks it could therefore disagree, and an *identical* source
+  read as `MISMATCH` (`recompiled 393 bytes, deployed 394`). A bare tool name now
+  names the **tool**, never the binary: the version comes from the project pin,
+  then the pragma, then the newest installed, exactly as an empty request does.
+  The local-source bind also applies the tree's **declared compile settings**
+  (`discover_compile_settings`: optimizer, runs, `via_ir`, evm version, metadata
+  hash), because a Foundry project with the optimizer on never reproduced its own
+  deployment without them -- and the settings it used are recorded on the truth
+  record (`compile_settings`), so the evidence says how the runtime was
+  reproduced, not only that it was. Acceptance bars:
+  `tests/test_ingest_compile.py::test_a_bare_solc_name_and_an_empty_request_pick_the_same_binary`
+  and
+  `tests/test_deployment_equivalence.py::test_the_recompile_uses_the_project_s_own_compile_settings`.
 - **Failure-directed planning** lives in `blackheart/discovery/planner.py` and is
   driven by `blackheart solve` and `pipeline --source --plan`. A bounded-exhaustive
   certifier enumerates every operation, actor and value at every step, which is

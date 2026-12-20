@@ -284,3 +284,87 @@ def test_a_source_that_does_not_match_the_runtime_is_not_bound():
     assert payload["source_bound"] is False
     assert payload["equivalence"]["status"] == "BYTECODE_MISMATCH"
     assert validate_deployment_truth(payload)[0] is False
+
+
+# --------------------------------------------------------------------------- #
+# One compile, one compiler, one set of settings.
+# --------------------------------------------------------------------------- #
+OPTIMISED = """
+pragma solidity ^0.8.0;
+contract Optimised {
+    function twice(uint256 x) external pure returns (uint256) { return x * 2; }
+    function four(uint256 x) external pure returns (uint256) { return x * 4; }
+}
+"""
+
+
+@pytest.mark.skipif(not _solc_present(), reason="no solc on this host")
+def test_the_recompile_uses_the_project_s_own_compile_settings(tmp_path):
+    """A project that enables the optimizer must reproduce its own deployment.
+
+    The runtime here is what that project's settings produce. A recompile with
+    solc's defaults produces different bytecode, so a bind that ignores the
+    declared settings reports ``MISMATCH`` on a source that is *identical* --
+    the exact artefact that made the deployment tests fail on a host whose
+    Foundry defaults differ from solc's.
+    """
+    from blackheart.ingest.solc import compile_sources
+    from blackheart.ingest.truth import truth_from_local_source
+
+    (tmp_path / "foundry.toml").write_text(
+        "[profile.default]\noptimizer = true\noptimizer_runs = 200\n",
+        encoding="utf-8")
+    source = tmp_path / "Optimised.sol"
+    source.write_text(OPTIMISED, encoding="utf-8")
+
+    outcome = compile_sources({"Optimised.sol": OPTIMISED}, optimizer=True,
+                              optimizer_runs=200)
+    assert outcome.status == "OK", outcome.reason
+    runtime = bytes.fromhex(
+        next(iter(outcome.artifacts.values())).runtime_bytecode.removeprefix("0x"))
+
+    files = {"Optimised.sol": OPTIMISED}
+    bound = truth_from_local_source(ADDRESS, 1, files, runtime,
+                                    project_root=tmp_path)
+    payload = bound.to_dict()
+    assert payload["compile_settings"]["optimizer"] is True
+    assert payload["source_bound"] is True, payload["runtime_binding"]
+    assert payload["runtime_binding"]["status"] in ("EXACT", "METADATA_ONLY")
+
+    # The same bind without the project root keeps solc's defaults, so the
+    # evidence says "different bytecode" -- which is why the settings travel.
+    unset = truth_from_local_source(ADDRESS, 1, files, runtime).to_dict()
+    assert unset["source_bound"] is False
+    assert unset["runtime_binding"]["status"] == "MISMATCH"
+
+
+@pytest.mark.skipif(not _solc_present(), reason="no solc on this host")
+def test_the_source_pipeline_binds_with_the_tree_s_compile_settings(tmp_path):
+    """The wiring: the pipeline hands the tree's own settings to the bind.
+
+    The unit above proves the bind honours settings it is given. This proves the
+    pipeline *gives* them -- a source run against a named address recompiles the
+    tree the way the tree says to compile, so a Foundry project that enables the
+    optimizer binds instead of reporting a spurious ``STALE_SOURCE``.
+    """
+    from blackheart.ingest.solc import compile_sources
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    (tmp_path / "foundry.toml").write_text(
+        "[profile.default]\noptimizer = true\noptimizer_runs = 200\n",
+        encoding="utf-8")
+    (tmp_path / "Optimised.sol").write_text(OPTIMISED, encoding="utf-8")
+    outcome = compile_sources({"Optimised.sol": OPTIMISED}, optimizer=True,
+                              optimizer_runs=200)
+    assert outcome.status == "OK", outcome.reason
+    runtime = bytes.fromhex(
+        next(iter(outcome.artifacts.values())).runtime_bytecode.removeprefix("0x"))
+
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(tmp_path / "Optimised.sol"), contract_name="Optimised",
+        max_depth=2, address=ADDRESS, chain_id=1, runtime_code=runtime,
+        write_finding=False, evidence_root=str(tmp_path / "ev")))
+    truth = result.deployment
+    assert truth["source_bound"] is True, truth.get("runtime_binding")
+    assert truth["compile_settings"]["optimizer"] is True
+    assert truth["runtime_binding"]["status"] in ("EXACT", "METADATA_ONLY")

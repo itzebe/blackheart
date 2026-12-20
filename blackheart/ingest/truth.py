@@ -74,6 +74,9 @@ class DeploymentTruth:
     #: Where the source came from: "sourcify" (an explorer-verified bundle) or
     #: "local-source" (the operator's tree, proven against the runtime).
     source_origin: str = ""
+    #: The compiler settings the recompile used, so the evidence says how the
+    #: runtime was reproduced rather than only that it was.
+    compile_settings: dict = field(default_factory=dict)
 
     @property
     def has_verified_source(self) -> bool:
@@ -104,6 +107,7 @@ class DeploymentTruth:
             "equivalent": self.equivalent,
             "has_verified_source": self.has_verified_source,
             "source_origin": self.source_origin,
+            "compile_settings": dict(self.compile_settings),
             "limitations": list(self.limitations),
             "note": "verified source is not a semantic equivalence proof",
         }
@@ -456,6 +460,8 @@ def truth_from_local_source(
     recompile: Any = None,
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
+    project_root: Any = None,
+    compile_settings: Optional[dict] = None,
 ) -> DeploymentTruth:
     """Bind an operator's local tree to a runtime the caller already holds.
 
@@ -465,6 +471,14 @@ def truth_from_local_source(
     bind`` the default path from a source witness, so a source run against a
     named address carries a real runtime binding instead of silently omitting
     one. Read-only; no transaction path exists here.
+
+    ``project_root`` is the tree the runtime was built from, and its declared
+    compiler settings are applied to the recompile (``optimizer``, runs,
+    ``via_ir``, evm version, metadata hash). Without them a Foundry project that
+    enables the optimizer -- or pins an EVM version -- never reproduces its own
+    deployment, and the honest ``MISMATCH`` it reports is an artefact of the
+    settings, not of the source. ``compile_settings`` overrides the discovery
+    for a caller that already knows them.
     """
     if not runtime:
         deployed = DeployedContract(
@@ -486,8 +500,20 @@ def truth_from_local_source(
             remappings=remappings).to_dict()
         equivalence = None
     else:
+        settings = dict(compile_settings or {})
+        if not settings and project_root is not None:
+            from .solc import discover_compile_settings
+
+            settings = dict(discover_compile_settings(project_root))
         binding, equivalence = _binding_and_equivalence(
-            files, runtime, include_paths=include_paths, remappings=remappings)
+            files, runtime, include_paths=include_paths, remappings=remappings,
+            compile_settings=settings or None,
+            project_root=project_root if project_root is not None else None)
+        truth = truth_for_deployment(
+            deployed, attestation=att, runtime_binding=binding,
+            equivalence=equivalence, source_origin="local-source")
+        truth.compile_settings = settings
+        return truth
     return truth_for_deployment(
         deployed, attestation=att, runtime_binding=binding,
         equivalence=equivalence, source_origin="local-source")

@@ -1049,7 +1049,8 @@ def _source_deployment_truth(config: "PipelineConfig",
     truth = truth_from_local_source(
         config.address, config.chain_id, files, runtime or b"",
         block=config.block, recompile=config.recompile,
-        include_paths=config.include_paths, remappings=config.remappings)
+        include_paths=config.include_paths, remappings=config.remappings,
+        project_root=_project_root(config.source_path, config.project_root))
     return truth.to_dict()
 
 
