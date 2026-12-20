@@ -333,3 +333,221 @@ def test_self_method_resolves_inside_its_own_impl(tmp_path):
     assert target is not None
     cert = certify(target, CertifyConfig(max_depth=3))
     assert not cert.violations
+
+
+MULTI_LIFETIME = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn close(ctx: Context<'_, '_, 'info, 'info, Close<'info>>) -> Result<()> {
+        Ok(())
+    }
+}
+#[derive(Accounts)]
+pub struct Close<'info> {
+    #[account(mut)]
+    pub vault: AccountInfo<'info>,
+    pub authority: Signer<'info>,
+}
+"""
+
+
+def test_a_context_with_leading_lifetimes_still_names_its_accounts_struct(tmp_path):
+    """``Context<'_, '_, 'info, 'info, T>`` used to match no struct at all.
+
+    Three of Squads V4's instructions take that shape; the model dropped them
+    while its coverage ledger read as complete.
+    """
+    from blackheart.ingest.rust import ingest_rust
+
+    path = tmp_path / "lib.rs"
+    path.write_text(MULTI_LIFETIME, encoding="utf-8")
+    report = ingest_rust(path)
+    fn = next(f for m in report.modules for f in m.functions if f.name == "close")
+    assert fn.accounts_struct == "Close"
+    target = build_solana_target(report)
+    assert target is not None
+    assert any("close" in name for name in target.declared_instructions)
+
+
+CROSS_MODULE = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn deposit(ctx: Context<Deposit>) -> Result<()> {
+        instructions::deposit::handler(ctx)
+    }
+    pub fn withdraw(ctx: Context<Withdraw>) -> Result<()> {
+        instructions::withdraw::handler(ctx)
+    }
+}
+pub mod instructions {
+    use super::*;
+    pub mod deposit {
+        use super::*;
+        pub fn handler(ctx: Context<Deposit>) -> Result<()> { Ok(()) }
+    }
+    pub mod withdraw {
+        use super::*;
+        pub fn handler(ctx: Context<Withdraw>) -> Result<()> { Ok(()) }
+    }
+}
+#[derive(Accounts)]
+pub struct Deposit<'info> {
+    #[account(mut, has_one = authority)]
+    pub vault: Account<'info, Vault>,
+    pub authority: Signer<'info>,
+}
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: AccountInfo<'info>,
+    pub authority: Signer<'info>,
+}
+"""
+
+
+def test_every_declared_instruction_is_modelled_across_modules(tmp_path):
+    """A struct in another module is not a reason to drop an instruction.
+
+    The old builder resolved only inside the function's own module, so a
+    ``lib.rs`` wrapper whose struct lived in ``instructions/`` vanished and the
+    remaining single instruction read as the whole program.
+    """
+    from blackheart.ingest.model_coverage import coverage_for_target
+
+    target = _target(tmp_path, CROSS_MODULE)
+    assert target is not None
+    declared = target.declared_instructions
+    assert any(name.endswith(".deposit") for name in declared)
+    assert any(name.endswith(".withdraw") for name in declared)
+    coverage = coverage_for_target(target)
+    assert coverage.complete
+    assert coverage.summary["modelled_functions"] == len(declared)
+
+
+UNRESOLVED = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Missing>) -> Result<()> { Ok(()) }
+    pub fn deposit(ctx: Context<Deposit>) -> Result<()> { Ok(()) }
+}
+#[derive(Accounts)]
+pub struct Deposit<'info> {
+    #[account(mut)]
+    pub vault: AccountInfo<'info>,
+    pub authority: Signer<'info>,
+}
+"""
+
+
+def test_an_unresolved_accounts_struct_is_a_named_gap(tmp_path):
+    from blackheart.ingest.model_coverage import coverage_for_target
+
+    target = _target(tmp_path, UNRESOLVED)
+    assert target is not None
+    coverage = coverage_for_target(target)
+    assert not coverage.complete
+    reasons = " ".join(gap.get("reason", "") for gap in coverage.gaps)
+    assert "Missing" in reasons
+    assert "withdraw" in " ".join(gap.get("name", "") for gap in coverage.gaps)
+
+
+STRUCTS_IN_A_SEPARATE_FILE = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> { Ok(()) }
+}
+"""
+
+ACCOUNT_FILE = """
+use anchor_lang::prelude::*;
+
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut, has_one = authority)]
+    pub vault: Account<'info, Vault>,
+    pub authority: Signer<'info>,
+}
+"""
+
+
+def test_an_accounts_file_with_no_functions_is_not_dropped(tmp_path):
+    """Squads V3 keeps every ``#[derive(Accounts)]`` in ``account.rs``.
+
+    That file has no ``fn`` and no ``impl``, so the scanner used to skip it and
+    every instruction lost its validation: the model then reported the program
+    as having no model at all.
+    """
+    from blackheart.ingest.model_coverage import coverage_for_target
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text(STRUCTS_IN_A_SEPARATE_FILE, encoding="utf-8")
+    (src / "account.rs").write_text(ACCOUNT_FILE, encoding="utf-8")
+
+    target = build_solana_target(ingest_rust(src))
+    assert target is not None
+    assert target.declared_instructions
+    coverage = coverage_for_target(target)
+    assert coverage.complete
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not cert.violations, "a has_one-bound account must stay clean"
+
+
+LOWERCASE_SIGNER = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut, signer)]
+    pub vault: AccountInfo<'info>,
+}
+"""
+
+
+def test_a_lowercase_signer_constraint_binds_the_account(tmp_path):
+    """`#[account(mut, signer)]` is an authorization, not a bare write.
+
+    Squads V3's `MsAuth` marks the multisig PDA with the lowercase `signer`
+    constraint; reading only `Signer<'info>` reported every config instruction
+    as an unbound write.
+    """
+    target = _target(tmp_path, LOWERCASE_SIGNER)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not cert.violations
+
+
+METHOD_WITH_CONTEXT = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>) -> Result<()> { Ok(()) }
+}
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut, has_one = authority)]
+    pub vault: Account<'info, Vault>,
+    pub authority: Signer<'info>,
+}
+impl<'info> Withdraw<'info> {
+    fn validate(&self, ctx: &Context<Withdraw<'info>>) -> Result<()> { Ok(()) }
+}
+"""
+
+
+def test_a_method_taking_context_is_not_an_instruction(tmp_path):
+    """`fn validate(&self, ctx: &Context<T>)` is a helper, not an entry point.
+
+    Counting it added a phantom operation to the Squads Smart Account model and
+    a false authorization lead on it.
+    """
+    target = _target(tmp_path, METHOD_WITH_CONTEXT)
+    assert target is not None
+    assert [name.split(".")[-1] for name in target.declared_instructions] == ["withdraw"]

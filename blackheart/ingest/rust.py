@@ -212,7 +212,63 @@ _STORAGE = re.compile(r"pub\s+type\s+([A-Za-z_][A-Za-z0-9_]*)")
 _ATTR = re.compile(r"#\[([^\]]*)\]")
 _PROGRAM = re.compile(r"#\[program\]\s*(?:pub\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*")
 _DERIVE = re.compile(r"#\[derive\(([^)]*)\)\]")
-_CONTEXT = re.compile(r"\bContext\s*<\s*([A-Za-z_][A-Za-z0-9_]*)")
+
+
+_SELF_RECEIVER = re.compile(r"fn\s+\w+\s*\(\s*(?:&\s*(?:'\w+\s*)?)?(?:mut\s+)?self\b")
+
+
+def _has_self_receiver(signature: str) -> bool:
+    """A method is not a program instruction, whatever it takes.
+
+    `fn validate(&self, ctx: &Context<ExecuteTransaction>)` is a helper on the
+    accounts struct; treating it as an instruction added a phantom operation
+    to the model and a false authorization lead on Squads Smart Account.
+    """
+    return bool(_SELF_RECEIVER.match(signature))
+
+
+def _context_accounts(signature: str) -> str:
+    """The Accounts type in ``Context<...>``, tolerating lifetimes and nesting.
+
+    ``Context<'_, '_, 'info, 'info, ConfigTransactionExecute<'info>>`` matched
+    nothing under a ``Context<\\s*Ident`` regex, so those instructions were
+    invisible to the Anchor model while its coverage ledger read as complete.
+    """
+    match = re.search(r"\bContext\s*<", signature)
+    if not match:
+        return ""
+    start = match.end()
+    depth = 1
+    for index in range(start, len(signature)):
+        char = signature[index]
+        if char == "<":
+            depth += 1
+        elif char == ">":
+            depth -= 1
+            if depth == 0:
+                inner = signature[start:index]
+                args: list[str] = []
+                buffer: list[str] = []
+                nesting = 0
+                for ch in inner:
+                    if ch in "<([":
+                        nesting += 1
+                    elif ch in ">)]":
+                        nesting -= 1
+                    if ch == "," and nesting == 0:
+                        args.append("".join(buffer).strip())
+                        buffer = []
+                    else:
+                        buffer.append(ch)
+                args.append("".join(buffer).strip())
+                types = [arg for arg in args if arg and not arg.startswith("'")]
+                if not types:
+                    return ""
+                ident = re.match(r"[A-Za-z_][A-Za-z0-9_]*", types[-1])
+                return ident.group(0) if ident else ""
+    return ""
+
+
 _ACCOUNT_FIELD = re.compile(
     r"^(?:pub\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+?),?\s*$"
 )
@@ -345,11 +401,13 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
         return None
 
     src = strip_rust_noise(raw)
-    if "fn " not in src and "impl" not in src:
-        return None
-
     anchor = "#[program]" in src or "derive(Accounts)" in src or "anchor_lang" in src
     accounts = _parse_anchor_accounts(src) if anchor else ()
+    # A file can carry the program's account structs and nothing else (Squads V3
+    # keeps every `#[derive(Accounts)]` in `account.rs`, with no `fn`/`impl`), so
+    # dropping it here would hide the validation for every instruction.
+    if "fn " not in src and "impl" not in src and not accounts:
+        return None
 
     # Anchor marks its reachable surface two ways: a handler lives in the
     # `#[program]` module, and the real implementation takes `Context<T>`.
@@ -453,8 +511,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
             w = re.search(r"pallet::weight\s*\((.*)\)", attr)
             if w:
                 weight = w.group(1).strip()
-        ctx = _CONTEXT.search(signature)
-        accounts_struct = ctx.group(1) if ctx else ""
+        accounts_struct = "" if _has_self_receiver(signature) else _context_accounts(signature)
         in_program = any(start <= m.start() <= end for start, end in program_ranges)
         dispatchable = is_dispatchable_at(m.start(), attrs) or bool(
             anchor and (in_program or accounts_struct)
@@ -479,7 +536,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
 
     storage = tuple(_STORAGE.findall(src))
     uses = tuple(re.findall(r"\buse\s+([^;]+);", src))
-    if not functions and not storage:
+    if not functions and not storage and not accounts:
         return None
     return RustModule(
         name=module_name,

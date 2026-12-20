@@ -6103,12 +6103,16 @@ def cmd_model_gaps(args: argparse.Namespace) -> int:
         if report is not None:
             payload["dependencies"] = report.to_dict()
         print(json.dumps(payload, indent=2))
-        return 2 if detail.truncated else 0
+        return 2 if (detail.truncated or not profiled) else 0
     if report is not None:
         print(report.render())
     print(profile.verdict_line())
     print(f"profiled {len(profiled)} contract(s); functions modelled "
           f"{profile.functions_modelled}/{profile.functions_total}")
+    if detail.total_contracts == 0:
+        print("model-gaps reads Solidity and Vyper only; this tree carried no "
+              ".sol/.vy contract. For a Rust/Anchor or Go tree use "
+              "`blackheart ingest` or `blackheart hunt --source`.", file=sys.stderr)
     if detail.truncated:
         print(f"TRUNCATED: profiled {len(profiled)} of {detail.total_contracts} "
               f"contract(s); {len(detail.skipped_contracts)} were never read "
@@ -6128,6 +6132,8 @@ def cmd_model_gaps(args: argparse.Namespace) -> int:
         if gap.examples:
             print(f"        e.g. {gap.examples[0]}")
     if detail.truncated:
+        return 2
+    if not profiled:
         return 2
     if profile.functions_total and profile.functions_modelled == 0:
         return 2
