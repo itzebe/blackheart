@@ -37,7 +37,9 @@ from .model import (
     INTEGER_ONLY,
     INTEGER_VS_EXACT,
     NO_WITNESS,
+    PROVEN,
     UNMODELLED,
+    UNPROVEN,
     WITNESS,
     Assign,
     Branch,
@@ -55,7 +57,7 @@ __all__ = [
     "ALGORITHM", "BLOCKED", "EXACT", "Evaluator", "ExtractionGap", "Guard",
     "Helper", "INCOMPLETE", "INT", "INTEGER_ONLY", "INTEGER_VS_EXACT", "Assign",
     "Branch", "Iterate", "MathBinding", "MathInvariant", "MathModel", "MathParam", "MathResult",
-    "MathRevert", "MathWitness", "ModelError", "NO_WITNESS", "SourceModel",
+    "MathRevert", "MathWitness", "ModelError", "NO_WITNESS", "PROVEN", "SourceModel", "UNPROVEN",
     "UNMODELLED", "Unsupported", "WITNESS", "extract_function", "run_math",
     "with_invariants", "bind_math_source",
 ]

@@ -1,6 +1,6 @@
 # The capability ranking: what to fix first
 
-> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (BOUND at level 4, target 5), and 13 of 16 capabilities are below target.
+> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (BOUND at level 4, target 5), and 18 of 22 capabilities are below target.
 
 Priority is `blocked × distance`: the number of capabilities this one gates, times how far it still has to climb. A capability nothing depends on ranks low even when it is far from done, because closing it would not move the goal.
 
@@ -28,13 +28,19 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 | 7 | `independent-review` — An independent reviewer that is actually independent | 4 BOUND | 5 | 1 | 1 |
 | 8 | `poc-generation` — A Foundry PoC that runs without a human finishing it | 4 BOUND | 5 | 1 | 1 |
 | 9 | `program-intake` — Find a program and start work | 4 BOUND | 5 | 1 | 1 |
-| 10 | `autonomy` — One command to a determination | 4 BOUND | 5 | 0 | 0 |
-| 11 | `language-breadth` — Depth outside Solidity | 2 MODELLED | 3 | 0 | 0 |
-| 12 | `state-machine-search` — Search the model for a witness | 4 BOUND | 5 | 0 | 0 |
-| 13 | `web-depth` — Web application probing, scanning and finding records | 4 BOUND | 5 | 0 | 0 |
-| 14 | `evidence-triage` — Evidence, findings and the triage gate | 5 PAYABLE | 5 | 0 | 0 |
-| 15 | `numeric-model` — Numerics-defined invariants: the contract's own fixed-point maths against an exact rational reference | 4 BOUND | 4 | 0 | 0 |
-| 16 | `policy-gate` — Eligibility from the program's own policy | 5 PAYABLE | 5 | 0 | 0 |
+| 10 | `state-induction` — Induction, liveness and upgrade refinement over the reachable state set | 2 MODELLED | 4 | 0 | 0 |
+| 11 | `adversary-theorem` — State the negative as a bounded theorem, or refute it | 3 EXECUTED | 4 | 0 | 0 |
+| 12 | `autonomy` — One command to a determination | 4 BOUND | 5 | 0 | 0 |
+| 13 | `invariant-inference` — Infer the invariants a target already obeys instead of requiring them | 2 MODELLED | 3 | 0 | 0 |
+| 14 | `language-breadth` — Depth outside Solidity | 2 MODELLED | 3 | 0 | 0 |
+| 15 | `mechanism-design` — Is any deviation in the declared strategy space profitable? | 3 EXECUTED | 4 | 0 | 0 |
+| 16 | `proof-engine` — Prove the property over the declared domain, or refuse to | 3 EXECUTED | 4 | 0 | 0 |
+| 17 | `state-machine-search` — Search the model for a witness | 4 BOUND | 5 | 0 | 0 |
+| 18 | `web-depth` — Web application probing, scanning and finding records | 4 BOUND | 5 | 0 | 0 |
+| 19 | `evidence-triage` — Evidence, findings and the triage gate | 5 PAYABLE | 5 | 0 | 0 |
+| 20 | `numeric-model` — Numerics-defined invariants: the contract's own fixed-point maths against an exact rational reference | 4 BOUND | 4 | 0 | 0 |
+| 21 | `policy-gate` — Eligibility from the program's own policy | 5 PAYABLE | 5 | 0 | 0 |
+| 22 | `reproduction-artifact` — Proof-carrying reproduction: commands, input digests and environment | 4 BOUND | 4 | 0 | 0 |
 
 ### 1. `source-model` — Statement model over real third-party source
 
@@ -117,7 +123,23 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 - **Acceptance**: a discovered program reaches a determination without an operator typing its slug (`tests/test_recruit.py`, `tests/test_watch_discover.py`, `docs/RECRUIT.md`)
 - **Blocks**: `autonomy`
 
-### 10. `autonomy` — One command to a determination
+### 10. `state-induction` — Induction, liveness and upgrade refinement over the reachable state set
+
+- **Now**: level 2 (MODELLED), target 4 (BOUND).
+- **Evidence**: `assure induct` proves the guarded counter `INDUCTIVE` (4 states, closed, every one satisfies the cap) and reports the vulnerable counter `VIOLATED` at four increments; on the real `math-rounding` target it is `VIOLATED` at `round_trip(assets=1)`. `assure live` finds the lock with no unlock as a `DEAD END` and the unlockable twin `LIVE`. `assure refine` reports the guarded-to-vulnerable upgrade `BROKEN` with the sequence and the reverse `PRESERVED`.
+- **What is lacking**: concrete-state induction does not close a state space with unbounded values, so every value-bearing protocol is `UNKNOWN`.
+- **Next**: abstract the target's state (interval/octagon over the same declarative model) so induction closes on value-bearing protocols, not only finite-state ones.
+- **Acceptance**: a finite-state guarded twin is INDUCTIVE and its vulnerable twin is VIOLATED with the shortest sequence, a lock with no unlock is a DEAD END, an unclosed state space is UNKNOWN with its bound, and an upgrade that breaks an old invariant is BROKEN with the witness (`tests/test_state_proofs.py`, `docs/PROOF.md`)
+
+### 11. `adversary-theorem` — State the negative as a bounded theorem, or refute it
+
+- **Now**: level 3 (EXECUTED), target 4 (BOUND).
+- **Evidence**: `adversary prove` runs the profile's conditioned certifier and states the result with its model: on the ERC4626 vault, `NO ATTACK` at bound 2 (20 symbols, 420 sequences) and `ATTACK` at bound 3 with `deposit -> donate -> deposit`; the guarded twin is `NO ATTACK` at both. A truncated space, an unreproducible witness or an empty alphabet is `UNKNOWN` with the reason.
+- **What is lacking**: the theorem is bound- and alphabet-scoped, and it is not bound to a deployment or re-checked by an independent engine.
+- **Next**: carry the theorem on the finding record and have an independent engine re-run the same bound.
+- **Acceptance**: the theorem names its bound, alphabet, actor capability and model; the next bound refutes it with a reproducible sequence; a truncated or empty search is UNKNOWN, never NO ATTACK (`tests/test_adversary_theorem.py`, `docs/DELIVERY.md`)
+
+### 12. `autonomy` — One command to a determination
 
 - **Now**: level 4 (BOUND), target 5 (PAYABLE).
 - **Evidence**: `mission`, `driver` and `autonomy` reach a determination under one authorization; a source-only witness is `POTENTIALLY PAYABLE`, never `PAYABLE`.
@@ -125,7 +147,15 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 - **Next**: nothing to build here until the rows above move: the remaining human inputs are the control and the reviewer credential.
 - **Acceptance**: a determination reached with no human step beyond authorization (`tests/test_mission.py`, `tests/test_driver.py`, `tests/test_autonomy.py`, `docs/AUTONOMY.md`)
 
-### 11. `language-breadth` — Depth outside Solidity
+### 13. `invariant-inference` — Infer the invariants a target already obeys instead of requiring them
+
+- **Now**: level 2 (MODELLED), target 3 (EXECUTED).
+- **Evidence**: `assure infer` generates 17 candidates from the ERC4626 vault's state shape, keeps 12 (including `conservation:balances==total_shares`) and falsifies 5 with the sequence that did it (`deposit -> donate`); on the rounding target it keeps all 5 non-negativity candidates. A survivor is consistent with the explored states, not proved.
+- **What is lacking**: the template set is the ceiling, and a survivor is not handed to the certifier automatically.
+- **Next**: feed every survivor to `assure induct` and report the proved subset, so an inferred invariant becomes evidence rather than a candidate.
+- **Acceptance**: a candidate a reachable state falsifies is dropped with the sequence that falsified it, a survivor is kept, and the result says the template set is the ceiling (`tests/test_state_proofs.py`, `docs/PROOF.md`)
+
+### 14. `language-breadth` — Depth outside Solidity
 
 - **Now**: level 2 (MODELLED), target 3 (EXECUTED).
 - **Evidence**: 24 code languages scanned by a fail-closed rule pack, 11 derive a model, 2 are replay-only and 11 are leads-only; every tier is read from one registry. The Go pack gained four deserialization/verification rules, each with a guarded twin: an unbounded VarInt handed to `make` (a remote panic/OOM), a layout chosen by input length with no type tag, a discarded deserialize error, and a discarded signature/proof verify. The Go scanner now recovers a body after an `interface{}`/`struct{}` return type instead of reading the empty type as the body.
@@ -133,7 +163,23 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 - **Next**: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
 - **Acceptance**: a non-Solidity target reaches `REPRODUCED` on its own source (`tests/test_languages.py`, `docs/LANGUAGES.md`)
 
-### 12. `state-machine-search` — Search the model for a witness
+### 15. `mechanism-design` — Is any deviation in the declared strategy space profitable?
+
+- **Now**: level 3 (EXECUTED), target 4 (BOUND).
+- **Evidence**: `financial incentives` prices every declared deviation through the market sandbox: a sandwich space is `PROFITABLE DEVIATION` with the size and net named, a lone swap is `NO PROFITABLE DEVIATION` (the fee is a real cost), an unpriced asset is `INCOMPLETE`, and a space above the limit is refused rather than sampled.
+- **What is lacking**: the strategy space is the operator's declaration; a mechanism that pays an undeclared strategy is invisible to it.
+- **Next**: derive the space from the venue model's own parameters instead of an operator list.
+- **Acceptance**: a profitable declared deviation is named with its net, an unprofitable space says the space is the assumption, an unpriced scenario is INCOMPLETE, and an oversized space is refused (`tests/test_incentives.py`, `docs/DELIVERY.md`)
+
+### 16. `proof-engine` — Prove the property over the declared domain, or refuse to
+
+- **Now**: level 3 (EXECUTED), target 4 (BOUND).
+- **Evidence**: `math --prove` proves a finite declared domain by exhaustive coverage (the guarded rounding twin: `PROVEN`, asserted on 12 of 12 inputs) and a declared range by a sound interval proof (`bound:z:1001` over [0,1000]x[1,1000] closes; `bound:z:1000` is `UNPROVEN` with the interval printed, never a negative); the floor twin is refuted at (1,2). `spec audit` calls `z <= z` `VACUOUS`, a constants-only statement `UNFRAMED`, and a statement no mutation breaks `MUTATION_BLIND`. `proof lean` emits a theorem with `sorry` and reports `UNAVAILABLE` when no Lean binary resolves, `OPEN_GOALS` when the emitted file still leans on `sorry`, and `PROVEN` only on a clean compile.
+- **What is lacking**: the interval domain cannot close non-linear fixed-point invariants over a range, and no proof is bound to a deployment or re-checked by a distinct engine.
+- **Next**: bind a `PROVEN` result to a `deployment bind` record and re-check the obligation with a distinct engine (`lean` when installed), so the proof becomes BOUND instead of a model-level claim.
+- **Acceptance**: a finite declared domain is PROVEN by exhaustive coverage, a range is PROVEN only when the interval closes and UNPROVEN with the open goal otherwise, the vulnerable twin is refuted at the differential's witness, a vacuous or mutation-blind statement is refused, and Lean is emitted and checked only when present (`tests/test_abstract.py`, `tests/test_mathref_prove.py`, `tests/test_statement_audit.py`, `tests/test_lean_emit.py`, `docs/PROOF.md`)
+
+### 17. `state-machine-search` — Search the model for a witness
 
 - **Now**: level 4 (BOUND), target 5 (PAYABLE).
 - **Evidence**: certifier 130/130 on the 130-pair differential corpus at depth 6; 17/17 modelled historical classes at depth 4; a stochastic negative is reported as not-found-within-budget. Two financial-model pairs added: `valuation-inconsistency` (one asset valued two ways) and `mechanism-feedback` (a liquidation that trades in the pool pricing the collateral) both break under the certifier at depth 3 and under random search, with the guarded twins clean and no market move in either.
@@ -141,7 +187,7 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 - **Next**: keep it bound to the model; do not raise the search budget to compensate for a model gap.
 - **Acceptance**: no witness is ever claimed outside the model's reach (`tests/test_assurance.py`, `tests/test_differential_escalation.py`, `docs/SELF_EVALUATION.md`)
 
-### 13. `web-depth` — Web application probing, scanning and finding records
+### 18. `web-depth` — Web application probing, scanning and finding records
 
 - **Now**: level 4 (BOUND), target 5 (PAYABLE).
 - **Evidence**: The bound rung (4) is measured on a vulnerable/guarded pair: `web-probe --reproduce --control URL` re-issues the *same* request through a second HTTP implementation (`http.client`, or `curl` in its own process), re-derives the signal from the new raw exchange (never from the probe's own boolean), and requires the control origin not to show it -- `REPRODUCED` when it does and the control does not, `CONTROL_ALSO_VULNERABLE` when both fire, `NOT_REPRODUCED`, `UNCONTROLLED` without a control, `BLOCKED` before any request when the gate refuses. The record carries the reproduction in its web service truth record and sets `execution_result=REPRODUCED`; `confirm()` is still refused, so a reproduction is not a confirmation. Two HTTP clients are one semantics family (`http-client`), so their agreement is never called independent: `--engine chromium` observes the *rendered DOM* (`browser-dom`), which is the distinct family, and a page whose payload the browser parses into an element is `VERIFIED` while an escaped page is `NOT_REPRODUCED` -- measured on the fixture pair. The executed rung is unchanged beneath it: eight read-only families plus three opted-in active probes (stored XSS, BOLA, GraphQL introspection) through the central gate, `web-scan` driving ten real tools, and 60 web rules across eight languages, each with a guarded twin. Every probe request is paced through the noise governor (`BLACKHEART_NOISE_PROFILE`), so a live probe cannot become a load test, and a web finding carries the same objective category as a contract finding, so a bounty outcome on a web asset teaches `learn bounty` the same way a contract outcome does.
@@ -149,26 +195,33 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 - **Next**: carry one reproduced web lead to `bounty gate` under a real program whose policy covers the asset, and drive the six remaining tools so a `web-scan` lead enters the same reproduction path as a probe lead.
 - **Acceptance**: a web lead is reproduced through a second implementation against a control that stays clean, the record carries the reproduction, and a browser run is the only path recorded as a distinct family (`tests/test_web_probe.py`, `tests/test_web_active.py`, `tests/test_web_record.py`, `tests/test_web_scan.py`, `tests/test_web_repro.py`, `docs/WEB.md`)
 
-### 14. `evidence-triage` — Evidence, findings and the triage gate
+### 19. `evidence-triage` — Evidence, findings and the triage gate
 
 - **Now**: level 5 (PAYABLE), target 5 (PAYABLE).
 - **Evidence**: findings repository, SARIF 2.1.0 round-trip with a re-applied confirmation gate, content-addressed baseline, and a triage gate that refuses `STRONGLY_SUPPORTED` as a finding.
 - **Next**: nothing; keep the gate in front of every report path.
 - **Acceptance**: no report renders a `STRONGLY_SUPPORTED` record as a finding (`tests/test_findings.py`, `tests/test_sarif.py`, `tests/test_acceptance.py`, `docs/SARIF.md`)
 
-### 15. `numeric-model` — Numerics-defined invariants: the contract's own fixed-point maths against an exact rational reference
+### 20. `numeric-model` — Numerics-defined invariants: the contract's own fixed-point maths against an exact rational reference
 
 - **Now**: level 4 (BOUND), target 4 (BOUND).
 - **Evidence**: `blackheart math` executes a function's arithmetic twice -- Solidity integers and `fractions.Fraction` -- and reports the smallest input where the integer run breaks a declared property the exact run holds. Measured on two fixture pairs: `math-iteration` (a Newton square root stopped after four steps) returns 67 at a=1000, whose square exceeds the input (`algorithm` attribution); `math-rounding` (a vault that rounds up on both sides) returns 2 for a 1-wei deposit (`integer-vs-exact`, exact 1). Both guarded twins are `NO_WITNESS` and both now *assert* their property on every checked input (`asserted == checked`): the guarded iteration twin used to name a variable its model never bound, so its invariants were never evaluated -- a vacuous `NO_WITNESS` -- and an unevaluable property is `UNMODELLED` now, not a negative. Derived from real third-party source, the whole Uniswap V3 maths library models: `TickMath.getSqrtRatioAtTick` (twenty single-statement `if`s over a Yul-adjacent body, `MAX_TICK = -MIN_TICK` resolved over another constant) holds `MIN_SQRT_RATIO <= result <= MAX_SQRT_RATIO` on 8 of 8 inputs including tick 887272, `FullMath.mulDivRoundingUp` is `integer-vs-exact` on 436 of 436 inputs (76 reverts, max error 1/2) so the ceiling is checked against the exact quotient, `LiquidityMath.addDelta` is exact on 10 of 10, and `SqrtPriceMath.getAmount0Delta`/`getAmount1Delta` model (a `(a, b) = (b, a)` swap and the `roundUp` ternary). A Yul `for` is a bounded `Iterate` (cap printed), a Yul `if`/`switch` is a `Branch`, and `mstore`/`mload` on a constant offset is a memory slot; `sstore`/`sload`/`call` stay named gaps. A witness is BOUND to a deployment: `math source --deployment RECORD` claims the runtime only when the record proves the source is the deployed code -- measured on a local anvil deployment (chain 31337, block 1, code sha256 recorded, `source_origin=local-source`), where `divUp(1, 2)` returns 0 against an exact 1/2 and the guarded twin is clean; a record for another component is `UNBOUND` with its reason. Honest limits: the exact reference covers `+ - * / ** %` and comparisons, so bitwise and shift operations are `UNSUPPORTED` and such a function is asserted on the integer side against an independent formula (`integer-only`, never 'matched exact'); a data-dependent loop has no exact counterpart beyond 16 steps; a Yul `sstore`/`sload`/`call` is a named gap; and the model is unsigned, so a signed local (`TickMath.getTickAtSqrtRatio`'s `log_2`) makes the run revert where the value goes negative and a signed parameter is swept over the non-negative grid only -- both printed as `domain:`.
 - **Next**: model signed arithmetic (two's-complement wrapping) so `getTickAtSqrtRatio` certifies instead of reverting, and read Yul `sstore`/`sload` as a storage slot map.
 - **Acceptance**: a vulnerable fixture breaks and its guarded twin is clean under both the state machine and the exact-rational differential, a real third-party fixed-point library (including its inline assembly and its single-statement conditionals) is modelled and its documented bound is asserted, an unreadable construct is an `UNMODELLED` gap with `file:line`, and a witness is BOUND to a deployment only through a record that proves the source is the deployed runtime (`tests/test_mathref.py`, `tests/test_mathref_binding.py`, `docs/MATH.md`, `tests/fixtures/math/AssemblyRounding.sol`, `tests/fixtures/math/MulDivBranch.sol`, `tests/fixtures/math/DeployedRounding.sol`, `tests/fixtures/math/DeployedRoundingGuarded.sol`)
 
-### 16. `policy-gate` — Eligibility from the program's own policy
+### 21. `policy-gate` — Eligibility from the program's own policy
 
 - **Now**: level 5 (PAYABLE), target 5 (PAYABLE).
 - **Evidence**: Gates A-D, six dispositions, the program's known-issue corpus mandatory before `POTENTIALLY PAYABLE`, and a duplicate check that must have searched; no score is read.
 - **Next**: nothing; keep it fail-closed.
 - **Acceptance**: a candidate without a verified policy snapshot stays `F_NOT_ASSESSED` (`tests/test_bounty_gate.py`, `tests/test_policy_temporal.py`, `docs/BOUNTY.md`)
+
+### 22. `reproduction-artifact` — Proof-carrying reproduction: commands, input digests and environment
+
+- **Now**: level 4 (BOUND), target 4 (BOUND).
+- **Evidence**: `repro write` records the argv (no shell), the SHA-256 of every input and the environment; `repro verify` reports `REPRODUCED` when nothing changed, `MISMATCH` naming a changed input, environment, exit code or expected line, and `UNAVAILABLE` when a tool is absent. Measured in `tests/test_repro_artifact.py` and on a recorded artifact end to end.
+- **Next**: emit the artifact from `pipeline --poc` automatically so every reproduction ships one.
+- **Acceptance**: a clean artifact reproduces, every kind of change is a MISMATCH that names it, a missing tool is UNAVAILABLE, and the artifact round-trips through JSON with its environment hash (`tests/test_repro_artifact.py`, `docs/DELIVERY.md`)
 
 ## What it takes, in order
 
@@ -181,8 +234,13 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 7. `independent-review` to level 5: bind the confirmed review to a **payable** determination: a real target's witness, its deployment truth and the program's policy, with the same reviewer answering CONFIRM on the control run. The reviewer half is measured; the deployment half is an external input.
 8. `poc-generation` to level 5: infer constructor arguments and helper deployments from the deployment manifest, and return INCOMPLETE (never invent) when a required argument cannot be derived.
 9. `program-intake` to level 5: join `watch discover` to `recruit plan` so a newly listed program is assessed without an operator step, and keep submission manual.
-10. `autonomy` to level 5: nothing to build here until the rows above move: the remaining human inputs are the control and the reviewer credential.
-11. `language-breadth` to level 3: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
-12. `state-machine-search` to level 5: keep it bound to the model; do not raise the search budget to compensate for a model gap.
-13. `web-depth` to level 5: carry one reproduced web lead to `bounty gate` under a real program whose policy covers the asset, and drive the six remaining tools so a `web-scan` lead enters the same reproduction path as a probe lead.
+10. `state-induction` to level 4: abstract the target's state (interval/octagon over the same declarative model) so induction closes on value-bearing protocols, not only finite-state ones.
+11. `adversary-theorem` to level 4: carry the theorem on the finding record and have an independent engine re-run the same bound.
+12. `autonomy` to level 5: nothing to build here until the rows above move: the remaining human inputs are the control and the reviewer credential.
+13. `invariant-inference` to level 3: feed every survivor to `assure induct` and report the proved subset, so an inferred invariant becomes evidence rather than a candidate.
+14. `language-breadth` to level 3: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
+15. `mechanism-design` to level 4: derive the space from the venue model's own parameters instead of an operator list.
+16. `proof-engine` to level 4: bind a `PROVEN` result to a `deployment bind` record and re-check the obligation with a distinct engine (`lean` when installed), so the proof becomes BOUND instead of a model-level claim.
+17. `state-machine-search` to level 5: keep it bound to the model; do not raise the search budget to compensate for a model gap.
+18. `web-depth` to level 5: carry one reproduced web lead to `bounty gate` under a real program whose policy covers the asset, and drive the six remaining tools so a `web-scan` lead enters the same reproduction path as a probe lead.
 
