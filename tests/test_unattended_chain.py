@@ -31,6 +31,25 @@ def test_auto_merge_is_gated_by_checks_not_by_a_decision():
     assert "pull_request" in text
 
 
+def test_the_merge_gate_is_idempotent_under_a_duplicate_trigger():
+    """One pull request, one merge -- and no red run on a merge that succeeded.
+
+    Opening a PR and labelling it fire two ``pull_request`` events, so two runs
+    waited for the same ``ci`` and then raced to merge. The loser exited 1 with
+    "Merge already in progress", which reports a failure for a change that did
+    merge. The gate is now serialised per pull request and treats an already
+    merged state -- before or after the merge call -- as success.
+    """
+    text = _workflow("auto-merge.yml")
+    assert "concurrency:" in text
+    assert "group: auto-merge-${{ github.event.pull_request.number }}" in text
+    assert "cancel-in-progress: false" in text
+    assert '--json state --jq .state' in text
+    assert '"$state" = "MERGED"' in text
+    # The merge call is guarded: a failure is re-checked, not reported blindly.
+    assert "if gh pr merge --squash" in text
+
+
 def test_auto_merge_refuses_a_finding_or_a_submission_package():
     text = _workflow("auto-merge.yml")
     for forbidden in ("research/private/", "MISSION\\.md", "submission",
