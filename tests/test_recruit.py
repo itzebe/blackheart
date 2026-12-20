@@ -28,7 +28,7 @@ from blackheart.recruit import (
     recruit_run,
     tree_digest,
 )
-from blackheart.recruit.assess import POLICY_UNVERIFIED
+from blackheart.recruit.assess import POLICY_UNVERIFIED, no_program_statement
 
 POLICY = """Acme Labs
 Rewards
@@ -394,3 +394,47 @@ def test_the_cli_exits_two_when_the_policy_is_missing(tmp_path, capsys):
     path = _programs_file(tmp_path)
     assert main(["recruit", "plan", "--file", str(path), "--slug", "nopolicy"]) == 2
     assert "BLOCKED_POLICY" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# A policy that says there is nothing to work
+# --------------------------------------------------------------------------- #
+
+def test_a_policy_that_states_there_is_no_program_is_blocked():
+    """Babylon's own policy says it has no bounty; the registry called it ACTIVE.
+
+    A gate that reads the payout table but not the sentence "we don't have an
+    official bug bounty program" sends an operator to clone a repository for a
+    program that cannot pay.
+    """
+    facts = PolicyFacts(
+        verified=True, url="https://acme.example/security", sha256="a" * 64,
+        text=POLICY,
+        no_program=True,
+        no_program_evidence="though we don't have an official bug bounty program, "
+                            "we generally offer rewards to security researchers",
+        scope=["Acme/Vault"])
+    decision = assess(_candidate(), facts)
+    assert decision.status == "BLOCKED_POLICY"
+    assert decision.permission == "NONE"
+    assert any("no active program" in reason for reason in decision.reasons)
+
+
+def test_a_policy_that_calls_its_code_legacy_is_blocked():
+    """Zircuit's core policy: the published repositories are not in production."""
+    facts = PolicyFacts(
+        verified=True, url="https://acme.example/security", sha256="a" * 64,
+        text=POLICY,
+        no_program=True,
+        no_program_evidence="this code is not used in production ... published for "
+                            "legacy purposes only",
+        scope=["Acme/Vault"])
+    decision = assess(_candidate(), facts)
+    assert decision.status == "BLOCKED_POLICY"
+    assert any("not used in production" in reason for reason in decision.reasons)
+
+
+def test_an_ordinary_policy_is_not_read_as_a_dead_program():
+    text = ("Rewards: Critical up to $100,000. Scope: all smart contracts in "
+            "the repository. Submit to security@acme.example.")
+    assert no_program_statement(text) == (False, "")

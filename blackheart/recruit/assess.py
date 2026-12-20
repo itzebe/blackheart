@@ -123,6 +123,8 @@ class PolicyFacts:
     sections: list[str] = field(default_factory=list)
     automation: str = ""
     automation_evidence: str = ""
+    no_program: bool = False
+    no_program_evidence: str = ""
     documents: list[dict] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -163,6 +165,34 @@ class PolicyFacts:
             # version was read.
             "policy_text_sha256": self.sha256,
         }
+
+
+#: A policy can say, in its own words, that there is nothing to work: the
+#: program is not running, or the published code is not the deployed code. Two
+#: pivots were spent on programs whose policy said exactly this while the
+#: registry still called them ACTIVE, so the gate reads the sentence.
+_NO_PROGRAM_PHRASES = (
+    "don't have an official bug bounty program",
+    "do not have an official bug bounty program",
+    "no active bug bounty program",
+    "not an active bug bounty",
+    "not used in production",
+    "legacy purposes only",
+    "published for legacy",
+    "bounty program is not currently active",
+    "program is currently paused",
+)
+
+
+def no_program_statement(text: str) -> tuple[bool, str]:
+    """True when the policy states the program (or the code) is not live."""
+    lowered = " ".join((text or "").lower().split())
+    for phrase in _NO_PROGRAM_PHRASES:
+        index = lowered.find(phrase)
+        if index >= 0:
+            start = max(0, index - 90)
+            return True, " ".join(lowered[start:index + len(phrase) + 90].split())
+    return False, ""
 
 
 def _normalize(text: str, *, program: str, url: str, retrieved_at: str) -> Any:
@@ -231,6 +261,7 @@ def verify_policy(candidate: Any, *, read: Optional[Callable[..., Any]] = None,
     facts.sections = list(policy.sections)
     scope, evidence = automation_restriction("\n".join(texts))
     facts.automation, facts.automation_evidence = scope, evidence
+    facts.no_program, facts.no_program_evidence = no_program_statement("\n".join(texts))
     return facts
 
 
@@ -294,6 +325,12 @@ def assess(candidate: Any, facts: PolicyFacts) -> RecruitDecision:
         decision.reasons.append(
             f"program status is {candidate.program_status}; a closed, staged or "
             "unverified program is not worked")
+        return decision
+    if facts.no_program:
+        decision.status = "BLOCKED_POLICY"
+        decision.reasons.append(
+            "the policy states there is no active program to work: "
+            f"{facts.no_program_evidence}")
         return decision
     if facts.automation in ("SOURCE", "UNSPECIFIED"):
         decision.status = "BLOCKED_AUTOMATION"
