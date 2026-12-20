@@ -172,6 +172,16 @@ def _check(inv: MathInvariant, int_env: dict[str, Any],
             int_holds = Fraction(int_value) >= Fraction(exact_value)
         else:
             int_holds = Fraction(int_value) <= Fraction(exact_value)
+        if inv.other:
+            # The code's own expression, evaluated exactly, against the independent
+            # reference: a bias written into the formula is an algorithm defect,
+            # not an integer-vs-exact divergence, and the attribution says which.
+            exact_self = safe(exact_eval, exact_env, inv.expr)
+            if exact_self is not None:
+                exact_holds = (Fraction(exact_self) >= Fraction(exact_value)
+                               if inv.direction == "up"
+                               else Fraction(exact_self) <= Fraction(exact_value))
+                return int_holds, exact_holds, detail
         return int_holds, True, detail
     if inv.kind in ("no-gain", "bound"):
         detail = f"{inv.expr} <= {inv.other}"

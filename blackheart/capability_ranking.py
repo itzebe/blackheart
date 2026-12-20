@@ -855,12 +855,33 @@ RANKING: tuple[CapabilityRank, ...] = (
         "unsigned, so a signed local (`TickMath.getTickAtSqrtRatio`'s `log_2`) "
         "makes the run revert where the value goes negative and a signed "
         "parameter is swept over the non-negative grid only -- both printed as "
-        "`domain:`.",
+        "`domain:`. In the pipeline: `pipeline --source --math` runs the "
+        "differential as a stage, so the class reaches the verdict instead of "
+        "living in a side command. The invariant is derived from the ERC-4626 "
+        "rounding table (conversions down, charges up) and the reference is the "
+        "plain ratio, because the code's own expression *is* the rounding: "
+        "`(a*s + t - 1) / t` is exact on both sides, so a bias inside the formula "
+        "is only visible against `a*s / t`. Measured on "
+        "`tests/fixtures/math_rounding` (one method different): the rounding-up "
+        "vault is `CERTIFIED_LEAD` (`math:converttoshares-rounds-down`, 8 "
+        "witnesses, first at `assets=1, totalSupply=1, totalAssets=2` -> `1` "
+        "against exact `1/2`, `algorithm` attribution) and the guarded twin is "
+        "`NO_WITNESS` over 371 inputs and `NO_VIOLATION`. A state read is swept, "
+        "not assumed: `totalSupply` and `totalAssets()` over a token balance join "
+        "the grid (the provenance says `state swept as input`), which is what "
+        "lets a real vault's conversion model at all -- "
+        "`harnesses/erc4626/src/VulnerableVault.sol` sweeps 814 inputs across 2 "
+        "conversion-shaped functions, where the same extraction used to crash on "
+        "`totalAssets()` (a live `balanceOf` read, not an expression the model "
+        "can evaluate). The result expression is audited now: an unbound name in "
+        "the `return` used to pass extraction and raise inside `run_math`, a "
+        "crash read as a gap.",
         "",
         "model signed arithmetic (two's-complement wrapping) so "
         "`getTickAtSqrtRatio` certifies instead of reverting, and read Yul "
         "`sstore`/`sload` as a storage slot map.",
-        ("tests/test_mathref.py", "tests/test_mathref_binding.py", "docs/MATH.md",
+        ("tests/test_mathref.py", "tests/test_mathref_binding.py",
+         "tests/test_math_pipeline.py", "docs/MATH.md",
          "tests/fixtures/math/AssemblyRounding.sol",
          "tests/fixtures/math/MulDivBranch.sol",
          "tests/fixtures/math/DeployedRounding.sol",

@@ -127,6 +127,14 @@ class PipelineConfig:
     #: result. ``ingest`` reports them; the pipeline must not drop them, so a
     #: bounded negative is qualified by the leads the model did not certify.
     scan_leads: bool = True
+    #: Run the exact-rational differential over the tree's conversion-shaped
+    #: functions (``blackheart math``). The class it reaches is a numerics-defined
+    #: invariant -- a conversion that rounds in the wrong direction -- which no
+    #: search over operations can express. A witness is a lead, never a verdict.
+    math: bool = False
+    #: Inputs the differential sweeps per function (the grid is declared or
+    #: derived from the source; a larger grid is a wider sweep, not a proof).
+    math_budget: int = 4_000
     #: Provision the stack's verified toolchain before the run. ``provision`` plans
     #: it (and records the plan); ``install_tools`` also installs the missing ones
     #: through the pinned installers (a supply-chain action, so it is explicit).
@@ -315,6 +323,9 @@ class PipelineResult:
     financial: dict = field(default_factory=dict)
     #: Scanner leads (``CandidateFlag.as_dict()``) the model search did not certify.
     leads: list[dict] = field(default_factory=list)
+    #: The exact-rational differential (``blackheart math``) over the tree's
+    #: conversion-shaped functions: a numeric witness, or the bound it swept.
+    math: dict = field(default_factory=dict)
     #: The stack's provision plan when ``provision`` was set.
     provision: dict = field(default_factory=dict)
     #: The model-depth backlog when ``model_gaps`` was set.
@@ -425,6 +436,11 @@ class PipelineResult:
                 shown = ", ".join(rules[:5]) + ("..." if len(rules) > 5 else "")
                 line += (f" {len(self.leads)} scanner lead(s) remain uncertified by the "
                          f"model ({shown}); a bounded negative is not a clean target.")
+            math_witnesses = len((self.math or {}).get("witnesses") or ())
+            if math_witnesses:
+                line += (f" {math_witnesses} numeric witness(es) from the "
+                         "exact-rational differential remain uncertified by the "
+                         "state model.")
             return line
         if self.status == "BLOCKED":
             return "BLOCKED: " + "; ".join(self.reasons or ["the compatibility gate refused"])
@@ -510,6 +526,120 @@ def _record_poc_source(result: PipelineResult, candidate: Any,
         payload["sources"] = dict(candidate.sources)
         payload["run_command"] = "forge test --match-test " + candidate.test_name
     result.poc = payload
+
+
+def _apply_math_verdict(result: PipelineResult,
+                        config: PipelineConfig) -> PipelineResult:
+    """A numeric witness outranks a clean or model-gap verdict -- as a lead.
+
+    The differential reads the arithmetic directly, so it does not depend on the
+    state model the search could not complete. It never outranks ``BLOCKED`` (a
+    precondition the gate refused) and it never becomes a finding: a numeric
+    witness is a reproducible disagreement with the exact maths, not a priced
+    exploit.
+    """
+    witnesses = (result.math or {}).get("witnesses") or ()
+    if not witnesses or result.status not in ("NO_VIOLATION", "INCOMPLETE"):
+        return result
+    first = witnesses[0]
+    result.status = "CERTIFIED_LEAD"
+    result.invariant_id = f"math:{first.get('invariant', 'rounding')}"
+    result.reasons = [
+        (f"the exact-rational differential broke {first.get('invariant')} in "
+         f"{first.get('function')} at {first.get('file')}:{first.get('line')} "
+         f"with {first.get('params')} -> {first.get('integer')} against exact "
+         f"{first.get('exact')} ({first.get('authority')})"),
+        (f"{len(witnesses)} numeric witness(es); a numeric witness is a lead, not "
+         f"a reproduced exploit"),
+    ]
+    return result
+
+
+def _run_math_stage(result: PipelineResult, config: PipelineConfig) -> None:
+    """The exact-rational differential over each conversion-shaped function.
+
+    A conversion that rounds in the wrong direction is a defect of the
+    arithmetic, and the state machine cannot express it: the invariant is a
+    property of the numbers. The invariant is derived from the function's name
+    and shape (the ERC-4626 rounding table), the reference is the plain ratio,
+    and every witness names the input that breaks it. A witness is a lead -- the
+    integer result disagrees with the exact maths in the unsafe direction -- and
+    it never upgrades the run's verdict.
+    """
+    from .mathref import run_math
+    from .mathref.derive import (
+        ROUNDING_AUTHORITY, ROUNDING_BY_FUNCTION, derived_invariant,
+    )
+    from .mathref.source import extract_function
+
+    witnesses: list[dict] = []
+    swept: list[dict] = []
+    unmodelled: list[str] = []
+    root = Path(config.source_path).expanduser()
+    base = root.parent if root.is_file() else root
+    for name, text in _read_source_files(config.source_path).items():
+        if not name.endswith(".sol"):
+            continue
+        path = base / name
+        try:
+            from .ingest.solidity import scan_source
+
+            surfaces = scan_source(text, str(path))
+        except OSError:
+            continue
+        for surface in surfaces:
+            for function in surface.functions:
+                if function.name.lower() not in ROUNDING_BY_FUNCTION:
+                    continue
+                model = extract_function(str(path), function.name,
+                                         contract=surface.name)
+                if model.model is None:
+                    unmodelled.append(f"{path}:{function.line} {surface.name}."
+                                      f"{function.name}: {model.reason}")
+                    continue
+                invariant = derived_invariant(function.name, model.model)
+                if invariant is None:
+                    continue
+                outcome = run_math(model.model, budget=config.math_budget,
+                                   invariants=(invariant,))
+                swept.append({"function": f"{surface.name}.{function.name}",
+                              "line": function.line, "verdict": outcome.verdict,
+                              "checked": outcome.checked,
+                              "invariant": invariant.inv_id})
+                for witness in outcome.witnesses:
+                    witnesses.append({
+                        "rule": "math-rounding-direction",
+                        "file": str(path), "line": function.line,
+                        "function": f"{surface.name}.{function.name}",
+                        "invariant": witness.inv_id,
+                        "title": witness.title,
+                        "attribution": witness.attribution,
+                        "params": dict(witness.params),
+                        "integer": witness.int_value,
+                        "exact": str(witness.exact_value),
+                        "reference": invariant.other,
+                        "detail": witness.detail,
+                        "authority": ROUNDING_AUTHORITY,
+                    })
+    result.math = {"authority": ROUNDING_AUTHORITY, "witnesses": witnesses,
+                   "swept": swept, "unmodelled": unmodelled}
+    if witnesses:
+        status = "WITNESS"
+        summary = (f"{len(witnesses)} numeric witness(es) across "
+                   f"{len({w['function'] for w in witnesses})} function(s): the "
+                   "integer result breaks the declared rounding direction")
+    elif swept:
+        status = "NO_WITNESS"
+        summary = (f"{sum(s['checked'] for s in swept)} input(s) swept across "
+                   f"{len(swept)} conversion-shaped function(s); the derived "
+                   "rounding invariant held (a bounded sweep, not a proof)")
+    elif unmodelled:
+        status = "UNMODELLED"
+        summary = f"{len(unmodelled)} conversion-shaped function(s) could not be read"
+    else:
+        status = "SKIPPED"
+        summary = "no conversion-shaped function in the tree"
+    _stage(result, "math", status, summary, result.math)
 
 
 def _stage(result: PipelineResult, stage: str, status: str,
@@ -2652,7 +2782,8 @@ def _run_protocol_source_pipeline(
                 what = (first.get("statement") or first.get("callee_op")
                         or first.get("name") or "unknown")
                 reason = (f"model coverage incomplete: {len(gaps)} reachable item(s) "
-                          f"are outside the model; first at {where} "
+                          f"are outside the model (a named gap, not a clean "
+                          f"result); first at {where} "
                           f"({first.get('kind', 'gap')}: {what}). A clean search "
                           f"is not a clean target")
             else:
@@ -3034,6 +3165,11 @@ def _apply_model_config(target: Any, config: PipelineConfig) -> None:
 
 
 def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
+    """The source loop, with the numeric verdict applied to every return path."""
+    return _apply_math_verdict(_run_source_pipeline(config), config)
+
+
+def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     """Run the whole loop on local source, with no human-authored hypothesis.
 
     This is the source-only counterpart of :func:`run_pipeline`. It scans the
@@ -3112,6 +3248,9 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         except Exception:  # noqa: BLE001 -- a scanner failure is not a clean result
             result.leads = []
 
+    if config.math:
+        _run_math_stage(result, config)
+
     if config.model_gaps:
         # The model's own backlog: the statements it could not read, ranked by the
         # bug classes they blind. A gap is a lead about the model, never a finding.
@@ -3177,6 +3316,12 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     ast_reason = ""
     contracts = ()
     ast_units: list[tuple[str, dict]] = []
+    #: The whole tree as the lexer sees it. A compiler run is narrowed to one
+    #: entry file's import closure, so its contract list is *smaller* than the
+    #: tree; deciding which contracts to screen from it let one compiled target
+    #: stand in for the tree and reported a clean result over an unexamined
+    #: sibling.
+    scanned_contracts = _source_contracts(files)
     if config.ast_path:
         try:
             ast_units = _load_ast_units(config.ast_path)
@@ -3196,8 +3341,7 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     elif config.compiler_ast:
         from .ingest.solc import compile_sources
 
-        scanner_contracts = _source_contracts(files)
-        target_surface = _pick_contract(scanner_contracts, config.contract_name)
+        target_surface = _pick_contract(scanned_contracts, config.contract_name)
         entry = (target_surface.path,) if target_surface is not None else ()
         project_root = _project_root(config.source_path, config.project_root)
         compiled = compile_sources(
@@ -3220,15 +3364,19 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             ast_reason = (f"compiler AST unavailable ({compiled.status}): "
                           f"{compiled.reason}; using the lexer scanner")
     if not contracts:
-        contracts = _source_contracts(files)
+        contracts = scanned_contracts
     if config.protocol:
         return _run_protocol_source_pipeline(
             config, result, files, contracts, surface_source, ast_reason)
     if not config.contract_name:
-        production = _production_contracts(contracts)
+        # The sweep decides over the whole scanned tree, never over the possibly
+        # narrowed compile result: a compiler run covers one entry's closure, and
+        # a one-contract list made the tree look screened when it was not.
+        production = _production_contracts(scanned_contracts)
         if len({c.name for c in production}) > 1:
             return _run_source_sweep(
-                config, result, files, contracts, surface_source, ast_reason)
+                config, result, files, scanned_contracts, surface_source,
+                ast_reason)
     contract = _pick_contract(contracts, config.contract_name)
     if contract is None:
         result.status = "UNMODELLED"
@@ -3503,7 +3651,8 @@ def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                 what = (first.get("statement") or first.get("callee_op")
                         or first.get("name") or "unknown")
                 reason = (f"model coverage incomplete: {len(gaps)} reachable item(s) "
-                          f"are outside the model; first at {where} "
+                          f"are outside the model (a named gap, not a clean "
+                          f"result); first at {where} "
                           f"({first.get('kind', 'gap')}: {what}). A clean search "
                           f"is not a clean target")
             else:

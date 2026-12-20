@@ -721,9 +721,17 @@ def _assigned(steps: list) -> set[str]:
 _ENV_MEMBERS = {"msg", "block", "tx", "abi", "address", "type", "this", "super"}
 
 
-def _expressions(steps) -> list[str]:
+def _base_type(declaration: str) -> str:
+    """The bare type of a state declaration, or "" when it is not an integer scalar."""
+    text = (declaration or "").strip()
+    if not text or "=>" in text or "[" in text:
+        return ""
+    return text.replace("memory", " ").replace("storage", " ").split()[0]
+
+
+def _expressions(steps, extra: tuple[str, ...] = ()) -> list[str]:
     """Every expression a step evaluates, including the arms of a branch."""
-    out: list[str] = []
+    out: list[str] = list(extra)
     for step in steps:
         if isinstance(step, Assign):
             out.append(step.expr)
@@ -751,7 +759,8 @@ def _identifiers(node, out: set[str]) -> None:
             _identifiers(item, out)
 
 
-def _audit(steps, known: set[str], path: str, line: int) -> list[ExtractionGap]:
+def _audit(steps, known: set[str], path: str, line: int,
+           extra: tuple[str, ...] = ()) -> list[ExtractionGap]:
     """Fail closed on a name the model cannot bind.
 
     An unbound identifier used to surface as a ``ModelError`` from ``run_math``
@@ -761,7 +770,7 @@ def _audit(steps, known: set[str], path: str, line: int) -> list[ExtractionGap]:
     gaps: list[ExtractionGap] = []
     bound = set(known) | _assigned(steps) | _ENV_MEMBERS
     seen: set[str] = set()
-    for expr in _expressions(steps):
+    for expr in _expressions(steps, extra):
         try:
             tree = _parse(expr)
         except Exception:  # noqa: BLE001 - an unreadable expression is a gap
@@ -862,6 +871,36 @@ def _constants(text: str, extra: Optional[dict[str, int]] = None) -> dict[str, i
     return out
 
 
+def _state_read_functions(surface, function: str, known: set[str],
+                          constants: dict[str, int]) -> list[str]:
+    """Zero-argument functions whose value the model cannot compute.
+
+    ``totalAssets()`` returning ``asset.balanceOf(address(this))`` is a live state
+    read: its value is whatever the deployment holds, not an expression the model
+    can evaluate. It is swept as an input under its own name. A function the model
+    *can* inline (``ceilDiv(x, y)``) is left as a helper, so a declared rounding
+    stays a rounding instead of becoming an input nobody asserted.
+    """
+    out: list[str] = []
+    vocabulary = set(known) | set(constants) | _ENV_MEMBERS
+    for other in getattr(surface, "functions", ()) or ():
+        if other.name == function or other.params or other.declaration_only:
+            continue
+        body = _strip(other.body or "").strip()
+        match = re.fullmatch(r"\s*\{?\s*return\s+(?P<expr>[^;]+);\s*\}?\s*", body, re.S)
+        if not match:
+            continue
+        try:
+            names: set[str] = set()
+            _identifiers(_parse(match.group("expr")), names)
+        except Exception:  # noqa: BLE001 -- unreadable is exactly the case to sweep
+            out.append(other.name)
+            continue
+        if names - vocabulary:
+            out.append(other.name)
+    return out
+
+
 def _helpers(surface) -> dict[str, Helper]:
     """Same-contract helpers whose body is exactly one ``return <expr>``.
 
@@ -940,6 +979,15 @@ def extract_function(path: str, function: str, *, contract: str = "",
             sweep[name] = grid
     known = set(declared) | set(constants_table) | {
         decl.split()[-1] for decl in fn.returns if decl.split()}
+    # A zero-argument function the arithmetic model cannot inline is a live state
+    # read -- ``totalAssets()`` over a token balance is the common one. The caller
+    # cannot see its value, so it joins the sweep under its own name instead of
+    # resolving to a helper that raises at run time (a crash, not a verdict).
+    body = fn.body or ""
+    state_reads = _state_read_functions(chosen, function, known, constants_table)
+    for name in state_reads:
+        body = re.sub(rf"\b{re.escape(name)}\s*\(\s*\)", name, body)
+        known.add(name)
     signed_params = tuple(
         name for declaration, name in zip(
             fn.params, [d.replace("memory", " ").split()[-1] for d in fn.params])
@@ -947,7 +995,7 @@ def extract_function(path: str, function: str, *, contract: str = "",
                         declaration.replace("memory", " ").split()[0]))
     signed_locals = tuple(
         match.group("name") for match in _SIGNED_DECL_RE.finditer(fn.body or ""))
-    steps, result, gaps = _parse_body(fn.body or "", str(source), fn.line,
+    steps, result, gaps = _parse_body(body, str(source), fn.line,
                                       known=known, wrap=wrap)
     returned = [decl.split()[-1] for decl in fn.returns if decl.split()]
     if not result and not any(isinstance(s, Guard) and s.ret for s in steps):
@@ -965,8 +1013,27 @@ def extract_function(path: str, function: str, *, contract: str = "",
     seeds = [Assign(name, "0") for name in returned if name not in declared]
     if seeds:
         steps = seeds + steps
-    gaps.extend(_audit(steps, known | set(constants_table) | set(returned),
-                       str(source), fn.line))
+    # A state variable the body *reads* is a deployment input, not an unknown.
+    # The numeric defect usually lives in the ratio between it and the argument
+    # (``assets * totalSupply / totalAssets``), and assuming a value would invent
+    # one, so it joins the sweep and the result names it as derived state.
+    state_ints = {name: typ for name, typ in getattr(chosen, "state_types", ()) or ()
+                  if _base_type(typ) in _INT_TYPES}
+    state_inputs: list[str] = [name for name in state_reads
+                               if not sweep.get(name)]
+    for name in state_inputs:
+        sweep[name] = _default_grid(constants_table)
+    # The result is an expression too: a name the model cannot bind there used to
+    # pass extraction and raise at run time, which is a crash, not a verdict.
+    for gap in _audit(steps, known | set(constants_table) | set(returned),
+                      str(source), fn.line, extra=(result or "",)):
+        if gap.construct == "unbound-identifier" and gap.statement in state_ints:
+            name = gap.statement
+            state_inputs.append(name)
+            if not sweep.get(name):
+                sweep[name] = _default_grid(constants_table)
+            continue
+        gaps.append(gap)
     if gaps:
         return SourceModel(None, tuple(gaps), chosen.name, function,
                            reason=gaps[0].label(),
@@ -974,12 +1041,17 @@ def extract_function(path: str, function: str, *, contract: str = "",
                            signed_locals=signed_locals)
     model = MathModel(
         name=f"{chosen.name}.{function}",
-        params=tuple(MathParam(name, tuple(sweep[name])) for name in declared),
+        params=tuple(MathParam(name, tuple(sweep[name]))
+                     for name in tuple(declared) + tuple(state_inputs)),
         constants=constants_table,
         steps=tuple(steps), result=result, invariants=tuple(invariants),
-        helpers=_helpers(chosen),
+        helpers={name: helper for name, helper in _helpers(chosen).items()
+                 if name not in state_reads},
         provenance=(f"{path}:{fn.line} {chosen.name}.{function}"
-                    + (f"; derived grid for {', '.join(derived)}" if derived else "")),
+                    + (f"; derived grid for {', '.join(derived)}" if derived else "")
+                    + (f"; state swept as input: {', '.join(state_inputs)}"
+                       if state_inputs else "")),
         wrap=wrap)
-    return SourceModel(model, (), chosen.name, function, derived_params=derived,
+    return SourceModel(model, (), chosen.name, function,
+                       derived_params=tuple(derived) + tuple(state_inputs),
                        signed_params=signed_params, signed_locals=signed_locals)
