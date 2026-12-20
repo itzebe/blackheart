@@ -20,10 +20,14 @@ def _workflow(name: str) -> str:
 
 def test_auto_merge_is_gated_by_checks_not_by_a_decision():
     text = _workflow("auto-merge.yml")
-    # The label opts a change in; GitHub merges it only when the required checks
-    # pass, so "green" is the gate.
+    # The label opts a change in, and the workflow waits for the `ci` workflow on
+    # this head before merging. `gh pr merge --auto` is *not* enough: GitHub only
+    # waits for *required* checks, and a repository with none configured merges
+    # the moment auto-merge is armed -- which is how #428 merged mid-run.
     assert "automerge" in text
-    assert "gh pr merge --auto --squash" in text
+    assert "--workflow ci" in text
+    assert "gh pr merge --squash" in text
+    assert "gh pr merge --auto" not in text
     assert "pull_request" in text
 
 

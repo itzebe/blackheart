@@ -1,11 +1,15 @@
 name: auto-merge
 
 # The unattended chain ends here: a pull request that carries the ``automerge``
-# label is merged by GitHub only once the required checks pass, so "green" is the
-# gate and never an opinion. The label is refused for a change that carries a
-# finding, an evidence record or a submission package -- those decisions stay
-# human because the evidence and bounty gates exist so that they are never
-# automatic.
+# label is merged only once the ``ci`` workflow on its own head has concluded
+# successfully, so "green" is the gate and never an opinion. The label is refused
+# for a change that carries a finding, an evidence record or a submission package
+# -- those decisions stay human because the evidence and bounty gates exist so
+# that they are never automatic.
+#
+# The wait is done here rather than by GitHub's own auto-merge because that
+# mechanism only waits for *required* status checks, and a repository with none
+# configured merges the moment auto-merge is armed -- which is not a gate.
 
 on:
   pull_request:
@@ -48,7 +52,30 @@ jobs:
       github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
-      - name: Enable auto-merge (squash) -- GitHub merges only when checks pass
+      - name: Wait for the ci workflow on this head, then merge (squash)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh pr merge --auto --squash "${{ github.event.pull_request.html_url }}"
+        run: |
+          head="${{ github.event.pull_request.head.sha }}"
+          pr="${{ github.event.pull_request.html_url }}"
+          for _ in $(seq 1 90); do
+            line=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci \
+                     --commit "$head" --limit 20 \
+                     --json event,status,conclusion \
+                     --jq '[.[] | select(.event == "pull_request")][0]
+                           | "\(.status) \(.conclusion)"')
+            status="${line%% *}"
+            conclusion="${line##* }"
+            echo "ci on $head: $status $conclusion"
+            if [ "$status" = "completed" ]; then
+              if [ "$conclusion" = "success" ]; then
+                gh pr merge --squash "$pr"
+                exit 0
+              fi
+              echo "::error::the ci workflow concluded '$conclusion'; this change is not merged"
+              exit 1
+            fi
+            sleep 60
+          done
+          echo "::error::the ci workflow did not finish within 90 minutes; this change is not merged"
+          exit 1
