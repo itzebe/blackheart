@@ -30,7 +30,6 @@ from blackheart.mathref import (
     MathInvariant,
     MathModel,
     MathParam,
-    MathRevert,
     extract_function,
     run_math,
     with_invariants,

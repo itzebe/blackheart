@@ -9144,41 +9144,58 @@ def _normalise_library_calls(contract: ContractSurface,
     own = set(own_names) or {func.name for func in contract.functions}
     structs = _struct_index(contract, libraries)
 
+    # Compiled once per (library, helper), not once per function as well: the
+    # regexes and the overload count depend only on the library, so a contract
+    # with F functions and a library with H helpers did F*H compiles and F*H*H
+    # counts. A tree that resolves a real library through `lib/` made that take
+    # minutes.
+    prepared: list[tuple] = []
+    for lib, surface in libraries.items():
+        counts: dict[str, int] = {}
+        for helper in surface.functions:
+            if helper.declaration_only or helper.name in own:
+                continue
+            counts[helper.name] = counts.get(helper.name, 0) + 1
+        for helper in surface.functions:
+            if helper.declaration_only or helper.name in own:
+                continue
+            qualified = re.compile(
+                rf"(?<![A-Za-z0-9_$]){re.escape(lib)}\s*\.\s*"
+                rf"{re.escape(helper.name)}\s*\(")
+            # ``using Lib for T`` calls the helper by its bare name
+            # (``mul_(Exp({...}), d)``). When the helper is overloaded the
+            # merged body carries a signature suffix, so the bare call site must
+            # name the overload its arguments select -- otherwise the body is
+            # merged under a name nothing calls. A call the model cannot type is
+            # left alone and stays an honest gap.
+            bare = re.compile(
+                rf"(?<![A-Za-z0-9_$.]){re.escape(helper.name)}\s*\("
+            ) if counts.get(helper.name, 0) > 1 else None
+            prepared.append((surface, helper, qualified, bare))
+
     def rewrite(func) -> str:
         types = _call_site_types(contract, func, structs)
         body = func.body
-        for lib, surface in libraries.items():
-            for helper in surface.functions:
-                if helper.declaration_only or helper.name in own:
-                    continue
-                overloaded = sum(1 for f in surface.functions
-                                 if f.name == helper.name
-                                 and not f.declaration_only) > 1
-                qualified = re.compile(
-                    rf"(?<![A-Za-z0-9_$]){re.escape(lib)}\s*\.\s*"
-                    rf"{re.escape(helper.name)}\s*\(")
-                # ``using Lib for T`` calls the helper by its bare name
-                # (``mul_(Exp({...}), d)``). When the helper is overloaded the
-                # merged body carries a signature suffix, so the bare call site
-                # must name the overload its arguments select -- otherwise the
-                # body is merged under a name nothing calls. A call the model
-                # cannot type is left alone and stays an honest gap.
-                bare = re.compile(
-                    rf"(?<![A-Za-z0-9_$.]){re.escape(helper.name)}\s*\("
-                ) if overloaded else None
+        for surface, helper, qualified, bare in prepared:
+            # Both patterns require the helper's literal name, so a body that
+            # does not contain it cannot match. Without this the scan is
+            # O(body) per helper, which is quadratic once a tree merges a real
+            # library's hundreds of helpers into a contract.
+            if helper.name not in body:
+                continue
 
-                def decide(match, text, surface=surface, helper=helper):
-                    close = _match_paren(text, match.end() - 1)
-                    if close < 0:
-                        return None
-                    args = list(_split_args(text[match.end():close]))
-                    name = _helper_call_name(surface, helper.name, args, types,
-                                             structs)
-                    return None if name is None else f"{name}("
+            def decide(match, text, surface=surface, helper=helper):
+                close = _match_paren(text, match.end() - 1)
+                if close < 0:
+                    return None
+                args = list(_split_args(text[match.end():close]))
+                name = _helper_call_name(surface, helper.name, args, types,
+                                         structs)
+                return None if name is None else f"{name}("
 
-                body = _rewrite_calls_outside_strings(body, qualified, decide)
-                if bare is not None:
-                    body = _rewrite_calls_outside_strings(body, bare, decide)
+            body = _rewrite_calls_outside_strings(body, qualified, decide)
+            if bare is not None:
+                body = _rewrite_calls_outside_strings(body, bare, decide)
         return body
 
     return replace(contract, functions=tuple(

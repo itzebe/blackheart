@@ -212,7 +212,6 @@ def _solc_present() -> bool:
 
 def _compiled_runtime() -> tuple[dict[str, str], bytes]:
     from blackheart.ingest.compile import compile_project
-    from blackheart.toolchain.enforce import self_test_record
 
     outcome = compile_project(FIXTURE, compatibility=self_test_record(),
                               target_component="*", repository="blackheart")

@@ -23,6 +23,10 @@ from blackheart.metamorphic.fork import (
     _resolve_rpc,
 )
 
+#: The pinned block every live case forks at. The RPC is resolved *for this
+#: block* (archive state), not for the head: a provider that serves only `latest`
+#: forks fine at head and dies at a pinned height.
+BLOCK = 26622158
 WETH = "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"
 ATTACKER = "0x1111111111111111111111111111111111111111"
 VICTIM = "0x2222222222222222222222222222222222222222"
@@ -48,6 +52,31 @@ def test_encode_call_matches_the_known_selectors():
     assert dep[10:74] == "0" * 49 + "de0b6b3a7640000"
 
 
+def test_a_refused_fork_reports_the_nodes_own_words(tmp_path):
+    """A fork that dies must say why, not "did not become ready".
+
+    anvil's stderr was sent to ``DEVNULL``, so a provider refusing archive state
+    ("Archive requests require a personal token"), a block the node does not have,
+    or a port already in use all surfaced as the same four words. The child's own
+    message is now part of the error.
+    """
+    fake = tmp_path / "anvil"
+    fake.write_text(
+        "#!/bin/sh\n"
+        "echo 'Error: failed to create genesis' >&2\n"
+        "echo '- Archive requests require a personal token' >&2\n"
+        "exit 1\n",
+        encoding="utf-8")
+    fake.chmod(0o755)
+    fork = AnvilFork("http://127.0.0.1:1", block=26622158, anvil_bin=str(fake))
+    with pytest.raises(RuntimeError) as caught:
+        fork.start()
+    message = str(caught.value)
+    assert "anvil did not become ready" in message
+    assert "failed to create genesis" in message
+    assert "Archive requests require a personal token" in message
+
+
 def test_mapping_slot_matches_cast_index():
     # The DOLA balanceOf mapping is slot 6; this is cast index address <holder> 6.
     assert mapping_slot("0x1d02f2841afa3cc20435a8c804c24deac5f30dfa", 6) == (
@@ -57,7 +86,7 @@ def test_mapping_slot_matches_cast_index():
 def _weth_spec(path):
     path.write_text(json.dumps({
         "name": "WETH transfer split-additivity",
-        "block": 26622158,
+        "block": BLOCK,
         "address": WETH,
         "actors": {"attacker": ATTACKER, "victim": VICTIM},
         "setup": [
@@ -75,13 +104,13 @@ def _weth_spec(path):
     }))
 
 
-def _rpc_or_skip():
+def _rpc_or_skip(block: int = BLOCK):
     if resolve_anvil() is None:
         pytest.skip("anvil is not installed")
     try:
-        return _resolve_rpc(None)
+        return _resolve_rpc(None, block)
     except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"no RPC endpoint: {exc}")
+        pytest.skip(f"no RPC endpoint with archive state: {exc}")
 
 
 # --------------------------------------------------------------------------- #
@@ -93,7 +122,7 @@ def test_a_fork_step_moves_real_state(tmp_path):
     rpc = _rpc_or_skip()
     spec_path = tmp_path / "weth.json"
     _weth_spec(spec_path)
-    fork = AnvilFork(rpc, block=26622158)
+    fork = AnvilFork(rpc, block=BLOCK)
     fork.start()
     try:
         target = load_spec(str(spec_path), fork)
@@ -123,7 +152,7 @@ def test_the_relations_run_on_a_real_contract(tmp_path):
 
 
 def _round_trip(rpc, vault, token, slot):
-    fork = AnvilFork(rpc, block=26622158)
+    fork = AnvilFork(rpc, block=BLOCK)
     fork.start()
     try:
         fork.impersonate(ATTACKER)

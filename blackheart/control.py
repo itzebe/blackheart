@@ -14,6 +14,7 @@ target, and ``NO_VIOLATION`` means the witness did not reproduce at all.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -81,10 +82,21 @@ class DifferentialResult:
 #: calls a contract is not an unmodelled entry point of that contract, and
 #: counting one made every repository with a Foundry suite permanently
 #: INCOMPLETE. The same list governs :func:`blackheart.ingest.solidity.ingest`.
+#: A harness tree is not the target's attack surface. ``corpus`` is where a
+#: fuzzer writes the repro it generated (an Echidna run drops
+#: ``corpus/echidna/foundry/Test.<n>.sol``, which imports ``forge-std``); reading
+#: one made a harness derive the whole forge-std library set -- 1,149 helpers
+#: merged into every contract, minutes of work, and ``console``/``MockERC20``
+#: standing in the target's surface. ``include_tests=True`` still reads it.
 _HARNESS_DIRS = frozenset({
     "test", "tests", "script", "scripts", "mock", "mocks", "snapshots", "dev",
+    "corpus",
 })
 _BUILD_DIRS = frozenset({"out", "lib", "cache", "node_modules", ".git"})
+
+#: A generated repro's own name: Echidna writes ``Test.<digits>.sol`` beside the
+#: project it exercised, even when that is not under ``corpus/``.
+_GENERATED_TEST_RE = re.compile(r"^Test\.\d+\.sol$")
 
 
 def load_source_tree(root: str | Path, *, include_tests: bool = False,
@@ -111,6 +123,7 @@ def load_source_tree(root: str | Path, *, include_tests: bool = False,
             continue
         if not include_tests and (
                 any(part in _HARNESS_DIRS for part in directories)
+                or _GENERATED_TEST_RE.match(path.name)
                 or path.name.endswith((".t.sol", ".s.sol"))):
             continue
         files[str(relative)] = path.read_text(encoding="utf-8", errors="replace")

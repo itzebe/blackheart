@@ -145,11 +145,10 @@ def test_the_guarded_twin_is_clean_on_the_same_property():
 # --------------------------------------------------------------------------- #
 
 def _tool(name: str) -> str:
-    found = shutil.which(name)
-    if found:
-        return found
-    candidate = Path.home() / ".foundry" / "bin" / name
-    return str(candidate) if candidate.exists() else ""
+    from blackheart.engines.solidity.base import resolve_tool
+
+    found = resolve_tool(name)
+    return found.binary if found is not None else ""
 
 
 def _free_port() -> int:

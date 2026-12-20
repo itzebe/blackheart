@@ -316,8 +316,6 @@ def test_a_proven_patch_renders_into_a_control_tree(tmp_path):
     """The derived control is a tree a PoC can run, with the statement in place."""
     from blackheart.patch import render_control
 
-    files = {path.name: path.read_text(encoding="utf-8")
-             for path in SOLVENCY_FIXTURE.glob("*.sol")}
     surfaces = {contract.name: contract
                 for path in SOLVENCY_FIXTURE.glob("*.sol")
                 for contract in scan_source(path.read_text(encoding="utf-8"),

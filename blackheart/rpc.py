@@ -24,6 +24,13 @@ internal error for ``eth_getCode``, so every deployment read became
 
 When nothing usable answers, the resolver returns ``ok=False`` with the
 per-endpoint trail: it never returns an endpoint it did not see serve a request.
+
+A **fork at a pinned block** needs more than a live head: it needs *archive*
+state at that block, which a free endpoint may refuse while serving ``latest``
+happily (allnodes answers ``Archive requests require a personal token``). The
+caller that knows the block passes ``at_block``, and the probe then requires a
+block and a balance read *at that block*, so a head-only endpoint is rejected
+before anvil is asked to fork from it and fails with "did not become ready".
 """
 
 from __future__ import annotations
@@ -160,6 +167,7 @@ def resolve_rpc(
     use_cache: bool = True,
     deep: bool = True,
     timeout: int = 15,
+    at_block: Optional[int] = None,
 ) -> RpcResolution:
     """Resolve one usable RPC endpoint for ``chain``, or ``None`` with a reason.
 
@@ -169,6 +177,8 @@ def resolve_rpc(
 
     ``deep`` runs the full read-only health check (:data:`HEALTH_METHODS`); a
     chain-id-only probe is available for callers that only need the id.
+    ``at_block`` requires archive state at that height -- pass the block a fork
+    will pin, so an endpoint that serves only the head is not chosen.
     """
     if expect_chain_id is None:
         numeric = chain_id_for(chain) or None
@@ -176,10 +186,11 @@ def resolve_rpc(
             expect_chain_id = numeric
     res = RpcResolution()
     chosen = explicit or os.environ.get(ENV_VAR)
+    extra: dict[str, Any] = {"at_block": at_block} if at_block else {}
 
     # 1) The operator's explicit choice wins and is used verbatim.
     if chosen:
-        ok, cid, err, block = probe_rpc(chosen, timeout=timeout, deep=deep)
+        ok, cid, err, block = probe_rpc(chosen, timeout=timeout, deep=deep, **extra)
         res.tried.append({"url": chosen, "source": "explicit", "ok": ok,
                           "error": err, "block_number": block})
         if ok and _id_ok(cid, expect_chain_id):
@@ -196,7 +207,7 @@ def resolve_rpc(
         cached = _read_cache(expect_chain_id)
         if cached:
             url = str(cached.get("url", ""))
-            ok, cid, err, block = probe_rpc(url, timeout=timeout, deep=deep)
+            ok, cid, err, block = probe_rpc(url, timeout=timeout, deep=deep, **extra)
             res.tried.append({"url": url, "source": "cache", "ok": ok,
                               "error": err, "block_number": block})
             if ok and _id_ok(cid, expect_chain_id):
@@ -208,7 +219,7 @@ def resolve_rpc(
     # 3) Curated free public endpoints, probed in parallel in listed order.
     if use_public:
         urls = PUBLIC_ENDPOINTS.get(expect_chain_id or MAINNET_CHAIN_ID, ())
-        for url, ok, cid, err, block in _probe_parallel(urls, timeout, deep):
+        for url, ok, cid, err, block in _probe_parallel(urls, timeout, deep, at_block):
             res.tried.append({"url": url, "source": "public", "ok": ok,
                               "error": err, "block_number": block})
             if ok and _id_ok(cid, expect_chain_id):
@@ -223,7 +234,7 @@ def resolve_rpc(
         from .intelligence.discover import _registry_rpc_urls
 
         registry = list(_registry_rpc_urls(chain, timeout=timeout))
-        for url, ok, cid, err, block in _probe_parallel(registry, timeout, deep):
+        for url, ok, cid, err, block in _probe_parallel(registry, timeout, deep, at_block):
             res.tried.append({"url": url, "source": "registry", "ok": ok,
                               "error": err, "block_number": block})
             if ok and _id_ok(cid, expect_chain_id):
@@ -267,13 +278,22 @@ def resolve_rpc(
     return res
 
 
-def probe_rpc(url: str, *, timeout: int = 15,
-              deep: bool = True) -> tuple[bool, int, str, int]:
+#: The zero address, used for a read that costs nothing on any node.
+_ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
+
+
+def probe_rpc(url: str, *, timeout: int = 15, deep: bool = True,
+              at_block: Optional[int] = None) -> tuple[bool, int, str, int]:
     """Probe ``url`` with a real read-only check. Never raises.
 
     Returns ``(ok, chain_id, error, block_number)``. ``deep`` requires a latest
     block with a number and hash and a parseable balance read, so an endpoint that
     answers only ``eth_chainId`` is rejected before it is handed to a caller.
+
+    ``at_block`` additionally requires **archive** state at that height, because
+    that is what a fork at a pinned block will ask for. A free endpoint can serve
+    the head and refuse history ("Archive requests require a personal token"), so
+    a head-only probe is not evidence that a fork will start.
     """
     from .deployed import ChainClient, RpcUnavailable
 
@@ -315,11 +335,32 @@ def probe_rpc(url: str, *, timeout: int = 15,
                 int(result, 16)
             except ValueError:
                 return False, cid, f"{method} returned a non-hex value: {result!r}", 0
+    if at_block:
+        tag = hex(int(at_block))
+        for method, params in (("eth_getBlockByNumber", [tag, False]),
+                               ("eth_getBalance", [_ZERO_ADDRESS, tag])):
+            try:
+                result = client.call(method, params)
+            except RpcUnavailable as exc:
+                return False, cid, (
+                    f"no archive state at block {at_block}: {method} refused: {exc}"), block
+            except Exception as exc:  # noqa: BLE001
+                return False, cid, (
+                    f"no archive state at block {at_block}: "
+                    f"{method} failed: {type(exc).__name__}: {exc}"), block
+            if method == "eth_getBlockByNumber":
+                if not isinstance(result, dict) or not result.get("number"):
+                    return False, cid, (
+                        f"no archive state at block {at_block}: the block was not returned"), block
+            elif not isinstance(result, str) or not result.startswith("0x"):
+                return False, cid, (
+                    f"no archive state at block {at_block}: balance read returned {result!r}"), block
     return True, cid, "", block
 
 
-def _probe_parallel(urls: Iterable[str], timeout: int,
-                    deep: bool) -> list[tuple[str, bool, int, str, int]]:
+def _probe_parallel(urls: Iterable[str], timeout: int, deep: bool,
+                    at_block: Optional[int] = None
+                    ) -> list[tuple[str, bool, int, str, int]]:
     """Probe every URL concurrently, returning results in the input order.
 
     Concurrency is why a slow provider does not eat the whole budget; the input
@@ -333,7 +374,8 @@ def _probe_parallel(urls: Iterable[str], timeout: int,
 
     def _one(url: str) -> None:
         try:
-            results[url] = probe_rpc(url, timeout=timeout, deep=deep)
+            results[url] = probe_rpc(url, timeout=timeout, deep=deep,
+                                     **({"at_block": at_block} if at_block else {}))
         except Exception as exc:  # noqa: BLE001 -- a probe never aborts resolution
             results[url] = (False, 0, f"{type(exc).__name__}: {exc}", 0)
 

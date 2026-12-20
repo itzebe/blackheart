@@ -14,6 +14,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/toolchain-path.sh"
 VENDOR="$HERE/vendor"
 DVDF="$VENDOR/dvdf"
 
@@ -21,7 +22,6 @@ DVDF_REPO="https://github.com/tinchoabbate/damn-vulnerable-defi.git"
 DVDF_PIN="v4.1.0"
 DVDF_COMMIT="64fddf9f96de2782f8868898d68673acb295119c"
 
-export PATH="${PATH}:/home/openhands/.foundry/bin"
 
 if [ ! -d "$DVDF/.git" ]; then
   mkdir -p "$VENDOR"

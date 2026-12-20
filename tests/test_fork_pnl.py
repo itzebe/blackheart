@@ -1,8 +1,6 @@
 """Fork-run PnL harness smoke: deposit ETH into real WETH9 on a fork and price the attacker."""
 
 import json
-import os
-import shutil
 import socket
 import subprocess
 import time
@@ -23,10 +21,10 @@ _DEPOSIT = "0xd0e30db0"
 
 
 def _anvil():
-    for p in (os.path.expanduser("~/.foundry/bin/anvil"), shutil.which("anvil")):
-        if p and os.path.exists(p):
-            return p
-    return None
+    from blackheart.engines.solidity.base import resolve_tool
+
+    found = resolve_tool("anvil")
+    return found.binary if found is not None else None
 
 
 def _free_port():

@@ -95,6 +95,21 @@ def _repository_self_test_authority():
         yield
 
 
+def tool_path(name: str) -> str | None:
+    """Resolve an external binary the way every engine does, not through ``PATH``.
+
+    ``blackheart engines bootstrap`` installs into ``~/.blackheart/bin`` and its own
+    venvs, neither of which is on ``PATH``. A ``shutil.which`` gate therefore
+    skipped every fork and external-target test on a host where the repository had
+    just installed the toolchain it needs -- the same defect the resolver exists to
+    remove. One helper, so a gate cannot drift back to ``PATH``.
+    """
+    from blackheart.engines.solidity.base import resolve_tool
+
+    found = resolve_tool(name)
+    return found.binary if found is not None else None
+
+
 def _ensure_forge_std(harness: Path) -> bool:
     """Best-effort bootstrap of a harness's forge-std dependency.
 
@@ -104,14 +119,15 @@ def _ensure_forge_std(harness: Path) -> bool:
     """
     if (harness / "lib" / "forge-std").is_dir():
         return True
-    if shutil.which("forge") is None:
+    forge = tool_path("forge")
+    if forge is None:
         return False
     try:
         subprocess.run(
             ["git", "init", "-q"], cwd=harness, capture_output=True, timeout=60
         )
         subprocess.run(
-            ["forge", "install", "foundry-rs/forge-std"],
+            [forge, "install", "foundry-rs/forge-std"],
             cwd=harness, capture_output=True, timeout=300,
         )
         for junk in (".git", ".gitmodules", "foundry.lock"):
@@ -154,9 +170,7 @@ def dvdf_ready() -> bool:
     ``harnesses/dvdf-external/fetch.sh``; on a fresh checkout this returns False and
     the external-EVM tests skip (a skip is not a pass).
     """
-    foundry_bin = Path("/home/openhands/.foundry/bin")
-    have_tools = ((shutil.which("anvil") is not None and shutil.which("cast") is not None)
-                  or ((foundry_bin / "anvil").exists() and (foundry_bin / "cast").exists()))
+    have_tools = tool_path("anvil") is not None and tool_path("cast") is not None
     if not have_tools:
         return False
     return _dvdf_artifacts_present()
@@ -188,9 +202,7 @@ def ethernaut_ready() -> bool:
     fresh checkout this returns False and the Ethernaut tests skip (a skip is not a
     pass).
     """
-    foundry_bin = Path("/home/openhands/.foundry/bin")
-    have_tools = ((shutil.which("anvil") is not None and shutil.which("cast") is not None)
-                  or ((foundry_bin / "anvil").exists() and (foundry_bin / "cast").exists()))
+    have_tools = tool_path("anvil") is not None and tool_path("cast") is not None
     if not have_tools:
         return False
     return _ethernaut_artifacts_present()
@@ -224,9 +236,7 @@ def euler_ready() -> bool:
     on a fresh checkout this returns False and the Euler tests skip (a skip is not
     a pass).
     """
-    foundry_bin = Path("/home/openhands/.foundry/bin")
-    have_tools = ((shutil.which("anvil") is not None and shutil.which("cast") is not None)
-                  or ((foundry_bin / "anvil").exists() and (foundry_bin / "cast").exists()))
+    have_tools = tool_path("anvil") is not None and tool_path("cast") is not None
     if not have_tools:
         return False
     return _euler_artifacts_present()

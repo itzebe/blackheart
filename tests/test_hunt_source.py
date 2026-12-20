@@ -210,3 +210,24 @@ def test_hunt_refuses_an_unknown_contract(tmp_path, capsys):
     assert rc == 2
     err = capsys.readouterr().err
     assert "not in" in err and "Token" in err
+
+
+def test_the_solidity_model_reads_only_the_targets_own_source():
+    """One tree hygiene governs every reader, the model included.
+
+    ``source_model._source_files`` used to ``rglob`` the whole tree, so a harness
+    with a vendored ``lib/forge-std`` and its own ``test/`` suite composed
+    forge-std's ``Test``, ``console`` and ``MockERC20`` into the attack surface.
+    Measured on ``harnesses/adversarial``: the derivation went from minutes (and
+    never finished) to 0.3 s once the shared hygiene applied, and the model
+    holds only the harness's own ``src/`` contracts.
+    """
+    from blackheart.ingest.source_model import source_authority, derive_model_target
+
+    with source_authority():
+        derived = derive_model_target("harnesses/adversarial")
+    names = set(derived.target.roots) or {
+        name for name, _ in derived.target.targets.items()}
+    assert "VulnerableVault" in names
+    for vendored in ("Test", "console", "safeconsole", "StdAssertions", "MockERC20"):
+        assert vendored not in names, f"{vendored} is not the target's own code"

@@ -166,3 +166,30 @@ def test_load_source_tree_reads_a_harness_directory_when_named_directly(tmp_path
     (tmp_path / "test").mkdir()
     (tmp_path / "test" / "PoC.sol").write_text("contract PoC {}", encoding="utf-8")
     assert sorted(load_source_tree(tmp_path / "test")) == ["PoC.sol"]
+
+
+# --------------------------------------------------------------------------- #
+# Generated corpora are build output, not a target's surface
+# --------------------------------------------------------------------------- #
+
+def test_a_fuzzer_generated_repro_is_not_part_of_the_target(tmp_path):
+    """Echidna writes ``corpus/echidna/foundry/Test.<n>.sol`` into the project.
+
+    That file imports ``forge-std/Test.sol``, so reading it made a harness
+    derive the whole forge-std library set -- 1,149 helpers merged into every
+    contract of the model, which took minutes and put ``console``/``MockERC20``
+    into the target's attack surface. It is generated output: skipped by
+    default, readable when ``include_tests`` asks for it.
+    """
+    from blackheart.control import load_source_tree
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Vault.sol").write_text("contract Vault {}", encoding="utf-8")
+    generated = tmp_path / "corpus" / "echidna" / "foundry"
+    generated.mkdir(parents=True)
+    (generated / "Test.5817830192048419158.sol").write_text(
+        'import "forge-std/Test.sol";\ncontract FoundryTest {}', encoding="utf-8")
+    (tmp_path / "Test.42.sol").write_text("contract Repro {}", encoding="utf-8")
+
+    assert list(load_source_tree(tmp_path)) == ["src/Vault.sol"]
+    assert len(load_source_tree(tmp_path, include_tests=True)) == 3

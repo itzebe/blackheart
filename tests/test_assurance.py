@@ -522,7 +522,7 @@ def test_oracle_audit_needs_cross_leaf_probe_for_a_comparison():
     # only a cross-leaf mutation (set one side to the other's value) flips it. The
     # audit must find that, or it would wrongly report a live oracle as vacuous.
     from blackheart.assurance import OracleAuditConfig, audit_oracles
-    from blackheart.invariants.engine import InvariantSpec, OpSpec, PureState
+    from blackheart.invariants.engine import InvariantSpec, OpSpec
 
     class _Comparison:
         name = "comparison"
