@@ -8,6 +8,9 @@ authorization gate, or a real tool whose own output is parsed.
 - `blackheart web-probe` — read-only probe families, plus the opted-in active ones
 - `blackheart web-crawl` — a bounded same-origin crawl (endpoints and parameters)
 - `blackheart web-scan` — crawl, then drive httpx/nuclei/dalfox/katana/... on it
+- `blackheart web-congruence` — the gate must not depend on how a request is
+  spelled (path/method/rewrite-header variants, two-identity object reads); see
+  `docs/WEB_CONGRUENCE.md`
 - `blackheart scan PATH` — the static web rule packs (60 rules, eight languages)
 
 A probe result, a tool finding and a rule flag are **leads**, never findings.
@@ -229,6 +232,11 @@ modelled.
   wordlist skip, the unknown-tool refusal.
 - `tests/test_scan_web.py`, `tests/test_scan_web_app.py` — every web rule on its
   twin.
+- `tests/test_web_congruence.py` — the equivalence relations on a real local
+  server: a path variant that skips the gate, a HEAD that bypasses it, a rewrite
+  header that bypasses it, BOLA under a second identity, and the negatives that
+  keep it honest (a volatile page, a redirect, an unimplemented method, a
+  spelling that is not routed, an unauthorized resource that is never sent).
 - `tests/test_web_repro.py` — the second implementation and the control: fires on
   the vulnerable twin and not on the guarded one, `CONTROL_ALSO_VULNERABLE` when
   both fire, `UNCONTROLLED` without a control, `BLOCKED` before the request when

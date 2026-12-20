@@ -12,6 +12,7 @@ a finding; ``triage_web`` records the six pre-report questions and
 
 from .active import ActiveProbe
 from .collaborator import CollaboratorHit, CollaboratorServer, LocalCollaborator, RemoteCollaborator
+from .congruence import Congruence, CongruenceReport, CongruenceResult, congruence
 from .crawl import CrawlResult, crawl
 from .impact import ImpactEvidence, changed_fields, classify_change, impact_evidence, victim_impact
 from .js_runtime import JsCapture, capture_js_endpoints, ensure_browser
@@ -27,10 +28,10 @@ from .record import (
 from .triage import WebTriage, triage_web
 
 __all__ = [
-    "ActiveProbe", "CollaboratorHit", "CollaboratorServer", "CrawlResult", "ImpactEvidence",
+    "ActiveProbe", "CollaboratorHit", "Congruence", "CongruenceReport", "CongruenceResult", "CollaboratorServer", "CrawlResult", "ImpactEvidence",
     "JsCapture", "LocalCollaborator", "RemoteCollaborator", "WEB_TRUTH_STATUS", "WebProbe",
     "WebProbeResult", "WebRecordResult", "WebTriage", "capture_js_endpoints", "crawl",
     "finding_from_web_result", "impact_evidence", "probe_web", "record_web_results",
-    "triage_web", "victim_impact", "web_service_truth", "WebScanResult", "web_scan",
+    "congruence", "triage_web", "victim_impact", "web_service_truth", "WebScanResult", "web_scan",
 ]
 

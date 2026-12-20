@@ -13033,6 +13033,85 @@ def _web_noise(args) -> None:
         os.environ["BLACKHEART_NOISE_PROFILE"] = profile
 
 
+
+def cmd_web_congruence(args: argparse.Namespace) -> int:
+    """The authorization decision must not depend on how a request is spelled.
+
+    Two relations, both falsified by execution rather than matched against a
+    signature: *same-gate* (path, method and rewrite-header variants of one
+    request must receive one decision) and *different-gate* (two identities must
+    be separated on a private object). ``BYPASS`` and ``BOLA`` are leads, never
+    findings; ``--record`` stores them through the one recorder the web layer
+    uses, which applies the evidence gate.
+    """
+    from .evidence import EvidenceStore
+    from .findings import FindingRepository
+    from .models import AuthorizationRecord
+    from .store_paths import evidence_root, findings_root
+    from .web.congruence import AXES, Congruence, as_web_probe_result
+    from .web.record import record_web_results
+
+    try:
+        with open(args.authorization, encoding="utf-8") as fh:
+            record = AuthorizationRecord(**json.load(fh))
+        headers = _web_headers(args.header)
+        other_headers = _web_headers(args.other_header)
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"web-congruence: {exc}", file=sys.stderr)
+        return 2
+
+    _web_noise(args)
+    try:
+        report = Congruence(
+            record, args.url, allow_private=args.allow_private, timeout=args.timeout,
+            headers=headers, marker=args.marker, other_headers=other_headers,
+            axes=tuple(args.axes) if args.axes else AXES, replicate=args.replicate,
+        ).run()
+    except Exception as exc:  # noqa: BLE001
+        print(f"web-congruence: {exc}", file=sys.stderr)
+        return 2
+
+    store = EvidenceStore(Path(args.evidence_dir or evidence_root()))
+    evidence_ids: dict[int, str] = {}
+    for result in report.results:
+        ev = store.put_json(result.to_dict(), kind=f"web-congruence-{result.verdict}",
+                            description=f"{result.verdict} for {result.variant}",
+                            metadata={"media_type": "application/json"})
+        evidence_ids[id(result)] = ev.evidence_id
+
+    recorded = []
+    if args.record:
+        repo = FindingRepository(args.findings_dir or findings_root(), args.findings_name)
+        adapted = [as_web_probe_result(r) for r in report.results]
+        recorded = record_web_results(
+            repo, adapted, target=args.url,
+            evidence_ids={id(a): evidence_ids[id(r)]
+                          for a, r in zip(adapted, report.results)},
+            authorization=record.program, victim_path=args.victim_path,
+            repro_command=" ".join(sys.argv))
+
+    payload = {
+        "url": args.url,
+        "verdicts": report.counts(),
+        "sent": report.sent,
+        "leads": len(report.leads),
+        "results": [r.to_dict() for r in report.results],
+        "recorded": [o.to_dict() for o in recorded],
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(f"web-congruence: {args.url}  sent {report.sent} request(s)")
+        for verdict, count in sorted(payload["verdicts"].items()):
+            if count:
+                print(f"  {verdict:<12} {count}")
+        for lead in report.leads:
+            print(f"  LEAD {lead.verdict}: {lead.detail}")
+        print(f"  leads: {len(report.leads)} (a lead is not a finding)")
+    return 0
+
+
+
 def cmd_web_probe(args: argparse.Namespace) -> int:
     """Read-only web probes, plus the explicitly opted-in active probes.
 
@@ -18063,6 +18142,35 @@ def build_parser() -> argparse.ArgumentParser:
     wp.add_argument("--findings-name", default="findings")
     wp.add_argument("--json", action="store_true")
     wp.set_defaults(func=cmd_web_probe)
+    wc = sub.add_parser(
+        "web-congruence",
+        help="the authorization gate must not depend on how a request is spelled")
+    wc.add_argument("url", help="the authorized URL whose gate is tested")
+    wc.add_argument("--authorization", required=True, metavar="RECORD")
+    wc.add_argument("--allow-private", action="store_true")
+    wc.add_argument("--timeout", type=float, default=10.0)
+    wc.add_argument("--header", action="append", default=[], metavar="NAME:VALUE",
+                    help="a request header (a session cookie or API token), repeatable")
+    wc.add_argument("--axes", action="append", default=[],
+                    choices=["path", "method", "header"],
+                    help="the equivalence axes to exercise (default: all three)")
+    wc.add_argument("--marker", default="",
+                    help="a string that proves the response is the protected object")
+    wc.add_argument("--other-header", action="append", default=[], metavar="NAME:VALUE",
+                    help="the second identity's headers; adds the different-gate relation")
+    wc.add_argument("--replicate", type=int, default=2,
+                    help="send each request this many times; a repeat that disagrees "
+                         "is VOLATILE and no conclusion is drawn (default 2)")
+    wc.add_argument("--noise-profile", choices=["quiet", "balanced", "aggressive"],
+                    help="pace every request through the noise governor")
+    wc.add_argument("--record", action="store_true",
+                    help="record each lead in the findings repository through the evidence gate")
+    wc.add_argument("--victim-path", default="", help="the victim path that promotes a lead")
+    wc.add_argument("--evidence-dir", default="")
+    wc.add_argument("--findings-dir", default="")
+    wc.add_argument("--findings-name", default="findings")
+    wc.add_argument("--json", action="store_true")
+    wc.set_defaults(func=cmd_web_congruence)
     selc = sub.add_parser(
         "select-contract",
         help="pick the contract whose selectors cover the deployment's dispatch table")
