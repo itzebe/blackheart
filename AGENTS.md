@@ -515,7 +515,7 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
-  `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`.
+  `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/PROOF.md`, `docs/DELIVERY.md`.
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
@@ -2374,6 +2374,60 @@ ranks the surface by independent signals and `--candidate` hands a candidate to
 and a bounded negative is not clean. Acceptance bar: `tests/test_forge.py`
 (live execution: `tests/test_poc_live.py::test_forge_remediate_verifies_its_patch_on_a_real_evm`);
 see `docs/FORGE.md`.
+
+## Proof-shaped evidence: prove it, or say which goal stayed open
+
+A search can say "no witness in this budget". It cannot say "this holds for
+every input". Four additions make the difference explicit, and each one is
+load-bearing because it replaces a *sample* with a *statement*:
+
+- **`math --prove`** upgrades the exact-rational differential from "no witness"
+  to a claim over the declared domain, in two honest forms: exhaustive coverage
+  (every declared input checked, asserted on each that returned) is `PROVEN`;
+  a declared range is `PROVEN` only when the sound interval domain
+  (`blackheart/analysis/abstract.py`, `Interval` + `abstract_eval` +
+  `run_abstract`) closes the property, and `UNPROVEN` with the interval printed
+  otherwise. `UNPROVEN` is exit 2 and never a negative. The interval domain is
+  deliberately weak on non-linear fixed-point arithmetic: it proves bounds and
+  linear facts, and refuses the rest.
+- **`spec audit`** (`blackheart/spec/statement.py`) refuses to prove the wrong
+  statement: `VACUOUS` (`z <= z`), `UNFRAMED` (mentions neither an input nor the
+  result), `MUTATION_BLIND` (no mutation of this model's expressions breaks it),
+  `SOUND`. A statement no mutation catches is a warning about the oracle, never
+  a negative -- and the reason names the mutation set, because a value-shaped
+  statement is not exercised by the default state-shaped set.
+- **`proof lean`** (`blackheart/proof/lean.py`) emits a Lean 4 obligation with
+  `sorry` for every open goal. Lean is never a dependency: `check_lean` reports
+  `UNAVAILABLE` without a binary, `OPEN_GOALS` when the theorem still leans on
+  `sorry`, and `PROVEN` only on a clean compile.
+- **`assure induct|infer|live|refine`** (`blackheart/assurance/induction.py`,
+  `liveness.py`, `blackheart/invariants/infer.py`) answer the questions a
+  bounded search cannot: is the reachable state set *closed* under every
+  operation (then the invariant holds at any length); which invariants does the
+  target already obey (Houdini elimination over the reachable states, survivors
+  consistent but not proved); can the funds be frozen (a reachable state with no
+  path to the goal operation is a `DEAD END`); and do the old model's invariants
+  survive an upgrade (`PRESERVED` / `BROKEN` with the sequence). Concrete-state
+  induction closes only a finite state space -- a value-bearing target is
+  `UNKNOWN` with its bound, never `INDUCTIVE`.
+
+**Delivery** (`docs/DELIVERY.md`): `adversary prove` states the negative as a
+bounded theorem with its alphabet and actor capability, and only an exhaustive
+certificate with an empty reproducible witness set may say `NO ATTACK`; the next
+bound refutes it with the sequence, which is the point of a bound.
+`repro write|verify` records the exact argv (no shell), the SHA-256 of every
+input and the environment, and re-checks them: `REPRODUCED` / `MISMATCH` naming
+the change / `UNAVAILABLE` when the tool is absent. `financial incentives`
+prices every declared deviation through the market sandbox and names a
+`PROFITABLE DEVIATION` with its net; an unpriced asset is `INCOMPLETE`, never
+"unprofitable". None of the three is a finding: a theorem is about the model, an
+artifact proves the reproduction re-runs, and a profitable deviation is priced
+on a model.
+
+Acceptance bars: `tests/test_abstract.py`, `tests/test_mathref_prove.py`,
+`tests/test_statement_audit.py`, `tests/test_lean_emit.py`,
+`tests/test_state_proofs.py`, `tests/test_adversary_theorem.py`,
+`tests/test_repro_artifact.py`, `tests/test_incentives.py`.
 
 ## The financial model is part of the attack surface
 

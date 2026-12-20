@@ -873,6 +873,135 @@ RANKING: tuple[CapabilityRank, ...] = (
         "`file:line`, and a witness is BOUND to a deployment only through a "
         "record that proves the source is the deployed runtime",
     ),
+    CapabilityRank(
+        "proof-engine",
+        "Prove the property over the declared domain, or refuse to",
+        3, 4,
+        (),
+        "`math --prove` proves a finite declared domain by exhaustive coverage "
+        "(the guarded rounding twin: `PROVEN`, asserted on 12 of 12 inputs) and a "
+        "declared range by a sound interval proof (`bound:z:1001` over "
+        "[0,1000]x[1,1000] closes; `bound:z:1000` is `UNPROVEN` with the interval "
+        "printed, never a negative); the floor twin is refuted at (1,2). "
+        "`spec audit` calls `z <= z` `VACUOUS`, a constants-only statement "
+        "`UNFRAMED`, and a statement no mutation breaks `MUTATION_BLIND`. "
+        "`proof lean` emits a theorem with `sorry` and reports `UNAVAILABLE` when "
+        "no Lean binary resolves, `OPEN_GOALS` when the emitted file still leans "
+        "on `sorry`, and `PROVEN` only on a clean compile.",
+        "the interval domain cannot close non-linear fixed-point invariants over "
+        "a range, and no proof is bound to a deployment or re-checked by a "
+        "distinct engine.",
+        "bind a `PROVEN` result to a `deployment bind` record and re-check the "
+        "obligation with a distinct engine (`lean` when installed), so the proof "
+        "becomes BOUND instead of a model-level claim.",
+        ("tests/test_abstract.py", "tests/test_mathref_prove.py",
+         "tests/test_statement_audit.py", "tests/test_lean_emit.py",
+         "docs/PROOF.md"),
+        "a finite declared domain is PROVEN by exhaustive coverage, a range is "
+        "PROVEN only when the interval closes and UNPROVEN with the open goal "
+        "otherwise, the vulnerable twin is refuted at the differential's witness, "
+        "a vacuous or mutation-blind statement is refused, and Lean is emitted "
+        "and checked only when present",
+    ),
+    CapabilityRank(
+        "state-induction",
+        "Induction, liveness and upgrade refinement over the reachable state set",
+        2, 4,
+        (),
+        "`assure induct` proves the guarded counter `INDUCTIVE` (4 states, closed, "
+        "every one satisfies the cap) and reports the vulnerable counter "
+        "`VIOLATED` at four increments; on the real `math-rounding` target it is "
+        "`VIOLATED` at `round_trip(assets=1)`. `assure live` finds the lock with no "
+        "unlock as a `DEAD END` and the unlockable twin `LIVE`. `assure refine` "
+        "reports the guarded-to-vulnerable upgrade `BROKEN` with the sequence and "
+        "the reverse `PRESERVED`.",
+        "concrete-state induction does not close a state space with unbounded "
+        "values, so every value-bearing protocol is `UNKNOWN`.",
+        "abstract the target's state (interval/octagon over the same declarative "
+        "model) so induction closes on value-bearing protocols, not only "
+        "finite-state ones.",
+        ("tests/test_state_proofs.py", "docs/PROOF.md"),
+        "a finite-state guarded twin is INDUCTIVE and its vulnerable twin is "
+        "VIOLATED with the shortest sequence, a lock with no unlock is a DEAD END, "
+        "an unclosed state space is UNKNOWN with its bound, and an upgrade that "
+        "breaks an old invariant is BROKEN with the witness",
+    ),
+    CapabilityRank(
+        "invariant-inference",
+        "Infer the invariants a target already obeys instead of requiring them",
+        2, 3,
+        (),
+        "`assure infer` generates 17 candidates from the ERC4626 vault's state "
+        "shape, keeps 12 (including `conservation:balances==total_shares`) and "
+        "falsifies 5 with the sequence that did it (`deposit -> donate`); on the "
+        "rounding target it keeps all 5 non-negativity candidates. A survivor is "
+        "consistent with the explored states, not proved.",
+        "the template set is the ceiling, and a survivor is not handed to the "
+        "certifier automatically.",
+        "feed every survivor to `assure induct` and report the proved subset, so "
+        "an inferred invariant becomes evidence rather than a candidate.",
+        ("tests/test_state_proofs.py", "docs/PROOF.md"),
+        "a candidate a reachable state falsifies is dropped with the sequence "
+        "that falsified it, a survivor is kept, and the result says the template "
+        "set is the ceiling",
+    ),
+    CapabilityRank(
+        "adversary-theorem",
+        "State the negative as a bounded theorem, or refute it",
+        3, 4,
+        (),
+        "`adversary prove` runs the profile's conditioned certifier and states "
+        "the result with its model: on the ERC4626 vault, `NO ATTACK` at bound 2 "
+        "(20 symbols, 420 sequences) and `ATTACK` at bound 3 with "
+        "`deposit -> donate -> deposit`; the guarded twin is `NO ATTACK` at both. "
+        "A truncated space, an unreproducible witness or an empty alphabet is "
+        "`UNKNOWN` with the reason.",
+        "the theorem is bound- and alphabet-scoped, and it is not bound to a "
+        "deployment or re-checked by an independent engine.",
+        "carry the theorem on the finding record and have an independent engine "
+        "re-run the same bound.",
+        ("tests/test_adversary_theorem.py", "docs/DELIVERY.md"),
+        "the theorem names its bound, alphabet, actor capability and model; the "
+        "next bound refutes it with a reproducible sequence; a truncated or empty "
+        "search is UNKNOWN, never NO ATTACK",
+    ),
+    CapabilityRank(
+        "reproduction-artifact",
+        "Proof-carrying reproduction: commands, input digests and environment",
+        4, 4,
+        (),
+        "`repro write` records the argv (no shell), the SHA-256 of every input and "
+        "the environment; `repro verify` reports `REPRODUCED` when nothing "
+        "changed, `MISMATCH` naming a changed input, environment, exit code or "
+        "expected line, and `UNAVAILABLE` when a tool is absent. Measured in "
+        "`tests/test_repro_artifact.py` and on a recorded artifact end to end.",
+        "",
+        "emit the artifact from `pipeline --poc` automatically so every "
+        "reproduction ships one.",
+        ("tests/test_repro_artifact.py", "docs/DELIVERY.md"),
+        "a clean artifact reproduces, every kind of change is a MISMATCH that "
+        "names it, a missing tool is UNAVAILABLE, and the artifact round-trips "
+        "through JSON with its environment hash",
+    ),
+    CapabilityRank(
+        "mechanism-design",
+        "Is any deviation in the declared strategy space profitable?",
+        3, 4,
+        (),
+        "`financial incentives` prices every declared deviation through the "
+        "market sandbox: a sandwich space is `PROFITABLE DEVIATION` with the size "
+        "and net named, a lone swap is `NO PROFITABLE DEVIATION` (the fee is a "
+        "real cost), an unpriced asset is `INCOMPLETE`, and a space above the "
+        "limit is refused rather than sampled.",
+        "the strategy space is the operator's declaration; a mechanism that pays "
+        "an undeclared strategy is invisible to it.",
+        "derive the space from the venue model's own parameters instead of an "
+        "operator list.",
+        ("tests/test_incentives.py", "docs/DELIVERY.md"),
+        "a profitable declared deviation is named with its net, an unprofitable "
+        "space says the space is the assumption, an unpriced scenario is "
+        "INCOMPLETE, and an oversized space is refused",
+    ),
 )
 
 _BY_KEY: dict[str, CapabilityRank] = {row.key: row for row in RANKING}

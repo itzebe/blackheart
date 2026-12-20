@@ -258,7 +258,7 @@ def run_demo(root: str | Path, *, runs: int = 300, steps: int = 10) -> dict:
 COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     "Start here": (
         "version", "info", "init", "demo", "guide", "doctor", "readiness",
-        "capability", "scorecard", "lift", "spec", "semantics", "artifact",
+        "capability", "scorecard", "lift", "spec", "proof", "semantics", "artifact",
         "provenance", "limits", "completeness", "mindset", "doctrine",
     ),
     "Research": (
@@ -283,7 +283,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     "Evidence & findings": (
         "findings", "baseline", "retest", "audit", "report", "verify", "triage",
         "impact", "novelty",
-        "integrity", "engagement", "engage", "demonstrate",
+        "integrity", "engagement", "engage", "demonstrate", "repro",
     ),
     "Bounty & intelligence": (
         "preflight", "known-issues", "bounty", "recruit", "watch", "monitor", "scoreboard",

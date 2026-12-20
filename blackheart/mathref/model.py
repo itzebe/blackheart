@@ -14,6 +14,13 @@ NO_WITNESS = "NO_WITNESS"
 INCOMPLETE = "INCOMPLETE"
 UNMODELLED = "UNMODELLED"
 BLOCKED = "BLOCKED"
+#: The property holds for every input in the declared domain. Produced only by
+#: ``mathref.prove``: exhaustive coverage of a finite domain, or a sound interval
+#: proof over a declared range. Never produced by the sweep.
+PROVEN = "PROVEN"
+#: The proof did not close and no input refuted it. The open goal is named;
+#: this is not a negative.
+UNPROVEN = "UNPROVEN"
 
 #: How a witness is attributed. ``integer-vs-exact`` is a rounding/precision
 #: defect: the real-number algorithm holds and the integer implementation does
@@ -206,6 +213,10 @@ class MathResult:
                 f"WITNESS {first.inv_id} at {params}: integer "
                 f"{_render(first.int_value)} vs exact {_render(first.exact_value)} "
                 f"({first.attribution}) -- {first.title}")
+        if self.verdict == PROVEN:
+            return f"PROVEN -- {self.reason}"
+        if self.verdict == UNPROVEN:
+            return f"UNPROVEN -- {self.reason}"
         if self.verdict == UNMODELLED:
             return f"UNMODELLED -- {self.reason}"
         if self.verdict == BLOCKED:

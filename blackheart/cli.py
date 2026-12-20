@@ -1001,9 +1001,56 @@ def cmd_assure(args: argparse.Namespace) -> int:
         run_portfolio,
     )
 
-    target = _make_target(args.target)
     sub = getattr(args, "sub", "")
+    action = getattr(args, "assure_action", "")
 
+    if action in ("induct", "infer", "live"):
+        from .assurance.induction import induct
+        from .assurance.liveness import liveness
+        from .invariants.infer import infer
+
+        target = _make_target(args.target)
+        if action == "infer":
+            result = infer(target, depth=args.depth, max_states=args.max_states)
+            print(json.dumps(result.to_dict(), indent=2) if args.json
+                  else result.line())
+            return 0 if result.survivors else 2
+        if action == "live":
+            result = liveness(target, args.goal, depth=args.depth,
+                              max_states=args.max_states)
+            print(json.dumps(result.to_dict(), indent=2) if args.json
+                  else result.line())
+            # A decided verdict is exit 0 (a dead end is a *found* defect, like
+            # a certifier witness); only "could not decide" is exit 2.
+            return 0 if result.verdict in ("LIVE", "DEAD_END") else 2
+        invariants = ([inv for inv in target.invariants()
+                       if inv.inv_id == args.inv] if args.inv
+                      else target.invariants())
+        if not invariants:
+            print(f"assure induct: no invariant {args.inv!r}; known: "
+                  f"{', '.join(i.inv_id for i in target.invariants())}",
+                  file=sys.stderr)
+            return 2
+        results = [induct(target, inv, depth=args.depth,
+                          max_states=args.max_states) for inv in invariants]
+        if args.json:
+            print(json.dumps([r.to_dict() for r in results], indent=2))
+        else:
+            for result in results:
+                print(result.line())
+        # INDUCTIVE and VIOLATED are both decisions; UNKNOWN is not.
+        return 0 if all(r.verdict in ("INDUCTIVE", "VIOLATED")
+                        for r in results) else 2
+
+    if action == "refine":
+        from .assurance.induction import refine
+
+        result = refine(_make_target(args.old), _make_target(args.new),
+                        depth=args.depth, max_states=args.max_states)
+        print(json.dumps(result.to_dict(), indent=2) if args.json else result.line())
+        return 0 if result.verdict in ("PRESERVED", "BROKEN") else 2
+
+    target = _make_target(args.target)
     if sub == "oracles":
         audit = audit_oracles(target, OracleAuditConfig(
             max_depth=args.depth,
@@ -1936,6 +1983,27 @@ def cmd_adversary(args: argparse.Namespace) -> int:
 
 
 @_fixture_command
+def cmd_adversary_prove(args: argparse.Namespace) -> int:
+    """State the negative as a bounded theorem, or refute it with a witness."""
+    from .adversary.prove import ATTACK, NO_ATTACK, prove_no_attack
+    from .invariants.registry import make_target
+
+    try:
+        target = make_target(args.target)
+    except KeyError as exc:
+        print(f"adversary prove: {exc}", file=sys.stderr)
+        return 2
+    theorem = prove_no_attack(target, args.profile, depth=args.depth,
+                              actor=args.actor,
+                              max_sequences=args.max_sequences)
+    if args.json:
+        print(json.dumps(theorem.to_dict(), indent=2))
+    else:
+        print(theorem.line())
+    # A refuted theorem is a decision; only an undecided one is exit 2.
+    return 0 if theorem.verdict in (NO_ATTACK, ATTACK) else 2
+
+
 def cmd_adversary_search(args: argparse.Namespace) -> int:
     """Search a registry target within the budget a profile's capital and patience buy.
 
@@ -4512,6 +4580,8 @@ def cmd_spec(args: argparse.Namespace) -> int:
         return 2
     source = path.read_text(encoding="utf-8", errors="replace")
     action = getattr(args, "spec_command", "mine")
+    if action == "audit":
+        return _cmd_spec_audit(args)
     if action == "validate":
         result = validate(source, path=str(path),
                           max_depth=int(getattr(args, "depth", 2)))
@@ -4536,6 +4606,148 @@ def cmd_spec(args: argparse.Namespace) -> int:
         print(f"spec: {len(weak)} mutation(s) survived; the invariant set is weak "
               "evidence on this target", file=sys.stderr)
     return 0
+
+
+def _cmd_spec_audit(args: argparse.Namespace) -> int:
+    """Audit one property statement: is it falsifiable, framed, non-vacuous?"""
+    from .mathref import extract_function
+    from .spec.statement import (SOUND, audit_math_statement,
+                                 audit_target_invariant)
+
+    if getattr(args, "target", ""):
+        from .invariants.registry import make_target
+        try:
+            target = make_target(args.target)
+        except KeyError as exc:
+            print(f"spec audit: {exc}", file=sys.stderr)
+            return 2
+        ids = [getattr(inv, "inv_id", "") for inv in target.invariants()]
+        if not args.inv:
+            print(f"spec audit: {args.target} declares: {', '.join(ids)}",
+                  file=sys.stderr)
+            return 2
+        if args.inv not in ids:
+            print(f"spec audit: no invariant {args.inv!r}; known: {', '.join(ids)}",
+                  file=sys.stderr)
+            return 2
+        audit = audit_target_invariant(target, args.inv, max_depth=args.depth)
+        print(json.dumps(audit.to_dict(), indent=2) if args.json else audit.line())
+        return 0 if audit.verdict == SOUND else 2
+
+    if not args.source or not args.function:
+        print("spec audit: needs --source and --function, or --target and --inv",
+              file=sys.stderr)
+        return 2
+    try:
+        invariants = tuple(_math_invariant(s) for s in args.invariant)
+        sweep = _math_params(args.param)
+    except ValueError as exc:
+        print(f"spec audit: {exc}", file=sys.stderr)
+        return 2
+    if not invariants:
+        print("spec audit: declare at least one --invariant", file=sys.stderr)
+        return 2
+    extracted = extract_function(args.source, args.function,
+                                 contract=args.contract, params=sweep,
+                                 invariants=invariants, wrap=False)
+    if not extracted.ok:
+        print(f"spec audit: UNMODELLED -- {extracted.reason}", file=sys.stderr)
+        for gap in extracted.gaps:
+            print(f"  gap: {gap.label()}", file=sys.stderr)
+        return 2
+    audits = [audit_math_statement(extracted.model, inv) for inv in invariants]
+    if args.json:
+        print(json.dumps([a.to_dict() for a in audits], indent=2))
+    else:
+        for audit in audits:
+            print(audit.line())
+    return 0 if all(a.verdict == SOUND for a in audits) else 2
+
+
+def cmd_proof(args: argparse.Namespace) -> int:
+    """Emit a Lean obligation for one modelled function, and check it if Lean exists."""
+    from .mathref.source import extract_function
+    from .proof.lean import check_lean, emit_lean
+
+    action = getattr(args, "proof_action", "")
+    if action != "lean":
+        print("usage: blackheart proof lean", file=sys.stderr)
+        return 2
+    try:
+        invariants = tuple(_math_invariant(s) for s in args.invariant)
+        sweep = _math_params(args.param)
+    except ValueError as exc:
+        print(f"proof lean: {exc}", file=sys.stderr)
+        return 2
+    extracted = extract_function(args.source, args.function, contract=args.contract,
+                                 params=sweep, invariants=invariants, wrap=args.wrap)
+    if not extracted.ok:
+        print(f"UNMODELLED -- {extracted.reason}")
+        for gap in extracted.gaps:
+            print(f"  gap: {gap.label()}")
+        return 2
+    text = emit_lean(extracted.model)
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+    check = check_lean(text)
+    if args.json:
+        payload = check.to_dict()
+        payload["lean"] = text
+        print(json.dumps(payload, indent=2))
+    else:
+        print(check.line())
+        if args.out:
+            print(f"  emitted {args.out}")
+    return 0 if check.status in ("PROVEN", "OPEN_GOALS", "UNAVAILABLE") else 1
+
+
+def cmd_repro(args: argparse.Namespace) -> int:
+    """Record a reproduction, or re-check one: inputs, environment, commands."""
+    import shlex
+
+    from .repro.artifact import (
+        MISMATCH, UNAVAILABLE, Artifact, Command, build_artifact, verify,
+    )
+
+    action = getattr(args, "repro_action", "")
+    if action == "write":
+        def argv_of(text: str) -> tuple[str, ...]:
+            text = text.strip()
+            if text.startswith("["):
+                return tuple(str(a) for a in json.loads(text))
+            return tuple(shlex.split(text))
+
+        try:
+            commands = [Command(argv_of(text), expect=args.expect)
+                        for text in args.command]
+        except ValueError as exc:
+            print(f"repro write: bad --command: {exc}", file=sys.stderr)
+            return 2
+        if not commands:
+            print("repro write: give at least one --command", file=sys.stderr)
+            return 2
+        try:
+            artifact = build_artifact(args.name, args.verdict, commands,
+                                      list(args.input))
+        except FileNotFoundError as exc:
+            print(f"repro write: {exc}", file=sys.stderr)
+            return 2
+        path = artifact.write(args.out)
+        print(f"recorded {path} -- {len(commands)} command(s), "
+              f"environment {artifact.to_dict()['environment_hash'][:16]}...")
+        return 0
+    if action == "verify":
+        try:
+            artifact = Artifact.read(args.artifact)
+        except (OSError, ValueError) as exc:
+            print(f"repro verify: cannot read {args.artifact}: {exc}",
+                  file=sys.stderr)
+            return 2
+        check = verify(artifact)
+        print(json.dumps(check.to_dict(), indent=2) if args.json else check.line())
+        return 0 if check.status != MISMATCH else 1 if check.status == UNAVAILABLE else 2
+    print("usage: blackheart repro {write,verify}", file=sys.stderr)
+    return 2
 
 
 def cmd_lift(args: argparse.Namespace) -> int:
@@ -6482,6 +6694,18 @@ def cmd_math(args: argparse.Namespace) -> int:
                       f"{'<= ' + inv.other if inv.other else ''}")
             print(f"    provenance: {model.provenance}")
         return 0
+    ranges: dict[str, tuple[int, int]] = {}
+    for spec in getattr(args, "domain", []) or ():
+        if "=" not in spec or ":" not in spec.split("=", 1)[1]:
+            print(f"math: --domain {spec!r} needs NAME=LO:HI", file=sys.stderr)
+            return 2
+        name, span = spec.split("=", 1)
+        lo, hi = span.split(":", 1)
+        try:
+            ranges[name.strip()] = (int(lo.strip(), 0), int(hi.strip(), 0))
+        except ValueError:
+            print(f"math: --domain {spec!r} needs integers", file=sys.stderr)
+            return 2
     if action == "run":
         try:
             model = model_for(args.model)
@@ -6528,8 +6752,13 @@ def cmd_math(args: argparse.Namespace) -> int:
         print("usage: blackheart math {models,run,source}", file=sys.stderr)
         return 2
     try:
-        result = run_math(model, budget=args.budget,
-                          binding=(binding.to_dict() if binding else None))
+        if getattr(args, "prove", False):
+            from .mathref.prove import prove_math
+            result = prove_math(model, domain=ranges or None, budget=args.budget,
+                                binding=(binding.to_dict() if binding else None))
+        else:
+            result = run_math(model, budget=args.budget,
+                              binding=(binding.to_dict() if binding else None))
     except ModelError as exc:
         print(f"math: the model is wrong: {exc}", file=sys.stderr)
         return 2
@@ -6563,7 +6792,8 @@ def cmd_math(args: argparse.Namespace) -> int:
             print(f"  checked {result.checked} input(s); integer-vs-exact max "
                   f"error {result.max_relative_error}; unsupported "
                   f"{result.unsupported}, reverts {result.reverts}")
-    return 2 if result.verdict in ("INCOMPLETE", "UNMODELLED", "BLOCKED") else 0
+    return 2 if result.verdict in ("INCOMPLETE", "UNMODELLED", "BLOCKED",
+                                   "UNPROVEN") else 0
 
 
 def cmd_financial(args: argparse.Namespace) -> int:
@@ -6572,7 +6802,27 @@ def cmd_financial(args: argparse.Namespace) -> int:
 
     from .financial import (FINANCIAL_CLASSES, detect_financial_model, stress_model)
 
-    action = getattr(args, "financial_cmd", "")
+    action = getattr(args, "financial_command", "") or getattr(
+        args, "financial_cmd", "")
+    if action == "incentives":
+        from .financial.incentives import (INCOMPLETE as INC_INCOMPLETE,
+                                           check_incentives)
+        from .manipulation.sandbox import Scenario
+
+        text = sys.stdin.read() if args.scenario == "-" else Path(
+            args.scenario).read_text(encoding="utf-8")
+        try:
+            base = Scenario.from_dict(json.loads(text))
+            space: dict[str, list] = {}
+            for spec in args.space:
+                key, _, values = spec.partition("=")
+                space[key] = [int(v.strip(), 0) for v in values.split(",") if v.strip()]
+        except (ValueError, KeyError) as exc:
+            print(f"financial incentives: {exc}", file=sys.stderr)
+            return 2
+        result = check_incentives(base, space, limit=args.limit)
+        print(json.dumps(result.to_dict(), indent=2) if args.json else result.line())
+        return 2 if result.verdict == INC_INCOMPLETE else 0
     if action == "classes":
         payload = [{
             "kind": c.kind, "title": c.title, "question": c.question,
@@ -13278,6 +13528,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="a `deployment bind` record: a witness is BOUND to it "
                          "only when the record proves this tree is the deployed "
                          "runtime (fail-closed)")
+    ms.add_argument("--prove", action="store_true",
+                    help="prove the declared properties over the whole domain "
+                         "instead of sweeping it; a finite declared domain is "
+                         "proven by exhaustive coverage, a --domain range by a "
+                         "sound interval proof, and a failure is UNPROVEN with "
+                         "the open goal printed (never a negative)")
+    ms.add_argument("--domain", action="append", default=[],
+                    metavar="NAME=LO:HI",
+                    help="the range a --prove run reasons over (e.g. "
+                         "x=0:2**256-1); repeatable. Without it the domain is "
+                         "the declared --param values")
     ms.add_argument("--budget", type=int, default=20000)
     ms.add_argument("--wrap", action="store_true",
                     help="model pre-0.8 wrapping arithmetic (a 0.7 project's '+' "
@@ -13312,6 +13573,18 @@ def build_parser() -> argparse.ArgumentParser:
     fs.add_argument("--kind", choices=("dual-valuation", "liquidation-feedback"))
     fs.add_argument("--json", action="store_true")
     fs.set_defaults(func=cmd_financial)
+    fi = finsub.add_parser(
+        "incentives",
+        help="price every declared deviation of a market scenario: is any profitable?",
+    )
+    fi.add_argument("--scenario", required=True,
+                    help="a JSON scenario file (the sandbox format), or '-'")
+    fi.add_argument("--space", action="append", default=[],
+                    metavar="INDEX:PARAM=v1,v2",
+                    help="a deviation dimension, e.g. 1:amount=1000000,100000000")
+    fi.add_argument("--limit", type=int, default=256)
+    fi.add_argument("--json", action="store_true")
+    fi.set_defaults(func=cmd_financial, financial_command="incentives")
 
     mp = sub.add_parser(
         "manipulation",
@@ -13677,7 +13950,73 @@ def build_parser() -> argparse.ArgumentParser:
     sp_val.add_argument("--source", required=True)
     sp_val.add_argument("--depth", type=int, default=2)
     sp_val.add_argument("--json", action="store_true")
+    sp_audit = sp_sub.add_parser(
+        "audit",
+        help="audit one property statement before proving it (vacuous, "
+             "mutation-blind, unframed)",
+    )
+    sp_audit.add_argument("--source", help="a .sol file, for a numeric statement")
+    sp_audit.add_argument("--function", default="",
+                          help="the function the numeric statement is about")
+    sp_audit.add_argument("--contract", default="")
+    sp_audit.add_argument("--invariant", action="append", default=[],
+                          metavar="KIND:EXPR[:OTHER][:TOL]",
+                          help="the statement to audit; repeatable")
+    sp_audit.add_argument("--param", action="append", default=[],
+                          metavar="NAME=v1,v2")
+    sp_audit.add_argument("--target", default="",
+                          help="a registered target instead of a source file")
+    sp_audit.add_argument("--inv", default="",
+                          help="the invariant id to audit on --target")
+    sp_audit.add_argument("--depth", type=int, default=2)
+    sp_audit.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_spec, spec_command="mine")
+
+    pf = sub.add_parser(
+        "proof",
+        help="proof obligations: emit (and check, when installed) a Lean 4 statement",
+    )
+    pfs = pf.add_subparsers(dest="proof_command", required=True)
+    pfl = pfs.add_parser(
+        "lean",
+        help="emit the model and its statements as a Lean 4 file with open goals",
+    )
+    pfl.add_argument("--source", required=True, help="a .sol file")
+    pfl.add_argument("--function", required=True)
+    pfl.add_argument("--contract", default="")
+    pfl.add_argument("--param", action="append", default=[],
+                     help="NAME=v1,v2 (repeatable)")
+    pfl.add_argument("--invariant", action="append", default=[],
+                     help="KIND:EXPR[:OTHER][:TOL] (repeatable)")
+    pfl.add_argument("--wrap", action="store_true")
+    pfl.add_argument("--out", default="", help="write the Lean file here")
+    pfl.add_argument("--json", action="store_true")
+    pfl.set_defaults(func=cmd_proof, proof_action="lean")
+
+    rp = sub.add_parser(
+        "repro",
+        help="proof-carrying reproduction: record the exact commands, inputs and "
+             "environment, and re-check them",
+    )
+    rps = rp.add_subparsers(dest="repro_command", required=True)
+    rpw = rps.add_parser("write", help="record a reproduction artifact")
+    rpw.add_argument("--name", required=True)
+    rpw.add_argument("--verdict", required=True,
+                     help="the verdict the reproduction establishes")
+    rpw.add_argument("--command", action="append", default=[],
+                     help="an argv as a JSON array (or a shell-quoted string); "
+                          "no shell is used; repeatable")
+    rpw.add_argument("--expect", default="",
+                     help="a string every command must print")
+    rpw.add_argument("--input", action="append", default=[],
+                     help="a file the reproduction depends on; its digest is "
+                          "recorded; repeatable")
+    rpw.add_argument("--out", required=True)
+    rpw.set_defaults(func=cmd_repro, repro_action="write")
+    rpv = rps.add_parser("verify", help="re-check a recorded artifact")
+    rpv.add_argument("artifact")
+    rpv.add_argument("--json", action="store_true")
+    rpv.set_defaults(func=cmd_repro, repro_action="verify")
 
     lf = sub.add_parser(
         "lift",
@@ -14497,6 +14836,46 @@ def build_parser() -> argparse.ArgumentParser:
     ad.add_argument("--param-sets", type=int, default=32)
     ad.add_argument("--out")
     ad.set_defaults(func=cmd_assure)
+    ai = asub.add_parser(
+        "induct",
+        help="prove an invariant by induction over the reachable state set",
+    )
+    ai.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    ai.add_argument("--inv", default="",
+                    help="the invariant id (default: every declared one)")
+    ai.add_argument("--depth", type=int, default=3)
+    ai.add_argument("--max-states", type=int, default=20000)
+    ai.add_argument("--json", action="store_true")
+    ai.set_defaults(func=cmd_assure, assure_action="induct")
+    ainf = asub.add_parser(
+        "infer",
+        help="infer the invariants a target obeys (Houdini over the reachable set)",
+    )
+    ainf.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    ainf.add_argument("--depth", type=int, default=3)
+    ainf.add_argument("--max-states", type=int, default=20000)
+    ainf.add_argument("--json", action="store_true")
+    ainf.set_defaults(func=cmd_assure, assure_action="infer")
+    al = asub.add_parser(
+        "live",
+        help="find a reachable state from which a goal operation can never be called",
+    )
+    al.add_argument("--target", choices=_target_choices(), default="vulnerable")
+    al.add_argument("--goal", required=True, help="e.g. withdraw, redeem, claim")
+    al.add_argument("--depth", type=int, default=3)
+    al.add_argument("--max-states", type=int, default=20000)
+    al.add_argument("--json", action="store_true")
+    al.set_defaults(func=cmd_assure, assure_action="live")
+    ar = asub.add_parser(
+        "refine",
+        help="do the old model's invariants still hold on the new model?",
+    )
+    ar.add_argument("--old", required=True, choices=_target_choices())
+    ar.add_argument("--new", required=True, choices=_target_choices())
+    ar.add_argument("--depth", type=int, default=3)
+    ar.add_argument("--max-states", type=int, default=20000)
+    ar.add_argument("--json", action="store_true")
+    ar.set_defaults(func=cmd_assure, assure_action="refine")
     ap = asub.add_parser(
         "portfolio",
         help="run every strategy, union the counterexamples, report which covered what",
@@ -14736,6 +15115,19 @@ def build_parser() -> argparse.ArgumentParser:
                        help="skip value pricing of witnesses")
     asrch.add_argument("--json", action="store_true")
     asrch.set_defaults(func=cmd_adversary_search)
+    aprv = advsub.add_parser(
+        "prove",
+        help="state the negative as a theorem: no attack for this profile up to "
+             "this bound, or a counterexample that refutes it",
+    )
+    aprv.add_argument("--target", required=True, choices=_target_choices())
+    aprv.add_argument("--profile", required=True,
+                      choices=sorted(_ADVERSARY_PROFILES))
+    aprv.add_argument("--depth", type=int, default=None)
+    aprv.add_argument("--actor", default="")
+    aprv.add_argument("--max-sequences", type=int, default=200000)
+    aprv.add_argument("--json", action="store_true")
+    aprv.set_defaults(func=cmd_adversary_prove)
 
     cm = sub.add_parser("campaign", help="run the authorization-gated attack loop")
     cm.add_argument("--engagement", required=True)
