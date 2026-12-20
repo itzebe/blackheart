@@ -50,7 +50,8 @@ def _run_steps_with_env(model: MathModel, env: dict[str, Any],
     the run reports that as a blind model rather than a clean negative.
     """
     evaluator = Evaluator(mode=mode, constants=model.constants,
-                          helpers=model.helpers, wrap=model.wrap)
+                          helpers=model.helpers, wrap=model.wrap,
+                          signed=model.signed)
     local = dict(env)
 
     def value(text: str) -> Any:
@@ -130,9 +131,11 @@ def _check(inv: MathInvariant, int_env: dict[str, Any],
     property.
     """
     int_eval = Evaluator(mode=INT, constants=model.constants,
-                         helpers=model.helpers, wrap=model.wrap)
+                         helpers=model.helpers, wrap=model.wrap,
+                         signed=model.signed)
     exact_eval = Evaluator(mode=EXACT, constants=model.constants,
-                           helpers=model.helpers, wrap=model.wrap)
+                           helpers=model.helpers, wrap=model.wrap,
+                           signed=model.signed)
 
     def read(evaluator: Evaluator, env: dict[str, Any] | None, text: str) -> Any:
         if env is None:
@@ -183,6 +186,18 @@ def _check(inv: MathInvariant, int_env: dict[str, Any],
                                else Fraction(exact_self) <= Fraction(exact_value))
                 return int_holds, exact_holds, detail
         return int_holds, True, detail
+    if inv.kind == "fixed-point":
+        detail = f"|{inv.other} - {inv.expr}| <= {inv.tol} (one more update)"
+        il = safe(int_eval, int_env, inv.expr)
+        ir = safe(int_eval, int_env, inv.other)
+        el = safe(exact_eval, exact_env, inv.expr)
+        er = safe(exact_eval, exact_env, inv.other)
+        tol = inv.tol if inv.tol else Fraction(1)
+        int_holds = (None if il is None or ir is None
+                     else abs(Fraction(ir) - Fraction(il)) <= tol)
+        exact_holds = (None if el is None or er is None
+                       else abs(Fraction(er) - Fraction(el)) <= tol)
+        return int_holds, exact_holds, detail
     if inv.kind in ("no-gain", "bound"):
         detail = f"{inv.expr} <= {inv.other}"
         il = safe(int_eval, int_env, inv.expr)

@@ -143,11 +143,25 @@ rather than failing at run time.
   each exact step doubles the denominator and the loop never stops. The exact
   run therefore stops at sixteen steps and is `UNSUPPORTED` beyond them, so such
   a loop is `integer-only`, never silently "exact".
-* The model is **unsigned**. A signed parameter (`int24 tick`) is swept over the
-  non-negative grid only, and a signed local (`int256 log_2`) makes the integer
-  run revert where the value goes negative -- which is honest (a revert, not a
-  wrong number) but means `TickMath.getTickAtSqrtRatio` cannot certify yet. Both
-  are printed as `domain:` with the result.
+* The model is **signed when the contract is**. A contract whose every integer
+  is `int`/`intN` carries `signed=True`: the integer semantics use two's
+  complement at `INT_MIN`/`INT_MAX`, division truncates toward zero (Solidity's
+  rule, not Python's floor), and the sweep covers both signs -- `-max`, `-2`,
+  `-1`, `0`, `1`, `2`, `max` -- so a truncating division that rounds *up* for a
+  negative numerator is reachable and the twin that rounds toward negative
+  infinity stays clean (`tests/fixtures/math_signed`, `tests/
+  test_math_numeric_classes.py`). A **mixed** contract (a `uint` and an `int` in
+  one model) keeps the unsigned grid and prints `domain: signed local(s) ...`,
+  because pairing an `int` with an invented non-negative range would report a
+  witness for a value the code cannot hold. A signed local in an otherwise
+  unsigned contract still reverts where it goes negative -- honest, and printed
+  as `domain:`.
+* A **solver-shaped** operation derives a claim instead of reading as an
+  unmodelled loop. A single-assignment self-referential iterate (`k = k + 1`
+  under a bound) is recognised (`SOLVER_NAMES`, `derived_for`), and the exact
+  rational reference must land on the same fixed point the integer run does --
+  so an iteration that stops one step early or steps over its bound is a
+  witness, not a gap (`tests/fixtures/math_solver`).
 * A property that could not be evaluated is not a negative. `asserted` counts the
   inputs on which a declared property was actually evaluated, and a sweep that
   asserted nothing is `UNMODELLED`, never `NO_WITNESS`. (The guarded iteration

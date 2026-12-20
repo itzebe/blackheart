@@ -1,0 +1,54 @@
+name: auto-merge
+
+# The unattended chain ends here: a pull request that carries the ``automerge``
+# label is merged by GitHub only once the required checks pass, so "green" is the
+# gate and never an opinion. The label is refused for a change that carries a
+# finding, an evidence record or a submission package -- those decisions stay
+# human because the evidence and bounty gates exist so that they are never
+# automatic.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refuse-finding-artifacts:
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.check.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: check
+        name: A finding or submission package is never auto-merged
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          changed=$(git diff --name-only "$base" "$head" || true)
+          echo "$changed"
+          forbidden=$(echo "$changed" | grep -E '(^|/)(research/private/|findings/|evidence/|reports/)|MISSION\.md$|submission[^/]*\.(json|md|pdf)$|\.finding\.json$' || true)
+          if [ -n "$forbidden" ]; then
+            echo "::error::this change carries finding/submission artifacts, so it is not auto-merged:"
+            echo "$forbidden"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+  enable:
+    needs: refuse-finding-artifacts
+    if: >-
+      needs.refuse-finding-artifacts.outputs.ok == 'true' &&
+      contains(github.event.pull_request.labels.*.name, 'automerge') &&
+      github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enable auto-merge (squash) -- GitHub merges only when checks pass
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh pr merge --auto --squash "${{ github.event.pull_request.html_url }}"

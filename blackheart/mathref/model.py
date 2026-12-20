@@ -97,10 +97,13 @@ class MathInvariant:
     """A property asserted on the integer run and on the exact run.
 
     kinds:
-      ``residual``  -- ``|expr| <= tol`` (the solver lands on its curve)
-      ``rounding``  -- ``expr`` in integers is ``>=``/``<=`` its exact value
-      ``no-gain``   -- ``expr <= other`` (a round trip never returns more)
-      ``bound``     -- ``expr <= other`` (a declared ceiling)
+      ``residual``    -- ``|expr| <= tol`` (the solver lands on its curve)
+      ``rounding``    -- ``expr`` in integers is ``>=``/``<=`` its exact value
+      ``no-gain``     -- ``expr <= other`` (a round trip never returns more)
+      ``bound``       -- ``expr <= other`` (a declared ceiling)
+      ``fixed-point`` -- ``|other - expr| <= tol``: one more iteration of the
+      solver's own update moves its result by at most ``tol``. This is the
+      convergence property an iterative solver owes, derived from its loop.
     """
 
     inv_id: str
@@ -124,6 +127,10 @@ class MathModel:
     helpers: dict[str, Helper] = field(default_factory=dict)
     provenance: str = ""
     wrap: bool = False
+    #: ``int256`` two's-complement arithmetic. Set only when every integer the
+    #: function touches is signed; a mixed uint/int body keeps the unsigned
+    #: domain and reports the signed names it could not honour.
+    signed: bool = False
 
     def parameter_grid(self) -> list[dict[str, int]]:
         grid: list[dict[str, int]] = [{}]

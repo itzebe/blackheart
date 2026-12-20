@@ -464,6 +464,67 @@ def _delegate_target(caller: str, tree: Mapping[str, ContractSurface]) -> str:
     return ""
 
 
+#: ``delegatecall(abi.encodeWithSignature("setValue(uint256)", ...))``.
+_ENCODE_SIGNATURE_RE = re.compile(
+    r"encodeWithSignature\s*\(\s*\"\s*(?P<name>[A-Za-z_]\w*)\s*\((?P<types>[^)]*)\)")
+#: ``delegatecall(abi.encodeWithSelector(0x12345678, ...))``.
+_ENCODE_SELECTOR_RE = re.compile(
+    r"encodeWithSelector\s*\(\s*(?P<selector>0x[0-9a-fA-F]{8})")
+#: ``delegatecall(abi.encodeCall(Logic.setValue, (v)))`` -- the modern spelling,
+#: and the one that names its target outright. The scanner blanks string
+#: literals but never identifiers, so this resolves on both fronts.
+_ENCODE_CALL_RE = re.compile(
+    r"encodeCall\s*\(\s*(?P<target>[A-Za-z_]\w*)\s*\.\s*(?P<name>[A-Za-z_]\w*)")
+
+
+def _delegate_by_interface(caller: str,
+                           tree: Mapping[str, ContractSurface]) -> str:
+    """The contract a proxy's delegatecall can only be aimed at, by calldata.
+
+    A proxy stores its implementation as an ``address``, so the slot's *name*
+    names nothing. The calldata does: ``encodeWithSignature("setValue(uint256)")``
+    is the entry point the delegate must expose. Exactly one contract in the
+    tree declaring that entry point resolves; several or none stays a gap, so a
+    guessed target is never invented.
+    """
+    surface = tree.get(caller)
+    if surface is None:
+        return ""
+    wanted: set[str] = set()
+    selectors: set[str] = set()
+    named: set[str] = set()
+    for func in surface.functions:
+        body = func.body or ""
+        if "delegatecall" not in body:
+            continue
+        for match in _ENCODE_SIGNATURE_RE.finditer(body):
+            wanted.add(match.group("name"))
+        for match in _ENCODE_SELECTOR_RE.finditer(body):
+            selectors.add(match.group("selector").lower())
+        for match in _ENCODE_CALL_RE.finditer(body):
+            target, name = match.group("target"), match.group("name")
+            if target in tree and target != caller:
+                named.add(target)
+            else:
+                wanted.add(name)
+    if len(named) == 1:
+        return named.pop()
+    if not wanted and not selectors:
+        return ""
+    candidates: set[str] = set()
+    for name, other in tree.items():
+        if name == caller:
+            continue
+        for func in other.functions:
+            if func.name in wanted:
+                candidates.add(name)
+                continue
+            selector = getattr(func, "selector", "") or ""
+            if selectors and selector and selector.lower() in selectors:
+                candidates.add(name)
+    return candidates.pop() if len(candidates) == 1 else ""
+
+
 def _coverage_for_contract(
     contract: ContractSurface,
     report: Any,
@@ -723,14 +784,17 @@ def _coverage_for_contract(
                     evidence=f"{contract.name}.{func.name} -> {call.receiver}.{call.op}",
                     kind="external",
                 )
-                if (getattr(call, "op", "") == "delegatecall"
-                        and _delegate_target(contract.name, tree)):
-                    target = _delegate_target(contract.name, tree)
+                delegate_target = ""
+                if getattr(call, "op", "") == "delegatecall":
+                    delegate_target = (_delegate_target(contract.name, tree)
+                                       or _delegate_by_interface(contract.name,
+                                                                 tree))
+                if delegate_target:
                     edge = replace(
                         edge, status=MODELLED, kind="delegate-proxy",
-                        reason=(f"proxy delegatecall to {target} (in the tree): "
-                                "the forward is modelled and the target's code "
-                                "is covered by its own contract's ledger"))
+                        reason=(f"proxy delegatecall to {delegate_target} (in the "
+                                "tree): the forward is modelled and the target's "
+                                "code is covered by its own contract's ledger"))
                 elif _is_native_transfer(call, tree, receivers):
                     # ``payable(x).transfer(v)`` / ``x.send(v)`` to an address that
                     # holds no contract in the tree runs no code the model could
@@ -1982,7 +2046,8 @@ def protocol_coverage(targets: dict[str, Any],
                        if f.name == item.get("caller_op")]
             delegate_target = ""
             if op == "delegatecall" and tree:
-                delegate_target = _delegate_target(caller, tree)
+                delegate_target = (_delegate_target(caller, tree)
+                                   or _delegate_by_interface(caller, tree))
             if delegate_target:
                 # The caller is a proxy whose implementation slot names a
                 # contract in the tree. The caller's own forward is modelled,

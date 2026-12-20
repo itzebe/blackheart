@@ -2540,6 +2540,39 @@ returns `INCOMPLETE` instead of raising `UnboundLocalError`. Acceptance bars:
 `tests/test_model_failclosed.py`, `tests/test_synthesize.py`,
 `tests/test_ingest_compile.py`.
 
+## Three blind spots this round: a signed division, a solver loop, and a proxy's calldata
+
+Three classes were invisible for a structural reason, not a parsing one, and each
+now has a vulnerable/guarded pair whose guarded twin stays clean.
+
+- **Signed arithmetic was unsigned.** The exact-rational differential executed
+  every integer as non-negative, so an `int256` division that truncates toward
+  zero was invisible: `-7 / 2` is `-3` in Solidity and `-4` under a floor. The
+  model now carries `signed` -- set **only** when every integer in the contract
+  is `int`/`intN`, because pairing a signed parameter with an invented
+  non-negative grid reports a witness for a value the code cannot hold -- and the
+  sweep covers both signs. `tests/fixtures/math_signed` (a truncating twin and a
+  floor twin), `tests/test_math_numeric_classes.py`.
+- **A solver loop read as unmodelled.** A single-assignment self-referential
+  iterate (`k = k + 1` under a bound) now derives a claim the exact reference can
+  falsify, so an iteration that stops one step early is a witness rather than a
+  gap (`SOLVER_NAMES`, `derived_for`; `tests/fixtures/math_solver`).
+- **A proxy's delegatecall had no name to resolve.** The slot is an `address`,
+  so the *name* names nothing and the edge stayed unresolved -- every proxy was
+  permanently `INCOMPLETE`, including a correctly guarded one. The **calldata**
+  names the target (`abi.encodeCall(Logic.setValue, ...)` on both fronts,
+  `abi.encodeWithSignature` on the AST front), and exactly one in-tree contract
+  exposing that entry point resolves; two candidates stay a named gap
+  (`_delegate_by_interface`; `tests/test_proxy_trust_root.py`).
+
+And one bound that made the unattended chain hang: **the search budget was a
+sequence count, but each sequence costs a step per alphabet symbol.** A
+200-contract tree ran >10 minutes with no output. `_scaled_sequence_budget` caps
+*applications* (4,000,000), the portfolio takes the same scaled budget and a
+wall clock, the composition names the contracts its root cap left out, and
+`recruit run` carries a default `--time-budget`. Measured: 10.8 s, verdict
+`INCOMPLETE` naming both bounds (`tests/test_protocol_termination.py`).
+
 ## Three lessons, applied
 
 Three field reports shaped the last capability round. Each became code with an

@@ -36,6 +36,7 @@ Nothing here touches a network or a real system: every stage drives a local
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -105,6 +106,10 @@ class PortfolioConfig:
     #: Bounded-exhaustive depth (the certificate bound).
     certify_depth: int = 3
     certify_max_sequences: int = 100_000
+    #: Wall-clock bound for the whole portfolio. Each strategy is bounded on its
+    #: own, but an open-ended set of them over a wide alphabet does not finish:
+    #: a 256-symbol composition ran for ten minutes. Zero means no clock.
+    time_budget: float = 0.0
     #: Which stages to run (default: all).
     strategies: tuple[str, ...] = STRATEGIES
     #: The order to run them in. A learned ordering may move a productive
@@ -147,6 +152,7 @@ class PortfolioConfig:
             "seed": self.seed,
             "certify_depth": self.certify_depth,
             "certify_max_sequences": self.certify_max_sequences,
+            "time_budget": self.time_budget,
             "strategies": list(self.strategies),
             "strategy_order": list(self.strategy_order),
             "adaptive_depth": self.adaptive_depth,
@@ -370,6 +376,7 @@ def _execute_strategy(target: Any, cfg: PortfolioConfig,
                 price_findings=False,
                 actor=cfg.actor,
                 actor_filter=cfg.actor_filter,
+                time_budget=cfg.time_budget,
             ))
             extras["certificate"] = cert
             stage.ran = True
@@ -545,7 +552,14 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
                 result.stages.append(StageResult(strategy="unknown",
                                                  error=outcome.error))
     else:
+        deadline = (time.monotonic() + cfg.time_budget) if cfg.time_budget > 0 else None
         for strategy in _execution_order(cfg):
+            if deadline is not None and time.monotonic() >= deadline:
+                result.stages.append(StageResult(
+                    strategy=strategy,
+                    note=(f"not run: the {cfg.time_budget}s portfolio budget was "
+                          "spent by the earlier strategies")))
+                continue
             merge(_execute_strategy(search_target, cfg, strategy))
 
     # A stable, useful order: shortest first, then by invariant id.

@@ -539,7 +539,8 @@ def _apply_math_verdict(result: PipelineResult,
     exploit.
     """
     witnesses = (result.math or {}).get("witnesses") or ()
-    if not witnesses or result.status not in ("NO_VIOLATION", "INCOMPLETE"):
+    if not witnesses or result.status not in (
+            "NO_VIOLATION", "INCOMPLETE", "UNMODELLED"):
         return result
     first = witnesses[0]
     result.status = "CERTIFIED_LEAD"
@@ -555,6 +556,14 @@ def _apply_math_verdict(result: PipelineResult,
     return result
 
 
+def _math_rule(kind: str) -> str:
+    """The lead class a numeric witness belongs to."""
+    return {"rounding": "math-rounding-direction",
+            "fixed-point": "math-solver-convergence",
+            "bound": "math-solver-root",
+            }.get(kind, "math-numeric-invariant")
+
+
 def _run_math_stage(result: PipelineResult, config: PipelineConfig) -> None:
     """The exact-rational differential over each conversion-shaped function.
 
@@ -568,7 +577,7 @@ def _run_math_stage(result: PipelineResult, config: PipelineConfig) -> None:
     """
     from .mathref import run_math
     from .mathref.derive import (
-        ROUNDING_AUTHORITY, ROUNDING_BY_FUNCTION, derived_invariant,
+        ROUNDING_AUTHORITY, ROUNDING_BY_FUNCTION, SOLVER_NAMES, derived_for,
     )
     from .mathref.source import extract_function
 
@@ -589,7 +598,11 @@ def _run_math_stage(result: PipelineResult, config: PipelineConfig) -> None:
             continue
         for surface in surfaces:
             for function in surface.functions:
-                if function.name.lower() not in ROUNDING_BY_FUNCTION:
+                lowered = function.name.lower()
+                # A conversion's rounding direction, or a solver's own definition
+                # -- the two numeric classes a name and a shape can carry.
+                if (lowered not in ROUNDING_BY_FUNCTION
+                        and not any(token in lowered for token in SOLVER_NAMES)):
                     continue
                 model = extract_function(str(path), function.name,
                                          contract=surface.name)
@@ -597,18 +610,20 @@ def _run_math_stage(result: PipelineResult, config: PipelineConfig) -> None:
                     unmodelled.append(f"{path}:{function.line} {surface.name}."
                                       f"{function.name}: {model.reason}")
                     continue
-                invariant = derived_invariant(function.name, model.model)
-                if invariant is None:
+                invariants = derived_for(function.name, model.model)
+                if not invariants:
                     continue
                 outcome = run_math(model.model, budget=config.math_budget,
-                                   invariants=(invariant,))
+                                   invariants=invariants)
                 swept.append({"function": f"{surface.name}.{function.name}",
                               "line": function.line, "verdict": outcome.verdict,
                               "checked": outcome.checked,
-                              "invariant": invariant.inv_id})
+                              "invariant": ", ".join(i.inv_id for i in invariants)})
                 for witness in outcome.witnesses:
+                    invariant = next((i for i in invariants
+                                      if i.inv_id == witness.inv_id), invariants[0])
                     witnesses.append({
-                        "rule": "math-rounding-direction",
+                        "rule": _math_rule(invariant.kind),
                         "file": str(path), "line": function.line,
                         "function": f"{surface.name}.{function.name}",
                         "invariant": witness.inv_id,
@@ -627,18 +642,19 @@ def _run_math_stage(result: PipelineResult, config: PipelineConfig) -> None:
         status = "WITNESS"
         summary = (f"{len(witnesses)} numeric witness(es) across "
                    f"{len({w['function'] for w in witnesses})} function(s): the "
-                   "integer result breaks the declared rounding direction")
+                   "integer result breaks the direction or the definition the "
+                   "function's own name declares")
     elif swept:
         status = "NO_WITNESS"
         summary = (f"{sum(s['checked'] for s in swept)} input(s) swept across "
-                   f"{len(swept)} conversion-shaped function(s); the derived "
-                   "rounding invariant held (a bounded sweep, not a proof)")
+                   f"{len(swept)} numeric function(s); every derived invariant "
+                   "held (a bounded sweep, not a proof)")
     elif unmodelled:
         status = "UNMODELLED"
-        summary = f"{len(unmodelled)} conversion-shaped function(s) could not be read"
+        summary = f"{len(unmodelled)} numeric function(s) could not be read"
     else:
         status = "SKIPPED"
-        summary = "no conversion-shaped function in the tree"
+        summary = "no conversion- or solver-shaped function in the tree"
     _stage(result, "math", status, summary, result.math)
 
 
@@ -1240,6 +1256,27 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
     )
 
 
+def _scaled_sequence_budget(config: "PipelineConfig", target: Any) -> int:
+    """The sequence budget for a target, scaled so the *work* is bounded.
+
+    Each sequence applies one alphabet symbol per step, so a fixed sequence
+    count costs more the wider the alphabet is: a composed protocol's 256-symbol
+    alphabet spent the whole 200,000-sequence budget for minutes before the
+    fallback even started. The budget is capped at ``_MAX_OPERATION_APPLICATIONS``
+    applications so any model finishes, and the run reports the budget it spent.
+    """
+    try:
+        from .assurance.certify import build_alphabet
+
+        operations = len(build_alphabet(target)) or 1
+    except Exception:  # noqa: BLE001 -- an unmeasurable alphabet keeps the budget
+        return config.certify_max_sequences
+    if operations <= 1:
+        return config.certify_max_sequences
+    return max(5_000, min(config.certify_max_sequences,
+                          _MAX_OPERATION_APPLICATIONS // operations))
+
+
 def _conditioned_certify_config(config: "PipelineConfig",
                                 target: Any) -> tuple[Any, dict]:
     """The certifier config for a run, conditioned by ``config.profile`` if set.
@@ -1251,8 +1288,8 @@ def _conditioned_certify_config(config: "PipelineConfig",
     """
     from .assurance.certify import CertifyConfig
 
-    base = dict(max_sequences=config.certify_max_sequences, price_findings=False,
-                time_budget=config.time_budget)
+    base = dict(max_sequences=_scaled_sequence_budget(config, target),
+                price_findings=False, time_budget=config.time_budget)
     if not config.profile:
         return CertifyConfig(max_depth=config.max_depth,
                              actor=config.actor or "attacker", **base), {}
@@ -2061,6 +2098,13 @@ _SWEEP_CAP = 12
 #: What the cap leaves out is named in the report, and a call into a dropped
 #: contract stays an unresolved link -- a gap, never a no-op.
 _MAX_PROTOCOL_COMPOSITION = 16
+#: The enumeration's *work* bound, not its sequence count. Each sequence applies
+#: one operation per step, so a fixed sequence budget costs more on a composed
+#: protocol than on one contract -- a 32-operation composition ran the 200,000
+#: sequence budget for minutes and a large tree never returned. The sequence
+#: budget is scaled down as the alphabet grows, and the run reports the budget it
+#: actually spent.
+_MAX_OPERATION_APPLICATIONS = 4_000_000
 
 
 def _is_vendored_path(path: str) -> bool:
@@ -2388,7 +2432,7 @@ def _portfolio_fallback(target, config, identity, cert, started=None):
     cfg = PortfolioConfig(
         seed=0,
         certify_depth=min(3, config.max_depth),
-        certify_max_sequences=config.certify_max_sequences,
+        certify_max_sequences=_scaled_sequence_budget(config, target),
         corpus_sequences=4000,
         random_runs=400,
         adaptive_depth=depth,
@@ -2408,6 +2452,11 @@ def _portfolio_fallback(target, config, identity, cert, started=None):
         directed_time_budget=(max(1.0, config.time_budget
                                   - (time.monotonic() - started))
                               if budgeted else None),
+        # The fallback runs an open-ended set of strategies over the same wide
+        # alphabet the enumeration could not cover; without a clock it does not
+        # finish either. The remaining budget is what it gets.
+        time_budget=(max(1.0, config.time_budget - (time.monotonic() - started))
+                     if budgeted else 0.0),
     )
     try:
         if config.compatibility is not None:

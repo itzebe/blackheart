@@ -809,6 +809,20 @@ def _default_grid(constants: dict[str, int]) -> tuple[int, ...]:
     return tuple(sorted(v for v in values if 0 <= v <= UINT_MAX))
 
 
+def _signed_grid(constants: dict[str, int]) -> tuple[int, ...]:
+    """The adversarial corners for a signed input: both signs, both edges.
+
+    A signed division truncates *toward zero*, which rounds **up** for a negative
+    quotient -- the bug an unsigned sweep cannot see because it never produces a
+    negative. The negative corners are what reach it.
+    """
+    values = {-10 ** 18, -10 ** 6, -3, -2, -1, 0, 1, 2, 3, 10 ** 6, 10 ** 18}
+    for constant in list(constants.values())[:2]:
+        if 0 < constant <= UINT_MAX:
+            values.update({-constant, constant - 1, constant, constant + 1})
+    return tuple(sorted(values))
+
+
 def _literal(raw: str) -> Optional[int]:
     """A Solidity integer literal, including ``1e18`` (via Decimal, never a float)."""
     text = raw.strip().replace("_", "")
@@ -972,11 +986,29 @@ def extract_function(path: str, function: str, *, contract: str = "",
     for name in locals_declared - set(constants or {}):
         constants_table.pop(name, None)
     sweep = dict(params or {})
+    signed_params = tuple(
+        name for declaration, name in zip(
+            fn.params, [d.replace("memory", " ").split()[-1] for d in fn.params])
+        if re.fullmatch(r"int(?:8|16|24|32|64|128|256)?",
+                        declaration.replace("memory", " ").split()[0]))
+    # The model has one arithmetic domain. It is signed only when *every* integer
+    # the function touches is ``int``: a mixed uint/int body would be judged with
+    # the wrong wrap and the wrong shift, so it keeps the unsigned domain and the
+    # signed names are printed as a declared limit.
+    integer_types = {
+        declaration.replace("memory", " ").split()[0]
+        for declaration in fn.params if declaration.split()}
+    integer_types.update(
+        match.group("type") for match in _DECL_RE.finditer(fn.body or "")
+        if match.group("type") in _INT_TYPES)
+    signed_model = bool(integer_types) and all(
+        _base_type(typ).startswith("int") for typ in integer_types)
     derived = tuple(name for name in declared if not sweep.get(name))
     if derived:
         grid = _default_grid(constants_table)
         for name in derived:
-            sweep[name] = grid
+            sweep[name] = (_signed_grid(constants_table)
+                           if signed_model and name in signed_params else grid)
     known = set(declared) | set(constants_table) | {
         decl.split()[-1] for decl in fn.returns if decl.split()}
     # A zero-argument function the arithmetic model cannot inline is a live state
@@ -988,11 +1020,6 @@ def extract_function(path: str, function: str, *, contract: str = "",
     for name in state_reads:
         body = re.sub(rf"\b{re.escape(name)}\s*\(\s*\)", name, body)
         known.add(name)
-    signed_params = tuple(
-        name for declaration, name in zip(
-            fn.params, [d.replace("memory", " ").split()[-1] for d in fn.params])
-        if re.fullmatch(r"int(?:8|16|24|32|64|128|256)?",
-                        declaration.replace("memory", " ").split()[0]))
     signed_locals = tuple(
         match.group("name") for match in _SIGNED_DECL_RE.finditer(fn.body or ""))
     steps, result, gaps = _parse_body(body, str(source), fn.line,
@@ -1022,7 +1049,9 @@ def extract_function(path: str, function: str, *, contract: str = "",
     state_inputs: list[str] = [name for name in state_reads
                                if not sweep.get(name)]
     for name in state_inputs:
-        sweep[name] = _default_grid(constants_table)
+        sweep[name] = (_signed_grid(constants_table)
+                       if signed_model and _base_type(state_ints.get(name, ""))
+                       .startswith("int") else _default_grid(constants_table))
     # The result is an expression too: a name the model cannot bind there used to
     # pass extraction and raise at run time, which is a crash, not a verdict.
     for gap in _audit(steps, known | set(constants_table) | set(returned),
@@ -1050,8 +1079,10 @@ def extract_function(path: str, function: str, *, contract: str = "",
         provenance=(f"{path}:{fn.line} {chosen.name}.{function}"
                     + (f"; derived grid for {', '.join(derived)}" if derived else "")
                     + (f"; state swept as input: {', '.join(state_inputs)}"
-                       if state_inputs else "")),
-        wrap=wrap)
+                       if state_inputs else "")
+                    + ("; signed arithmetic (two's complement)"
+                       if signed_model else "")),
+        wrap=wrap, signed=signed_model)
     return SourceModel(model, (), chosen.name, function,
                        derived_params=tuple(derived) + tuple(state_inputs),
                        signed_params=signed_params, signed_locals=signed_locals)

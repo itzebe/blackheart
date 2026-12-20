@@ -286,7 +286,37 @@ RANKING: tuple[CapabilityRank, ...] = (
         "`splitDAO` runs to completion in the model (the split's `newDAO`, `total` "
         "and `balance` all land) and the DAO case is now a pure search-budget "
         "negative, not a model gap -- 200,000 sequences truncate at depth 4, and "
-        "2,000,000 sequences at depth 5 (600 s) still truncate without a witness.",
+        "2,000,000 sequences at depth 5 (600 s) still truncate without a witness. "
+        "Three numeric and cross-contract classes closed this round, each with "
+        "a vulnerable/guarded pair whose guarded twin stays clean. A *signed* "
+        "integer model: the executor's arithmetic was unsigned-only, so a "
+        "truncating `int256` division (`-7 / 2` rounding toward zero, not down) "
+        "was invisible to the exact-rational differential; the model carries "
+        "`signed` (set only when every integer in the contract is signed, "
+        "because a mixed uint/int domain would invent a range), wraps at "
+        "`INT_MIN`/`INT_MAX`, and sweeps both-sign edges, so the vulnerable twin "
+        "reports a witness and the twin that rounds toward negative infinity "
+        "stays clean (`tests/fixtures/math_signed`). A *solver-shaped* "
+        "invariant: an iterative `k = k + 1` loop that converges on a fixed "
+        "point now derives a claim the exact-rational reference can falsify, "
+        "instead of reading as an unmodelled loop (`tests/fixtures/math_solver`). "
+        "And a **delegation slot resolved by its calldata**: a proxy stores its "
+        "implementation as an `address`, so the slot's *name* named nothing and "
+        "every proxy's delegatecall stayed an unresolved external edge -- which "
+        "made the guarded proxy permanently `INCOMPLETE`. The calldata does name "
+        "the target (`abi.encodeCall(Logic.setValue, ...)`, or "
+        "`encodeWithSignature` on the AST front), and exactly one in-tree "
+        "contract exposing it resolves; two candidates stay a named gap. "
+        "Measured on `tests/fixtures/proxy_trust`: the unguarded proxy is "
+        "`REPRODUCED` on `authorization:implementation` with coverage `COMPLETE`, "
+        "and the guarded twin -- one method different -- is `NO_VIOLATION` with "
+        "`COMPLETE` coverage where it was `INCOMPLETE` on the delegatecall. The "
+        "wide-alphabet search is bounded by *work* now, not by sequence count: a "
+        "200-contract tree ran more than ten minutes with no output because "
+        "200,000 sequences each apply a step per symbol; the budget is scaled by "
+        "the alphabet (15,625 sequences at 256 symbols), the composition names "
+        "the contracts its root cap left out, and a bounded run returns "
+        "`INCOMPLETE` in 11 s naming both bounds.",
         "the bound + independently-reproduced rung (4) is measured on a "
         "self-contained real 0.8 pair (the solvency pair: `poc PASS`, "
         "`poc-control FAIL`, `INDEPENDENT_ENGINE`). The model no longer needs a "
@@ -371,7 +401,9 @@ RANKING: tuple[CapabilityRank, ...] = (
          "tests/test_struct_array_state_element.py",
          "tests/test_nested_loops_and_tuple_calls.py",
          "tests/test_delegator_composition.py", "tests/test_poc_live.py",
-         "docs/CLOSURE.md"),
+         "tests/test_math_numeric_classes.py", "tests/test_proxy_trust_root.py",
+         "tests/test_protocol_termination.py", "docs/CLOSURE.md",
+         "docs/MATH.md"),
         "a real tree's modelled share rises and no guarded twin fires; "
         "`blackheart closure coverage` reports the new construct MODELLED",
     ),
