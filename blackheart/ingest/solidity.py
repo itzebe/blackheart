@@ -832,11 +832,27 @@ def ingest(root: str | Path, *, max_files: int = 2000, include_tests: bool = Fal
         skip = skip + (
             "/test/", "/tests/", "/snapshots/", "/scripts/", "/mock/", "/mocks/", "/dev/",
         )
+    skipped = 0
     for path in candidates:
         posix = path.as_posix()
-        if any(part in posix for part in skip):
+        # A skip token is matched against the path *inside* the tree. Matching
+        # the absolute path made a root that is itself under ``tests/`` -- or a
+        # checkout in ``/tmp/tests-...`` -- skip every file and report an empty
+        # surface with no error, which a caller reads as "nothing here".
+        relative = posix
+        if root_path.is_dir():
+            try:
+                relative = "/" + path.relative_to(root_path).as_posix()
+            except ValueError:
+                relative = posix
+        elif root_path.is_file():
+            # A file named directly is the tree: its own directory is not a filter.
+            relative = "/" + path.name
+        if any(part in relative for part in skip):
+            skipped += 1
             continue
         if not include_tests and (posix.endswith(".t.sol") or posix.endswith(".s.sol")):
+            skipped += 1
             continue
         try:
             src = path.read_text(encoding="utf-8", errors="replace")
@@ -849,6 +865,12 @@ def ingest(root: str | Path, *, max_files: int = 2000, include_tests: bool = Fal
         except Exception as exc:  # pragma: no cover - defensive
             errors.append(f"{posix}: {exc}")
 
+    if skipped and not files:
+        # An empty surface with no error reads as "the tree is clean". It is not:
+        # nothing was opened, and the caller must be able to say so.
+        errors.append(
+            f"every .sol file under {root_path} ({skipped}) was skipped as a test, "
+            f"mock, script or build tree; nothing was read")
     return SurfaceReport(
         root=str(root_path), files=tuple(files), contracts=tuple(contracts), errors=tuple(errors)
     )

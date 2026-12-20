@@ -225,6 +225,55 @@ Measured with `blackheart differential` (the state machine) and
 guarded twins stay clean, and the 149-pair differential corpus gains no failure
 from the addition.
 
+## Inside the pipeline: `pipeline --source --math`
+
+The engine is only useful where the verdicts are, so `run_source_pipeline` runs
+it as a stage when `--math` is passed. The class it reaches is Phase 2's first
+blind spot -- a numerics-defined invariant -- and it is the one class a search
+over operations cannot express, because the invariant is a property of the
+numbers and not of the state machine.
+
+Three things make the stage honest:
+
+* **The invariant is derived from the function's name and shape, never invented.**
+  The ERC-4626 rounding table is the authority (`ROUNDING_BY_FUNCTION` in
+  `blackheart/mathref/derive.py`): `convertToShares`, `convertToAssets`,
+  `previewDeposit`, `previewRedeem`, `sharesFor` and `assetsFor` round **down**;
+  `previewMint` and `previewWithdraw` round **up**. The invariant is applied only
+  to a division-bearing result, so a solver or an unrelated helper is not
+  asserted against a direction that does not apply to it.
+* **The reference is the plain ratio, not the code's own expression.** The code
+  *is* the rounding, so comparing it to its exact evaluation cannot see a bias
+  written into the formula: `(a * s + t - 1) / t` is exact on both sides. The two
+  documented round-up spellings are rewritten to the ratio they bias
+  (`(num + den - 1) / den` and `(num - 1) / den + 1` both become `num / den`), and
+  a shape nobody documents derives nothing.
+* **A state read is swept, not assumed.** `uint256 supply = totalSupply` and
+  `totalAssets()` over a token balance are deployment inputs; the model adds each
+  one to the sweep and prints `state swept as input: totalAssets, totalSupply` in
+  the provenance. Assuming zero would invent a value, and an unbound name used to
+  crash `run_math` at the first evaluation -- a crash, not a verdict. The result
+  expression is audited too, which is where the `totalAssets()` read lived.
+
+A witness is carried as a **lead**: the stage records `WITNESS`, the smallest
+input that breaks the direction, the exact reference and the attribution
+(`algorithm` when the formula itself is biased, `integer-vs-exact` when only the
+integer run is), and the run's status becomes `CERTIFIED_LEAD` with the invariant
+named. It never becomes a finding, and it never outranks `BLOCKED`.
+
+Measured on `tests/fixtures/math_rounding` (a pair that differs in one method):
+
+| tree | math stage | verdict |
+| --- | --- | --- |
+| `RoundingUpVault.sol` (`(a*s + t - 1) / t`) | `WITNESS`, 8 witnesses, first at `assets=1, totalSupply=1, totalAssets=2` -> `1` against exact `1/2` | `CERTIFIED_LEAD` (`math:converttoshares-rounds-down`) |
+| `RoundingDownVault.sol` (`a*s / t`) | `NO_WITNESS`, 371 inputs swept | `NO_VIOLATION` |
+
+Measured on real third-party-shaped source: `harnesses/erc4626/src/VulnerableVault.sol`
+sweeps **814 inputs across 2 conversion-shaped functions** with no witness (that
+vault truncates correctly; its defect is the donation/zero-share DoS, which the
+state machine finds), and `totalAssets()` -- a live `balanceOf` read that used to
+crash the extractor -- models as a swept state input.
+
 ## The first target the gate caught
 
 Before this engine existed, `blackheart model-gaps` on Uniswap V3 reported a
@@ -237,6 +286,14 @@ class of defect this work exists to remove: a clean verdict over code the model
 never opened.
 
 ## Acceptance bar
+
+`tests/test_math_pipeline.py` -- the differential inside the pipeline: the
+rounding-up vault is `CERTIFIED_LEAD` with its witness and reference recorded,
+the guarded twin (one method different) is `NO_WITNESS` and `NO_VIOLATION`, a
+state read becomes a swept input rather than an assumed zero, a name the model
+cannot bind in the *result* is a named gap instead of a run-time crash, the
+rounding table names the direction for both a conversion and a charge, and the
+stage is absent without `--math`.
 
 `tests/test_mathref.py` -- the vulnerable fixture breaks, the guarded twin is
 clean **and asserts its property on every checked input**, the source extractor

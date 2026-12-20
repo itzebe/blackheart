@@ -2498,6 +2498,30 @@ policy gate as any other, and whether it is "mechanical arbitrage" or "market
 manipulation" is not the engine's call. Acceptance bar:
 `tests/test_financial_model.py`.
 
+## A numeric defect is invisible to a state machine, and a state read is an input
+
+`pipeline --source --math` runs the exact-rational differential (`blackheart/mathref`)
+as a stage, because a rounding direction is a property of the numbers and no
+search over operations can express it. The invariant is derived from the ERC-4626
+rounding table (`mathref/derive.py`: conversions down, charges up) and applied
+only to a division-bearing result in a conversion-named function; the reference is
+the **plain ratio**, never the code's own expression, because the code *is* the
+rounding -- `(a*s + t - 1) / t` is exact on both sides, so a bias inside the
+formula is only visible against `a*s / t`. Two silent failures were fixed on the
+way to making it fire on real source: a name the model could not bind in the
+`return` passed extraction and raised inside `run_math` (a crash read as a gap),
+and `totalAssets()` -- a live `balanceOf` read -- was inlined as a helper that
+raised. Both are now **swept inputs**: a state variable the body reads, and a
+zero-argument function the model cannot compute, join the grid under their own
+names, and the provenance prints `state swept as input`. Assuming zero would
+invent a value. A witness is a lead (`CERTIFIED_LEAD` with the invariant named),
+never a finding, and never outranks `BLOCKED`. Measured on
+`tests/fixtures/math_rounding`: the rounding-up vault is `CERTIFIED_LEAD` (8
+witnesses, first `assets=1, totalSupply=1, totalAssets=2` -> `1` against exact
+`1/2`), the twin that truncates is `NO_WITNESS` over 371 inputs and
+`NO_VIOLATION`; the real `harnesses/erc4626` vault sweeps 814 inputs across two
+conversion functions. Acceptance bar: `tests/test_math_pipeline.py`.
+
 ## A delegation slot is a trust root, and `sstore` writes the variable it names
 
 An `assembly { sstore(implementation.slot, next) }` is a state write, not a

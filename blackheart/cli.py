@@ -29,7 +29,7 @@ import time
 from dataclasses import fields
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from . import __version__
 from .authz import authorize_active_testing
@@ -4574,14 +4574,27 @@ def cmd_spec(args: argparse.Namespace) -> int:
     """Mine the claims a source makes, and audit the derived invariants."""
     from .spec import mine, validate
 
+    action = getattr(args, "spec_command", "mine")
+    if action == "audit" and getattr(args, "target", ""):
+        # A registered target is audited through its own invariants; no file.
+        return _cmd_spec_audit(args)
+    if not getattr(args, "source", ""):
+        print("spec: --source is required (or --target for an audit)",
+              file=sys.stderr)
+        return 2
     path = Path(args.source)
     if not path.exists():
         print(f"spec: no such source: {path}", file=sys.stderr)
         return 2
-    source = path.read_text(encoding="utf-8", errors="replace")
-    action = getattr(args, "spec_command", "mine")
     if action == "audit":
+        if path.is_dir():
+            print("spec audit: --source must be a file; an audit names one "
+                  "function of one contract", file=sys.stderr)
+            return 2
         return _cmd_spec_audit(args)
+    if path.is_dir():
+        return _cmd_spec_tree(path, action, args)
+    source = path.read_text(encoding="utf-8", errors="replace")
     if action == "validate":
         result = validate(source, path=str(path),
                           max_depth=int(getattr(args, "depth", 2)))
@@ -4605,6 +4618,46 @@ def cmd_spec(args: argparse.Namespace) -> int:
     if weak:
         print(f"spec: {len(weak)} mutation(s) survived; the invariant set is weak "
               "evidence on this target", file=sys.stderr)
+    return 0
+
+
+def _cmd_spec_tree(root: Path, action: str, args: argparse.Namespace) -> int:
+    """Mine or validate every source file under a tree, one contract at a time."""
+    from .control import load_source_tree
+    from .spec import mine, validate
+
+    files = load_source_tree(root, suffixes=(".sol", ".vy"))
+    if not files:
+        print(f"spec: no Solidity or Vyper source under {root}", file=sys.stderr)
+        return 2
+    rows: list[dict[str, Any]] = []
+    errors = 0
+    weak = 0
+    for relative, source in files.items():
+        if action == "validate":
+            result = validate(source, path=relative,
+                              max_depth=int(getattr(args, "depth", 2)))
+            errors += sum(1 for r in result.audit if r.get("status") == "ERROR")
+            weak += sum(1 for r in result.audit if r.get("status") == "SURVIVED")
+        else:
+            result = mine(source, path=relative)
+        rows.append({"file": relative, **result.as_dict()})
+    if getattr(args, "json", False):
+        print(json.dumps(rows, indent=2))
+    else:
+        total = sum(len(r["claims"]) for r in rows)
+        unevaluated = sum(len(r["unevaluated"]) for r in rows)
+        print(f"spec: {total} claim(s) over {len(rows)} file(s), "
+              f"{unevaluated} unevaluated by the mutation set")
+        for row in rows:
+            for claim in row["claims"]:
+                print(f"  {row['file']}: {claim['kind']:14} "
+                      f"{claim['contract']}.{claim['function']}: {claim['text']}")
+    if errors:
+        return 2
+    if weak:
+        print(f"spec: {weak} mutation(s) survived; the invariant set is weak "
+              "evidence on this tree", file=sys.stderr)
     return 0
 
 
@@ -11525,6 +11578,8 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         provision=getattr(args, "provision", False),
         install_tools=getattr(args, "install_tools", False),
         model_gaps=getattr(args, "model_gaps", False),
+        math=getattr(args, "math", False),
+        math_budget=getattr(args, "math_budget", 4_000),
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
@@ -17230,6 +17285,12 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--model-gaps", action="store_true",
                     help="with --source, record the model-depth backlog (unmodelled "
                          "statements ranked by the bug classes they blind)")
+    pl.add_argument("--math", action="store_true",
+                    help="with --source, run the exact-rational differential over "
+                         "conversion-shaped functions (a rounding-direction witness "
+                         "is a lead, never a verdict)")
+    pl.add_argument("--math-budget", type=int, default=4_000, dest="math_budget",
+                    help="inputs the differential sweeps per function (default 4,000)")
     pl.add_argument("--allow-unscanned", action="append", default=[],
                     metavar="LANG",
                     help="with --source, record an explicit partial-coverage exception "
