@@ -655,3 +655,39 @@ def test_the_relative_remapping_matches_the_source_keys(tmp_path):
     assert "my-protocol/=lib/my-protocol/" in relative, relative
     assert all(not target.startswith("/") for target in
                (r.split("=", 1)[1] for r in relative))
+
+
+def test_a_bare_solc_name_and_an_empty_request_pick_the_same_binary(monkeypatch):
+    """One evidence chain must not compile the same source with two versions.
+
+    ``compiler=""`` resolves through the pragma (highest installed that
+    satisfies it); a bare ``compiler="solc"`` used to resolve to whatever
+    ``resolve_tool`` returned -- often a different, older binary on PATH. The
+    compile that produced a runtime and the recompile that checks it then
+    disagree, and an identical source reads as a bytecode mismatch. A bare tool
+    name must name the *tool*, never the binary.
+    """
+    import subprocess
+
+    from blackheart.ingest import solc as solc_mod
+
+    source = {"A.sol": "pragma solidity ^0.8.0;\n"
+                       "contract A { function f() external pure returns (uint256) "
+                       "{ return 1; } }\n"}
+    older, newer = "/opt/solc-0.8.20", "/opt/solc-0.8.28"
+    monkeypatch.setattr(solc_mod, "_iter_solc_binaries",
+                        lambda: iter([((0, 8, 20), Path(older)),
+                                      ((0, 8, 28), Path(newer))]))
+    # The trap: the resolver still points at the older binary.
+    monkeypatch.setattr(solc_mod, "find_solc", lambda: older)
+
+    seen: list[str] = []
+
+    def runner(cmd, **kwargs):
+        seen.append(cmd[0])
+        return subprocess.CompletedProcess(cmd, 0, stdout='{"contracts": {}}',
+                                           stderr="")
+
+    solc_mod.compile_sources(source, compiler="", runner=runner)
+    solc_mod.compile_sources(source, compiler="solc", runner=runner)
+    assert seen == [newer, newer], seen

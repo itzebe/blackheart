@@ -1367,10 +1367,17 @@ def compile_sources(
                 for caller in caller_keys)] or subset)
 
     requested = compiler.strip()
+    # A bare tool name (``solc``) names the *tool*, not the binary: the version
+    # comes from the project pin, then the pragma, then the newest installed --
+    # exactly as an empty request does. Resolving ``solc`` to whatever
+    # ``resolve_tool`` happens to return let one evidence chain compile the same
+    # source with two different versions (the compile that produced the runtime
+    # and the recompile that checks it), which reads as a bytecode mismatch.
+    bare_tool = requested in ("", "solc")
     declared = ""
-    if not requested and project is not None:
+    if bare_tool and project is not None:
         declared = discover_declared_compiler(project)
-    if not requested and declared:
+    if bare_tool and declared:
         resolved = _resolve_compiler(declared, entry_files)
         if resolved is None:
             resolved = _fallback_compiler(declared)
@@ -1380,7 +1387,7 @@ def compile_sources(
                     reason=(f"the project declares solc {declared!r}, which is "
                             f"not installed; install the matching compiler or "
                             f"pass --compiler"))
-    elif not requested and (subset or files):
+    elif bare_tool and (subset or files):
         # With no entry_files the import closure is empty; resolve the compiler
         # from every file's pragma rather than falling through to the newest
         # installed compiler (which silently picks the wrong version).
@@ -1393,6 +1400,15 @@ def compile_sources(
         return SourceCompile("NO_COMPILER", reason=(
             f"the requested compiler {compiler!r} could not be resolved"
             if compiler else "no Solidity compiler (forge/solc) is installed"))
+    if requested == "solc" and resolved[0] != "solc":
+        # ``solc`` was named, so a fallback that reached for forge is not the
+        # tool that was asked for: use the installed solc, or say there is none.
+        found = find_solc()
+        if found is None:
+            return SourceCompile(
+                "NO_COMPILER",
+                reason="solc was requested but no solc binary is installed")
+        resolved = ("solc", found)
     tool, path = resolved
 
     root = Path(tempfile.mkdtemp(prefix="blackheart-solc-"))
