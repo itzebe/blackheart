@@ -394,3 +394,55 @@ def test_the_cli_exits_two_when_the_policy_is_missing(tmp_path, capsys):
     path = _programs_file(tmp_path)
     assert main(["recruit", "plan", "--file", str(path), "--slug", "nopolicy"]) == 2
     assert "BLOCKED_POLICY" in capsys.readouterr().out
+
+
+def test_a_wildcard_host_and_a_compound_scope_line_are_assets():
+    """A live program's scope is written as wildcards and pairs, not clean hosts.
+
+    ``cleanshot.com/*`` and ``*.cleanshot.cloud/*`` are real scope entries, and
+    ``app.x.com and api.x.com`` names two assets on one line. Rejecting them read
+    a parsed scope as unparseable and dropped ``app.``/``api.`` from the record.
+    """
+    facts = PolicyFacts(verified=True, scope=[
+        "cleanshot.com/*",
+        "*.cleanshot.cloud/*",
+        "app.example.com and api.example.com",
+        "the Slack and Teams apps",
+    ])
+    assert facts.scope_assets == [
+        "cleanshot.com/*",
+        "*.cleanshot.cloud/*",
+        "app.example.com",
+        "api.example.com",
+    ]
+    assert facts.scope_parse == "PARSED"
+
+
+def test_a_live_only_scope_points_at_the_web_surface():
+    """NO_SOURCE is not "nothing to do" when the policy names live assets."""
+    facts = PolicyFacts(verified=True, scope=["app.example.com", "api.example.com"],
+                        payouts={"stated": "US$150 to US$5,000"})
+    decision = assess(_candidate(repos=()), facts)
+    assert decision.status == "NO_SOURCE"
+    assert decision.permission == "NONE"
+    joined = " ".join(decision.reasons)
+    assert "app.example.com" in joined
+    assert "web-probe" in joined
+
+
+def test_a_prose_scope_is_named_rather_than_called_empty():
+    """A policy can scope a web app in prose with no machine-readable asset.
+
+    Midas scopes "the Midas web application hosted at midas.exchange" and every
+    API endpoint, then names no host or address as its own entry. Reporting
+    "nothing to read" would be false: the surface exists, the operator has to
+    name the URL it describes.
+    """
+    facts = PolicyFacts(
+        verified=True, scope=["Web Application: the app hosted at midas.exchange"],
+        payouts={"high": "USDT"})
+    decision = assess(_candidate(repos=()), facts)
+    assert decision.status == "NO_SOURCE"
+    joined = " ".join(decision.reasons)
+    assert "published in prose" in joined
+    assert "nothing to read" not in joined

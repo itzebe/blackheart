@@ -18,6 +18,7 @@ from blackheart.program_intel import (
     PolicyVersionLog,
     coerce_band,
 )
+from blackheart.program_intel.preflight import html_to_text
 
 IMMUNEFI_STYLE = """# Example Program
 
@@ -339,3 +340,55 @@ def test_an_inline_scope_sentence_is_an_uncertainty_not_a_grant():
     p = _norm("## Scope\nIn scope: we pay for theft of funds\n")
     assert p.in_scope_assets() == []
     assert any("unparsed in-scope" in u.lower() for u in p.uncertainties)
+
+
+def test_a_numbered_heading_still_names_its_section():
+    """A rendered page glues the section number to its title.
+
+    ``## 14Responsible disclosure and bug bounty`` named no section, so the
+    published reward range was processed as body text and dropped: the program
+    was reported as publishing no payout at all.
+    """
+    text = (
+        "# Policy\n\n"
+        "## 14Responsible disclosure and bug bounty\n"
+        "Valid, previously unknown findings are eligible for a reward from "
+        "US$150 to US$5,000 depending on severity and quality.\n\n"
+        "### In scope\n"
+        "app.example.com\n"
+        "api.example.com\n"
+    )
+    policy = PolicyNormalizer().normalize(
+        text, program="example", source_url="https://example.com/security")
+    assert policy.payouts, "the published range must survive normalization"
+    assert any("US$150" in line for line in policy.payouts.values())
+    assert "app.example.com" in policy.in_scope_assets()
+
+
+def test_a_payout_sentence_containing_below_is_not_a_low_severity():
+    """``below`` contains ``low``; a substring match filed a header as Low."""
+    assert coerce_band("the amounts below are a general guideline") is Band.UNKNOWN
+    assert coerce_band("Low: $100") is Band.LOW
+    assert coerce_band("Informational") is Band.INFO
+
+
+def test_a_rewards_table_is_read_column_by_column():
+    """A header row of bands above a row of amounts is a published table.
+
+    Flattened, the two rows are unreadable and the gate reports that the program
+    does not name a severity it pays. The pairing is narrow: every header cell
+    must be a distinct band and every amount cell must carry a currency.
+    """
+    html = (
+        "<h2>Rewards</h2>"
+        "<table><thead><tr><th>Critical</th><th>High</th><th>Medium</th></tr></thead>"
+        "<tbody><tr><td>$4000</td><td>$1000 &ndash; $2000</td>"
+        "<td>$500 &ndash; $1000</td></tr></tbody></table>"
+        "<h2>Scope</h2><p>app.example.com</p>"
+    )
+    policy = PolicyNormalizer().normalize(
+        html_to_text(html), program="example", source_url="https://example.com/security")
+    assert policy.payouts["critical"] == "Critical: $4000"
+    assert policy.payouts["high"] == "High: $1000 \u2013 $2000"
+    assert policy.payouts["medium"] == "Medium: $500 \u2013 $1000"
+    assert "critical" not in policy.severity_definitions

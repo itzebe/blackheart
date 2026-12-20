@@ -68,6 +68,10 @@ _BLOCK_TAGS = frozenset({
     "hr", "form", "fieldset", "figure", "figcaption",
 })
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "template", "svg", "head"})
+_CELL_TAGS = frozenset({"td", "th"})
+
+#: A currency amount, in the forms programs publish ("$4000", "€100", "1,000 USD").
+_CURRENCY = re.compile(r"[$€£]\s*\d|\d[\d,.]*\s*(?:usd|eur|gbp)\b", re.IGNORECASE)
 
 
 class _TextExtractor(HTMLParser):
@@ -104,6 +108,10 @@ class _TextExtractor(HTMLParser):
             return
         if tag in _BLOCK_TAGS:
             self.parts.append("\n")
+        elif tag in _CELL_TAGS:
+            # Cells used to concatenate ("$4000$1000"), which made a published
+            # rewards table unreadable. A separator keeps the columns.
+            self.parts.append(" | ")
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
@@ -116,7 +124,40 @@ class _TextExtractor(HTMLParser):
     def text(self) -> str:
         joined = "".join(self.parts)
         lines = [" ".join(line.split()) for line in joined.splitlines()]
-        return "\n".join(line for line in lines if line)
+        lines = [line for line in lines if line]
+        return "\n".join(_pair_payout_rows(lines))
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.split("|") if cell.strip()]
+
+
+def _pair_payout_rows(lines: list[str]) -> list[str]:
+    """Turn a rewards table into ``Band: amount`` lines.
+
+    Programs publish their table as a header row of bands above a row of
+    amounts. Flattened, the two rows are meaningless, and the per-band pricing
+    then reports "the published table does not name <band>" for a program that
+    publishes it. The pairing is narrow: every header cell must be a *distinct*
+    severity band and every amount cell must carry a currency.
+    """
+    from .policy import Band, coerce_band
+
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        out.append(line)
+        cells = _cells(line)
+        bands = [coerce_band(cell) for cell in cells]
+        if (len(cells) >= 2 and all(b is not Band.UNKNOWN for b in bands)
+                and len(set(bands)) == len(bands) and index + 1 < len(lines)):
+            amounts = _cells(lines[index + 1])
+            if len(amounts) == len(cells) and all(_CURRENCY.search(a) for a in amounts):
+                out.extend(f"{band.value.capitalize()}: {amount}"
+                           for band, amount in zip(bands, amounts))
+        index += 1
+    return out
 
 
 def html_to_text(markup: str) -> str:
