@@ -20,7 +20,6 @@ import re
 from typing import Optional
 
 from fractions import Fraction
-from typing import Any
 
 from .model import Assign, Iterate, MathInvariant, MathModel
 
