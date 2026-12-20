@@ -397,3 +397,57 @@ guessed global source order emptied every `FunctionSurface.body`, so
 the target and its bases -- 11 contracts and 32 operations instead of 21 and 82.
 The surface's `path` stays the tree-relative name the evidence and the control
 match on; only the text comes from the unit.
+
+## A delegation slot resolved by its calldata
+
+A proxy stores its implementation as an `address`, so the slot's *name* names
+nothing and `_delegate_target` (which matches `comptrollerImplementation` ->
+`Comptroller`) has no match for the most common spelling, a bare
+`implementation`. The delegatecall then stayed an unresolved external edge, and
+**every proxy was permanently `INCOMPLETE`** -- including a correctly guarded
+one, which is the shape the guard should make clean.
+
+The calldata does name the target, and `_delegate_by_interface` reads it:
+
+* `abi.encodeCall(Logic.setValue, (v))` names the contract outright (the scanner
+  blanks string literals but never identifiers, so this resolves on both fronts);
+* `abi.encodeWithSignature("setValue(uint256)", v)` names the entry point (the
+  AST front keeps the literal);
+* `abi.encodeWithSelector(0x12345678, ...)` is matched against a declared
+  selector when the surface carries one.
+
+Exactly one contract in the tree exposing that entry point resolves. Two
+candidates, or none, stay a named gap -- a guessed delegate is never invented,
+and a delegate to an address that is not in the tree is still a gap.
+
+Measured on `tests/fixtures/proxy_trust` (`tests/test_proxy_trust_root.py`):
+
+| contract | before | after |
+| --- | --- | --- |
+| `UnguardedProxy` (any caller writes the slot) | `REPRODUCED`, 1 gap | `REPRODUCED` on `authorization:implementation`, coverage `COMPLETE` |
+| `GuardedProxy` (one method different) | `INCOMPLETE` (delegatecall gap) | `NO_VIOLATION`, coverage `COMPLETE` |
+
+## The search is bounded by work, not by sequence count
+
+`certify_max_sequences` counts sequences, and each sequence applies one alphabet
+symbol per step -- so the same budget costs more the wider the model is. A
+200-contract tree ran for more than ten minutes with no output: the composition
+root cap (`_MAX_PROTOCOL_COMPOSITION = 16`) held, but 200,000 sequences over a
+256-symbol alphabet did not finish, and the truncation then started a portfolio
+whose strategies each carried their own full budget.
+
+Three bounds now hold, and each is printed:
+
+* `_scaled_sequence_budget` caps the *applications* at
+  `_MAX_OPERATION_APPLICATIONS` (4,000,000): a 256-symbol composition gets 15,625
+  sequences, a 20-symbol one keeps the full 200,000.
+* the portfolio takes the same scaled budget and a wall-clock `time_budget`, and
+  a strategy it cannot start is `SKIPPED` with the reason, not silently dropped;
+* the composition names the contracts its root cap left out (`composition rooted
+  at 16 contract(s), 184 more left out`), so the model line carries the bound.
+
+Measured: `pipeline --source /tmp/bigtree --protocol` (200 contracts) went from
+>10 min (killed) to **10.8 s**, verdict `INCOMPLETE` naming the sequence budget
+and the composition cap. `recruit run` carries a default `--time-budget` (900 s)
+because it is the unattended path, and a run that spends it reports `INCOMPLETE`
+rather than a clean result (`tests/test_protocol_termination.py`).

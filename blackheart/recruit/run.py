@@ -178,6 +178,7 @@ def choose_contract(root: str | Path, *, limit: int = 0) -> dict:
 def recruit_run(candidate: Any, *, out_dir: str | Path, contract: str = "",
                 severity: str = "", allow_unscanned: tuple[str, ...] = (),
                 protocol: bool = False,
+                time_budget: float = 900.0,
                 read: Optional[Callable[..., Any]] = None,
                 timeout: float = 25.0,
                 clone: Optional[Callable[..., MaterializedSource]] = None,
@@ -293,6 +294,10 @@ def recruit_run(candidate: Any, *, out_dir: str | Path, contract: str = "",
     config = PipelineConfig(
         source_path=source.root, contract_name=contract, severity=severity,
         allow_unscanned=tuple(allow_unscanned), protocol=protocol,
+        # An unattended run must terminate: a composed protocol's alphabet makes
+        # an unbounded search minutes long, and the run then reports INCOMPLETE
+        # with the budget it spent instead of hanging. 0 keeps it unbounded.
+        time_budget=time_budget,
         findings_root=str(out / "findings"), evidence_root=str(out / "evidence"))
     if mission_fn is None:
         from ..mission import run_mission

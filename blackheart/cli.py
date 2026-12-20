@@ -2979,6 +2979,7 @@ def cmd_recruit_run(args: argparse.Namespace) -> int:
     out = args.out or f"research/recruit/{candidate.slug}"
     result = recruit_run(candidate, out_dir=out, contract=args.contract,
                          severity=args.severity, protocol=args.protocol,
+                         time_budget=args.time_budget,
                          allow_unscanned=tuple(args.allow_unscanned or ()))
     if args.json:
         print(json.dumps(result.to_dict(), indent=2))
@@ -13863,6 +13864,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="compose the target's call closure into one protocol model")
     rr.add_argument("--allow-unscanned", action="append", default=[], metavar="LANG",
                     help="record an explicit partial exception for one language")
+    rr.add_argument("--time-budget", type=float, default=900.0, metavar="SECONDS",
+                    help="wall-clock bound for the mission's search (default 900; "
+                         "0 keeps it unbounded, and a run that spends it reports "
+                         "INCOMPLETE rather than a clean result)")
     rr.add_argument("--json", action="store_true")
     rr.set_defaults(func=cmd_recruit_run)
 

@@ -22,6 +22,8 @@ from typing import Any, Callable, Optional
 
 UINT_BITS = 256
 UINT_MOD = 1 << UINT_BITS
+INT_MIN = -(1 << 255)
+INT_MAX = (1 << 255) - 1
 
 INT = "int"
 EXACT = "exact"
@@ -66,7 +68,15 @@ def exact_div(left: Any, right: Any) -> Fraction:
     return Fraction(left) / Fraction(right)
 
 
-def _int_checked(value: int, wrap: bool, what: str) -> int:
+def _int_checked(value: int, wrap: bool, what: str, signed: bool = False) -> int:
+    if signed:
+        if wrap:
+            return ((value - INT_MIN) % UINT_MOD) + INT_MIN
+        if value < INT_MIN:
+            raise MathRevert(f"{what}: underflow")
+        if value > INT_MAX:
+            raise MathRevert(f"{what}: overflow")
+        return value
     if wrap:
         return value % UINT_MOD
     if value < 0:
@@ -74,6 +84,12 @@ def _int_checked(value: int, wrap: bool, what: str) -> int:
     if value >= UINT_MOD:
         raise MathRevert(f"{what}: overflow")
     return value
+
+
+def _signed_from_bits(value: int) -> int:
+    """A 256-bit pattern read as two's complement."""
+    bits = value & (UINT_MOD - 1)
+    return bits - UINT_MOD if bits > INT_MAX else bits
 
 
 @dataclass(frozen=True)
@@ -90,7 +106,8 @@ class Evaluator:
 
     def __init__(self, *, mode: str, constants: Optional[dict[str, int]] = None,
                  helpers: Optional[dict[str, Helper]] = None,
-                 wrap: bool = False, depth: int = 0) -> None:
+                 wrap: bool = False, depth: int = 0,
+                 signed: bool = False) -> None:
         if mode not in (INT, EXACT):
             raise ValueError(f"unknown arithmetic mode {mode!r}")
         self.mode = mode
@@ -98,6 +115,8 @@ class Evaluator:
         self.helpers = dict(helpers or {})
         self.wrap = wrap
         self.depth = depth
+        #: ``int256`` domain: two's-complement range, arithmetic right shift.
+        self.signed = signed
 
     # -- public ---------------------------------------------------------- #
     def evaluate(self, node: tuple, env: dict[str, Any]) -> Any:
@@ -114,7 +133,7 @@ class Evaluator:
             value = self.evaluate(node[1], env)
             if self.mode == EXACT:
                 return -value
-            return _int_checked(-value, self.wrap, "unary minus")
+            return _int_checked(-value, self.wrap, "unary minus", self.signed)
         if kind == "not":
             return not self.evaluate(node[1], env)
         if kind == "ternary":
@@ -192,27 +211,38 @@ class Evaluator:
             raise Unsupported(f"operator {op!r} has no exact counterpart")
         if op in ("+", "-", "*"):
             result = left + right if op == "+" else left - right if op == "-" else left * right
-            return _int_checked(result, self.wrap, op)
+            return _int_checked(result, self.wrap, op, self.signed)
         if op == "**":
             if right < 0:
                 raise MathRevert("negative exponent")
             if right > 256:
                 raise MathRevert("exponent too large")
-            return _int_checked(left ** right, self.wrap, op)
+            return _int_checked(left ** right, self.wrap, op, self.signed)
         if op == "/":
-            return div_trunc(left, right)
+            # ``INT_MIN / -1`` is the one division that overflows; routing it
+            # through the range check gives Solidity's answer in both eras
+            # (revert on 0.8, wrap to ``INT_MIN`` before it).
+            return _int_checked(div_trunc(left, right), self.wrap, op, self.signed)
         if op == "%":
             return mod_trunc(left, right)
         if op == "<<":
-            return _int_checked((left % UINT_MOD) << right, self.wrap, op) if right < 256 else 0
+            base = left if self.signed else left % UINT_MOD
+            return _int_checked(base << right, self.wrap, op, self.signed) if right < 256 else 0
         if op == ">>":
-            return 0 if right >= 256 else (left % UINT_MOD) >> right
+            if right >= 256:
+                return -1 if (self.signed and left < 0) else 0
+            # Solidity's ``>>`` on ``int`` is an arithmetic shift; on ``uint`` it
+            # is logical. Python's shift already does the former.
+            return left >> right if self.signed else (left % UINT_MOD) >> right
         if op == "&":
-            return (left % UINT_MOD) & (right % UINT_MOD)
+            value = (left % UINT_MOD) & (right % UINT_MOD)
+            return _signed_from_bits(value) if self.signed else value
         if op == "|":
-            return (left % UINT_MOD) | (right % UINT_MOD)
+            value = (left % UINT_MOD) | (right % UINT_MOD)
+            return _signed_from_bits(value) if self.signed else value
         if op == "^":
-            return (left % UINT_MOD) ^ (right % UINT_MOD)
+            value = (left % UINT_MOD) ^ (right % UINT_MOD)
+            return _signed_from_bits(value) if self.signed else value
         raise Unsupported(f"operator {op!r}")
 
     def _call(self, name: str, args: tuple, env: dict[str, Any]) -> Any:
@@ -228,7 +258,7 @@ class Evaluator:
         if helper.body:
             inner = Evaluator(mode=self.mode, constants=self.constants,
                               helpers=self.helpers, wrap=self.wrap,
-                              depth=self.depth + 1)
+                              depth=self.depth + 1, signed=self.signed)
             return inner.evaluate(_parse(helper.body),
                                   dict(zip(helper.params, values)))
         raise Unsupported(f"helper {name} has no formula")
@@ -260,15 +290,15 @@ class Evaluator:
 
         def add(v):
             return (v[0] + v[1]) if exact else _int_checked(
-                v[0] + v[1], self.wrap, "add")
+                v[0] + v[1], self.wrap, "add", self.signed)
 
         def sub(v):
             return (v[0] - v[1]) if exact else _int_checked(
-                v[0] - v[1], self.wrap, "sub")
+                v[0] - v[1], self.wrap, "sub", self.signed)
 
         def mul(v):
             return (v[0] * v[1]) if exact else _int_checked(
-                v[0] * v[1], self.wrap, "mul")
+                v[0] * v[1], self.wrap, "mul", self.signed)
 
         def mulmod(v):
             if v[2] == 0:
@@ -303,9 +333,11 @@ class Evaluator:
             return 0 if v[1] >= 256 else (v[0] % UINT_MOD) >> v[1]
 
         def sar(v):
+            shift = min(v[1], 255)
+            if self.signed:
+                return v[0] >> shift
             if v[0] < 0:
                 raise Unsupported("signed sar")
-            shift = min(v[1], 255)
             return (v[0] % UINT_MOD) >> shift
 
         table = {
