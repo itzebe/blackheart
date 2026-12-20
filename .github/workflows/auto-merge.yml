@@ -40,6 +40,17 @@ jobs:
           fi
           echo "ok=true" >> "$GITHUB_OUTPUT"
 
+  debug:
+    needs: refuse-finding-artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Context
+        run: |
+          echo "ok=${{ needs.refuse-finding-artifacts.outputs.ok }}"
+          echo "labels=${{ join(github.event.pull_request.labels.*.name, ',') }}"
+          echo "draft=${{ github.event.pull_request.draft }}"
+          echo "action=${{ github.event.action }}"
+
   enable:
     needs: refuse-finding-artifacts
     if: >-
