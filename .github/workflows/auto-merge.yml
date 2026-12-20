@@ -15,6 +15,15 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, ready_for_review]
 
+# One run per pull request. Opening a PR and labelling it fire two events, so two
+# runs used to wait for the same `ci` and then race to merge; the loser died with
+# "Merge already in progress" and painted a red X on a merge that succeeded.
+# Queued rather than cancelled, so the second run sees the merged state and stops
+# cleanly.
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
   pull-requests: write
@@ -69,8 +78,23 @@ jobs:
             echo "ci on $head: $status $conclusion"
             if [ "$status" = "completed" ]; then
               if [ "$conclusion" = "success" ]; then
-                gh pr merge --squash "$pr"
-                exit 0
+                state=$(gh pr view "$pr" --json state --jq .state)
+                if [ "$state" = "MERGED" ] || [ "$state" = "CLOSED" ]; then
+                  echo "this pull request is already $state; nothing to merge"
+                  exit 0
+                fi
+                if gh pr merge --squash "$pr"; then
+                  exit 0
+                fi
+                # A concurrent run may have merged the same head between the
+                # check above and the merge. That is success, not a red build.
+                state=$(gh pr view "$pr" --json state --jq .state)
+                if [ "$state" = "MERGED" ]; then
+                  echo "the merge was completed by another run; state is MERGED"
+                  exit 0
+                fi
+                echo "::error::the merge failed and the pull request is $state"
+                exit 1
               fi
               echo "::error::the ci workflow concluded '$conclusion'; this change is not merged"
               exit 1
