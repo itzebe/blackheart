@@ -539,14 +539,15 @@ def resolve_compiler_for_tree(
         # A pragma may still be satisfiable by a different installed release, so
         # the declared pin is a preference here, not a refusal.
     subset = list(subset or files)
-    # The default compiler wins whenever it satisfies the pragmas: two compiles
-    # of the same source must agree, and a bytecode comparison against a
-    # recompile elsewhere in the engine would otherwise compare two versions.
-    constraint = _constraint_text(files, subset)
-    if constraint:
-        fallback = _fallback_compiler(constraint)
-        if fallback:
-            return fallback, ""
+    # The pragma decides before the default binary does, and `compile_sources`
+    # resolves the same way, because the two are the halves of one evidence
+    # chain: `compile_project` builds the runtime, `compile_sources` recompiles
+    # to check it, and a resolver that answers differently reports a bytecode
+    # mismatch on identical source. Measured on `tests/fixtures/solvency`
+    # (pragma ^0.8.20, host has 0.8.26 as the default and 0.8.28 from
+    # solc-select): this path took the default 0.8.26 while `compile_sources`
+    # took 0.8.28, so the runtimes differed at byte 13 (`5f80fd` vs `5f5ffd`) and
+    # in the CBOR trailer (`00081a` vs `00081c`).
     resolved, reason = _resolve_pragma_compiler(files, subset)
     if resolved:
         return resolved, ""

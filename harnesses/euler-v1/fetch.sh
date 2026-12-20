@@ -21,13 +21,13 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/toolchain-path.sh"
 VENDOR="$HERE/vendor"
 EULER="$VENDOR/euler-contracts"
 
 EULER_REPO="https://github.com/euler-legacy-xyz/euler-contracts.git"
 EULER_PIN="24da0f2de98d984b0007133b2c251e7fbbda4115"
 
-export PATH="${PATH}:/home/openhands/.foundry/bin"
 
 if [ ! -d "$EULER/.git" ]; then
   mkdir -p "$VENDOR"

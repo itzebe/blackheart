@@ -9,18 +9,11 @@ is not. A skip is never reported as a pass.
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 
 import pytest
 
 from blackheart.adversarial import HARNESS, AdversarialHarness, EngineResult
-
-pytestmark = pytest.mark.skipif(
-    shutil.which("forge") is None,
-    reason="forge not on PATH; the adversarial harness needs Foundry",
-)
-
 
 def _installed(tool: str) -> bool:
     """Is the engine actually available to the engine layer?
@@ -29,10 +22,18 @@ def _installed(tool: str) -> bool:
     isolated venvs and `~/.blackheart/bin`, neither of which is on PATH, so a
     `which`-based gate skipped every engine test on a host where the engines were
     installed and working -- the worst possible outcome for a verification test.
+    The module gate below calls this helper for the same reason: a gate that
+    bypasses it reintroduces the skip.
     """
     from blackheart.engines.solidity.base import resolve_tool
 
     return resolve_tool(tool) is not None
+
+
+pytestmark = pytest.mark.skipif(
+    not _installed("forge"),
+    reason="forge is not installed; the adversarial harness needs Foundry",
+)
 
 
 def _harness_ready(root: Path) -> bool:

@@ -1539,6 +1539,65 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   (`$BLACKHEART_RPC_CACHE`, `$BLACKHEART_RPC_CACHE_TTL`); `rpc --all` prints every
   candidate's verdict and exits 2 when none works. Acceptance bar:
   `tests/test_rpc.py`; see `docs/RPC.md`.
+  **A fork at a pinned block needs *archive* state, not a live head.**
+  `ethereum-rpc.publicnode.com` answered `latest` and then
+  `403 Archive requests require a personal token` for a historical block, so
+  `anvil --fork-block-number` died during genesis and the executor said only
+  `anvil did not become ready` — three live fork suites failed for a reason
+  invisible in the message. `probe_rpc(..., at_block=N)` now requires
+  `eth_getBlockByNumber(<N>)` **and** `eth_getBalance(<zero>, <N>)`,
+  `resolve_rpc(at_block=...)` threads it through every candidate (the cache
+  included, because a head-proven entry is not archive-proven), and
+  `metamorphic.fork._resolve_rpc(rpc, block)` passes the block the fork pins.
+  `AnvilFork.start` also keeps the child's stderr and puts its tail in the
+  `RuntimeError`, because a refused fork, a bad block and a busy port were
+  indistinguishable. Measured: publicnode rejected for block 26622158, five other
+  curated endpoints serve it, and the three live metamorphic fork cases pass.
+  Acceptance bars: `tests/test_rpc.py` (a head-only endpoint is rejected for a
+  pinned block and still accepted for the head),
+  `tests/test_metamorphic_fork.py` (a refused fork reports the node's own words).
+- **The toolchain is resolved in one place, including from the shell.** `forge_env`
+  (`blackheart/dvdf`) and `statespace.runtime.evm._foundry_bin` each had their own
+  `which`-plus-one-guessed-directory lookup, so a host where `engines bootstrap`
+  had installed Foundry into `~/.blackheart/bin` reported "forge not available"
+  and "anvil not found on PATH" — and every DVDF / Ethernaut / Euler / statespace
+  EVM test skipped as though the toolchain were absent. Both now call
+  `resolve_tool` / `toolchain_bin_dirs`, the same list the engine adapters use.
+  The harness scripts had the same defect in shell: `harnesses/*/fetch.sh`
+  hardcoded `/home/openhands/.foundry/bin` (one username, and not where the
+  bootstrap installs), so `forge: command not found` broke the DVDF, Ethernaut and
+  Euler builds; they now source `harnesses/toolchain-path.sh`, which prepends the
+  resolver's directories. Measured: `tests/test_adversarial_harness.py` 9 passed
+  (mythril included), and the external-target suites went from 61 passed / 41
+  skipped / 1 failed to 102 passed / 1 skipped. Acceptance bars:
+  `tests/test_toolchain.py` (the forge environment carries every toolchain
+  directory; `_foundry_bin` goes through the resolver).
+- **The two compile paths resolve the same compiler, or the binding lies.**
+  `compile_project` builds a runtime and `compile_sources` recompiles to check
+  it, so one evidence chain with two resolvers reports a bytecode mismatch on
+  identical source. Measured: with 0.8.26 as the default binary and 0.8.28
+  installed beside a `^0.8.20` pragma, `compile_sources` took 0.8.28 and
+  `resolve_compiler_for_tree` took 0.8.26 — the runtimes differed at byte 13
+  (`5f80fd` vs `5f5ffd`) and in the CBOR trailer (`00081a` vs `00081c`), and
+  every local `deployment bind` reported `MISMATCH`. The order is now identical
+  in both paths: declared pin, then the pragmas (highest installed release that
+  satisfies them), then the default binary; a `compiler="solc"` names the tool,
+  never a binary. Acceptance bar: `tests/test_ingest_compile.py`
+  (`test_the_two_compile_paths_agree_on_the_compiler`).
+- **One tree hygiene governs the model too.** `ingest/source_model._source_files`
+  walked the whole tree, so `derive_model_target` on a harness composed
+  `lib/forge-std`'s `Test`, `console` and `MockERC20` into the target's attack
+  surface and merged 1,149 library helpers into every contract —
+  `harnesses/adversarial` never finished deriving (killed at 4 minutes). It now
+  reads through `control.load_source_tree`, and `corpus/` joined the harness
+  directories because a fuzzer writes its generated repro there (Echidna drops
+  `corpus/echidna/foundry/Test.<n>.sol`, which imports `forge-std`). Measured:
+  the derivation went to **0.3 s** and the surface to the harness's own 9 files.
+  `_normalise_library_calls` also compiles its regexes once per (library, helper)
+  instead of once per function and skips a helper the body never names, so a
+  merged library is no longer quadratic. Acceptance bars:
+  `tests/test_hunt_source.py` (the model holds only the target's own code),
+  `tests/test_control.py` (a generated repro is not part of the target).
 - **A pinned compiler is fetched, not demanded**: `blackheart/toolchain/solc_install.py`
   downloads an exact solc release from the official `binaries.soliditylang.org`
   registry, verifies its **SHA-256 against the registry manifest**, installs it

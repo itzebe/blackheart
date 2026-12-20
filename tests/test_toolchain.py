@@ -526,3 +526,43 @@ def test_one_failed_tool_does_not_stop_the_rest(monkeypatch) -> None:
     tc.bootstrap(manifest=manifest, log=logs.append)
     assert installed == ["example/fine"]
     assert any("broken: install failed" in line for line in logs)
+
+
+# --------------------------------------------------------------------------- #
+# Every consumer of the toolchain resolves it the same way
+# --------------------------------------------------------------------------- #
+
+def test_the_forge_environment_carries_every_toolchain_directory():
+    """A forge subprocess must find forge *and* solc, wherever they were installed.
+
+    ``forge_env`` hardcoded ``~/.foundry/bin``, which is not where
+    ``engines bootstrap`` installs, so ``shutil.which("forge", path=...)``
+    reported "forge not available" on a host where it had just been installed and
+    every DVDF/external-harness test skipped. The PATH now comes from the same
+    list the engine resolver searches.
+    """
+    import os
+
+    from blackheart.dvdf import forge_env
+    from blackheart.engines.solidity.base import toolchain_bin_dirs
+
+    path_entries = forge_env()["PATH"].split(os.pathsep)
+    for directory in toolchain_bin_dirs():
+        assert directory in path_entries
+
+
+def test_the_statespace_evm_resolves_foundry_through_the_engine_resolver(monkeypatch):
+    """``_foundry_bin`` must not be a ``which``-plus-one-guess lookup."""
+    from blackheart.engines.solidity.base import ToolPaths
+    from blackheart.statespace.runtime import evm
+
+    calls: list[str] = []
+
+    def resolve(name: str):
+        calls.append(name)
+        return ToolPaths(f"/opt/toolchain/{name}", "/opt/toolchain", source="venv")
+
+    monkeypatch.setattr("blackheart.engines.solidity.base.resolve_tool", resolve)
+    monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
+    assert evm._foundry_bin("anvil") == "/opt/toolchain/anvil"
+    assert calls == ["anvil"]

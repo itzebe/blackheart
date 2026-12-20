@@ -18,6 +18,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/toolchain-path.sh"
 VENDOR="$HERE/vendor"
 ETHERNAUT="$VENDOR/ethernaut"
 CONTRACTS="$ETHERNAUT/contracts"
@@ -25,7 +26,6 @@ CONTRACTS="$ETHERNAUT/contracts"
 ETHERNAUT_REPO="https://github.com/OpenZeppelin/ethernaut.git"
 ETHERNAUT_PIN="d05643a40aa98c45d66247c69ffceab8f44dd8cb"
 
-export PATH="${PATH}:/home/openhands/.foundry/bin"
 
 if [ ! -d "$ETHERNAUT/.git" ]; then
   mkdir -p "$VENDOR"

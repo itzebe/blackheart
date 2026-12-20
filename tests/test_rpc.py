@@ -42,6 +42,70 @@ def _fake_probe(live: dict[str, int], *, default_ok: bool = False):
     return probe
 
 
+def test_a_head_only_endpoint_is_not_a_fork_endpoint(monkeypatch):
+    """A provider can serve ``latest`` and refuse history -- the fork must know.
+
+    allnodes answers the head happily and then returns
+    ``Archive requests require a personal token`` for a pinned block, so anvil
+    forked from it dies with "did not become ready" and no visible cause. A probe
+    asked for archive state must therefore *read the block*, not assume the head
+    implies it.
+    """
+    from blackheart.deployed import RpcUnavailable
+
+    class _HeadOnlyClient:
+        def __init__(self, url, timeout=15):
+            self.url = url
+
+        def call(self, method, params):
+            if method == "eth_chainId":
+                return "0x1"
+            if method == "eth_blockNumber":
+                return hex(26_698_489)
+            if method == "eth_getBlockByNumber":
+                if params[0] == "latest":
+                    return {"number": hex(26_698_489), "hash": "0x" + "11" * 32}
+                raise RpcUnavailable("HTTP error 403: Archive requests require a personal token")
+            if method == "eth_getBalance":
+                if params[1] == "latest":
+                    return "0x0"
+                raise RpcUnavailable("HTTP error 403: Archive requests require a personal token")
+            raise RpcUnavailable(f"unexpected {method}")
+
+    monkeypatch.setattr("blackheart.deployed.ChainClient", _HeadOnlyClient)
+    ok, cid, err, block = rpc.probe_rpc("https://head.only", at_block=26_622_158)
+    assert ok is False
+    assert cid == 1
+    assert "no archive state at block 26622158" in err
+    assert "Archive requests require a personal token" in err
+    # The same endpoint is a perfectly good *head* endpoint.
+    ok, cid, err, block = rpc.probe_rpc("https://head.only")
+    assert ok is True and block == 26_698_489
+
+
+def test_resolution_for_a_pinned_block_asks_the_probe_for_archive_state(monkeypatch):
+    """``at_block`` reaches every probe, so a fork cannot pick a head-only node."""
+    seen: list[dict] = []
+
+    def probe(url: str, *, timeout: int = 15, deep: bool = True, at_block=None):
+        seen.append({"url": url, "at_block": at_block})
+        if at_block == 26_622_158:
+            return False, 1, "no archive state at block 26622158", 0
+        return True, 1, "", 26_698_489
+
+    monkeypatch.setattr(rpc, "probe_rpc", probe)
+    monkeypatch.setattr(rpc, "_probe_parallel",
+                        lambda urls, timeout, deep, at_block=None: [
+                            (u, *probe(u, at_block=at_block)) for u in urls])
+    _no_registry(monkeypatch)
+    res = rpc.resolve_rpc("mainnet", use_cache=False, use_search=False,
+                          use_registry=False, at_block=26_622_158)
+    assert res.ok is False
+    assert seen and all(entry["at_block"] == 26_622_158 for entry in seen)
+    # The per-endpoint reason is carried on the trail, so an operator can see why.
+    assert any("no archive state" in (entry.get("error") or "") for entry in res.tried)
+
+
 def _no_registry(monkeypatch):
     import blackheart.intelligence.discover as disc
 

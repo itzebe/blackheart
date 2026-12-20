@@ -179,17 +179,26 @@ def _vyper_model(path: str, contract: str = "", detected: str = "vyper") -> Deri
 
 
 def _source_files(path: str) -> dict[str, str]:
+    """Read a target's own source, through the one tree-hygiene rule.
+
+    This used to ``rglob`` every file, so a harness pulled in ``lib/forge-std``,
+    its own ``test/`` suite and any fuzzer's generated ``corpus/`` repro -- and
+    composed forge-std's ``Test``/``console``/``MockERC20`` into the target's
+    attack surface. ``control.load_source_tree`` is the single rule every other
+    reader follows (build output, vendored trees, harness trees and generated
+    tests are skipped); using it here keeps the model on the target's own code
+    and keeps the digest stable. A single-file target is read directly, because
+    the tree walk only walks directories.
+    """
+    from ..control import load_source_tree
+
     p = Path(path)
-    candidates = [p] if p.is_file() else sorted(
-        item for item in p.rglob("*") if item.is_file()
-        and item.suffix in _SOURCE_SUFFIXES)
-    files: dict[str, str] = {}
-    for item in candidates:
+    if p.is_file():
         try:
-            files[str(item)] = item.read_text(encoding="utf-8", errors="replace")
+            return {str(p): p.read_text(encoding="utf-8", errors="replace")}
         except OSError:
-            continue
-    return files
+            return {}
+    return load_source_tree(p, suffixes=_SOURCE_SUFFIXES)
 
 
 def _identified(model: DerivedModel, path: str) -> DerivedModel:

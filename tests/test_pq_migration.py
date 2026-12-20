@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from blackheart.pqc import MIGRATION_RULES, scan_migration
 from blackheart.pqc.migration import MigrationReport, render
 

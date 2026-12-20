@@ -691,3 +691,50 @@ def test_a_bare_solc_name_and_an_empty_request_pick_the_same_binary(monkeypatch)
     solc_mod.compile_sources(source, compiler="", runner=runner)
     solc_mod.compile_sources(source, compiler="solc", runner=runner)
     assert seen == [newer, newer], seen
+
+
+def test_the_two_compile_paths_agree_on_the_compiler():
+    """`compile_project` builds a runtime; `compile_sources` recompiles to check it.
+
+    They are the two halves of deployment binding, so they must resolve the same
+    compiler. They did not: on a host with solc 0.8.26 (the default) and 0.8.28
+    (installed by solc-select) beside a `^0.8.20` pragma, `compile_sources`
+    picked the newest satisfying release while `resolve_compiler_for_tree` picked
+    the default, and the two runtimes differed at byte 13 (`5f80fd` vs `5f5ffd`)
+    and in the CBOR trailer (`00081a` vs `00081c`). Every local deployment
+    binding then reported `MISMATCH`, which reads as "the source is not the
+    deployment" when the truth is "two compilers were used".
+    """
+    from pathlib import Path
+
+    from blackheart.engines.solidity.base import resolve_tool
+    from blackheart.ingest.compile import compile_project
+    from blackheart.ingest.solc import compile_sources
+    from blackheart.toolchain.enforce import self_test_record
+
+    if resolve_tool("solc") is None:
+        pytest.skip("no solc on this host")
+
+    root = Path(__file__).parent / "fixtures" / "solvency"
+    project = compile_project(root, compatibility=self_test_record(),
+                              target_component="*", repository="blackheart")
+    assert project.status == "OK", project.reason
+    files = {path.name: path.read_text(encoding="utf-8")
+             for path in sorted(root.glob("*.sol"))}
+    direct = compile_sources(files)
+    assert direct.status == "OK", direct.reason
+    from blackheart.ingest.verified import strip_metadata
+
+    def code(raw: str) -> bytes:
+        text = raw[2:] if raw.lower().startswith("0x") else raw
+        return strip_metadata(bytes.fromhex(text))
+
+    for name in ("VulnerableBank", "SolvencyToken"):
+        assert (code(project.artifacts[name].runtime_bytecode)
+                == code(direct.artifacts[name].runtime_bytecode)), (
+            f"{name} differs between the project compile and the recompile")
+        # The CBOR trailer records the source path, so the two may differ there;
+        # that is the METADATA_ONLY case the binding already reports honestly.
+        assert (project.artifacts[name].runtime_bytecode.lower()[-8:]
+                == direct.artifacts[name].runtime_bytecode.lower()[-8:]), (
+            f"{name} was built by two different compilers")

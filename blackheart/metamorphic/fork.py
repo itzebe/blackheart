@@ -18,9 +18,9 @@ of safety -- but it is a result on real bytecode, not on an unmodelled body.
 from __future__ import annotations
 
 import json
-import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -76,7 +76,16 @@ def _free_port() -> int:
 
 
 def resolve_anvil() -> Optional[str]:
-    for candidate in (shutil.which("anvil"),
+    """The engine resolver first, so a tool the repository installed is found.
+
+    ``~/.blackheart/bin`` is where ``blackheart engines bootstrap`` puts Foundry
+    and it is not on ``PATH``; a ``which``-only lookup reported "anvil is not
+    installed" on a host where it had just been installed.
+    """
+    from ..engines.solidity.base import resolve_tool
+
+    found = resolve_tool("anvil")
+    for candidate in ((found.binary if found is not None else None),
                       str(__import__("pathlib").Path.home() / ".blackheart" / "bin" / "anvil"),
                       str(__import__("pathlib").Path.home() / ".foundry" / "bin" / "anvil")):
         if candidate and __import__("os").path.exists(candidate):
@@ -94,6 +103,7 @@ class AnvilFork:
         self.port = port or _free_port()
         self.anvil_bin = anvil_bin or resolve_anvil()
         self.proc: Optional[subprocess.Popen] = None
+        self._stderr: Optional[Any] = None
         self._id = 0
 
     def __enter__(self) -> "AnvilFork":
@@ -109,15 +119,43 @@ class AnvilFork:
         cmd = [self.anvil_bin, "--fork-url", self.rpc_url, "--port", str(self.port), "--silent"]
         if self.block:
             cmd += ["--fork-block-number", str(self.block)]
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # anvil's stderr is the only thing that explains a refused fork (a
+        # provider that will not serve archive state, a bad block, a port in
+        # use), so it is kept and reported instead of discarded.
+        self._stderr = tempfile.TemporaryFile()
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=self._stderr)
         for _ in range(150):
             try:
                 self.rpc("eth_chainId", [])
                 return
             except Exception:  # noqa: BLE001 -- not up yet
+                if self.proc.poll() is not None:
+                    break
                 time.sleep(0.2)
+        detail = self._start_failure_detail()
         self.stop()
-        raise RuntimeError("anvil did not become ready")
+        raise RuntimeError(f"anvil did not become ready{detail}")
+
+    def _start_failure_detail(self) -> str:
+        """anvil's own last words, so a refused fork is not a mystery."""
+        stream = getattr(self, "_stderr", None)
+        if stream is None:
+            return ""
+        try:
+            stream.seek(0)
+            text = stream.read().decode("utf-8", "replace").strip()
+        except Exception:  # noqa: BLE001 -- a detail, never the failure
+            return ""
+        finally:
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._stderr = None
+        if not text:
+            return ""
+        tail = "\n".join(text.splitlines()[-6:])
+        return f":\n{tail}"
 
     def stop(self) -> None:
         if self.proc is not None:
@@ -127,6 +165,12 @@ class AnvilFork:
             except Exception:  # noqa: BLE001
                 self.proc.kill()
             self.proc = None
+        if self._stderr is not None:
+            try:
+                self._stderr.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._stderr = None
 
     def rpc(self, method: str, params: list) -> Any:
         self._id += 1
@@ -308,17 +352,24 @@ class ForkTarget:
 # Spec loading and execution
 # --------------------------------------------------------------------------- #
 
-def _resolve_rpc(explicit: Optional[str]) -> str:
+def _resolve_rpc(explicit: Optional[str], block: Optional[int] = None) -> str:
     if explicit:
         return explicit
     import os
     if os.environ.get("BLACKHEART_ETH_RPC"):
         return os.environ["BLACKHEART_ETH_RPC"]
     from ..rpc import resolve_rpc
-    resolved = resolve_rpc("mainnet", expect_chain_id=1)
+    # A pinned fork reads *archive* state, so the endpoint must serve the block,
+    # not only the head. Without this, a free provider that refuses history is
+    # chosen and anvil fails with "did not become ready" for no visible reason.
+    resolved = resolve_rpc("mainnet", expect_chain_id=1, at_block=block)
     url = getattr(resolved, "url", "") or ""
     if not url:
-        raise RuntimeError("no RPC endpoint for the fork; set --rpc or $BLACKHEART_ETH_RPC")
+        raise RuntimeError(
+            "no RPC endpoint for the fork"
+            + (f" that serves archive state at block {block}" if block else "")
+            + ": set --rpc or $BLACKHEART_ETH_RPC"
+            + (f" (tried: {resolved.error})" if getattr(resolved, "error", "") else ""))
     return url
 
 
@@ -348,7 +399,8 @@ def run_fork_spec(path: str, cfg: Any, rpc: Optional[str] = None,
     spec_block = None
     with open(path, "r", encoding="utf-8") as handle:
         spec_block = json.load(handle).get("block")
-    fork = AnvilFork(_resolve_rpc(rpc), block=block or spec_block)
+    fork_block = block or spec_block
+    fork = AnvilFork(_resolve_rpc(rpc, fork_block), block=fork_block)
     fork.start()
     try:
         target = load_spec(path, fork)
