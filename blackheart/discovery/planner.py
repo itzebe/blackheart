@@ -59,6 +59,11 @@ class PlanResult:
     invariant: str = ""
     attempts: int = 0
     reason: str = ""
+    #: Per-goal diagnosis of *why* a plan was missed: the guard the goal refused
+    #: on from the initial state, and the flippers that write what it reads. A
+    #: bare "ran out" hides whether the goal is unreachable through the model
+    #: (every flipper itself refuses) or merely beyond the budget.
+    diagnostics: list[dict] = field(default_factory=list)
 
     @property
     def found(self) -> bool:
@@ -69,6 +74,7 @@ class PlanResult:
             "target": self.target, "goal": self.goal,
             "found": self.found, "invariant": self.invariant,
             "attempts": self.attempts, "reason": self.reason,
+            "diagnostics": list(self.diagnostics),
             "steps": [{"index": s.index, "actor": s.actor, "action": s.action,
                        "params": dict(s.params),
                        "target_contract": s.target_contract}
@@ -336,6 +342,8 @@ class _Planner:
         self._ops = {op.name: op for op in target.ops()}
         self._writes: dict[str, set[str]] = {}
         self._views: dict[tuple[str, str], set[str]] = {}
+        #: Per-goal diagnosis recorded as the planner visits each goal.
+        self.diagnostics: list[dict] = []
         for name in self._ops:
             model = _model_of(target, name)
             self._writes[name] = _effect_paths(model) if model is not None else set()
@@ -508,6 +516,31 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
         goal = planner._ops[goal_name]
         planner.share_exhausted = False
         planner.goal_cap = planner.attempts + share
+        # A cheap, honest diagnosis: run the goal once from the initial state,
+        # read the guard the model refused on, and name the operations that write
+        # what it reads. This is what tells "unreachable through the model" (a
+        # flipper itself refuses) apart from "beyond the budget" -- a bare "ran
+        # out" hides both.
+        probe = copy.deepcopy(start)
+        first_params = (_goal_param_sets(goal) or [{}])[0]
+        accepted = _run(target, probe, goal, _actor_for(goal, planner.actor),
+                        first_params)
+        cond = None if accepted else _failure_condition(target, goal_name)
+        flippers = planner.flippers(cond, goal_name)
+        planner.diagnostics.append({
+            "goal": goal_name,
+            "accepted_first": accepted,
+            "refused": "" if accepted else (_failure_text(target, goal_name) or ""),
+            "flippers": [f.name for f in flippers],
+            "flippers_refuse": [
+                {"op": f.name,
+                 "refused": _failure_text(target, f.name) or ""}
+                for f in flippers
+                if not _run(target, copy.deepcopy(start), f,
+                            _actor_for(f, planner.actor),
+                            (_goal_param_sets(f) or [{}])[0])
+            ],
+        })
         for params in _goal_param_sets(goal):
             planned = planner.chain(start, goal, params, max_depth, frozenset())
             if not planned:
@@ -525,6 +558,7 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
                     reason=(f"planned {len(numbered)} step(s) backwards from "
                             f"{goal_name}; each earlier step satisfies a guard the "
                             "model had refused"),
+                    diagnostics=planner.diagnostics,
                 )
         if planner.exhausted or planner.timed_out:
             break
@@ -543,4 +577,5 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
     else:
         reason = (f"no plan reached a violation within depth {max_depth}, "
                   f"{per_level} flipper(s) per level and {attempts_cap} attempts")
-    return PlanResult(target=name, attempts=planner.attempts, reason=reason)
+    return PlanResult(target=name, attempts=planner.attempts, reason=reason,
+                      diagnostics=planner.diagnostics)

@@ -2203,6 +2203,7 @@ def _plan_escalation(result: "PipelineResult", target: Any, config: "PipelineCon
         "invariant": cert.invariant_id,
         "reason": cert.reason,
         "bound": dict(cert.bound or {}),
+        "diagnostics": list(getattr(cert, "diagnostics", []) or []),
         "witness": [{"action": s.action, "actor": s.actor,
                      "params": dict(s.params),
                      "target_contract": s.target_contract}

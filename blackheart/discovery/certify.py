@@ -106,6 +106,10 @@ class Certificate:
     #: exhaustive over an incomplete alphabet, so ``exhausted`` is not a clean
     #: target result.
     model_coverage: dict = field(default_factory=dict)
+    #: Per-goal diagnosis of a planning miss (the refused guard and the flippers
+    #: that themselves refuse), so a "no plan" names *why* rather than only that
+    #: the budget ran out.
+    diagnostics: list[dict] = field(default_factory=list)
 
     @property
     def coverage_complete(self) -> bool:
@@ -125,6 +129,7 @@ class Certificate:
             explored=int(data.get("explored", 0) or 0),
             reason=str(data.get("reason", "")),
             model_coverage=dict(data.get("model_coverage") or {}),
+            diagnostics=list(data.get("diagnostics") or []),
         )
 
     def to_dict(self) -> dict:
@@ -138,6 +143,7 @@ class Certificate:
             "explored": self.explored,
             "reason": self.reason,
             "model_coverage": dict(self.model_coverage),
+            "diagnostics": list(self.diagnostics),
             "witness": [s.to_dict() for s in self.witness],
             "trace": [w.to_dict() for w in self.trace],
         }
@@ -930,9 +936,11 @@ def certify_planned(
              "goal": plan.goal, "planning": plan.reason}
     if not plan.steps:
         return Certificate(name, "", proven=False, explored=plan.attempts,
-                           bound=bound, reason=plan.reason)
+                           bound=bound, reason=plan.reason,
+                           diagnostics=plan.diagnostics)
     cert = certify_path(target, plan.steps, invariant_id=plan.invariant)
     cert.explored = plan.attempts
+    cert.diagnostics = plan.diagnostics
     cert.bound = dict(cert.bound, **bound)
     if cert.proven:
         cert.reason = (f"planned {len(plan.steps)} step(s) backwards from "

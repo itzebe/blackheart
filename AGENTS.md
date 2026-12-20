@@ -1321,7 +1321,13 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   an operation runs at most once per plan (a flipper that succeeds at every level
   fans the search out without moving the goal), the attempt cap is split across
   goals (a goal that cannot break an invariant cannot starve the one that can),
-  and a miss names its bound, never "safe". Measured: the five-step gated fixture
+  and a miss names its bound, never "safe". A miss also *diagnoses* itself
+  (`PlanResult.diagnostics` / `Certificate.diagnostics`): the guard the goal
+  refused on from the initial state, the flippers that write what it reads, and
+  which of those flippers *themselves* refuse -- so a "no plan" says whether the
+  goal is unreachable through the model or merely beyond the budget. On the DAO
+  that names `newProposal` reverting on step 0, which is why `splitDAO` is a
+  model gap there, not a search miss. Measured: the five-step gated fixture
   is **not found** by the forward search at depth 4 over 20 000 states and is
   **CERTIFIED** by the planner in 0.8 s / 13 719 attempts, with the guarded twin
   unproven. Acceptance bar: `tests/test_failure_planning.py`; see

@@ -163,3 +163,37 @@ def test_the_solve_command_reports_the_plan_and_its_bound():
     assert missed.returncode == 2
     assert "NO PLAN" in missed.stdout
     assert "not a proof" in missed.stdout
+
+
+def test_a_plan_records_why_each_goal_was_refused_and_which_flippers_could_help():
+    # A "no plan" must name *why*, not only that the budget ran out: the guard
+    # the goal refused on from the initial state, and the operations that write
+    # what it reads. Without that, an operator cannot tell an unreachable goal
+    # (the flippers themselves refuse) from one merely beyond the budget.
+    target = _target("VulnerableGated")
+    plan = plan_to_violation(target, goals=("claim",), max_depth=6,
+                             attempts_cap=2_000)
+    claim = next(d for d in plan.diagnostics if d["goal"] == "claim")
+    assert claim["accepted_first"] is False
+    assert "claim" in claim["refused"]
+    assert claim["flippers"]
+
+    # The certificate carries the same diagnosis, so the pipeline's plan stage
+    # reports it beside the verdict.
+    cert = certify_planned(target, goals=("claim",), max_depth=6)
+    assert any(d["goal"] == "claim" for d in cert.diagnostics)
+    assert "diagnostics" in cert.to_dict()
+
+
+def test_a_guarded_twin_diagnoses_its_flippers_that_refuse():
+    # On the guarded twin the plan is a miss; the diagnosis names the flippers
+    # the planner tried and the guard each of them refused on -- the honest
+    # record of a bounded miss.
+    target = _target("GuardedGated")
+    plan = plan_to_violation(target, goals=("claim",), max_depth=6,
+                             attempts_cap=2_000)
+    assert plan.found is False
+    assert plan.diagnostics
+    for entry in plan.diagnostics:
+        assert set(entry) >= {"goal", "accepted_first", "refused", "flippers",
+                              "flippers_refuse"}
