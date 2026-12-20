@@ -67,16 +67,19 @@ class Guard:
 
 @dataclass(frozen=True)
 class Branch:
-    """``if (cond) { steps... [return ret;] }``.
+    """``if (cond) { steps... [return ret;] } [else { other... [return r;] }]``.
 
     The body is a full statement list, not only assignments, because the shape
     real fixed-point code uses is ``if (prod1 == 0) { require(...); assembly
-    {...} return result; }``. A return inside the branch halts the function.
+    {...} return result; }``. A return inside a branch halts the function.
+    ``otherwise`` is the ``else`` arm, empty when there is none.
     """
 
     cond: str
     steps: tuple[Any, ...]
     ret: str = ""
+    otherwise: tuple[Any, ...] = ()
+    otherwise_ret: str = ""
 
 
 Step = Any  # Assign | Iterate | Guard | Branch
@@ -162,12 +165,40 @@ class MathResult:
     witnesses: tuple[MathWitness, ...]
     reason: str = ""
     provenance: str = ""
+    #: Inputs on which a declared property was actually evaluated. A sweep that
+    #: ran the model but could assert nothing is not a clean negative, so this
+    #: denominator travels with every verdict.
+    asserted: int = 0
+    #: The deployment binding a witness was proven against, when one was given.
+    #: ``bound`` is only true for a record that proved this tree is the deployed
+    #: runtime -- a record that names no deployment leaves it false.
+    binding: dict = field(default_factory=dict)
 
     @property
     def broke(self) -> bool:
         return self.verdict == WITNESS
 
+    @property
+    def bound(self) -> bool:
+        return bool(self.binding.get("bound"))
+
+    def binding_line(self) -> str:
+        if not self.binding:
+            return ""
+        if not self.bound:
+            return f"UNBOUND -- {self.binding.get('reason', 'no binding')}"
+        return (f"BOUND to {self.binding.get('address', '')} on chain "
+                f"{self.binding.get('chain_id')} at block "
+                f"{self.binding.get('block_number')} "
+                f"(code sha256 {str(self.binding.get('code_sha256', ''))[:16]}..., "
+                f"{self.binding.get('source_origin', '') or 'source'})")
+
     def verdict_line(self) -> str:
+        line = self._verdict_line()
+        binding = self.binding_line()
+        return f"{line} [{binding}]" if binding else line
+
+    def _verdict_line(self) -> str:
         if self.verdict == WITNESS:
             first = self.witnesses[0]
             params = ", ".join(f"{k}={v}" for k, v in first.params.items())
@@ -185,9 +216,10 @@ class MathResult:
                 f"{self.budget} budget and stopped; no witness among them is not "
                 f"safe ({self.reason})")
         return (
-            f"NO WITNESS in a bounded sweep of {self.checked} input(s); max "
-            f"integer-vs-exact error {_render(self.max_relative_error)}. A "
-            f"bounded negative is not a safe target")
+            f"NO WITNESS in a bounded sweep of {self.checked} input(s), with the "
+            f"property asserted on {self.asserted} of them; max integer-vs-exact "
+            f"error {_render(self.max_relative_error)}. A bounded negative is not "
+            f"a safe target")
 
     def to_dict(self) -> dict:
         return {
@@ -203,6 +235,9 @@ class MathResult:
             "witnesses": [w.to_dict() for w in self.witnesses],
             "reason": self.reason,
             "provenance": self.provenance,
+            "asserted": self.asserted,
+            "bound": self.bound,
+            "binding": dict(self.binding),
         }
 
 

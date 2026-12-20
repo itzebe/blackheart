@@ -25,6 +25,8 @@ from blackheart.mathref import (
     UNMODELLED,
     WITNESS,
     Assign,
+    Branch,
+    Iterate,
     MathInvariant,
     MathModel,
     MathParam,
@@ -199,14 +201,15 @@ def test_a_readable_assembly_assignment_models(tmp_path):
 
 
 def test_an_unreadable_assembly_construct_is_a_named_gap_with_its_line(tmp_path):
+    """A storage write in assembly is a gap: the model has no storage."""
     source = tmp_path / "Memory.sol"
     source.write_text(
         "pragma solidity ^0.8.0;\n"
         "library Memory {\n"
         "    function store(uint256 x) internal pure returns (uint256 z) {\n"
         "        assembly {\n"
-        "            mstore(0, x)\n"
-        "            z := mload(0)\n"
+        "            sstore(0, x)\n"
+        "            z := 1\n"
         "        }\n"
         "    }\n"
         "}\n", encoding="utf-8")
@@ -216,6 +219,29 @@ def test_an_unreadable_assembly_construct_is_a_named_gap_with_its_line(tmp_path)
     assert gap.construct == "inline-assembly-statement"
     assert gap.line == 4
     assert str(source) in gap.label()
+
+
+def test_memory_on_a_constant_slot_models(tmp_path):
+    """``mstore(0, x) ... mload(0)`` is a local variable, not a wall."""
+    source = tmp_path / "Memory.sol"
+    source.write_text(
+        "pragma solidity ^0.8.0;\n"
+        "library Memory {\n"
+        "    function store(uint256 x) internal pure returns (uint256 z) {\n"
+        "        assembly {\n"
+        "            mstore(0, add(x, 1))\n"
+        "            z := mload(0)\n"
+        "        }\n"
+        "    }\n"
+        "}\n", encoding="utf-8")
+    extracted = extract_function(
+        str(source), "store", params={"x": (0, 1, 2)},
+        invariants=(MathInvariant("slot", "z is x + 1", "residual",
+                                  "z - x - 1", tol=Fraction(0)),))
+    assert extracted.ok, extracted.reason
+    result = run_math(extracted.model)
+    assert result.verdict == NO_WITNESS, result.verdict_line()
+    assert result.asserted == 3
 
 
 def test_a_guard_assignment_is_hoisted_and_the_guard_holds(tmp_path):
@@ -397,13 +423,102 @@ def test_a_branch_with_a_guard_and_an_assembly_write_models():
     assert guarded.reverts, "the guarded twin refuses the overflow instead"
 
 
-def test_a_yul_for_loop_is_a_named_gap_not_a_model():
+def test_a_yul_for_loop_is_a_bounded_iteration():
+    """The loop is in the model, capped at ``_YUL_LOOP_CAP`` and reported."""
+    from blackheart.mathref.source import _YUL_LOOP_CAP
+
     extracted = extract_function(str(FIXTURES / "AssemblyLoop.sol"), "sumTo",
                                  contract="AssemblyLoop")
-    assert not extracted.ok
-    assert extracted.gaps
-    assert extracted.gaps[0].construct == "inline-assembly-statement"
-    assert "for" in extracted.gaps[0].statement
+    assert extracted.ok, extracted.reason
+    loops = [step for step in extracted.model.steps if isinstance(step, Iterate)]
+    assert len(loops) == 1
+    assert loops[0].max_iter == _YUL_LOOP_CAP
+    # The loop computes the triangular number, so the property holds exactly.
+    model = with_invariants(extracted.model, (MathInvariant(
+        "triangular", "z is n*(n-1)/2", "residual",
+        "z - n * (n - 1) / 2", tol=Fraction(0)),))
+    result = run_math(model)
+    assert result.verdict == NO_WITNESS, result.verdict_line()
+    assert result.asserted > 0
+
+
+def test_a_yul_if_is_a_branch():
+    from blackheart.mathref.source import _yul_steps
+
+    steps = _yul_steps("if gt(x, 1) { y := add(y, 1) } z := y", {"x", "y", "z"})
+    assert isinstance(steps[0], Branch)
+    assert steps[0].cond == "((x > 1) ? 1 : 0)"
+
+
+def test_a_yul_switch_is_a_branch_per_case():
+    from blackheart.mathref.source import _yul_steps
+
+    steps = _yul_steps(
+        "switch x case 0 { y := 1 } case 1 { y := 2 } default { y := 3 }",
+        {"x", "y"})
+    assert isinstance(steps[0], Branch)
+    assert isinstance(steps[0].otherwise[0], Branch)
+
+
+def test_a_single_statement_if_and_else_model(tmp_path):
+    """TickMath writes ``if (cond) x = ...;`` twenty times in a row."""
+    source = tmp_path / "Bits.sol"
+    source.write_text(
+        "pragma solidity ^0.8.0;\n"
+        "library Bits {\n"
+        "    function pick(uint256 a, uint256 b) internal pure "
+        "returns (uint256 z) {\n"
+        "        z = a;\n"
+        "        if (b > a) z = b;\n"
+        "        else z = a + 1;\n"
+        "    }\n"
+        "}\n", encoding="utf-8")
+    extracted = extract_function(str(source), "pick",
+                                 params={"a": (1, 2), "b": (3, 4)})
+    assert extracted.ok, extracted.reason
+    branch = [step for step in extracted.model.steps
+              if isinstance(step, Branch)][0]
+    assert branch.otherwise, "the else arm was dropped"
+
+
+def test_a_tuple_swap_is_two_writes(tmp_path):
+    """``(a, b) = (b, a)`` sorts the inputs in every SqrtPriceMath function."""
+    source = tmp_path / "Swap.sol"
+    source.write_text(
+        "pragma solidity ^0.8.0;\n"
+        "library Swap {\n"
+        "    function sort(uint256 a, uint256 b) internal pure "
+        "returns (uint256 lo) {\n"
+        "        if (a > b) (a, b) = (b, a);\n"
+        "        lo = a;\n"
+        "    }\n"
+        "}\n", encoding="utf-8")
+    extracted = extract_function(str(source), "sort",
+                                 params={"a": (1, 2), "b": (3, 4)})
+    assert extracted.ok, extracted.reason
+    model = with_invariants(extracted.model, (MathInvariant(
+        "sorted", "lo is the smaller input", "bound", "lo", "a + b",
+        severity="low"),))
+    result = run_math(model)
+    assert result.verdict == NO_WITNESS, result.verdict_line()
+
+
+def test_a_property_over_an_unbound_name_is_a_blind_model():
+    """A sweep that could assert nothing is UNMODELLED, never a negative."""
+    extracted = extract_function(str(FIXTURES / "AssemblyRounding.sol"),
+                                 "divRoundingUp", contract="AssemblyRounding")
+    model = with_invariants(extracted.model, (MathInvariant(
+        "ghost", "a property over a name the model never bound", "residual",
+        "ghost_value", tol=Fraction(0)),))
+    result = run_math(model)
+    assert result.verdict == UNMODELLED, result.verdict_line()
+    assert result.asserted == 0
+
+
+def test_the_guarded_iteration_twin_asserts_its_property():
+    result = run_math(model_for("math-iteration-guarded"))
+    assert result.verdict == NO_WITNESS, result.verdict_line()
+    assert result.asserted == result.checked > 0
 
 
 def test_a_bare_local_declaration_is_zero():
@@ -411,8 +526,10 @@ def test_a_bare_local_declaration_is_zero():
                         MathInvariant("r", "r", "residual", "result", tol=Fraction(0)),
                         wrap=True)
     names = [step.name for step in extracted.model.steps if isinstance(step, Assign)]
-    assert names[:2] == ["prod0", "prod1"]
+    # The named return is seeded to zero first (Solidity zero-initialises it).
+    assert names[:3] == ["result", "prod0", "prod1"]
     assert extracted.model.steps[0].expr == "0"
+    assert extracted.model.steps[1].expr == "0"
 
 
 def test_an_undeclared_parameter_is_swept_over_a_derived_grid():

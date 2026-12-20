@@ -1,6 +1,6 @@
 # The capability ranking: what to fix first
 
-> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (BOUND at level 4, target 5), and 14 of 16 capabilities are below target.
+> Can BLACKHEART find a payable bug unaided? **No.** The binding constraint is `source-model` (BOUND at level 4, target 5), and 13 of 16 capabilities are below target.
 
 Priority is `blocked × distance`: the number of capabilities this one gates, times how far it still has to climb. A capability nothing depends on ranks low even when it is far from done, because closing it would not move the goal.
 
@@ -30,10 +30,10 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 | 9 | `program-intake` — Find a program and start work | 4 BOUND | 5 | 1 | 1 |
 | 10 | `autonomy` — One command to a determination | 4 BOUND | 5 | 0 | 0 |
 | 11 | `language-breadth` — Depth outside Solidity | 2 MODELLED | 3 | 0 | 0 |
-| 12 | `numeric-model` — Numerics-defined invariants: the contract's own fixed-point maths against an exact rational reference | 3 EXECUTED | 4 | 0 | 0 |
-| 13 | `state-machine-search` — Search the model for a witness | 4 BOUND | 5 | 0 | 0 |
-| 14 | `web-depth` — Web application probing, scanning and finding records | 4 BOUND | 5 | 0 | 0 |
-| 15 | `evidence-triage` — Evidence, findings and the triage gate | 5 PAYABLE | 5 | 0 | 0 |
+| 12 | `state-machine-search` — Search the model for a witness | 4 BOUND | 5 | 0 | 0 |
+| 13 | `web-depth` — Web application probing, scanning and finding records | 4 BOUND | 5 | 0 | 0 |
+| 14 | `evidence-triage` — Evidence, findings and the triage gate | 5 PAYABLE | 5 | 0 | 0 |
+| 15 | `numeric-model` — Numerics-defined invariants: the contract's own fixed-point maths against an exact rational reference | 4 BOUND | 4 | 0 | 0 |
 | 16 | `policy-gate` — Eligibility from the program's own policy | 5 PAYABLE | 5 | 0 | 0 |
 
 ### 1. `source-model` — Statement model over real third-party source
@@ -133,15 +133,7 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 - **Next**: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
 - **Acceptance**: a non-Solidity target reaches `REPRODUCED` on its own source (`tests/test_languages.py`, `docs/LANGUAGES.md`)
 
-### 12. `numeric-model` — Numerics-defined invariants: the contract's own fixed-point maths against an exact rational reference
-
-- **Now**: level 3 (EXECUTED), target 4 (BOUND).
-- **Evidence**: `blackheart math` executes a function's arithmetic twice -- Solidity integers and `fractions.Fraction` -- and reports the smallest input where the integer run breaks a declared property the exact run holds. Measured on two fixture pairs: `math-iteration` (a Newton square root stopped after four steps) returns 67 at a=1000, whose square exceeds the input (`algorithm` attribution); `math-rounding` (a vault that rounds up on both sides) returns 2 for a 1-wei deposit (`integer-vs-exact`, exact 1). Both guarded twins are `NO_WITNESS` (the closed-form one with a zero integer-vs-exact error; the iterative one is `integer-only`, because a data-dependent loop has no exact fixed point), and the state-machine differential passes both pairs too. Derived from real third-party source: Uniswap V3 `LowGasSafeMath.add`/`sub` model and run (the `(z = x + y) >= x` guard hoists to a write plus a guard; with 0.7 wrapping the overflow inputs revert, so the guard is what makes them safe), `UnsafeMath.divRoundingUp` models its Yul ceiling (`add(div(x, y), gt(mod(x, y), 0))`) and is `NO_WITNESS` over 56 derived inputs, and `FullMath.mulDiv` models the 512-bit routine: 412 inputs, 100 reverts, result equal to `floor(a*b/d)` with tolerance 0. Two fixture pairs carry the class: an assembly ceiling whose floor twin returns 0 for `divRoundingUp(1, 2)`, and a multiply-divide whose overflow branch wraps while its guarded twin refuses the input.
-- **What is lacking**: the exact reference covers `+ - * / ** %` and comparisons; bitwise and shift operations are `UNSUPPORTED`, so a function using them is checked on the integer side against an independent formula (`integer-only`, never 'matched exact'), a data-dependent loop has no exact counterpart beyond 16 steps, and a Yul `for`/`if`/`mstore` is still a named gap. No witness is bound to a deployed runtime yet.
-- **Next**: read Yul `for`/`if`/memory constructs, then bind a witness to a deployed runtime (the `BOUND` rung).
-- **Acceptance**: a vulnerable fixture breaks and its guarded twin is clean under both the state machine and the exact-rational differential, a real third-party fixed-point function (including its inline assembly) is modelled, and an unreadable Yul construct is an `UNMODELLED` gap with `file:line` (`tests/test_mathref.py`, `docs/MATH.md`, `tests/fixtures/math/AssemblyRounding.sol`, `tests/fixtures/math/MulDivBranch.sol`)
-
-### 13. `state-machine-search` — Search the model for a witness
+### 12. `state-machine-search` — Search the model for a witness
 
 - **Now**: level 4 (BOUND), target 5 (PAYABLE).
 - **Evidence**: certifier 130/130 on the 130-pair differential corpus at depth 6; 17/17 modelled historical classes at depth 4; a stochastic negative is reported as not-found-within-budget. Two financial-model pairs added: `valuation-inconsistency` (one asset valued two ways) and `mechanism-feedback` (a liquidation that trades in the pool pricing the collateral) both break under the certifier at depth 3 and under random search, with the guarded twins clean and no market move in either.
@@ -149,7 +141,7 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 - **Next**: keep it bound to the model; do not raise the search budget to compensate for a model gap.
 - **Acceptance**: no witness is ever claimed outside the model's reach (`tests/test_assurance.py`, `tests/test_differential_escalation.py`, `docs/SELF_EVALUATION.md`)
 
-### 14. `web-depth` — Web application probing, scanning and finding records
+### 13. `web-depth` — Web application probing, scanning and finding records
 
 - **Now**: level 4 (BOUND), target 5 (PAYABLE).
 - **Evidence**: The bound rung (4) is measured on a vulnerable/guarded pair: `web-probe --reproduce --control URL` re-issues the *same* request through a second HTTP implementation (`http.client`, or `curl` in its own process), re-derives the signal from the new raw exchange (never from the probe's own boolean), and requires the control origin not to show it -- `REPRODUCED` when it does and the control does not, `CONTROL_ALSO_VULNERABLE` when both fire, `NOT_REPRODUCED`, `UNCONTROLLED` without a control, `BLOCKED` before any request when the gate refuses. The record carries the reproduction in its web service truth record and sets `execution_result=REPRODUCED`; `confirm()` is still refused, so a reproduction is not a confirmation. Two HTTP clients are one semantics family (`http-client`), so their agreement is never called independent: `--engine chromium` observes the *rendered DOM* (`browser-dom`), which is the distinct family, and a page whose payload the browser parses into an element is `VERIFIED` while an escaped page is `NOT_REPRODUCED` -- measured on the fixture pair. The executed rung is unchanged beneath it: eight read-only families plus three opted-in active probes (stored XSS, BOLA, GraphQL introspection) through the central gate, `web-scan` driving ten real tools, and 60 web rules across eight languages, each with a guarded twin. Every probe request is paced through the noise governor (`BLACKHEART_NOISE_PROFILE`), so a live probe cannot become a load test, and a web finding carries the same objective category as a contract finding, so a bounty outcome on a web asset teaches `learn bounty` the same way a contract outcome does.
@@ -157,12 +149,19 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 - **Next**: carry one reproduced web lead to `bounty gate` under a real program whose policy covers the asset, and drive the six remaining tools so a `web-scan` lead enters the same reproduction path as a probe lead.
 - **Acceptance**: a web lead is reproduced through a second implementation against a control that stays clean, the record carries the reproduction, and a browser run is the only path recorded as a distinct family (`tests/test_web_probe.py`, `tests/test_web_active.py`, `tests/test_web_record.py`, `tests/test_web_scan.py`, `tests/test_web_repro.py`, `docs/WEB.md`)
 
-### 15. `evidence-triage` — Evidence, findings and the triage gate
+### 14. `evidence-triage` — Evidence, findings and the triage gate
 
 - **Now**: level 5 (PAYABLE), target 5 (PAYABLE).
 - **Evidence**: findings repository, SARIF 2.1.0 round-trip with a re-applied confirmation gate, content-addressed baseline, and a triage gate that refuses `STRONGLY_SUPPORTED` as a finding.
 - **Next**: nothing; keep the gate in front of every report path.
 - **Acceptance**: no report renders a `STRONGLY_SUPPORTED` record as a finding (`tests/test_findings.py`, `tests/test_sarif.py`, `tests/test_acceptance.py`, `docs/SARIF.md`)
+
+### 15. `numeric-model` — Numerics-defined invariants: the contract's own fixed-point maths against an exact rational reference
+
+- **Now**: level 4 (BOUND), target 4 (BOUND).
+- **Evidence**: `blackheart math` executes a function's arithmetic twice -- Solidity integers and `fractions.Fraction` -- and reports the smallest input where the integer run breaks a declared property the exact run holds. Measured on two fixture pairs: `math-iteration` (a Newton square root stopped after four steps) returns 67 at a=1000, whose square exceeds the input (`algorithm` attribution); `math-rounding` (a vault that rounds up on both sides) returns 2 for a 1-wei deposit (`integer-vs-exact`, exact 1). Both guarded twins are `NO_WITNESS` and both now *assert* their property on every checked input (`asserted == checked`): the guarded iteration twin used to name a variable its model never bound, so its invariants were never evaluated -- a vacuous `NO_WITNESS` -- and an unevaluable property is `UNMODELLED` now, not a negative. Derived from real third-party source, the whole Uniswap V3 maths library models: `TickMath.getSqrtRatioAtTick` (twenty single-statement `if`s over a Yul-adjacent body, `MAX_TICK = -MIN_TICK` resolved over another constant) holds `MIN_SQRT_RATIO <= result <= MAX_SQRT_RATIO` on 8 of 8 inputs including tick 887272, `FullMath.mulDivRoundingUp` is `integer-vs-exact` on 436 of 436 inputs (76 reverts, max error 1/2) so the ceiling is checked against the exact quotient, `LiquidityMath.addDelta` is exact on 10 of 10, and `SqrtPriceMath.getAmount0Delta`/`getAmount1Delta` model (a `(a, b) = (b, a)` swap and the `roundUp` ternary). A Yul `for` is a bounded `Iterate` (cap printed), a Yul `if`/`switch` is a `Branch`, and `mstore`/`mload` on a constant offset is a memory slot; `sstore`/`sload`/`call` stay named gaps. A witness is BOUND to a deployment: `math source --deployment RECORD` claims the runtime only when the record proves the source is the deployed code -- measured on a local anvil deployment (chain 31337, block 1, code sha256 recorded, `source_origin=local-source`), where `divUp(1, 2)` returns 0 against an exact 1/2 and the guarded twin is clean; a record for another component is `UNBOUND` with its reason. Honest limits: the exact reference covers `+ - * / ** %` and comparisons, so bitwise and shift operations are `UNSUPPORTED` and such a function is asserted on the integer side against an independent formula (`integer-only`, never 'matched exact'); a data-dependent loop has no exact counterpart beyond 16 steps; a Yul `sstore`/`sload`/`call` is a named gap; and the model is unsigned, so a signed local (`TickMath.getTickAtSqrtRatio`'s `log_2`) makes the run revert where the value goes negative and a signed parameter is swept over the non-negative grid only -- both printed as `domain:`.
+- **Next**: model signed arithmetic (two's-complement wrapping) so `getTickAtSqrtRatio` certifies instead of reverting, and read Yul `sstore`/`sload` as a storage slot map.
+- **Acceptance**: a vulnerable fixture breaks and its guarded twin is clean under both the state machine and the exact-rational differential, a real third-party fixed-point library (including its inline assembly and its single-statement conditionals) is modelled and its documented bound is asserted, an unreadable construct is an `UNMODELLED` gap with `file:line`, and a witness is BOUND to a deployment only through a record that proves the source is the deployed runtime (`tests/test_mathref.py`, `tests/test_mathref_binding.py`, `docs/MATH.md`, `tests/fixtures/math/AssemblyRounding.sol`, `tests/fixtures/math/MulDivBranch.sol`, `tests/fixtures/math/DeployedRounding.sol`, `tests/fixtures/math/DeployedRoundingGuarded.sol`)
 
 ### 16. `policy-gate` — Eligibility from the program's own policy
 
@@ -184,7 +183,6 @@ Priority is `blocked × distance`: the number of capabilities this one gates, ti
 9. `program-intake` to level 5: join `watch discover` to `recruit plan` so a newly listed program is assessed without an operator step, and keep submission manual.
 10. `autonomy` to level 5: nothing to build here until the rows above move: the remaining human inputs are the control and the reviewer credential.
 11. `language-breadth` to level 3: raise one language to `EXECUTED` on a real repository (Anchor account authorization is the closest), with the guarded twin clean.
-12. `numeric-model` to level 4: read Yul `for`/`if`/memory constructs, then bind a witness to a deployed runtime (the `BOUND` rung).
-13. `state-machine-search` to level 5: keep it bound to the model; do not raise the search budget to compensate for a model gap.
-14. `web-depth` to level 5: carry one reproduced web lead to `bounty gate` under a real program whose policy covers the asset, and drive the six remaining tools so a `web-scan` lead enters the same reproduction path as a probe lead.
+12. `state-machine-search` to level 5: keep it bound to the model; do not raise the search budget to compensate for a model gap.
+13. `web-depth` to level 5: carry one reproduced web lead to `bounty gate` under a real program whose policy covers the asset, and drive the six remaining tools so a `web-scan` lead enters the same reproduction path as a probe lead.
 
