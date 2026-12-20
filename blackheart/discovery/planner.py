@@ -348,6 +348,22 @@ class _Planner:
             model = _model_of(target, name)
             self._writes[name] = _effect_paths(model) if model is not None else set()
 
+    def is_payout(self, op_name: str) -> bool:
+        """True when the operation makes a call: where value leaves or code runs.
+
+        The question the operation asks is "can I be paid more than I am owed",
+        and a call is the only way value moves or another contract's logic runs.
+        An operation that merely accrues (a deposit, a flag write) is not where a
+        payout bug lives, so it does not get the whole planning budget.
+        """
+        model = _model_of(self.target, op_name)
+        return bool(tuple(getattr(model, "calls", ()) or ())) if model is not None else False
+
+    def ordered_goals(self) -> tuple[str, ...]:
+        """Goals in the order worth planning: a payout before an accrual."""
+        names = list(self._ops)
+        return tuple(sorted(names, key=lambda name: 0 if self.is_payout(name) else 1))
+
     def out_of_budget(self) -> bool:
         if self.attempts >= self.attempts_cap:
             self.exhausted = True
@@ -510,12 +526,17 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
     invs = tuple(invariants or getattr(target, "invariants", lambda: ())())
     start = target.reset()
     ordered = (_resolve_goals(tuple(planner._ops), goals)
-               if goals else tuple(planner._ops))
+               if goals else planner.ordered_goals())
     share = max(200, attempts_cap // max(1, len(ordered)))
     for goal_name in ordered:
         goal = planner._ops[goal_name]
         planner.share_exhausted = False
-        planner.goal_cap = planner.attempts + share
+        # A payout goal -- one that makes a call, so value can leave -- is where
+        # the question is answered, so it gets the whole remaining budget. An
+        # accrual goal keeps the fair share, because a goal that cannot break an
+        # invariant must not starve the one that can.
+        planner.goal_cap = (0 if planner.is_payout(goal_name)
+                            else planner.attempts + share)
         # A cheap, honest diagnosis: run the goal once from the initial state,
         # read the guard the model refused on, and name the operations that write
         # what it reads. This is what tells "unreachable through the model" (a

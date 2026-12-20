@@ -16,8 +16,10 @@ rather than merely present:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -372,3 +374,39 @@ def test_a_vendor_root_is_still_counted(tmp_path):
     (root / "vendor").mkdir()
     (root / "vendor" / "C.sol").write_text("contract C {}")
     assert language_census(str(root)) == {"solidity": 2}
+
+
+def test_a_root_under_tests_is_read_whatever_the_path_form(tmp_path):
+    """A harness token is judged inside the tree, never on the root's own path.
+
+    ``ingest`` skipped any path containing ``/tests/``, matched against the
+    *absolute* path. A tree that is itself ``.../tests/fixtures/x`` (or a
+    checkout in ``/tmp/tests-...``) then skipped every file and returned an
+    empty surface with no error -- which the belief stage reads as "nothing to
+    believe" and a caller reads as "nothing here".
+    """
+    from blackheart.ingest.solidity import ingest
+
+    root = tmp_path / "tests" / "fixtures" / "case"
+    root.mkdir(parents=True)
+    (root / "A.sol").write_text("contract A { function f() external {} }")
+    absolute = ingest(root.resolve())
+    assert [c.name for c in absolute.contracts] == ["A"], absolute.errors
+    # A relative spelling still contains ``tests/`` in its own prefix.
+    relative = ingest(Path(os.path.relpath(root.resolve())))
+    assert [c.name for c in relative.contracts] == ["A"], relative.errors
+    # A single file named directly is the tree, whatever its directory is called.
+    single = ingest(root.resolve() / "A.sol")
+    assert [c.name for c in single.contracts] == ["A"], single.errors
+    # A harness tree *inside* the root is still skipped, and when everything is
+    # skipped the report says so instead of returning a silent empty surface.
+    inner = root / "tests"
+    inner.mkdir()
+    (inner / "B.t.sol").write_text("contract B {}")
+    assert [c.name for c in ingest(root.resolve()).contracts] == ["A"]
+    only_harness = tmp_path / "only"
+    (only_harness / "tests").mkdir(parents=True)
+    (only_harness / "tests" / "C.sol").write_text("contract C {}")
+    empty = ingest(only_harness.resolve())
+    assert empty.contracts == ()
+    assert any("nothing was read" in e for e in empty.errors), empty.errors

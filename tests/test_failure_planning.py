@@ -197,3 +197,30 @@ def test_a_guarded_twin_diagnoses_its_flippers_that_refuse():
     for entry in plan.diagnostics:
         assert set(entry) >= {"goal", "accepted_first", "refused", "flippers",
                               "flippers_refuse"}
+
+
+def test_the_pursuit_escalates_a_complete_negative_to_planning():
+    """The loop that refuses a terminal negative plans before it widens.
+
+    A round can be *complete* at its bound and still miss a longer lifecycle, and
+    the next enumeration depth costs exponentially more for the same answer. The
+    pursuit escalates that round to the planner, which is what turns this
+    fixture's clean round into a witness.
+    """
+    from blackheart.pursuit import pursue
+
+    result = pursue(str(HERE), rounds=1, depth=2, budget_seconds=120)
+    assert result.status in ("REPRODUCED", "CERTIFIED_LEAD"), result.to_dict()
+    assert any("planned backwards" in r.note for r in result.rounds), [
+        r.to_dict() for r in result.rounds]
+
+
+def test_the_pursuit_escalation_leaves_a_guarded_twin_clean():
+    """The same escalation runs on the twin and proves nothing: precision, not noise."""
+    from blackheart.pursuit import pursue
+
+    result = pursue(str(HERE / "GuardedGated.sol"), contract="GuardedGated",
+                    rounds=1, depth=2, budget_seconds=120)
+    assert result.status not in ("REPRODUCED", "CERTIFIED_LEAD"), result.to_dict()
+    assert any("planned backwards" in r.note for r in result.rounds), [
+        r.to_dict() for r in result.rounds]

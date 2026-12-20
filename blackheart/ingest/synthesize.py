@@ -6808,6 +6808,19 @@ class SynthesizedTarget(Target, PureState):
         #: on the balance; a payout that leaves without burning its shares lowers
         #: it, and the remaining holders absorb the difference.
         self._share_price = share_price
+        #: Every construction input, so ``fresh_instance`` rebuilds the *same*
+        #: model. Re-listing the fields there let a new one drift out of the
+        #: verifier's re-run (the share-issuance flag was missing, so a real
+        #: witness failed to reproduce on a weaker model).
+        self._ctor_args: dict[str, Any] = dict(
+            contract=contract, op_models=op_models, invariants=invariants,
+            owner_var=owner_var, mappings=mappings, scalars=scalars,
+            helpers=helpers, super_helpers=super_helpers, hooks=hooks,
+            no_effect=no_effect, may_revert=may_revert, wrap=wrap,
+            stale_rate=stale_rate, share_issuance=share_issuance,
+            share_price=share_price, array_vars=array_vars,
+            array_length=array_length,
+        )
         #: A declared initial deployment state, merged on every reset.
         self.seed: dict = {}
         #: State slots the constructor copies from its own parameters. They are
@@ -7021,16 +7034,21 @@ class SynthesizedTarget(Target, PureState):
         """A new target with the same surface and no shared mutable state.
 
         The independent verifier requires a fresh instance, not a reset of the
-        instance that produced the witness.
+        instance that produced the witness. It is rebuilt from the construction
+        inputs, so the re-run executes the same model the witness came from.
+        The live operation and helper tables are read from the instance, because
+        a patched clone or a link-wired composition replaces them after
+        construction.
         """
-        fresh = type(self)(self.contract, self.op_models(), tuple(self.invariants()),
-                           self._owner_var, self._mappings, self._scalars,
-                           helpers=tuple(self._helpers.values()),
-                           no_effect=self._no_effect, wrap=self._wrap,
-                           stale_rate=self._stale_rate)
+        args = dict(self._ctor_args)
+        args["op_models"] = tuple(self._op_models.values())
+        args["helpers"] = tuple(self._helpers.values())
+        args["invariants"] = tuple(self._invariants)
+        fresh = type(self)(**args)
         fresh.model_coverage = dict(self.model_coverage)
         fresh.seed = copy.deepcopy(self.seed)
         fresh.deploy_inputs = self.deploy_inputs
+        fresh._explore_states = self._explore_states
         fresh.branch_hits = None
         fresh.guard_hits = None
         return fresh

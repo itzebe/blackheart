@@ -1048,3 +1048,38 @@ def _truncated():
         sequences_tested = 10
         broke = False
     return C()
+
+
+def test_a_compiled_entry_never_stands_in_for_the_whole_tree(tmp_path):
+    """The sweep is decided over the scanned tree, never the narrowed compile.
+
+    ``pipeline --source`` compiles by default, and the compile is narrowed to one
+    entry file's import closure. Deciding which contracts to screen from that
+    narrowed list let a two-contract tree report a clean result after modelling
+    only the guarded twin: the vulnerable sibling was never screened. The
+    fixture's twin differs in one method, so the pair also proves the sweep
+    discriminates rather than firing on every tree.
+    """
+    from pathlib import Path
+
+    fixture = Path(__file__).resolve().parent / "fixtures" / "timelock"
+    tree = run_source_pipeline(PipelineConfig(
+        source_path=str(fixture),
+        compiler_ast=True,
+        max_depth=4,
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert tree.status != "NO_VIOLATION", tree.to_dict()
+    assert tree.target == "ingest:TimelockBank", tree.to_dict()
+    assert any("screened" in reason for reason in tree.reasons), tree.reasons
+
+    twin = run_source_pipeline(PipelineConfig(
+        source_path=str(fixture),
+        contract_name="TimelockBankGuarded",
+        compiler_ast=True,
+        max_depth=4,
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence-twin"),
+    ))
+    assert twin.status == "NO_VIOLATION", twin.to_dict()

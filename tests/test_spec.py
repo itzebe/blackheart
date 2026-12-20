@@ -98,3 +98,43 @@ def test_the_cli_runs_the_audit_and_exits_zero():
         cwd=ROOT, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
     assert "CAUGHT" in out.stdout
+
+
+def test_a_directory_is_mined_and_validated_rather_than_crashing():
+    """``--source`` accepts a tree for mine/validate; audit still needs a file.
+
+    The regression: ``spec`` read the path as a file before dispatching, so a
+    directory raised ``IsADirectoryError`` with a traceback (exit 1) instead of
+    a result or a named refusal.
+    """
+    tree = SOLVENCY.parent
+    for action in ("mine", "validate"):
+        out = subprocess.run(
+            [sys.executable, "-m", "blackheart", "spec", action,
+             "--source", str(tree)],
+            cwd=ROOT, capture_output=True, text=True)
+        assert out.returncode == 0, out.stderr
+        assert "IsADirectoryError" not in out.stderr
+        assert "claim(s) over" in out.stdout
+    audit = subprocess.run(
+        [sys.executable, "-m", "blackheart", "spec", "audit",
+         "--source", str(tree)],
+        cwd=ROOT, capture_output=True, text=True)
+    assert audit.returncode == 2
+    assert "must be a file" in audit.stderr
+
+
+def test_audit_by_registered_target_does_not_need_a_source_file():
+    """``spec audit --target`` used to crash: ``Path(None)`` was built first."""
+    out = subprocess.run(
+        [sys.executable, "-m", "blackheart", "spec", "audit",
+         "--target", "vulnerable", "--inv", "no-material-victim-loss"],
+        cwd=ROOT, capture_output=True, text=True)
+    assert "Traceback" not in out.stderr
+    assert out.returncode == 2
+    assert "MUTATION_BLIND" in out.stdout or "SOUND" in out.stdout
+    missing = subprocess.run(
+        [sys.executable, "-m", "blackheart", "spec", "audit"],
+        cwd=ROOT, capture_output=True, text=True)
+    assert missing.returncode == 2
+    assert "--source is required" in missing.stderr

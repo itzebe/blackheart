@@ -525,3 +525,21 @@ def test_cli_source_path_derives_a_model_and_reports_honestly(capsys, repo_root)
         "INCOMPLETE",
     }
     assert rc in (0, 1, 2)
+
+
+def test_a_reverted_counterparty_is_not_a_victim_loss(capsys, repo_root):
+    """A guarded twin whose second deposit reverts must not read as a lead.
+
+    The regression: a failed ``require`` reverts inside the declarative model
+    without raising, and the runner only counted Python exceptions -- so the
+    guarded vault's order-dependent *revert* was priced as the victim "losing"
+    shares they never received, and the safe twin reported a first-mover edge.
+    The vulnerable twin is still a lead: the second depositor's assets are kept.
+    """
+    pair = repo_root / "tests" / "fixtures" / "share_issuance"
+    assert main(["metamorphic", "--source", str(pair), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    contracts = {lead["primary_field"].split(".")[0] for lead in payload["leads"]}
+    assert contracts == {"VulnerableVault"}, (
+        "the guarded twin reported a lead: a reverted call is not a victim loss"
+    )

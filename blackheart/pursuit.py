@@ -21,7 +21,7 @@ the corpus is cached.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional
 
@@ -489,6 +489,7 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
     errors: list[str] = []
     pipeline: Optional[RoundOutcome] = None
     depth_step = 0
+    planned = False
     last_progress: Optional[tuple[int, int]] = None
     status = INCOMPLETE
     try:
@@ -538,6 +539,34 @@ def pursue(source: str, *, contract: str = "", control_source: str = "",
                     index=index, depth=attempt_depth, status=pipeline.status,
                     invariant=pipeline.invariant_id, tactic_hits=hits, seconds=seconds,
                     note=(pipeline.reasons[0] if pipeline.reasons else "")))
+                # A complete negative is a statement about this bound, not about a
+                # longer chain, and the next enumeration depth costs exponentially
+                # more for the same answer. The planner reads the guard the model
+                # refused on and walks backwards, so it is the cheap escalation for
+                # a deep, ordered lifecycle (deposit -> gate -> gate -> payout).
+                if pipeline.status == "NO_VIOLATION" and not planned:
+                    planned = True
+                    retry_config = replace(
+                        config, plan=True,
+                        plan_time_budget=min(20.0, max(1.0, remaining - 1.0)))
+                    retry_started = time.time()
+                    try:
+                        retry = _work_round(retry_config, source, contract,
+                                            control_source, control_contract,
+                                            attempt_depth)
+                    except Exception as exc:  # noqa: BLE001 - a failed escalation is
+                        # a note, never a verdict about the target.
+                        notes.append(f"planning escalation failed: "
+                                     f"{type(exc).__name__}: {exc}")
+                    else:
+                        rounds_done.append(Round(
+                            index=index, depth=attempt_depth, status=retry.status,
+                            invariant=retry.invariant_id, tactic_hits=hits,
+                            seconds=time.time() - retry_started,
+                            note="planned backwards from a refused guard: "
+                                 + (retry.reasons[0] if retry.reasons else "")))
+                        if retry.status in ("REPRODUCED", "VERIFIED"):
+                            pipeline = retry
                 if pipeline.status in ("REPRODUCED", "VERIFIED"):
                     # A confirmed finding is a reproduction; anything else that
                     # broke an invariant is a certified lead, never a finding.

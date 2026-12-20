@@ -724,13 +724,21 @@ class ProtocolTarget(Target, PureState):
         return out
 
     def fresh_instance(self) -> "ProtocolTarget":
+        """A new composition with the same roots, children and no shared state.
+
+        The verifier re-runs a witness here, so the instance must expose the same
+        attack surface: a dropped ``roots``/``children`` let the re-run start a
+        transaction on a sibling or lost a created child the witness needs.
+        """
         fresh = ProtocolTarget(
             {name: target.fresh_instance() for name, target in self.targets.items()},
             self.links, self.name, assumed=self.assumed,
+            roots=self.roots, children=self.children,
         )
         fresh.model_coverage = dict(self.model_coverage)
         fresh.seed = copy.deepcopy(self.seed)
         fresh.extra_invariants = list(self.extra_invariants)
+        fresh.reentrancy_limit = self.reentrancy_limit
         return fresh
 
     def _callee_params(self, contract: str, op_name: str, actor: str,

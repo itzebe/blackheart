@@ -319,15 +319,29 @@ def _seed_state(state: Any, seed: dict[str, int]) -> None:
 
 
 def _execute(target: Any, steps: list[AttackStep]) -> tuple[Any, int]:
-    """Run ``steps`` from a fresh state; a reverting step is counted, not fatal."""
+    """Run ``steps`` from a fresh state; a rejected step is counted, not fatal.
+
+    A step is rejected when it raises *or* when the model reports it did not
+    complete: a failed ``require`` reverts inside the declarative model without
+    raising, and ignoring that made a guarded twin whose second deposit reverts
+    look like a first-mover edge (the victim "lost" shares they never got).
+    """
     require_execution_authorized(str(getattr(target, "name", "target")),
                                  "metamorphic.run")
     state = target.reset()
     reverted = 0
     for step in steps:
         try:
-            target.step(state, step.action, step.actor, dict(step.params))
+            completed = target.step(state, step.action, step.actor,
+                                    dict(step.params))
         except Exception:  # noqa: BLE001 -- a rejected call is feedback, not a crash
+            reverted += 1
+            continue
+        if completed is False:
+            reverted += 1
+            continue
+        if completed is None and getattr(target, "last_outcome",
+                                         "COMPLETED") != "COMPLETED":
             reverted += 1
     return state, reverted
 
