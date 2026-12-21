@@ -3110,7 +3110,17 @@ guarded `mint` beside an unguarded `transfer` is not noise. It also closes the
 nested-argument guard gap: `_authorizeUpgrade(address(impl));` now resolves its
 guard in `model_coverage._slot_from_body`. Acceptance bars:
 `tests/test_guard_asymmetry.py`, `tests/test_uups_guard_coverage.py`; see
-`docs/SIBLINGS.md`.
+`docs/SIBLINGS.md`. Three guard forms are load-bearing because missing one made
+the command report **no asymmetry** on code that had one: an **inherited**
+modifier (`onlyRole`/`onlyOwner` live in an OpenZeppelin base, so `scan_tree`
+resolves the contract's inheritance against its tree *and* its resolved
+dependencies before judging a guard, lazily), a **negated comparison that
+reverts** (`if (msg.sender != pendingOwner) revert` is a guard; without a revert
+it is a branch), and a **one-shot initialiser** (`initializer` writes the same
+config slots a setter does, once -- calling it unguarded produced 22 false leads
+on one tree). Measured on `trust-ethos/ethos-smart-contracts` (77 files, OZ 5.4
+via Soldeer): 3 false leads and a silent miss before, 0 leads on the audited tree
+and 1 on a planted missing-`onlyRole` sibling after.
 
 ## The pipeline carries the scanner leads (`pipeline --source`)
 

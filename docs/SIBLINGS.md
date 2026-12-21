@@ -53,6 +53,37 @@ The same analysis runs on `.vy` modules (`scan_vyper_tree`), through
 languages, and a slot renamed to avoid a parameter collision is reported under
 its source name.
 
+## The guards real code writes
+
+Three forms decide whether a writer is guarded, and missing any one of them made
+the command report **no asymmetry** on code that had one:
+
+- **An inherited modifier.** `onlyRole` and `onlyOwner` are declared by an
+  OpenZeppelin base, not by the contract that uses them. A lexer-only read of the
+  child finds no modifier body, so every role-guarded writer looked unguarded.
+  `scan_tree` now resolves the contract's inheritance against its own tree *and*
+  its resolved dependencies before judging a guard (the registry is built lazily,
+  so a tree with no inheritance pays nothing).
+- **A negated comparison that reverts.** `if (msg.sender != pendingOwner)
+  revert;` is the second half of a two-step handover and guards exactly as
+  `require(msg.sender == owner)` does. A negated comparison with no revert after
+  it is a branch or a restriction, never a guard.
+- **A one-shot initialiser.** `initialize(...) initializer` writes the same
+  config slots a guarded setter writes, once. Calling it an unguarded sibling
+  reported 22 false leads on one real tree.
+
+A hand-rolled role table indexed by a role *and* the caller
+(`require(roles[ADMIN_ROLE][msg.sender])`) is a membership guard, like the
+single-index form.
+
+Measured on `trust-ethos/ethos-smart-contracts` (77 files, `AccessControlV2`
+over OpenZeppelin 5.4, Soldeer dependencies verified by checksum): before these
+forms, **3 false leads** (all three two-step handovers or initialisers) and a
+silent miss on an inherited `onlyRole`; after them, **0 leads** on that audited
+tree and **1 lead** on a planted contract that differs from its sibling only by
+the missing `onlyRole`. Dependencies are read so a guard resolves, and skipped so
+their own asymmetries are never reported as the target's.
+
 ## Why authority slots only
 
 A non-authority slot is noisy: `balances` written by a guarded `mint` and an
@@ -65,8 +96,9 @@ authority name filter keeps the output precise and on-theme: it is the
 - It is a **lead, never a finding**. A lead still needs triage: the unguarded
   writer may be intentionally public.
 - It compares **writers of the same slot**. A guard that lives only on a nested
-  call (`g(h(x));`) or through a modifier whose body the lexer cannot read is a
-  miss, not a false positive.
+  call (`g(h(x));`) is a miss, not a false positive. A modifier whose body is in
+  neither the tree nor a resolved dependency is still unreadable, so its writer
+  is judged unguarded -- the one place where the missing guard is a real risk.
 - It reads the lexer's function body. A statement it does not parse is not a
   write it can see; it does not model assembly.
 - Build output, vendored trees and harness trees (`test/`, `script/`, `*.t.sol`)
@@ -78,3 +110,8 @@ authority name filter keeps the output precise and on-theme: it is the
 beside a guarded `setAdminSafe`), the guarded twin (no lead), only-guarded
 writers, a self-transfer `msg.sender` comparison, a non-authority slot, role and
 signature guards, write-vs-comparison detection, and the tree walker's hygiene.
+Four more pin the forms real code writes: an `onlyRole` inherited from another
+file is resolved and its unguarded sibling is the single lead; a negated
+comparison that reverts counts as a guard and one that does not revert does not;
+an `initializer` is never an unguarded sibling; and a hand-rolled two-index role
+table is a guard.

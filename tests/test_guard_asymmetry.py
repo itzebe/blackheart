@@ -345,3 +345,94 @@ def test_the_helper_hop_does_not_hide_a_real_unguarded_writer():
     assert len(leads) == 1
     assert leads[0].slot == "admin"
     assert leads[0].unguarded == ("seizeAdmin",)
+
+
+# -- the guards real code writes ---------------------------------------------
+
+_BASE = """
+pragma solidity ^0.8.19;
+abstract contract RoleBase {
+    mapping(bytes32 => mapping(address => bool)) internal roles;
+    bytes32 internal constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
+    modifier onlyRole(bytes32 role) { _checkRole(role); _; }
+    function _checkRole(bytes32 role) internal view {
+        require(hasRole(role, msg.sender), "role");
+    }
+    function hasRole(bytes32 role, address who) public view returns (bool) {
+        return roles[role][who];
+    }
+}
+"""
+
+_CHILD = """
+pragma solidity ^0.8.19;
+import "./RoleBase.sol";
+contract Child is RoleBase {
+    address public pendingAdmin;
+    address public admin;
+    function setPendingAdmin(address a) external onlyRole(ADMIN_ROLE) { pendingAdmin = a; }
+    function setPendingAdminUnsafe(address a) external { pendingAdmin = a; }
+    function acceptAdmin() external {
+        if (msg.sender != pendingAdmin) revert("not pending");
+        admin = msg.sender;
+        pendingAdmin = address(0);
+    }
+    function initialize(address a) external initializer { admin = a; }
+}
+"""
+
+
+def _tree(tmp_path, child=_CHILD):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "RoleBase.sol").write_text(_BASE)
+    (tmp_path / "src" / "Child.sol").write_text(child)
+    return tmp_path
+
+
+def test_an_inherited_role_guard_is_resolved_from_the_base(tmp_path):
+    # ``onlyRole`` is declared by the base, so a lexer-only read of the child
+    # finds no modifier body and calls every role-guarded writer unguarded --
+    # which reported "no asymmetry" on every OpenZeppelin-based contract.
+    leads = scan_tree(_tree(tmp_path))
+    assert len(leads) == 1
+    lead = leads[0]
+    assert lead.slot == "pendingAdmin"
+    assert lead.guarded == ("acceptAdmin", "setPendingAdmin")
+    assert lead.unguarded == ("setPendingAdminUnsafe",)
+    assert lead.guard_kinds == ("owner", "role")
+
+
+def test_a_hand_rolled_two_index_role_table_is_a_guard(tmp_path):
+    base = _BASE.replace(
+        'modifier onlyRole(bytes32 role) { _checkRole(role); _; }',
+        'modifier onlyRole(bytes32 role) { require(roles[role][msg.sender], "role"); _; }')
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "RoleBase.sol").write_text(base)
+    (tmp_path / "src" / "Child.sol").write_text(_CHILD)
+    leads = scan_tree(tmp_path)
+    assert len(leads) == 1
+    assert leads[0].guarded == ("acceptAdmin", "setPendingAdmin")
+    assert leads[0].unguarded == ("setPendingAdminUnsafe",)
+
+
+def test_the_negated_sender_guard_counts(tmp_path):
+    # ``if (msg.sender != pendingAdmin) revert`` is the second half of a
+    # two-step handover: a guard, not an unguarded sibling.
+    leads = scan_tree(_tree(tmp_path))
+    assert all("acceptAdmin" not in lead.unguarded for lead in leads)
+
+
+def test_a_negated_comparison_without_a_revert_is_not_a_guard(tmp_path):
+    child = _CHILD.replace(
+        'if (msg.sender != pendingAdmin) revert("not pending");',
+        'if (msg.sender != pendingAdmin) { admin = address(0); }')
+    leads = scan_tree(_tree(tmp_path, child))
+    assert any("acceptAdmin" in lead.unguarded for lead in leads)
+
+
+def test_an_initialiser_is_not_an_unguarded_sibling(tmp_path):
+    # An initializer writes the same config slots a guarded setter writes, once.
+    child = _CHILD.replace("address public admin;",
+                           "address public admin;\n    function setAdmin(address a) external onlyRole(ADMIN_ROLE) { admin = a; }")
+    leads = scan_tree(_tree(tmp_path, child))
+    assert all("initialize" not in lead.unguarded for lead in leads)

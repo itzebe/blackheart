@@ -38,8 +38,8 @@ _WRITE_OP = r"(?:(?:<<|>>|[+\-*/%&|^])?=(?!=)|\+\+|--)"
 #: Build output / vendored trees and harness trees, skipped like every reader.
 _SKIP_DIRS = {
     ".git", "node_modules", "lib", "out", "cache", "artifacts", "build",
-    "vendor", "test", "tests", "testing", "script", "scripts", "mock", "mocks",
-    "snapshots", "dev",
+    "vendor", "dependencies", "test", "tests", "testing", "script", "scripts",
+    "mock", "mocks", "snapshots", "dev",
 }
 _SKIP_SUFFIX = (".t.sol", ".s.sol")
 
@@ -113,12 +113,25 @@ def _aliases(text: str, state_vars: set[str]) -> dict[str, tuple[str, int]]:
     return out
 
 
+#: A negated sender comparison that is followed by a revert. ``if (msg.sender !=
+#: pendingOwner) revert`` is the ordinary spelling of a two-step handover's
+#: second half, and reading only ``require(msg.sender == X)`` reported the
+#: handover as an unguarded sibling of ``transferOwnership``.
+_NEGATED_COMPARE_RE = re.compile(
+    r"(?:msg\.sender\s*!=\s*([A-Za-z_]\w*)|([A-Za-z_]\w*)\s*!=\s*msg\.sender)")
+_REVERT_AFTER = re.compile(r"\b(?:revert|throw|raise)\b|\b\w*Error\s*\(")
+
+
 def _owner_slot(text: str, state_vars: set[str]) -> "str | None":
-    """The state slot a ``require(msg.sender == <slot>)`` guard checks, if any.
+    """The state slot a sender comparison guards, if any.
 
     Only a **state** slot (or ``owner()``), directly or through a local alias
     bound earlier, counts: comparing ``msg.sender`` to a parameter (a
-    self-transfer check) is not access control.
+    self-transfer check) is not access control. Both spellings count -- the
+    positive ``require(msg.sender == X)`` and the negated comparison that
+    reverts (``if (msg.sender != X) revert``) -- because they express the same
+    guard. A negated comparison with no revert after it is a branch or a
+    restriction, never a guard.
     """
     ident = r"([A-Za-z_]\w*)(?:\s*\(\s*\))?"
     aliases = _aliases(text, state_vars)
@@ -131,11 +144,23 @@ def _owner_slot(text: str, state_vars: set[str]) -> "str | None":
             bound = aliases.get(name)
             if bound and bound[1] < m.start():
                 return bound[0]
+    for m in _NEGATED_COMPARE_RE.finditer(text):
+        if not _REVERT_AFTER.search(text[m.end():m.end() + 240]):
+            continue
+        name = m.group(1) or m.group(2)
+        if name in state_vars or name == "owner":
+            return name
+        bound = aliases.get(name)
+        if bound and bound[1] < m.start():
+            return bound[0]
     return None
 
 
+#: ``require(roles[ADMIN_ROLE][msg.sender])`` -- a role table indexed by a role
+#: *and* the caller. The single-index form is the same guard, so both are read.
 _MEMBERSHIP_MAP_RE = re.compile(
-    r"(?:require|assert)\s*\(\s*([A-Za-z_]\w*)\s*\[\s*msg\.sender\s*\]"
+    r"(?:require|assert)\s*\(\s*([A-Za-z_]\w*)\s*"
+    r"(?:\[[^\]]*\]\s*)*\[\s*msg\.sender\s*\]"
 )
 _MEMBERSHIP_IN_RE = re.compile(
     r"(?:require|assert)\s*\(\s*msg\.sender\s+in\s+([A-Za-z_]\w*)")
@@ -183,6 +208,12 @@ def _membership_guard(text: str, state_vars: set[str]) -> "str | None":
     return None
 
 
+#: A one-shot initialiser. ``initialize`` writes the same config slots a guarded
+#: setter writes, and calling it an unguarded sibling reported 22 false leads on
+#: one real tree -- the write is gated to exactly once, which is a guard.
+_ONE_SHOT_RE = re.compile(r"\b(?:initializer|reinitializer|onlyInitializing)\b")
+
+
 def _guard_kind(text: str, state_vars: set[str]) -> "str | None":
     """The access-control guard a body/modifier checks, or ``None``."""
     if _owner_slot(text, state_vars):
@@ -195,6 +226,8 @@ def _guard_kind(text: str, state_vars: set[str]) -> "str | None":
         return "role"
     if "ecrecover(" in text or "ECDSA.recover(" in text:
         return "signature"
+    if _ONE_SHOT_RE.search(text):
+        return "one-shot"
     return None
 
 
@@ -230,6 +263,8 @@ def guard_kind(func: FunctionSurface, contract: ContractSurface) -> "str | None"
     """
     state_vars = set(contract.state_vars)
     for mod in func.modifiers:
+        if _ONE_SHOT_RE.fullmatch(mod or ""):
+            return "one-shot"
         kind = _guard_kind(_helper_text(contract, _modifier_body(contract, mod)),
                            state_vars)
         if kind:
@@ -306,10 +341,36 @@ def iter_solidity_files(root: str | Path) -> Iterable[Path]:
         yield path
 
 
+def _inheritance_registry(base: Path) -> dict[str, ContractSurface]:
+    """Every surface the tree can name: its own contracts, then resolved dependencies.
+
+    A guard is usually *inherited*: ``onlyRole`` and ``onlyOwner`` are declared by
+    an OpenZeppelin base, so a lexer-only read of the child finds no modifier body
+    and reports every role-guarded writer as unguarded. The registry is what lets
+    the merge see the base, and it is built lazily -- a tree with no inheritance
+    never pays for it.
+    """
+    from ..control import load_source_tree
+    from .import_resolve import resolve_tree
+    from .model_gap import _scan_registry
+
+    registry = _scan_registry(load_source_tree(base, suffixes=(".sol",)))
+    try:
+        resolved, _gaps = resolve_tree(base)
+    except Exception:  # noqa: BLE001 - resolution must not sink the scan
+        resolved = {}
+    for name, surface in resolved.items():
+        registry.setdefault(name, surface)
+    return registry
+
+
 def scan_tree(root: str | Path) -> list[GuardAsymmetry]:
     """Find guard asymmetries in every production Solidity file under ``root``."""
+    from .synthesize import _resolve_inheritance
+
     base = Path(root)
     leads: list[GuardAsymmetry] = []
+    registry: "dict[str, ContractSurface] | None" = None
     for path in iter_solidity_files(base):
         rel = str(path.relative_to(base)) if base.is_dir() else path.name
         try:
@@ -319,7 +380,16 @@ def scan_tree(root: str | Path) -> list[GuardAsymmetry]:
         for contract in scan_source(text, rel):
             if contract.kind != "contract":
                 continue
-            leads.extend(find_contract_asymmetries(contract))
+            surface = contract
+            if contract.bases:
+                if registry is None:
+                    registry = _inheritance_registry(base if base.is_dir()
+                                                     else base.parent)
+                try:
+                    surface = _resolve_inheritance(contract, registry)
+                except Exception:  # noqa: BLE001 - one contract's merge is not the tree's
+                    surface = contract
+            leads.extend(find_contract_asymmetries(surface))
     return leads
 
 
