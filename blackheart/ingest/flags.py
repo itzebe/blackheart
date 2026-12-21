@@ -35,6 +35,7 @@ class CandidateFlag:
     evidence: str
     rationale: str
     question: str
+    reachability: str = ""
 
     def as_dict(self) -> dict:
         return {
@@ -47,6 +48,7 @@ class CandidateFlag:
             "evidence": self.evidence,
             "rationale": self.rationale,
             "question": self.question,
+            "reachability": self.reachability,
         }
 
 

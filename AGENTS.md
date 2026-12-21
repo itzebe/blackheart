@@ -954,6 +954,17 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   public build that omits a module is reported as a stub, never as the full
   build's implementation. `ingest/golang_flags.py` turns the reachable surface
   into category-linked leads. Acceptance bar: `tests/test_golang_ingest.py`.
+  The Go deserialization leads
+  (`go-unbounded-varint-make`, `go-length-dispatched-deserialize`) carry a
+  **reachability** triage label (`blackheart/ingest/golang_reach.py`): the
+  identical unbounded-`make`-from-a-wire-length shape is a *remote* DoS only on
+  the `REMOTE` path, and a reverse call index classifies each lead `REMOTE` /
+  `CLIENT_SDK` / `DB_INTERNAL` / `BOUNDED` / `NO_ENTRY` -- the split that, on the
+  real Abelian node, separates `wire/msgblock.go` (RPC-reachable) from `sdkapi/*`
+  (client library) and `blockchain/ctautchainio.go` (node-written DB blob). A
+  remote lead outranks an otherwise-equal local one; the label is triage
+  metadata, never a verdict. Acceptance bar:
+  `tests/test_golang_reachability.py`.
   **Java** is ingested by `blackheart/ingest/java.py` (classes, methods,
   annotations, fields, entry points) and `java_flags.py` (nine category-linked
   leads with a guarded twin for each: SQL/command injection, deserialization,
