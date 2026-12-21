@@ -84,6 +84,53 @@ tree and **1 lead** on a planted contract that differs from its sibling only by
 the missing `onlyRole`. Dependencies are read so a guard resolves, and skipped so
 their own asymmetries are never reported as the target's.
 
+## The configuration a guard protects, and its certified form
+
+An authority-named slot is not the only one an author gates. `setFee` behind
+`onlyOwner` beside an unguarded `setFeeUnsafe` is the same omission, and the slot
+is called `fee`. `siblings` therefore also compares a **configuration**: a scalar
+that is not authority-named, that every writer *sets* (a plain assignment whose
+value does not read the slot), and that at least one writer gates.
+
+Three exclusions keep that precise, and each is a test:
+
+- **a per-actor ledger** (`mapping(address => uint256) balances`) — a guarded
+  `mint` beside an unguarded `transfer` writes a mapping and a running total;
+- **a counter** — a slot moved by `+=`, `-=` or `delete`, or assigned a value
+  derived from itself (`fee = fee * 2`), is accounting, not a configuration;
+- **a computed assignment** — `rewardPerTokenStored = rewardPerToken()`, or a
+  local bound from a call, is an accumulator. `synthesize` resolves one hop
+  through the operation's own locals for the same reason.
+
+The lead has a **certified** form, which is the point: `synthesize` derives
+`authorization:<slot>` when every writer sets the slot and at least one of them
+carries a recognised access-control guard (`owner`, `role`, `membership`,
+`signature`). The expected value is the one the reset state carries, so a setter
+that is unreachable for the unprivileged actors the model explores leaves the
+invariant holding, and an unguarded sibling breaks it:
+
+```
+tests/fixtures/privileged_config
+VulnerableConfig  authorization:feeBps  witness: setFeeUnsafe          (1 step)
+GuardedConfig     authorization:feeBps  no violation
+```
+
+A slot with no gated writer makes no claim and derives nothing — a public
+configuration is public. Measured on `trust-ethos/ethos-smart-contracts` (OZ 5.4,
+Soldeer dependencies verified): the model now derives
+`authorization:contractAddressManager`, `authorization:pendingOwner` and, on
+`EthosVouchV2`, `authorization:configuredMaximumVouchAmount` /
+`authorization:configuredMinimumVouchAmount` — and **no violation**, because the
+audited setters are all gated. `rewardPerTokenStored` is *not* derived: it is an
+accumulator.
+
+One assumption is named rather than hidden. A contract reached through a proxy is
+deployed **already initialised**, so `initialize` is not an attacker entry point.
+When the flag is readable (`require(!_initialised)`) the model seeds it; when it
+is not — OpenZeppelin keeps it behind assembly in namespaced storage — the call is
+assumed consumed and the report says so. Without that, every upgradeable contract
+would report an unguarded initialiser.
+
 ## Why authority slots only
 
 A non-authority slot is noisy: `balances` written by a guarded `mint` and an

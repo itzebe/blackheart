@@ -285,6 +285,39 @@ def written_slots(func: FunctionSurface, contract: ContractSurface) -> set[str]:
     return out
 
 
+#: A call in the assigned expression: ``rewardPerTokenStored = rewardPerToken()``
+#: computes the next value, so the slot is an accumulator, not a configuration.
+_CALL_IN_RHS_RE = re.compile(r"\b[A-Za-z_]\w*(?:\.\w+)*\s*\(")
+
+_CONFIG_WRITE_RE = re.compile(
+    rf"\b([A-Za-z_]\w*)\b\s*(?:\[[^\]]*\]\s*)*({_WRITE_OP})")
+
+
+def is_config_write(body: str, slot: str) -> bool:
+    """Whether every write to ``slot`` in ``body`` *sets* it rather than moves it.
+
+    A setter assigns a value that does not read the slot (``fee = v``); a counter
+    moves a running total (``fee += v``), derives the next value from the current
+    one (``fee = fee * 2``) or clears it (``delete fee``). Only the first is a
+    configuration the author gated, so only the first makes an unguarded sibling
+    an authority question -- a counter written by an unguarded ``claim`` is
+    accounting, not access control.
+    """
+    if re.search(rf"\bdelete\s+{re.escape(slot)}\b", body):
+        return False
+    for match in _CONFIG_WRITE_RE.finditer(body):
+        if match.group(1) != slot:
+            continue
+        if match.group(2) != "=":
+            return False
+        rhs = body[match.end():match.end() + 120].split(";", 1)[0]
+        if re.search(rf"\b{re.escape(slot)}\b", rhs):
+            return False
+        if _CALL_IN_RHS_RE.search(rhs):
+            return False
+    return True
+
+
 def _is_entry(func: FunctionSurface) -> bool:
     return (
         not func.is_constructor
@@ -296,20 +329,31 @@ def _is_entry(func: FunctionSurface) -> bool:
 
 def find_contract_asymmetries(contract: ContractSurface) -> list[GuardAsymmetry]:
     """Authority-slot writers that disagree on whether they are guarded."""
-    writers: dict[str, list[tuple[FunctionSurface, "str | None"]]] = {}
+    writers: dict[str, list[tuple[FunctionSurface, "str | None", bool]]] = {}
     for func in contract.functions:
         if not _is_entry(func):
             continue
         kind = guard_kind(func, contract)
         for slot in written_slots(func, contract):
-            if AUTHORITY_SLOT_RE.search(slot):
-                writers.setdefault(slot, []).append((func, kind))
+            writers.setdefault(slot, []).append(
+                (func, kind, is_config_write(func.body or "", slot)))
 
     leads: list[GuardAsymmetry] = []
+    types = dict(contract.state_types)
     for slot in sorted(writers):
         entries = writers[slot]
-        guarded = [(f, k) for f, k in entries if k]
-        unguarded = [(f, k) for f, k in entries if not k]
+        if not AUTHORITY_SLOT_RE.search(slot):
+            # A non-authority slot is compared only when it is a **configuration**:
+            # a scalar every writer *sets*, not a running total. A guarded ``mint``
+            # beside an unguarded ``transfer`` writes a per-actor ledger (a mapping,
+            # and a counter), which is normal and must stay quiet.
+            typ = (types.get(slot) or "").strip()
+            if typ.startswith("mapping") or "[" in typ:
+                continue
+            if not all(is_config for _, _, is_config in entries):
+                continue
+        guarded = [(f, k) for f, k, _ in entries if k]
+        unguarded = [(f, k) for f, k, _ in entries if not k]
         if not guarded or not unguarded:
             continue
         leads.append(

@@ -42,25 +42,65 @@ contract V {
 
 def test_unguarded_admin_setter_beside_guarded_is_a_lead():
     leads = _leads(_VULN)
-    assert len(leads) == 1
-    lead = leads[0]
-    assert lead.slot == "admin"
-    assert lead.guarded == ("setAdminSafe",)
-    assert lead.unguarded == ("setAdmin",)
-    assert lead.guard_kinds == ("owner",)
-    assert "not a finding" in lead.render()
+    admin = next(lead for lead in leads if lead.slot == "admin")
+    assert admin.guarded == ("setAdminSafe",)
+    assert admin.unguarded == ("setAdmin",)
+    assert admin.guard_kinds == ("owner",)
+    assert "not a finding" in admin.render()
 
 
-def test_non_authority_slot_is_not_compared():
-    # fee has the same shape but is not authority-bearing: no noise.
+def test_an_unguarded_config_setter_beside_a_guarded_one_is_a_lead():
+    # ``fee`` is not authority-named, but it is a configuration: every writer
+    # *sets* it and one of them is gated. That is the same question as ``admin``.
     leads = _leads(_VULN)
-    assert all(lead.slot != "fee" for lead in leads)
+    fee = next(lead for lead in leads if lead.slot == "fee")
+    assert fee.guarded == ("setFeeSafe",)
+    assert fee.unguarded == ("setFee",)
+    assert fee.guard_kinds == ("owner",)
+
+
+def test_a_per_actor_ledger_is_not_compared():
+    # A guarded mint beside an unguarded transfer writes a mapping and a running
+    # total: normal token behaviour, never an authority asymmetry.
+    src = """
+pragma solidity ^0.8.19;
+contract T {
+    address public owner;
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    constructor() { owner = msg.sender; }
+    modifier onlyOwner() { require(msg.sender == owner, "no"); _; }
+    function mint(address to, uint256 a) external onlyOwner { balances[to] += a; totalSupply += a; }
+    function transfer(address to, uint256 a) external { balances[msg.sender] -= a; balances[to] += a; }
+}
+"""
+    assert _leads(src) == []
+
+
+def test_a_counter_written_by_an_unguarded_operation_is_not_a_config_slot():
+    # ``owed`` is moved by ``+=`` in a guarded sync and in an unguarded claim:
+    # accounting, not a configuration the author gated.
+    src = """
+pragma solidity ^0.8.19;
+contract C {
+    address public owner;
+    uint256 public owed;
+    constructor() { owner = msg.sender; }
+    modifier onlyOwner() { require(msg.sender == owner, "no"); _; }
+    function sync(uint256 a) external onlyOwner { owed += a; }
+    function claim(uint256 a) external { owed += a; }
+}
+"""
+    assert _leads(src) == []
 
 
 def test_guarded_twin_has_no_lead():
     src = _VULN.replace(
         "function setAdmin(address n) external { admin = n; }",
         "function setAdmin(address n) external onlyOwner { admin = n; }",
+    ).replace(
+        "function setFee(uint256 f) external { fee = f; }",
+        "function setFee(uint256 f) external onlyOwner { fee = f; }",
     )
     assert _leads(src) == []
 
@@ -133,8 +173,8 @@ def test_scan_tree_finds_a_lead_in_a_file(tmp_path):
     (tmp_path / "test").mkdir()
     (tmp_path / "test" / "V.t.sol").write_text(_VULN)
     leads = scan_tree(tmp_path)
-    assert len(leads) == 1
-    assert leads[0].path == "src/V.sol"
+    assert {lead.slot for lead in leads} == {"admin", "fee"}
+    assert {lead.path for lead in leads} == {"src/V.sol"}
 
 
 def test_a_guard_through_a_local_alias_counts(tmp_path):
