@@ -94,28 +94,13 @@ class V4UnlockImbalance(PureState, Target):
                 "received": dict(st.received), "locked": st.locked}
 
 
-class GuardedV4Unlock(PureState, Target):
+class GuardedV4Unlock(V4UnlockImbalance):
     """The control: unlock refuses while any delta is outstanding."""
 
     name = "v4-unlock-imbalance-guarded"
-    ACTORS = ["attacker", "user"]
-
-    def reset(self) -> ManagerState:
-        return ManagerState(manager=1_000,
-                            deltas={"attacker": 0, "user": 0},
-                            received={"attacker": 0, "user": 0})
-
-    def ops(self) -> list[OpSpec]:
-        return V4UnlockImbalance.ops(self)
 
     def _may_unlock(self, st: ManagerState) -> bool:
         return all(d == 0 for d in st.deltas.values())
-
-    def invariants(self) -> list[InvariantSpec]:
-        return V4UnlockImbalance.invariants(self)
-
-    step = V4UnlockImbalance.step
-    snapshot = V4UnlockImbalance.snapshot
 
 
 # --------------------------------------------------------------------------- #
@@ -178,26 +163,13 @@ class V4PoolConfusion(PureState, Target):
                 "received": dict(st.received)}
 
 
-class GuardedV4Pool(PureState, Target):
+class GuardedV4Pool(V4PoolConfusion):
     """The control: state is keyed by the pool id."""
 
     name = "v4-pool-confusion-guarded"
-    ACTORS = ["attacker", "user"]
-
-    def reset(self) -> PoolState:
-        return V4PoolConfusion.reset(self)
-
-    def ops(self) -> list[OpSpec]:
-        return V4PoolConfusion.ops(self)
 
     def _reserve_key(self, pool: str) -> str:
         return pool
-
-    def invariants(self) -> list[InvariantSpec]:
-        return V4PoolConfusion.invariants(self)
-
-    step = V4PoolConfusion.step
-    snapshot = V4PoolConfusion.snapshot
 
 
 # --------------------------------------------------------------------------- #
@@ -253,23 +225,10 @@ class AiOracleUnbounded(PureState, Target):
         return {"price": st.price, "sane_min": st.sane_min, "sane_max": st.sane_max}
 
 
-class GuardedAiOracle(PureState, Target):
+class GuardedAiOracle(AiOracleUnbounded):
     """The control: an answer outside the band is refused."""
 
     name = "ai-oracle-unbounded-guarded"
-    ACTORS = ["attacker", "user"]
-
-    def reset(self) -> AiOracleState:
-        return AiOracleUnbounded.reset(self)
-
-    def ops(self) -> list[OpSpec]:
-        return AiOracleUnbounded.ops(self)
 
     def _accepts(self, st: AiOracleState, answer: int) -> bool:
         return st.sane_min <= answer <= st.sane_max
-
-    def invariants(self) -> list[InvariantSpec]:
-        return AiOracleUnbounded.invariants(self)
-
-    step = AiOracleUnbounded.step
-    snapshot = AiOracleUnbounded.snapshot
