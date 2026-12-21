@@ -226,10 +226,12 @@ def annotate_flags(flags: Iterable, callables: Optional[Sequence[Callable]] = No
                 return by_loc[key]
         return next((c for c in callables if c.path == path and c.name == fn), None)
 
-    return tuple(
-        replace(f, reachability=classify(c, graph) if (c := _find(f)) is not None else UNKNOWN)
-        for f in flags
-    )
+    annotated = []
+    for flag in flags:
+        found = _find(flag)
+        annotated.append(replace(
+            flag, reachability=classify(found, graph) if found is not None else UNKNOWN))
+    return tuple(annotated)
 
 
 # ---------------------------------------------------------------------------
@@ -322,7 +324,7 @@ def triage_tree(path, language: Optional[str] = None) -> tuple[str, list[dict]]:
     from . import ingest as ingest_pkg
 
     root = Path(path).expanduser()
-    lang = (language or ingest_pkg.detect_language(root)).lower()
+    lang = (language or ingest_pkg.detect_language(str(root))).lower()
     if lang == "go":
         return lang, _rows_from_flags(ingest_pkg.evaluate_go(ingest_pkg.ingest_go(root)))
     if lang == "rust":
@@ -341,9 +343,9 @@ def triage_tree(path, language: Optional[str] = None) -> tuple[str, list[dict]]:
             rows += _rows_from_flags(ingest_pkg.evaluate_vyper(report))
         return lang, rows
     if lang == "solidity":
-        report = ingest_pkg.ingest(root)
+        solidity_report = ingest_pkg.ingest(root)
         rows = []
-        for surface in getattr(report, "contracts", ()):
+        for surface in getattr(solidity_report, "contracts", ()):
             callables = callables_from_contract_surface(surface)
             graph = ReachGraph(callables)
             for c in callables:
