@@ -115,13 +115,13 @@ def build_export(findings: Iterable, out_path, *, evidence_root=None,
                  chain_log_path=None) -> Path:
     """Bundle *findings*, their evidence files and (optionally) a chained-log state into a ZIP."""
     evidence_root = Path(evidence_root) if evidence_root else Path("research/private/evidence")
-    manifest = {"schema": SCHEMA,
-                "created": datetime.now(timezone.utc).isoformat(),
-                "findings": []}
+    manifest: dict[str, object] = {"schema": SCHEMA,
+                                   "created": datetime.now(timezone.utc).isoformat()}
     entries: dict[str, bytes] = {}
+    finding_rows: list[dict[str, object]] = []
     for rec in findings:
         d = rec.to_dict() if hasattr(rec, "to_dict") else dict(rec)
-        evs = []
+        evs: list[dict[str, str]] = []
         for ref in d.get("evidence") or []:
             ref = str(ref)
             p = evidence_root / ref
@@ -130,13 +130,14 @@ def build_export(findings: Iterable, out_path, *, evidence_root=None,
             data = p.read_bytes()
             entries[f"{EVIDENCE_DIR}/{ref}"] = data
             evs.append({"ref": ref, "sha256": _sha256(data)})
-        manifest["findings"].append({
+        finding_rows.append({
             "id": d.get("finding_id", ""),
             "title": d.get("title", ""),
             "verdict": str(d.get("verdict", "")),
             "fingerprint": d.get("fingerprint", ""),
             "evidence": evs,
         })
+    manifest["findings"] = finding_rows
     if chain_log_path:
         from blackheart.chainedlog import ChainedLog
         log = ChainedLog(Path(chain_log_path))
