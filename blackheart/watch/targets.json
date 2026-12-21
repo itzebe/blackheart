@@ -3717,6 +3717,96 @@
       ],
       "value_class": "high",
       "notes": "Live Immunefi program, Hexens-audited, small in-scope surface (ForgeVaultV2 three-tranche credit pool, ForgeFactoryV2, WaterfallDistributor, MeridianMath, PortfolioSeal). Manual review + repo invariants (2000/40) + a new per-actor conservation invariant found no exploitable bug. Seal deployed at 0x156102CBe1DEA177cF2c5C68CaE5B7837d5C46f3 (chain not stated in README; verify)."
+    },
+    {
+      "slug": "mortise",
+      "name": "Mortise",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://github.com/mortiseagentvault/mortise/security/policy",
+          "kind": "program",
+          "official": true
+        },
+        {
+          "url": "https://github.com/mortiseagentvault/mortise",
+          "kind": "scope",
+          "official": true
+        }
+      ],
+      "repos": [
+        {
+          "repo": "mortiseagentvault/mortise",
+          "role": "Post-quantum ERC-7579 vault (HSS/SLH-DSA) + modules",
+          "provenance": "https://github.com/mortiseagentvault/mortise"
+        }
+      ],
+      "contracts": [
+        {
+          "key": "mortise-gate",
+          "chain_id": 4663,
+          "address": "0x5713DF62cFa2dACe935fc207543817dd6348b567",
+          "name": "MortiseGate",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-factory",
+          "chain_id": 4663,
+          "address": "0xCbB00808600C62C008C9F6cd3b8A0b0a1374d3A8",
+          "name": "MortiseFactory",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-timelock",
+          "chain_id": 4663,
+          "address": "0x45d02022232D78AA78716B837DDD63fb57Af40Be",
+          "name": "MortiseTimelock",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-subvaults",
+          "chain_id": 4663,
+          "address": "0x7d42FD334B2e342234eb47c0Caf4b3012260F81b",
+          "name": "MortiseSubVaults",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-safe7579",
+          "chain_id": 4663,
+          "address": "0x7579d6Dd6F1e9F57729a59049174ed6Fd7fC0003",
+          "name": "Safe7579",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        }
+      ],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Private GitHub security advisory (no platform bounty).",
+          "Source-only review performed; formal verification (Halmos + Certora)."
+        ]
+      },
+      "restrictions": [
+        "Report via private GitHub security advisory; no public issue, PR or discussion",
+        "Out of scope: lib/ (upstream) and the protocols the adapters call",
+        "Contracts are immutable; fixes ship as new contracts or modules"
+      ],
+      "known_issues": [],
+      "focus": [
+        "solidity",
+        "defi",
+        "account-abstraction",
+        "post-quantum"
+      ],
+      "value_class": "high",
+      "notes": "Post-quantum ERC-7579 modular vault (HSS SP 800-208 + SLH-DSA FIPS 205) on Robinhood Chain 4663, 76 src contracts, Halmos 131 + Certora 9. Source-only review of the PQ state management found it sound (an execution failure spends the HSS index via the EntryPoint's catch; a _review-disallowed call does not spend it, by design). No payable bug found."
     }
   ]
 }

@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 64
+    assert len(targets) == 65
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -360,6 +360,10 @@ def test_packaged_registry_is_complete_and_independent():
     assert plyra.program_status == "ACTIVE"
     assert plyra.platforms == ("immunefi",)
     assert any(k.id == "PLYRA1-3" for k in plyra.known_issues)
+    mortise = next(t for t in targets if t.slug == "mortise")
+    assert mortise.program_status == "ACTIVE"
+    assert mortise.platforms == ("direct",)
+    assert any(c.name == "MortiseGate" for c in mortise.contracts)
     ticko = next(t for t in targets if t.slug == "ticko")
     assert ticko.program_status == "TESTNET_ONLY"
     assert any("Testnet only" in r for r in ticko.restrictions)

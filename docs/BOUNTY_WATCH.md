@@ -58,16 +58,16 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-64 independent records, in four groups:
+65 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
-| B | 16 | DeFi and Web3 |
+| B | 17 | DeFi and Web3 |
 | C | 29 | additional programs |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **83 policy URLs**, **48 repositories**, **38 contracts** across
+Recorded sources: **85 policy URLs**, **49 repositories**, **43 contracts** across
 6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Seven records
 have a named known-issue exclusion. Eight have **no public program** and say so
 rather than inventing one.
@@ -212,7 +212,7 @@ A target is actionable only when **all** of these are recorded true:
 3. `eligibility.platform_participation_allowed` — the operator participates on
    the platform (HackerOne, Immunefi, HackenProof, Bugcrowd, …).
 
-Current state: **none of the 64 records is permitted**. HackerOne and Immunefi
+Current state: **none of the 65 records is permitted**. HackerOne and Immunefi
 platforms are excluded by the operator's standing preference; Safe is `CLOSED`
 (prior research recorded it closed until 2026-12-01); Ticko is `TESTNET_ONLY`;
 seven records have no public program. A policy sentence that appears to allow AI
