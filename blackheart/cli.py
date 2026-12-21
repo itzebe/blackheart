@@ -8116,6 +8116,52 @@ def cmd_retest(args: argparse.Namespace) -> int:
     }.get(rec.verdict.value, 2)
 
 
+def cmd_export_build(args: argparse.Namespace) -> int:
+    """Bundle findings, their evidence and (optionally) the chain into a tamper-evident ZIP."""
+    from .exportverify import build_export
+    from .findings import FindingRepository
+
+    repo = FindingRepository(args.findings, args.name)
+    if args.finding:
+        records = []
+        missing = []
+        for fid in args.finding:
+            rec = repo.get(fid)
+            if rec is None:
+                missing.append(fid)
+            else:
+                records.append(rec)
+        if missing:
+            print(f"export build error: not found: {', '.join(missing)}", file=sys.stderr)
+            return 2
+    else:
+        records = repo.all()
+    out = build_export(records, args.out, evidence_root=args.evidence_root, chain_log_path=args.chain_log)
+    print(f"export written: {out} ({len(records)} finding(s))")
+    return 0
+
+
+def cmd_export_verify(args: argparse.Namespace) -> int:
+    """Verify an export without BLACKHEART, its stores or the network.
+
+    Exit 0 = PASS, 1 = FAIL or NO_EVIDENCE, 2 = REFUSED. Without an independently
+    supplied ``--sha256`` the pin is ABSENT, never MATCHED.
+    """
+    from .exportverify import FAIL, NO_EVIDENCE, PASS, verify_export
+
+    res = verify_export(args.archive, expected_sha256=args.sha256)
+    if args.json:
+        print(json.dumps(res.to_dict(), indent=2))
+    else:
+        chain = "ok" if res.chain_consistent else ("checked" if res.chain_checked else "absent")
+        print(f"{res.outcome}  pin={res.pin}  evidence {res.evidence_consistent}/{res.evidence_checked}  chain={chain}")
+        if res.refusal:
+            print(f"refused: {res.refusal}", file=sys.stderr)
+        for f in res.failures:
+            print(f"  - {f.finding_id} {f.entry} [{f.check}]: {f.reason}", file=sys.stderr)
+    return 0 if res.outcome == PASS else (1 if res.outcome in (FAIL, NO_EVIDENCE) else 2)
+
+
 def cmd_forge(args: argparse.Namespace) -> int:
     """Compose the frontier security-model strengths locally.
 
@@ -13522,6 +13568,22 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--evidence", action="append", help="evidence id to attach (repeatable)")
     rt.add_argument("--json", action="store_true")
     rt.set_defaults(func=cmd_retest)
+
+    ex = sub.add_parser("export", help="tamper-evident findings export (build/verify)")
+    exs = ex.add_subparsers(dest="export_command")
+    exb = exs.add_parser("build", help="bundle findings + evidence + chain into a ZIP")
+    exb.add_argument("--out", required=True, help="output ZIP path")
+    exb.add_argument("--finding", action="append", default=[], help="a finding id (repeatable); default all")
+    exb.add_argument("--findings", default="research/private/findings", help="repository directory")
+    exb.add_argument("--name", default="findings", help="repository log name")
+    exb.add_argument("--evidence-root", default=None)
+    exb.add_argument("--chain-log", default=None)
+    exb.set_defaults(func=cmd_export_build)
+    exv = exs.add_parser("verify", help="verify an export offline (no BLACKHEART, stores or network)")
+    exv.add_argument("archive")
+    exv.add_argument("--sha256", default="", help="independently supplied archive SHA-256 (optional sha256: prefix)")
+    exv.add_argument("--json", action="store_true")
+    exv.set_defaults(func=cmd_export_verify)
 
     fg = sub.add_parser(
         "forge",

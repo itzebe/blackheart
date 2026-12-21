@@ -281,7 +281,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "forge-gen", "lang-repro",
     ),
     "Evidence & findings": (
-        "findings", "baseline", "retest", "audit", "report", "verify", "triage",
+        "findings", "baseline", "retest", "export", "audit", "report", "verify", "triage",
         "impact", "novelty",
         "integrity", "engagement", "engage", "demonstrate", "repro",
     ),

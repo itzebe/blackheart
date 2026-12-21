@@ -2822,6 +2822,16 @@ stdlib-only module with its own acceptance bar; none adds a search engine.
   tool output as data, not instructions; the prompt-injection boundary for any
   tool result. Acceptance bar: `tests/test_untrusted.py`.
 
+- **`blackheart export`** (`blackheart/exportverify.py`) — a tamper-evident,
+  stdlib-only export of a findings bundle a recipient verifies **without**
+  BLACKHEART, its stores or the network: every evidence SHA-256 must match the
+  manifest, an optional chained-log head must re-hash from `GENESIS`, and the
+  archive SHA-256 is compared with an independently supplied pin. A pin without
+  an independent hash is **`absent`, never `matched`**; a `PASS` covers the
+  bindings **present**, not the ones left out. Ported from ARTEX's
+  `evidence/exportverify`. Acceptance bar: `tests/test_exportverify.py`; see
+  `docs/EXPORT.md`.
+
 Copying is not attestation: each module keeps its own limits (the retester runs
 the operator's command, the graph asserts no vulnerability, the governor paces
 only the requests routed through it).
