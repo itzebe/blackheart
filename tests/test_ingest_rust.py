@@ -353,3 +353,73 @@ pub mod pallet {
 """
     flags = evaluate_rust(_scan(tmp_path, source))
     assert not [f for f in flags if f.rule == "missing-weight-annotation"], flags
+
+
+PALLET = """
+#[frame_support::pallet]
+pub mod pallet {
+    #[pallet::call]
+    impl<T: Config> Pallet<T> {
+        #[pallet::call_index(0)]
+        #[pallet::weight(10_000)]
+        pub fn panics(origin: OriginFor<T>, key: u32) -> DispatchResult {
+            ensure_signed(origin)?;
+            let value = Self::lookup(key).unwrap();
+            let _ = value;
+            Ok(())
+        }
+    }
+}
+"""
+
+
+def _workspace(tmp_path: Path, members: str) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "Cargo.toml").write_text(f"[workspace]\nmembers = {members}\n", encoding="utf-8")
+    return root
+
+
+def test_a_vendored_crate_is_not_the_workspace_surface(tmp_path):
+    root = _workspace(tmp_path, '["programs/*"]')
+    owned = root / "programs" / "pallet"
+    owned.mkdir(parents=True)
+    (owned / "Cargo.toml").write_text('[package]\nname = "pallet"\n', encoding="utf-8")
+    (owned / "lib.rs").write_text(PALLET, encoding="utf-8")
+    vendored = root / "ts" / "packages" / "spl" / "program"
+    vendored.mkdir(parents=True)
+    (vendored / "Cargo.toml").write_text('[package]\nname = "spl"\n', encoding="utf-8")
+    (vendored / "lib.rs").write_text(PALLET, encoding="utf-8")
+
+    report = ingest_rust(root)
+
+    assert [m.path for m in report.modules] == ["programs/pallet/lib.rs"]
+    assert report.skipped == ("ts/packages/spl/program/lib.rs",)
+    assert {f.rule for f in evaluate_rust(report)} == {"panic-in-dispatchable"}
+
+
+def test_naming_a_vendored_crate_directly_still_reads_it(tmp_path):
+    root = _workspace(tmp_path, '["programs/*"]')
+    vendored = root / "ts" / "packages" / "spl" / "program"
+    vendored.mkdir(parents=True)
+    (vendored / "Cargo.toml").write_text('[package]\nname = "spl"\n', encoding="utf-8")
+    (vendored / "lib.rs").write_text(PALLET, encoding="utf-8")
+
+    report = ingest_rust(vendored)
+
+    assert [m.path for m in report.modules] == ["lib.rs"]
+    assert report.skipped == ()
+
+
+def test_a_root_package_is_production_and_its_src_is_kept(tmp_path):
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "Cargo.toml").write_text(
+        '[package]\nname = "p"\n\n[workspace]\nmembers = []\n', encoding="utf-8"
+    )
+    (root / "src" / "lib.rs").write_text(PALLET, encoding="utf-8")
+
+    report = ingest_rust(root)
+
+    assert [m.path for m in report.modules] == ["src/lib.rs"]
+    assert report.skipped == ()
