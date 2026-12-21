@@ -479,7 +479,22 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   accounts struct is a `SolanaTarget` (`ingest/anchor_target.py`, account
   authorization + unchecked-CPI resolved through helper calls across modules;
   lamport arithmetic unmodelled), and one without is `BLIND` and points at
-  `svm study` (a study, never a certifier). The whole run is priced as one
+  `svm study` (a study, never a certifier). **The model reads the handler's own
+  guards, not only the `#[derive(Accounts)]` attributes**: Anchor puts a
+  handler's authorization in `validate()` (reached through
+  `#[access_control(ctx.accounts.validate())]`), and reading only the attributes
+  reported 28 of Squads V4's 35 instructions as "an unbound writable account".
+  A guard binds an account to a signer by equality (`require!`, `require_keys_eq!`,
+  `multisig.is_member(member.key())`, `spending_limit.members.contains(&member.key())`)
+  and *pins* it to another account when the other side is not a signer
+  (`require_keys_eq!(dest.key(), limit.destination)`); `seeds`, `token::authority`
+  and `close =` are the same pin edge, a PDA seeded only on constants is a
+  singleton, and authority propagates parent → child to a fixpoint. An inequality
+  binds nothing and a `/// CHECK:` comment is never a check. Measured on Squads
+  V4: **28 → 1** of 35 instructions; the survivor is the rent collector of a
+  handler the multisig's config authority must sign (a centralization note, not
+  an unprivileged finding). Acceptance bar: `tests/test_anchor_target.py`.
+  The whole run is priced as one
   campaign (ordering and multiplicity priced, exact sequences collapsed), and a
   Rust pallet witness gets a runnable model-level repro script
   (`repro/pallet.py`) plus a rendered `cargo test` harness
