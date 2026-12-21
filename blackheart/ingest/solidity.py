@@ -142,6 +142,11 @@ class ContractSurface:
     #: State variable -> its declared initialiser text, when the declaration
     #: carries one. A mapping or a struct has no literal initial state.
     state_inits: tuple[tuple[str, str], ...] = ()
+    #: State slots whose value is fixed at deployment (Vyper ``immutable``, and
+    #: Solidity ``immutable`` once a reader records it). Nothing in the source
+    #: fixes the value, so reading one as zero would invent a deployment state:
+    #: it is a declared input of every operation that reads it.
+    immutables: tuple[str, ...] = ()
     #: ``using Lib for Type;`` directives. The source names the library an
     #: extension call (``amount.min(x)``) belongs to, so a name two libraries
     #: both define is not ambiguous when the directive picks one.

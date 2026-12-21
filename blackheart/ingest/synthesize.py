@@ -6854,6 +6854,11 @@ class SynthesizedTarget(Target, PureState):
         #: deployment inputs the search chooses (``__deploy__<slot>``), never a
         #: value the model assumes.
         self.deploy_inputs: tuple[str, ...] = ()
+        #: Slots whose value is fixed at deployment and written nowhere in the
+        #: source (a Vyper ``immutable``). Reading one as zero invents a
+        #: deployment state -- ``N_COINS_128 = 0`` starts a coin loop at coin 0
+        #: -- so each is a declared input of every operation that reads it.
+        self.immutable_inputs: tuple[str, ...] = ()
         #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
         #: never "complete".
         self.model_coverage: dict = {}
@@ -6982,6 +6987,12 @@ class SynthesizedTarget(Target, PureState):
             for slot in self.deploy_inputs:
                 if _reads_slot(gate_exprs, slot, readable):
                     domain["__deploy__" + slot] = list(DEPLOY_DOMAIN)
+            # An immutable is read, not gated: it bounds a loop or scales an
+            # amount, and a zero would be a fabricated deployment state. Any
+            # read makes it an input.
+            for slot in self.immutable_inputs:
+                if _reads_slot(_model_exprs(model), slot, readable):
+                    domain["__deploy__" + slot] = list(DEPLOY_DOMAIN)
             specs.append(OpSpec(model.name, list(ACTORS), domain,
                                 description="ingested contract function"))
         return specs
@@ -7075,6 +7086,7 @@ class SynthesizedTarget(Target, PureState):
         fresh.model_coverage = dict(self.model_coverage)
         fresh.seed = copy.deepcopy(self.seed)
         fresh.deploy_inputs = self.deploy_inputs
+        fresh.immutable_inputs = self.immutable_inputs
         fresh._explore_states = self._explore_states
         fresh.branch_hits = None
         fresh.guard_hits = None
@@ -8258,6 +8270,19 @@ _NEW_RE = re.compile(r"new\s+([A-Za-z_]\w*)")
 #: A constructor parameter that is a quantity the deployment chose. A reference
 #: (contract, address, array, struct) is not: no number fabricates a pointer.
 _VALUE_PARAM_RE = re.compile(r"^(u?int\d*|bool|bytes\d+)$")
+
+def _is_pointer_type(typ: str) -> bool:
+    """An address or a contract reference: a pointer, never a quantity.
+
+    A pointer is the one opaque value the model may read as zero, because zero
+    means "somebody else" -- an unseeded address slot already models a third
+    party. An array or a hash has no such neutral value: an empty array skips a
+    loop the deployment would run, so it is a named gap instead.
+    """
+    text = typ.strip()
+    return (text in ("address", "address payable") or text.startswith("mapping")
+            or (bool(text) and text[0].isupper() and not text.startswith(("String[", "Bytes[", "DynArray["))))
+
 
 #: A slot that decides *who* may act. Its constructor value is never a search
 #: input: fabricating an authority is the one assumption that turns an
@@ -11174,6 +11199,37 @@ def synthesize(contract: ContractSurface, *,
         else:
             helpers[index - len(models)] = gap
 
+    # An immutable the model cannot represent as an input -- a hash, an
+    # address, an array -- has no value anywhere in the source. Reading one as
+    # zero would invent a deployment state, so an operation that reads it is a
+    # named gap instead.
+    immutable_types = dict(contract.state_types)
+    opaque_immutables = [
+        slot for slot in contract.immutables
+        # A quantity is an input (above). An address or a contract reference is
+        # a third party -- the same choice an unseeded address slot already
+        # makes, and seeding one would hand the actor a privilege or a pointer.
+        # An authority slot is never a search value for that reason too.
+        if not _VALUE_PARAM_RE.match(immutable_types.get(slot, ""))
+        and not _is_pointer_type(immutable_types.get(slot, ""))
+        and not _AUTHORITY_SLOT_RE.search(slot)]
+    if opaque_immutables:
+        for index, model in enumerate(models + helpers):
+            if not model.modelled:
+                continue
+            read = [slot for slot in opaque_immutables
+                    if _reads_slot(_model_exprs(model), slot, {})]
+            if not read:
+                continue
+            gap = replace(
+                model, modelled=False,
+                unmodelled=tuple(model.unmodelled)
+                + tuple(f"deployment value `{slot}` is not modelled" for slot in read))
+            if index < len(models):
+                models[index] = gap
+            else:
+                helpers[index - len(models)] = gap
+
     # A bare call is refused when its callee is not modelled. When the callee is
     # *declared* in the tree -- an inherited or library helper whose body is,
     # say, inline assembly -- the honest reason is that helper's own gap, not
@@ -11317,6 +11373,13 @@ def synthesize(contract: ContractSurface, *,
         target.seed.setdefault(slot, {index: {} for index in range(length)})
     if ctor_state.params:
         target.deploy_inputs = tuple(sorted(ctor_state.params))
+    # A value-typed immutable is a quantity the search may choose; a reference
+    # (address, array, struct) is not, because a number would be a fabricated
+    # pointer.
+    immutable_types = dict(contract.state_types)
+    target.immutable_inputs = tuple(sorted(
+        slot for slot in contract.immutables
+        if _VALUE_PARAM_RE.match(immutable_types.get(slot, ""))))
     const_values, const_unseeded = _evaluate_constants(
         {name: text for name, text in file_constants.items()
          if name not in scalars and name not in mappings})

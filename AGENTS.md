@@ -2485,6 +2485,37 @@ close. Register: `docs/ROAD_TO_9.md`.
   leads (missing `@nonreentrant`, raw call, unguarded privileged write, payable
   without a guard, ownerless init). `detect_language` reports a mixed tree as
   `unknown`, never a guess. Acceptance bar: `tests/test_ingest_vyper.py`.
+- **A Vyper `immutable` is a deployment value, and the front end used to read it
+  as zero.** `vyper_to_surface` kept only the state variable's *name*, so the
+  declaration's type and its `immutable` marker were thrown away: `N_COINS = 0`
+  made `assert N_COINS > 0` false for every actor, so the function behind it was
+  unreachable -- a clean verdict over a path that never ran. `ContractSurface`
+  now carries `state_types` (unwrapped from `public(...)`/`immutable(...)`) and
+  `immutables`, and `synthesize` applies the rule by type: a quantity or a word
+  is a declared input (`__deploy__<slot>`), a pointer or an authority slot stays
+  the unseeded third party (zero means "somebody else", and a guessed value must
+  not hand the actor a privilege), and an array or string is a **named gap**
+  (an empty array silently skips the loop the deployment would run). Fixture
+  `tests/fixtures/vyper_immutable`; acceptance bar `tests/test_vyper_immutable.py`
+  (the counterfactual without the input is not reached at all).
+- **Three Vyper lowering defects, found by profiling a live Curve tree.** The
+  model-gap profile went from 144 unmodelled statements across 6 constructs (112
+  of them unclassified `other`) to 77 across 12 named constructs with none
+  unclassified. `range(a, bound=N)` kept its keyword, so the header read
+  `i < bound=8` and every bounded pool loop became a phantom gap (64 of them);
+  `bound` is the compiler's *upper bound* on the iteration count, so it is now
+  the loop's high bound -- an over-approximation in the direction that cannot
+  hide a bug. Vyper's built-in constants (`ZERO_ADDRESS`, `EMPTY_BYTES32`,
+  `MAX_UINT256`, `MAX_INT128`, ...) are values, not names, and left unresolved
+  they made `require(x != ZERO_ADDRESS)` unreadable. Module constants resolve in
+  **dependency order** with `**` and integer `/` (`MAX_ALL_COINS = MAX_COINS + 1`,
+  `FEE_DENOMINATOR = 10 ** 10`), and a constant named like a struct field is no
+  longer rewritten into `pool.100`. The classifier names `raw-call`,
+  `membership-guard`, `value-array-local`, `value-array-write`,
+  `loop-bound-keyword`, `bytes-literal`, `type-expression` and
+  `unknown-identifier`, and `other` must be **empty** on a real tree: a shape
+  that recurs gets a rule, and every blind class must be a modelled objective
+  category. See `docs/MODEL_GAPS.md`.
 - **Declared parameter domains are honoured, not collapsed**
   (`discovery/search.py::_param_values`, `statespace/adaptive.py::_boundary_values`).
   Reducing a domain to `{min, max, 1, 2}` stepped over numeric windows the author
