@@ -16,6 +16,10 @@ These tests pin the properties that make the Anchor path trustworthy:
   address/owner/seeds/has_one/constraint is a lead, while each guarded twin
   (``has_one``, ``seeds``, ``address``) stays silent;
 * an unchecked CPI is a lead, while a program-id check clears it;
+* a read after a caller-routed CPI through a path that does not re-check the
+  account owner (``LazyAccount`` reads, ``AccountLoader::load_init``) is a lead,
+  while ``unload``, a pinned program id and a checked ``AccountLoader::load``
+  clear it;
 * FRAME-only rules (origin, weight) do not fire on Anchor;
 * every rule maps to a category in the objective catalog.
 """
@@ -187,6 +191,108 @@ def _scan(tmp_path: Path, source: str):
     return ingest_rust(tmp_path)
 
 
+# The framework re-checks the account owner on `AccountLoader::load`/`load_mut` and on
+# `Account::reload`, but not on a `LazyAccount` read or on `AccountLoader::load_init`.
+# A handler that routes a CPI to a caller-chosen program and then reads through one of
+# the unchecked paths reads data the CPI reassigned to another program.
+STALE_READ = """
+use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+
+    pub fn stale(ctx: Context<Vault>) -> Result<()> {
+        let ix = 0;
+        invoke(&ix, &[])?;
+        let _authority = *ctx.accounts.vault.load_authority()?;
+        Ok(())
+    }
+
+    pub fn unloaded(ctx: Context<Vault>) -> Result<()> {
+        let ix = 0;
+        invoke(&ix, &[])?;
+        ctx.accounts.vault.unload()?;
+        let _authority = *ctx.accounts.vault.load_authority()?;
+        Ok(())
+    }
+
+    pub fn pinned(ctx: Context<Vault>) -> Result<()> {
+        if ctx.accounts.program.key() != &spl_token::ID {
+            return err!(ErrorCode::ConstraintRaw);
+        }
+        let ix = 0;
+        invoke(&ix, &[])?;
+        let _authority = *ctx.accounts.vault.load_authority()?;
+        Ok(())
+    }
+
+    pub fn loader_load(ctx: Context<Loader>) -> Result<()> {
+        let ix = 0;
+        invoke(&ix, &[])?;
+        let _value = ctx.accounts.vault.load()?.value;
+        Ok(())
+    }
+
+    pub fn stale_ctx(ctx: Context<CtxVault>) -> Result<()> {
+        let accounts = CpiContext::new(
+            ctx.accounts.unknown_program.to_account_info(),
+            (),
+        );
+        let _authority = *ctx.accounts.vault.load_authority()?;
+        Ok(())
+    }
+
+    pub fn typed_program_ctx(ctx: Context<TypedVault>) -> Result<()> {
+        let accounts = CpiContext::new(
+            ctx.accounts.token_program.to_account_info(),
+            (),
+        );
+        let _authority = *ctx.accounts.vault.load_authority()?;
+        Ok(())
+    }
+
+    pub fn no_cpi(ctx: Context<Vault>) -> Result<()> {
+        let _authority = *ctx.accounts.vault.load_authority()?;
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct Vault<'info> {
+    #[account(mut)]
+    pub vault: LazyAccount<'info, VaultData>,
+    pub program: AccountInfo<'info>,
+}
+
+#[derive(Accounts)]
+pub struct CtxVault<'info> {
+    #[account(mut)]
+    pub vault: LazyAccount<'info, VaultData>,
+    pub unknown_program: AccountInfo<'info>,
+}
+
+#[derive(Accounts)]
+pub struct TypedVault<'info> {
+    #[account(mut)]
+    pub vault: LazyAccount<'info, VaultData>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct Loader<'info> {
+    #[account(mut)]
+    pub vault: AccountLoader<'info, VaultData>,
+    pub program: AccountInfo<'info>,
+}
+
+#[account]
+pub struct VaultData {
+    pub authority: Pubkey,
+}
+"""
+
+
 def test_anchor_handlers_are_dispatchables_with_their_accounts(tmp_path):
     report = _scan(tmp_path, VULNERABLE)
     module = report.modules[0]
@@ -240,6 +346,25 @@ def test_unchecked_cpi_is_a_lead(tmp_path):
     flags = evaluate_rust(_scan(tmp_path, VULNERABLE))
     leads = [f for f in flags if f.rule == "anchor-unchecked-cpi"]
     assert [f.function for f in leads] == ["cpi_unsafe"]
+
+
+def test_a_read_after_a_caller_routed_cpi_is_a_lead(tmp_path):
+    flags = evaluate_rust(_scan(tmp_path, STALE_READ))
+    leads = {f.function: f for f in flags if f.rule == "anchor-stale-read-after-cpi"}
+    assert set(leads) == {"stale", "stale_ctx"}
+    assert all("load_authority" in f.evidence for f in leads.values())
+
+
+def test_unload_a_pinned_id_and_a_checked_loader_clear_the_stale_read(tmp_path):
+    flags = evaluate_rust(_scan(tmp_path, STALE_READ))
+    flagged = {f.function for f in flags if f.rule == "anchor-stale-read-after-cpi"}
+    guarded = {"unloaded", "pinned", "typed_program_ctx", "loader_load", "no_cpi"}
+    assert not (flagged & guarded), f"guarded twins must stay silent, got {flagged & guarded}"
+
+
+def test_a_negative_program_id_comparison_pins_the_cpi(tmp_path):
+    flags = evaluate_rust(_scan(tmp_path, STALE_READ))
+    assert "pinned" not in {f.function for f in flags if f.rule == "anchor-unchecked-cpi"}
 
 
 def test_frame_only_rules_do_not_fire_on_anchor(tmp_path):
