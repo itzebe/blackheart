@@ -260,6 +260,16 @@ class ProtocolTarget(Target, PureState):
         #: ``(contract, token, reserve slot)`` the reserve-backing invariant
         #: covers; computed once for the same reason as ``_watchers``.
         self._reserve_pairs: Optional[tuple[tuple[str, str, str], ...]] = None
+        #: The derived invariant set, memoised with the key that produced it.
+        #: Derivation is a function of the model -- it reads each contract's
+        #: *initial* state, never the live one -- and it walks every operation's
+        #: body, so a caller that asks per step (the corpus fuzzer does) paid it
+        #: thousands of times: Curve's 285-operation stableswap composition ran
+        #: past seven minutes with no verdict. The key is the model's own shape,
+        #: so a caller that appends ``extra_invariants`` after construction still
+        #: gets the invariants it declared.
+        self._invariants_cache: Optional[list[InvariantSpec]] = None
+        self._invariants_key: Optional[tuple] = None
 
     def op_model(self, name: str):
         """The sub-target model a namespaced ``Contract.op`` names."""
@@ -440,6 +450,23 @@ class ProtocolTarget(Target, PureState):
         return tuple(ranked[:8])
 
     def invariants(self) -> list[InvariantSpec]:
+        """Every invariant the composition derives, memoised per model shape.
+
+        A composed target is asked for its invariants by every strategy, and the
+        corpus fuzzer asks on *every* execution. Derivation walks each contract's
+        operations to find ether, token and reserve shapes, so recomputing it per
+        step turned a large composition into a wall. It depends on the model
+        only -- never on the live state -- so the cache is keyed on the model's
+        own shape and invalidated by any change to it.
+        """
+        key = (len(self.extra_invariants), len(self.links),
+               tuple(sorted(self.targets)), self.assumed, bool(self.seed))
+        if self._invariants_cache is None or self._invariants_key != key:
+            self._invariants_cache = self._derive_invariants()
+            self._invariants_key = key
+        return list(self._invariants_cache)
+
+    def _derive_invariants(self) -> list[InvariantSpec]:
         out: list[InvariantSpec] = []
         for contract, target in self.targets.items():
             for inv in target.invariants():

@@ -150,12 +150,23 @@ def _ledger_model(language_name: str):
 
 
 def _vyper_model(path: str, contract: str = "", detected: str = "vyper") -> DerivedModel:
-    """Vyper modules become the same ContractSurface the certifier consumes."""
+    """Vyper modules become the same ContractSurface the certifier consumes.
+
+    The files are read through :func:`blackheart.source_tree.is_production_path`,
+    the one hygiene rule every reader shares, so a mock or a test module under
+    ``tests/`` is not part of the protocol's surface.
+    """
+    from .. import source_tree
     from .protocol import build_protocol
     from .vyper_synth import vyper_to_surface
 
     root = Path(path).expanduser()
-    files = [root] if root.is_file() else sorted(root.rglob("*.vy"))
+    if root.is_file():
+        files = [root]
+    else:
+        files = sorted(
+            candidate for candidate in root.rglob("*.vy")
+            if source_tree.is_production_path(candidate.relative_to(root)))
     surfaces: dict[str, Any] = {}
     for candidate in files:
         try:

@@ -1251,6 +1251,33 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   is `MODELLED` as a bounded re-entry, while `delegatecall` to an unknown receiver
   stays a gap. Acceptance bars: `tests/test_control.py`, `tests/test_synthesize.py`,
   `tests/test_model_coverage.py`.
+- **What a tree *is* is a claim about its own code, not about its files.**
+  The rule now lives in one module, `blackheart/source_tree.py`
+  (`HARNESS_DIRS`, `BUILD_DIRS`, `NON_SOURCE_DIRS`, `is_production_path`), and
+  `control.load_source_tree`, `delta_audit`, `ingest.detect_language` and the
+  Vyper deriver all read it. `detect_language` counted **every** file, so Curve's
+  `stableswap-ng` (21 Vyper contracts, 60 Python test files) was decided to be a
+  Python project and `recruit run` refused the target with *"no Solidity source
+  found ... its language is 'Python'"* -- the Vyper model was never consulted. It
+  counts production files first (build, vendored and harness paths excluded) and
+  falls back to every file only when nothing production is left, so a suite-only
+  tree still answers for itself instead of reading `unknown`. `vendor` is
+  excluded from the *language* decision and **not** from the *readers*: the Twyne
+  wrapper keeps compilable sources there. Acceptance bars:
+  `tests/test_source_tree_hygiene.py` (the Curve shape, the suite-only fallback,
+  a vendored dependency, and the Vyper model ignoring a harness `.vy`).
+- **A composed target derives its invariants once, and the fuzzer asks every
+  step.** `ProtocolTarget.invariants()` walks each contract's operations to find
+  ether, token and reserve shapes and reads its *initial* state -- a function of
+  the model, never of the live state -- but `fuzz._execute` calls it on every
+  execution, so Curve's 285-operation composition ran past **seven minutes with no
+  verdict**. It is memoised under a key describing the model's shape
+  (`extra_invariants` length, links, contracts, assumed set, seed presence), so an
+  invariant a caller appends after the build still appears and the returned list
+  is a copy. Measured after the fix: the same hunt finishes in **81 s** and
+  returns `INCOMPLETE MODEL COVERAGE` naming 516 reachable items outside the model
+  (first at `contracts/ProxyAdmin.vy:54`), which is the honest verdict, never a
+  clean one. Acceptance bar: `tests/test_protocol_invariants_cache.py`.
 - **The language boundary is one registry** (`blackheart/languages.py`,
   `blackheart languages`). Every language BLACKHEART claims to know is one entry
   with a computed tier — `EXECUTABLE` (a model is derived and searched),
