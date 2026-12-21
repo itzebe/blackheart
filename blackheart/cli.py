@@ -5005,6 +5005,32 @@ def cmd_limits(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_restrictions(args: argparse.Namespace) -> int:
+    """The operating restrictions, each bound to the mechanism that enforces it."""
+    from . import mandate
+
+    if getattr(args, "check", False):
+        problems = mandate.check()
+        for problem in problems:
+            print(f"BROKEN: {problem}")
+        if problems:
+            return 1
+        print(f"OK - {len(mandate.RESTRICTIONS)} restrictions, "
+              "every enforcement point on disk.")
+        return 0
+    if getattr(args, "write", None):
+        target = Path(args.write)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(mandate.render_markdown(), encoding="utf-8")
+        print(f"wrote {target}")
+        return 0
+    if getattr(args, "json", False):
+        print(json.dumps(mandate.as_dict(), indent=2))
+    else:
+        print(mandate.render_markdown())
+    return 0
+
+
 def _render_symbolic_reachability(items: list[dict]) -> str:
     lines = ["## Symbolic reachability", ""]
     for item in items:
@@ -14382,6 +14408,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit 1 if the blind-spot taxonomy is inconsistent or incomplete",
     )
     lim.set_defaults(func=cmd_limits)
+
+    rstr = sub.add_parser(
+        "restrictions",
+        help="the operating restrictions, each bound to the code that enforces it",
+    )
+    rstr.add_argument("--json", action="store_true", help="emit JSON")
+    rstr.add_argument(
+        "--check", action="store_true",
+        help="fail if a restriction names an enforcement point that is not on disk")
+    rstr.add_argument("--write", metavar="PATH",
+                      help="write the generated document to PATH")
+    rstr.set_defaults(func=cmd_restrictions)
 
     cmp = sub.add_parser(
         "completeness",

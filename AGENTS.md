@@ -324,6 +324,22 @@ confirmed/reproduced/verified result, else `NOT_FOUND`/`UNMODELLED`/
 `NO_DECISION`). It adds no engine. Acceptance bar: `tests/test_driver.py`; see
 `docs/DRIVER.md`.
 
+## The operating restrictions are a floor, not a checklist
+
+`blackheart/mandate.py` (`blackheart restrictions`) states the ten limits this
+work runs under and binds each to the mechanism that enforces it -- the
+authorization record, the read-only source-review grant, the noise governor, the
+evidence gate, the deployment-truth gate, the no-threshold rule in `bounty gate`,
+the disclosure guard and the merge workflow. `docs/RESTRICTIONS.md` is generated
+from the module, and `tests/test_restrictions.py` fails if the document drifts,
+if a named enforcement point is deleted, or if the merge workflow stops
+implementing the condition the restriction claims.
+
+They are a floor: item 8 above (authorization first, local/forks only, no
+destructive testing, no fabricated evidence) and item 9 (the operator's word) are
+in tension only in appearance -- the restrictions are the one thing the operator's
+word cannot override. A run that would cross one stops and reports the boundary.
+
 ## How to work here
 
 1. **Read the mindset first.** `python3 -m blackheart mindset` before anything
