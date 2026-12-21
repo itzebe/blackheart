@@ -751,6 +751,26 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   guard is `PROVEN`. Acceptance bar: `tests/test_unique_binding.py`; see
   `docs/UNIQUE_BINDING.md`.
 
+- **A role table is a trust root** (`role-authorization`). An AccessControl-shaped
+  contract gates operations on `mapping(K => mapping(address => bool)) hasRole`,
+  which is neither a balance nor an owner slot, so an unguarded `grantRole` let
+  any address hand itself `MINTER_ROLE` and mint with no invariant to break.
+  `synthesize` (and `ast_synth`) derives `role-authorization:<table>` from three
+  facts and no names — the declared leaf is `bool` (an allowance ledger is not a
+  role), some operation reads it **in a guard** (that is what makes it an
+  authority), and some operation writes it two levels deep — and asserts the
+  membership set never grows beyond the deployment's. `patch` derives
+  `require(table[role][msg.sender])` ("you may only grant a role you hold",
+  deliberately narrower than AccessControl's admin-role rule, which needs a
+  second table the witness does not show) and proves it on the **sub-target's**
+  state, because a composed guard reads `RoleVault.hasRole`. The fourth fact is
+  what keeps it honest: the patched operation must still complete once the actor
+  *holds* the role, so a guard that refuses everyone is `NOT_APPLICABLE`, not a
+  fix. Measured: `tests/fixtures/roles` `REPRODUCED` in one unprivileged step,
+  the guarded twin `NO_VIOLATION` at depth 4, the derived guard `PROVEN`.
+  Acceptance bar: `tests/test_role_authorization.py`; see
+  `docs/ROLE_AUTHORIZATION.md`.
+
 - **A profile that read nothing is not clean, and a truncated profile is not the
   tree's.** `blackheart model-gaps` defaulted to `--limit 20`, and
   `tree_registry` sorts alphabetically, so on Uniswap V3 it profiled the

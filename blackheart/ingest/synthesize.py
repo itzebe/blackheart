@@ -10196,6 +10196,100 @@ def _writes_mapping(model: "OpModel", name: str) -> bool:
                for effect in model.effects)
 
 
+_ROLE_TABLE_RE = re.compile(r"mapping\s*\([^=]*=>\s*mapping\s*\([^=]*=>\s*bool\s*\)\s*\)")
+
+
+def _two_level_names(node, out: set[str]) -> set[str]:
+    """Names indexed twice in one path: ``hasRole[role][account]``."""
+    if not isinstance(node, tuple) or not node:
+        return out
+    if node[0] == "index" and isinstance(node[1], tuple) and node[1][:1] == ("index",):
+        inner = node[1][1]
+        if isinstance(inner, tuple) and inner[:1] == ("id",):
+            out.add(inner[1])
+    for part in node[1:]:
+        if isinstance(part, tuple):
+            _two_level_names(part, out)
+    return out
+
+
+def _role_members(state: dict, name: str) -> set[tuple]:
+    """The (role, account) pairs a role table records as members."""
+    table = state.get(name) or {}
+    if not isinstance(table, dict):
+        raise TypeError(f"{name} is not a role table")
+    members: set[tuple] = set()
+    for role, holders in table.items():
+        if not isinstance(holders, dict):
+            raise TypeError(f"{name}[{role!r}] is not a role table")
+        for who, flag in holders.items():
+            if flag:
+                members.add((role, who))
+    return members
+
+
+def _role_authorization_spec(models: tuple["OpModel", ...],
+                             state_types: tuple[tuple[str, str], ...],
+                             seeded_state: dict
+                             ) -> tuple[Optional[InvariantSpec], str]:
+    """A role table read as an authority is a trust root.
+
+    An AccessControl-shaped contract keeps ``mapping(K => mapping(address =>
+    bool)) hasRole`` and gates operations on ``hasRole[ROLE][msg.sender]``.
+    Neither a balance nor an owner slot, so no accounting or authorization
+    invariant covered it -- and the class is the ordinary one: a ``grantRole``
+    with no role check lets any address hand itself ``MINTER_ROLE`` and mint.
+
+    Derived only when the shape is an authority: the two-level table is *read in
+    a guard* (that is what makes it a role rather than a table) and some
+    operation *writes* it. The declared leaf type must be ``bool``, so an
+    allowance ledger is never accused of being a role table. The expected state
+    is the deployment's own membership set, so a grant by a privileged holder
+    (unreachable for the unprivileged actors the model explores) is not a
+    violation, while a member added by anyone else is.
+    """
+    role_tables = {name for name, typ in state_types
+                   if _ROLE_TABLE_RE.search((typ or "").strip())}
+    if not role_tables:
+        return None, ""
+    # The table must gate an operation that does not itself write it. A role
+    # gates *other* operations (``mint`` reads ``hasRole``, ``grantRole`` writes
+    # it); a vote receipt is read and written by the same operation
+    # (``require(!voted[id][msg.sender]); voted[id][msg.sender] = true``) and is
+    # a per-actor flag, not an authority. Without this rule a governor's
+    # ``voted`` table reads as a role.
+    guarded: set[str] = set()
+    for model in models:
+        written_here = {effect.target for effect in model.effects
+                        if effect.kind == "assign" and not effect.local
+                        and effect.index is not None and effect.index2 is not None}
+        read_here: set[str] = set()
+        for guard in model.guards:
+            _two_level_names(guard, read_here)
+        guarded |= read_here - written_here
+    # A nested write is ``target`` plus ``index`` and ``index2``: a table a
+    # nobody writes twice cannot be the source of a membership change.
+    written = {effect.target for model in models for effect in model.effects
+               if effect.kind == "assign" and not effect.local
+               and effect.index is not None and effect.index2 is not None}
+    candidates = sorted(role_tables & guarded & written)
+    if not candidates:
+        return None, ""
+    name = candidates[0]
+    baseline = _role_members(seeded_state, name)
+    spec = InvariantSpec(
+        f"role-authorization:{name}",
+        f"no address joins a role in {name} except through an authorized operation",
+        lambda state: _role_members(state, name) <= baseline,
+        severity_if_broken="high",
+    )
+    note = ""
+    if len(candidates) > 1:
+        note = (f"role tables beyond {name} are not asserted: "
+                + ", ".join(candidates[1:]))
+    return spec, note
+
+
 def _unique_binding_spec(models: tuple["OpModel", ...],
                          state_types: tuple[tuple[str, str], ...]
                          ) -> tuple[Optional[InvariantSpec], str]:
@@ -11172,6 +11266,10 @@ def synthesize(contract: ContractSurface, *,
         tuple(models) + tuple(helpers), contract.state_types)
     if binding_spec is not None:
         invariants.append(binding_spec)
+    role_spec, role_note = _role_authorization_spec(
+        tuple(models) + tuple(helpers), contract.state_types, seeded_preview)
+    if role_spec is not None:
+        invariants.append(role_spec)
     factory_notes = _symbolic_factory_returns(
         models, tuple(merge_registry) + (contract.name,))
     factory_notes += _symbolic_factory_returns(
