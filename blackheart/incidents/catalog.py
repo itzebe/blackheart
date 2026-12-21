@@ -496,6 +496,20 @@ INCIDENTS: tuple[Incident, ...] = (
     ),
     # -- 2026 ---------------------------------------------------------------- #
     Incident(
+        "evaa-2026-ledger-desync", "EVAA Main Pool", 2026,
+        "accounting-manipulation", "historical",
+        "a failed deposit is rolled back on the sub-account but not on the pool, a "
+        "rejected aggregate update is swallowed instead of reverting, and repeated "
+        "withdrawals collapse the recorded deposit total to zero while the tokens "
+        "never leave; the uncapped utilisation rate then values 100 tsTON as ~2.2M "
+        "tsTON of collateral and ~$1.21M is borrowed out",
+        "ledger-desync", "ledger-desync-guarded", "",
+        "sol-silent-aggregate-update",
+        "one pool, one aggregate/ledger pair and a bounded sequence; the real "
+        "deployment's exit-code failure path, its sub-account fan-out and the "
+        "~390-round collapse are replayed as a bounded model, not the exact chain",
+    ),
+    Incident(
         "drift-2026-fabricated-collateral",
         "Drift Protocol (fabricated collateral)", 2026, "unbacked-debt",
         "historical",

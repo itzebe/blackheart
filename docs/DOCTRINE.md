@@ -284,6 +284,17 @@ No investigation can be marked complete until:
 - vulnerability hypotheses have been independently assessed
 - coverage gaps and untested components are disclosed
 
+## The same quantity kept twice
+
+The same quantity kept twice is an attack surface. When a protocol records a total beside a per-account ledger -- pool debt beside debt[user], total deposits beside deposit[user], a module balance beside a delegator balance -- the two must agree after every operation, including the ones that fail. Ask of every path that moves value: if this aggregate update cannot be applied, does the whole operation revert, or does the caller keep its own write and learn nothing? A clamp (x > y ? x - y : 0), a skipped branch, a swallowed try/catch, an error code returned instead of reverted, or a partial commit is an asymmetric rollback, and the ledgers diverge. A rate, a share price or a collateral value derived from the aggregate then inherits a false number: a denominator driven to zero explodes an interest rate, and the inflated claim is accepted as collateral. Read the failure path, not only the happy one, and ask what is bounded -- the rate, the utilisation, the denominator.
+
+- **pair** -- which quantity is recorded twice -- an aggregate and a per-account ledger?
+- **atomicity** -- does every path update both, or revert the whole operation -- clamp, skip, try/catch, error code and partial commit included?
+- **derivation** -- what rate, price, share value or health factor reads the aggregate?
+- **bound** -- is that derived value capped, and is its denominator bounded below?
+
+`blackheart incidents show evaa-2026-ledger-desync` names the reference incident; the executable pair is `ledger-desync` / `ledger-desync-guarded` in `blackheart/invariants/accounting_targets.py`, and `sol-silent-aggregate-update` / `sol-uncapped-utilisation-rate` find the shape in source. The skill is `skills/ledger-desync/`.
+
 ## The financial model is part of the attack surface
 
 The financial model is part of the attack surface. Before asking whether the code has a defect, ask whether the model it implements can be arbitraged: does the protocol value the same asset two ways (pay at one rate, book at another), does a mechanism trade in the pool whose reserves price the asset (a liquidation that moves the price it settles at), does a payout depend on a number the recipient can move? A correct implementation of an inconsistent model is still an exploit: no guard is missing, no line is wrong, and every round trip returns more than it brought while the external price never moves. Hold the market price constant and quantify the extraction -- who gains, who absorbs it, and how many loops it survives -- before reading the code for a bug. A model defect is still only a lead: it becomes a finding through the same reproduction, evidence and policy gate as any other, and whether it is mechanical arbitrage or market manipulation does not change whether the loss is real.

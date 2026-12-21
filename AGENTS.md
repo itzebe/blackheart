@@ -2539,6 +2539,26 @@ Acceptance bars: `tests/test_abstract.py`, `tests/test_mathref_prove.py`,
 `tests/test_state_proofs.py`, `tests/test_adversary_theorem.py`,
 `tests/test_repro_artifact.py`, `tests/test_incentives.py`.
 
+## The same quantity kept twice is an attack surface
+
+`blackheart/invariants/accounting_targets.py`, `blackheart differential --target
+ledger-desync`. A pool total and a per-account ledger diverge when an aggregate
+update clamps (`x > y ? x - y : 0`), skips, or is swallowed (try/catch, an error
+code, a partial `commit()`) instead of reverting, and a rate derived from the
+total then explodes: 100 tsTON became ~2.2M of collateral and ~$1.21M was
+borrowed out of EVAA's Main Pool in December 2026 with no admin key and every
+oracle honest. The guarded twin restores atomic ledger updates, a health check
+on withdrawal and a rate ceiling. The pair is `ledger-desync` /
+`ledger-desync-guarded`, registered and in `DIFFERENTIAL_PAIRS`, mapped to
+`accounting-manipulation` (`coverage.KIND_NOTE["ledger-desync"]`), named by the
+`evaa-2026-ledger-desync` catalogue entry and by two source rules
+(`sol-silent-aggregate-update`, `sol-uncapped-utilisation-rate`), carried by
+`doctrine.LEDGER_DESYNC_DOCTRINE`/`LEDGER_DESYNC_QUESTIONS` (rendered in the
+doctrine, the document and every role prompt) and by `skills/ledger-desync/`;
+doc: `docs/LEDGER_DESYNC.md`.
+`differential --target NAME` runs one pair, so a catalogue entry's replay hint is
+a runnable command. Acceptance bar: `tests/test_ledger_desync.py`.
+
 ## The financial model is part of the attack surface
 
 A contract can do exactly what its author specified and still hand an ordinary

@@ -80,7 +80,7 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
                             "tick-range-manipulation", "mechanism-feedback"),
     "accounting-manipulation": ("stake-rate-gap", "liability-drain",
-                                "fabricated-collateral",
+                                "fabricated-collateral", "ledger-desync",
                                 "valuation-inconsistency", "mechanism-feedback"),
     "unbacked-debt": ("native-yield-mint", "bridge-remote-credit",
                       "fabricated-collateral", "valuation-inconsistency"),
@@ -265,6 +265,15 @@ KIND_NOTE: dict[str, str] = {
                              "fabricated-collateral shape; distinct from oracle "
                              "manipulation (the price is honest) and from "
                              "double-counted collateral (it never existed)",
+    "ledger-desync": "the same quantity kept twice -- an aggregate total and a "
+                     "per-account ledger -- where one path updates one and not the "
+                     "other without reverting, so the aggregate and the sum of the "
+                     "ledger diverge; a rate derived from the understated aggregate "
+                     "then explodes and the inflated claim is accepted as collateral "
+                     "-- the EVAA Main Pool (December 2026) shape, where a failed "
+                     "deposit's asymmetric rollback and a swallowed 'update rejected' "
+                     "let 100 tsTON become ~2.2M tsTON of collateral and ~$1.21M was "
+                     "borrowed out",
     "wash-trade-reward": "a reward paid on gross trading volume with no cost, so a "
                          "wash trade (net-zero exposure) farms a reward that no real "
                          "economic activity backs; the reward exceeds the fees paid -- "
