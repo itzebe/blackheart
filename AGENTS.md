@@ -967,8 +967,13 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   an instruction the program builds itself (`system_instruction::transfer(..)`,
   `Instruction { program_id: <known program> }`) is not a caller-routed CPI, so it
   is never a lead. FRAME
-  rules (`origin`, `weight`) are skipped on Anchor because its authorization lives
-  in the Accounts struct. A `/// CHECK:` comment is an assertion, not a check, so
+  rules (`origin`, `weight`, and the two block-author/block-weight denial shapes:
+  `panic-in-dispatchable` and `unbounded-storage-iteration`) are skipped on Anchor,
+  because a Solana transaction is atomic, only the caller pays, and every input is
+  bounded by the account or transaction size -- so a panic or a long loop fails
+  that caller's own instruction and cannot harm another account or the network.
+  A unary deref (`*account.owner`) is not read as a multiplication. A `/// CHECK:`
+  comment is an assertion, not a check, so
   it never clears a lead. Acceptance bars: `tests/test_ingest_rust.py`,
   `tests/test_ingest_anchor.py`. The Go
   scanner recovers packages, functions, receivers, message handlers, consensus

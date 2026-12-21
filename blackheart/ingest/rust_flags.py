@@ -47,10 +47,21 @@ def _has(body: str, pattern: str) -> bool:
 
 
 def _panic_in_dispatchable(m: RustModule, f: RustFunction) -> Optional[str]:
+    # The rationale is FRAME's: a panic aborts the block author's work. A Solana
+    # transaction is atomic and only the caller pays, so a panic reverts that
+    # caller's own instruction and cannot harm another account or the network.
+    if m.anchor:
+        return None
     return _snippet(f, r"\.unwrap\(\)|\.expect\(|panic!|todo!|unimplemented!|unreachable!")
 
 
 def _unbounded_storage_iteration(m: RustModule, f: RustFunction) -> Optional[str]:
+    # Also FRAME-shaped: "until the dispatchable exceeds the block weight". Solana
+    # charges the caller compute units and fails only that transaction, and every
+    # input (including a stored vector) is bounded by the account or transaction
+    # size, so an over-long loop is self-inflicted, not a third-party denial.
+    if m.anchor:
+        return None
     # `::iter()` is as common as `.iter()`: a storage map is iterated through its
     # own path, not through a value.
     return _snippet(f, r"(\.|::)(iter|iter_keys|iter_values)\(\)|for\s+\w+\s+in\s+Self::")
@@ -69,7 +80,13 @@ def _unchecked_cast(m: RustModule, f: RustFunction) -> Optional[str]:
 def _multiplication_without_checked(m: RustModule, f: RustFunction) -> Optional[str]:
     if _has(f.body, r"checked_mul|saturating_mul|const\s*\*"):
         return None
-    m = re.search(r"([A-Za-z_][\w.\[\]]*)\s*\*\s*([A-Za-z_][\w.\[\]]*)", f.body)
+    # A unary deref is not a multiplication: `if *account.owner != ID` is not
+    # `if * account.owner`, so the left operand may not be a keyword.
+    m = re.search(
+        r"(?<![\w.\[\]])(?!if\b|while\b|return\b|match\b|in\b)"
+        r"([A-Za-z_][\w.\[\]]*)\s*\*\s*([A-Za-z_][\w.\[\]]*)",
+        f.body,
+    )
     if not m:
         return None
     start = max(0, m.start() - 30)

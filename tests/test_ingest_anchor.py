@@ -23,7 +23,9 @@ These tests pin the properties that make the Anchor path trustworthy:
 * a ``realloc`` whose ``realloc::payer`` is not a ``Signer`` is a lead, because a
   shrink credits that account's excess lamports with no signature check while
   growth is refused unsigned;
-* FRAME-only rules (origin, weight) do not fire on Anchor;
+* FRAME-only rules (origin, weight, and the block-author/block-weight denial
+  shapes: a panic and a bounded storage iteration) do not fire on Anchor, and a
+  unary deref is not read as a multiplication;
 * every rule maps to a category in the objective catalog.
 """
 
@@ -296,6 +298,37 @@ pub struct Pay<'info> {
 """
 
 
+# Solana semantics: a panic reverts only the caller's own instruction (the
+# transaction is atomic and the caller pays), a stored vector is bounded by the
+# account size, and `*account.owner` is a deref, not a multiplication. None of the
+# FRAME-shaped rules is a lead on Anchor.
+FRAME_SHAPES = """
+use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+
+    pub fn frame_shapes(ctx: Context<Frame>) -> Result<()> {
+        let first = ctx.accounts.vault.keys.iter().next().unwrap();
+        let _ = first;
+        for key in ctx.accounts.vault.keys.iter() {
+            let _ = key;
+        }
+        if *ctx.accounts.vault.to_account_info().owner != crate::ID {
+            return Err(ErrorCode::Unauthorized.into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct Frame<'info> {
+    pub vault: Account<'info, Vault>,
+}
+"""
+
+
 def _scan(tmp_path: Path, source: str):
     (tmp_path / "lib.rs").write_text(source, encoding="utf-8")
     return ingest_rust(tmp_path)
@@ -495,6 +528,14 @@ def test_a_signer_payer_and_a_self_payer_stay_silent(tmp_path):
 def test_a_locally_built_instruction_is_not_a_caller_routed_cpi(tmp_path):
     flags = evaluate_rust(_scan(tmp_path, LOCAL_INSTRUCTION))
     assert not [f for f in flags if f.rule == "anchor-unchecked-cpi"]
+
+
+def test_frame_shaped_rules_do_not_fire_on_anchor(tmp_path):
+    """A panic, a bounded iteration and a deref are not leads on Solana."""
+    flags = evaluate_rust(_scan(tmp_path, FRAME_SHAPES))
+    rules = {f.rule for f in flags}
+    assert not (rules & {"panic-in-dispatchable", "unbounded-storage-iteration"}), rules
+    assert "multiplication-without-checked" not in rules, rules
 
 
 def test_frame_only_rules_do_not_fire_on_anchor(tmp_path):
