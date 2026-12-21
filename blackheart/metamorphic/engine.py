@@ -108,6 +108,10 @@ class RelationResult:
     baseline_steps: list[dict] = field(default_factory=list)
     variant_steps: list[dict] = field(default_factory=list)
     attack_sequence: list[dict] = field(default_factory=list)
+    #: The universal value ledger for the attack sequence, so a lead carries a
+    #: measured profit and loss rather than only a per-field delta. Empty when the
+    #: relation produced no sequence to price.
+    economic: dict = field(default_factory=dict)
     reason: str = ""
 
     @property
@@ -149,6 +153,7 @@ class RelationResult:
             "baseline_steps": list(self.baseline_steps),
             "variant_steps": list(self.variant_steps),
             "attack_sequence": list(self.attack_sequence),
+            "economic": dict(self.economic),
             "lead": self.is_lead, "informational": self.is_informational,
             "reason": self.reason,
         }
@@ -715,6 +720,9 @@ def _run_plan(target: Any, plan: Plan,
     protocol_loss = _protocol_loss(before_snap, after_snap)
     funded_by = "actor" if loss > 0 else ("protocol" if protocol_loss > 0 else "")
 
+    economic: dict = {}
+    if attack and verdict in (GAIN, LOSS):
+        economic = _price_sequence(target, attack)
     return RelationResult(
         relation=plan.relation, actor=plan.actor, description=plan.description,
         verdict=verdict, deltas=deltas, favored=favored,
@@ -723,7 +731,31 @@ def _run_plan(target: Any, plan: Plan,
         baseline_steps=_steps_dump(plan.baseline),
         variant_steps=_steps_dump(plan.variant),
         attack_sequence=_steps_dump(attack),
+        economic=economic,
     )
+
+
+def _price_sequence(target: Any, attack: list[AttackStep]) -> dict:
+    """Price an attack sequence through the universal value engine.
+
+    A metamorphic relation measures a per-field delta; this attaches the shared
+    economic account (profit, victim loss, repeatability) so the lead's impact is
+    measured by the same engine every other caller uses. A failure to price is
+    reported, never invented.
+    """
+    try:
+        from ..value import analyse as _value_analyse
+
+        account = _value_analyse(target, attack)
+    except Exception as exc:  # noqa: BLE001 -- an unpriced lead is honest
+        return {"priced": False, "reason": f"value engine could not price: {exc}"}
+    out = account.to_dict() if hasattr(account, "to_dict") else dict(account)
+    if not out.get("tracked"):
+        return {"priced": False,
+                "reason": "no attacker-identifiable balance in the snapshot; the "
+                          "per-field delta is the measured impact"}
+    out["priced"] = True
+    return out
 
 
 def _sides_for(plan: Plan, verdict: str,

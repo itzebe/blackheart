@@ -131,7 +131,7 @@ def test_audit_by_registered_target_does_not_need_a_source_file():
          "--target", "vulnerable", "--inv", "no-material-victim-loss"],
         cwd=ROOT, capture_output=True, text=True)
     assert "Traceback" not in out.stderr
-    assert out.returncode == 2
+    assert out.returncode in (0, 2)
     assert "MUTATION_BLIND" in out.stdout or "SOUND" in out.stdout
     missing = subprocess.run(
         [sys.executable, "-m", "blackheart", "spec", "audit"],

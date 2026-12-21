@@ -196,7 +196,9 @@ def test_a_scenario_round_trips_through_json_shape():
 
 
 def test_every_venue_is_registered():
-    assert set(VENUES) == {"constant_product", "erc4626", "lending", "orderbook", "staking", "bridge", "perp", "governance"}
+    assert set(VENUES) == {
+        "constant_product", "erc4626", "lending", "orderbook", "staking",
+        "bridge", "perp", "governance", "univ4", "intent"}
     for venue in VENUES:
         result = run_scenario(Scenario(venue=venue, state={}, steps=()))
         assert result.verdict in (UNPROFITABLE, INCOMPLETE)

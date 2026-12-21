@@ -1285,6 +1285,28 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   gap. `UNREACHABLE` items do not block. Path coverage is function-level;
   branch enumeration remains the certifier's bounded job. Acceptance bar:
   `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
+- **Every bug class is counted, and a gap is never silent** (`blackheart/taxonomy/`,
+  `blackheart taxonomy`). 142 attack classes across nine sections, each `MODELLED`
+  (an executable vulnerable/guarded pair), `LEAD` (a triaged scanner rule) or
+  `NAMED_GAP` (a reason and the next action that would open it). `validate()` runs
+  at import and from `--check`: a `MODELLED` row must name a registered model, a
+  `LEAD` row a live rule, a `NAMED_GAP` a reason and a next action, so the ledger
+  cannot drift from the code, and `doctor` fails closed on a claim that does not
+  resolve. No engine can promise "never miss a bug"; the guarantee is that a class
+  is never *silently* absent. This round added three invariant families
+  (`blackheart/invariants/family_targets.py`: monotonic counter reset, nonce
+  replay, reachability freeze), six privacy-primitive pairs
+  (`blackheart/invariants/privacy_targets.py`: ZK nullifier reuse, unbound proof,
+  FHE ACL/uninitialised/integrity, commit-reveal), seven Solana rules
+  (`ingest/rust_flags.py`), and two priced venues (`manipulation/sandbox.py`:
+  `univ4`, `intent`). Each new pair breaks under the adaptive certifier and holds
+  under the bounded-exhaustive one; the mutation audit now mutates dataclass state
+  (`assurance/mutation.py`), so a weak oracle is reported, not hidden. See
+  `docs/TAXONOMY.md`; acceptance bars `tests/test_taxonomy.py`,
+  `tests/test_family_targets.py`, `tests/test_privacy_targets.py`,
+  `tests/test_solana_depth.py`, `tests/test_venue_extra.py`,
+  `tests/test_mutation_sweep.py`, `tests/test_metamorphic_economic.py`.
+
 - **The capability statement** lives in `blackheart/capability.py` and is driven by
   `blackheart capability [--json]`. It is the honest, machine-readable answer to
   "can BLACKHEART find a payable bug unaided?" — currently **no**: it can drive
