@@ -29,6 +29,7 @@ import copy
 import hashlib
 import posixpath
 import re
+from functools import lru_cache
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Iterable, Optional
@@ -85,7 +86,7 @@ _IGNORED = ("emit", "//", "/*")
 
 _TOKEN_RE = re.compile(
     r"\s*(0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?"
-    r"|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
+    r"|[A-Za-z_$][\w$]*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
     r"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
     r"|[-+*/%<>!\[\](),.&|^~?:{}])")
 #: A literal: hex, decimal with ``_`` separators, and ``1e18``/``1.5e18``.
@@ -428,7 +429,7 @@ class _Parser:
             return ("num", _number(token, factor))
         if tok[0] in "\"'":
             return ("str", self._eat())
-        if re.fullmatch(r"[A-Za-z_]\w*", tok):
+        if re.fullmatch(r"[A-Za-z_$][\w$]*", tok):
             name = self._eat()
             if name == "__sender__":
                 node: tuple = ("sender",)
@@ -1061,6 +1062,33 @@ class OpModel:
                 out.append(step.target)
         return tuple(out)
 
+    def inflow_credited_mappings(self) -> tuple[str, ...]:
+        """Mappings credited with the *same amount* a token transfer brings in.
+
+        The stronger evidence that a mapping is an asset-denominated claim: the
+        write and the transfer carry the same expression. A share ledger credits
+        a derived amount (assets scaled by the share price) and a fee split
+        credits less than the transfer moved; neither is asset-denominated, so
+        neither qualifies and no invariant is derived from it.
+        """
+        amounts: list[tuple] = []
+        for step in self.ordered:
+            if not isinstance(step, _Call) or step.op not in ("transfer", "transferFrom"):
+                continue
+            index = 0 if step.op == "transfer" else 1
+            if len(step.args) > index and step.args[index] == ("id", "this") \
+                    and len(step.args) > index + 1:
+                amounts.append(step.args[index + 1])
+        if not amounts:
+            return ()
+        out: list[str] = []
+        for step in self.ordered:
+            if (isinstance(step, _Effect) and not step.local and step.index is not None
+                    and step.kind in ("assign", "add") and step.value in amounts
+                    and step.target not in out):
+                out.append(step.target)
+        return tuple(out)
+
     def token_inflows(self) -> tuple[str, ...]:
         """The token operations here that move tokens *into* this contract."""
         out: list[str] = []
@@ -1113,6 +1141,11 @@ class OpModel:
     #: ``(field, synthetic_param)`` or ``(field, nested_spec)``. The frame
     #: rebuilds the struct from those inputs before the body is evaluated.
     struct_params: tuple[tuple[str, tuple], ...] = ()
+    #: ``(namespace root, ((field, type), ...))`` for every namespaced-storage
+    #: pointer this operation binds (``ERC20Storage storage $ = _get...()``).
+    #: The root is ``__ns_<Type>``; the target seeds it so a read lands on a
+    #: real slot instead of an absent key.
+    namespaces: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
 
     @property
     def has_conditional_effects(self) -> bool:
@@ -5516,6 +5549,56 @@ def _helper_call_name(owner: ContractSurface, name: str, args: list,
     return name + _overload_suffix(picked) if picked is not None else None
 
 
+@lru_cache(maxsize=16384)
+def _library_dot_call_pattern(name: str, function: str) -> re.Pattern:
+    """``Lib.f(`` -- the qualified spelling, compiled once per name pair."""
+    return re.compile(rf"\b{re.escape(name)}\s*\.\s*"
+                      rf"{re.escape(function)}\s*\(")
+
+
+@lru_cache(maxsize=16384)
+def _library_helper_pattern(function: str) -> re.Pattern:
+    """``f(`` -- the bare ``using Lib for T`` spelling."""
+    return re.compile(rf"(?<![A-Za-z0-9_$.]){re.escape(function)}\s*\(")
+
+
+@lru_cache(maxsize=16384)
+def _library_qualified_helper_pattern(lib: str, function: str) -> re.Pattern:
+    """``Lib.f(`` with the receiver boundary ``_normalise_library_calls`` needs."""
+    return re.compile(rf"(?<![A-Za-z0-9_$]){re.escape(lib)}\s*\.\s*"
+                      rf"{re.escape(function)}\s*\(")
+
+
+@lru_cache(maxsize=16384)
+def _array_receiver_call_pattern(receiver: str, function: str) -> re.Pattern:
+    """``ids.f(`` -- a method on an array value can only be a library helper."""
+    return re.compile(rf"\b{re.escape(receiver)}\s*\.\s*"
+                      rf"{re.escape(function)}\s*\(")
+
+
+@lru_cache(maxsize=1)
+def _qualified_name_pattern() -> re.Pattern:
+    """``Ident.`` -- every qualifier a body names, in one pass."""
+    return re.compile(r"(?<![A-Za-z0-9_$])([A-Za-z_]\w*)\s*\.")
+
+
+def _libraries_named_in(body: str, libraries: dict,
+                        preferred: frozenset = frozenset()) -> dict:
+    """Only the libraries this body can name, out of every library in the tree.
+
+    A qualified call is the only way a library is reached from a body without a
+    ``using`` clause, so filtering changes no rewrite and keeps a large
+    declaration registry cheap: one pass over the body's qualifiers replaces a
+    pattern compiled and searched per library per function body, which is what
+    made a 368-contract registry take minutes.
+    """
+    if not libraries:
+        return {}
+    named = set(preferred)
+    named.update(match.group(1) for match in _qualified_name_pattern().finditer(body))
+    return {name: libraries[name] for name in libraries if name in named}
+
+
 def normalise_extension_calls(body: str, libraries: dict,
                               own_names: frozenset = frozenset(),
                               types: Optional[dict] = None,
@@ -5532,12 +5615,13 @@ def normalise_extension_calls(body: str, libraries: dict,
     """
     if not libraries:
         return body
+    named_libraries = _libraries_named_in(body, libraries, preferred)
     # ``ids.unsafeMemoryAccess(i)``: a method on an *array* can only be a
     # library function, because an array value has no members but ``length``.
     # OZ v5's ERC1155 reads every element that way, and leaving it unresolved
     # turned each element into an opaque scalar that could not be indexed.
     for receiver in sorted(array_names):
-        for _name, surface in libraries.items():
+        for _name, surface in named_libraries.items():
             for func in surface.functions:
                 if func.declaration_only or not func.params:
                     continue
@@ -5545,10 +5629,9 @@ def normalise_extension_calls(body: str, libraries: dict,
                     continue
                 body = _rewrite_outside_strings(
                     body,
-                    re.compile(rf"\b{re.escape(receiver)}\s*\.\s*"
-                               rf"{re.escape(func.name)}\s*\("),
+                    _array_receiver_call_pattern(receiver, func.name),
                     f"{func.name}({receiver}, ")
-    for name, surface in libraries.items():
+    for name, surface in named_libraries.items():
         if name in own_names:
             continue
         defined = {func.name for func in surface.functions
@@ -5557,8 +5640,7 @@ def normalise_extension_calls(body: str, libraries: dict,
             # String-safe: ``require(ok, "Math.mul failed")`` is not a call.
             body = _rewrite_outside_strings(
                 body,
-                re.compile(rf"\b{re.escape(name)}\s*\.\s*"
-                           rf"{re.escape(function)}\s*\("),
+                _library_dot_call_pattern(name, function),
                 f"{function}(")
     body = _rewrite_parenthesised_extension(body, libraries, types,
                                              own_names, preferred)
@@ -6489,14 +6571,35 @@ def interpret(func: FunctionSurface, owner_var: str,
                  unmodelled, allow_locals=not func.state_changing, opaques=opaques,
                  structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_call_names)
 
-    return_exprs, return_text = _return_expressions(func.body)
+    # A namespaced-storage pointer (``$``) is an alias of the struct it names.
+    # The return extractor reads the body as text, so it needs the rewrite the
+    # statement walker already applied.
+    return_body = func.body
+    if any(root.startswith("__ns_") for root in aliases.values()):
+        # A storage-pointer declaration binds a slot, not a value: leaving it in
+        # made the extractor substitute ``$`` with the *call* that returns the
+        # pointer, so the getter read a member off an unresolved call result.
+        return_body = re.sub(
+            r"(?m)^\s*[A-Za-z_]\w*\s+storage\s+[A-Za-z_$][\w$]*\s*=\s*[^;]+;",
+            "", return_body)
+        for alias_name, alias_root in aliases.items():
+            if alias_root.startswith("__ns_"):
+                return_body = re.sub(_alias_pattern(alias_name), alias_root,
+                                     return_body)
+    return_exprs, return_text = _return_expressions(return_body)
     if not return_exprs and assembly_return is not None:
         return_exprs, return_text = assembly_return, assembly_note
     if not return_exprs and func.returns:
-        names = tuple(_param_name(value) for value in func.returns)
-        if all(names):
+        parts = [value.split() for value in func.returns]
+        if all(len(part) >= 2 for part in parts):
+            names = tuple(part[-1] for part in parts)
             return_exprs = tuple(("id", name) for name in names)
             return_text = "implicit return of " + ", ".join(names)
+        elif re.search(r"\breturn\b", func.body):
+            # ``returns (uint256) { return $._x; }``: an unnamed return the
+            # parser could not read. Falling back to the declaration made the
+            # getter return the identifier ``uint256`` -- a silent wrong model.
+            unmodelled.append(f"{func.name}: return value could not be read")
 
     if state_names is not None and not unmodelled:
         # A name the model itself writes is in scope, even when it was
@@ -6539,6 +6642,7 @@ def interpret(func: FunctionSurface, owner_var: str,
         params=params,
         param_decls=param_decls,
         struct_params=tuple(struct_params),
+        namespaces=tuple(_namespaces_of(aliases, structs)),
         guard_text=tuple(guard_text),
         guards=tuple(guards),
         effects=tuple(effects),
@@ -6800,6 +6904,7 @@ class SynthesizedTarget(Target, PureState):
                  share_issuance: Optional[tuple[str, tuple[str, ...]]] = None,
                  share_price: Optional[tuple[str, str]] = None,
                  array_vars: tuple[tuple[str, str], ...] = (),
+                 namespaces: dict[str, tuple[tuple[str, str], ...]] | None = None,
                  array_length: int = 2) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
@@ -6854,8 +6959,11 @@ class SynthesizedTarget(Target, PureState):
             no_effect=no_effect, may_revert=may_revert, wrap=wrap,
             stale_rate=stale_rate, share_issuance=share_issuance,
             share_price=share_price, array_vars=array_vars,
-            array_length=array_length,
+            namespaces=namespaces, array_length=array_length,
         )
+        #: ``__ns_<Type>`` -> the struct's fields. Seeded on every reset so a
+        #: namespaced-storage read resolves to a slot the model owns.
+        self._namespaces = dict(namespaces or {})
         #: A declared initial deployment state, merged on every reset.
         self.seed: dict = {}
         #: State slots the constructor copies from its own parameters. They are
@@ -6887,12 +6995,78 @@ class SynthesizedTarget(Target, PureState):
         """True when state exploration is enabled for this target."""
         return self._explore_states
 
+    def inlined_steps(self, model: OpModel, depth: int = 4) -> tuple:
+        """The operation's steps with internal calls the model executes in place.
+
+        ``OpModel.ordered`` holds only the operation's own statements, so a
+        write performed by an inlined helper was invisible to every summary the
+        composition reads from it (which mappings an operation credits, which
+        token it pulls in).
+        """
+        out: list = []
+        for step in model.ordered:
+            callee = (self._callables.get(step.op)
+                      if isinstance(step, _Call) and not step.receiver else None)
+            if callee is not None and callee is not model and depth > 0:
+                binding = dict(zip(callee.params, step.args))
+                out.extend(_subst_step(inner, binding)
+                           for inner in self.inlined_steps(callee, depth - 1))
+            else:
+                out.append(step)
+        return tuple(out)
+
+    def inflow_claims(self, model: OpModel) -> set[str]:
+        """Mappings credited, in the asset a transfer brought in, by this op."""
+        steps = self.inlined_steps(model)
+        state_names = set(self._mappings) | set(self._scalars) | set(self._namespaces)
+        # An unindexed assignment to a name that is not state is a frame local
+        # (``gross = amount + fee``). ``_Effect.local`` is not the marker here:
+        # a mapping write carries it as ``None`` too.
+        locals_: dict[str, tuple] = {}
+        for step in steps:
+            if (isinstance(step, _Effect) and step.kind == "assign"
+                    and step.index is None and step.target
+                    and step.target not in state_names):
+                locals_[step.target] = step.value
+
+        def resolve(expr):
+            for _ in range(8):
+                if not (isinstance(expr, tuple) and expr and expr[0] == "id"
+                        and expr[1] in locals_):
+                    break
+                expr = locals_[expr[1]]
+            return expr
+
+        amounts = []
+        for step in steps:
+            if not isinstance(step, _Call) or step.op not in ("transfer", "transferFrom"):
+                continue
+            index = 0 if step.op == "transfer" else 1
+            if (len(step.args) > index + 1 and step.args[index] == ("id", "this")):
+                amounts.append(resolve(step.args[index + 1]))
+        if not amounts:
+            return set()
+        out: set[str] = set()
+        for step in steps:
+            if (isinstance(step, _Effect) and not step.local and step.index is not None
+                    and step.kind in ("assign", "add")):
+                credited = resolve(step.value)
+                if any(_asset_component(credited, amount) for amount in amounts):
+                    out.add(step.target)
+        return out
+
     def reset(self) -> dict:
         state: dict[str, Any] = {m: {} for m in self._mappings}
         for var in self._scalars:
             state[var] = OWNER_SENTINEL if var == self._owner_var else 0
         for var, typ in self._array_vars:
             state[var] = _seed_state_array(typ, self.array_length)
+        for root, fields in self._namespaces.items():
+            # A namespaced-storage struct (``ERC20Storage``) is a real slot: a
+            # read must land on a zero, not on an absent key.
+            state[root] = {name: ({} if "mapping" in typ
+                                  else ("" if "string" in typ else 0))
+                           for name, typ in fields}
         if self.uses_ether:
             state[_ETHER] = EXOGENOUS_ETHER if self._exogenous_ether else 0
             state[_ETHER_FLOW] = {}
@@ -8135,6 +8309,79 @@ def _delegation_slots(contract: ContractSurface) -> tuple[str, ...]:
     return tuple(sorted(found))
 
 
+def _subst_expr(expr, binding: dict[str, tuple]):
+    """Replace ``('id', param)`` with the caller's argument expression."""
+    if not isinstance(expr, tuple):
+        return expr
+    if expr and expr[0] == "id" and expr[1] in binding:
+        return binding[expr[1]]
+    return tuple(_subst_expr(item, binding) if isinstance(item, tuple) else item
+                 for item in expr)
+
+
+def _subst_step(step, binding: dict[str, tuple]):
+    """Rewrite a callee step's parameters to the caller's arguments."""
+    if isinstance(step, _Effect):
+        return _Effect(step.kind, step.target,
+                       _subst_expr(step.index, binding) if step.index else step.index,
+                       _subst_expr(step.value, binding), step.condition,
+                       step.member,
+                       _subst_expr(step.index2, binding) if step.index2 else step.index2,
+                       _subst_expr(step.index3, binding) if step.index3 else step.index3,
+                       step.path, step.wrapping)
+    if isinstance(step, _Call):
+        return _Call(step.receiver, step.op,
+                     tuple(_subst_expr(arg, binding) for arg in step.args),
+                     step.condition, step.assign_to, step.assign_targets,
+                     step.assign_lvalue, step.require_return, step.assign_fallback,
+                     step.assign_fallbacks, step.value, step.receiver_expr,
+                     step.branch_value)
+    return step
+
+
+def _subterm(expr, needle) -> bool:
+    if expr == needle:
+        return True
+    if not isinstance(expr, tuple):
+        return False
+    return any(_subterm(item, needle) for item in expr[1:]
+               if isinstance(item, tuple))
+
+
+def _divides(expr) -> bool:
+    if not isinstance(expr, tuple):
+        return False
+    if expr[0] == "bin" and expr[1] in ("/", "%"):
+        return True
+    return any(_divides(item) for item in expr[1:] if isinstance(item, tuple))
+
+
+def _asset_component(credited, transferred) -> bool:
+    """Whether a credit is denominated in the asset the transfer moved.
+
+    The credited value must be the transferred amount or one of its additive
+    terms (the vouch amount inside ``amount + fee``), and it must not divide:
+    a share ledger credits ``amount * totalShares / totalAssets``, which changes
+    the unit and is not a claim on the token.
+    """
+    if _divides(credited):
+        return False
+    return credited == transferred or _subterm(transferred, credited)
+
+
+def _namespaces_of(aliases: dict[str, str], structs) -> list[tuple[str, tuple]]:
+    """The namespaced-storage roots this function binds, with their fields."""
+    table = dict(structs or {})
+    out: list[tuple[str, tuple]] = []
+    for root in aliases.values():
+        if not root.startswith("__ns_") or any(root == seen for seen, _ in out):
+            continue
+        fields = table.get(root[len("__ns_"):])
+        if fields is not None:
+            out.append((root, tuple(fields)))
+    return out
+
+
 def _struct_index(contract: ContractSurface,
                   registry: dict[str, ContractSurface]) -> dict[str, tuple]:
     """Struct fields by local name and by ``Contract.Struct``, never guessing.
@@ -8145,9 +8392,18 @@ def _struct_index(contract: ContractSurface,
     index = dict(contract.structs)
     for name, fields in contract.file_structs:
         index.setdefault(name, fields)
+    # The contract's own scope wins: a same-named struct declared by another
+    # contract in the tree cannot shadow the one this code is written against.
+    # Without this, a legacy copy of a type (`legacy/EthosVouch.sol` beside
+    # `EthosVouchV2.sol`) made the contract's own `Vouch` "ambiguous", its
+    # struct literal unmodelled, and the operation that opens every position
+    # vanished from the model.
+    local = set(index)
     ambiguous: set[str] = set()
     for surface in registry.values():
         for name, fields in surface.file_structs:
+            if name in local:
+                continue
             known = index.get(name)
             if known is None:
                 index[name] = fields
@@ -8156,7 +8412,7 @@ def _struct_index(contract: ContractSurface,
                 index.pop(name, None)
         for name, fields in surface.structs:
             index.setdefault(f"{surface.name}.{name}", fields)
-            if name in ambiguous:
+            if name in ambiguous or name in local:
                 continue
             known = index.get(name)
             if known is None:
@@ -9157,6 +9413,24 @@ def _rewrite_calls_outside_strings(text: str, pattern: re.Pattern,
     return "".join(out)
 
 
+def _referenced_libraries(contract: ContractSurface,
+                          libraries: dict[str, ContractSurface]
+                          ) -> dict[str, ContractSurface]:
+    """The libraries this contract can name, out of every library in the tree.
+
+    A qualified call (``SafeCast.toUint48``) or a ``using Lib for T`` clause is
+    the only way a helper is reached, so a library the contract never names can
+    never be rewritten. Filtering first is not a heuristic: it changes no
+    rewrite, and it is what keeps a large declaration registry cheap.
+    """
+    if not libraries:
+        return {}
+    text = "\n".join(func.body for func in contract.functions)
+    named = {lib for lib, _typ in contract.using if lib in libraries}
+    named.update(match.group(1) for match in _qualified_name_pattern().finditer(text))
+    return {lib: libraries[lib] for lib in libraries if lib in named}
+
+
 def _normalise_library_calls(contract: ContractSurface,
                              libraries: dict[str, ContractSurface],
                              own_names: frozenset = frozenset()
@@ -9177,7 +9451,30 @@ def _normalise_library_calls(contract: ContractSurface,
     # the contract's own functions *before* a library helper was merged in,
     # otherwise the merged helper hides itself and nothing is rewritten.
     own = set(own_names) or {func.name for func in contract.functions}
+    libraries = _referenced_libraries(contract, libraries)
     structs = _struct_index(contract, libraries)
+    # Compiling a pattern per (function body x library x helper) is what made a
+    # 368-contract declaration registry take minutes: ``re``'s cache thrashed and
+    # recompiled millions of times. The table is built once and reused.
+    prepared: list[tuple[str, ContractSurface, list[tuple]]] = []
+    for lib, surface in libraries.items():
+        helpers: list[tuple] = []
+        for helper in surface.functions:
+            if helper.declaration_only or helper.name in own:
+                continue
+            overloaded = sum(1 for f in surface.functions
+                             if f.name == helper.name
+                             and not f.declaration_only) > 1
+            qualified = _library_qualified_helper_pattern(lib, helper.name)
+            # ``using Lib for T`` calls the helper by its bare name
+            # (``mul_(Exp({...}), d)``). When the helper is overloaded the
+            # merged body carries a signature suffix, so the bare call site
+            # must name the overload its arguments select -- otherwise the
+            # body is merged under a name nothing calls. A call the model
+            # cannot type is left alone and stays an honest gap.
+            bare = _library_helper_pattern(helper.name) if overloaded else None
+            helpers.append((helper, qualified, bare))
+        prepared.append((lib, surface, helpers))
 
     # Compiled once per (library, helper), not once per function as well: the
     # regexes and the overload count depend only on the library, so a contract
@@ -9408,7 +9705,14 @@ def _resolve_inheritance(contract: ContractSurface,
             continue
         base = _resolve_inheritance(base, registry, seen + (contract.name,))
         for func in base.functions:
-            functions.setdefault(func.signature, func)
+            # An interface declaration is a promise, not an implementation: when
+            # a later base implements the same signature, the body wins whatever
+            # the declaration order (``EthosRewards is IEthosRewards, AccessControlV2``
+            # otherwise took the interface's empty ``hasRole``).
+            existing = functions.get(func.signature)
+            if existing is None or (existing.declaration_only
+                                    and not func.declaration_only):
+                functions[func.signature] = func
         for var, typ in (base.state_types or ()):
             state_types.setdefault(var, typ)
         for var in base.state_vars:
@@ -11435,6 +11739,10 @@ def synthesize(contract: ContractSurface, *,
     _refuse_unresolvable_expression_calls(models, tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
     _lift_unmodelled_helper_calls(tuple(models) + tuple(helpers))
+    namespaces: dict[str, tuple] = {}
+    for model in (*models, *helpers, *super_models):
+        for root, fields in getattr(model, "namespaces", ()):
+            namespaces.setdefault(root, fields)
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
                                helpers=tuple(helpers),
@@ -11445,7 +11753,8 @@ def synthesize(contract: ContractSurface, *,
                                wrap=wrap, stale_rate=stale,
                                share_issuance=issuance,
                                share_price=share_price,
-                               array_vars=_looped_state_arrays(contract))
+                               array_vars=_looped_state_arrays(contract),
+                               namespaces=namespaces)
 
     # A declaration's initialiser is part of the deployed state. Seeding it is
     # what keeps a settlement that divides by an initialised rate from reverting

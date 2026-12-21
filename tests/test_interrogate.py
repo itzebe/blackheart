@@ -390,3 +390,34 @@ def test_a_vendored_dependency_makes_no_claims_about_the_target(tmp_path):
     verdicts, _, _ = interrogate(str(tmp_path), "solidity")
     assert verdicts
     assert not [v for v in verdicts if v.claim.subject.startswith("Helper.")]
+
+
+def test_a_timing_modifier_is_not_an_authorization_guard(tmp_path):
+    """`whenNotPaused`/`nonReentrant` gate when a function runs, not who may call it.
+
+    Counting every modifier as authorization marked a public state-changing
+    function SURVIVED -- the same false negative a bare `msg.sender` caused.
+    """
+    from blackheart.interrogate import interrogate
+
+    (tmp_path / "V.sol").write_text(
+        """
+pragma solidity ^0.8.0;
+contract V {
+    address public owner;
+    uint256 public total;
+    modifier onlyOwner() { require(msg.sender == owner, "no"); _; }
+    modifier whenNotPaused() { _; }
+    modifier nonReentrant() { _; }
+    function open(uint256 x) external whenNotPaused nonReentrant { total += x; }
+    function adminSet(uint256 x) external onlyOwner { total = x; }
+    function roleSet(uint256 x) external onlyRole(ADMIN) { total = x; }
+}
+""",
+        encoding="utf-8",
+    )
+    found, _, _ = interrogate(str(tmp_path / "V.sol"))
+    verdicts = {v.claim.subject: v for v in found}
+    assert verdicts["V.open"].status == "FALSIFIED"
+    assert verdicts["V.adminSet"].status == "SURVIVED"
+    assert verdicts["V.roleSet"].status == "SURVIVED"

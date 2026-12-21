@@ -58,27 +58,30 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-58 independent records, in four groups:
+61 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
 | B | 13 | DeFi and Web3 |
-| C | 26 | additional programs |
+| C | 29 | additional programs |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **70 policy URLs**, **38 repositories**, **38 contracts** across
-6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Seven records
-have a named known-issue exclusion. Seven have **no public program** and say so
-rather than inventing one.
+Recorded sources: **74 policy URLs**, **39 repositories**, **59 contracts** across
+7 targets (Lido 17, Ethos 21, Uniswap 7, Curve 6, Safe 4, Across 3, Layer3 1). Nine
+records have a named known-issue exclusion. Eight have **no public program** and
+say so rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 49 of 58 have an official policy URL; the 9 without one carry only unofficial
-  listings, and the 7 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
+- 50 of 60 have an official policy URL; the 10 without one carry only unofficial
+  listings, and the 8 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
   than inventing a program.
-- 20 of 58 have a verified repository; 38 are named gaps.
-- 6 of 58 have a verified contract inventory; 52 are named gaps. A target with no
+- 21 of 60 have a verified repository; 39 are named gaps.
+- Blockonomics is recorded as a web-only program (scope is exactly
+  `www.blockonomics.co`, no repository or contract), so `recruit` assesses it
+  `NO_SOURCE` and only the web layer applies.
+- 6 of 60 have a verified contract inventory; 54 are named gaps. A target with no
   recorded address is not claimed to be covered.
 
 Every record carries its own `eligibility`, `restrictions`, `known_issues`,

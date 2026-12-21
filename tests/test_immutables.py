@@ -102,3 +102,39 @@ def test_the_constructor_reads_the_deployed_address():
     creation = bytes([0x30, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xF3])
     runtime, _ = runtime_after_constructor(creation, b"", address=0x1234)
     assert runtime == (0x1234).to_bytes(32, "big")
+
+
+def test_a_masked_comparison_binds_code_that_differs_only_in_immutable_ranges():
+    """solc reports where the constructor writes immutables; mask those bytes.
+
+    Without this, every source that declares an immutable is
+    ``IMMUTABLES_UNRECONCILED`` unless the deployment's constructor arguments
+    are recovered -- so a real verified contract could never be bound.
+    """
+    from blackheart.ingest.equivalence import masked_runtime_binding
+
+    recompiled = bytes.fromhex("60006000600060006000")
+    deployed = bytes.fromhex("6000600060aa60006000")  # bytes 4-6 are an immutable
+    references = {"7": [{"start": 4, "length": 2}]}
+    binding = masked_runtime_binding(recompiled, deployed, references)
+    assert binding.bound, binding.detail
+    assert binding.status == "IMMUTABLES_MASKED"
+
+
+def test_a_difference_outside_the_immutable_ranges_still_blocks():
+    from blackheart.ingest.equivalence import masked_runtime_binding
+
+    recompiled = bytes.fromhex("60006000600060006000")
+    deployed = bytes.fromhex("60ff600060aa60006000")  # byte 1 differs, not masked
+    binding = masked_runtime_binding(
+        recompiled, deployed, {"7": [{"start": 4, "length": 2}]})
+    assert not binding.bound
+    assert "outside" in binding.detail
+
+
+def test_a_masked_comparison_needs_a_range_and_matching_lengths():
+    from blackheart.ingest.equivalence import masked_runtime_binding
+
+    assert not masked_runtime_binding(b"\x60\x00", b"\x60\x00", {}).bound
+    assert not masked_runtime_binding(
+        b"\x60\x00", b"\x60\x00\x00", {"7": [{"start": 0, "length": 1}]}).bound

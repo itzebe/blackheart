@@ -208,3 +208,109 @@ def test_a_vendored_path_is_recognised_in_an_absolute_path():
     assert is_vendored_path("vendor/npm/@openzeppelin/contracts/A.sol")
     assert not is_vendored_path("/tmp/target/contracts/A.sol")
     assert not is_vendored_path("/tmp/target/vendored/contracts/A.sol")
+
+
+# --------------------------------------------------------------------------- #
+# Soldeer (Foundry) -- soldeer.lock pins an archive by URL and SHA-256
+# --------------------------------------------------------------------------- #
+
+def _zip(files: dict[str, str]) -> bytes:
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+    return buffer.getvalue()
+
+
+def _soldeer_tree(tmp_path, *, checksum: str = "", members=None, name="@openzeppelin-contracts"):
+    members = members if members is not None else {"access/Ownable.sol": LIBRARY["utils/Globals.sol"]}
+    data = _zip(members)
+    digest = checksum or hashlib.sha256(data).hexdigest()
+    url = "https://soldeer.example/oz/5_4_0_contracts.zip"
+    (tmp_path / "soldeer.lock").write_text(
+        "[[dependencies]]\n"
+        f'name = "{name}"\n'
+        'version = "5.4.0"\n'
+        f'url = "{url}"\n'
+        f'checksum = "{digest}"\n'
+        'integrity = "unused"\n')
+    (tmp_path / "foundry.toml").write_text(
+        '[profile.default]\n'
+        'src = "src"\n'
+        'libs = ["dependencies"]\n'
+        'remappings = ["@openzeppelin/contracts/=dependencies/@openzeppelin-contracts-5.4.0/"]\n')
+    (tmp_path / "src").mkdir(exist_ok=True)
+    (tmp_path / "src" / "Vault.sol").write_text(
+        'import "@openzeppelin/contracts/access/Ownable.sol";\n'
+        "contract Vault is Ownable { function take() external onlyOwner {} }\n")
+    return {url: data}
+
+
+def test_a_soldeer_lock_is_vendored_into_foundrys_layout(tmp_path):
+    """The pinned archive lands where the project's own remapping points."""
+    from blackheart.ingest.deps import (
+        declared_soldeer_dependencies, vendor_soldeer_dependencies,
+    )
+    from blackheart.ingest.import_resolve import resolve_dependencies
+
+    fetch = _soldeer_tree(tmp_path)
+    declared, lock = declared_soldeer_dependencies(tmp_path)
+    assert lock.endswith("soldeer.lock")
+    assert [d.name for d in declared] == ["@openzeppelin-contracts"]
+
+    record = vendor_soldeer_dependencies(tmp_path, fetch=lambda url: fetch[url])
+    assert record.gaps == [], record.gaps
+    assert record.solidity_files == 1
+    vendored = (tmp_path / "dependencies" / "@openzeppelin-contracts-5.4.0"
+                / "access" / "Ownable.sol")
+    assert vendored.is_file()
+    assert is_vendored_path(str(vendored))
+
+    # The vendored base resolves through the project's remapping, so the guard
+    # behind ``onlyOwner`` is a real guard instead of an unresolved identifier.
+    registry, gaps = resolve_dependencies(tmp_path, ["src/Vault.sol"])
+    assert gaps == (), gaps
+    assert "Ownable" in registry
+
+
+def test_a_soldeer_checksum_mismatch_writes_nothing_and_is_a_named_gap(tmp_path):
+    from blackheart.ingest.deps import vendor_soldeer_dependencies
+
+    fetch = _soldeer_tree(tmp_path, checksum="0" * 64)
+    record = vendor_soldeer_dependencies(tmp_path, fetch=lambda url: fetch[url])
+    assert record.solidity_files == 0
+    assert record.gaps and "checksum mismatch" in record.gaps[0]
+    assert not (tmp_path / "dependencies" / "@openzeppelin-contracts-5.4.0").exists()
+
+
+def test_a_soldeer_member_that_climbs_out_is_refused(tmp_path):
+    """A hostile archive is refused, never silently rewritten into the package."""
+    from blackheart.ingest.deps import vendor_soldeer_dependencies
+
+    fetch = _soldeer_tree(tmp_path, members={
+        "access/Ownable.sol": LIBRARY["utils/Globals.sol"],
+        "../../evil.sol": "contract Evil {}",
+    })
+    record = vendor_soldeer_dependencies(tmp_path, fetch=lambda url: fetch[url])
+    package = tmp_path / "dependencies" / "@openzeppelin-contracts-5.4.0"
+    assert (package / "access" / "Ownable.sol").is_file()
+    assert not (package / "evil.sol").exists()
+    assert not (tmp_path / "evil.sol").exists()
+    assert not any(p.name == "evil.sol" for p in tmp_path.rglob("*.sol"))
+    assert record.gaps == []
+
+
+def test_a_soldeer_archive_that_is_not_https_is_refused(tmp_path):
+    from blackheart.ingest.deps import vendor_soldeer_dependencies
+
+    (tmp_path / "soldeer.lock").write_text(
+        "[[dependencies]]\n"
+        'name = "@openzeppelin-contracts"\n'
+        'version = "5.4.0"\n'
+        'url = "http://soldeer.example/oz.zip"\n'
+        'checksum = "' + "0" * 64 + '"\n')
+    record = vendor_soldeer_dependencies(tmp_path, fetch=lambda url: b"")
+    assert record.solidity_files == 0
+    assert record.gaps and "HTTPS" in record.gaps[0]

@@ -81,6 +81,7 @@ EXTENSIONS: dict[str, str] = {
 #: Dependency, build and VCS directories are not target source.
 EXCLUDE_DIRS: frozenset[str] = frozenset({
     ".git", ".hg", ".svn", "node_modules", "vendor", "third_party", "lib",
+    "dependencies",
     "target", "dist", "build", "out", "artifacts", "cache", "bin", "obj",
     "__pycache__", ".venv", "venv", "env", ".mypy_cache", ".pytest_cache",
     "coverage", ".next", ".nuxt", ".gradle", ".idea", "Pods", "Carthage",

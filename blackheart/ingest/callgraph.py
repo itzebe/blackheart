@@ -533,8 +533,20 @@ def _transitive_bodies(body: str, bodies: dict[str, str]) -> list[str]:
     return out
 
 
-def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
-    """Infer call edges among the supplied contracts, resolving only uniquely."""
+def infer_calls(contracts: dict[str, ContractSurface], *,
+                types: Optional[Mapping[str, ContractSurface]] = None) -> CallGraph:
+    """Infer call edges among the supplied contracts, resolving only uniquely.
+
+    ``types`` is a *readable* surface set used only to resolve a receiver's
+    declared type -- the inherited bases a project imports from its
+    dependencies. A token declared as an OZ ``ERC20BurnableUpgradeable`` has its
+    ``transferFrom`` in that base, so without the declarations ``safeTransferFrom``
+    is not recognised as the library wrapper and the edge stays unresolved. The
+    callee of an edge is always a composed contract: declarations resolve types,
+    they are never targets.
+    """
+    type_registry: dict[str, ContractSurface] = dict(types or {})
+    type_registry.update(contracts)
     known_ops = _known_ops(contracts)
     #: A public state variable is read through a synthesised getter. The read
     #: cannot change state, so it is not a call edge the search must model --
@@ -558,9 +570,9 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
             # change the callee (except the self-dispatch handled above).
             declared = cast_type
         else:
-            declared = (declared_receiver_type(receiver, contracts[caller], contracts,
-                                               params)
-                        or _local_receiver_type(body, receiver, contracts)
+            declared = (declared_receiver_type(receiver, contracts[caller],
+                                               type_registry, params)
+                        or _local_receiver_type(body, receiver, type_registry)
                         or (receiver if receiver in contracts else ""))
 
         if declared and declared in contracts and _concrete(contracts[declared]):
@@ -617,7 +629,7 @@ def infer_calls(contracts: dict[str, ContractSurface]) -> CallGraph:
                 # A comment is whitespace: ``// ... safety check.`` followed by
                 # ``if (`` on the next line read as the call ``check.if(...)``.
                 text = normalise_safe_erc20_positional(
-                    _strip_comments(text), surface, contracts,
+                    _strip_comments(text), surface, type_registry,
                     params if index == 0 else {})
                 # A helper's body has the helper's parameters, not the entry
                 # function's: binding the wrong type could hide a real call.

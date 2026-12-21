@@ -1,0 +1,31 @@
+"""One rule for rendering a value JSON does not have.
+
+The model carries byte strings on purpose: an unknown callee's ``bytes32``
+return is explored as an empty word and a full one (``_opaque_domain``), which
+is how a ``data.length`` guard is made reachable on both sides. A byte string is
+not a JSON value, so a report that carries one used to crash the exporter
+(``Object of type bytes is not JSON serializable``) *after* the work was done.
+
+A byte string renders as its hex form, because that is what it is; anything else
+renders as its string form, which is the convention the rest of the CLI uses.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+__all__ = ["json_default", "dumps"]
+
+
+def json_default(value: Any) -> Any:
+    """A JSON fallback: bytes as ``0x``-prefixed hex, everything else as ``str``."""
+    if isinstance(value, (bytes, bytearray)):
+        return "0x" + bytes(value).hex()
+    return str(value)
+
+
+def dumps(value: Any, **kwargs: Any) -> str:
+    """``json.dumps`` that can render a model value (see :func:`json_default`)."""
+    kwargs.setdefault("default", json_default)
+    return json.dumps(value, **kwargs)
