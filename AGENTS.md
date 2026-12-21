@@ -1314,7 +1314,13 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `#[pallet::call(weight(<T as Config>::WeightInfo))]`: matching only the bare
   form reported `pallet-assets` (34 dispatchables) as having none. Rules judge
   only dispatchables, because a `pub fn` no dispatchable calls is not reachable by
-  an unprivileged account. Acceptance bar: `tests/test_ingest_rust.py`.
+  an unprivileged account. An engagement that names program ids gets a mechanical
+  scope: `ingest --language rust --program-id ID` keeps only the crates whose
+  `declare_id!` is a named id and **names every excluded crate with its own id**,
+  because a narrowed surface must never read as a clean one (a crate with no
+  `declare_id!` is kept -- it cannot be attributed to an out-of-scope program).
+  Acceptance bars: `tests/test_ingest_rust.py`,
+  `tests/test_ingest_rust_program_scope.py`.
 - **`blackheart interrogate` questions the code instead of suspecting it.** It
   derives the claims the source makes (authorization, loop termination, write
   ordering, supply conservation, one-shot initialization, no-panic, bounded work,
