@@ -8162,6 +8162,18 @@ def cmd_export_verify(args: argparse.Namespace) -> int:
     return 0 if res.outcome == PASS else (1 if res.outcome in (FAIL, NO_EVIDENCE) else 2)
 
 
+def cmd_oob_allocate(args: argparse.Namespace) -> int:
+    """Allocate a task-scoped OOB callback token and print its URL."""
+    from .oob import OobStore
+
+    secret = bytes.fromhex(args.secret) if args.secret else None
+    store = OobStore(args.base, secret=secret)
+    probe = store.allocate(args.task, args.label)
+    print(json.dumps({"token": probe.token, "callback_url": probe.callback_url,
+                      "task": probe.task_id, "label": probe.label}, indent=2))
+    return 0
+
+
 def cmd_forge(args: argparse.Namespace) -> int:
     """Compose the frontier security-model strengths locally.
 
@@ -13584,6 +13596,15 @@ def build_parser() -> argparse.ArgumentParser:
     exv.add_argument("--sha256", default="", help="independently supplied archive SHA-256 (optional sha256: prefix)")
     exv.add_argument("--json", action="store_true")
     exv.set_defaults(func=cmd_export_verify)
+
+    oob = sub.add_parser("oob", help="task-scoped out-of-band callback tokens (blind SSRF/XSS)")
+    oobs = oob.add_subparsers(dest="oob_command")
+    oa = oobs.add_parser("allocate", help="allocate a callback token bound to one task")
+    oa.add_argument("--task", required=True)
+    oa.add_argument("--label", default="probe")
+    oa.add_argument("--base", required=True, help="public callback base URL, e.g. https://oob.example")
+    oa.add_argument("--secret", default="", help="hex HMAC secret (shared with the listener); default random")
+    oa.set_defaults(func=cmd_oob_allocate)
 
     fg = sub.add_parser(
         "forge",

@@ -2832,6 +2832,13 @@ stdlib-only module with its own acceptance bar; none adds a search engine.
   `evidence/exportverify`. Acceptance bar: `tests/test_exportverify.py`; see
   `docs/EXPORT.md`.
 
+- **`blackheart oob`** (`blackheart/oob.py`) — a task-scoped, HMAC-bound
+  out-of-band callback allocator for blind SSRF/XSS: a token bound to one task
+  proves the target reached it and cannot be read across tasks. The listener is
+  opt-in (no port unless started), bounded (1024 probes, 128/task, 256
+  interactions), and discards the callback body. Ported from ARTEX's `oob`.
+  Acceptance bar: `tests/test_oob.py`; see `docs/OOB.md`.
+
 Copying is not attestation: each module keeps its own limits (the retester runs
 the operator's command, the graph asserts no vulnerability, the governor paces
 only the requests routed through it).
