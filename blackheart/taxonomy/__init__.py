@@ -348,11 +348,10 @@ _TABLE: tuple[BugClass, ...] = (
        "jump an earlier request is not represented",
        "add a FIFO withdrawal queue to the LST model and derive `lst:queue-order` "
        "(a claim pays only the head, once)"),
-    _g("defi.uniswap-v4-hook", "D", "Uniswap v4 hook (malicious / ordering / drain)",
-       "a hook is a callback the pool invokes; the venue is not modelled, so "
-       "beforeSwap/afterSwap ordering and a malicious hook are not searched",
-       "add a v4 singleton venue to manipulation.sandbox (hook order, lock/unlock) "
-       "with a priced drain scenario and its guarded twin"),
+    _l("defi.uniswap-v4-hook", "D", "Uniswap v4 hook (malicious / ordering / drain)",
+       "primitive:univ4-hook-drain",
+       "priced in the market sandbox as the `univ4` venue (an untrusted hook drains "
+       "the singleton); source detection of a hook's trust is not automatic"),
     _l("defi.intent-solver", "D", "Intent / solver (bad execution / replay)",
        "primitive:order-dependence",
        note="the manipulation catalog names the primitive; no executable pair yet"),
@@ -459,19 +458,19 @@ _TABLE: tuple[BugClass, ...] = (
        "untrusted-framing boundary is defensive, not an attack model",
        "add an agent-surface model: an on-chain instruction the agent reads that "
        "changes its action; derive `agent:instruction-integrity`"),
-    _g("ai.agent-oracle-lie", "H", "AI agent: agent oracle lies",
-       "no model of an AI oracle and its consumer exists",
-       "model an AI oracle whose answer is trusted with no validation and derive "
-       "`ai-oracle:answer-bounded`"),
+    _m("ai.agent-oracle-lie", "H", "AI agent: agent oracle lies",
+       "ai-oracle-unbounded", "oracle-manipulation",
+       "a consumer that adopts any answer breaks `ai-oracle:answer-bounded`; the "
+       "off-chain model, its prompt and its data are out of scope"),
     _g("ai.agent-signs-malicious", "H", "AI agent: agent signs a malicious tx",
        "the wallet's display-vs-effect gap is not modelled (see "
        "web.read-what-you-sign)",
        "add a read-what-you-sign check: the effect a transaction has differs from "
        "what the UI shows"),
-    _g("ai.oracle-unvalidated", "H", "AI oracle: fake price, no validation",
-       "no AI-oracle model exists",
-       "model an AI oracle and derive `ai-oracle:answer-bounded` (a price outside "
-       "a sanity band is rejected)"),
+    _m("ai.oracle-unvalidated", "H", "AI oracle: fake price, no validation",
+       "ai-oracle-unbounded", "oracle-manipulation",
+       "an answer outside the sanity band is adopted on the vulnerable model and "
+       "refused on the guarded one (the answer is modelled as an input)"),
     _l("intent.malleability", "H", "Intent malleability", "primitive:order-dependence"),
     _l("intent.solver-frontrun", "H", "Solver front-running", "primitive:frontrun"),
     _m("intent.expiry-bypass", "H", "Intent expiry bypass", "timing-expiry",
@@ -510,14 +509,14 @@ _TABLE: tuple[BugClass, ...] = (
        "no cross-chain account model exists",
        "model a cross-chain account and derive `chain:account-bound` (an action "
        "on chain B is bound to the account and chain the intent named)"),
-    _g("v4.singleton-state", "H", "Uniswap v4 singleton: pool state confusion",
-       "the v4 singleton venue is not modelled",
-       "add a v4 singleton venue to manipulation.sandbox and derive "
-       "`v4:pool-isolated`"),
-    _g("v4.lock-unlock", "H", "Uniswap v4: lock / unlock bypass",
-       "the v4 lock/unlock lifecycle is not modelled",
-       "add `v4:balanced-at-unlock` to the v4 venue (every currency is settled "
-       "before unlock)"),
+    _m("v4.singleton-state", "H", "Uniswap v4 singleton: pool state confusion",
+       "v4-pool-confusion", "state-inconsistency",
+       "state keyed by the currency instead of the pool id breaks `v4:pool-isolated`; "
+       "the guarded twin keys by pool"),
+    _m("v4.lock-unlock", "H", "Uniswap v4: lock / unlock bypass",
+       "v4-unlock-imbalance", "accounting-manipulation",
+       "an unlock that releases the lock with a delta outstanding breaks "
+       "`v4:balanced-at-unlock`; the guarded twin refuses until every delta is zero"),
     _g("solana.blinks-phishing", "H", "Solana Blinks / Actions: phishing action",
        "a Blink is a web action a wallet renders; the dApp display-vs-effect gap "
        "is not modelled",

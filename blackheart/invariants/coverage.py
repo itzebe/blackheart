@@ -78,11 +78,12 @@ CATEGORY_KIND: dict[str, str] = {
 #: mapping is never replaced, so no existing claim is weakened.
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
-                            "tick-range-manipulation", "mechanism-feedback"),
+                            "tick-range-manipulation", "mechanism-feedback",
+                            "ai-oracle"),
     "accounting-manipulation": ("stake-rate-gap", "liability-drain",
                                 "fabricated-collateral", "ledger-desync",
                                 "valuation-inconsistency", "mechanism-feedback",
-                                "wrap", "cast"),
+                                "wrap", "cast", "v4-lock"),
     "unbacked-debt": ("native-yield-mint", "bridge-remote-credit",
                       "fabricated-collateral", "valuation-inconsistency"),
     "asset-theft": ("native-yield-mint", "bridge-remote-credit",
@@ -95,7 +96,7 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "auth-bypass": ("eip7702-delegation-drain", "pq-legacy-claim"),
     "access-control": ("eip7702-delegation-drain", "session-key"),
     "callback-reentrancy": ("transient-guard-reentry",),
-    "state-inconsistency": ("transient-guard-reentry",),
+    "state-inconsistency": ("transient-guard-reentry", "v4-pool"),
     # 2026: a reward paid on gross volume with no cost (Drift, "artificial trading").
     "reward-manipulation": ("wash-trade-reward",),
     # Numerics-defined defects: the property is about the arithmetic, not the

@@ -1503,6 +1503,40 @@ DIFFERENTIAL_PAIRS.extend([
      "absorb the shortfall (the unsocialised-slashing shape)"),
 ])
 
+# Uniswap v4 and AI-oracle classes: a lock released while a delta is unsettled, a
+# singleton keyed by currency so one pool debits another, and a consumer that
+# adopts any answer from an off-chain model with no sanity band.
+from .v4_ai_targets import (  # noqa: E402 -- after TargetSpec
+    AiOracleUnbounded,
+    GuardedAiOracle,
+    GuardedV4Pool,
+    GuardedV4Unlock,
+    V4PoolConfusion,
+    V4UnlockImbalance,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("v4-unlock-imbalance", "v4-lock", V4UnlockImbalance),
+    TargetSpec("v4-unlock-imbalance-guarded", "v4-lock", GuardedV4Unlock,
+               guarded=True),
+    TargetSpec("v4-pool-confusion", "v4-pool", V4PoolConfusion),
+    TargetSpec("v4-pool-confusion-guarded", "v4-pool", GuardedV4Pool, guarded=True),
+    TargetSpec("ai-oracle-unbounded", "ai-oracle", AiOracleUnbounded),
+    TargetSpec("ai-oracle-unbounded-guarded", "ai-oracle", GuardedAiOracle,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("v4-unlock-imbalance", "v4-unlock-imbalance-guarded",
+     "the singleton releases its lock while a caller still owes a delta, so the "
+     "caller keeps tokens it never settled (the v4 lock/unlock bypass)"),
+    ("v4-pool-confusion", "v4-pool-confusion-guarded",
+     "pool state is keyed by the currency instead of the pool id, so a swap in one "
+     "pool debits another pool's backing (the v4 singleton state-confusion shape)"),
+    ("ai-oracle-unbounded", "ai-oracle-unbounded-guarded",
+     "a consumer adopts any answer an off-chain model returns, so a fabricated "
+     "price outside the sanity band is used as a real one (the AI-oracle shape)"),
+])
+
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
 
 

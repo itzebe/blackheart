@@ -1301,7 +1301,10 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   (`blackheart/invariants/defi_extra_targets.py`: wrapped-native backing, Merkle
   claim, spending limit, L2 finality), two high-payout pairs
   (`blackheart/invariants/cast_rate_targets.py`: a narrowing cast in a withdrawal
-  limit, an LST redeemed at a cached rate after a loss), seven Solana rules
+  limit, an LST redeemed at a cached rate after a loss), three more
+  (`blackheart/invariants/v4_ai_targets.py`: a v4 lock released with a delta
+  outstanding, v4 pool isolation, an AI-oracle answer with no sanity band), seven
+  Solana rules
   (`ingest/rust_flags.py`), a `sol-default-visibility` scan rule, and two priced
   venues (`manipulation/sandbox.py`: `univ4`, `intent`). Each new pair breaks
   under the adaptive certifier and holds under the bounded-exhaustive one; the
@@ -1310,6 +1313,7 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `tests/test_taxonomy.py`, `tests/test_family_targets.py`,
   `tests/test_privacy_targets.py`, `tests/test_defi_extra_targets.py`,
   `tests/test_cast_rate_targets.py`,
+  `tests/test_v4_ai_targets.py`,
   `tests/test_solana_depth.py`, `tests/test_venue_extra.py`,
   `tests/test_mutation_sweep.py`, `tests/test_metamorphic_economic.py`.
 
@@ -2131,7 +2135,7 @@ close. Register: `docs/ROAD_TO_9.md`.
 ## Research-depth additions (keep these wired, not decorative)
 
 - **Manipulation ideation** (`blackheart/manipulation/`, `blackheart manipulation`) — the
-  "how can this be made to release value" layer. A 39-primitive catalog across
+  "how can this be made to release value" layer. A 41-primitive catalog across
   fund-release / accounting / authorization / market / state-machine families, each
   with a mechanism, impact, outcome, levers, preconditions, distinctive signals, a
   probe, the evidence to capture, the honest limit and references. The matcher

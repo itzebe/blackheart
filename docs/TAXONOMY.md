@@ -50,7 +50,7 @@ The ledger is the workflow, not a snapshot:
    `invariants/registry.py` and mapped to an objective category, so the
    certifier can break it.
 
-This round moved 23 rows up that ladder and closed five structural families:
+This round moved 28 rows up that ladder and closed five structural families:
 
 - **Solana depth** — seven new Anchor rules (`anchor-close-unbound`,
   `anchor-mint-unbound`, `anchor-sysvar-unchecked`, `anchor-init-if-needed`,
@@ -81,6 +81,14 @@ This round moved 23 rows up that ladder and closed five structural families:
   (`lst:exchange-rate`). Splitting each broad row also *opened* two narrower,
   honest gaps — cast inference in the synthesiser, and the LST withdrawal queue —
   which is the ledger working: a covered shape never hides the rest of its row.
+- **Three more pairs** (`blackheart/invariants/v4_ai_targets.py`) — a v4 lock
+  released with a delta outstanding (`v4:balanced-at-unlock`), a singleton keyed
+  by currency so one pool debits another (`v4:pool-isolated`), and a consumer
+  that adopts any answer from an off-chain model (`ai-oracle:answer-bounded`).
+  The v4 hook row moved to `LEAD` through two new catalog primitives
+  (`univ4-hook-drain`, `intent-underfill`) rather than being called modelled:
+  the venue prices the drain; source detection of a hook's trust is not
+  automatic.
 
 Every new pair breaks under the adaptive certifier on the vulnerable side and
 holds under the **bounded-exhaustive** certifier on the guarded side
