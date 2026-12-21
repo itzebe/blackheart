@@ -91,7 +91,8 @@ class PatchResult:
 
 #: The invariant families a control can be derived from. ``authorization``
 #: gets a guard, ``solvency``/``ether:solvency`` get the missing debit.
-PATCHABLE = ("authorization:", "solvency:", "unique-binding:")
+PATCHABLE = ("authorization:", "solvency:", "unique-binding:",
+             "role-authorization:")
 
 
 def witness_from_certificate(certificate: Any) -> tuple[list[AttackStep], str]:
@@ -111,6 +112,43 @@ def witness_from_certificate(certificate: Any) -> tuple[list[AttackStep], str]:
     return [], ""
 
 
+def synthesise_role_patch(target: Any, steps: list[AttackStep],
+                          invariant: str) -> Optional[Patch]:
+    """The guard an unguarded role grant is missing: the caller must hold the role.
+
+    AccessControl's own rule is that the caller holds the role's *admin* role,
+    and that mapping is a second table this witness does not show. The narrowest
+    check the shape supports is "you may only grant a role you hold": it refuses
+    the self-grant the witness performs, and a holder can still grant.
+    """
+    table = invariant.split("role-authorization:", 1)[1]
+    for step in reversed(steps):
+        try:
+            model = target.op_model(step.action)
+        except KeyError:
+            continue
+        for effect in model.effects:
+            if (effect.target != table or effect.kind != "assign"
+                    or effect.local or effect.index is None
+                    or effect.index2 is None):
+                continue
+            if effect.index[0] != "id" or effect.index[1] not in model.params:
+                # A role computed inside the body cannot be read in a guard at
+                # the top of it, the same way a local key cannot.
+                continue
+            role = effect.index[1]
+            guard = ("index", ("index", ("id", table), effect.index), ("sender",))
+            return Patch(
+                strategy="role-guard", invariant=invariant,
+                operation=step.action,
+                condition=f"{table}[{role}][msg.sender]",
+                guard=guard, slot=table, key=role,
+                detail=(f"{step.actor} adds a member to {table} with no role "
+                        f"check; the patch requires the caller to hold the role "
+                        f"it is granting"))
+    return None
+
+
 def synthesise_patch(target: Any, steps: list[AttackStep],
                      invariant: str) -> Optional[Patch]:
     """The control the witness shows was missing, or ``None`` when none applies."""
@@ -118,6 +156,8 @@ def synthesise_patch(target: Any, steps: list[AttackStep],
         return None
     if "solvency:" in invariant:
         return synthesise_debit_patch(target, steps, invariant)
+    if "role-authorization:" in invariant:
+        return synthesise_role_patch(target, steps, invariant)
     if "unique-binding:" in invariant:
         return synthesise_binding_patch(target, steps, invariant)
     if "authorization:" not in invariant:
@@ -333,6 +373,53 @@ def _op_name(action: str) -> str:
     return action.rpartition(".")[2] or action
 
 
+def _role_is_the_missing_check(target: Any, patch: Patch,
+                                steps: list[AttackStep],
+                                offending: AttackStep) -> Optional[str]:
+    """The guard must refuse the witness actor and still admit a holder.
+
+    Three facts, read through the executor: the patched operation is refused for
+    the actor on the state the witness reached, it still completes once that
+    actor *holds* the role (so the guard is a control, not a blanket refusal),
+    and the role comes from the witness's own parameter rather than a guess. A
+    composed target's guard reads the sub-target's state, so the probe runs
+    there rather than on the flat composition.
+    """
+    contract = patch.operation.rpartition(".")[0]
+    sub = getattr(target, "targets", {}).get(contract) if contract else None
+    scope = sub if sub is not None else target
+    op = _op_name(patch.operation)
+    at = scope.reset()
+    for step in steps:
+        if step is offending:
+            break
+        scope.step(at, _op_name(step.action), step.actor, dict(step.params))
+    try:
+        patched = scope.with_guard(op, patch.guard, f"require({patch.condition})")
+    except KeyError:
+        return f"operation {op!r} is not modelled"
+    params = dict(offending.params)
+    if patched.step(copy.deepcopy(at), op, offending.actor, params):
+        return ("the guard admits the witness actor on the state the witness "
+                "reached, so it is not the missing check")
+    role = params.get(patch.key)
+    if role is None:
+        return (f"the witness names no {patch.key} parameter, so the guard "
+                "cannot be evaluated for a holder")
+    granted = copy.deepcopy(at)
+    table = granted.setdefault(patch.slot, {})
+    if not isinstance(table, dict):
+        return f"{patch.slot} is not a role table on the witness's state"
+    holders = table.setdefault(role, {})
+    if not isinstance(holders, dict):
+        return f"{patch.slot}[{role!r}] is not a role table"
+    holders[offending.actor] = 1
+    if not patched.step(granted, op, offending.actor, dict(params)):
+        return ("the patched operation still refuses the caller once it holds "
+                "the role, so the guard is a blanket refusal")
+    return ""
+
+
 def _binding_is_the_missing_check(target: Any, patch: Patch,
                                   steps: list[AttackStep]) -> Optional[str]:
     """Why the binding guard is not the missing check, or ``None``.
@@ -454,7 +541,12 @@ def prove_patch(
     if offending is None:
         return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
                            reason="the witness does not use the patched operation")
-    if patch.strategy == "binding-guard":
+    if patch.strategy == "role-guard":
+        complaint = _role_is_the_missing_check(target, patch, steps, offending)
+        if complaint:
+            return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
+                               reason=complaint)
+    elif patch.strategy == "binding-guard":
         complaint = _binding_is_the_missing_check(target, patch, steps)
         if complaint:
             return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
