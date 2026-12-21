@@ -368,19 +368,20 @@ def render_go_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
     if flags:
         lines.append("## Candidate leads")
         lines.append("")
-        lines.append("| severity | rule | category | function | location | evidence |")
-        lines.append("|---|---|---|---|---|---|")
+        lines.append("| severity | reachability | rule | category | function | location | evidence |")
+        lines.append("|---|---|---|---|---|---|---|")
         for flag in flags:
             evidence = flag.evidence.replace("|", "\\|")
             lines.append(
-                f"| {flag.severity_hint} | `{flag.rule}` | {flag.category} | "
+                f"| {flag.severity_hint} | {flag.reachability or '—'} | `{flag.rule}` | {flag.category} | "
                 f"`{flag.contract}.{flag.function}` | {flag.path}:{flag.line} | `{evidence}` |"
             )
         lines.append("")
         lines.append("### The question each lead asks")
         lines.append("")
         for flag in flags:
-            lines.append(f"- **{flag.rule}** ({flag.path}:{flag.line}) — {flag.question}")
+            reach = f"[{flag.reachability}] " if flag.reachability else ""
+            lines.append(f"- **{flag.rule}** {reach}({flag.path}:{flag.line}) — {flag.question}")
         lines.append("")
 
     if report.errors:

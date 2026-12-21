@@ -25,6 +25,7 @@ from .golang_calls import (
     STATE_WRITE_PATTERN,
     GoCallGraph,
 )
+from .golang_reach import REACHABILITY_RANK, GoReachIndex
 
 
 @dataclass(frozen=True)
@@ -355,17 +356,27 @@ if _UNKNOWN:  # pragma: no cover - import-time contract violation
 
 
 def evaluate_go(report: GoSurfaceReport) -> tuple[CandidateFlag, ...]:
-    """Run every rule over every reachable Go function, most severe first."""
+    """Run every rule over every reachable Go function, most severe first.
+
+    Each flag carries a ``reachability`` triage label (``REMOTE`` /
+    ``CLIENT_SDK`` / ``DB_INTERNAL`` / ``BOUNDED`` / ``NO_ENTRY``): the identical
+    unbounded-deserialize shape is a remote DoS only on the ``REMOTE`` path, and a
+    remote lead outranks an otherwise-equal local one.
+    """
     flags: list[CandidateFlag] = []
     graph = GoCallGraph(report)
+    reach = GoReachIndex(report)
     for func in report.functions:
         if func.stub or func.path.endswith(".pb.go"):
             continue
+        reachability = ""
         for rule in GO_RULES:
             evidence = (rule.test(func, graph) if rule.needs_graph
                         else rule.test(func))
             if evidence is None:
                 continue
+            if not reachability:
+                reachability = reach.classify(func)
             flags.append(CandidateFlag(
                 rule=rule.name,
                 category=rule.category,
@@ -377,8 +388,15 @@ def evaluate_go(report: GoSurfaceReport) -> tuple[CandidateFlag, ...]:
                 evidence=evidence,
                 rationale=rule.rationale,
                 question=rule.question,
+                reachability=reachability,
             ))
     order = {"high": 0, "medium": 1, "low": 2, "info": 3}
-    flags.sort(key=lambda f: (order.get(f.severity_hint, 9), f.path, f.line, f.rule))
+    flags.sort(key=lambda f: (
+        order.get(f.severity_hint, 9),
+        REACHABILITY_RANK.get(f.reachability, 1),
+        f.path,
+        f.line,
+        f.rule,
+    ))
     return tuple(flags)
 
