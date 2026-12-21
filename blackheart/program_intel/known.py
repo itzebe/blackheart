@@ -282,15 +282,15 @@ def _lcs_run(a: tuple[str, ...], b: tuple[str, ...]) -> tuple[str, ...]:
     """The longest common *contiguous* run of tokens, as the run itself."""
     if not a or not b:
         return ()
-    best, best_end, best_len = 0, 0, 0
+    best_end, best_len = 0, 0
     previous = [0] * (len(b) + 1)
-    for i, token in enumerate(a):
+    for token in a:
         current = [0] * (len(b) + 1)
         for j, other in enumerate(b, 1):
             if token == other:
                 current[j] = previous[j - 1] + 1
                 if current[j] > best_len:
-                    best, best_end, best_len = i + 1, j, current[j]
+                    best_end, best_len = j, current[j]
         previous = current
     if not best_len:
         return ()
