@@ -81,7 +81,100 @@ _KNOWN_CUES = (
     "non-issues", "non issues", "out of scope", "out-of-scope", "excluded",
     "exclusions", "audit findings", "disclosed reports", "known limitations",
     "known limitation",
+    # A program that publishes its register of accepted findings calls it a
+    # "known risks" page. Without these the register itself was never opened and
+    # every entry on it read as novel work.
+    "known risk", "known risks", "known-risk", "known risks and",
 )
+
+#: Heading words that name a *process* rather than a list of issues. "Duplicate
+#: reports" is how a program splits a reward, and "What formal verification
+#: covers" lists proofs; neither is a known issue, and treating them as one put a
+#: reward formula and a theorem list into the exclusion corpus.
+_PROCESS_WORDS = (
+    "report", "submission", "reward", "payment", "compensation", "eligibility",
+    "fee", "process", "how we", "safe harbor", "formal verification",
+)
+#: Words that mark a heading as a history of issues even when it also names a
+#: process ("Previously reported", "Known risks", "Already disclosed").
+_HISTORY_WORDS = ("known", "previously", "prior", "past", "already", "disclosed")
+
+#: A documented-issue register numbers its entries (``V4-18``, ``SA-21``,
+#: ``TOB-7``, ``ND-SQD1-M1``). Every segment after the first must end in a digit,
+#: which keeps a version string, a date and a word that merely contains a hyphen
+#: out.
+_ENTRY_ID = r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[A-Z0-9-]*\d"
+#: An id and its title are often glued by the HTML->text reduction
+#: (``V4-18Spending-limit members...``), so an entry starts at the id boundary
+#: rather than at whitespace. The glued form needs two characters of prefix: one
+#: is ambiguous with the last letter of the word before it (``consensus`` +
+#: ``SA-01`` reads as ``...s`` + ``A-01``).
+_ENTRY_GLUED = re.compile(
+    r"[A-Z][A-Z0-9]{1,7}(?:-[A-Z0-9]+)*-[A-Z0-9-]*\d(?=[A-Z])"
+)
+_ENTRY_HEAD = re.compile(rf"^({_ENTRY_ID})(?=[A-Z]|\s|$|[,;])")
+#: An audit register prints the vendor before the id (``Certora H-01``), or an
+#: id with no hyphen at all (``Neodyme MPL2``).
+_ENTRY_TAIL = re.compile(rf"^\S+\s+(?P<id>{_ENTRY_ID}|[A-Z]{{2,4}}\d+)$")
+#: Where one inline cell ends and the next begins.
+_CELL_BOUNDARY = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[.!?])(?=[A-Z])")
+#: A page that lists its known risks as quoted titles glues them into one
+#: paragraph ("...the threshold change"V4-09 / SA-10 ->"The config authority...").
+_QUOTED_ITEM = re.compile(
+    r"(?<=[\u201d\u2019\"'])(?=[\u201c\u2018\"'])|(?<=\u2192)(?=[\u201c\u2018\"'])"
+)
+
+
+def _split_entries(body: str) -> list[str]:
+    """Split a run-on register line at each entry id.
+
+    The id is glued to the end of the previous entry's text and to the start of
+    its own title, so the boundary is found on the id itself. A match moves left
+    over an uppercase run while the longer id is still valid, or ``TOB-7`` is
+    read as ``OB-7``.
+    """
+    starts: list[int] = []
+    for match in _ENTRY_GLUED.finditer(body):
+        start = match.start()
+        while (start > 0 and body[start - 1].isupper()
+               and _ENTRY_GLUED.match(body, start - 1)):
+            start -= 1
+        if not starts or start > starts[-1]:
+            starts.append(start)
+    if not starts:
+        return [body]
+    bounds = starts + [len(body)]
+    return [part for part in
+            (body[a:b] for a, b in zip([0] + starts, bounds)) if part.strip()]
+
+
+#: The severity / status / category cells printed beside an entry. They say what
+#: state an entry is in, not what it is about, so a line that is *only* one of
+#: them is not part of the entry's wording.
+_ENTRY_METADATA = frozenset({
+    "critical", "high", "medium", "low", "info", "informational", "medium/high",
+    "not rated", "not a defect", "recommendation", "undetermined", "open",
+    "accepted", "by design", "fixed", "partly fixed", "open / partly fixed",
+    "misconfiguration", "documented behavior", "documented behaviour",
+    "requires member consensus", "social engineering", "finding", "severity", "fix",
+})
+
+
+def _opens_known_section(title: str) -> bool:
+    """Whether a heading opens a list of documented issues.
+
+    A cue alone is not enough: a heading that also names a process is only a list
+    when it names the history too ("Previously reported" yes, "Duplicate reports"
+    no).
+    """
+    if not any(cue in title for cue in _KNOWN_CUES):
+        return False
+    if any(word in title for word in _PROCESS_WORDS) and not any(
+        word in title for word in _HISTORY_WORDS
+    ):
+        return False
+    return True
+
 
 #: A short class lexicon, used only to tag an issue so a candidate's class can
 #: boost an otherwise borderline match. It never creates an issue by itself.
@@ -122,7 +215,9 @@ _NARROW_CLASSES = frozenset({
 _STATUS_PHRASES = re.compile(
     r"\b(fixed|resolved|patched|closed|remediated|acknowledged|by design|"
     r"won't fix|wont fix|accepted|known limitation|reported(?: in| on)? \d{4}|"
-    r"in v?\d+(?:\.\d+)*)\b",
+    r"in v?\d+(?:\.\d+)*|misconfiguration|documented behaviou?r|"
+    r"requires member consensus|social engineering|not a defect|not rated|"
+    r"recommendation|undetermined|partly fixed|medium/high)\b",
     re.IGNORECASE,
 )
 
@@ -182,8 +277,16 @@ def _lcs(a: tuple[str, ...], b: tuple[str, ...]) -> int:
     return best
 
 
+#: Separates a register entry's headline from the explanation beside it.
+_HEADLINE_SEP = " \u2014 "
+
+
 @lru_cache(maxsize=4096)
 def _match_tokens(text: str) -> tuple[str, ...]:
+    # An issue is identified by its headline. The explanation printed beside a
+    # register entry is context: a candidate that restates the title exactly was
+    # scoring 0.42 because it did not also restate the explanation.
+    text = text.split(_HEADLINE_SEP, 1)[0]
     stripped = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", text)
     stripped = _STATUS_PHRASES.sub(" ", stripped)
     return tokens(stripped)
@@ -387,6 +490,12 @@ def extract_known_issues(
     Conservative by construction: a line is only taken while a heading that
     announces known/already-reported/excluded material is open. A bullet under
     "In scope" is never a known issue, however much it looks like one.
+
+    Two shapes are read. A *list* is bullets or paragraphs under the heading, and
+    every line is an issue. A *register* numbers its entries (``V4-18``,
+    ``SA-21``, ``TOB-7``); in a register only the entries are issues, because the
+    prose around them describes the register ("Spend authority granted outside
+    the proposal process") and would otherwise be excluded as if it were one.
     """
     issues: list[KnownIssue] = []
     seen: set[str] = set()
@@ -397,6 +506,13 @@ def extract_known_issues(
     # the previous heading's level instead closed the section at its second
     # subsection, so every known issue after the first was silently dropped.
     section_level = 0
+
+    # Lines read since the section opened, each tagged with whether it belongs to
+    # a numbered entry. Held until the section closes so a section that turns out
+    # to be a register can drop the lines that are not entries.
+    pending: list[tuple[str, str]] = []
+    entry_ref = ""
+    entry_parts: list[str] = []
 
     def add(raw: str, section: str) -> None:
         line = " ".join(raw.split())
@@ -416,19 +532,59 @@ def extract_known_issues(
         seen.add(issue.key)
         issues.append(issue)
 
+    def flush_entry() -> None:
+        nonlocal entry_ref, entry_parts
+        if entry_ref:
+            body = " ".join(part for part in entry_parts if part).strip()
+            # A register's cells are inline elements, so the reduction glues the
+            # title to its description and the description to the status cells
+            # ("membersA spending", "limits.Not a defect"). The first boundary is
+            # the title/explanation split; every boundary is restored so the
+            # tokens are words and not "membersa" or "limits.not".
+            boundary = _CELL_BOUNDARY.search(body)
+            headline = body[: boundary.start()] if boundary else body
+            rest = _CELL_BOUNDARY.sub(" ", body[boundary.start():]) if boundary else ""
+            text = f"{entry_ref}: {headline}".strip() if headline else entry_ref
+            if rest.strip():
+                text += f"{_HEADLINE_SEP}{rest.strip()}"
+            pending.append((text, "entry"))
+        entry_ref, entry_parts = "", []
+
+    def flush_section() -> None:
+        nonlocal pending
+        if not pending:
+            return
+        # A section is a register, a bullet list or a set of paragraphs -- not a
+        # mixture. Once it numbers its entries, prose around them describes the
+        # register; once it lists bullets, a paragraph is commentary. Keeping the
+        # stronger shape is what stops "Spend authority granted outside the
+        # proposal process" from being excluded as if it were a known issue.
+        for kind in ("entry", "bullet", "para"):
+            if any(line_kind == kind for _, line_kind in pending):
+                for line, line_kind in pending:
+                    if line_kind == kind:
+                        add(line, section_name)
+                break
+        pending = []
+
     for raw in text.splitlines():
         heading = _HEADING.match(raw)
         if heading:
             level = len(heading.group(1))
             title = heading.group(2).strip().lower()
-            if section_open and level <= section_level:
+            flush_entry()
+            opening = _opens_known_section(title)
+            if section_open and (level <= section_level or opening):
+                flush_section()
                 section_open = False
                 section_name = ""
-            if any(cue in title for cue in _KNOWN_CUES):
+            if opening:
                 section_open = True
                 section_name = "known" if kind == "policy" else kind
                 section_level = level
-                inline = re.sub(r"^(known issues?|known bugs?)\s*[:\-]\s*", "", title)
+                inline = re.sub(
+                    r"^(known issues?|known bugs?|known risks?)\s*[:\-]\s*", "", title
+                )
                 if inline and inline != title:
                     for part in re.split(r"[;]", inline):
                         add(part, section_name)
@@ -439,12 +595,17 @@ def extract_known_issues(
         if not stripped:
             continue
 
-        # A plain-text heading, e.g. "Known issues:" on its own line. A bullet is
-        # never a heading, however short it is.
+        # A plain-text heading, e.g. "Known issues:" on its own line. It must
+        # *begin* with the cue: a table cell that happens to contain the word
+        # ("...de-duplicated first.") is not a heading, and treating it as one
+        # opened a section in the middle of a table.
         bullet_match = _BULLET.match(raw)
         plain = stripped.rstrip(":").strip().lower()
-        if (not bullet_match and len(plain.split()) <= 6
-                and any(cue == plain or cue in plain for cue in _KNOWN_CUES)):
+        if (not bullet_match and stripped.endswith(":")
+                and len(plain.split()) <= 6
+                and any(plain.startswith(cue) for cue in _KNOWN_CUES)):
+            flush_entry()
+            flush_section()
             section_open = True
             section_name = "known" if kind == "policy" else kind
             # A plain line carries no level: any structured heading ends it.
@@ -457,10 +618,33 @@ def extract_known_issues(
         body = bullet_match.group(1) if bullet_match else stripped
         # Sub-headings inside the section ("Out of scope:") close it again.
         if not bullet_match and len(body.split()) <= 4 and body.endswith(":"):
+            flush_entry()
+            flush_section()
             section_open = False
             continue
-        add(body, section_name)
 
+        for chunk in _split_entries(body):
+            head = _ENTRY_HEAD.match(chunk)
+            tail = None if head else _ENTRY_TAIL.match(chunk)
+            match = head or tail
+            if match is not None:
+                flush_entry()
+                entry_ref = match.group(1) if head else match.group("id")
+                rest = chunk[match.end():].strip() if head else ""
+                if rest:
+                    entry_parts.append(rest)
+                continue
+            if entry_ref:
+                if chunk.lower().strip(" .:") in _ENTRY_METADATA:
+                    continue
+                entry_parts.append(chunk)
+                continue
+            for part in _QUOTED_ITEM.split(chunk):
+                if part.strip():
+                    pending.append((part, "bullet" if bullet_match else "para"))
+
+    flush_entry()
+    flush_section()
     return issues
 
 
