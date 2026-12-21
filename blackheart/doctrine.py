@@ -702,6 +702,36 @@ FINANCIAL_MODEL_DOCTRINE = (
     "whether the loss is real."
 )
 
+#: The aggregate-ledger divergence class. The same quantity kept twice -- a pool
+#: total beside a per-account ledger -- where one path updates one and not the
+#: other, and nothing reverts. EVAA's Main Pool (December 2026) is the reference
+#: incident; the class is chain-agnostic. Stated once here and rendered in the
+#: doctrine, the prompt block and the ledger-desync skill.
+LEDGER_DESYNC_DOCTRINE = (
+    "The same quantity kept twice is an attack surface. When a protocol records a "
+    "total beside a per-account ledger -- pool debt beside debt[user], total "
+    "deposits beside deposit[user], a module balance beside a delegator balance -- "
+    "the two must agree after every operation, including the ones that fail. Ask of "
+    "every path that moves value: if this aggregate update cannot be applied, does "
+    "the whole operation revert, or does the caller keep its own write and learn "
+    "nothing? A clamp (x > y ? x - y : 0), a skipped branch, a swallowed "
+    "try/catch, an error code returned instead of reverted, or a partial commit is "
+    "an asymmetric rollback, and the ledgers diverge. A rate, a share price or a "
+    "collateral value derived from the aggregate then inherits a false number: a "
+    "denominator driven to zero explodes an interest rate, and the inflated claim "
+    "is accepted as collateral. Read the failure path, not only the happy one, and "
+    "ask what is bounded -- the rate, the utilisation, the denominator."
+)
+
+#: The four questions the class is hunted with, so a mission can ask them by name.
+LEDGER_DESYNC_QUESTIONS: tuple[tuple[str, str], ...] = (
+    ("pair", "which quantity is recorded twice -- an aggregate and a per-account ledger?"),
+    ("atomicity", "does every path update both, or revert the whole operation -- "
+                  "clamp, skip, try/catch, error code and partial commit included?"),
+    ("derivation", "what rate, price, share value or health factor reads the aggregate?"),
+    ("bound", "is that derived value capped, and is its denominator bounded below?"),
+)
+
 #: The two shapes the doctrine names, so a mission can look for them by name.
 FINANCIAL_MODEL_SHAPES: tuple[tuple[str, str], ...] = (
     ("valuation-inconsistency",
@@ -927,6 +957,9 @@ def doctrine_dict() -> dict:
         "forbidden_operations": list(FORBIDDEN_OPERATIONS),
         "language_aware_policy": LANGUAGE_AWARE_POLICY,
         "financial_model_doctrine": FINANCIAL_MODEL_DOCTRINE,
+        "ledger_desync_doctrine": LEDGER_DESYNC_DOCTRINE,
+        "ledger_desync_questions": [
+            {"key": k, "question": q} for k, q in LEDGER_DESYNC_QUESTIONS],
         "financial_model_shapes": [
             {"kind": k, "shape": v} for k, v in FINANCIAL_MODEL_SHAPES],
         "validation_requirements": list(VALIDATION_REQUIREMENTS),
@@ -984,6 +1017,10 @@ def doctrine_prompt_block() -> str:
         "Treat the financial model as part of the attack surface: a protocol that "
         "values one asset two ways, or whose mechanism trades in the pool that "
         "prices it, is exploitable with correct code and no market move. "
+        "Where a total is kept beside a per-account ledger, read the failure path: "
+        "an aggregate update that clamps, skips or is swallowed instead of "
+        "reverting lets the two diverge, and a rate derived from the total then "
+        "explodes. "
         f"Non-negotiable: {rules}."
     )
 
@@ -1127,6 +1164,20 @@ def doctrine_document() -> str:
     lines.append("")
     for r in COMPLETION_ACCEPTANCE:
         lines.append(f"- {r}")
+    lines.append("")
+    lines.append("## The same quantity kept twice")
+    lines.append("")
+    lines.append(LEDGER_DESYNC_DOCTRINE)
+    lines.append("")
+    for key, question in LEDGER_DESYNC_QUESTIONS:
+        lines.append(f"- **{key}** -- {question}")
+    lines.append("")
+    lines.append("`blackheart incidents show evaa-2026-ledger-desync` names the "
+                 "reference incident; the executable pair is "
+                 "`ledger-desync` / `ledger-desync-guarded` in "
+                 "`blackheart/invariants/accounting_targets.py`, and "
+                 "`sol-silent-aggregate-update` / `sol-uncapped-utilisation-rate` "
+                 "find the shape in source. The skill is `skills/ledger-desync/`.")
     lines.append("")
     lines.append("## The financial model is part of the attack surface")
     lines.append("")

@@ -198,6 +198,7 @@ from .collateral_targets import (
     GuardedVoteZeroWeight,
     VoteZeroWeight,
 )
+from .accounting_targets import GuardedLedgerDesync, LedgerDesync
 from .compose_targets import (
     DelegateStorageOverwrite,
     GuardedDelegateStorageOverwrite,
@@ -576,6 +577,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("outcome-losing-side-payout", "outcome", LosingSidePayout),
     TargetSpec("outcome-losing-side-payout-guarded", "outcome",
                GuardedLosingSidePayout, guarded=True),
+    TargetSpec("ledger-desync", "ledger-desync", LedgerDesync),
+    TargetSpec("ledger-desync-guarded", "ledger-desync", GuardedLedgerDesync, guarded=True),
     TargetSpec("cross-chain-replay", "cross-chain", CrossDomainBridge),
     TargetSpec("cross-chain-guarded", "cross-chain", GuardedCrossDomainBridge, guarded=True),
     TargetSpec("cross-chain-signature-replay", "cross-chain", CrossChainSignatureReplay),
@@ -1222,6 +1225,12 @@ TARGET_SPECS.extend([
 ])
 
 DIFFERENTIAL_PAIRS.extend([
+    ("ledger-desync", "ledger-desync-guarded",
+     "a failed deposit is rolled back on the sub-account but not on the pool, a "
+     "rejected aggregate update is swallowed instead of reverting, and repeated "
+     "withdrawals collapse the recorded total while the uncapped utilisation rate "
+     "explodes, so the inflated claim is accepted as collateral (EVAA Main Pool, "
+     "December 2026)"),
     ("valuation-inconsistency", "valuation-inconsistency-guarded",
      "the pool credits a claim at the valuation it books the asset and pays it out "
      "at a different one, so a round trip returns more of the asset than it brought "

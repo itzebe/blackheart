@@ -1476,9 +1476,18 @@ def cmd_differential(args: argparse.Namespace) -> int:
 
     cfg = FuzzConfig(runs=args.runs, steps_per_run=args.steps, seed=args.seed)
     depth = max(0, int(getattr(args, "depth", 4)))
+    pairs = list(DIFFERENTIAL_PAIRS)
+    target = getattr(args, "target", None)
+    if target:
+        pairs = [p for p in pairs if p[0] == target]
+        if not pairs:
+            known = ", ".join(p[0] for p in DIFFERENTIAL_PAIRS[:8])
+            print(f"differential: no vulnerable target named {target!r} "
+                  f"(examples: {known}, ...)")
+            return 2
     results = []
     ok = True
-    for vuln, guard, hypothesis in DIFFERENTIAL_PAIRS:
+    for vuln, guard, hypothesis in pairs:
         vr = StatefulFuzzer(make_target(vuln), cfg).run()
         gr = StatefulFuzzer(make_target(guard), cfg).run()
         v_reach = [f for f in vr.failures if f.reachable_by_attacker]
@@ -15282,6 +15291,11 @@ def build_parser() -> argparse.ArgumentParser:
              "bounded-exhaustive certifier at this depth (0 disables the escalation)",
     )
     df.add_argument("--out")
+    df.add_argument(
+        "--target",
+        help="run only the pair whose vulnerable model has this registry name "
+             "(the name `blackheart incidents show` prints)",
+    )
     df.set_defaults(func=cmd_differential)
 
     from .adversary import PROFILES as _ADVERSARY_PROFILES

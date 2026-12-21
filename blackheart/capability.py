@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .invariants.registry import differential_pairs
+
 STATUSES = ("yes", "partial", "no")
 
 
@@ -169,8 +171,9 @@ CAPABILITIES: tuple[Capability, ...] = (
         "a lead is a transfer-shaped dominance of one actor's value vector, not a "
         "difference.",
         "`blackheart metamorphic`; tests/test_metamorphic.py",
-        "Measured 3 of 170 registry pairs (rounding-precision, threshold-signing, "
-        "valuation-inconsistency) with 0 of 170 guarded twins firing -- high "
+        f"Measured 3 of {len(differential_pairs())} registry pairs "
+        "(rounding-precision, threshold-signing, valuation-inconsistency) with "
+        f"0 of {len(differential_pairs())} guarded twins firing -- high "
         "precision, low recall, because the corpus was built for the invariant "
         "engine's classes. A lead is never a finding and NO_DIVERGENCE is never a "
         "proof of equivalence.",
