@@ -69,11 +69,44 @@ every entry point and cannot state what should hold about the market. That is a
 derivation gap, not a parsing gap, and the command names it instead of reporting
 a clean tree.
 
+## Naming the class a surface *is*
+
+"Derived nothing" and "not a state-invariant class" are different answers, and
+the first implies the model is weak while the second does not. For a contract
+that derives no property, the funnel asks the manipulation classifier what the
+surface *is* and prints it:
+
+```
+VulnerableLendingMarket: 2 operation(s) modelled, no property derived from the
+  surface (class: lending -- the manipulation layer prices this, not a state
+  invariant)
+SpotOracle: 2 operation(s) modelled, no property derived from the surface
+  (no venue class matched (SpotOracle))
+```
+
+The decisive fact for the lending pair: `harnesses/adversarial`'s
+`VulnerableLendingMarket` and `SafeLendingMarket` have **byte-identical code**
+after renaming — they differ only in the oracle the deployment wires in. No
+state invariant over that source can discriminate them, so the class belongs to
+`manipulation model`, which classifies both as `lending` /
+`lending:spot-oracle-pump` and (on a tree with one oracle) prices the attack
+against its control.
+
+A class is **not** a property: the row keeps `status: NO_PROPERTY`, the verdict
+stays fail-closed, and a tree whose every target is a lending market still exits
+2. An ambiguity the classifier cannot resolve (`ambiguous oracle contracts
+(SpotOracle, TwapOracle)`) is printed as its own reason rather than turned into a
+class.
+
 ## Honest limits
 
 * A derived property is not a finding. It is the *precondition* for one; the
   witness, the control, the binding and the gate still decide.
 * A contract with no property is not safe and not broken — it is unmeasured.
+* The class named beside a propertyless contract is what the surface *is*, read
+  by `manipulation.model.classify`; it is not a hypothesis and never a verdict.
+  `no venue class matched` is the classifier having nothing to say, not the
+  absence of a defect.
 * The family histogram is display grouping, not a taxonomy: an id the grouping
   rule does not recognise is printed whole rather than guessed at.
 * Point it at a project root. A vendored directory (`vendor/`, `lib/`,
@@ -88,4 +121,6 @@ a clean tree.
 tree that derives something is not; the composition supplies the property a
 lone contract cannot; a truncated profile fails closed; an interface is counted
 but is not a target; `--deep` attaches the pipeline's verdict without upgrading
-it.
+it; a propertyless surface names the class that prices it (or the classifier's
+own reason), the class never becomes a property, and the lending twins' sources
+are pinned as identical so the classification's premise cannot drift.

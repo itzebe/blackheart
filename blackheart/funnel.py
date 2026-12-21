@@ -74,6 +74,11 @@ class ContractRow:
     composed: tuple[str, ...] = ()
     complete: bool = False
     reason: str = ""
+    #: The venue class the manipulation layer reads from this surface, filled
+    #: only for a row that derived no property. ``""`` means the classifier had
+    #: nothing to say; ``class_note`` then carries its reason.
+    venue: str = ""
+    class_note: str = ""
 
     @property
     def properties(self) -> tuple[str, ...]:
@@ -111,6 +116,8 @@ class ContractRow:
             "complete": self.complete,
             "status": self.status,
             "reason": self.reason,
+            "venue": self.venue,
+            "class_note": self.class_note,
         }
 
 
@@ -196,7 +203,9 @@ class FunnelReport:
             for row in sorted(self.rows, key=lambda r: (r.status == "PROPERTY",
                                                         -len(r.properties), r.name)):
                 ops = f"{row.modelled}/{row.entry_points}"
-                fam = ", ".join(row.families()) or row.reason or "-"
+                fam = (", ".join(row.families()) or row.reason
+                       or (f"class: {row.venue}" if row.venue else "")
+                       or row.class_note or "-")
                 lines.append(f"{row.name[:34]:34} {row.kind[:10]:10} {ops:>7} "
                              f"{len(row.properties):>5}  {row.status:13} {fam}")
         fams = self.families()
@@ -212,6 +221,11 @@ class FunnelReport:
                 detail = (row.reason or
                           f"{row.modelled} operation(s) modelled, no property "
                           "derived from the surface")
+                if row.venue:
+                    detail += (f" (class: {row.venue} -- the manipulation layer "
+                               "prices this, not a state invariant)")
+                elif row.class_note:
+                    detail += f" ({row.class_note})"
                 lines.append(f"  {row.name}: {detail}")
         if self.deep:
             lines.append("")
@@ -286,6 +300,27 @@ def _composed_properties(contracts: dict) -> tuple[dict[str, tuple[str, ...]], s
     return {k: tuple(v) for k, v in by_contract.items()}, ""
 
 
+def _venue_class(surface) -> tuple[str, str]:
+    """What class the surface *is*, when no state property was derived.
+
+    A contract the model reads and derives nothing for is not necessarily a
+    weak model: a lending market's defect is a *price* the attacker moves, which
+    no state invariant expresses (the vulnerable and guarded twins of
+    ``harnesses/adversarial`` have byte-identical code and differ only in the
+    oracle the deployment wires in). Naming the class is what separates "the
+    model cannot read this" from "this is not a state-invariant class".
+    """
+    from .manipulation.model import UNKNOWN, classify
+
+    try:
+        venue, _surface, reason = classify((surface,), surface.name)
+    except Exception as exc:  # noqa: BLE001 - a classifier fault is a note, not a crash
+        return "", f"the manipulation classifier raised {type(exc).__name__}"
+    if venue == UNKNOWN:
+        return "", reason
+    return venue, ""
+
+
 def run_funnel(source: str, *, contract: str = "", max_contracts: int = 0,
                deep: bool = False, compose: bool = True) -> FunnelReport:
     """Measure a tree: what the model read, and what it derived.
@@ -328,10 +363,13 @@ def run_funnel(source: str, *, contract: str = "", max_contracts: int = 0,
             continue
         single, modelled, unmodelled, complete, reason = _single_properties(
             surface, registry)
+        venue = class_note = ""
+        if not single and not composed.get(name):
+            venue, class_note = _venue_class(surface)
         rows.append(ContractRow(
             name, surface.path, surface.kind, entry_points, modelled, unmodelled,
             single=single, composed=composed.get(name, ()), complete=complete,
-            reason=reason))
+            reason=reason, venue=venue, class_note=class_note))
 
     report = FunnelReport(source=source, rows=tuple(rows),
                           total_contracts=len(registry), skipped=skipped,
