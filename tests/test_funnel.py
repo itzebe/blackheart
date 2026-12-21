@@ -16,6 +16,7 @@ from blackheart.funnel import bare_id, family_of, run_funnel
 
 ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = ROOT / "tests" / "fixtures" / "registry"
+PLAIN = ROOT / "tests" / "fixtures" / "registry_plain"
 SOLVENCY = ROOT / "tests" / "fixtures" / "solvency"
 FACTORY = ROOT / "tests" / "fixtures" / "factory_vault"
 SHARE_ISSUANCE = ROOT / "tests" / "fixtures" / "share_issuance"
@@ -27,17 +28,17 @@ def run(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_a_tree_that_derives_nothing_is_blocked_not_clean() -> None:
-    report = run_funnel(str(REGISTRY))
+    report = run_funnel(str(PLAIN))
     row = report.rows[0]
     # The model read every operation: the gap is derivation, not parsing.
-    assert (row.modelled, row.entry_points) == (3, 3)
+    assert (row.modelled, row.entry_points) == (1, 1)
     assert row.properties == ()
     assert row.status == "NO_PROPERTY"
     assert "no property was derived" in report.blocked()
 
 
 def test_the_cli_exits_two_on_a_tree_with_no_property() -> None:
-    result = run("funnel", "--source", str(REGISTRY))
+    result = run("funnel", "--source", str(PLAIN))
     assert result.returncode == 2, result.stdout + result.stderr
     assert "BLOCKED - no property was derived" in result.stdout
     assert "the model backlog, not a clean result" in result.stdout
@@ -95,7 +96,7 @@ def test_an_unknown_contract_name_is_refused() -> None:
 
 
 def test_json_is_machine_readable() -> None:
-    result = run("funnel", "--source", str(REGISTRY), "--json")
+    result = run("funnel", "--source", str(PLAIN), "--json")
     payload = json.loads(result.stdout)
     assert payload["total_contracts"] == 1
     assert payload["contracts"][0]["status"] == "NO_PROPERTY"

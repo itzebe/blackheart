@@ -722,10 +722,34 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   composition. The exit code carries its denominator: a tree whose contracts are
   read but derive **no property** is `BLOCKED` (exit 2), never "no violations",
   and the contracts that derived nothing are printed as the model backlog. Measured:
-  `tests/fixtures/registry` 3/3 operations modelled, 0 properties (blocked);
+  `tests/fixtures/registry_plain` 1/1 operations modelled, 0 properties (blocked);
   `harnesses/dvdf/src` 16/16, 3/3 targets; `harnesses/adversarial` 33/33, **7/12**
   — both lending markets derive nothing. Acceptance bar: `tests/test_funnel.py`;
   see `docs/FUNNEL.md`.
+
+- **A two-way index must agree with itself** (`unique-binding`). An identity
+  registry keeps `mapping(address => bytes32) identities` beside
+  `mapping(bytes32 => address) owners`; neither is a balance, a supply or an
+  authority slot, so no accounting or authorization invariant covered the class
+  where a second address binds a handle another address holds and one handle then
+  names two addresses. `synthesize` (and `ast_synth`) derives
+  `unique-binding:<forward>-<reverse>` from the shape — the two mappings are each
+  other's index by type and **one operation writes both** — and asserts every
+  non-empty forward entry agrees with its reverse, one-directionally, because a
+  reverse entry no binding names is what a legitimate re-registration also
+  produces. A numeric key is excluded on purpose: `mapping(address => uint256)
+  balanceOf` beside `mapping(uint256 => address) ownerOf` is an ERC-721 balance
+  and an owner, and pairing them would assert `ownerOf[balanceOf[a]] == a`
+  (pinned as a negative). `patch` derives the guard
+  `require(reverse[key] == address(0) || reverse[key] == <holder>)`, where the
+  holder is the address the binding is written **for** (the write's index, not
+  the caller) — and refuses, with its reason, when the key is a local the guard
+  would judge as zero at the top of the body, because there the missing control
+  is the write that clears the old entry. Measured: `tests/fixtures/registry`
+  `REPRODUCED` on `unique-binding:identities-owners` (two unprivileged steps) and
+  the guarded twin `NO_VIOLATION` at depth 4; the two-register witness's derived
+  guard is `PROVEN`. Acceptance bar: `tests/test_unique_binding.py`; see
+  `docs/UNIQUE_BINDING.md`.
 
 - **A profile that read nothing is not clean, and a truncated profile is not the
   tree's.** `blackheart model-gaps` defaulted to `--limit 20`, and

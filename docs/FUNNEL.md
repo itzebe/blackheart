@@ -57,7 +57,8 @@ All numbers from this repository, no hand-editing.
 
 | tree | contracts | entry points modelled | targets with a property | notes |
 |---|---|---|---|---|
-| `tests/fixtures/registry` | 1 | 3/3 | **0/1** | an identity registry: the model reads every operation and derives nothing — `BLOCKED`, exit 2 |
+| `tests/fixtures/registry_plain` | 1 | 1/1 | **0/1** | a score ledger: the model reads every operation and derives nothing — `BLOCKED`, exit 2 |
+| `tests/fixtures/registry` | 2 | 6/6 | 2/2 | an identity registry and its guarded twin: `unique-binding` (`docs/UNIQUE_BINDING.md`) |
 | `tests/fixtures/solvency` | 3 | 8/8 | 3/3 | the bank's `solvency` arrives only in the composition |
 | `harnesses/dvdf/src` | 4 | 16/16 | 3/3 | `authorization`, `conservation`, `erc4626`, `outflow`, `round-trip` |
 | `harnesses/adversarial` | 15 | 33/33 | **7/12** | both lending markets, the phishing proxy and both oracles derive nothing |
