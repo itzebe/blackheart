@@ -45,9 +45,14 @@ MODELLED = "MODELLED"
 LEAD = "LEAD"
 NAMED_GAP = "NAMED_GAP"
 #: A class this engine must never claim: it needs a trusted party to be the
-#: adversary (a colluding majority, a builder market, a ceremony), which is the
-#: one thing the unprivileged-attacker model excludes. The row is explicit, with
-#: the reason and where the finding belongs, so it is never silently absent.
+#: adversary (a colluding majority, a builder market, a ceremony) or an off-chain
+#: condition the code does not control (a stolen key, a phishing page, a hijacked
+#: DNS), which is what the unprivileged-attacker model excludes. The row is
+#: explicit, with the reason and where the finding belongs, so it is never
+#: silently absent. Two families live here: the trusted-party classes the master
+#: list names (a colluding majority, a builder market), and the classes a live
+#: incident corpus names most but no state machine expresses (custody, phishing,
+#: supply chain) -- both counted, neither claimed.
 OUT_OF_SCOPE = "OUT_OF_SCOPE"
 STATUSES: tuple[str, ...] = (MODELLED, LEAD, NAMED_GAP, OUT_OF_SCOPE)
 
@@ -575,6 +580,64 @@ _TABLE: tuple[BugClass, ...] = (
     _l("web.xss", "I", "XSS on a dApp", "js-xss-innerhtml",
        note="plus the web-probe reflected-XSS family and the DOM sinks in the "
             "web pack"),
+
+    # -- Out-of-scope by kind: the classes the live incident corpus names most.
+    # Reconciliation against the feed (`taxonomy.feed`) showed ~330 incidents on
+    # classes no row declared -- not because they are unmodelled, but because
+    # they are not contract state machines at all. Each is declared here with the
+    # kind it belongs to, so it is counted, never silently absent.
+    _x("key.private-key-compromise", "B",
+       "Private key / hot wallet / deployer key compromise",
+       "a stolen key signs a valid transaction, so every guard the source has is "
+       "satisfied; the defect is custody, not code",
+       "infrastructure",
+       note="detected operationally (key custody, multisig, HSMs), not by a "
+            "source model"),
+    _x("key.weak-key", "B", "Weak key generation / key brute force",
+       "the key's entropy is the defect, and it is not in the contract source",
+       "infrastructure"),
+    _x("key.session-key-compromise", "B",
+       "Session key compromise (the key, not its expiry)",
+       "a leaked session key is a custody failure; the *expiry* defect is "
+       "modelled separately as `aa.session-key-expiry`",
+       "infrastructure"),
+    _x("key.validator-compromise", "E", "Validator key compromise",
+       "validator control is infrastructure; a compromised validator key is a "
+       "custody failure, not a state transition a contract enforces",
+       "infrastructure",
+       note="collusion by a validator majority is `bridge.relayer-collusion`"),
+    _x("web.infrastructure-compromise", "I",
+       "DNS / frontend / CDN / database / supply-chain / malware compromise",
+       "the name resolves elsewhere, the interface was replaced, or the build "
+       "was tampered with; no contract ran or the code that ran was not the code "
+       "reviewed",
+       "infrastructure",
+       note="`web.dns-hijack` observes DNSSEC/CAA; an actual hijack is custody"),
+    _x("social.phishing", "I",
+       "Phishing / social engineering / impersonation / address poisoning / "
+       "blind signing",
+       "a human was induced to sign; the contract behaved exactly as written",
+       "social-engineering",
+       note="`web.read-what-you-sign` checks calldata against a declared intent, "
+            "which is the closest a local check gets"),
+    _x("rug.operator-exit", "F",
+       "Rug pull / backdoor / exit scam",
+       "the operator's own authority acted as designed; this is a trust and "
+       "disclosure finding, not an unprivileged attack",
+       "centralization",
+       note="a backdoor reachable by an *unprivileged* caller is modelled as an "
+            "authorization class instead"),
+    _x("mm.bot-strategy", "D", "Market-maker bot strategy exploited",
+       "a third-party bot's own strategy was exploited; no protocol state "
+       "transition is at fault",
+       "market-structure"),
+    _x("compiler.miscompilation", "A", "Compiler miscompilation (solc / Vyper bug)",
+       "the model reads source; a miscompilation is not visible in the source it "
+       "reads",
+       "infrastructure",
+       note="a pinned compiler and a bytecode recompile bind what actually "
+            "deployed (`deployment bind`), which detects drift but not a "
+            "miscompile"),
 )
 
 REGISTRY: dict[str, BugClass] = {bug.key: bug for bug in _TABLE}

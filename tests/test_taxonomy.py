@@ -106,8 +106,18 @@ def test_the_trusted_party_classes_are_out_of_scope_not_gaps() -> None:
     """The four classes that need a trusted adversary are recorded as such."""
     expected = {"bridge.relayer-collusion", "restaking.operator-collusion",
                 "mev.builder-censorship", "l2.based-rollup-preconf"}
-    assert {bug.key for bug in taxonomy.out_of_scope()} == expected
+    assert expected <= {bug.key for bug in taxonomy.out_of_scope()}
     assert all(taxonomy.get(key).status == taxonomy.OUT_OF_SCOPE for key in expected)
+
+
+def test_every_declared_out_of_scope_kind_has_a_row() -> None:
+    """A kind no row declares would let an incident vanish from the ledger."""
+    from blackheart.taxonomy.feed import declares_kind
+
+    declared = {bug.belongs_to for bug in taxonomy.out_of_scope()}
+    assert declared <= set(taxonomy.OUT_OF_SCOPE_KINDS)
+    for kind in declared:
+        assert declares_kind(kind)
 
 
 def test_every_lead_row_resolves_to_a_check_or_a_rule() -> None:

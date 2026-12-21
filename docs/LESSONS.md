@@ -225,6 +225,52 @@ vocabulary that names share accounting, swap logic, arithmetic error, approval
 abuse, forged proof, malicious proposal, donation attacks, deposit logic, risk
 parameters and caller impersonation.
 
+## Reconciling the class ledger with the corpus (`taxonomy --reconcile`)
+
+`lessons incidents` says what the corpus contains. `blackheart taxonomy
+--reconcile` asks the harder question: **does the ledger place it?** The corpus's
+techniques are mapped onto the ledger's own rows, and each one ends in exactly one
+of three states:
+
+| outcome | meaning |
+|---|---|
+| `PLACED` | a row covers it, whatever that row's status (`MODELLED`, `LEAD`, `NAMED_GAP`, `OUT_OF_SCOPE`) -- a row that says "not opened" is a statement, not a silence |
+| `DECLARED` | not a contract state machine, and a row declares that kind (`infrastructure`, `social-engineering`, `centralization`, `market-structure`) |
+| `MISSING_CLASS` | no row covers it -- **exit 2** |
+
+The placement is deliberately deterministic: the technique's own words must
+appear in a row's title (two shared significant tokens, or the single token of a
+one-word technique), else its objective category must have a row, else its
+out-of-scope kind must be declared. A feed placeholder (`Unknown`) is not a class.
+
+The snapshot at `blackheart/taxonomy/data/incidents_techniques.json` is the
+denominator: it ships with the package, records when it was taken, and is what
+`blackheart doctor` (a hard check) and CI read offline. `--url`/`--offline` reads
+the live feed instead.
+
+Measured on the recorded corpus: **79 techniques -- 72 placed, 7 declared out of
+scope, 0 missing**, across 1,421 incidents. The reconciliation is what found the
+ledger's real holes, and each was closed honestly:
+
+- nine out-of-scope classes the corpus names most were **not declared at all** --
+  private key / hot wallet / deployer key / validator key / session key
+  compromise, weak key generation, DNS-frontend-CDN-database-supply-chain-malware
+  compromise, phishing and social engineering, rug/backdoor/exit scam, a
+  market-maker bot's own strategy, and a compiler miscompilation. Each is now a
+  row with the kind it belongs to, counted rather than absent.
+- four vocabulary gaps (`Borrow Logic Flaw`, `Redeem Logic Flaw`, `Staking Logic
+  Flaw`, `Proof Verifier Bug`) mapped to nothing; they now resolve to
+  `unbacked-debt`, `asset-theft`, `reward-manipulation` and `signature-bypass`.
+- one technique (`Arbitrary External Call`, 33 incidents) had no row of its own,
+  and is placed on `Unchecked external call` -- the class the engine already
+  produces a triaged lead for.
+
+The rule is stated once in `doctrine.CLASS_LEDGER_DOCTRINE` and rendered into
+every role prompt: the class list is a claim, so it is measured; a class the
+corpus names and the ledger does not place is a gap; a declared out-of-scope
+class is counted, never hidden; and a model is a representative of its class,
+never proof the class is absent.
+
 ## Honesty contract
 
 * A lesson is never a finding; a conjecture is never a finding.
