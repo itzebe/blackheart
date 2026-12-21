@@ -32,9 +32,15 @@ def test_type_bounds_are_the_type_width():
     assert parse_expression("type(int256).min") == ("num", -(2 ** 255))
 
 
-def test_numeric_casts_are_identity():
-    assert parse_expression("address(uint160(0xB1AC))") == ("num", 0xB1AC)
-    assert parse_expression("uint128(x)") == ("id", "x")
+def test_a_reference_cast_is_identity_and_a_narrowing_cast_truncates():
+    # ``address``/``payable`` and a 256-bit integer cast change the type, not
+    # the value. A cast to a narrower integer truncates, and the model keeps
+    # the width: ``uint128(x)`` is ``x mod 2**128``, never ``x``.
+    from blackheart.ingest.synthesize import _eval
+
+    assert _eval(parse_expression("address(uint160(0xB1AC))"), {}, "a", {}) == 0xB1AC
+    assert parse_expression("uint256(x)") == ("id", "x")
+    assert parse_expression("uint128(x)") == ("cast", 128, False, ("id", "x"))
     assert parse_expression("payable(msg.sender)") == ("sender",)
 
 

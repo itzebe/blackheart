@@ -64,6 +64,9 @@ CASES: tuple[tuple[str, str, str], ...] = (
     ("sol-default-visibility",
      "function settle() {",
      "function settle() internal {"),
+    ("sol-narrowing-cast-limit",
+     "require(uint128(amount) <= cap);",
+     "require(amount <= type(uint128).max);\n    require(uint128(amount) <= cap);"),
 )
 
 

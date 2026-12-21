@@ -64,7 +64,7 @@ shapes (`tx.origin`, `delegatecall`, missing `@nonreentrant`, signer without
 `assert!`, `public(friend)`, unchecked storage writes, and so on).
 
 Two packs are deeper than the rest because a bounty pays for them. The
-Solidity pack carries 41 rules and now names **every objective category
+Solidity pack carries 45 rules and now names **every objective category
 except the three MCP boundary classes** (`mcp-consent-bypass`,
 `mcp-cross-tenant-disclosure`, `mcp-scope-overreach`), which are not
 contract bugs: rounding direction, decimals, storage collision, a
@@ -72,7 +72,7 @@ governance snapshot, liquidation health, slippage, donation-inflated
 accounting, signature domain and replay, an unchecked transfer, an
 unbounded loop, `abi.encodePacked` collisions, inline assembly, permit
 deadlines and an arbitrary call target. The web pack carries 60 rules
-across eight languages (see `docs/WEB.md`). The whole pack is 287 rules.
+across eight languages (see `docs/WEB.md`). The whole pack is 291 rules.
 
 ## Static lead triage
 

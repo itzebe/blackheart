@@ -1320,15 +1320,36 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   branch enumeration remains the certifier's bounded job. Acceptance bar:
   `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
 - **Every bug class is counted, and a gap is never silent** (`blackheart/taxonomy/`,
-  `blackheart taxonomy`). 144 attack classes across nine sections (98 modelled,
-  20 lead, 26 named gaps), each `MODELLED`
-  (an executable vulnerable/guarded pair), `LEAD` (a triaged scanner rule) or
-  `NAMED_GAP` (a reason and the next action that would open it). `validate()` runs
-  at import and from `--check`: a `MODELLED` row must name a registered model, a
-  `LEAD` row a live rule, a `NAMED_GAP` a reason and a next action, so the ledger
-  cannot drift from the code, and `doctor` fails closed on a claim that does not
-  resolve. No engine can promise "never miss a bug"; the guarantee is that a class
-  is never *silently* absent. This round added three invariant families
+  `blackheart taxonomy`). 144 attack classes across nine sections (**110
+  modelled, 30 lead, 0 named gaps, 4 out of scope**), each `MODELLED`
+  (an executable vulnerable/guarded pair), `LEAD` (a triaged rule or an executable
+  check), `NAMED_GAP` (a reason and the next action that would open it) or
+  `OUT_OF_SCOPE` (a class that needs a trusted party to *be* the adversary: a
+  colluding relayer/operator majority, a builder market, a sequencer promise --
+  it carries the reason and where the finding belongs, and `validate()` refuses an
+  out-of-scope row that names a model, a lead or a next action, so it can never be
+  laundered into coverage). `validate()` runs at import and from `--check`: a
+  `MODELLED` row must name a registered model, a `LEAD` row a live rule or check,
+  a `NAMED_GAP` a reason and a next action, so the ledger cannot drift from the
+  code, and `doctor` fails closed on a claim that does not resolve. No engine can
+  promise "never miss a bug"; the guarantee is that a class is never *silently*
+  absent. The backlog was closed with the instrument each class needed: nine
+  pairs in `blackheart/invariants/defi_more_targets.py` (burn without supply
+  decrease, unbacked harvest, LIFO withdrawal queue, session-key expiry and
+  replay, restaking exit before a slash, wrong-chain bridge credit and
+  chain-account confusion), four in `blackheart/invariants/solana_targets.py`
+  (missing PDA, account type confusion, tampered CPI accounts, Token-2022
+  plaintext amount), and **eight executable checks** in `blackheart/checks/`
+  (`blackheart check`): `rwys-evm`/`rwys-solana` (read-what-you-sign over calldata
+  and over a hand-decoded legacy message), `chain-truth` (two independent
+  endpoints must agree; one is `INCOMPLETE`, never clean), `metadata-integrity`,
+  `dns-integrity`, `solana-txcheck` (ALT freeze, signer supply, packet and
+  account limits), `prompt-boundary` (untrusted content framed before it enters a
+  prompt) and `zk-ceremony` (a verifying key must carry its ceremony transcript).
+  A check returns leads with evidence and a stated limitation; a blocked or
+  incomplete check is never clean. `ingest/synthesize.py` also models a narrowing
+  cast as `x mod 2**N` instead of an identity, and `sol-narrowing-cast-limit`
+  finds the shape in source. This round added three invariant families
   (`blackheart/invariants/family_targets.py`: monotonic counter reset, nonce
   replay, reachability freeze), six privacy-primitive pairs
   (`blackheart/invariants/privacy_targets.py`: ZK nullifier reuse, unbound proof,
@@ -1350,7 +1371,9 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `tests/test_cast_rate_targets.py`,
   `tests/test_v4_ai_targets.py`,
   `tests/test_solana_depth.py`, `tests/test_venue_extra.py`,
-  `tests/test_mutation_sweep.py`, `tests/test_metamorphic_economic.py`.
+  `tests/test_mutation_sweep.py`, `tests/test_metamorphic_economic.py`,
+  `tests/test_defi_more_targets.py`, `tests/test_solana_targets.py`,
+  `tests/test_checks.py`.
 
 - **The capability statement** lives in `blackheart/capability.py` and is driven by
   `blackheart capability [--json]`. It is the honest, machine-readable answer to

@@ -202,6 +202,18 @@ def _is_simple_reference(expr: str) -> bool:
     return bool(_SIMPLE_REFERENCE_RE.match(text))
 
 
+#: ``uintN``/``intN`` with N < 256 truncates; ``uint``/``uint256`` do not.
+_NARROW_INT_RE = re.compile(r"^(u?)int(8|16|24|32|40|48|56|64|72|80|88|96|104|112"
+                            r"|120|128|136|144|152|160|168|176|184|192|200|208"
+                            r"|216|224|232|240|248)$")
+
+
+def _narrowing_width(name: str) -> int | None:
+    """The bit width a narrowing integer cast truncates to, else ``None``."""
+    match = _NARROW_INT_RE.match(name)
+    return int(match.group(2)) if match else None
+
+
 def _is_cast_name(name: str) -> bool:
     """Whether ``name(expr)`` is a type conversion rather than a call.
 
@@ -463,6 +475,13 @@ class _Parser:
                 else:
                     node = self._ternary()
                     self._eat(")")
+                    width = _narrowing_width(name)
+                    if width is not None:
+                        # A narrowing cast truncates: ``uint128(x)`` is
+                        # ``x mod 2**128``, never ``x``. Keeping the width is
+                        # what lets a limit check read the truncated value
+                        # while the payment uses the full one.
+                        node = ("cast", width, name.startswith("int"), node)
             elif name.startswith("__opaque_"):
                 # A declared input the model introduced for a call it cannot
                 # read. The certifier binds its domain from ``opaques``.
@@ -603,6 +622,14 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         if key in params:
             return params[key]
         raise ValueError(f"opaque read {key!r} has no supplied value")
+    if kind == "cast":
+        width, signed, inner = node[1], node[2], node[3]
+        value = int(_eval(inner, state, actor, params, ctx))
+        modulus = 1 << width
+        value %= modulus
+        if signed and value >= 1 << (width - 1):
+            value -= modulus
+        return value
     if kind == "num":
         return node[1]
     if kind == "str":

@@ -3253,3 +3253,43 @@ def test_a_chainid_assembly_read_is_modelled():
     be unmodelled because of it (the chain id is a bounded declared input)."""
     _, report = synthesize(_contract(_CHAINID))
     assert "record" not in report.unmodelled_ops
+
+
+# --------------------------------------------------------------------------- #
+# A narrowing cast truncates; it is not an identity
+# --------------------------------------------------------------------------- #
+
+CAST_SOURCE = """
+pragma solidity 0.8.20;
+contract LimitBook {
+    mapping(address => uint256) public credited;
+    uint256 public cap;
+
+    function record(uint256 amount) external {
+        require(uint128(amount) <= cap);
+        credited[msg.sender] = amount;
+    }
+}
+"""
+
+
+def test_a_narrowing_cast_truncates_in_the_model() -> None:
+    from blackheart.ingest.synthesize import _eval, _narrowing_width
+
+    assert _narrowing_width("uint128") == 128
+    assert _narrowing_width("int8") == 8
+    assert _narrowing_width("uint256") is None
+    assert _narrowing_width("address") is None
+    assert _eval(("cast", 128, False, ("num", 2 ** 128 + 7)), {}, "a", {}) == 7
+    assert _eval(("cast", 8, True, ("num", 255)), {}, "a", {}) == -1
+
+
+def test_a_source_cast_is_modelled_as_a_truncation_not_an_identity() -> None:
+    target, report = synthesize(_contract(CAST_SOURCE))
+    model = target.op_model("record")
+    # The guard reads ``uint128(amount)`` while the effect credits ``amount``:
+    # the model now carries both numbers, which is the shape the class needs.
+    assert repr(("cast", 128, False, ("id", "amount"))) in repr(model.guards)
+    assert model.effects[0].value == ("id", "amount")
+    assert report.unmodelled_statements == ()
+    assert "record" in report.modelled_ops

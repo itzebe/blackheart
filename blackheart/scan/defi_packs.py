@@ -44,6 +44,17 @@ def _r(
 
 
 SOLIDITY_RULES: tuple[ScanRule, ...] = (
+    _r("sol-narrowing-cast-limit", "accounting-manipulation", "high",
+       r"\b(?:u?int(?:8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144"
+       r"|152|160|168|176|184|192|200|208|216|224|232|240|248))\s*\(\s*\w+\s*\)"
+       r"\s*(?:<=|<|>=|>)",
+       guard=r"type\s*\(\s*u?int\d*\s*\)\s*\.max|SafeCast|toUint\d+\(",
+       guard_lines=1,
+       rationale="A narrowing cast inside a comparison reads a truncated value, "
+                 "so the limit is checked against a different number than the one "
+                 "the code then pays or stores.",
+       question="Can I pass a value whose low bits pass the limit while the full "
+                "value is what moves?"),
     _r("sol-default-visibility", "access-control", "medium",
        r"function\s+(?![^{;]*\b(?:public|external|internal|private)\b)"
        r"[A-Za-z_]\w*\s*\([^)]*\)[^{;]*\{",
