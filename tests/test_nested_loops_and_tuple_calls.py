@@ -367,8 +367,18 @@ contract Nested {
 """
 
 
-def test_a_continue_that_belongs_to_an_inner_loop_is_not_rewritten():
-    # The outer iteration's chunk opens a brace, so the ``continue`` belongs to
-    # the inner loop; rewriting it would move it to the outer one.
-    _, report = _synthesize(NESTED_CONTINUE, "Nested")
-    assert "run" in report.unmodelled_ops
+def test_an_inner_continue_is_rewritten_against_its_own_loop():
+    # Unrolling innermost-first means the ``continue`` is handled by the loop it
+    # belongs to, and the outer pass then copies a chunk that no longer carries
+    # one. Unrolling outer-first could not tell the inner ``continue`` from the
+    # outer iteration's, so it left the whole operation unmodelled -- a miss
+    # where the model was one ordering away from the right answer.
+    target, report = _synthesize(NESTED_CONTINUE, "Nested")
+    assert report.unmodelled_ops == ()
+    run = next(model for model in target.op_models() if model.name == "run")
+    assert run.modelled
+    effects = [e for e in run.effects if e.kind == "add"]
+    # Two outer iterations x two inner iterations, each guarded by its own
+    # bounds and by ``!(ids[j] == 0)`` from the inner ``continue``.
+    assert len(effects) == 4
+    assert all("'not'" in str(e.condition) for e in effects)
