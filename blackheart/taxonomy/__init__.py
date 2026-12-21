@@ -149,11 +149,17 @@ _TABLE: tuple[BugClass, ...] = (
        note="plus the overflow:no-wrap invariant on pre-0.8 and unchecked arithmetic"),
     _m("evm.integer.underflow", "A", "Integer underflow", "unchecked-underflow",
        "accounting-manipulation"),
-    _g("evm.integer.truncation", "A", "Integer truncation / casting (uint256 -> uint128)",
-       "the model carries integers without a width, so a narrowing cast is not a "
-       "modelled operation and no invariant measures the truncation",
-       "model fixed-width casts in synthesize and derive a range invariant "
-       "(`cast:no-truncate`) on a narrowing conversion"),
+    _m("evm.integer.truncation", "A", "Integer truncation / casting (uint256 -> uint128)",
+       "cast-truncated-limit", "accounting-manipulation",
+       "a withdraw guards `uint128(amount)` against a limit but pays `amount`, so a "
+       "wrapped value passes the check and breaks `cast:no-truncate`; the guarded "
+       "twin compares the full-width value. The cast is modelled explicitly, not "
+       "inferred from source (see the cast-inference gap)"),
+    _g("evm.integer.cast-inference", "A", "Cast inference in the source model",
+       "the synthesiser carries width-less integers, so it does not infer a "
+       "narrowing cast from real source and hand a range invariant to the certifier",
+       "add fixed-width types to `synthesize` and derive `cast:no-truncate` on an "
+       "inferred narrowing conversion"),
     _m("evm.rounding.round-up", "A", "Rounding up in the user's favour",
        "rounding-precision", "rounding-precision"),
     _m("evm.rounding.round-down", "A", "Rounding down / fee floors to zero",
@@ -332,11 +338,16 @@ _TABLE: tuple[BugClass, ...] = (
        "`harvest:no-fee-theft` (the harvester's cut cannot exceed the declared fee)"),
     _m("defi.reward-inflation", "D", "Yield / rewards inflation",
        "reward-manipulation", "reward-manipulation"),
-    _g("defi.lst-restaking", "D", "LST / restaking (slashing / exchange rate / queue)",
-       "no LST or restaking model exists: the exchange-rate, slashing and "
-       "withdrawal-queue shapes are not represented",
-       "add an LST model with `lst:exchange-rate` and `lst:queue-order` invariants "
-       "and a slashing pair"),
+    _m("defi.lst-restaking", "D", "LST / restaking: slashing / exchange rate",
+       "lst-stale-exchange-rate", "asset-theft",
+       "a staker redeems at their entry price, so after a permissionless loss "
+       "report the first to leave is paid more than the backing holds and breaks "
+       "`lst:exchange-rate`; the guarded twin pays at the live rate"),
+    _g("defi.lst-withdrawal-queue", "D", "LST withdrawal-queue bypass",
+       "the exchange-rate model covers slashing, not a queue: whether a claim may "
+       "jump an earlier request is not represented",
+       "add a FIFO withdrawal queue to the LST model and derive `lst:queue-order` "
+       "(a claim pays only the head, once)"),
     _g("defi.uniswap-v4-hook", "D", "Uniswap v4 hook (malicious / ordering / drain)",
        "a hook is a callback the pool invokes; the venue is not modelled, so "
        "beforeSwap/afterSwap ordering and a malicious hook are not searched",

@@ -50,7 +50,7 @@ The ledger is the workflow, not a snapshot:
    `invariants/registry.py` and mapped to an objective category, so the
    certifier can break it.
 
-This round moved 16 rows up that ladder and closed three structural families:
+This round moved 23 rows up that ladder and closed five structural families:
 
 - **Solana depth** — seven new Anchor rules (`anchor-close-unbound`,
   `anchor-mint-unbound`, `anchor-sysvar-unchecked`, `anchor-init-if-needed`,
@@ -75,6 +75,12 @@ This round moved 16 rows up that ladder and closed three structural families:
 - **A scan rule** — `sol-default-visibility` fires on a 0.4 function with no
   visibility keyword and stays silent on an explicit one, so the
   default-visibility class moved from gap to lead.
+- **Two more pairs** (`blackheart/invariants/cast_rate_targets.py`) — a narrowing
+  cast in a withdrawal limit (`cast:no-truncate`: `uint128(amount)` guarded,
+  `amount` paid) and an LST redeemed at a cached exchange rate after a loss
+  (`lst:exchange-rate`). Splitting each broad row also *opened* two narrower,
+  honest gaps — cast inference in the synthesiser, and the LST withdrawal queue —
+  which is the ledger working: a covered shape never hides the rest of its row.
 
 Every new pair breaks under the adaptive certifier on the vulnerable side and
 holds under the **bounded-exhaustive** certifier on the guarded side

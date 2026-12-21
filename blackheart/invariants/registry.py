@@ -1474,6 +1474,35 @@ DIFFERENTIAL_PAIRS.extend([
      "the proof that backs it (the L2-finality-bypass shape)"),
 ])
 
+# Two high-payout classes with deterministic models: a narrowing cast in a limit
+# check (uint128(amount) guarded, amount paid) and an LST redeemed at a cached
+# exchange rate after a loss.
+from .cast_rate_targets import (  # noqa: E402 -- after TargetSpec
+    GuardedStaleRateRedeem,
+    GuardedTruncatedLimit,
+    StaleRateRedeem,
+    TruncatedLimitBypass,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("cast-truncated-limit", "cast", TruncatedLimitBypass),
+    TargetSpec("cast-truncated-limit-guarded", "cast", GuardedTruncatedLimit,
+               guarded=True),
+    TargetSpec("lst-stale-exchange-rate", "lst", StaleRateRedeem),
+    TargetSpec("lst-stale-exchange-rate-guarded", "lst", GuardedStaleRateRedeem,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("cast-truncated-limit", "cast-truncated-limit-guarded",
+     "a withdraw compares a projection of the amount against a limit but pays the "
+     "full amount, so a wrapped value passes the limit and drains the vault (the "
+     "narrowing-cast shape)"),
+    ("lst-stale-exchange-rate", "lst-stale-exchange-rate-guarded",
+     "a redemption is paid at the staker's entry price, so after a loss report the "
+     "first to leave is paid more than the backing holds and the remaining holders "
+     "absorb the shortfall (the unsocialised-slashing shape)"),
+])
+
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
 
 
