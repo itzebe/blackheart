@@ -32,7 +32,7 @@ EXTENSIONS: dict[str, str] = {
 #: Dependency, build, and VCS directories are not target source. Pruning them is
 #: what keeps a Node or Rust tree from being counted as 90% dependencies.
 EXCLUDE_DIRS: frozenset[str] = frozenset({
-    ".git", ".hg", ".svn", "node_modules", "vendor", "target", "dist",
+    ".git", ".hg", ".svn", "node_modules", "vendor", "dependencies", "target", "dist",
     "build", "out", ".venv", "venv", "__pycache__", ".next", "coverage",
     ".pytest_cache", ".mypy_cache", ".ruff_cache",
 })

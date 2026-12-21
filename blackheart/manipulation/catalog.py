@@ -1085,6 +1085,65 @@ CATALOG: tuple[ManipulationPrimitive, ...] = (
         references=("Omnipair, 2026 (liquidations affect the reserves that price "
                     "swaps)", "mechanism feedback"),
     ),
+    ManipulationPrimitive(
+        id="univ4-hook-drain",
+        name="Untrusted hook drains the singleton",
+        family="fund_release",
+        mechanism="A v4 pool calls a hook the pool's creator chose. The hook runs "
+                  "inside the singleton's locked context, so it can take from the "
+                  "manager, re-enter another pool, or leave a delta the caller "
+                  "never settles before the lock is released.",
+        impact="Tokens leave the shared singleton against pooling positions the "
+               "hook's owner never funded.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "account state", "market conditions"),
+        preconditions=("a pool whose hook is attacker-chosen or attacker-controlled",
+                       "a manager that does not verify the hook before dispatch"),
+        signals=("beforeSwap", "afterSwap", "beforeAddLiquidity", "afterAddLiquidity",
+                 "beforeRemoveLiquidity", "hook", "poolmanager", "unlock", "lock",
+                 "take", "settle", "delta", "modifyLiquidity"),
+        required_any=("beforeSwap", "afterSwap", "beforeRemoveLiquidity", "hook"),
+        context_any=("poolmanager", "unlock", "take", "settle", "delta"),
+        absent_any=("hookAllowlist", "trustedHook", "hookRegistry"),
+        probe="Deploy the pool with a hook you control, swap or remove liquidity so "
+              "the hook runs, and inside it take from the manager or leave an "
+              "unsettled delta; then release the lock without settling.",
+        evidence="the hook address and who registered it, the delta at unlock, the "
+                 "tokens taken, and the manager balance before and after.",
+        limitations="A manager that allow-lists hooks, or a pool whose hook is "
+                    "fixed at deployment, defeats it. The venue is priced in "
+                    "`manipulation.sandbox` (`univ4`); source detection of a "
+                    "hook's trust is not automatic.",
+        references=("Uniswap v4 hooks", "singleton lock/unlock"),
+    ),
+    ManipulationPrimitive(
+        id="intent-underfill",
+        name="Solver fills the intent below its limit",
+        family="fund_release",
+        mechanism="A solver fills a user's intent without enforcing the limit the "
+                  "intent carried, so the fill completes at a worse price than the "
+                  "user signed for and the solver keeps the difference.",
+        impact="The user's assets move at a price they never authorized; the "
+               "solver captures the shortfall.",
+        outcome=_ABSORB,
+        levers=("transaction sequence", "timing", "market conditions"),
+        preconditions=("an intent that carries a limit or minimum-out",
+                       "a fill path that reads the limit but does not enforce it"),
+        signals=("intent", "fill", "solver", "minOut", "limitPrice", "quote",
+                 "order", "signature", "deadline"),
+        required_any=("intent", "fill", "solver"),
+        context_any=("minOut", "limitPrice", "quote", "order"),
+        absent_any=("require(", "revert", "minOutEnforced"),
+        probe="Submit an intent with a limit, fill it at a price past the limit, "
+              "and check whether the fill completes and who keeps the difference.",
+        evidence="the signed limit, the fill price, the user's received amount and "
+                 "the solver's spread.",
+        limitations="An on-chain limit check, a keeper that verifies the quote, or "
+                    "an auction that enforces the best price defeats it. Priced in "
+                    "`manipulation.sandbox` (`intent`); source detection is not "
+                    "automatic.",
+        references=("intent-based execution", "solver underfill"),
+    ),
 )
 
 BY_ID: dict[str, ManipulationPrimitive] = {p.id: p for p in CATALOG}

@@ -29,6 +29,7 @@ import copy
 import hashlib
 import posixpath
 import re
+from functools import lru_cache
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Iterable, Optional
@@ -85,7 +86,7 @@ _IGNORED = ("emit", "//", "/*")
 
 _TOKEN_RE = re.compile(
     r"\s*(0[xX][0-9a-fA-F_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?"
-    r"|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
+    r"|[A-Za-z_$][\w$]*|==|!=|<=|>=|&&|\|\||\*\*|<<|>>"
     r"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
     r"|[-+*/%<>!\[\](),.&|^~?:{}])")
 #: A literal: hex, decimal with ``_`` separators, and ``1e18``/``1.5e18``.
@@ -200,6 +201,18 @@ def _is_simple_reference(expr: str) -> bool:
             break
         text = match.group("expr").strip()
     return bool(_SIMPLE_REFERENCE_RE.match(text))
+
+
+#: ``uintN``/``intN`` with N < 256 truncates; ``uint``/``uint256`` do not.
+_NARROW_INT_RE = re.compile(r"^(u?)int(8|16|24|32|40|48|56|64|72|80|88|96|104|112"
+                            r"|120|128|136|144|152|160|168|176|184|192|200|208"
+                            r"|216|224|232|240|248)$")
+
+
+def _narrowing_width(name: str) -> int | None:
+    """The bit width a narrowing integer cast truncates to, else ``None``."""
+    match = _NARROW_INT_RE.match(name)
+    return int(match.group(2)) if match else None
 
 
 def _is_cast_name(name: str) -> bool:
@@ -416,7 +429,7 @@ class _Parser:
             return ("num", _number(token, factor))
         if tok[0] in "\"'":
             return ("str", self._eat())
-        if re.fullmatch(r"[A-Za-z_]\w*", tok):
+        if re.fullmatch(r"[A-Za-z_$][\w$]*", tok):
             name = self._eat()
             if name == "__sender__":
                 node: tuple = ("sender",)
@@ -463,6 +476,13 @@ class _Parser:
                 else:
                     node = self._ternary()
                     self._eat(")")
+                    width = _narrowing_width(name)
+                    if width is not None:
+                        # A narrowing cast truncates: ``uint128(x)`` is
+                        # ``x mod 2**128``, never ``x``. Keeping the width is
+                        # what lets a limit check read the truncated value
+                        # while the payment uses the full one.
+                        node = ("cast", width, name.startswith("int"), node)
             elif name.startswith("__opaque_"):
                 # A declared input the model introduced for a call it cannot
                 # read. The certifier binds its domain from ``opaques``.
@@ -603,6 +623,14 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         if key in params:
             return params[key]
         raise ValueError(f"opaque read {key!r} has no supplied value")
+    if kind == "cast":
+        width, signed, inner = node[1], node[2], node[3]
+        value = int(_eval(inner, state, actor, params, ctx))
+        modulus = 1 << width
+        value %= modulus
+        if signed and value >= 1 << (width - 1):
+            value -= modulus
+        return value
     if kind == "num":
         return node[1]
     if kind == "str":
@@ -1034,6 +1062,33 @@ class OpModel:
                 out.append(step.target)
         return tuple(out)
 
+    def inflow_credited_mappings(self) -> tuple[str, ...]:
+        """Mappings credited with the *same amount* a token transfer brings in.
+
+        The stronger evidence that a mapping is an asset-denominated claim: the
+        write and the transfer carry the same expression. A share ledger credits
+        a derived amount (assets scaled by the share price) and a fee split
+        credits less than the transfer moved; neither is asset-denominated, so
+        neither qualifies and no invariant is derived from it.
+        """
+        amounts: list[tuple] = []
+        for step in self.ordered:
+            if not isinstance(step, _Call) or step.op not in ("transfer", "transferFrom"):
+                continue
+            index = 0 if step.op == "transfer" else 1
+            if len(step.args) > index and step.args[index] == ("id", "this") \
+                    and len(step.args) > index + 1:
+                amounts.append(step.args[index + 1])
+        if not amounts:
+            return ()
+        out: list[str] = []
+        for step in self.ordered:
+            if (isinstance(step, _Effect) and not step.local and step.index is not None
+                    and step.kind in ("assign", "add") and step.value in amounts
+                    and step.target not in out):
+                out.append(step.target)
+        return tuple(out)
+
     def token_inflows(self) -> tuple[str, ...]:
         """The token operations here that move tokens *into* this contract."""
         out: list[str] = []
@@ -1086,6 +1141,11 @@ class OpModel:
     #: ``(field, synthetic_param)`` or ``(field, nested_spec)``. The frame
     #: rebuilds the struct from those inputs before the body is evaluated.
     struct_params: tuple[tuple[str, tuple], ...] = ()
+    #: ``(namespace root, ((field, type), ...))`` for every namespaced-storage
+    #: pointer this operation binds (``ERC20Storage storage $ = _get...()``).
+    #: The root is ``__ns_<Type>``; the target seeds it so a read lands on a
+    #: real slot instead of an absent key.
+    namespaces: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
 
     @property
     def has_conditional_effects(self) -> bool:
@@ -5489,6 +5549,56 @@ def _helper_call_name(owner: ContractSurface, name: str, args: list,
     return name + _overload_suffix(picked) if picked is not None else None
 
 
+@lru_cache(maxsize=16384)
+def _library_dot_call_pattern(name: str, function: str) -> re.Pattern:
+    """``Lib.f(`` -- the qualified spelling, compiled once per name pair."""
+    return re.compile(rf"\b{re.escape(name)}\s*\.\s*"
+                      rf"{re.escape(function)}\s*\(")
+
+
+@lru_cache(maxsize=16384)
+def _library_helper_pattern(function: str) -> re.Pattern:
+    """``f(`` -- the bare ``using Lib for T`` spelling."""
+    return re.compile(rf"(?<![A-Za-z0-9_$.]){re.escape(function)}\s*\(")
+
+
+@lru_cache(maxsize=16384)
+def _library_qualified_helper_pattern(lib: str, function: str) -> re.Pattern:
+    """``Lib.f(`` with the receiver boundary ``_normalise_library_calls`` needs."""
+    return re.compile(rf"(?<![A-Za-z0-9_$]){re.escape(lib)}\s*\.\s*"
+                      rf"{re.escape(function)}\s*\(")
+
+
+@lru_cache(maxsize=16384)
+def _array_receiver_call_pattern(receiver: str, function: str) -> re.Pattern:
+    """``ids.f(`` -- a method on an array value can only be a library helper."""
+    return re.compile(rf"\b{re.escape(receiver)}\s*\.\s*"
+                      rf"{re.escape(function)}\s*\(")
+
+
+@lru_cache(maxsize=1)
+def _qualified_name_pattern() -> re.Pattern:
+    """``Ident.`` -- every qualifier a body names, in one pass."""
+    return re.compile(r"(?<![A-Za-z0-9_$])([A-Za-z_]\w*)\s*\.")
+
+
+def _libraries_named_in(body: str, libraries: dict,
+                        preferred: frozenset = frozenset()) -> dict:
+    """Only the libraries this body can name, out of every library in the tree.
+
+    A qualified call is the only way a library is reached from a body without a
+    ``using`` clause, so filtering changes no rewrite and keeps a large
+    declaration registry cheap: one pass over the body's qualifiers replaces a
+    pattern compiled and searched per library per function body, which is what
+    made a 368-contract registry take minutes.
+    """
+    if not libraries:
+        return {}
+    named = set(preferred)
+    named.update(match.group(1) for match in _qualified_name_pattern().finditer(body))
+    return {name: libraries[name] for name in libraries if name in named}
+
+
 def normalise_extension_calls(body: str, libraries: dict,
                               own_names: frozenset = frozenset(),
                               types: Optional[dict] = None,
@@ -5505,12 +5615,13 @@ def normalise_extension_calls(body: str, libraries: dict,
     """
     if not libraries:
         return body
+    named_libraries = _libraries_named_in(body, libraries, preferred)
     # ``ids.unsafeMemoryAccess(i)``: a method on an *array* can only be a
     # library function, because an array value has no members but ``length``.
     # OZ v5's ERC1155 reads every element that way, and leaving it unresolved
     # turned each element into an opaque scalar that could not be indexed.
     for receiver in sorted(array_names):
-        for _name, surface in libraries.items():
+        for _name, surface in named_libraries.items():
             for func in surface.functions:
                 if func.declaration_only or not func.params:
                     continue
@@ -5518,10 +5629,9 @@ def normalise_extension_calls(body: str, libraries: dict,
                     continue
                 body = _rewrite_outside_strings(
                     body,
-                    re.compile(rf"\b{re.escape(receiver)}\s*\.\s*"
-                               rf"{re.escape(func.name)}\s*\("),
+                    _array_receiver_call_pattern(receiver, func.name),
                     f"{func.name}({receiver}, ")
-    for name, surface in libraries.items():
+    for name, surface in named_libraries.items():
         if name in own_names:
             continue
         defined = {func.name for func in surface.functions
@@ -5530,8 +5640,7 @@ def normalise_extension_calls(body: str, libraries: dict,
             # String-safe: ``require(ok, "Math.mul failed")`` is not a call.
             body = _rewrite_outside_strings(
                 body,
-                re.compile(rf"\b{re.escape(name)}\s*\.\s*"
-                           rf"{re.escape(function)}\s*\("),
+                _library_dot_call_pattern(name, function),
                 f"{function}(")
     body = _rewrite_parenthesised_extension(body, libraries, types,
                                              own_names, preferred)
@@ -6349,6 +6458,14 @@ def interpret(func: FunctionSurface, owner_var: str,
     aliases: dict[str, str] = {}
 
     body = func.body
+    if _initialiser_consumed(func, modifier_bodies):
+        guards.append(("lit", 0))
+        guard_text.append(
+            "initializer: deployment state, assumed already consumed")
+        if loop_notes is not None:
+            loop_notes.append(
+                f"{func.name}: the initializer flag is unreadable (namespaced "
+                "storage); the call is assumed already consumed by deployment")
     body = _replace_new_deployments(body)
     body = _opaque_type_members(body, opaques)
     body = _opaque_abi_decode(
@@ -6454,14 +6571,35 @@ def interpret(func: FunctionSurface, owner_var: str,
                  unmodelled, allow_locals=not func.state_changing, opaques=opaques,
                  structs=structs, local_types=local_types, aliases=aliases, state_names=state_names, internal_names=internal_names, bare_call_names=bare_call_names)
 
-    return_exprs, return_text = _return_expressions(func.body)
+    # A namespaced-storage pointer (``$``) is an alias of the struct it names.
+    # The return extractor reads the body as text, so it needs the rewrite the
+    # statement walker already applied.
+    return_body = func.body
+    if any(root.startswith("__ns_") for root in aliases.values()):
+        # A storage-pointer declaration binds a slot, not a value: leaving it in
+        # made the extractor substitute ``$`` with the *call* that returns the
+        # pointer, so the getter read a member off an unresolved call result.
+        return_body = re.sub(
+            r"(?m)^\s*[A-Za-z_]\w*\s+storage\s+[A-Za-z_$][\w$]*\s*=\s*[^;]+;",
+            "", return_body)
+        for alias_name, alias_root in aliases.items():
+            if alias_root.startswith("__ns_"):
+                return_body = re.sub(_alias_pattern(alias_name), alias_root,
+                                     return_body)
+    return_exprs, return_text = _return_expressions(return_body)
     if not return_exprs and assembly_return is not None:
         return_exprs, return_text = assembly_return, assembly_note
     if not return_exprs and func.returns:
-        names = tuple(_param_name(value) for value in func.returns)
-        if all(names):
+        parts = [value.split() for value in func.returns]
+        if all(len(part) >= 2 for part in parts):
+            names = tuple(part[-1] for part in parts)
             return_exprs = tuple(("id", name) for name in names)
             return_text = "implicit return of " + ", ".join(names)
+        elif re.search(r"\breturn\b", func.body):
+            # ``returns (uint256) { return $._x; }``: an unnamed return the
+            # parser could not read. Falling back to the declaration made the
+            # getter return the identifier ``uint256`` -- a silent wrong model.
+            unmodelled.append(f"{func.name}: return value could not be read")
 
     if state_names is not None and not unmodelled:
         # A name the model itself writes is in scope, even when it was
@@ -6504,6 +6642,7 @@ def interpret(func: FunctionSurface, owner_var: str,
         params=params,
         param_decls=param_decls,
         struct_params=tuple(struct_params),
+        namespaces=tuple(_namespaces_of(aliases, structs)),
         guard_text=tuple(guard_text),
         guards=tuple(guards),
         effects=tuple(effects),
@@ -6765,6 +6904,7 @@ class SynthesizedTarget(Target, PureState):
                  share_issuance: Optional[tuple[str, tuple[str, ...]]] = None,
                  share_price: Optional[tuple[str, str]] = None,
                  array_vars: tuple[tuple[str, str], ...] = (),
+                 namespaces: dict[str, tuple[tuple[str, str], ...]] | None = None,
                  array_length: int = 2) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
@@ -6819,14 +6959,22 @@ class SynthesizedTarget(Target, PureState):
             no_effect=no_effect, may_revert=may_revert, wrap=wrap,
             stale_rate=stale_rate, share_issuance=share_issuance,
             share_price=share_price, array_vars=array_vars,
-            array_length=array_length,
+            namespaces=namespaces, array_length=array_length,
         )
+        #: ``__ns_<Type>`` -> the struct's fields. Seeded on every reset so a
+        #: namespaced-storage read resolves to a slot the model owns.
+        self._namespaces = dict(namespaces or {})
         #: A declared initial deployment state, merged on every reset.
         self.seed: dict = {}
         #: State slots the constructor copies from its own parameters. They are
         #: deployment inputs the search chooses (``__deploy__<slot>``), never a
         #: value the model assumes.
         self.deploy_inputs: tuple[str, ...] = ()
+        #: Slots whose value is fixed at deployment and written nowhere in the
+        #: source (a Vyper ``immutable``). Reading one as zero invents a
+        #: deployment state -- ``N_COINS_128 = 0`` starts a coin loop at coin 0
+        #: -- so each is a declared input of every operation that reads it.
+        self.immutable_inputs: tuple[str, ...] = ()
         #: Filled by :func:`synthesize`; an absent ledger means "not recorded",
         #: never "complete".
         self.model_coverage: dict = {}
@@ -6852,12 +7000,78 @@ class SynthesizedTarget(Target, PureState):
         """True when state exploration is enabled for this target."""
         return self._explore_states
 
+    def inlined_steps(self, model: OpModel, depth: int = 4) -> tuple:
+        """The operation's steps with internal calls the model executes in place.
+
+        ``OpModel.ordered`` holds only the operation's own statements, so a
+        write performed by an inlined helper was invisible to every summary the
+        composition reads from it (which mappings an operation credits, which
+        token it pulls in).
+        """
+        out: list = []
+        for step in model.ordered:
+            callee = (self._callables.get(step.op)
+                      if isinstance(step, _Call) and not step.receiver else None)
+            if callee is not None and callee is not model and depth > 0:
+                binding = dict(zip(callee.params, step.args))
+                out.extend(_subst_step(inner, binding)
+                           for inner in self.inlined_steps(callee, depth - 1))
+            else:
+                out.append(step)
+        return tuple(out)
+
+    def inflow_claims(self, model: OpModel) -> set[str]:
+        """Mappings credited, in the asset a transfer brought in, by this op."""
+        steps = self.inlined_steps(model)
+        state_names = set(self._mappings) | set(self._scalars) | set(self._namespaces)
+        # An unindexed assignment to a name that is not state is a frame local
+        # (``gross = amount + fee``). ``_Effect.local`` is not the marker here:
+        # a mapping write carries it as ``None`` too.
+        locals_: dict[str, tuple] = {}
+        for step in steps:
+            if (isinstance(step, _Effect) and step.kind == "assign"
+                    and step.index is None and step.target
+                    and step.target not in state_names):
+                locals_[step.target] = step.value
+
+        def resolve(expr):
+            for _ in range(8):
+                if not (isinstance(expr, tuple) and expr and expr[0] == "id"
+                        and expr[1] in locals_):
+                    break
+                expr = locals_[expr[1]]
+            return expr
+
+        amounts = []
+        for step in steps:
+            if not isinstance(step, _Call) or step.op not in ("transfer", "transferFrom"):
+                continue
+            index = 0 if step.op == "transfer" else 1
+            if (len(step.args) > index + 1 and step.args[index] == ("id", "this")):
+                amounts.append(resolve(step.args[index + 1]))
+        if not amounts:
+            return set()
+        out: set[str] = set()
+        for step in steps:
+            if (isinstance(step, _Effect) and not step.local and step.index is not None
+                    and step.kind in ("assign", "add")):
+                credited = resolve(step.value)
+                if any(_asset_component(credited, amount) for amount in amounts):
+                    out.add(step.target)
+        return out
+
     def reset(self) -> dict:
         state: dict[str, Any] = {m: {} for m in self._mappings}
         for var in self._scalars:
             state[var] = OWNER_SENTINEL if var == self._owner_var else 0
         for var, typ in self._array_vars:
             state[var] = _seed_state_array(typ, self.array_length)
+        for root, fields in self._namespaces.items():
+            # A namespaced-storage struct (``ERC20Storage``) is a real slot: a
+            # read must land on a zero, not on an absent key.
+            state[root] = {name: ({} if "mapping" in typ
+                                  else ("" if "string" in typ else 0))
+                           for name, typ in fields}
         if self.uses_ether:
             state[_ETHER] = EXOGENOUS_ETHER if self._exogenous_ether else 0
             state[_ETHER_FLOW] = {}
@@ -6955,6 +7169,12 @@ class SynthesizedTarget(Target, PureState):
             for slot in self.deploy_inputs:
                 if _reads_slot(gate_exprs, slot, readable):
                     domain["__deploy__" + slot] = list(DEPLOY_DOMAIN)
+            # An immutable is read, not gated: it bounds a loop or scales an
+            # amount, and a zero would be a fabricated deployment state. Any
+            # read makes it an input.
+            for slot in self.immutable_inputs:
+                if _reads_slot(_model_exprs(model), slot, readable):
+                    domain["__deploy__" + slot] = list(DEPLOY_DOMAIN)
             specs.append(OpSpec(model.name, list(ACTORS), domain,
                                 description="ingested contract function"))
         return specs
@@ -7048,6 +7268,7 @@ class SynthesizedTarget(Target, PureState):
         fresh.model_coverage = dict(self.model_coverage)
         fresh.seed = copy.deepcopy(self.seed)
         fresh.deploy_inputs = self.deploy_inputs
+        fresh.immutable_inputs = self.immutable_inputs
         fresh._explore_states = self._explore_states
         fresh.branch_hits = None
         fresh.guard_hits = None
@@ -7211,8 +7432,11 @@ class SynthesizedTarget(Target, PureState):
                     passed = bool(_eval(guard, state, actor, params, ctx))
                     self._record_guard(model.name, guard_index, passed)
                     if not passed:
+                        text = (model.guard_text[guard_index]
+                                if guard_index < len(model.guard_text) else "")
                         self.last_failure = (
-                            f"{model.name}: guard {guard_index} refused")
+                            f"{model.name}: guard {guard_index} refused"
+                            + (f" ({text})" if text else ""))
                         return fail()
                 except (ValueError, TypeError, KeyError) as exc:
                     self.last_failure = (
@@ -8100,6 +8324,79 @@ def _delegation_slots(contract: ContractSurface) -> tuple[str, ...]:
     return tuple(sorted(found))
 
 
+def _subst_expr(expr, binding: dict[str, tuple]):
+    """Replace ``('id', param)`` with the caller's argument expression."""
+    if not isinstance(expr, tuple):
+        return expr
+    if expr and expr[0] == "id" and expr[1] in binding:
+        return binding[expr[1]]
+    return tuple(_subst_expr(item, binding) if isinstance(item, tuple) else item
+                 for item in expr)
+
+
+def _subst_step(step, binding: dict[str, tuple]):
+    """Rewrite a callee step's parameters to the caller's arguments."""
+    if isinstance(step, _Effect):
+        return _Effect(step.kind, step.target,
+                       _subst_expr(step.index, binding) if step.index else step.index,
+                       _subst_expr(step.value, binding), step.condition,
+                       step.member,
+                       _subst_expr(step.index2, binding) if step.index2 else step.index2,
+                       _subst_expr(step.index3, binding) if step.index3 else step.index3,
+                       step.path, step.wrapping)
+    if isinstance(step, _Call):
+        return _Call(step.receiver, step.op,
+                     tuple(_subst_expr(arg, binding) for arg in step.args),
+                     step.condition, step.assign_to, step.assign_targets,
+                     step.assign_lvalue, step.require_return, step.assign_fallback,
+                     step.assign_fallbacks, step.value, step.receiver_expr,
+                     step.branch_value)
+    return step
+
+
+def _subterm(expr, needle) -> bool:
+    if expr == needle:
+        return True
+    if not isinstance(expr, tuple):
+        return False
+    return any(_subterm(item, needle) for item in expr[1:]
+               if isinstance(item, tuple))
+
+
+def _divides(expr) -> bool:
+    if not isinstance(expr, tuple):
+        return False
+    if expr[0] == "bin" and expr[1] in ("/", "%"):
+        return True
+    return any(_divides(item) for item in expr[1:] if isinstance(item, tuple))
+
+
+def _asset_component(credited, transferred) -> bool:
+    """Whether a credit is denominated in the asset the transfer moved.
+
+    The credited value must be the transferred amount or one of its additive
+    terms (the vouch amount inside ``amount + fee``), and it must not divide:
+    a share ledger credits ``amount * totalShares / totalAssets``, which changes
+    the unit and is not a claim on the token.
+    """
+    if _divides(credited):
+        return False
+    return credited == transferred or _subterm(transferred, credited)
+
+
+def _namespaces_of(aliases: dict[str, str], structs) -> list[tuple[str, tuple]]:
+    """The namespaced-storage roots this function binds, with their fields."""
+    table = dict(structs or {})
+    out: list[tuple[str, tuple]] = []
+    for root in aliases.values():
+        if not root.startswith("__ns_") or any(root == seen for seen, _ in out):
+            continue
+        fields = table.get(root[len("__ns_"):])
+        if fields is not None:
+            out.append((root, tuple(fields)))
+    return out
+
+
 def _struct_index(contract: ContractSurface,
                   registry: dict[str, ContractSurface]) -> dict[str, tuple]:
     """Struct fields by local name and by ``Contract.Struct``, never guessing.
@@ -8110,9 +8407,18 @@ def _struct_index(contract: ContractSurface,
     index = dict(contract.structs)
     for name, fields in contract.file_structs:
         index.setdefault(name, fields)
+    # The contract's own scope wins: a same-named struct declared by another
+    # contract in the tree cannot shadow the one this code is written against.
+    # Without this, a legacy copy of a type (`legacy/EthosVouch.sol` beside
+    # `EthosVouchV2.sol`) made the contract's own `Vouch` "ambiguous", its
+    # struct literal unmodelled, and the operation that opens every position
+    # vanished from the model.
+    local = set(index)
     ambiguous: set[str] = set()
     for surface in registry.values():
         for name, fields in surface.file_structs:
+            if name in local:
+                continue
             known = index.get(name)
             if known is None:
                 index[name] = fields
@@ -8121,7 +8427,7 @@ def _struct_index(contract: ContractSurface,
                 index.pop(name, None)
         for name, fields in surface.structs:
             index.setdefault(f"{surface.name}.{name}", fields)
-            if name in ambiguous:
+            if name in ambiguous or name in local:
                 continue
             known = index.get(name)
             if known is None:
@@ -8231,6 +8537,19 @@ _NEW_RE = re.compile(r"new\s+([A-Za-z_]\w*)")
 #: A constructor parameter that is a quantity the deployment chose. A reference
 #: (contract, address, array, struct) is not: no number fabricates a pointer.
 _VALUE_PARAM_RE = re.compile(r"^(u?int\d*|bool|bytes\d+)$")
+
+def _is_pointer_type(typ: str) -> bool:
+    """An address or a contract reference: a pointer, never a quantity.
+
+    A pointer is the one opaque value the model may read as zero, because zero
+    means "somebody else" -- an unseeded address slot already models a third
+    party. An array or a hash has no such neutral value: an empty array skips a
+    loop the deployment would run, so it is a named gap instead.
+    """
+    text = typ.strip()
+    return (text in ("address", "address payable") or text.startswith("mapping")
+            or (bool(text) and text[0].isupper() and not text.startswith(("String[", "Bytes[", "DynArray["))))
+
 
 #: A slot that decides *who* may act. Its constructor value is never a search
 #: input: fabricating an authority is the one assumption that turns an
@@ -9122,6 +9441,24 @@ def _rewrite_calls_outside_strings(text: str, pattern: re.Pattern,
     return "".join(out)
 
 
+def _referenced_libraries(contract: ContractSurface,
+                          libraries: dict[str, ContractSurface]
+                          ) -> dict[str, ContractSurface]:
+    """The libraries this contract can name, out of every library in the tree.
+
+    A qualified call (``SafeCast.toUint48``) or a ``using Lib for T`` clause is
+    the only way a helper is reached, so a library the contract never names can
+    never be rewritten. Filtering first is not a heuristic: it changes no
+    rewrite, and it is what keeps a large declaration registry cheap.
+    """
+    if not libraries:
+        return {}
+    text = "\n".join(func.body for func in contract.functions)
+    named = {lib for lib, _typ in contract.using if lib in libraries}
+    named.update(match.group(1) for match in _qualified_name_pattern().finditer(text))
+    return {lib: libraries[lib] for lib in libraries if lib in named}
+
+
 def _normalise_library_calls(contract: ContractSurface,
                              libraries: dict[str, ContractSurface],
                              own_names: frozenset = frozenset()
@@ -9142,7 +9479,30 @@ def _normalise_library_calls(contract: ContractSurface,
     # the contract's own functions *before* a library helper was merged in,
     # otherwise the merged helper hides itself and nothing is rewritten.
     own = set(own_names) or {func.name for func in contract.functions}
+    libraries = _referenced_libraries(contract, libraries)
     structs = _struct_index(contract, libraries)
+    # Compiling a pattern per (function body x library x helper) is what made a
+    # 368-contract declaration registry take minutes: ``re``'s cache thrashed and
+    # recompiled millions of times. The table is built once and reused.
+    prepared: list[tuple[str, ContractSurface, list[tuple]]] = []
+    for lib, surface in libraries.items():
+        helpers: list[tuple] = []
+        for helper in surface.functions:
+            if helper.declaration_only or helper.name in own:
+                continue
+            overloaded = sum(1 for f in surface.functions
+                             if f.name == helper.name
+                             and not f.declaration_only) > 1
+            qualified = _library_qualified_helper_pattern(lib, helper.name)
+            # ``using Lib for T`` calls the helper by its bare name
+            # (``mul_(Exp({...}), d)``). When the helper is overloaded the
+            # merged body carries a signature suffix, so the bare call site
+            # must name the overload its arguments select -- otherwise the
+            # body is merged under a name nothing calls. A call the model
+            # cannot type is left alone and stays an honest gap.
+            bare = _library_helper_pattern(helper.name) if overloaded else None
+            helpers.append((helper, qualified, bare))
+        prepared.append((lib, surface, helpers))
 
     # Compiled once per (library, helper), not once per function as well: the
     # regexes and the overload count depend only on the library, so a contract
@@ -9320,9 +9680,7 @@ def _disambiguate_inherited_overloads(contract: ContractSurface,
             if typ:
                 returns[renamed[id(func)]] = typ
 
-    def rewrite(func) -> str:
-        types = _call_site_types(contract, func, structs)
-        body = func.body
+    def rewrite_body(body: str, types: dict) -> str:
         for name, funcs in overloaded.items():
             def decide(match, text, funcs=funcs, extension=False):
                 close = _match_paren(text, match.end() - 1)
@@ -9345,9 +9703,138 @@ def _disambiguate_inherited_overloads(contract: ContractSurface,
                 decide)
         return body
 
+    def rewrite(func) -> str:
+        return rewrite_body(func.body, _call_site_types(contract, func, structs))
+
+    # A modifier body is code the model inlines, so it names the same overloads
+    # a function body does. ``onlyRole`` is where OpenZeppelin's
+    # ``_checkRole(role)`` lives -- not in any function body -- so leaving the
+    # modifier text alone made every ``onlyRole``-guarded operation a gap.
+    modifier_bodies = tuple(
+        (name, rewrite_body(body, {})) for name, body in contract.modifier_bodies)
+
     return replace(contract, functions=tuple(
         replace(func, name=renamed.get(id(func), func.name), body=rewrite(func))
-        for func in contract.functions))
+        for func in contract.functions), modifier_bodies=modifier_bodies)
+
+
+_GUARD_TOKEN_RE = re.compile(r"\b(?:require|assert|revert|if)\b")
+_ASSIGNMENT_IN_BODY_RE = re.compile(r"(?<![=!<>+\-*/%&|^])=(?!=)")
+_GUARD_FORBIDDEN_RE = re.compile(r"\b(?:new|emit|delete|for|while|try|assembly)\b")
+_EXTERNAL_CALL_IN_BODY_RE = re.compile(r"\.[ \t]*[A-Za-z_]\w*[ \t]*\(")
+_BARE_GUARD_CALL_RE = re.compile(
+    r"^\s*([A-Za-z_]\w*)\s*\([^;()]*\)\s*;\s*$", re.S)
+
+
+def _guard_only_helpers(contract: ContractSurface
+                        ) -> dict[str, tuple[tuple[str, ...], str]]:
+    """The helpers whose whole body is a guard, by model name.
+
+    ``_checkRole(role)`` forwards to ``_checkRole(role, msg.sender)``, which is
+    ``if (!hasRole(role, account)) revert``. The model executes that chain
+    correctly, but the *guard* lives in a helper, so the caller's own guard list
+    is empty: ``grantRole`` reads as unguarded in the report and no
+    ``role-authorization`` invariant is derived for the table it protects.
+    Inlining the guard at the call site states the same condition in the
+    caller's own frame, which is what every consumer of the ledger reads.
+
+    Guard-only is a text property, decided before the helpers are modelled: no
+    assignment, no creation, no event, no loop, no external call, and either a
+    ``require``/``assert``/``revert``/``if`` or a single bare call to another
+    guard-only helper (which is how the one-argument overload forwards).
+    """
+    candidates: dict[str, tuple[tuple[str, ...], str]] = {}
+    pending: dict[str, tuple[tuple[str, ...], str]] = {}
+    for func in contract.functions:
+        if func.externally_callable or func.declaration_only or func.returns:
+            continue
+        body = _strip_comments(func.body or "").strip()
+        if not body:
+            continue
+        if (_ASSIGNMENT_IN_BODY_RE.search(body) or _GUARD_FORBIDDEN_RE.search(body)
+                or _EXTERNAL_CALL_IN_BODY_RE.search(body)):
+            continue
+        params = tuple(_param_name(p) for p in func.params)
+        if _GUARD_TOKEN_RE.search(body):
+            candidates[func.name] = (params, body)
+        elif _BARE_GUARD_CALL_RE.match(body):
+            pending[func.name] = (params, body)
+    # A forwarder is guard-only when the helper it names is.
+    for _ in range(len(pending) + 1):
+        progressed = False
+        for name, (params, body) in list(pending.items()):
+            target = _BARE_GUARD_CALL_RE.match(body).group(1)
+            if target in candidates or target in {n for n in pending if n not in (name,)}:
+                if target in candidates:
+                    candidates[name] = (params, body)
+                    del pending[name]
+                    progressed = True
+        if not progressed:
+            break
+    return candidates
+
+
+_GUARD_IF_REVERT_RE = re.compile(
+    r"^\s*if\s*\((?P<cond>.*)\)\s*\{\s*revert\b[^;]*;\s*\}\s*$", re.S)
+
+
+def _guard_body_as_require(body: str) -> str:
+    """``if (!x) { revert ...; }`` -> ``require(x);``.
+
+    A guard-only helper's abort is a precondition, and stating it as a
+    ``require`` is what puts it in the caller's guard list (and its guard text)
+    rather than in an effect the ledger has to reconstruct. The model discards
+    a candidate's state on any revert, so hoisting the check to the top of the
+    operation changes nothing it can observe.
+    """
+    m = _GUARD_IF_REVERT_RE.match(body)
+    if m is None:
+        return body
+    cond = m.group("cond").strip()
+    if cond.startswith("!"):
+        inner = cond[1:].strip()
+        if inner.startswith("(") and inner.endswith(")"):
+            inner = inner[1:-1].strip()
+        return f"require({inner});"
+    return f"require(!({cond}));"
+
+
+def _inline_guard_only_calls(body: str,
+                             helpers: dict[str, tuple[tuple[str, ...], str]]
+                             ) -> str:
+    """Replace a statement-position call to a guard-only helper with its body.
+
+    A call is expanded only when its arguments carry no ``;`` or nested
+    parentheses, so the match is one whole statement and the arguments are
+    bound textually. A call whose arity does not match its helper is left alone
+    and stays the gap it was.
+    """
+    if not helpers:
+        return body
+    for _ in range(4):
+        changed = False
+        for name, (params, guard_body) in helpers.items():
+            pattern = re.compile(
+                rf"(?<![A-Za-z0-9_$.]){re.escape(name)}\s*\([^;()]*\)\s*;")
+
+            def decide(match, text, params=params, guard_body=guard_body):
+                invocation = text[match.start():match.end()].strip()
+                if invocation.endswith(";"):
+                    invocation = invocation[:-1].rstrip()
+                open_paren = invocation.find("(")
+                if open_paren < 0 or not invocation.endswith(")"):
+                    return None
+                if len(_split_args(invocation[open_paren + 1:-1])) != len(params):
+                    return None
+                bound = bind_modifier_arguments(guard_body, params, invocation)
+                return "{ " + _guard_body_as_require(bound) + " }"
+
+            rewritten = _rewrite_calls_outside_strings(body, pattern, decide)
+            if rewritten != body:
+                body, changed = rewritten, True
+        if not changed:
+            break
+    return body
 
 
 def _resolve_inheritance(contract: ContractSurface,
@@ -9373,7 +9860,14 @@ def _resolve_inheritance(contract: ContractSurface,
             continue
         base = _resolve_inheritance(base, registry, seen + (contract.name,))
         for func in base.functions:
-            functions.setdefault(func.signature, func)
+            # An interface declaration is a promise, not an implementation: when
+            # a later base implements the same signature, the body wins whatever
+            # the declaration order (``EthosRewards is IEthosRewards, AccessControlV2``
+            # otherwise took the interface's empty ``hasRole``).
+            existing = functions.get(func.signature)
+            if existing is None or (existing.declaration_only
+                                    and not func.declaration_only):
+                functions[func.signature] = func
         for var, typ in (base.state_types or ()):
             state_types.setdefault(var, typ)
         for var in base.state_vars:
@@ -9867,11 +10361,61 @@ def _vault_accounting_spec(models: tuple["OpModel", ...], scalars: tuple[str, ..
     return spec, check, note
 
 
+#: The modifiers that make a write a deployment-time one.
+_INITIALISER_MODIFIERS = frozenset({"initializer", "reinitializer"})
+
+#: The flag an initialiser modifier tests, in the two readable spellings.
+_INITIALISER_FLAG_RE = re.compile(
+    r"(?:require\s*\(\s*!\s*([A-Za-z_]\w*)\s*[,)]"
+    r"|if\s*\(\s*([A-Za-z_]\w*)\s*\)\s*\{?\s*revert)")
+
+
+def _initialiser_consumed(func: "FunctionSurface",
+                          modifier_bodies: "dict[str, str] | None") -> bool:
+    """Whether this call is deployment-time because of an unreadable initialiser.
+
+    A ``initialize`` behind ``initializer`` is not an attacker entry point: the
+    deployment consumed it. When the flag is readable the model seeds it (so the
+    call reverts on its own); when it is not -- OpenZeppelin's lives behind
+    assembly in namespaced storage -- the call is assumed consumed and the
+    assumption is named, rather than reported as an unguarded initialiser on
+    every upgradeable contract.
+    """
+    for modifier in func.modifiers or ():
+        name = (modifier or "").split("(")[0].strip()
+        if name not in _INITIALISER_MODIFIERS:
+            continue
+        body = (modifier_bodies or {}).get(name, "")
+        if not _INITIALISER_FLAG_RE.search(body or ""):
+            return True
+    return False
+
+
+def _initialiser_flag(contract: "ContractSurface") -> "str | None":
+    """The state flag an initialiser modifier guards on, when it is readable.
+
+    A contract reached through a proxy is deployed **already initialised**, so
+    its ``initialize`` is not an attacker entry point. OpenZeppelin keeps the
+    flag behind assembly in namespaced storage, which the model cannot read; a
+    hand-written ``require(!_initialised)`` it can.
+    """
+    for name, body in contract.modifier_bodies:
+        if name not in _INITIALISER_MODIFIERS:
+            continue
+        match = _INITIALISER_FLAG_RE.search(body or "")
+        if match:
+            return match.group(1) or match.group(2)
+    return None
+
+
 def _seed_declared_state(contract: "ContractSurface", scalars: tuple[str, ...]
                          ) -> tuple[dict[str, int], list[str]]:
     """``(seed, unseeded)`` from the declarations' own initialisers."""
     seeded: dict[str, int] = {}
     unseeded: list[str] = []
+    flag = _initialiser_flag(contract)
+    if flag and flag in scalars:
+        seeded[flag] = 1
     for name, text in contract.state_inits:
         if name not in scalars:
             continue
@@ -10152,6 +10696,222 @@ def _debt_conservation_spec(models: tuple["OpModel", ...],
                   "the total is the sum of the accounts")
 
 
+#: A forward binding ``mapping(address => K)`` and its reverse
+#: ``mapping(K => address)``, where ``K`` is an identity-like key. A numeric
+#: value is deliberately excluded: ``mapping(address => uint256) balanceOf``
+#: beside ``mapping(uint256 => address) ownerOf`` is an ERC-721 balance and an
+#: owner, not a binding and its reverse, and pairing them would assert nonsense.
+_BINDING_FORWARD_RE = re.compile(
+    r"^mapping\s*\(\s*address(?:\s+payable)?\s*=>\s*(bytes32|bytes|string)\s*\)$")
+_BINDING_REVERSE_RE = re.compile(
+    r"^mapping\s*\(\s*(bytes32|bytes|string)\s*=>\s*address(?:\s+payable)?\s*\)$")
+
+
+def _writes_mapping(model: "OpModel", name: str) -> bool:
+    return any(effect.target == name and not effect.local
+               and effect.kind in ("add", "sub", "assign", "push", "delete")
+               for effect in model.effects)
+
+
+_ROLE_TABLE_RE = re.compile(r"mapping\s*\([^=]*=>\s*mapping\s*\([^=]*=>\s*bool\s*\)\s*\)")
+
+
+def _two_level_names(node, out: set[str]) -> set[str]:
+    """Names indexed twice in one path: ``hasRole[role][account]``."""
+    if not isinstance(node, tuple) or not node:
+        return out
+    if node[0] == "index" and isinstance(node[1], tuple) and node[1][:1] == ("index",):
+        inner = node[1][1]
+        if isinstance(inner, tuple) and inner[:1] == ("id",):
+            out.add(inner[1])
+    for part in node[1:]:
+        if isinstance(part, tuple):
+            _two_level_names(part, out)
+    return out
+
+
+def _role_members(state: dict, name: str) -> set[tuple]:
+    """The (role, account) pairs a role table records as members."""
+    table = state.get(name) or {}
+    if not isinstance(table, dict):
+        raise TypeError(f"{name} is not a role table")
+    members: set[tuple] = set()
+    for role, holders in table.items():
+        if not isinstance(holders, dict):
+            raise TypeError(f"{name}[{role!r}] is not a role table")
+        for who, flag in holders.items():
+            if flag:
+                members.add((role, who))
+    return members
+
+
+def _role_authorization_spec(models: tuple["OpModel", ...],
+                             state_types: tuple[tuple[str, str], ...],
+                             seeded_state: dict
+                             ) -> tuple[Optional[InvariantSpec], str]:
+    """A role table read as an authority is a trust root.
+
+    An AccessControl-shaped contract keeps ``mapping(K => mapping(address =>
+    bool)) hasRole`` and gates operations on ``hasRole[ROLE][msg.sender]``.
+    Neither a balance nor an owner slot, so no accounting or authorization
+    invariant covered it -- and the class is the ordinary one: a ``grantRole``
+    with no role check lets any address hand itself ``MINTER_ROLE`` and mint.
+
+    Derived only when the shape is an authority: the two-level table is *read in
+    a guard* (that is what makes it a role rather than a table) and some
+    operation *writes* it. The declared leaf type must be ``bool``, so an
+    allowance ledger is never accused of being a role table. The expected state
+    is the deployment's own membership set, so a grant by a privileged holder
+    (unreachable for the unprivileged actors the model explores) is not a
+    violation, while a member added by anyone else is.
+    """
+    role_tables = {name for name, typ in state_types
+                   if _ROLE_TABLE_RE.search((typ or "").strip())}
+    if not role_tables:
+        return None, ""
+    # A guard reads the table through its own getter as often as directly:
+    # OpenZeppelin 5 keeps the table private and exposes ``hasRole(role, who)``
+    # returning ``_roles[role][who]``, so the guard's expression names the
+    # getter, not the table.
+    getters: dict[str, str] = {}
+    for model in models:
+        expr = model.return_expr
+        if not isinstance(expr, tuple) or expr[:1] != ("index",):
+            continue
+        names: set[str] = set()
+        _two_level_names(expr, names)
+        tables = names & role_tables
+        if len(tables) == 1:
+            getters[model.name] = next(iter(tables))
+
+    def table_reads(node, out: set[str]) -> set[str]:
+        if not isinstance(node, tuple) or not node:
+            return out
+        if (node[0] == "index" and isinstance(node[1], tuple)
+                and node[1][:1] == ("index",)):
+            inner = node[1][1]
+            if (isinstance(inner, tuple) and inner[:1] == ("id",)
+                    and inner[1] in role_tables):
+                out.add(inner[1])
+        if node[0] == "call" and len(node) > 1 and isinstance(node[1], str):
+            table = getters.get(node[1])
+            if table is not None:
+                out.add(table)
+        for part in node[1:]:
+            if isinstance(part, tuple):
+                table_reads(part, out)
+        return out
+    # The table must gate an operation that does not itself write it. A role
+    # gates *other* operations (``mint`` reads ``hasRole``, ``grantRole`` writes
+    # it); a vote receipt is read and written by the same operation
+    # (``require(!voted[id][msg.sender]); voted[id][msg.sender] = true``) and is
+    # a per-actor flag, not an authority. Without this rule a governor's
+    # ``voted`` table reads as a role.
+    guarded: set[str] = set()
+    for model in models:
+        written_here = {effect.target for effect in model.effects
+                        if effect.kind == "assign" and not effect.local
+                        and effect.index is not None and effect.index2 is not None}
+        read_here: set[str] = set()
+        for guard in model.guards:
+            table_reads(guard, read_here)
+        # A conditional revert *is* the guard when it is written as one:
+        # ``if (!hasRole(role, msg.sender)) revert`` aborts the operation on the
+        # condition, whether the check sits in the body or in a helper the body
+        # calls (``onlyRole`` -> ``_checkRole``).
+        for effect in model.effects:
+            if effect.kind == "revert" and effect.condition is not None:
+                table_reads(effect.condition, read_here)
+        guarded |= read_here - written_here
+    # A nested write is ``target`` plus ``index`` and ``index2``: a table a
+    # nobody writes twice cannot be the source of a membership change.
+    written = {effect.target for model in models for effect in model.effects
+               if effect.kind == "assign" and not effect.local
+               and effect.index is not None and effect.index2 is not None}
+    candidates = sorted(role_tables & guarded & written)
+    if not candidates:
+        return None, ""
+    name = candidates[0]
+    baseline = _role_members(seeded_state, name)
+    spec = InvariantSpec(
+        f"role-authorization:{name}",
+        f"no address joins a role in {name} except through an authorized operation",
+        lambda state: _role_members(state, name) <= baseline,
+        severity_if_broken="high",
+    )
+    note = ""
+    if len(candidates) > 1:
+        note = (f"role tables beyond {name} are not asserted: "
+                + ", ".join(candidates[1:]))
+    return spec, note
+
+
+def _unique_binding_spec(models: tuple["OpModel", ...],
+                         state_types: tuple[tuple[str, str], ...]
+                         ) -> tuple[Optional[InvariantSpec], str]:
+    """A two-way index must agree with itself after every sequence.
+
+    An identity registry keeps ``mapping(address => bytes32) identities`` and
+    ``mapping(bytes32 => address) owners``: the forward binding names a handle,
+    the reverse names its holder. Nothing about either mapping is a balance, so
+    no accounting invariant covers this -- and the class is real (ENS-style
+    registries, allowlists, ownership indexes): a second registration, or a
+    transfer that writes the new binding without clearing the old, leaves one
+    handle naming two addresses.
+
+    The property is one-directional on purpose: every non-empty forward entry
+    must agree with its reverse. A reverse entry nobody's binding names is a
+    stale index, which a legitimate re-registration also produces, so asserting
+    it would fire on correct code. Derived only when one operation writes both
+    mappings, which is what makes them an index of each other rather than two
+    unrelated maps that happen to share a type.
+    """
+    forward: dict[str, str] = {}
+    reverse: dict[str, str] = {}
+    for name, typ in state_types:
+        text = (typ or "").strip()
+        match = _BINDING_FORWARD_RE.match(text)
+        if match:
+            forward[name] = match.group(1)
+            continue
+        match = _BINDING_REVERSE_RE.match(text)
+        if match:
+            reverse[name] = match.group(1)
+    if not forward or not reverse:
+        return None, ""
+    for fwd, key_type in sorted(forward.items()):
+        for rev, rev_key in sorted(reverse.items()):
+            if rev_key != key_type:
+                continue
+            if not any(_writes_mapping(m, fwd) and _writes_mapping(m, rev)
+                       for m in models):
+                continue
+            return InvariantSpec(
+                f"unique-binding:{fwd}-{rev}",
+                f"every {fwd} binding agrees with its {rev} reverse",
+                _make_unique_binding(fwd, rev),
+                severity_if_broken="high",
+            ), ""
+    names = ", ".join(sorted(set(forward) | set(reverse)))
+    return None, (f"`{names}` look like a two-way index but no operation writes "
+                  "both sides, so the model does not claim they agree")
+
+
+def _make_unique_binding(forward: str, reverse: str):
+    def check(state: dict) -> Optional[bool]:
+        fwd = state.get(forward) or {}
+        rev = state.get(reverse) or {}
+        if not isinstance(fwd, dict) or not isinstance(rev, dict):
+            return None
+        for who, key in fwd.items():
+            if not key:
+                continue
+            if rev.get(key) != who:
+                return False
+        return True
+    return check
+
+
 def _make_debt_conservation(total: str, mapping: str, field: str):
     def check(state: dict) -> bool:
         ledger = state.get(mapping) or {}
@@ -10194,6 +10954,99 @@ def _authorization_invariants(owner_var: str,
             f"{slot} only changes through an authorized operation",
             (lambda name, value: lambda state: state.get(name) == value)(slot, expected),
             severity_if_broken="critical",
+        ))
+    return specs
+
+
+#: The guard kinds that make a writer an *authorized* writer of a slot. A
+#: ``one-shot`` initialiser is deliberately absent: it writes at deployment.
+_AC_GUARD_KINDS = frozenset({"owner", "role", "membership", "signature"})
+
+
+def _value_computed(model: "OpModel", value: tuple) -> bool:
+    """Whether an assigned value is computed rather than handed in.
+
+    ``rewardPerTokenStored = newRpt`` looks like a setter, but ``newRpt`` is a
+    local bound from ``rewardPerToken()``: the slot is an accumulator. One hop
+    through the operation's own local bindings separates the two, so an accrual
+    is not asserted to be a configuration a guard protects.
+    """
+    if _value_calls(value):
+        return True
+    if isinstance(value, tuple) and len(value) > 1 and value[0] == "id":
+        name = value[1]
+        for step in model.ordered:
+            if (isinstance(step, _Effect) and step.local and step.target == name
+                    and _value_calls(step.value)):
+                return True
+    return False
+
+
+def _value_calls(value: tuple) -> bool:
+    """Whether an assigned expression invokes a function.
+
+    ``rewardPerTokenStored = rewardPerToken()`` computes the next value, so the
+    slot is an accumulator rather than a configuration a guard protects.
+    """
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, tuple) or not node:
+            continue
+        if node[0] in ("call", "mcall"):
+            return True
+        stack.extend(child for child in node[1:] if isinstance(child, tuple))
+    return False
+
+
+def _config_authorization_specs(models: tuple["OpModel", ...],
+                                contract: ContractSurface,
+                                scalars: Iterable[str],
+                                seeded: dict) -> list[InvariantSpec]:
+    """A configuration scalar a guarded setter owns is a trust root.
+
+    ``setFee`` behind ``onlyOwner`` beside an unguarded ``setFeeUnsafe`` is the
+    ordinary access-control omission, and nothing covered it unless the slot
+    happened to be named like an owner. Derived only for a slot every writer
+    *sets* -- a plain assignment whose value does not read the slot -- because a
+    counter moved by ``+=`` is accounting, and an unguarded ``claim`` that
+    updates it is not an authority question. A deployment-time writer
+    (``initializer``) neither justifies nor breaks the claim: it is not a
+    post-deployment write. The expected value is the one the reset state carries,
+    so a setter that is unreachable for the unprivileged actors the model
+    explores leaves the invariant holding, and an unguarded sibling breaks it.
+    """
+    from .guard_asymmetry import guard_kind
+
+    scalars = set(scalars)
+    by_name = {func.name: func for func in contract.functions}
+    writers: dict[str, list[tuple[OpModel, _Effect, "str | None"]]] = {}
+    for model in models:
+        func = by_name.get(model.name)
+        kind = guard_kind(func, contract) if func is not None else None
+        if kind == "one-shot":
+            continue
+        for effect in model.effects:
+            if (effect.local or effect.index is not None
+                    or effect.index2 is not None or effect.member):
+                continue
+            if effect.target not in scalars:
+                continue
+            writers.setdefault(effect.target, []).append((model, effect, kind))
+    specs: list[InvariantSpec] = []
+    for slot, entries in sorted(writers.items()):
+        if not any(kind in _AC_GUARD_KINDS for _, _, kind in entries):
+            continue
+        if any(effect.kind != "assign" or _reads_slot([effect.value], slot, {})
+               or _value_computed(model, effect.value)
+               for model, effect, _ in entries):
+            continue
+        expected = seeded.get(slot, 0)
+        specs.append(InvariantSpec(
+            f"authorization:{slot}",
+            f"{slot} only changes through an authorized operation",
+            (lambda name, value: lambda state: state.get(name) == value)(slot, expected),
+            severity_if_broken="high",
         ))
     return specs
 
@@ -10704,6 +11557,20 @@ def synthesize(contract: ContractSurface, *,
     # every call to the name.
     contract = _disambiguate_inherited_overloads(
         contract, _struct_index(contract, registry or {}))
+    # A guard written as a helper (``onlyRole`` -> ``_checkRole``) is the
+    # caller's guard, so it is stated in the caller's frame before the model
+    # reads it. The executor already applies it; without this the report says
+    # the operation is unguarded and the table it protects derives no invariant.
+    guard_helpers = _guard_only_helpers(contract)
+    if guard_helpers:
+        contract = replace(
+            contract,
+            functions=tuple(
+                replace(func, body=_inline_guard_only_calls(func.body, guard_helpers))
+                for func in contract.functions),
+            modifier_bodies=tuple(
+                (name, _inline_guard_only_calls(body, guard_helpers))
+                for name, body in contract.modifier_bodies))
     # ``ids.unsafeMemoryAccess(i)`` names a library function through an array
     # receiver. Qualifying it here -- before the merge chooses which libraries
     # to inline -- is what puts ``Arrays`` in the closure; the unqualified
@@ -10970,6 +11837,37 @@ def synthesize(contract: ContractSurface, *,
         else:
             helpers[index - len(models)] = gap
 
+    # An immutable the model cannot represent as an input -- a hash, an
+    # address, an array -- has no value anywhere in the source. Reading one as
+    # zero would invent a deployment state, so an operation that reads it is a
+    # named gap instead.
+    immutable_types = dict(contract.state_types)
+    opaque_immutables = [
+        slot for slot in contract.immutables
+        # A quantity is an input (above). An address or a contract reference is
+        # a third party -- the same choice an unseeded address slot already
+        # makes, and seeding one would hand the actor a privilege or a pointer.
+        # An authority slot is never a search value for that reason too.
+        if not _VALUE_PARAM_RE.match(immutable_types.get(slot, ""))
+        and not _is_pointer_type(immutable_types.get(slot, ""))
+        and not _AUTHORITY_SLOT_RE.search(slot)]
+    if opaque_immutables:
+        for index, model in enumerate(models + helpers):
+            if not model.modelled:
+                continue
+            read = [slot for slot in opaque_immutables
+                    if _reads_slot(_model_exprs(model), slot, {})]
+            if not read:
+                continue
+            gap = replace(
+                model, modelled=False,
+                unmodelled=tuple(model.unmodelled)
+                + tuple(f"deployment value `{slot}` is not modelled" for slot in read))
+            if index < len(models):
+                models[index] = gap
+            else:
+                helpers[index - len(models)] = gap
+
     # A bare call is refused when its callee is not modelled. When the callee is
     # *declared* in the tree -- an inherited or library helper whose body is,
     # say, inline assembly -- the honest reason is that helper's own gap, not
@@ -11013,6 +11911,11 @@ def synthesize(contract: ContractSurface, *,
                  for slot in _delegation_slots(contract)
                  if slot in scalars and slot in written}
     invariants.extend(_authorization_invariants(owner_var, scalars, delegated))
+    claimed = {spec.inv_id for spec in invariants}
+    invariants.extend(
+        spec for spec in _config_authorization_specs(
+            tuple(models), contract, scalars, seeded_preview)
+        if spec.inv_id not in claimed)
     uses_ether = _models_use_ether(tuple(models))
     share_price = _share_price_check(tuple(models), scalars, uses_ether)
     if share_price is not None:
@@ -11058,6 +11961,14 @@ def synthesize(contract: ContractSurface, *,
         tuple(models) + tuple(helpers), scalars, mappings)
     if debt_spec is not None:
         invariants.append(debt_spec)
+    binding_spec, binding_note = _unique_binding_spec(
+        tuple(models) + tuple(helpers), contract.state_types)
+    if binding_spec is not None:
+        invariants.append(binding_spec)
+    role_spec, role_note = _role_authorization_spec(
+        tuple(models) + tuple(helpers), contract.state_types, seeded_preview)
+    if role_spec is not None:
+        invariants.append(role_spec)
     factory_notes = _symbolic_factory_returns(
         models, tuple(merge_registry) + (contract.name,))
     factory_notes += _symbolic_factory_returns(
@@ -11067,6 +11978,10 @@ def synthesize(contract: ContractSurface, *,
     _refuse_unresolvable_expression_calls(models, tuple(helpers))
     _lift_condition_opaques(tuple(models) + tuple(helpers))
     _lift_unmodelled_helper_calls(tuple(models) + tuple(helpers))
+    namespaces: dict[str, tuple] = {}
+    for model in (*models, *helpers, *super_models):
+        for root, fields in getattr(model, "namespaces", ()):
+            namespaces.setdefault(root, fields)
     target = SynthesizedTarget(contract, tuple(models), tuple(invariants),
                                owner_var, mappings, scalars,
                                helpers=tuple(helpers),
@@ -11077,7 +11992,8 @@ def synthesize(contract: ContractSurface, *,
                                wrap=wrap, stale_rate=stale,
                                share_issuance=issuance,
                                share_price=share_price,
-                               array_vars=_looped_state_arrays(contract))
+                               array_vars=_looped_state_arrays(contract),
+                               namespaces=namespaces)
 
     # A declaration's initialiser is part of the deployed state. Seeding it is
     # what keeps a settlement that divides by an initialised rate from reverting
@@ -11105,6 +12021,13 @@ def synthesize(contract: ContractSurface, *,
         target.seed.setdefault(slot, {index: {} for index in range(length)})
     if ctor_state.params:
         target.deploy_inputs = tuple(sorted(ctor_state.params))
+    # A value-typed immutable is a quantity the search may choose; a reference
+    # (address, array, struct) is not, because a number would be a fabricated
+    # pointer.
+    immutable_types = dict(contract.state_types)
+    target.immutable_inputs = tuple(sorted(
+        slot for slot in contract.immutables
+        if _VALUE_PARAM_RE.match(immutable_types.get(slot, ""))))
     const_values, const_unseeded = _evaluate_constants(
         {name: text for name, text in file_constants.items()
          if name not in scalars and name not in mappings})
@@ -11144,6 +12067,8 @@ def synthesize(contract: ContractSurface, *,
         notes.append(accounting_note)
     if debt_note:
         notes.append(debt_note)
+    if binding_note:
+        notes.append(binding_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")

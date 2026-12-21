@@ -31,6 +31,7 @@ from .attack_targets import (
 )
 from .pq_targets import PQ_MIGRATION_TARGETS, PQ_TARGETS
 from .liability_targets import GuardedTreasuryVault, TreasuryVault
+from .param_targets import CollateralMarket, GuardedCollateralMarket
 from .math_targets import (
     GuardedIterationSolver,
     GuardedRoundingRoundTrip,
@@ -198,6 +199,7 @@ from .collateral_targets import (
     GuardedVoteZeroWeight,
     VoteZeroWeight,
 )
+from .accounting_targets import GuardedLedgerDesync, LedgerDesync
 from .compose_targets import (
     DelegateStorageOverwrite,
     GuardedDelegateStorageOverwrite,
@@ -576,6 +578,8 @@ TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("outcome-losing-side-payout", "outcome", LosingSidePayout),
     TargetSpec("outcome-losing-side-payout-guarded", "outcome",
                GuardedLosingSidePayout, guarded=True),
+    TargetSpec("ledger-desync", "ledger-desync", LedgerDesync),
+    TargetSpec("ledger-desync-guarded", "ledger-desync", GuardedLedgerDesync, guarded=True),
     TargetSpec("cross-chain-replay", "cross-chain", CrossDomainBridge),
     TargetSpec("cross-chain-guarded", "cross-chain", GuardedCrossDomainBridge, guarded=True),
     TargetSpec("cross-chain-signature-replay", "cross-chain", CrossChainSignatureReplay),
@@ -1222,6 +1226,12 @@ TARGET_SPECS.extend([
 ])
 
 DIFFERENTIAL_PAIRS.extend([
+    ("ledger-desync", "ledger-desync-guarded",
+     "a failed deposit is rolled back on the sub-account but not on the pool, a "
+     "rejected aggregate update is swallowed instead of reverting, and repeated "
+     "withdrawals collapse the recorded total while the uncapped utilisation rate "
+     "explodes, so the inflated claim is accepted as collateral (EVAA Main Pool, "
+     "December 2026)"),
     ("valuation-inconsistency", "valuation-inconsistency-guarded",
      "the pool credits a claim at the valuation it books the asset and pays it out "
      "at a different one, so a round trip returns more of the asset than it brought "
@@ -1291,6 +1301,21 @@ TARGET_SPECS.extend([
     TargetSpec("liability-drain-guarded", "liability-drain", GuardedTreasuryVault,
                guarded=True),
 ])
+# Unvalidated parameter: a risk parameter accepted with no bound, consumed by an
+# operation that assumes it, so an ordinary borrower opens a position the
+# collateral cannot repay. The largest shape in the live incident corpus
+# (`Missing Input Validation` / `Risk Parameter Abuse`).
+TARGET_SPECS.extend([
+    TargetSpec("param-unvalidated", "param-unvalidated", CollateralMarket),
+    TargetSpec("param-unvalidated-guarded", "param-unvalidated", GuardedCollateralMarket,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("param-unvalidated", "param-unvalidated-guarded",
+     "the collateral factor is accepted with no ceiling, so a borrower takes a loan "
+     "above 100 % of the collateral and the market is left with debt it cannot cover"),
+])
+
 DIFFERENTIAL_PAIRS.extend([
     ("liability-drain", "liability-drain-guarded",
      "the withdraw() entry point pays out the whole balance, including fees owed to a "
@@ -1326,6 +1351,320 @@ DIFFERENTIAL_PAIRS.extend([
      "a reward is paid on gross trading volume with no cost, so a wash trade "
      "farms a reward that no real economic activity backs (the Drift "
      "artificial-trading shape)"),
+])
+
+# Three invariant *families* the registry did not carry: a monotonic counter that
+# a reset lowers (replay), a consumed nonce that is paid more than once
+# (uniqueness), and a permanent unguarded pause that strands every claim
+# (reachability). Each is a vulnerable/guarded pair differing in one method.
+from .family_targets import (  # noqa: E402 -- after TargetSpec
+    FreezeVault,
+    GuardedFreezeVault,
+    GuardedMonotonicCounter,
+    GuardedUniqueNonce,
+    MonotonicCounter,
+    UniqueNonce,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("monotonic-counter-reset", "permit", MonotonicCounter),
+    TargetSpec("monotonic-counter-reset-guarded", "permit",
+               GuardedMonotonicCounter, guarded=True),
+    TargetSpec("unique-nonce-replay", "permit", UniqueNonce),
+    TargetSpec("unique-nonce-replay-guarded", "permit", GuardedUniqueNonce,
+               guarded=True),
+    TargetSpec("reachability-freeze", "griefing", FreezeVault),
+    TargetSpec("reachability-freeze-guarded", "griefing", GuardedFreezeVault,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("monotonic-counter-reset", "monotonic-counter-reset-guarded",
+     "an epoch rotation resets a monotone counter to zero, so a value consumed in "
+     "an earlier epoch is accepted again (the nonce/epoch reset shape)"),
+    ("unique-nonce-replay", "unique-nonce-replay-guarded",
+     "a redeem accepts any nonce at or below the current one every time it is "
+     "called, so the same signed nonce pays out repeatedly (the nullifier-reuse "
+     "shape)"),
+    ("reachability-freeze", "reachability-freeze-guarded",
+     "any caller can permanently close the withdraw path while users hold a "
+     "positive claim, so their funds are stranded (the freeze/DoS shape)"),
+])
+
+# Privacy primitives: the state around a ZK verifier, an FHE handle or a
+# commit-reveal pair. The primitive itself is not modelled; the contract logic
+# that consumes it is, which is where the payout lives.
+from .privacy_targets import (  # noqa: E402 -- after TargetSpec
+    CommitRevealBypass,
+    FheAclBypass,
+    FheCiphertextIntegrity,
+    FheUninitialized,
+    GuardedCommitRevealBypass,
+    GuardedFheAclBypass,
+    GuardedFheCiphertextIntegrity,
+    GuardedFheUninitialized,
+    GuardedZKNullifierReuse,
+    GuardedZKProofUnbound,
+    ZKNullifierReuse,
+    ZKProofUnbound,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("zk-nullifier-reuse", "zk", ZKNullifierReuse),
+    TargetSpec("zk-nullifier-reuse-guarded", "zk", GuardedZKNullifierReuse,
+               guarded=True),
+    TargetSpec("zk-proof-unbound", "zk", ZKProofUnbound),
+    TargetSpec("zk-proof-unbound-guarded", "zk", GuardedZKProofUnbound, guarded=True),
+    TargetSpec("fhe-acl-bypass", "fhe", FheAclBypass),
+    TargetSpec("fhe-acl-bypass-guarded", "fhe", GuardedFheAclBypass, guarded=True),
+    TargetSpec("fhe-uninitialized-ciphertext", "fhe", FheUninitialized),
+    TargetSpec("fhe-uninitialized-ciphertext-guarded", "fhe",
+               GuardedFheUninitialized, guarded=True),
+    TargetSpec("fhe-ciphertext-integrity", "fhe", FheCiphertextIntegrity),
+    TargetSpec("fhe-ciphertext-integrity-guarded", "fhe",
+               GuardedFheCiphertextIntegrity, guarded=True),
+    TargetSpec("commit-reveal-mismatch", "commit-reveal", CommitRevealBypass),
+    TargetSpec("commit-reveal-mismatch-guarded", "commit-reveal",
+               GuardedCommitRevealBypass, guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("zk-nullifier-reuse", "zk-nullifier-reuse-guarded",
+     "a proof is accepted every time for the same nullifier, so the credit is "
+     "minted repeatedly (the double-spend-proof shape)"),
+    ("zk-proof-unbound", "zk-proof-unbound-guarded",
+     "a withdrawal accepts a proof for an earlier state root, so a proof computed "
+     "for one state authorises a withdrawal from another (the wrong-state-proof "
+     "shape)"),
+    ("fhe-acl-bypass", "fhe-acl-bypass-guarded",
+     "a decrypt returns the value to any caller, so an address with no ACL grant "
+     "learns a ciphertext it was never authorised to read"),
+    ("fhe-uninitialized-ciphertext", "fhe-uninitialized-ciphertext-guarded",
+     "a read of a handle that was never encrypted returns an uninitialised value "
+     "the contract then trusts"),
+    ("fhe-ciphertext-integrity", "fhe-ciphertext-integrity-guarded",
+     "a decrypt trusts the caller's claimed value instead of the committed "
+     "ciphertext, so a tampered ciphertext changes the result"),
+    ("commit-reveal-mismatch", "commit-reveal-mismatch-guarded",
+     "a reveal is accepted without hashing to the stored commit, so a front-runner "
+     "reveals a different secret than the one committed"),
+])
+
+# Four DeFi / cross-chain classes the registry did not hold: an unwrap that does
+# not burn the wrapped asset, a claim with no per-address record, a spend that
+# ignores a session cap, and a withdrawal released before its proof finalises.
+from .defi_extra_targets import (  # noqa: E402 -- after TargetSpec
+    GuardedL2Withdraw,
+    GuardedMerkleClaim,
+    GuardedSpendingLimit,
+    GuardedWrappedNativeBacking,
+    L2WithdrawBeforeFinality,
+    MerkleClaim,
+    SpendingLimitBypass,
+    WrappedNativeBacking,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("wrapped-native-backing", "wrap", WrappedNativeBacking),
+    TargetSpec("wrapped-native-backing-guarded", "wrap",
+               GuardedWrappedNativeBacking, guarded=True),
+    TargetSpec("merkle-claim", "merkle", MerkleClaim),
+    TargetSpec("merkle-claim-guarded", "merkle", GuardedMerkleClaim, guarded=True),
+    TargetSpec("spending-limit", "session-key", SpendingLimitBypass),
+    TargetSpec("spending-limit-guarded", "session-key", GuardedSpendingLimit,
+               guarded=True),
+    TargetSpec("l2-withdraw-before-finality", "l2", L2WithdrawBeforeFinality),
+    TargetSpec("l2-withdraw-before-finality-guarded", "l2", GuardedL2Withdraw,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("wrapped-native-backing", "wrapped-native-backing-guarded",
+     "an unwrap pays the native asset without burning the wrapped one, so the "
+     "wrapped supply exceeds the native that backs it (the wrapping-confusion shape)"),
+    ("merkle-claim", "merkle-claim-guarded",
+     "a claim never records the claimant, so one address claims its leaf "
+     "repeatedly (the airdrop-proof-bypass shape)"),
+    ("spending-limit", "spending-limit-guarded",
+     "a session key spends without enforcing its cap, so the cap is exceeded "
+     "(the spending-limit-bypass shape)"),
+    ("l2-withdraw-before-finality", "l2-withdraw-before-finality-guarded",
+     "a withdrawal is released with no finalised proof, so value leaves before "
+     "the proof that backs it (the L2-finality-bypass shape)"),
+])
+
+# Two high-payout classes with deterministic models: a narrowing cast in a limit
+# check (uint128(amount) guarded, amount paid) and an LST redeemed at a cached
+# exchange rate after a loss.
+from .cast_rate_targets import (  # noqa: E402 -- after TargetSpec
+    GuardedStaleRateRedeem,
+    GuardedTruncatedLimit,
+    StaleRateRedeem,
+    TruncatedLimitBypass,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("cast-truncated-limit", "cast", TruncatedLimitBypass),
+    TargetSpec("cast-truncated-limit-guarded", "cast", GuardedTruncatedLimit,
+               guarded=True),
+    TargetSpec("lst-stale-exchange-rate", "lst", StaleRateRedeem),
+    TargetSpec("lst-stale-exchange-rate-guarded", "lst", GuardedStaleRateRedeem,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("cast-truncated-limit", "cast-truncated-limit-guarded",
+     "a withdraw compares a projection of the amount against a limit but pays the "
+     "full amount, so a wrapped value passes the limit and drains the vault (the "
+     "narrowing-cast shape)"),
+    ("lst-stale-exchange-rate", "lst-stale-exchange-rate-guarded",
+     "a redemption is paid at the staker's entry price, so after a loss report the "
+     "first to leave is paid more than the backing holds and the remaining holders "
+     "absorb the shortfall (the unsocialised-slashing shape)"),
+])
+
+# Uniswap v4 and AI-oracle classes: a lock released while a delta is unsettled, a
+# singleton keyed by currency so one pool debits another, and a consumer that
+# adopts any answer from an off-chain model with no sanity band.
+from .v4_ai_targets import (  # noqa: E402 -- after TargetSpec
+    AiOracleUnbounded,
+    GuardedAiOracle,
+    GuardedV4Pool,
+    GuardedV4Unlock,
+    V4PoolConfusion,
+    V4UnlockImbalance,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("v4-unlock-imbalance", "v4-lock", V4UnlockImbalance),
+    TargetSpec("v4-unlock-imbalance-guarded", "v4-lock", GuardedV4Unlock,
+               guarded=True),
+    TargetSpec("v4-pool-confusion", "v4-pool", V4PoolConfusion),
+    TargetSpec("v4-pool-confusion-guarded", "v4-pool", GuardedV4Pool, guarded=True),
+    TargetSpec("ai-oracle-unbounded", "ai-oracle", AiOracleUnbounded),
+    TargetSpec("ai-oracle-unbounded-guarded", "ai-oracle", GuardedAiOracle,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("v4-unlock-imbalance", "v4-unlock-imbalance-guarded",
+     "the singleton releases its lock while a caller still owes a delta, so the "
+     "caller keeps tokens it never settled (the v4 lock/unlock bypass)"),
+    ("v4-pool-confusion", "v4-pool-confusion-guarded",
+     "pool state is keyed by the currency instead of the pool id, so a swap in one "
+     "pool debits another pool's backing (the v4 singleton state-confusion shape)"),
+    ("ai-oracle-unbounded", "ai-oracle-unbounded-guarded",
+     "a consumer adopts any answer an off-chain model returns, so a fabricated "
+     "price outside the sanity band is used as a real one (the AI-oracle shape)"),
+])
+
+# Seven money classes with deterministic models: a burn that never debits, a
+# harvest credited on the strategy's own report, a LIFO withdrawal queue, a
+# session key that never expires and one that never consumes its nonce, an
+# operator that exits before a reported slash, and a bridge message credited on
+# the wrong chain.
+from .defi_more_targets import (  # noqa: E402 -- after TargetSpec
+    ChainAccountConfusion,
+    GuardedChainAccountConfusion,
+    GuardedHarvestUnbacked,
+    GuardedLstQueueBypass,
+    GuardedRestakingSlashBypass,
+    GuardedSessionKeyExpiry,
+    GuardedSessionKeyReplay,
+    GuardedTokenBurnBypass,
+    HarvestUnbacked,
+    LstQueueBypass,
+    RestakingSlashBypass,
+    SessionKeyExpiry,
+    SessionKeyReplay,
+    TokenBurnBypass,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("token-burn-bypass", "burn", TokenBurnBypass),
+    TargetSpec("token-burn-bypass-guarded", "burn", GuardedTokenBurnBypass,
+               guarded=True),
+    TargetSpec("harvest-unbacked", "harvest", HarvestUnbacked),
+    TargetSpec("harvest-unbacked-guarded", "harvest", GuardedHarvestUnbacked,
+               guarded=True),
+    TargetSpec("lst-queue-bypass", "lst-queue", LstQueueBypass),
+    TargetSpec("lst-queue-bypass-guarded", "lst-queue", GuardedLstQueueBypass,
+               guarded=True),
+    TargetSpec("session-key-expiry", "session-expiry", SessionKeyExpiry),
+    TargetSpec("session-key-expiry-guarded", "session-expiry",
+               GuardedSessionKeyExpiry, guarded=True),
+    TargetSpec("session-key-replay", "session-replay", SessionKeyReplay),
+    TargetSpec("session-key-replay-guarded", "session-replay",
+               GuardedSessionKeyReplay, guarded=True),
+    TargetSpec("restaking-slash-bypass", "restaking", RestakingSlashBypass),
+    TargetSpec("restaking-slash-bypass-guarded", "restaking",
+               GuardedRestakingSlashBypass, guarded=True),
+    TargetSpec("chain-account-confusion", "chain-account", ChainAccountConfusion),
+    TargetSpec("chain-account-confusion-guarded", "chain-account",
+               GuardedChainAccountConfusion, guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("token-burn-bypass", "token-burn-bypass-guarded",
+     "a burn lowers the total supply without debiting the burner, so the "
+     "remaining balances are no longer covered by the supply"),
+    ("harvest-unbacked", "harvest-unbacked-guarded",
+     "a harvest credits the strategy's own reported amount with no transfer "
+     "behind it, so the harvester redeems value the vault never received"),
+    ("lst-queue-bypass", "lst-queue-bypass-guarded",
+     "a withdrawal queue is served last-in-first-out, so a request made later is "
+     "paid while an earlier one is stranded"),
+    ("session-key-expiry", "session-key-expiry-guarded",
+     "a session key keeps spending after its expiry, so a leaked key never dies"),
+    ("session-key-replay", "session-key-replay-guarded",
+     "an authorised call does not consume its nonce, so the same authorisation "
+     "executes twice"),
+    ("restaking-slash-bypass", "restaking-slash-bypass-guarded",
+     "an operator withdraws between a reported offence and the slash, so the "
+     "slash finds no stake to seize"),
+    ("chain-account-confusion", "chain-account-confusion-guarded",
+     "a message is identified by its nonce only, so one addressed to another "
+     "chain is credited here"),
+])
+
+# Four Solana / Token-2022 account classes: an unchecked PDA, an account read
+# without its type tag, a CPI built from a caller-supplied account list, and a
+# confidential transfer that records the plaintext amount.
+from .solana_targets import (  # noqa: E402 -- after TargetSpec
+    GuardedSolanaAccountConfusion,
+    GuardedSolanaCpiAccounts,
+    GuardedSolanaPdaUnchecked,
+    GuardedToken2022Confidential,
+    SolanaAccountConfusion,
+    SolanaCpiAccounts,
+    SolanaPdaUnchecked,
+    Token2022Confidential,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("solana-pda-unchecked", "solana-pda", SolanaPdaUnchecked),
+    TargetSpec("solana-pda-unchecked-guarded", "solana-pda",
+               GuardedSolanaPdaUnchecked, guarded=True),
+    TargetSpec("solana-account-confusion", "solana-account",
+               SolanaAccountConfusion),
+    TargetSpec("solana-account-confusion-guarded", "solana-account",
+               GuardedSolanaAccountConfusion, guarded=True),
+    TargetSpec("solana-cpi-accounts", "solana-cpi", SolanaCpiAccounts),
+    TargetSpec("solana-cpi-accounts-guarded", "solana-cpi",
+               GuardedSolanaCpiAccounts, guarded=True),
+    TargetSpec("token2022-confidential", "token2022", Token2022Confidential),
+    TargetSpec("token2022-confidential-guarded", "token2022",
+               GuardedToken2022Confidential, guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("solana-pda-unchecked", "solana-pda-unchecked-guarded",
+     "the program writes and pays against an account the caller names instead "
+     "of the PDA it derives, so the pool settles an obligation it never "
+     "recorded (the missing-PDA-check shape)"),
+    ("solana-account-confusion", "solana-account-confusion-guarded",
+     "an account is read as a vault because ownership is checked but the type "
+     "tag is not, so a user account's caller-chosen score is paid out of the "
+     "pool (the account-type-confusion shape)"),
+    ("solana-cpi-accounts", "solana-cpi-accounts-guarded",
+     "a CPI is built from a caller-supplied account list, so the callee debits "
+     "an account the signer does not own (the tampered-accounts shape)"),
+    ("token2022-confidential", "token2022-confidential-guarded",
+     "a confidential transfer writes the plaintext amount beside the "
+     "commitment, so the amount the extension promises to hide is readable"),
 ])
 
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}

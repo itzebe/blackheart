@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
 from .solc import compile_sources
-from .verified import bind_runtime
+from .verified import RuntimeBinding, bind_runtime
 
 STATUSES = ("EQUIVALENT", "METADATA_ONLY", "SELECTOR_MISMATCH",
             "LAYOUT_MISMATCH", "AST_MISMATCH", "BYTECODE_MISMATCH", "INCOMPLETE",
@@ -105,7 +105,23 @@ def selectors_from_abi(abi: list[dict]) -> set[str]:
 
 
 def selectors_in_bytecode(code: bytes) -> set[str]:
-    """``PUSH4`` immediates in a runtime blob, as a selector heuristic."""
+    """The selectors the dispatcher compares against, else the ``PUSH4`` heuristic.
+
+    A ``PUSH4`` immediate is not a selector: custom-error selectors
+    (``OwnableUnauthorizedAccount(address)``), ``Panic(uint256)`` and a ``0x63``
+    byte read from inside pushed data are all four-byte constants that no
+    dispatch table compares against. Counting them made a runtime with the same
+    six functions read as carrying six *extra* selectors. The disassembler
+    follows ``EQ``/``SUB`` + jump and reports the dispatch-reachable set; the
+    heuristic is kept only for bytecode with no recognisable dispatcher, where
+    there is nothing better to say.
+    """
+    from ..deployed_selectors import analyse_selectors
+
+    report = analyse_selectors(bytes(code))
+    dispatch = {s.selector for s in report.reachable}
+    if dispatch:
+        return dispatch
     out: set[str] = set()
     data = bytes(code)
     for i, op in enumerate(data[:-4]):
@@ -142,7 +158,83 @@ def dispatches_by_selector(code: bytes) -> bool:
     return False
 
 
-def _choose_artifact(artifacts: dict[str, Any], deployed: bytes):
+def _artifact_runtime(artifact: Any) -> bytes:
+    raw = artifact.runtime_bytecode or artifact.bytecode
+    text = raw[2:] if str(raw).startswith(("0x", "0X")) else str(raw)
+    try:
+        return bytes.fromhex(text)
+    except ValueError:
+        return b""
+
+
+def masked_runtime_binding(recompiled: bytes, deployed: bytes,
+                           references: dict) -> RuntimeBinding:
+    """Compare two runtimes with solc's immutable ranges masked on both sides.
+
+    A source that declares immutables compiles to code whose immutable slots are
+    filled by the constructor, so a plain recompile differs from the deployment
+    by exactly those bytes. Masking the ranges solc itself reports proves the
+    rest of the code is identical -- a binding, not an equivalence proof, and
+    never a claim about the immutable *values*.
+    """
+    ranges: list[tuple[int, int]] = []
+    for refs in (references or {}).values():
+        if not isinstance(refs, list):
+            continue
+        for ref in refs:
+            if not isinstance(ref, dict):
+                continue
+            try:
+                start, length = int(ref.get("start", -1)), int(ref.get("length", 0))
+            except (TypeError, ValueError):
+                continue
+            if start >= 0 and length > 0:
+                ranges.append((start, length))
+    if not ranges:
+        return RuntimeBinding("MISMATCH", "no immutable ranges were reported",
+                              len(recompiled), len(deployed))
+    if len(recompiled) != len(deployed):
+        return RuntimeBinding(
+            "MISMATCH",
+            f"runtime length differs (recompiled {len(recompiled)} bytes, "
+            f"deployed {len(deployed)} bytes)", len(recompiled), len(deployed))
+    left, right = bytearray(recompiled), bytearray(deployed)
+    for start, length in ranges:
+        if start + length > len(left):
+            return RuntimeBinding("MISMATCH",
+                                  f"immutable range {start}+{length} is outside the "
+                                  f"{len(left)}-byte runtime",
+                                  len(recompiled), len(deployed))
+        left[start:start + length] = bytes(length)
+        right[start:start + length] = bytes(length)
+    if bytes(left) != bytes(right):
+        first = next((i for i, (a, b) in enumerate(zip(left, right)) if a != b), 0)
+        return RuntimeBinding("MISMATCH",
+                              f"runtime differs at byte {first} outside the "
+                              f"{len(ranges)} immutable range(s)",
+                              len(recompiled), len(deployed))
+    return RuntimeBinding(
+        "IMMUTABLES_MASKED",
+        f"code matches with {len(ranges)} immutable range(s) masked; the "
+        "immutable values are deployment inputs, not source",
+        len(recompiled), len(deployed))
+
+
+def _choose_artifact(artifacts: dict[str, Any], deployed: bytes,
+                     contract_name: str = ""):
+    """Pick the artifact the deployment is supposed to be.
+
+    A named component is selected *by name*, never by "whichever compiled
+    artifact happens to match": a closure carries several contracts, and
+    choosing the largest (or the one whose bytecode binds) compared a different
+    contract's code with the runtime -- a false bind or a false block. A name
+    the build did not produce is an honest gap, not a guess.
+    """
+    if contract_name:
+        for key, artifact in artifacts.items():
+            if key == contract_name or getattr(artifact, "contract", "") == contract_name:
+                return artifact, _artifact_runtime(artifact)
+        return None, b""
     best = None
     for artifact in artifacts.values():
         raw = artifact.runtime_bytecode or artifact.bytecode
@@ -214,9 +306,12 @@ def check_equivalence(
     via_ir: Optional[bool] = None,
     evm_version: str = "",
     bytecode_hash: str = "",
+    cbor_metadata: Optional[bool] = None,
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
     project_root: str | Path | None = None,
+    entry_files: Iterable[str] = (),
+    contract_name: str = "",
     constructor_args: bytes = b"",
     chain_id: int = 0,
     contract_address: str = "",
@@ -241,23 +336,41 @@ def check_equivalence(
             requested = "solc"
     outcome = compile_sources(
         files, compiler=requested, timeout=timeout, runner=runner,
+        entry_files=entry_files,
         optimizer=optimizer, optimizer_runs=optimizer_runs, via_ir=via_ir,
         evm_version=evm_version, bytecode_hash=bytecode_hash,
+        cbor_metadata=cbor_metadata,
         include_paths=include_paths,
         remappings=remappings, project_root=project_root)
     if not outcome.ok:
         status = "NO_COMPILER" if outcome.status == "NO_COMPILER" else "INCOMPLETE"
         return EquivalenceReport(status, outcome.reason, compiler=outcome.tool)
-    artifact, code = _choose_artifact(outcome.artifacts, deployed_runtime)
+    artifact, code = _choose_artifact(outcome.artifacts, deployed_runtime,
+                                      contract_name)
     if artifact is None:
         return EquivalenceReport("INCOMPLETE", "the compiler produced no usable artifact",
                                  compiler=outcome.tool)
     binding = bind_runtime(code, deployed_runtime)
+    if not binding.bound and getattr(artifact, "immutable_references", None):
+        # The constructor fills the immutable slots, so a source that declares
+        # immutables can never be byte-identical without the deployment's
+        # constructor arguments. Masking solc's own ranges proves the rest.
+        masked = masked_runtime_binding(code, deployed_runtime,
+                                        artifact.immutable_references)
+        if masked.bound:
+            binding = masked
     immutables: dict[str, list[str]] = {}
     if not binding.bound:
         from .immutables import declared_immutables, runtime_after_constructor
 
-        immutables = declared_immutables(files)
+        # Only the chosen contract's own immutables: the union over the whole
+        # closure named PositionToken's ``market`` on an unrelated contract and
+        # reported a reconciliation failure that belonged to no one.
+        owner = getattr(artifact, "path", "")
+        scoped = {path: text for path, text in files.items()
+                  if path == owner or owner.endswith("/" + path)
+                  or path.endswith("/" + owner)}
+        immutables = declared_immutables(scoped or files)
         if immutables:
             created = ""
             if artifact.bytecode:
@@ -315,6 +428,10 @@ def check_equivalence(
     detail = binding.detail
     if not binding.bound:
         status = "BYTECODE_MISMATCH"
+    elif binding.status == "IMMUTABLES_MASKED":
+        status = "IMMUTABLES_MASKED"
+        detail += ("; the immutable values are deployment inputs, so the code "
+                   "binds but the source is not an equivalence proof")
     elif binding.status == "METADATA_ONLY":
         # Two builds that differ only in the CBOR trailer are the same code, but
         # the trailer records the compiler input, so a stripped-tail match is a

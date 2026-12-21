@@ -14,7 +14,7 @@ a finding.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterator
 
@@ -87,6 +87,12 @@ class FunctionSurface:
     declaration_only: bool = False
     #: A pre-0.5 constructor: named after its contract, never an attacker entry.
     is_constructor: bool = False
+    #: The ABI-canonical signature (``name(uint8,(address,address))``), or empty
+    #: when a parameter is a type this reader cannot spell. ``signature`` keeps
+    #: the source spelling (``name(Score,InitParams)``), which is what a reader
+    #: wants to see but **not** what a selector is hashed from: an enum is
+    #: ``uint8`` and a struct is its member tuple in the ABI.
+    canonical_signature: str = ""
     #: The raw modifier tokens, arguments included (``onlyRole(X)``), so an
     #: inlined modifier body can bind its parameters to the invocation.
     modifier_calls: tuple[str, ...] = ()
@@ -142,6 +148,11 @@ class ContractSurface:
     #: State variable -> its declared initialiser text, when the declaration
     #: carries one. A mapping or a struct has no literal initial state.
     state_inits: tuple[tuple[str, str], ...] = ()
+    #: State slots whose value is fixed at deployment (Vyper ``immutable``, and
+    #: Solidity ``immutable`` once a reader records it). Nothing in the source
+    #: fixes the value, so reading one as zero would invent a deployment state:
+    #: it is a declared input of every operation that reads it.
+    immutables: tuple[str, ...] = ()
     #: ``using Lib for Type;`` directives. The source names the library an
     #: extension call (``amount.min(x)``) belongs to, so a name two libraries
     #: both define is not ambiguous when the directive picks one.
@@ -805,7 +816,91 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
             pragma=pragma,
             imports=imports,
         ))
-    return tuple(contracts)
+    return canonicalise_signatures(tuple(contracts))
+
+
+#: Elementary ABI types. A parameter of one of these is spelled the same in the
+#: ABI; anything else is a user type and needs the declaration to canonicalise.
+_ELEMENTARY_TYPE = re.compile(
+    r"^(?:u?int(?:8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152"
+    r"|160|168|176|184|192|200|208|216|224|232|240|248|256)?|address|bool"
+    r"|bytes(?:[1-9]|[12]\d|3[0-2])?|string|bytes|function)$")
+
+_ABI_ALIASES = {"uint": "uint256", "int": "int256", "byte": "bytes1"}
+
+
+def is_abi_type(text: str) -> bool:
+    """True when ``text`` is already spelled the way the ABI spells it."""
+    token = (text or "").strip().split()[0] if (text or "").strip() else ""
+    base, _, _ = token.partition("[")
+    return bool(_ELEMENTARY_TYPE.match(base))
+
+
+def _canonical_param(text: str, enums: dict, structs: dict, depth: int = 0) -> str:
+    """The ABI spelling of one parameter, or ``""`` when it cannot be spelled.
+
+    An enum is ``uint8`` and a struct is its member tuple; a contract or
+    interface reference is ``address``. A name that is none of those and is not
+    an elementary type is refused rather than guessed -- it may be a struct
+    declared in a file this scan did not open, and a guessed selector is a
+    wrong selector.
+    """
+    token = re.sub(r"\b(?:memory|calldata|storage|payable)\b", " ", text or "")
+    token = re.sub(r"\s+", " ", token).strip()
+    if not token:
+        return ""
+    match = re.match(r"^(.*?)\s*((?:\[\d*\])*)$", token)
+    base, suffix = match.group(1).strip(), match.group(2) or ""
+    if not base or base.startswith(("mapping", "function")):
+        return ""
+    base = _ABI_ALIASES.get(base, base)
+    if base in enums:
+        base = "uint8"
+    elif base in structs:
+        if depth > 8:
+            return ""
+        members = structs[base]
+        inner = ",".join(_canonical_param(t, enums, structs, depth + 1)
+                         for _, t in members)
+        if not members or "()" in inner or inner.endswith(","):
+            return ""
+        base = f"({inner})"
+    elif not _ELEMENTARY_TYPE.match(base):
+        return ""
+    return base + suffix
+
+
+def canonicalise_signatures(surfaces) -> tuple[ContractSurface, ...]:
+    """Fill ``FunctionSurface.canonical_signature`` from the declarations.
+
+    ``scan_source`` applies this per file. A caller that read several files
+    should apply it again to the union, so a struct declared in another file
+    resolves instead of leaving the signature unresolved.
+    """
+    enums: dict = {}
+    structs: dict = {}
+    for surface in surfaces:
+        enums.update(dict(surface.enums))
+        structs.update({name: tuple(members) for name, members in surface.structs})
+        structs.update({name: tuple(members) for name, members in surface.file_structs})
+    out = []
+    for surface in surfaces:
+        functions = []
+        changed = False
+        for fn in surface.functions:
+            if fn.canonical_signature:
+                functions.append(fn)
+                continue
+            parts = [_canonical_param(_param_type(p), enums, structs)
+                     for p in fn.params]
+            if not all(parts):
+                functions.append(fn)
+                continue
+            functions.append(replace(
+                fn, canonical_signature=f"{fn.name}({','.join(parts)})"))
+            changed = True
+        out.append(replace(surface, functions=tuple(functions)) if changed else surface)
+    return tuple(out)
 
 
 def ingest(root: str | Path, *, max_files: int = 2000, include_tests: bool = False) -> SurfaceReport:

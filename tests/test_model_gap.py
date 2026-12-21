@@ -373,3 +373,56 @@ def test_a_tree_this_profiler_cannot_read_is_nothing_profiled_not_clean(tmp_path
     assert "NOTHING PROFILED" in captured.out
     assert "Solidity and Vyper" in captured.err
     assert main(["model-gaps", str(tmp_path), "--json"]) == 2
+
+
+def test_every_shape_a_real_vyper_pool_emits_has_a_name():
+    """The statements a live Curve tree produced, verbatim. ``other`` is a
+    bucket nobody can act on, so it must be empty: a shape that recurs gets a
+    rule here, never a guess."""
+    shapes = {
+        "if (0 < bound=8)": "loop-bound-keyword",
+        "if (7 < bound=8)": "loop-bound-keyword",
+        "for (uint256 i = 0; i < n; i++) {}": "unbounded-loop",
+        "uint256[] fees = 0": "value-array-local",
+        "uint256[2] amounts_meta = [_amounts[0], 0]": "value-array-local",
+        "uint256[] new_balances = old_balances": "value-array-local",
+        "pool_data[pool].decimals = [decimals, 18, 0, 0]": "value-array-write",
+        "require(2 not in _asset_types)": "membership-guard",
+        "require(msg.sender in admins)": "membership-guard",
+        "require(_new_admin not in admins)": "membership-guard",
+        "raw_call(_target, _calldata, value=msg.value)": "raw-call",
+        "assign digest: unknown identifier(s) b": "bytes-literal",
+        "assign sig: unknown identifier(s) bytes32": "type-expression",
+        "require ?: unknown identifier(s) uint256": "type-expression",
+        "assign pending_new_admin: unknown identifier(s) ZERO_ADDRESS":
+            "unknown-identifier",
+        "calls _balances, which the model could not read": "unmodelled-helper-call",
+        "upkeep_oracles(xp, amp, D1)": "unresolved-internal-call",
+        "z = mulQ128(a, b)  [calls mulQ128, declared but not modelled: assembly]":
+            "unmodelled-helper-call",
+        "delete votes[a][b]": "delete-nested-mapping",
+        "assembly { x := 1 }": "inline-assembly",
+        "deployment value `rates` is not modelled": "opaque-deployment-value",
+    }
+    for statement, construct in shapes.items():
+        assert classify_statement(statement) == construct, statement
+
+
+def test_a_keyword_with_parentheses_is_not_a_call():
+    """``if (`` and ``require(`` take parentheses but call nothing; reading them
+    as a call made 64 loop conditions look like unresolved callees."""
+    assert classify_statement("if (x > 0)") == "other"
+    assert classify_statement("require(x > 0)") == "other"
+    assert classify_statement("revert(\"no\")") == "other"
+
+
+def test_every_blind_class_is_a_modelled_objective_category():
+    """The profile ranks a construct by the bug classes it blinds, so a class it
+    names must be one the taxonomy actually models -- otherwise the ranking
+    points at work nobody can do."""
+    from blackheart.ingest.model_gap import CONSTRUCT_BLINDS
+    from blackheart.objectives import _OBJECTIVE_CATALOG
+
+    for construct, blinds in CONSTRUCT_BLINDS.items():
+        for blind in blinds:
+            assert blind == "*" or blind in _OBJECTIVE_CATALOG, (construct, blind)

@@ -69,13 +69,70 @@ _SELF_CAST_ARGS = frozenset({"address(this)", "this"})
 #: shares, not assets, so it must not be compared to a token balance. The list
 #: lives beside the ether one so the two cannot drift.
 _CLAIM_MAPPING_HINTS = TOKEN_CLAIM_HINTS
+#: A claim is matched on whole name segments, never as a substring: ``owed``
+#: must not match ``pricingAllowed``, whose only claim-shaped letters are the
+#: tail of "allowed". A flag (``mapping(address => bool)``) records no amount,
+#: and a struct ledger (``mapping(uint256 => MarketState)``) records its
+#: amounts in the struct's fields.
+_CLAIM_SEGMENT_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+|\d+")
+_STRUCT_LEDGER_HINTS = TOKEN_CLAIM_HINTS + (
+    "supply", "amount", "shares", "total", "backing")
+
+
+def _segment_hit(name: str, hints) -> bool:
+    """True when a whole word of ``name`` is a hint (``balances`` -> ``balance``)."""
+    for part in _CLAIM_SEGMENT_RE.findall(name):
+        word = part.lower()
+        if word in hints or (word.endswith("s") and word[:-1] in hints):
+            return True
+    return False
+
+
+def claim_ledger_names(state_types: dict[str, str],
+                       structs: dict[str, tuple[tuple[str, str], ...]]
+                       ) -> tuple[frozenset[str], frozenset[str]]:
+    """Mapping names that record an asset amount, read from their declarations.
+
+    Three shapes are rejected that a substring match accepted: a flag
+    (``mapping(address => bool) pricingAllowed``) is an allowlist, not a
+    balance; a name whose only hit is inside another word (``pricingAllowed``
+    contains "owed") is not a claim; and a mapping whose struct carries an
+    amount field (``mapping(uint256 => MarketState)`` with ``poolBacking``) is a
+    ledger even when its own name says nothing.
+
+    Returns ``(amounts, records)``: a mapping that records a bare amount is a
+    claim the solvency sum can read, while a mapping of structs that carry an
+    amount is a ledger the *outflow* rule must respect but the solvency sum
+    cannot total (its values are records, not numbers).
+    """
+    amounts: set[str] = set()
+    records: set[str] = set()
+    for name, typ in state_types.items():
+        declared = (typ or "").strip()
+        if not declared.startswith("mapping"):
+            continue
+        value = declared.rsplit("=>", 1)[-1].strip().rstrip(")").strip()
+        if value == "bool":
+            continue
+        if _segment_hit(name, _CLAIM_MAPPING_HINTS):
+            amounts.add(name)
+            continue
+        fields = structs.get(value)
+        if fields and any(_segment_hit(field, _STRUCT_LEDGER_HINTS) for field, _ in fields):
+            records.add(name)
+    return frozenset(amounts), frozenset(records)
+
+
 #: Scalar state variables that record how many assets the contract believes it
 #: holds. A contract with one of these and a linked token keeps a claim ledger.
 #: A scalar that records how much of a token the contract is supposed to hold.
 #: An AMM's ``reserve0``, a staking pool's ``reserve`` -- the contract's own
 #: statement of its backing, which the token balance must cover.
 _RESERVE_SLOT_RE = re.compile(
-    r"(?i)^_?reserves?$|^_?reserves?[_]?(0|1|a|b|x|y)$")
+    r"(?i)^_?reserves?$|^_?reserves?[_]?(0|1|a|b|x|y)$"
+    # A market maker's backing is a reserve by another name: ``poolBacking``
+    # is the pool's own statement of the credits it holds.
+    r"|^_?(pool)?backing$|^_?pool[_]?(balance|assets|credits)$")
 
 _ASSET_TOTAL_HINTS = (
     "totalassets", "totaldeposits", "totalsupplied", "totalstaked",
@@ -169,8 +226,18 @@ def _may_call_actor(call, model: Any = None, params: Optional[dict] = None,
 
 
 def _is_erc20_state(reset: dict) -> bool:
-    """A token-shaped sub-state: a per-account balance mapping and a supply."""
-    return isinstance(reset.get("balanceOf"), dict) and "totalSupply" in reset
+    """A token-shaped sub-state: a per-account balance mapping and a supply.
+
+    OZ 5.4 keeps both inside a namespaced struct (``ERC20Storage``), which the
+    synthesiser models as one state namespace: ``_balances`` beside
+    ``_totalSupply`` is the same shape under another name.
+    """
+    if isinstance(reset.get("balanceOf"), dict) and "totalSupply" in reset:
+        return True
+    return any(isinstance(value, dict)
+               and isinstance(value.get("_balances"), dict)
+               and isinstance(value.get("_totalSupply"), int)
+               for value in reset.values())
 
 
 @dataclass(frozen=True)
@@ -225,8 +292,19 @@ class ProtocolTarget(Target, PureState):
     def __init__(self, targets: dict[str, SynthesizedTarget], links: tuple[Link, ...] = (),
                  name: str = "protocol", assumed: tuple[str, ...] = (),
                  roots: tuple[str, ...] = (),
-                 children: tuple[str, ...] = ()) -> None:
+                 children: tuple[str, ...] = (),
+                 claim_ledgers: Optional[dict[str, frozenset[str]]] = None,
+                 struct_ledgers: Optional[dict[str, frozenset[str]]] = None) -> None:
         self.targets = dict(targets)
+        #: Declared claim ledgers per contract (``None`` = not recorded, so the
+        #: name heuristic decides). A recorded ledger is authoritative: an
+        #: empty set means the contract records no claim.
+        self.claim_ledgers = (None if claim_ledgers is None
+                              else {k: frozenset(v) for k, v in claim_ledgers.items()})
+        #: Mappings of structs that carry an amount: a ledger for the outflow
+        #: rule, never a solvency sum (its values are records, not numbers).
+        self.struct_ledgers = (None if struct_ledgers is None
+                               else {k: frozenset(v) for k, v in struct_ledgers.items()})
         #: Contracts the operator named as the target. A rooted run may only
         #: *call* a sibling through a link; it may not start a transaction on
         #: one, so a sibling's own bug is never attributed to this target.
@@ -260,6 +338,16 @@ class ProtocolTarget(Target, PureState):
         #: ``(contract, token, reserve slot)`` the reserve-backing invariant
         #: covers; computed once for the same reason as ``_watchers``.
         self._reserve_pairs: Optional[tuple[tuple[str, str, str], ...]] = None
+        #: The derived invariant set, memoised with the key that produced it.
+        #: Derivation is a function of the model -- it reads each contract's
+        #: *initial* state, never the live one -- and it walks every operation's
+        #: body, so a caller that asks per step (the corpus fuzzer does) paid it
+        #: thousands of times: Curve's 285-operation stableswap composition ran
+        #: past seven minutes with no verdict. The key is the model's own shape,
+        #: so a caller that appends ``extra_invariants`` after construction still
+        #: gets the invariants it declared.
+        self._invariants_cache: Optional[list[InvariantSpec]] = None
+        self._invariants_key: Optional[tuple] = None
 
     def op_model(self, name: str):
         """The sub-target model a namespaced ``Contract.op`` names."""
@@ -282,7 +370,8 @@ class ProtocolTarget(Target, PureState):
         clone = ProtocolTarget(
             {**self.targets, contract: target.with_guard(op, guard, text)},
             links=self.links, name=self.name, assumed=self.assumed,
-            roots=self.roots)
+            roots=self.roots, claim_ledgers=self.claim_ledgers,
+            struct_ledgers=self.struct_ledgers)
         clone.seed = dict(self.seed)
         clone.extra_invariants = list(self.extra_invariants)
         clone.reentrancy_limit = self.reentrancy_limit
@@ -305,7 +394,8 @@ class ProtocolTarget(Target, PureState):
             {**self.targets,
              contract: target.with_effect(op, effect, before_call=before_call)},
             links=self.links, name=self.name, assumed=self.assumed,
-            roots=self.roots)
+            roots=self.roots, claim_ledgers=self.claim_ledgers,
+            struct_ledgers=self.struct_ledgers)
         clone.seed = dict(self.seed)
         clone.extra_invariants = list(self.extra_invariants)
         clone.reentrancy_limit = self.reentrancy_limit
@@ -440,6 +530,23 @@ class ProtocolTarget(Target, PureState):
         return tuple(ranked[:8])
 
     def invariants(self) -> list[InvariantSpec]:
+        """Every invariant the composition derives, memoised per model shape.
+
+        A composed target is asked for its invariants by every strategy, and the
+        corpus fuzzer asks on *every* execution. Derivation walks each contract's
+        operations to find ether, token and reserve shapes, so recomputing it per
+        step turned a large composition into a wall. It depends on the model
+        only -- never on the live state -- so the cache is keyed on the model's
+        own shape and invalidated by any change to it.
+        """
+        key = (len(self.extra_invariants), len(self.links),
+               tuple(sorted(self.targets)), self.assumed, bool(self.seed))
+        if self._invariants_cache is None or self._invariants_key != key:
+            self._invariants_cache = self._derive_invariants()
+            self._invariants_key = key
+        return list(self._invariants_cache)
+
+    def _derive_invariants(self) -> list[InvariantSpec]:
         out: list[InvariantSpec] = []
         for contract, target in self.targets.items():
             for inv in target.invariants():
@@ -475,6 +582,26 @@ class ProtocolTarget(Target, PureState):
             out.setdefault(link.callee, set()).add(link.callee_op)
         return out
 
+    def _inflow_claims(self, contract: str) -> set[str]:
+        """Mappings credited by an operation that pulls a linked token in.
+
+        This is the *evidence* a mapping is a ledger: the contract takes the
+        asset and writes the account in the same operation. It is what lets a
+        contract with no ``total*`` scalar still be recognised as keeping
+        accounts.
+        """
+        target = self.targets[contract]
+        reset = target.reset()
+        if not self._token_links(contract):
+            return set()
+        out: set[str] = set()
+        for model in target.op_models():
+            if not model.modelled:
+                continue
+            out |= {name for name in target.inflow_claims(model)
+                    if isinstance(reset.get(name), dict)}
+        return out
+
     def _claim_mappings(self, contract: str) -> set[str]:
         """Per-address mappings that could owe a token this contract holds.
 
@@ -483,20 +610,14 @@ class ProtocolTarget(Target, PureState):
         contract that credits ``entries`` while it pulls tokens is keeping
         accounts, whatever the field is called.
         """
-        target = self.targets[contract]
-        reset = target.reset()
+        if self.claim_ledgers is not None:
+            return (set(self.claim_ledgers.get(contract, ()))
+                    | self._inflow_claims(contract))
+        reset = self.targets[contract].reset()
         claims = {name for name, value in reset.items()
                   if isinstance(value, dict)
                   and any(hint in name.lower() for hint in _CLAIM_MAPPING_HINTS)}
-        token_ops = set().union(*self._token_links(contract).values())
-        if not token_ops:
-            return claims
-        for model in target.op_models():
-            if not model.modelled or not set(model.token_inflows()) & token_ops:
-                continue
-            claims |= {name for name in model.credited_mappings()
-                       if isinstance(reset.get(name), dict)}
-        return claims
+        return claims | self._inflow_claims(contract)
 
     def _solvency_invariants(self) -> list[InvariantSpec]:
         """A contract that holds a linked token must cover every claim it records.
@@ -516,8 +637,13 @@ class ProtocolTarget(Target, PureState):
             claims = sorted(self._claim_mappings(contract))
             if not claims:
                 continue
-            if not any(isinstance(value, int) and name.lower() in _ASSET_TOTAL_HINTS
-                       for name, value in reset.items()):
+            # A ``total*`` scalar is one way to recognise a ledger. A mapping
+            # credited while the contract pulls the token in is the other, and
+            # it is the stronger evidence: the write and the transfer are in
+            # the same operation, so no name is being trusted.
+            has_total = any(isinstance(value, int) and name.lower() in _ASSET_TOTAL_HINTS
+                            for name, value in reset.items())
+            if not has_total and not self._inflow_claims(contract):
                 continue
             tokens = {callee for callee, ops in self._token_links(contract).items()
                       if ops & {"transfer", "transferFrom"}}
@@ -593,6 +719,8 @@ class ProtocolTarget(Target, PureState):
         covered = {contract for contract, _t, _r in self._reserve_backing_pairs()}
         for contract in self.targets:
             if contract in covered or self._claim_mappings(contract):
+                continue
+            if self.struct_ledgers and self.struct_ledgers.get(contract):
                 continue
             # Any ERC20 link is enough: a receiver whose only token call is an
             # ``approve`` still holds tokens, and the drain happens in another
@@ -734,6 +862,8 @@ class ProtocolTarget(Target, PureState):
             {name: target.fresh_instance() for name, target in self.targets.items()},
             self.links, self.name, assumed=self.assumed,
             roots=self.roots, children=self.children,
+            claim_ledgers=self.claim_ledgers,
+            struct_ledgers=self.struct_ledgers,
         )
         fresh.model_coverage = dict(self.model_coverage)
         fresh.seed = copy.deepcopy(self.seed)
@@ -1719,14 +1849,22 @@ def build_protocol(
     roots: tuple[str, ...] = (),
     max_contracts: Optional[int] = None,
     skip: Optional[Callable[[str], bool]] = None,
+    declarations: Optional[dict[str, ContractSurface]] = None,
 ) -> tuple[ProtocolTarget, ProtocolReport]:
     """Synthesize each contract and compose them with explicit and/or inferred links.
 
     ``roots`` restricts the composition to those contracts' link closure. It is
     how a named target is investigated without every unrelated sibling in the
     tree inflating the search; empty composes every supplied contract.
+
+    ``declarations`` is a *readable* surface set that is never composed: the
+    inherited bases, libraries and interfaces a project imports from its
+    dependencies. Reading them is what lets ``onlyOwner``/``onlyRole`` and
+    ``SafeCast`` resolve; composing them would make a dependency a target, and a
+    library's own behaviour is not the protocol's attack surface.
     """
     all_contracts = dict(contracts)
+    declarations = dict(declarations or {})
     contracts, assumed_notes, assumed = assume_standard_erc20(all_contracts)
     graph_supplied = graph is not None
     if graph is None:
@@ -1735,8 +1873,10 @@ def build_protocol(
         # ``DAOInterface``) must resolve to its contract, or the reentrancy call
         # ``rewardAccount.payOut`` is an unresolved receiver and the callback is
         # never composed.
-        graph = (infer_calls({n: _resolve_inheritance(s, contracts)
-                              for n, s in contracts.items()})
+        resolution = {**declarations, **contracts}
+        graph = (infer_calls({n: _resolve_inheritance(s, resolution)
+                              for n, s in contracts.items()},
+                             types=declarations)
                  if infer_links else CallGraph())
     dropped: tuple[str, ...] = ()
     vendored: tuple[str, ...] = ()
@@ -1750,17 +1890,31 @@ def build_protocol(
         contracts = {n: s for n, s in contracts.items() if n in closure}
         contracts.update(_referenced_type_surfaces(contracts, before, assumed))
         if infer_links and not graph_supplied:
-            graph = infer_calls(contracts)
+            # The closure keeps the *code* it needs, not the base that declares
+            # the functions: re-inferring on the raw narrowed surfaces lost
+            # every inherited operation (`Whuffie` is `ERC20Upgradeable` and
+            # declares nothing itself), so the link to its `transferFrom`
+            # vanished after the closure was computed.
+            graph = infer_calls(
+                {n: _resolve_inheritance(s, {**declarations, **before})
+                 for n, s in contracts.items()},
+                types=declarations)
     targets: dict[str, SynthesizedTarget] = {}
     reports: dict[str, SynthesisReport] = {}
     unmodelled: dict[str, tuple[str, ...]] = {}
     for contract_name, surface in contracts.items():
-        target, report = synthesize(surface, registry=contracts,
-                                    constants=all_contracts)
+        target, report = synthesize(surface, registry={**declarations, **contracts},
+                                    constants={**declarations, **all_contracts})
         targets[contract_name] = target
         reports[contract_name] = report
         unmodelled[contract_name] = report.unmodelled_ops
     notes: list[str] = list(assumed_notes)
+    if declarations:
+        notes.append(
+            f"{len(declarations)} imported declaration source(s) were read for "
+            "inheritance and constants and not composed as targets "
+            f"({', '.join(sorted(declarations)[:8])}"
+            f"{', ...' if len(declarations) > 8 else ''})")
     if vendored:
         notes.append(
             f"{len(vendored)} contract(s) reached only through a vendored "
@@ -1852,10 +2006,23 @@ def build_protocol(
         if marker.endswith("#2") and marker in targets:
             targets[marker].seed.update(seed)
             targets[marker].retarget_authority(seed)
+    resolved_surfaces = {n: _resolve_inheritance(s, {**declarations, **contracts})
+                         for n, s in contracts.items()}
+    ledger_shapes = {
+        n: claim_ledger_names(
+            dict(surface.state_types),
+            {**dict(surface.file_structs), **dict(getattr(surface, "structs", ()))},
+        )
+        for n, surface in resolved_surfaces.items()
+    }
+    claim_ledgers = {n: amounts for n, (amounts, _records) in ledger_shapes.items()}
+    struct_ledgers = {n: records for n, (_amounts, records) in ledger_shapes.items()}
     protocol = ProtocolTarget(targets, tuple(selected), name,
                               assumed=tuple(sorted(assumed)),
                               roots=tuple(n for n in roots if n in targets),
-                              children=tuple(children))
+                              children=tuple(children),
+                              claim_ledgers=claim_ledgers,
+                              struct_ledgers=struct_ledgers)
     protocol.model_coverage = coverage.to_dict()
     report = ProtocolReport(
         reports, tuple(selected), unmodelled, tuple(notes), graph.to_dict(),

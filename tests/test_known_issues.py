@@ -155,6 +155,161 @@ def test_html_is_reduced_to_headings_and_text():
 
 
 # --------------------------------------------------------------------------- #
+# A published register of accepted findings
+# --------------------------------------------------------------------------- #
+
+#: The shape a program's "known risks" page actually has: the page heading is
+#: "Known risks", each entry is a link whose id, title, description and the
+#: severity/status/category cells are all inline (so the reduction glues them
+#: together), and the prose around the entries describes the register.
+REGISTER = """<html><body>
+<h1>Known risks</h1>
+<nav><a href="/risks">Known risks</a><a href="/policy">How we disclose</a></nav>
+<section>
+<h2>Spending limits</h2>
+<p>Spend authority granted outside the proposal process.</p>
+<div>
+<a href="/risks/v4-18"><span>V4-18</span><span>Spending-limit members are independent of multisig members</span><span>A spending limit can authorize anyone, including non-members. Removing a member does not remove their spending limits.</span><span>Not a defect</span><span>By design</span><span>Misconfiguration</span></a>
+<a href="/risks/v4-22"><span>V4-22</span><span>The remover chooses who collects the rent when a spending limit is removed</span><span>Removing a spending limit sends the account balance to an account chosen by the remover.</span><span>Low</span><span>Accepted</span><span>Documented behavior</span></a>
+</div>
+<h3>Fixed before deployment</h3>
+<table><tr><td>TOB-7</td><td>Multisig creation could be front-run by copying an unsigned create key.</td><td>High</td><td>Create key must sign.</td></tr></table>
+</section>
+<h1>Bug bounty</h1>
+<h3>Duplicate reports</h3>
+<p>b_i = 2^(R - r_i) / (2^R - 1)</p>
+</body></html>"""
+
+
+def _register_issues():
+    return extract_known_issues(html_to_text(REGISTER), kind="known-issues")
+
+
+def test_a_numbered_register_is_read_entry_by_entry():
+    """Each numbered entry is one issue, not one issue per cell."""
+    by_id = {i.text.split(":")[0]: i.text for i in _register_issues()}
+    assert set(by_id) == {"V4-18", "V4-22", "TOB-7"}
+    assert "Removing a member does not remove their spending limits" in by_id["V4-18"]
+    assert "account chosen by the remover" in by_id["V4-22"]
+    assert "Create key must sign" in by_id["TOB-7"]
+    # The severity/status cells are not entries of their own.
+    assert not any(t in {"High", "Low", "Accepted", "By design"} for t in by_id)
+
+
+def test_the_prose_around_a_register_is_not_an_issue():
+    texts = [i.text for i in _register_issues()]
+    assert not any("Spend authority granted outside" in t for t in texts)
+
+
+def test_a_process_section_is_not_a_known_issue_list():
+    """"Duplicate reports" splits a reward; it does not document an issue."""
+    texts = [i.text for i in _register_issues()]
+    assert not any("2^(R" in t for t in texts)
+
+
+def test_a_nav_link_does_not_open_a_section():
+    """A plain "Known risks" link in the nav is not a section label."""
+    text = "Known risks\nHow we disclose\n## Scope\n- app.acme.test\n"
+    assert extract_known_issues(text) == []
+
+
+def test_a_table_cell_containing_a_cue_does_not_open_a_section():
+    """A cell that happens to say "de-duplicated" is not a heading."""
+    text = ("## Fixes\nLowMembers sorted and de-duplicated first.\n"
+            "- 1000 USD\n")
+    assert extract_known_issues(text) == []
+
+
+def test_a_restated_register_entry_is_known():
+    """The corpus the register builds must catch a restatement of its headline."""
+    corpus = KnownIssueCorpus(program="Acme")
+    corpus.add_text(html_to_text(REGISTER), source_url="https://acme.test/risks",
+                    kind="known-issues")
+    match = corpus.match(
+        "Spending-limit members are independent of multisig members"
+    )
+    assert match.verdict is Verdict.KNOWN
+    assert match.issue is not None and match.issue.text.startswith("V4-18")
+
+
+def test_a_register_entry_is_matched_on_its_headline_not_its_explanation():
+    """A restatement is caught on the title, whatever the explanation says.
+
+    The explanation printed beside an entry is context. Requiring a candidate to
+    restate it too scored a verbatim title match at 0.42 -- below the review
+    threshold -- so the match is computed on the headline.
+    """
+    corpus = KnownIssueCorpus(program="Acme")
+    corpus.add_text(html_to_text(REGISTER), source_url="https://acme.test/risks",
+                    kind="known-issues")
+    assert corpus.match("The remover chooses who collects the rent when a "
+                        "spending limit is removed").verdict is Verdict.KNOWN
+
+
+def test_a_restated_headline_is_known_and_cites_the_entry():
+    """A register entry restated in its own words is an exclusion, with its id."""
+    corpus = KnownIssueCorpus(program="Acme")
+    corpus.add_text(html_to_text(REGISTER), source_url="https://acme.test/risks",
+                    kind="known-issues")
+    for candidate, entry in (
+        ("Spending-limit members are independent of multisig members", "V4-18"),
+        ("The remover chooses who collects the rent when a spending limit is removed",
+         "V4-22"),
+        ("Multisig creation could be front-run by copying an unsigned create key",
+         "TOB-7"),
+    ):
+        match = corpus.match(candidate)
+        assert match.verdict is Verdict.KNOWN, candidate
+        assert match.issue is not None and match.issue.text.startswith(entry)
+
+
+def test_an_explanation_only_restatement_names_the_entry_it_may_be():
+    """The headline is identity; the explanation is context.
+
+    This candidate restates V4-18's *explanation* and not its title, so it is not
+    ``KNOWN`` -- the conservative direction, because a false ``KNOWN`` suppresses
+    a real bug. It is also not silent: the best match travels with the verdict, so
+    a reviewer reads V4-18 before starting.
+    """
+    corpus = KnownIssueCorpus(program="Acme")
+    corpus.add_text(html_to_text(REGISTER), source_url="https://acme.test/risks",
+                    kind="known-issues")
+    match = corpus.match(
+        "A spending limit can authorize a non-member, and removing a member does "
+        "not remove their spending limits"
+    )
+    assert match.verdict is not Verdict.KNOWN
+    assert match.issue is not None and match.issue.text.startswith("V4-18")
+    assert "V4-18" in match.reason or "K-" in match.reason
+
+
+def test_a_compound_and_its_spaced_form_are_one_term():
+    """A program writes "spending-limit" and "spending limit" on the same page."""
+    from blackheart.program_intel.known import tokens
+
+    assert "spending" in tokens("spending-limit") and "limit" in tokens("spending-limit")
+    corpus = _corpus("## Known issues\n- Missing spending-limit check on withdraw\n")
+    assert corpus.match("Missing spending limit check on withdraw").verdict is Verdict.KNOWN
+
+
+def test_generic_words_alone_never_exclude():
+    """Sharing "proposal", "execution" and "vault" is a review, not an exclusion."""
+    corpus = _corpus(
+        "## Known issues\n- Proposal execution does not check the vault balance\n")
+    match = corpus.match(
+        "A reentrancy in proposal execution lets a caller drain the vault")
+    assert match.verdict is not Verdict.KNOWN
+
+
+def test_an_issue_added_after_a_match_is_matched():
+    """The term weights are recomputed when the corpus grows."""
+    corpus = _corpus("## Known issues\n- alpha beta gamma\n")
+    assert corpus.match("alpha beta gamma").verdict is Verdict.KNOWN
+    corpus.add_text("## Known issues\n- delta epsilon zeta\n", source_url="u")
+    assert corpus.match("delta epsilon zeta").verdict is Verdict.KNOWN
+
+
+# --------------------------------------------------------------------------- #
 # Matching
 # --------------------------------------------------------------------------- #
 

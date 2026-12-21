@@ -75,17 +75,26 @@ match.
 Matching is deterministic and token-based, never a model call:
 
 - an exact contiguous run of the issue's terms is a match (`score 1.00`);
-- otherwise the score is how much of the documented issue the candidate restates —
-  the longest common run, or the shared-term count when the wording is reordered;
+- otherwise the score is how much of the documented issue the candidate restates,
+  weighted by how *distinctive* each term is across the corpus (a term every entry
+  uses says almost nothing): the longest common run, or the shared-term mass when
+  the wording is reordered;
+- a compound and its spaced form are one term (`spending-limit` matches
+  `spending limit`), and a register id (`V4-18`) is matched by citation, never as
+  a term — left in, it dominates every score because only one entry carries it;
 - **narrow classes are excluded wholesale**: when both sides name `self-XSS`,
   `clickjacking`, `open-redirect`, `CORS`, `email-spoofing`, `TLS`, `gas`,
   `subdomain-takeover`, `dependency` or `admin-key`, a different page does not make
   it a new bug (`score ≥ 0.80`);
-- **broad classes alone need review**: a missing rate limit on a *different*
-  endpoint, or a different XSS sink, is `POSSIBLY_KNOWN`, because it may genuinely
-  be a separate finding;
+- **a shared broad class is not evidence**: a missing rate limit on a *different*
+  endpoint is `POSSIBLY_KNOWN` because the wording overlaps, never because both
+  name the class — a class alone does not lift a candidate;
 - status words ("fixed in v2.3", "reported 2024", "by design") are stripped before
   matching, so provenance prose cannot decide a duplicate.
+
+Extraction skips the page furniture: a lead-in that ends in `:` ("… are risks to
+understand and manage:") and a cross-reference ("See known risks →") are not
+issues.
 
 ### Root-cause screening
 
@@ -149,6 +158,9 @@ accepts a `known_issues` corpus path or object.
   clean result. Add the missing issues with `--issue "…"`.
 - Matching is lexical. A documented issue paraphrased into completely different
   words can score `NOVEL`; that is why `POSSIBLY_KNOWN` exists as a review band and
-  why the corpus keeps the source text.
+  why the corpus keeps the source text. A candidate that restates an entry's
+  *explanation* rather than its headline is not `KNOWN` either — the headline is the
+  identity — but the best match travels with the verdict, so the entry is named
+  rather than silently missed.
 - No network call is made at match time. The corpus is a snapshot; re-run
   `preflight` when the program's documents change.

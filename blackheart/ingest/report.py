@@ -171,6 +171,9 @@ def rust_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
         "leads": len(flags),
         "leads_by_rule": dict(sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0]))),
         "errors": list(report.errors),
+        "skipped": list(report.skipped),
+        "programs": [{"program_id": pid, "crate": crate}
+                     for pid, crate in report.programs],
         "disclaimer": DISCLAIMER,
         "surface": [
             {
@@ -193,7 +196,11 @@ def rust_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
     }
 
 
-def render_rust_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
+def render_rust_markdown(
+    report,
+    flags: tuple[CandidateFlag, ...],
+    excluded_programs: tuple[tuple[str, str], ...] = (),
+) -> str:
     """The human-readable form of a Rust surface scan."""
     lines: list[str] = []
     lines.append("# Attack-surface ingestion (Rust / Substrate)")
@@ -203,7 +210,30 @@ def render_rust_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
     lines.append(f"- modules: {len(report.modules)}")
     lines.append(f"- dispatchables (attacker-reachable): {len(report.dispatchables)}")
     lines.append(f"- leads: {len(flags)}")
+    if report.skipped:
+        lines.append(f"- skipped (vendored: no member of the root workspace): {len(report.skipped)}")
+    if excluded_programs:
+        lines.append(f"- excluded by --program-id: {len(excluded_programs)} program crate(s)")
     lines.append("")
+
+    if report.programs or excluded_programs:
+        lines.append("## Programs")
+        lines.append("")
+        lines.append("| program id | crate | status |")
+        lines.append("|---|---|---|")
+        for pid, crate in report.programs:
+            lines.append(f"| `{pid}` | `{crate}` | in scope |")
+        for pid, crate in excluded_programs:
+            lines.append(f"| `{pid}` | `{crate}` | excluded (--program-id) |")
+        lines.append("")
+
+    if not report.dispatchables:
+        lines.append(
+            "No dispatchable in the production surface. That is a **library surface, "
+            "not a clean target**: the lead model asks what an unprivileged account can "
+            "call, and a crate that exposes nothing to call is outside it."
+        )
+        lines.append("")
 
     if report.dispatchables:
         lines.append("## Dispatchables")
@@ -214,6 +244,15 @@ def render_rust_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
             for f in module.dispatchables:
                 weight = f.weight or "—"
                 lines.append(f"| {module.name} | `{f.name}` | `{weight}` | {module.path}:{f.line} |")
+        lines.append("")
+
+    if report.skipped:
+        lines.append("## Not the target")
+        lines.append("")
+        for path in report.skipped[:20]:
+            lines.append(f"- `{path}`")
+        if len(report.skipped) > 20:
+            lines.append(f"- ... and {len(report.skipped) - 20} more")
         lines.append("")
 
     if flags:

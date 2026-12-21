@@ -463,3 +463,99 @@ def test_infer_compile_settings_bounds_attempts_and_keeps_a_pinned_setting():
     tried.clear()
     infer_compile_settings({"optimizer": False}, never, max_attempts=8)
     assert tried and all(c["optimizer"] is False for c in tried)
+
+
+IMPL = "0x00000000000000000000000000000000000000aa"
+
+
+class _ProxyChain:
+    """A minimal EIP-1967 proxy: a short forwarder whose slot names IMPL."""
+
+    def __init__(self, impl_code: str = "0x6000", proxy_code: str = "0x6000"):
+        self.impl_code = impl_code
+        self.proxy_code = proxy_code
+
+    def call(self, method: str, params: list) -> str:
+        if method == "eth_chainId":
+            return "0x1"
+        if method == "eth_blockNumber":
+            return "0x10"
+        if method == "eth_getCode":
+            return self.impl_code if params[0].lower() == IMPL else self.proxy_code
+        if method == "eth_getStorageAt":
+            slot = str(params[1]).lower()
+            if slot.startswith("0x360894"):
+                return "0x" + "00" * 12 + IMPL[2:]
+            return "0x" + "00" * 32
+        raise AssertionError(method)
+
+
+def test_a_local_source_is_compared_with_the_implementation_not_the_proxy():
+    """A proxy is a 76-byte forwarder; the operator's tree is the implementation.
+
+    Comparing the tree with the proxy shell made every real proxy deployment
+    "mismatch" its own source, so a binding was unreachable on a live program.
+    """
+    chain = _ProxyChain(impl_code="0x6000", proxy_code="0x363d3d373d3d3d363d73")
+    binding = bind_deployment(
+        "0x0000000000000000000000000000000000000001", 1,
+        repository="local/tree", commit="b" * 40, rpc_url="http://fake",
+        client=chain, source_client=_NoExplorer(),
+        component="Vault",
+        local_source={"src/Vault.sol": SOURCE},
+        recompile=lambda files, compiler: bytes.fromhex("6000"),
+        smoke_test="passed", equivalence=False,
+    )
+    assert binding.bound, binding.reason
+    assert binding.truth["implementation"] == IMPL
+    assert binding.truth["source_bound"] is True
+    assert binding.truth["runtime_binding"]["status"] in {"EXACT", "METADATA_ONLY"}
+
+
+def test_a_local_source_that_matches_only_the_proxy_still_blocks():
+    """The proxy's own bytes are not the tree's runtime: a match on them is not a bind."""
+    chain = _ProxyChain(impl_code="0x6001", proxy_code="0x6000")
+    binding = bind_deployment(
+        "0x0000000000000000000000000000000000000001", 1,
+        repository="local/tree", commit="b" * 40, rpc_url="http://fake",
+        client=chain, source_client=_NoExplorer(),
+        component="Vault",
+        local_source={"src/Vault.sol": SOURCE},
+        recompile=lambda files, compiler: bytes.fromhex("6000"),
+        smoke_test="passed", equivalence=False,
+    )
+    assert not binding.bound
+    assert binding.truth.get("source_bound") is not True
+
+
+def test_a_named_compiler_version_resolves_to_a_verified_binary(tmp_path, monkeypatch):
+    """`--compiler 0.8.26` must reach the recompile, not be silently ignored.
+
+    A deployment is built with the compiler its authors pinned; recompiling it
+    with a newer one changes the runtime, so the version has to travel.
+    """
+    from blackheart import cli
+
+    installed = tmp_path / "solc-0.8.26"
+    installed.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    monkeypatch.setattr("blackheart.ingest.solc._versioned_solc",
+                        lambda version="": str(installed))
+    assert cli._resolve_named_compiler("0.8.26") == str(installed)
+
+    local = tmp_path / "my-solc"
+    local.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    assert cli._resolve_named_compiler(str(local)) == str(local)
+    assert cli._resolve_named_compiler("") == ""
+
+    with pytest.raises(SystemExit):
+        cli._resolve_named_compiler(str(tmp_path / "missing-solc"))
+
+
+def test_a_missing_compiler_version_fails_closed(monkeypatch):
+    from blackheart import cli
+
+    monkeypatch.setattr("blackheart.ingest.solc._versioned_solc", lambda version="": None)
+    monkeypatch.setattr("blackheart.toolchain.solc_install.install_policy", lambda: False)
+    with pytest.raises(SystemExit) as excinfo:
+        cli._resolve_named_compiler("0.8.19")
+    assert "NO_COMPILER" in str(excinfo.value)

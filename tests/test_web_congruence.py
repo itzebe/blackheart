@@ -31,7 +31,6 @@ from blackheart.web.congruence import (
     NORMALISED,
     UNSUPPORTED,
     VOLATILE,
-    Congruence,
     _covered_by,
     congruence,
     path_variants,

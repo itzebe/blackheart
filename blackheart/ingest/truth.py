@@ -32,7 +32,7 @@ STATUSES = ("UNAVAILABLE", "UNVERIFIED", "BYTECODE_ONLY", "SOURCE_VERIFIED",
             "IMPLEMENTATION_VERIFIED")
 
 #: Runtime-binding statuses that prove the recompiled source is the deployed code.
-BOUND_STATUSES = ("EXACT", "METADATA_ONLY")
+BOUND_STATUSES = ("EXACT", "METADATA_ONLY", "IMMUTABLES_MASKED")
 
 
 def _runtime_bytes(code: str) -> Optional[bytes]:
@@ -251,7 +251,8 @@ def _inference_candidates(base_settings: dict) -> list[dict]:
 
 
 def infer_compile_settings(base_settings: dict, probe: Any, *,
-                           max_attempts: int = 8) -> tuple[Optional[dict], Any]:
+                           max_attempts: int = 16,
+                           prefer: Optional[dict] = None) -> tuple[Optional[dict], Any]:
     """Return ``(settings, report)`` for the first byte-identical recompile.
 
     ``probe(settings)`` returns the equivalence report when the candidate binds
@@ -260,8 +261,17 @@ def infer_compile_settings(base_settings: dict, probe: Any, *,
     ``METADATA_ONLY``/``STALE_SOURCE``, try a small ordered matrix over the
     settings that change bytecode. Honest: if none reproduces the runtime within
     ``max_attempts``, returns ``(None, None)`` and the caller keeps its degrade.
+
+    ``base_settings`` are *pinned*: a value set there is never varied. ``prefer``
+    is a whole candidate tried first and then left behind -- a project's own
+    foundry.toml is a good first guess, not a pin, because the deployment may
+    have been built by a different pipeline (measured: four Ethos contracts whose
+    deployed runtime is 7-84% larger than the tree's via-ir build).
     """
-    for index, candidate in enumerate(_inference_candidates(base_settings)):
+    candidates = _inference_candidates(base_settings)
+    if prefer:
+        candidates = [dict(prefer)] + [c for c in candidates if c != prefer]
+    for index, candidate in enumerate(candidates):
         if index >= max_attempts:
             break
         result = probe(candidate)
@@ -279,6 +289,8 @@ def _binding_and_equivalence(
     remappings: Iterable[str] = (),
     compile_settings: Optional[dict] = None,
     project_root: Any = None,
+    entry_files: Iterable[str] = (),
+    contract_name: str = "",
     chain_id: int = 0,
     contract_address: str = "",
 ) -> tuple[dict, Any]:
@@ -301,7 +313,9 @@ def _binding_and_equivalence(
     settings.pop("solc", None)  # the pragma resolver already selects the version
     report = check_equivalence(files, runtime, compiler=compiler,
                                include_paths=include_paths, remappings=remappings,
-                               project_root=project_root, chain_id=chain_id,
+                               project_root=project_root, entry_files=entry_files,
+                               contract_name=contract_name,
+                               chain_id=chain_id,
                                contract_address=contract_address, **settings)
     binding = dict(report.binding or {})
     if not binding:
@@ -311,12 +325,14 @@ def _binding_and_equivalence(
         def probe(candidate: dict) -> Any:
             rep = check_equivalence(
                 files, runtime, compiler=compiler, include_paths=include_paths,
+                entry_files=entry_files, contract_name=contract_name,
                 remappings=remappings, project_root=project_root,
                 chain_id=chain_id, contract_address=contract_address, **candidate)
             got = str((rep.binding or {}).get("status") or rep.status)
             return rep if got == "EXACT" else None
 
-        won, exact = infer_compile_settings(settings, probe)
+        pinned = {k: settings[k] for k in ("evm_version",) if k in settings}
+        won, exact = infer_compile_settings(pinned, probe, prefer=settings)
         if won is not None:
             report = exact
             binding = dict(report.binding or {}) or {
@@ -390,6 +406,8 @@ def deployment_truth(
     source_origin: str = "",
     compile_settings: Optional[dict] = None,
     project_root: Any = None,
+    entry_files: Iterable[str] = (),
+    component: str = "",
 ) -> DeploymentTruth:
     """Read chain facts and verified source, without sending a transaction.
 
@@ -401,8 +419,21 @@ def deployment_truth(
     deployed = verify_contract(address, rpc_url, at_block=at_block, client=client)
     if not deployed.verified or deployed.chain_id is None:
         return truth_for_deployment(deployed)
+    # An operator's tree is the *implementation* a proxy delegates to, so the
+    # runtime it must reproduce is the implementation's, never the proxy shell:
+    # a 76-byte delegate-forwarder "mismatches" every implementation source.
+    bind_address = address
+    runtime = _runtime_bytes(deployed.code)
+    if local_source and deployed.proxy and deployed.implementation:
+        impl_deployed = verify_contract(deployed.implementation, rpc_url,
+                                        at_block=at_block, client=client)
+        impl_runtime = _runtime_bytes(impl_deployed.code)
+        if impl_runtime:
+            runtime = impl_runtime
+            bind_address = deployed.implementation
     if local_source:
-        att = local_attestation(deployed.chain_id, address, local_source, compiler)
+        att = local_attestation(deployed.chain_id, bind_address, local_source,
+                                compiler)
         source_origin = source_origin or "local-source"
     else:
         att = attest(deployed.chain_id, address, client=source_client)
@@ -412,7 +443,6 @@ def deployment_truth(
                           client=source_client)
     runtime_binding: Any = None
     equivalence: Any = None
-    runtime = _runtime_bytes(deployed.code)
     if bind_runtime and runtime and att.verified:
         files = _solidity_files(att)
         effective_settings, effective_remappings = _effective_compile_settings(
@@ -427,7 +457,8 @@ def deployment_truth(
                 files, runtime, compiler=att.compiler,
                 include_paths=include_paths, remappings=effective_remappings,
                 compile_settings=effective_settings, project_root=bind_root,
-                chain_id=deployed.chain_id, contract_address=address)
+                entry_files=entry_files, contract_name=component,
+                chain_id=deployed.chain_id, contract_address=bind_address)
         else:
             runtime_binding = bind_verified_source(
                 att, runtime, recompile=recompile,
@@ -621,19 +652,27 @@ def validate_deployment_truth(payload: Any) -> tuple[bool, str]:
     # not a selector the code fails to dispatch; it must not veto a byte match.
     equivalence = payload.get("equivalence")
     if isinstance(equivalence, dict) and equivalence:
-        tail_only = (
-            str(equivalence.get("status") or "") == "METADATA_ONLY"
-            and str(binding.get("status") or "") == "METADATA_ONLY"
+        status = str(equivalence.get("status") or "")
+        # Two statuses bind without being equivalence proofs, and both are byte
+        # identity of the code itself: METADATA_ONLY (only the CBOR trailer
+        # differs) and IMMUTABLES_MASKED (only the ranges solc fills from the
+        # constructor differ, and the immutable values are deployment inputs).
+        bound_without_equivalence = (
+            status in ("METADATA_ONLY", "IMMUTABLES_MASKED")
+            and str(binding.get("status") or "") == status
             and equivalence.get("layout_match") is not False
             and equivalence.get("ast_match") is not False
         )
-        if equivalence.get("equivalent") is not True and not tail_only:
+        if equivalence.get("equivalent") is not True and not bound_without_equivalence:
             return False, (
                 "source equivalence is "
-                f"{equivalence.get('status') or 'missing'}: "
+                f"{status or 'missing'}: "
                 f"{equivalence.get('detail') or 'no detail'}")
-        if tail_only:
+        if bound_without_equivalence:
+            reason = ("only the metadata tail differs" if status == "METADATA_ONLY"
+                      else "only the immutable values differ, and they are "
+                           "deployment inputs")
             return True, ("verified source is bound to the deployed runtime; "
-                          "only the metadata tail differs, which is a binding, "
-                          "not a byte-identical equivalence proof")
+                          f"{reason}, which is a binding, not a byte-identical "
+                          "equivalence proof")
     return True, "verified source is bound to the deployed runtime"

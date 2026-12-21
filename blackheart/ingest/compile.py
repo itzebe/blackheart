@@ -33,6 +33,9 @@ class CompiledArtifact:
     runtime_bytecode: str = ""
     storage_layout: dict = field(default_factory=dict)
     ast: dict = field(default_factory=dict)
+    #: solc's ``deployedBytecode.immutableReferences``: the runtime byte ranges
+    #: the constructor fills with immutable values.
+    immutable_references: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -240,6 +243,9 @@ STANDARD_JSON_OUTPUTS: tuple[str, ...] = (
     "abi",
     "evm.bytecode.object",
     "evm.deployedBytecode.object",
+    # The byte ranges solc fills with immutable values: the only way to compare
+    # a source that declares immutables without the deployment's constructor args.
+    "evm.deployedBytecode.immutableReferences",
     "storageLayout",
 )
 
@@ -254,6 +260,7 @@ def standard_json_input(
     via_ir: Optional[bool] = None,
     evm_version: str = "",
     bytecode_hash: str = "",
+    cbor_metadata: Optional[bool] = None,
     outputs: tuple[str, ...] = STANDARD_JSON_OUTPUTS,
 ) -> dict[str, Any]:
     """Build a solc standard-JSON input from in-memory sources.
@@ -271,6 +278,12 @@ def standard_json_input(
     }
     if remappings:
         settings["remappings"] = list(remappings)
+    metadata: dict[str, Any] = {}
+    if cbor_metadata is not None:
+        # ``cbor_metadata = false`` in foundry.toml writes no CBOR trailer at
+        # all; ignoring it leaves a 13-byte tail the deployment does not have,
+        # so a byte-identical source reads as a length mismatch.
+        metadata["appendCBOR"] = bool(cbor_metadata)
     if optimizer is not None:
         settings["optimizer"] = {
             "enabled": bool(optimizer),
@@ -286,7 +299,9 @@ def standard_json_input(
         # "none" appends only the solc version to the CBOR trailer, so a
         # deployment built that way reproduces byte-for-byte; "ipfs" (solc's
         # default) appends a source-hash that depends on the exact file set.
-        settings["metadata"] = {"bytecodeHash": bytecode_hash}
+        metadata["bytecodeHash"] = bytecode_hash
+    if metadata:
+        settings["metadata"] = metadata
     return {
         "language": "Solidity",
         "sources": {path: {"content": text} for path, text in chosen.items()},
@@ -329,6 +344,7 @@ def parse_solc_standard_json(payload: Any) -> dict[str, CompiledArtifact]:
             bytecode = bc.get("object", "")
             deployed = dep.get("object", "")
             layout = art.get("storageLayout")
+            immutable_refs = dep.get("immutableReferences")
             out[str(name)] = CompiledArtifact(
                 contract=str(name),
                 abi=list(abi),
@@ -337,6 +353,8 @@ def parse_solc_standard_json(payload: Any) -> dict[str, CompiledArtifact]:
                 runtime_bytecode=str(deployed or ""),
                 storage_layout=dict(layout or {}) if isinstance(layout, dict) else {},
                 ast=dict(source_asts.get(str(source_path)) or {}),
+                immutable_references=(dict(immutable_refs)
+                                      if isinstance(immutable_refs, dict) else {}),
             )
     return out
 
@@ -393,6 +411,7 @@ def compile_standard_json(
     via_ir: Optional[bool] = None,
     evm_version: str = "",
     bytecode_hash: str = "",
+    cbor_metadata: Optional[bool] = None,
     outputs: tuple[str, ...] = STANDARD_JSON_OUTPUTS,
     timeout: int = 180,
     runner=None,
@@ -421,6 +440,7 @@ def compile_standard_json(
         via_ir=via_ir,
         evm_version=evm_version,
         bytecode_hash=bytecode_hash,
+        cbor_metadata=cbor_metadata,
         outputs=outputs,
     )
     cmd = [compiler, "--standard-json"]

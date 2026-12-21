@@ -1260,14 +1260,16 @@ def cmd_hunt(args: argparse.Namespace) -> int:
             ))
         except (ValueError, TypeError):
             repro = None
+    from . import jsonio as _jsonio
+
     payload = result.to_dict()
     if repro is not None:
         payload["reproduction"] = repro.to_dict()
     if args.out:
-        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        Path(args.out).write_text(_jsonio.dumps(payload, indent=2), encoding="utf-8")
 
     if args.json:
-        print(json.dumps(payload, indent=2))
+        print(_jsonio.dumps(payload, indent=2))
         return 0
 
     print(f"hunt target={result.target} stages={len(result.stages)}")
@@ -1476,9 +1478,18 @@ def cmd_differential(args: argparse.Namespace) -> int:
 
     cfg = FuzzConfig(runs=args.runs, steps_per_run=args.steps, seed=args.seed)
     depth = max(0, int(getattr(args, "depth", 4)))
+    pairs = list(DIFFERENTIAL_PAIRS)
+    target = getattr(args, "target", None)
+    if target:
+        pairs = [p for p in pairs if p[0] == target]
+        if not pairs:
+            known = ", ".join(p[0] for p in DIFFERENTIAL_PAIRS[:8])
+            print(f"differential: no vulnerable target named {target!r} "
+                  f"(examples: {known}, ...)")
+            return 2
     results = []
     ok = True
-    for vuln, guard, hypothesis in DIFFERENTIAL_PAIRS:
+    for vuln, guard, hypothesis in pairs:
         vr = StatefulFuzzer(make_target(vuln), cfg).run()
         gr = StatefulFuzzer(make_target(guard), cfg).run()
         v_reach = [f for f in vr.failures if f.reachable_by_attacker]
@@ -2333,6 +2344,40 @@ def cmd_engines(args: argparse.Namespace) -> int:
     return 2
 
 
+def _resolve_named_compiler(value: str) -> str:
+    """A ``--compiler`` version resolves to a verified binary; a path is used as given.
+
+    A deployment is built with the compiler its authors pinned, and recompiling
+    it with a newer one changes the runtime (Ethos: 0.8.26 deployed, 0.8.33 in
+    the tree). Naming the version lets the recompile reproduce the deployment;
+    the official release is SHA-256 verified before it runs, and
+    ``$BLACKHEART_SOLC_INSTALL=off`` keeps a missing version a hard failure.
+    """
+    text = (value or "").strip()
+    if not text:
+        return ""
+    import re as _re
+
+    if _re.fullmatch(r"v?\d+\.\d+\.\d+(\+commit\.[0-9a-f]+)?", text):
+        from .ingest.solc import _versioned_solc
+        from .toolchain.solc_install import ensure_solc, install_policy
+
+        installed = _versioned_solc(text)
+        if installed:
+            return installed
+        if install_policy():
+            path, _why = ensure_solc(text)
+            if path:
+                return path
+        raise SystemExit(f"deployment bind: solc {text} is not installed and could not "
+                         "be fetched (set BLACKHEART_SOLC_INSTALL=off to keep it a "
+                         "hard NO_COMPILER)")
+    if not Path(text).exists():
+        raise SystemExit(f"deployment bind: --compiler {text!r} is neither a version "
+                         "nor an existing file")
+    return text
+
+
 def cmd_deployment(args: argparse.Namespace) -> int:
     """Bind a live deployment to a component and a compatibility record."""
     from .ingest.deployment import bind_deployment, read_source_tree, write_binding
@@ -2346,6 +2391,10 @@ def cmd_deployment(args: argparse.Namespace) -> int:
         include_paths=args.include_path, remappings=args.remapping,
         equivalence=getattr(args, "equivalence", True),
         local_source=local_source,
+        compiler=_resolve_named_compiler(getattr(args, "compiler", "")),
+        # A tree is also the project: its foundry.toml/remappings.txt and its
+        # pinned compiler are what make the recompile reproduce the runtime.
+        source_root=args.source if local_source and Path(args.source).is_dir() else "",
     )
     if args.out:
         write_binding(binding, args.out)
@@ -3398,6 +3447,25 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         cov["unmodelled"] == 0,
         f"{cov['modelled']}/{cov['categories']} categories modelled"
         + (f" (gaps: {', '.join(cov['unmodelled_categories'])})" if cov["unmodelled"] else ""),
+    ))
+
+    # The bug-class ledger is the denominator for the bug-type axis: a class with
+    # no row is a class nobody counts. An inconsistent ledger claims coverage the
+    # code does not have, so it must fail the doctor, not warn.
+    from . import taxonomy
+
+    try:
+        taxonomy.validate()
+        ledger_ok, ledger_detail = True, "consistent"
+    except RuntimeError as exc:  # pragma: no cover - defensive
+        ledger_ok, ledger_detail = False, str(exc)[:200]
+    tax = taxonomy.counts()
+    checks.append((
+        "bug-class ledger",
+        ledger_ok,
+        f"{tax['total']} classes: {tax['MODELLED']} modelled, {tax['LEAD']} lead, "
+        f"{tax['NAMED_GAP']} named gaps"
+        + ("" if ledger_ok else f" -- {ledger_detail}"),
     ))
 
     from .attackdb import verify_all_chains
@@ -4599,10 +4667,12 @@ def cmd_spec(args: argparse.Namespace) -> int:
     if action == "validate":
         result = validate(source, path=str(path),
                           max_depth=int(getattr(args, "depth", 2)))
+    else:
+        result = mine(source, path=str(path))
+    if action == "validate":
         weak = [row for row in result.audit if row.get("status") == "SURVIVED"]
         errors = [row for row in result.audit if row.get("status") == "ERROR"]
     else:
-        result = mine(source, path=str(path))
         weak, errors = [], []
     if getattr(args, "json", False):
         print(json.dumps(result.as_dict(), indent=2))
@@ -4923,6 +4993,103 @@ def cmd_languages(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check(args: argparse.Namespace) -> int:
+    """Run one executable check and report its leads (0 clean, 1 lead, 2 blocked)."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from . import checks
+
+    action = getattr(args, "check_action", None) or "list"
+    if action == "list":
+        for check_id in checks.check_ids():
+            spec = checks.get(check_id)
+            print(f"{check_id:18s} {spec.title}\n"
+                  f"    limit: {spec.limitation}")
+        return 0
+
+    def _read_intent() -> dict:
+        return _json.loads(_Path(args.intent).read_text())
+
+    if action == "rwys-evm":
+        result = checks.get("rwys-evm").runner(args.calldata, _read_intent())
+    elif action == "rwys-solana":
+        result = checks.get("rwys-solana").runner(args.transaction, _read_intent())
+    elif action == "chain-truth":
+        result = checks.get("chain-truth").runner(args.endpoint, args.method)
+    elif action == "metadata-integrity":
+        content = _Path(args.file).read_bytes()
+        result = checks.get("metadata-integrity").runner(args.hash, content)
+    elif action == "dns-integrity":
+        result = checks.get("dns-integrity").runner(args.domain)
+    elif action == "solana-txcheck":
+        plan = _json.loads(_Path(args.plan).read_text())
+        result = checks.get("solana-txcheck").runner(plan)
+    elif action == "prompt-boundary":
+        result = checks.get("prompt-boundary").runner(_Path(args.file).read_text())
+    elif action == "zk-ceremony":
+        result = checks.get("zk-ceremony").runner(args.dir)
+    else:  # pragma: no cover - argparse constrains the value
+        raise SystemExit(f"unknown check: {action}")
+
+    if getattr(args, "json", False):
+        print(_json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"{result.check_id}: {result.status}")
+        for lead in result.leads:
+            print(f"  [{lead.severity}] {lead.rule}: {lead.title}")
+            for key, value in lead.evidence.items():
+                print(f"      {key}: {value}")
+        print(f"  limit: {result.limitation}")
+    if result.status in (checks.BLOCKED, checks.INCOMPLETE):
+        return 2
+    return 1 if result.leads else 0
+
+
+def cmd_taxonomy(args: argparse.Namespace) -> int:
+    """Print the bug-class ledger, and refuse an inconsistent one."""
+    from . import taxonomy
+
+    if getattr(args, "check", False):
+        try:
+            taxonomy.validate()
+        except RuntimeError as exc:
+            print(f"INCONSISTENT: {exc}")
+            return 1
+        summary = taxonomy.counts()
+        print(f"OK — {summary['total']} classes: {summary['MODELLED']} modelled, "
+              f"{summary['LEAD']} lead only, {summary['NAMED_GAP']} named gaps, "
+              f"{summary['OUT_OF_SCOPE']} out of scope.")
+        return 0
+    if getattr(args, "out_of_scope", False):
+        for bug in taxonomy.out_of_scope():
+            print(f"[{bug.section}] {bug.key}: {bug.title}\n"
+                  f"    why not: {bug.reason}\n"
+                  f"    belongs to: {bug.belongs_to}")
+            if bug.note:
+                print(f"    note:    {bug.note}")
+        return 0
+    if getattr(args, "gaps", False):
+        for bug in taxonomy.gaps():
+            print(f"[{bug.section}] {bug.key}: {bug.title}\n"
+                  f"    why not: {bug.reason}\n"
+                  f"    next:    {bug.next_action}")
+        return 0
+    if getattr(args, "json", False):
+        payload = taxonomy.as_dict()
+        if getattr(args, "section", None):
+            payload["classes"] = [c for c in payload["classes"]
+                                  if c["section"] == args.section]
+        if getattr(args, "status", None):
+            payload["classes"] = [c for c in payload["classes"]
+                                  if c["status"] == args.status]
+        print(json.dumps(payload, indent=2))
+        return 0
+    print(taxonomy.render_markdown(section=getattr(args, "section", None),
+                                   status=getattr(args, "status", None)))
+    return 0
+
+
 def cmd_limits(args: argparse.Namespace) -> int:
     """Print every way the engine can miss a bug, and gate the taxonomy."""
     from .limits import as_dict, inconsistencies, render_markdown
@@ -4939,6 +5106,32 @@ def cmd_limits(args: argparse.Namespace) -> int:
         print(json.dumps(as_dict(), indent=2))
     else:
         print(render_markdown())
+    return 0
+
+
+def cmd_restrictions(args: argparse.Namespace) -> int:
+    """The operating restrictions, each bound to the mechanism that enforces it."""
+    from . import mandate
+
+    if getattr(args, "check", False):
+        problems = mandate.check()
+        for problem in problems:
+            print(f"BROKEN: {problem}")
+        if problems:
+            return 1
+        print(f"OK - {len(mandate.RESTRICTIONS)} restrictions, "
+              "every enforcement point on disk.")
+        return 0
+    if getattr(args, "write", None):
+        target = Path(args.write)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(mandate.render_markdown(), encoding="utf-8")
+        print(f"wrote {target}")
+        return 0
+    if getattr(args, "json", False):
+        print(json.dumps(mandate.as_dict(), indent=2))
+    else:
+        print(mandate.render_markdown())
     return 0
 
 
@@ -5246,6 +5439,35 @@ def cmd_mcp(args: argparse.Namespace) -> int:
         print("note: read-only study; no tool was called and a reflected Origin is a lead, "
               "not a finding")
     return 0 if result.status == "PASS" else (2 if result.status == "BLOCKED" else 1)
+
+
+def cmd_reachability(args: argparse.Namespace) -> int:
+    """Triage a tree's flagged code by remote reachability (the universal vocabulary)."""
+    from collections import Counter
+    from .reachability import REACHABILITY_RANK, triage_tree
+    try:
+        language, rows = triage_tree(args.target, language=args.language or None)
+    except ValueError as exc:
+        print(f"reachability: {exc}", file=sys.stderr)
+        return 2
+    summary = dict(sorted(
+        Counter(r["reachability"] or "UNKNOWN" for r in rows).items(),
+        key=lambda kv: REACHABILITY_RANK.get(kv[0], 1),
+    ))
+    if args.json:
+        print(json.dumps({"target": args.target, "language": language,
+                          "summary": summary, "rows": rows}, indent=2))
+        return 0
+    print(f"reachability triage — {language}: {len(rows)} item(s) from {args.target}")
+    if summary:
+        print("  " + ", ".join(f"{k}={v}" for k, v in summary.items()))
+    ordered = sorted(rows, key=lambda r: (
+        REACHABILITY_RANK.get(r["reachability"] or "UNKNOWN", 1), r["path"], r["line"]))
+    for r in ordered:
+        tag = r["reachability"] or "UNKNOWN"
+        suffix = f"  [{r['rule']}]" if r["rule"] else ""
+        print(f"  {tag:<12} {r['path']}:{r['line']}  {r['function']}{suffix}")
+    return 0
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
@@ -5896,10 +6118,25 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         from .ingest.report import render_rust_markdown, rust_as_dict
 
         rust_report = ingest_rust(args.path)
+        excluded_programs: tuple[tuple[str, str], ...] = ()
+        if args.program_id:
+            rust_report, excluded_programs = rust_report.scope_to_programs(
+                args.program_id
+            )
         rust_flags = evaluate_rust(rust_report)
         payload = rust_as_dict(rust_report, rust_flags)
         payload["language_coverage"] = coverage.to_dict()
-        text = render_rust_markdown(rust_report, rust_flags)
+        payload["programs"] = [{"program_id": pid, "crate": crate}
+                               for pid, crate in rust_report.programs]
+        if args.program_id:
+            payload["scope"] = {
+                "program_ids": list(args.program_id),
+                "excluded": [{"program_id": pid, "crate": crate}
+                             for pid, crate in excluded_programs],
+            }
+        text = render_rust_markdown(
+            rust_report, rust_flags, excluded_programs=excluded_programs
+        )
         not_read = unread_sources(args.path, "rust")
         if not_read:
             payload["not_read"] = list(not_read)
@@ -6132,6 +6369,30 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         return 2
     # A flag is a lead, so finding leads is success. Ingest errors are not.
     return 1 if report.errors else 0
+
+
+def cmd_funnel(args: argparse.Namespace) -> int:
+    """Measure what a tree's model read, and what it derived from it.
+
+    The denominator travels with the verdict: every contract is profiled by
+    default, and a run that derived no property for any target fails closed
+    (exit 2) -- a contract the model can read but cannot state a property about
+    is not a clean target, it is a target with no hypothesis.
+    """
+    from .funnel import run_funnel
+
+    try:
+        report = run_funnel(args.source, contract=args.contract,
+                            max_contracts=args.max_contracts,
+                            deep=args.deep, compose=not args.no_compose)
+    except ValueError as exc:
+        print(f"funnel: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.render())
+    return 2 if report.blocked() else 0
 
 
 def cmd_model_gaps(args: argparse.Namespace) -> int:
@@ -13013,6 +13274,24 @@ def cmd_lessons(args: argparse.Namespace) -> int:
             return 2
         return 0
 
+    if sub == "incidents":
+        from .lessons.incident_classes import HACKS_URL, read_ledger, render as render_incidents
+        rep = read_ledger(getattr(args, "url", "") or HACKS_URL,
+                          cache_dir=cache_dir,
+                          offline=getattr(args, "offline", False))
+        if args.json:
+            print(json.dumps(rep.to_dict(), indent=2, sort_keys=True))
+        else:
+            print(render_incidents(rep))
+        if rep.unavailable:
+            print(f"SOURCE_UNAVAILABLE: {rep.source}: {rep.unavailable}", file=sys.stderr)
+            return 2
+        if rep.unclassified:
+            print("UNCLASSIFIED: the engine cannot place "
+                  f"{len(rep.unclassified)} technique(s)", file=sys.stderr)
+            return 2
+        return 0
+
     if sub == "scaffold":
         result = scaffold(corpus, args.tactic, out=args.out, force=args.force)
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True)
@@ -13511,6 +13790,10 @@ def build_parser() -> argparse.ArgumentParser:
     db.add_argument("--remapping", action="append", default=[], dest="remapping",
                     help="solc remapping (repeatable), e.g. "
                          "@openzeppelin/=node_modules/@openzeppelin/")
+    db.add_argument("--compiler", default="",
+                    help="the compiler the deployment was built with: a solc version "
+                         "(fetched SHA-256 verified) or a binary path; a recompile with "
+                         "a newer compiler cannot reproduce an older runtime")
     db.add_argument("--no-equivalence", dest="equivalence",
                     action="store_false", default=True,
                     help="skip the recompiled-source selector/layout equivalence check")
@@ -14347,6 +14630,85 @@ def build_parser() -> argparse.ArgumentParser:
     )
     lang.set_defaults(func=cmd_languages)
 
+    tx = sub.add_parser(
+        "taxonomy",
+        help="the bug-class ledger: every attack type, what opens it, and every gap",
+    )
+    tx.add_argument("--json", action="store_true", help="emit the ledger as JSON")
+    tx.add_argument("--check", action="store_true",
+                    help="exit 1 if the bug-class ledger is inconsistent")
+    tx.add_argument("--gaps", action="store_true",
+                    help="list only the named gaps, with the next action to open each")
+    tx.add_argument("--section", choices=tuple("ABCDEFGHI"),
+                    help="show only one section of the master list")
+    tx.add_argument("--status",
+                    choices=("MODELLED", "LEAD", "NAMED_GAP", "OUT_OF_SCOPE"),
+                    help="show only classes at one status")
+    tx.add_argument("--out-of-scope", action="store_true",
+                    help="list the classes that need a trusted-party adversary, "
+                         "with where each belongs")
+    tx.set_defaults(func=cmd_taxonomy)
+
+    ck = sub.add_parser(
+        "check",
+        help="executable checks for classes an invariant model cannot express "
+             "(read-what-you-sign, chain truth, metadata, DNS, Solana transaction, "
+             "prompt boundary, ZK ceremony)",
+    )
+    cks = ck.add_subparsers(dest="check_action")
+    cks.add_parser("list", help="list every registered check").set_defaults(func=cmd_check)
+
+    ck_evm = cks.add_parser("rwys-evm", help="compare EVM calldata to a declared intent")
+    ck_evm.add_argument("--calldata", required=True)
+    ck_evm.add_argument("--intent", required=True, help="JSON intent file")
+    ck_evm.add_argument("--json", action="store_true")
+    ck_evm.set_defaults(func=cmd_check)
+
+    ck_sol = cks.add_parser("rwys-solana",
+                            help="compare a base64 legacy transaction to a declared intent")
+    ck_sol.add_argument("--transaction", required=True, help="base64 legacy transaction")
+    ck_sol.add_argument("--intent", required=True, help="JSON intent file")
+    ck_sol.add_argument("--json", action="store_true")
+    ck_sol.set_defaults(func=cmd_check)
+
+    ck_truth = cks.add_parser("chain-truth",
+                              help="the same read from two independent endpoints must agree")
+    ck_truth.add_argument("--endpoint", action="append", required=True)
+    ck_truth.add_argument("--method", default="eth_blockNumber")
+    ck_truth.add_argument("--json", action="store_true")
+    ck_truth.set_defaults(func=cmd_check)
+
+    ck_meta = cks.add_parser("metadata-integrity",
+                             help="fetched metadata content must match its on-chain hash")
+    ck_meta.add_argument("--hash", required=True, help="the hash the token commits to")
+    ck_meta.add_argument("--file", required=True, help="the fetched metadata file")
+    ck_meta.add_argument("--json", action="store_true")
+    ck_meta.set_defaults(func=cmd_check)
+
+    ck_dns = cks.add_parser("dns-integrity",
+                            help="a frontend domain's DNSSEC / CAA / address posture")
+    ck_dns.add_argument("--domain", required=True)
+    ck_dns.add_argument("--json", action="store_true")
+    ck_dns.set_defaults(func=cmd_check)
+
+    ck_tx = cks.add_parser("solana-txcheck",
+                           help="a Solana transaction plan: ALT freeze, signer supply, size")
+    ck_tx.add_argument("--plan", required=True, help="JSON plan file")
+    ck_tx.add_argument("--json", action="store_true")
+    ck_tx.set_defaults(func=cmd_check)
+
+    ck_prompt = cks.add_parser("prompt-boundary",
+                               help="untrusted content must be framed before a prompt")
+    ck_prompt.add_argument("--file", required=True, help="the prompt template")
+    ck_prompt.add_argument("--json", action="store_true")
+    ck_prompt.set_defaults(func=cmd_check)
+
+    ck_zk = cks.add_parser("zk-ceremony",
+                           help="a verifying key must carry the ceremony that produced it")
+    ck_zk.add_argument("--dir", required=True)
+    ck_zk.add_argument("--json", action="store_true")
+    ck_zk.set_defaults(func=cmd_check)
+
     lim = sub.add_parser(
         "limits",
         help="every way the engine can miss a bug (the universal blind-spot ledger)",
@@ -14358,6 +14720,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit 1 if the blind-spot taxonomy is inconsistent or incomplete",
     )
     lim.set_defaults(func=cmd_limits)
+
+    rstr = sub.add_parser(
+        "restrictions",
+        help="the operating restrictions, each bound to the code that enforces it",
+    )
+    rstr.add_argument("--json", action="store_true", help="emit JSON")
+    rstr.add_argument(
+        "--check", action="store_true",
+        help="fail if a restriction names an enforcement point that is not on disk")
+    rstr.add_argument("--write", metavar="PATH",
+                      help="write the generated document to PATH")
+    rstr.set_defaults(func=cmd_restrictions)
 
     cmp = sub.add_parser(
         "completeness",
@@ -14418,6 +14792,23 @@ def build_parser() -> argparse.ArgumentParser:
                          "before profiling, so inherited bases resolve for real")
     mg.add_argument("--json", action="store_true")
     mg.set_defaults(func=cmd_model_gaps)
+    fn = sub.add_parser(
+        "funnel",
+        help="measure what a tree's model read and what it derived from it",
+    )
+    fn.add_argument("--source", required=True, help="a source tree to measure")
+    fn.add_argument("--contract", default="", help="measure one contract")
+    fn.add_argument("--max-contracts", type=int, default=0,
+                    help="measure at most this many contracts (0 = the whole "
+                         "tree; a truncated measurement fails closed)")
+    fn.add_argument("--no-compose", action="store_true",
+                    help="skip the composed protocol pass (single-contract "
+                         "properties only)")
+    fn.add_argument("--deep", action="store_true",
+                    help="also run the source pipeline and report its verdict, "
+                         "witness and reproduction (never an upgrade)")
+    fn.add_argument("--json", action="store_true")
+    fn.set_defaults(func=cmd_funnel)
 
     bs = sub.add_parser(
         "blindspot",
@@ -14452,6 +14843,10 @@ def build_parser() -> argparse.ArgumentParser:
                      metavar="LANG",
                      help="record an explicit partial-coverage exception for LANG "
                           "(repeatable; never a clean-coverage claim)")
+    ing.add_argument("--program-id", action="append", default=[], metavar="ID",
+                     help="with --language rust: keep only the program crates whose "
+                          "declare_id! is ID (repeatable); every other program crate "
+                          "is named in the report as excluded, never silently dropped")
     ing.add_argument("--fetch-deps", action="store_true",
                      help="materialise the tree's pinned git submodules (https-only) "
                           "before scanning, so inherited bases resolve for real")
@@ -14599,6 +14994,15 @@ def build_parser() -> argparse.ArgumentParser:
     scn.add_argument("--resume", action="store_true",
                      help="reuse unchanged files from --checkpoint")
     scn.set_defaults(func=cmd_scan)
+
+    rch = sub.add_parser(
+        "reachability",
+        help="triage a tree's flagged code by remote reachability (any supported language)")
+    rch.add_argument("target", help="the source tree (or a single file)")
+    rch.add_argument("--language", default="", metavar="LANG",
+                     help="force the language: go/rust/java/csharp/php/vyper/solidity")
+    rch.add_argument("--json", action="store_true")
+    rch.set_defaults(func=cmd_reachability)
 
     mcp = sub.add_parser(
         "mcp", help="read-only MCP server study (authorization-gated)")
@@ -14971,6 +15375,16 @@ def build_parser() -> argparse.ArgumentParser:
     les_daily.add_argument("--limit", type=int, default=None,
                            help="cap on entries read from a listing feed")
     les_daily.add_argument("--json", action="store_true", help="render the report as JSON")
+
+    les_inc = lessub.add_parser(
+        "incidents",
+        help="dispose of every technique a live incident feed names: modelled, "
+             "vocabulary gap, or declared out of scope")
+    les_inc.add_argument("--url", default="",
+                         help="the incident JSON feed (default: DeFiLlama /hacks)")
+    les_inc.add_argument("--offline", action="store_true",
+                         help="read the cache only; a cache miss is SOURCE_UNAVAILABLE")
+    les_inc.add_argument("--json", action="store_true", help="render the ledger as JSON")
 
     les_digest = lessub.add_parser(
         "digest", help="inventory a tree: languages, sinks, gates, chain primitives")
@@ -15365,6 +15779,11 @@ def build_parser() -> argparse.ArgumentParser:
              "bounded-exhaustive certifier at this depth (0 disables the escalation)",
     )
     df.add_argument("--out")
+    df.add_argument(
+        "--target",
+        help="run only the pair whose vulnerable model has this registry name "
+             "(the name `blackheart incidents show` prints)",
+    )
     df.set_defaults(func=cmd_differential)
 
     from .adversary import PROFILES as _ADVERSARY_PROFILES

@@ -259,7 +259,8 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     "Start here": (
         "version", "info", "init", "demo", "guide", "doctor", "readiness",
         "capability", "scorecard", "lift", "spec", "proof", "semantics", "artifact",
-        "provenance", "limits", "completeness", "mindset", "doctrine",
+        "provenance", "limits", "restrictions", "completeness", "taxonomy", "check",
+        "mindset", "doctrine",
     ),
     "Research": (
         "objectives", "chains", "chain", "hypothesize", "hypothesis", "threatmodel",
@@ -275,7 +276,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "web-probe", "web-crawl", "web-scan", "web-congruence", "web-setup", "oob",
     ),
     "Ingest & model": (
-        "ingest", "model-gaps", "blindspot", "synthesis-metric", "scan", "siblings", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "delta-audit", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure", "math",
+        "ingest", "model-gaps", "funnel", "blindspot", "synthesis-metric", "scan", "reachability", "siblings", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "delta-audit", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure", "math",
         "deployed", "deployment", "select-contract", "feasibility", "live-state", "intake", "belief", "ast-synth", "ir", "mine", "svm", "mcp",
         "symbolic-evm", "evm-diff", "evm-fuzz", "evm-exec", "debug", "probe", "poc", "layout", "dvdf",
         "forge-gen", "lang-repro",

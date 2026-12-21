@@ -155,3 +155,25 @@ def test_a_many_function_sorted_dispatcher_binds_equivalent():
     report = check_equivalence({"Many.sol": src}, rt, **settings)
     assert report.status == "EQUIVALENT"
     assert report.missing_in_deployment == []
+
+
+#: A solc-shaped dispatcher for one function, plus a custom-error selector that
+#: is only ever written to memory -- the shape OZ 5's `Ownable` produces.
+_DISPATCHER_WITH_ERROR_DATA = bytes.fromhex(
+    "600035" "60e0" "1c"            # CALLDATALOAD(0) >> 224
+    "80" "638da5cb5b" "14"          # DUP1; PUSH4 owner(); EQ
+    "601d" "57"                     # PUSH1 0x1d; JUMPI
+    "63118cdaa7"                    # PUSH4 OwnableUnauthorizedAccount(address)
+    "6000" "52" "6004" "601c" "fd"  # mstore; revert(0x1c, 4)
+    "5b" "00"                       # JUMPDEST; STOP
+)
+
+
+def test_an_error_selector_is_not_counted_as_a_dispatched_function():
+    """A four-byte constant the dispatcher never compares against is data.
+
+    Counting every PUSH4 made a runtime with the tree's own six functions read
+    as carrying six extra selectors (OZ custom errors, `Panic(uint256)`, and a
+    `0x63` byte inside pushed data).
+    """
+    assert selectors_in_bytecode(_DISPATCHER_WITH_ERROR_DATA) == {"8da5cb5b"}

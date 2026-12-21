@@ -17,9 +17,11 @@ recognise is a blind spot the caller must know about, never a silent "clean".
 from __future__ import annotations
 
 import re
+import tomllib
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 
 from .solidity import line_of
 
@@ -166,6 +168,8 @@ class RustModule:
     uses: tuple[str, ...] = ()
     anchor: bool = False
     accounts: tuple[AnchorAccounts, ...] = ()
+    #: The ``declare_id!`` value, when this module is a program crate root.
+    program_id: Optional[str] = None
 
     @property
     def dispatchables(self) -> tuple[RustFunction, ...]:
@@ -184,6 +188,11 @@ class RustSurfaceReport:
     files: tuple[str, ...] = ()
     modules: tuple[RustModule, ...] = ()
     errors: tuple[str, ...] = field(default_factory=tuple)
+    #: ``*.rs`` files read from the tree but excluded from the surface because
+    #: they belong to no member of the root Cargo workspace (a vendored crate).
+    #: The count travels with the surface so a coverage claim stays a claim about
+    #: the target, not about everything on disk.
+    skipped: tuple[str, ...] = ()
 
     @property
     def functions(self) -> tuple[RustFunction, ...]:
@@ -192,6 +201,56 @@ class RustSurfaceReport:
     @property
     def dispatchables(self) -> tuple[RustFunction, ...]:
         return tuple(f for f in self.functions if f.is_dispatchable)
+
+    @property
+    def programs(self) -> tuple[tuple[str, str], ...]:
+        """``(program id, crate directory)`` for every crate that declares one."""
+        base = Path(self.root) if Path(self.root).is_dir() else Path(self.root).parent
+        found: dict[str, str] = {}
+        for module in self.modules:
+            if module.program_id is None:
+                continue
+            crate = _crate_dir(base, base / module.path)
+            rel = crate.relative_to(base) if crate.is_relative_to(base) else crate
+            found.setdefault(module.program_id, str(rel))
+        return tuple(sorted(found.items()))
+
+    def scope_to_programs(self, ids: Iterable[str]) -> tuple["RustSurfaceReport", tuple[tuple[str, str], ...]]:
+        """Keep the crates of the named programs; report the ones excluded.
+
+        A module belongs to the program whose ``declare_id!`` shares its crate
+        directory. A crate that declares no id is kept: it cannot be attributed
+        to an out-of-scope program, and dropping it would read as a clean surface
+        for code that was never opened. The excluded crates travel with the
+        report so the denominator is visible.
+        """
+        wanted = set(ids)
+        if not wanted:
+            return self, ()
+        base = Path(self.root) if Path(self.root).is_dir() else Path(self.root).parent
+        crate_program: dict[Path, str] = {}
+        for module in self.modules:
+            if module.program_id is not None:
+                crate_program[_crate_dir(base, base / module.path)] = module.program_id
+        dropped: set[Path] = set()
+        excluded: dict[str, str] = {}
+        for crate, program in crate_program.items():
+            if program not in wanted:
+                dropped.add(crate)
+                rel = crate.relative_to(base) if crate.is_relative_to(base) else crate
+                excluded.setdefault(program, str(rel))
+
+        def crate_of(relative: str) -> Path:
+            return _crate_dir(base, base / relative)
+
+        scoped = RustSurfaceReport(
+            root=self.root,
+            files=tuple(f for f in self.files if crate_of(f) not in dropped),
+            modules=tuple(m for m in self.modules if crate_of(m.path) not in dropped),
+            errors=self.errors,
+            skipped=self.skipped,
+        )
+        return scoped, tuple(sorted(excluded.items()))
 
 
 def _match_brace(src: str, open_index: int) -> int:
@@ -536,6 +595,14 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
 
     storage = tuple(_STORAGE.findall(src))
     uses = tuple(re.findall(r"\buse\s+([^;]+);", src))
+    # `strip_rust_noise` blanks string literals, so the id is read from the raw
+    # text at the macro's offset (offsets are preserved). A commented-out
+    # `declare_id!` is blanked in `src` and so cannot name a program.
+    declared = None
+    macro = _DECLARE_ID.search(src)
+    if macro:
+        key = _BASE58_KEY.match(raw, macro.end())
+        declared = key.group(1) if key else None
     if not functions and not storage and not accounts:
         return None
     return RustModule(
@@ -547,6 +614,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
         uses=uses,
         anchor=anchor,
         accounts=accounts,
+        program_id=declared,
     )
 
 
@@ -569,6 +637,68 @@ def _match_paren(src: str, open_index: int) -> int:
 SKIP_STEMS = {"tests", "test", "mock", "mocks", "benchmarking", "testing_utils", "benchmarks"}
 
 
+def _workspace_members(root: Path) -> Optional[tuple[tuple[str, ...], bool]]:
+    """The root manifest's ``[workspace] members``, and whether the root is a package.
+
+    ``None`` when the scan root is not a Cargo workspace: a standalone crate has
+    no member list, so every file it holds is production.
+    """
+    manifest = root / "Cargo.toml"
+    if not manifest.is_file():
+        return None
+    try:
+        data = tomllib.loads(manifest.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    workspace = data.get("workspace")
+    if not isinstance(workspace, dict):
+        return None
+    members = tuple(m for m in workspace.get("members") or () if isinstance(m, str))
+    return members, isinstance(data.get("package"), dict)
+
+
+_DECLARE_ID = re.compile(r'declare_id!\s*\(')
+_BASE58_KEY = re.compile(r'\s*"([1-9A-HJ-NP-Za-km-z]{32,44})"')
+
+
+def _crate_dir(root: Path, file: Path) -> Path:
+    """The nearest ancestor of ``file`` (at or below ``root``) holding a manifest."""
+    directory = file.parent
+    while directory != root and root in directory.parents:
+        if (directory / "Cargo.toml").is_file():
+            return directory
+        directory = directory.parent
+    return root
+
+
+def _production_files(root: Path, files: list[Path]) -> tuple[list[Path], list[str]]:
+    """Split the walked files into the target's own crates and everything else.
+
+    A repository vendors whole crates (Anchor's ``ts/packages/*/program`` are real
+    SPL programs used by its TypeScript test harness) and ships documentation
+    snippets; none of them is the target, and a lead on one is noise that buries
+    the surface. Only a root Cargo workspace makes the split decidable, and
+    naming a vendored crate directly still reads it, because then that crate is
+    the root.
+    """
+    workspace = _workspace_members(root)
+    if workspace is None:
+        return files, []
+    members, root_is_package = workspace
+    kept: list[Path] = []
+    skipped: list[str] = []
+    for file in files:
+        relative = _crate_dir(root, file).relative_to(root).as_posix()
+        owned = root_is_package if relative == "." else any(
+            fnmatchcase(relative, member) for member in members
+        )
+        if owned:
+            kept.append(file)
+        else:
+            skipped.append(str(file.relative_to(root)))
+    return kept, skipped
+
+
 def _walk(root: Path) -> Iterator[Path]:
     for path in sorted(root.rglob("*.rs")):
         if any(part in SKIP_DIRS for part in path.parts):
@@ -588,10 +718,12 @@ def ingest_rust(path: str | Path) -> RustSurfaceReport:
     root = Path(path).expanduser()
     if not root.exists():
         return RustSurfaceReport(root=str(root), errors=(f"{root}: does not exist",))
+    skipped: list[str] = []
     if root.is_file():
         files, base = [root], root.parent
     else:
-        files, base = list(_walk(root)), root
+        base = root
+        files, skipped = _production_files(root, list(_walk(root)))
 
     errors: list[str] = []
     modules: list[RustModule] = []
@@ -605,4 +737,5 @@ def ingest_rust(path: str | Path) -> RustSurfaceReport:
         files=tuple(str(f.relative_to(base)) if f.is_relative_to(base) else str(f) for f in files),
         modules=tuple(modules),
         errors=tuple(errors),
+        skipped=tuple(skipped),
     )

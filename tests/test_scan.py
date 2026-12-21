@@ -140,6 +140,12 @@ TWINS = [
      "zig-child-process", "zig-child-process"),
     ("Objective-C", "a.m", "system(cmd);\n", 'NSLog(@"x");\n',
      "objc-system", "objc-system"),
+    ("Solidity", "agg.sol", "totalDebt = totalDebt > amount ? totalDebt - amount : 0;\n",
+     "if (totalDebt < amount) revert AccountingMismatch();\ntotalDebt -= amount;\n",
+     "sol-silent-aggregate-update", "sol-silent-aggregate-update"),
+    ("Solidity", "rate.sol", "interestRate = RATE_BASE * totalBorrows / totalDeposits;\n",
+     "interestRate = Math.min(RATE_BASE * totalBorrows / totalDeposits, MAX_RATE);\n",
+     "sol-uncapped-utilisation-rate", "sol-uncapped-utilisation-rate"),
 ]
 
 

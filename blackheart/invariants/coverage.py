@@ -78,23 +78,31 @@ CATEGORY_KIND: dict[str, str] = {
 #: mapping is never replaced, so no existing claim is weakened.
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
-                            "tick-range-manipulation", "mechanism-feedback"),
-    "accounting-manipulation": ("stake-rate-gap", "liability-drain",
-                                "fabricated-collateral",
-                                "valuation-inconsistency", "mechanism-feedback"),
+                            "tick-range-manipulation", "mechanism-feedback",
+                            "ai-oracle"),
+    "accounting-manipulation": ("stake-rate-gap", "liability-drain", "burn",
+                                "harvest", "restaking",
+                                "fabricated-collateral", "ledger-desync",
+                                "valuation-inconsistency", "mechanism-feedback",
+                                "wrap", "cast", "v4-lock"),
     "unbacked-debt": ("native-yield-mint", "bridge-remote-credit",
-                      "fabricated-collateral", "valuation-inconsistency"),
+                      "fabricated-collateral", "valuation-inconsistency",
+                      "param-unvalidated"),
     "asset-theft": ("native-yield-mint", "bridge-remote-credit",
-                    "valuation-inconsistency", "mechanism-feedback"),
-    "cross-chain-replay": ("bridge-remote-credit", "bridge-message-spoof",
-                           "pq-verifier-domain"),
-    "replay-forgery": ("aa-paymaster-replay", "pq-rotation"),
+                    "valuation-inconsistency", "mechanism-feedback", "lst"),
+    "cross-chain-replay": ("chain-account",
+"bridge-remote-credit", "bridge-message-spoof",
+                           "pq-verifier-domain", "l2"),
+    "replay-forgery": ("session-replay",
+"aa-paymaster-replay", "pq-rotation", "merkle"),
     "signature-bypass": ("aa-paymaster-replay", "pq-legacy-claim",
                          "pq-verifier-domain"),
     "auth-bypass": ("eip7702-delegation-drain", "pq-legacy-claim"),
-    "access-control": ("eip7702-delegation-drain",),
+    "access-control": ("session-expiry", "solana-pda", "solana-account",
+                       "solana-cpi",
+"eip7702-delegation-drain", "session-key"),
     "callback-reentrancy": ("transient-guard-reentry",),
-    "state-inconsistency": ("transient-guard-reentry",),
+    "state-inconsistency": ("transient-guard-reentry", "v4-pool"),
     # 2026: a reward paid on gross volume with no cost (Drift, "artificial trading").
     "reward-manipulation": ("wash-trade-reward",),
     # Numerics-defined defects: the property is about the arithmetic, not the
@@ -106,6 +114,44 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
 # A representative note per kind: what the model actually demonstrates. This keeps
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
+    "solana-pda": "a program that writes and pays against an account the caller "
+                  "names instead of the PDA it derives",
+    "solana-account": "an account read as a vault because ownership is checked "
+                      "but the type tag is not",
+    "solana-cpi": "a CPI built from a caller-supplied account list, so the callee "
+                  "debits an account the signer does not own",
+    "token2022": "a confidential transfer that records the plaintext amount "
+                 "beside the commitment",
+    "burn": "a burn that lowers the supply without debiting the burner, so the "
+            "remaining balances are no longer covered",
+    "harvest": "a harvest credited on the strategy's own report with no transfer "
+               "behind it, so the harvester redeems value the vault never received",
+    "restaking": "an operator that exits between a reported offence and the slash, "
+                 "so the slash finds no stake to seize",
+    "lst-queue": "a withdrawal queue served last-in-first-out, so a later request "
+                 "is paid while an earlier one is stranded",
+    "session-expiry": "a session key that keeps spending past its expiry",
+    "session-replay": "an authorised call that never consumes its nonce, so one "
+                      "authorisation executes twice",
+    "chain-account": "a bridge message identified by its nonce only, so one "
+                     "addressed to another chain is credited here",
+    "wrap": "an unwrap that pays native without burning the wrapped token, so the "
+            "wrapped supply is no longer backed by the native it claims",
+    "merkle": "a claim that pays without recording the claimant, so one proof is "
+              "redeemed twice",
+    "session-key": "a delegated spender that never enforces its cap or expiry",
+    "l2": "a withdrawal released before the message is finalised, with no proof "
+          "that the originating chain settled it",
+    "cast": "a narrowing conversion compared against a limit while the full-width "
+            "value is paid, so a wrapped amount passes the check",
+    "lst": "a redemption paid at the staker's entry rate after a loss, so the first "
+           "to leave takes more than the backing holds",
+    "v4-lock": "a singleton lock released while a caller's delta is still "
+               "outstanding, so taken tokens are never settled",
+    "v4-pool": "pool state keyed by the currency instead of the pool id, so one "
+               "pool's operation debits another pool's backing",
+    "ai-oracle": "a consumer that adopts any answer an off-chain model returns, "
+                 "with no sanity band on the value it acts on",
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic; "
                "a fee multiplication that wraps; a deposit above the cap; a redeem that "
                "pays less than previewRedeem; a zero-asset deposit that mints a share; "
@@ -265,6 +311,15 @@ KIND_NOTE: dict[str, str] = {
                              "fabricated-collateral shape; distinct from oracle "
                              "manipulation (the price is honest) and from "
                              "double-counted collateral (it never existed)",
+    "ledger-desync": "the same quantity kept twice -- an aggregate total and a "
+                     "per-account ledger -- where one path updates one and not the "
+                     "other without reverting, so the aggregate and the sum of the "
+                     "ledger diverge; a rate derived from the understated aggregate "
+                     "then explodes and the inflated claim is accepted as collateral "
+                     "-- the EVAA Main Pool (December 2026) shape, where a failed "
+                     "deposit's asymmetric rollback and a swallowed 'update rejected' "
+                     "let 100 tsTON become ~2.2M tsTON of collateral and ~$1.21M was "
+                     "borrowed out",
     "wash-trade-reward": "a reward paid on gross trading volume with no cost, so a "
                          "wash trade (net-zero exposure) farms a reward that no real "
                          "economic activity backs; the reward exceeds the fees paid -- "

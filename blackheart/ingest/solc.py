@@ -49,6 +49,9 @@ class SourceCompile:
     artifacts: dict[str, CompiledArtifact] = field(default_factory=dict)
     reason: str = ""
     output: str = ""
+    #: The compiler that actually ran (``0.8.33``), so a record names what built
+    #: the bytecode it bound instead of ``unknown``.
+    compiler_version: str = ""
 
     @property
     def ok(self) -> bool:
@@ -411,6 +414,9 @@ def discover_compile_settings(root: str | Path) -> dict[str, object]:
     evm = value("evm_version")
     if evm:
         settings["evm_version"] = evm
+    cbor = value("cbor_metadata")
+    if cbor is not None:
+        settings["cbor_metadata"] = cbor.lower() == "true"
     bytecode_hash = value("bytecode_hash")
     if bytecode_hash:
         # "none" leaves only the solc version in the CBOR trailer; reproducing
@@ -1270,6 +1276,7 @@ def compile_sources(
     via_ir: Optional[bool] = None,
     evm_version: str = "",
     bytecode_hash: str = "",
+    cbor_metadata: Optional[bool] = None,
 ) -> SourceCompile:
     """Compile ``files`` and return runtime bytecode per contract.
 
@@ -1450,6 +1457,7 @@ def compile_sources(
                                  reason=f"compiled {len(artifacts)} contract(s) with {tool}")
         else:
             version = _solc_version(Path(path).resolve())
+            version_text = ".".join(str(part) for part in version) if version != (0, 0, 0) else ""
             unknown = version == (0, 0, 0)
             # solc option eras: --base-path arrived in 0.6.0 and --include-path
             # in 0.8.8; 0.4/0.5 reject both, so passing them is a build failure,
@@ -1500,7 +1508,7 @@ def compile_sources(
                 optimizer=optimizer, optimizer_runs=optimizer_runs,
                 via_ir=via_ir,
                 evm_version=evm_version, outputs=outputs,
-                bytecode_hash=bytecode_hash,
+                bytecode_hash=bytecode_hash, cbor_metadata=cbor_metadata,
                 timeout=timeout, runner=runner,
             )
             if outcome.status != "OK":
@@ -1511,7 +1519,8 @@ def compile_sources(
                                      artifacts=outcome.artifacts,
                                      output=outcome.output)
             return SourceCompile("OK", tool=tool, artifacts=outcome.artifacts,
-                                 reason=f"compiled {len(outcome.artifacts)} contract(s) with {tool}")
+                                 reason=f"compiled {len(outcome.artifacts)} contract(s) with {tool}",
+                                 compiler_version=version_text)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

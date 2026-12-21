@@ -40,6 +40,8 @@ from .synthesize import (
     _stale_rate_spec,
     _share_issuance_spec,
     _vault_accounting_spec,
+    _unique_binding_spec,
+    _role_authorization_spec,
     _state_shape,
     _version_wraps,
     _wrap_from_pragma,
@@ -514,6 +516,7 @@ def synthesize_ast_units(
 
     wrap = (_version_wraps(solc_version) if solc_version
             else _wrap_from_pragma(resolved.pragma))
+    seeded, unseeded = _seed_declared_state(resolved, scalars)
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
     stale_spec, stale, stale_note = _stale_rate_spec(
@@ -528,7 +531,14 @@ def synthesize_ast_units(
         tuple(models), scalars)
     if accounting_spec is not None:
         invariants.append(accounting_spec)
-    seeded, unseeded = _seed_declared_state(resolved, scalars)
+    binding_spec, binding_note = _unique_binding_spec(
+        tuple(models), resolved.state_types)
+    if binding_spec is not None:
+        invariants.append(binding_spec)
+    role_spec, role_note = _role_authorization_spec(
+        tuple(models), resolved.state_types, seeded)
+    if role_spec is not None:
+        invariants.append(role_spec)
     has_unchecked = any(e.wrapping for m in models for e in m.effects)
     if ((wrap or has_unchecked)
             and any(i.inv_id.startswith("conservation:") for i in invariants)):
@@ -559,6 +569,8 @@ def synthesize_ast_units(
         notes.append(issuance_note)
     if accounting_note:
         notes.append(accounting_note)
+    if binding_note:
+        notes.append(binding_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")

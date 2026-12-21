@@ -23,6 +23,8 @@ authorization check; it is not a source diff, and it is never a finding.
 
 from __future__ import annotations
 
+import copy
+
 import re
 
 from dataclasses import dataclass, field
@@ -47,6 +49,8 @@ class Patch:
     condition: str
     guard: tuple = field(repr=False, default=())
     slot: str = ""
+    #: The bound key's identifier, for ``binding-guard`` (``owners[handle]``).
+    key: str = ""
     detail: str = ""
     #: The write a ``debit-before-payout`` patch inserts, in the model's own
     #: effect form. ``None`` for a guard patch.
@@ -87,7 +91,8 @@ class PatchResult:
 
 #: The invariant families a control can be derived from. ``authorization``
 #: gets a guard, ``solvency``/``ether:solvency`` get the missing debit.
-PATCHABLE = ("authorization:", "solvency:")
+PATCHABLE = ("authorization:", "solvency:", "unique-binding:",
+             "role-authorization:")
 
 
 def witness_from_certificate(certificate: Any) -> tuple[list[AttackStep], str]:
@@ -107,6 +112,43 @@ def witness_from_certificate(certificate: Any) -> tuple[list[AttackStep], str]:
     return [], ""
 
 
+def synthesise_role_patch(target: Any, steps: list[AttackStep],
+                          invariant: str) -> Optional[Patch]:
+    """The guard an unguarded role grant is missing: the caller must hold the role.
+
+    AccessControl's own rule is that the caller holds the role's *admin* role,
+    and that mapping is a second table this witness does not show. The narrowest
+    check the shape supports is "you may only grant a role you hold": it refuses
+    the self-grant the witness performs, and a holder can still grant.
+    """
+    table = invariant.split("role-authorization:", 1)[1]
+    for step in reversed(steps):
+        try:
+            model = target.op_model(step.action)
+        except KeyError:
+            continue
+        for effect in model.effects:
+            if (effect.target != table or effect.kind != "assign"
+                    or effect.local or effect.index is None
+                    or effect.index2 is None):
+                continue
+            if effect.index[0] != "id" or effect.index[1] not in model.params:
+                # A role computed inside the body cannot be read in a guard at
+                # the top of it, the same way a local key cannot.
+                continue
+            role = effect.index[1]
+            guard = ("index", ("index", ("id", table), effect.index), ("sender",))
+            return Patch(
+                strategy="role-guard", invariant=invariant,
+                operation=step.action,
+                condition=f"{table}[{role}][msg.sender]",
+                guard=guard, slot=table, key=role,
+                detail=(f"{step.actor} adds a member to {table} with no role "
+                        f"check; the patch requires the caller to hold the role "
+                        f"it is granting"))
+    return None
+
+
 def synthesise_patch(target: Any, steps: list[AttackStep],
                      invariant: str) -> Optional[Patch]:
     """The control the witness shows was missing, or ``None`` when none applies."""
@@ -114,6 +156,10 @@ def synthesise_patch(target: Any, steps: list[AttackStep],
         return None
     if "solvency:" in invariant:
         return synthesise_debit_patch(target, steps, invariant)
+    if "role-authorization:" in invariant:
+        return synthesise_role_patch(target, steps, invariant)
+    if "unique-binding:" in invariant:
+        return synthesise_binding_patch(target, steps, invariant)
     if "authorization:" not in invariant:
         return None
     # ``owner`` on a single contract, ``Access:authorization:owner`` composed.
@@ -138,6 +184,80 @@ def synthesise_patch(target: Any, steps: list[AttackStep],
             guard=("bin", "==", ("sender",), ("id", slot)), slot=slot,
             detail=(f"{step.actor} calls {step.action} and writes {slot} without "
                     f"an owner check; the patch requires {condition}"))
+    return None
+
+
+def _binding_holder(node: Any) -> str:
+    """The Solidity text of the address a binding is written for."""
+    if not isinstance(node, tuple):
+        return ""
+    if node[0] == "sender":
+        return "msg.sender"
+    if node[0] == "id":
+        return str(node[1])
+    return ""
+
+
+def synthesise_binding_patch(target: Any, steps: list[AttackStep],
+                             invariant: str) -> Optional[Patch]:
+    """The check a two-way index was missing: refuse a key another address holds.
+
+    ``unique-binding:<forward>-<reverse>`` says every forward binding agrees
+    with its reverse. The witness binds a key that already has a holder, so the
+    missing control is the one the guarded twin writes: refuse the binding when
+    the reverse names a *different* address. The last witness step that writes
+    the forward mapping is the one that breaks the index, and the address the
+    binding is written *for* is that write's index -- ``identities[to]`` binds
+    ``to``, not the caller.
+    """
+    body = invariant.split("unique-binding:", 1)[1]
+    forward, _sep, reverse = body.partition("-")
+    if not forward or not reverse:
+        return None
+    # The *last* step that writes the forward mapping is the one that leaves the
+    # index inconsistent. Falling back to an earlier step would derive a guard
+    # for an operation the witness's violation does not come from.
+    binding = None
+    for step in steps:
+        model = getattr(target, "op_model", lambda _name: None)(step.action)
+        if model is None:
+            continue
+        if any(effect.target == forward and not effect.local
+               and effect.kind in ("assign", "delete") for effect in model.effects):
+            binding = (step, model)
+    if binding is None:
+        return None
+    step, model = binding
+    for effect in model.effects:
+        if (effect.target != forward or effect.kind != "assign"
+                or effect.local or not effect.value or not effect.index):
+            continue
+        key = effect.value
+        holder = _binding_holder(effect.index)
+        if key[0] != "id" or not holder:
+            # A computed key or an address the patch cannot name is a
+            # different program, not this witness's binding.
+            continue
+        if key[1] not in model.params:
+            # The guard runs at the top of the body, before the operation's own
+            # locals are bound: a key read from ``bytes32 handle =
+            # identities[msg.sender]`` would be judged as zero there and the
+            # guard would pass vacuously. A local-keyed binding needs the
+            # missing *write* (clear the old entry), not a guard.
+            continue
+        read = ("index", ("id", reverse), key)
+        guard = ("bin", "||",
+                 ("bin", "==", read, ("num", 0)),
+                 ("bin", "==", read, effect.index))
+        condition = (f"{reverse}[{key[1]}] == address(0) || "
+                     f"{reverse}[{key[1]}] == {holder}")
+        return Patch(
+            strategy="binding-guard", invariant=invariant,
+            operation=step.action, condition=condition, guard=guard,
+            slot=reverse, key=key[1],
+            detail=(f"{step.actor} binds {key[1]} to {holder} in {forward} "
+                    f"while {reverse} names another holder; the patch refuses "
+                    f"a key another address holds"))
     return None
 
 
@@ -248,6 +368,117 @@ def _guard_is_a_caller_condition(target: Any, patch: Patch,
     return None
 
 
+def _op_name(action: str) -> str:
+    """The operation without its contract prefix (``A.register`` -> ``register``)."""
+    return action.rpartition(".")[2] or action
+
+
+def _role_is_the_missing_check(target: Any, patch: Patch,
+                                steps: list[AttackStep],
+                                offending: AttackStep) -> Optional[str]:
+    """The guard must refuse the witness actor and still admit a holder.
+
+    Three facts, read through the executor: the patched operation is refused for
+    the actor on the state the witness reached, it still completes once that
+    actor *holds* the role (so the guard is a control, not a blanket refusal),
+    and the role comes from the witness's own parameter rather than a guess. A
+    composed target's guard reads the sub-target's state, so the probe runs
+    there rather than on the flat composition.
+    """
+    contract = patch.operation.rpartition(".")[0]
+    sub = getattr(target, "targets", {}).get(contract) if contract else None
+    scope = sub if sub is not None else target
+    op = _op_name(patch.operation)
+    at = scope.reset()
+    for step in steps:
+        if step is offending:
+            break
+        scope.step(at, _op_name(step.action), step.actor, dict(step.params))
+    try:
+        patched = scope.with_guard(op, patch.guard, f"require({patch.condition})")
+    except KeyError:
+        return f"operation {op!r} is not modelled"
+    params = dict(offending.params)
+    if patched.step(copy.deepcopy(at), op, offending.actor, params):
+        return ("the guard admits the witness actor on the state the witness "
+                "reached, so it is not the missing check")
+    role = params.get(patch.key)
+    if role is None:
+        return (f"the witness names no {patch.key} parameter, so the guard "
+                "cannot be evaluated for a holder")
+    granted = copy.deepcopy(at)
+    table = granted.setdefault(patch.slot, {})
+    if not isinstance(table, dict):
+        return f"{patch.slot} is not a role table on the witness's state"
+    holders = table.setdefault(role, {})
+    if not isinstance(holders, dict):
+        return f"{patch.slot}[{role!r}] is not a role table"
+    holders[offending.actor] = 1
+    if not patched.step(granted, op, offending.actor, dict(params)):
+        return ("the patched operation still refuses the caller once it holds "
+                "the role, so the guard is a blanket refusal")
+    return ""
+
+
+def _binding_is_the_missing_check(target: Any, patch: Patch,
+                                  steps: list[AttackStep]) -> Optional[str]:
+    """Why the binding guard is not the missing check, or ``None``.
+
+    Three facts, each run through the executor (a guard reads locals such as
+    ``bytes32 handle = identities[msg.sender]`` that only exist inside the
+    operation, so evaluating it outside the frame would judge a program that
+    does not run): the witness's own step completes unpatched, the patched step
+    is refused on the state the witness reached, and the patched step still
+    completes when the key is free. A guard the executor cannot read fails
+    closed, so the third fact is what separates a control from a blanket
+    refusal.
+    """
+    op = _op_name(patch.operation)
+    targets = getattr(target, "targets", None) or {}
+    contract = patch.operation.rpartition(".")[0]
+    scope = targets.get(contract) if contract else None
+    if scope is None:
+        scope = next(iter(targets.values())) if len(targets) == 1 else target
+    if scope is target and targets:
+        return ("the patched operation does not name a contract in this "
+                "composition, so its binding cannot be read")
+    state = scope.reset()
+    offending: Optional[tuple[AttackStep, dict]] = None
+    for step in steps:
+        if _op_name(step.action) == op:
+            offending = (step, copy.deepcopy(state))
+        completed = scope.step(state, _op_name(step.action), step.actor,
+                               step.params)
+        if completed is None:
+            completed = getattr(scope, "last_outcome", "") == "COMPLETED"
+        if not completed:
+            return (f"the witness's step {step.action} does not complete, so the "
+                    "guard has no state to judge")
+    if offending is None:
+        return "the witness does not use the patched operation"
+    step, at = offending
+    try:
+        probe = scope.with_guard(op, patch.guard, f"require({patch.condition})")
+    except KeyError:
+        return f"operation {op!r} is not modelled"
+
+    def _completes(model: Any, state: dict) -> bool:
+        result = model.step(state, op, step.actor, step.params)
+        if result is None:
+            return getattr(model, "last_outcome", "") == "COMPLETED"
+        return bool(result)
+
+    if not _completes(scope, copy.deepcopy(at)):
+        return "the witness's own step does not complete on its own state"
+    if _completes(probe, copy.deepcopy(at)):
+        return ("the patched operation still completes on the state the witness "
+                "reached, so the guard is not the missing check")
+    if not _completes(probe, scope.reset()):
+        return ("the patched operation does not complete on a free key, so the "
+                "patch is a blanket refusal, not a control")
+    return None
+
+
 def _debit_is_the_missing_write(target: Any, patch: Patch,
                                 step: AttackStep) -> Optional[str]:
     """Why the debit is not the missing write, or ``None``.
@@ -310,7 +541,17 @@ def prove_patch(
     if offending is None:
         return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
                            reason="the witness does not use the patched operation")
-    if patch.strategy == "debit-before-payout":
+    if patch.strategy == "role-guard":
+        complaint = _role_is_the_missing_check(target, patch, steps, offending)
+        if complaint:
+            return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
+                               reason=complaint)
+    elif patch.strategy == "binding-guard":
+        complaint = _binding_is_the_missing_check(target, patch, steps)
+        if complaint:
+            return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
+                               reason=complaint)
+    elif patch.strategy == "debit-before-payout":
         complaint = _debit_is_the_missing_write(target, patch, offending)
         if complaint:
             return PatchResult("NOT_APPLICABLE", patch, patch.invariant,
@@ -368,9 +609,15 @@ def control_for(certificate: Any, target: Any, *,
                            target_violations=violations, reason=reason)
     patch = synthesise_patch(target, steps, invariant)
     if patch is None:
-        return PatchResult("NOT_APPLICABLE", invariant=invariant,
-                           reason=("no operation the witness used writes the "
-                                   "protected slot, so no guard can be derived"))
+        if "unique-binding:" in invariant:
+            reason = ("the step that leaves the index inconsistent binds a key "
+                      "the operation only computes (a local or a hash), so no "
+                      "guard can be stated at the top of its body; the missing "
+                      "control there is the write that clears the old entry")
+        else:
+            reason = ("no operation the witness used writes the protected slot, "
+                      "so no guard can be derived")
+        return PatchResult("NOT_APPLICABLE", invariant=invariant, reason=reason)
     return prove_patch(target, patch, steps, compatibility=compatibility,
                        repository=repository, commit=commit)
 

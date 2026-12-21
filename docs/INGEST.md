@@ -577,6 +577,22 @@ python3 -m blackheart ingest substrate/frame/assets --language rust
 python3 -m blackheart ingest substrate/frame/assets --language rust --json
 ```
 
+An engagement names program ids ("in scope: these two"), while the tree ships every
+program the vendor publishes. `--program-id ID` (repeatable) keeps only the crates
+whose `declare_id!` is one of the named ids, and **names every crate it excluded**
+with that crate's own id, so a narrowed surface never reads as a clean one:
+
+```bash
+python3 -m blackheart ingest vendor/tree --language rust \
+    --program-id SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf
+```
+
+A module belongs to the program whose `declare_id!` shares its crate directory; a
+crate that declares no id is kept, because it cannot be attributed to an
+out-of-scope program and dropping it would hide code that was never opened. The
+report carries `programs` (id and crate) and, when a scope was given, `scope.excluded`.
+Acceptance bar: `tests/test_ingest_rust_program_scope.py`.
+
 What the scanner recovers, per module:
 
 | Field | Meaning |

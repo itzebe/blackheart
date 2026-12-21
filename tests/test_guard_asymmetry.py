@@ -42,25 +42,65 @@ contract V {
 
 def test_unguarded_admin_setter_beside_guarded_is_a_lead():
     leads = _leads(_VULN)
-    assert len(leads) == 1
-    lead = leads[0]
-    assert lead.slot == "admin"
-    assert lead.guarded == ("setAdminSafe",)
-    assert lead.unguarded == ("setAdmin",)
-    assert lead.guard_kinds == ("owner",)
-    assert "not a finding" in lead.render()
+    admin = next(lead for lead in leads if lead.slot == "admin")
+    assert admin.guarded == ("setAdminSafe",)
+    assert admin.unguarded == ("setAdmin",)
+    assert admin.guard_kinds == ("owner",)
+    assert "not a finding" in admin.render()
 
 
-def test_non_authority_slot_is_not_compared():
-    # fee has the same shape but is not authority-bearing: no noise.
+def test_an_unguarded_config_setter_beside_a_guarded_one_is_a_lead():
+    # ``fee`` is not authority-named, but it is a configuration: every writer
+    # *sets* it and one of them is gated. That is the same question as ``admin``.
     leads = _leads(_VULN)
-    assert all(lead.slot != "fee" for lead in leads)
+    fee = next(lead for lead in leads if lead.slot == "fee")
+    assert fee.guarded == ("setFeeSafe",)
+    assert fee.unguarded == ("setFee",)
+    assert fee.guard_kinds == ("owner",)
+
+
+def test_a_per_actor_ledger_is_not_compared():
+    # A guarded mint beside an unguarded transfer writes a mapping and a running
+    # total: normal token behaviour, never an authority asymmetry.
+    src = """
+pragma solidity ^0.8.19;
+contract T {
+    address public owner;
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    constructor() { owner = msg.sender; }
+    modifier onlyOwner() { require(msg.sender == owner, "no"); _; }
+    function mint(address to, uint256 a) external onlyOwner { balances[to] += a; totalSupply += a; }
+    function transfer(address to, uint256 a) external { balances[msg.sender] -= a; balances[to] += a; }
+}
+"""
+    assert _leads(src) == []
+
+
+def test_a_counter_written_by_an_unguarded_operation_is_not_a_config_slot():
+    # ``owed`` is moved by ``+=`` in a guarded sync and in an unguarded claim:
+    # accounting, not a configuration the author gated.
+    src = """
+pragma solidity ^0.8.19;
+contract C {
+    address public owner;
+    uint256 public owed;
+    constructor() { owner = msg.sender; }
+    modifier onlyOwner() { require(msg.sender == owner, "no"); _; }
+    function sync(uint256 a) external onlyOwner { owed += a; }
+    function claim(uint256 a) external { owed += a; }
+}
+"""
+    assert _leads(src) == []
 
 
 def test_guarded_twin_has_no_lead():
     src = _VULN.replace(
         "function setAdmin(address n) external { admin = n; }",
         "function setAdmin(address n) external onlyOwner { admin = n; }",
+    ).replace(
+        "function setFee(uint256 f) external { fee = f; }",
+        "function setFee(uint256 f) external onlyOwner { fee = f; }",
     )
     assert _leads(src) == []
 
@@ -133,8 +173,8 @@ def test_scan_tree_finds_a_lead_in_a_file(tmp_path):
     (tmp_path / "test").mkdir()
     (tmp_path / "test" / "V.t.sol").write_text(_VULN)
     leads = scan_tree(tmp_path)
-    assert len(leads) == 1
-    assert leads[0].path == "src/V.sol"
+    assert {lead.slot for lead in leads} == {"admin", "fee"}
+    assert {lead.path for lead in leads} == {"src/V.sol"}
 
 
 def test_a_guard_through_a_local_alias_counts(tmp_path):
@@ -345,3 +385,94 @@ def test_the_helper_hop_does_not_hide_a_real_unguarded_writer():
     assert len(leads) == 1
     assert leads[0].slot == "admin"
     assert leads[0].unguarded == ("seizeAdmin",)
+
+
+# -- the guards real code writes ---------------------------------------------
+
+_BASE = """
+pragma solidity ^0.8.19;
+abstract contract RoleBase {
+    mapping(bytes32 => mapping(address => bool)) internal roles;
+    bytes32 internal constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
+    modifier onlyRole(bytes32 role) { _checkRole(role); _; }
+    function _checkRole(bytes32 role) internal view {
+        require(hasRole(role, msg.sender), "role");
+    }
+    function hasRole(bytes32 role, address who) public view returns (bool) {
+        return roles[role][who];
+    }
+}
+"""
+
+_CHILD = """
+pragma solidity ^0.8.19;
+import "./RoleBase.sol";
+contract Child is RoleBase {
+    address public pendingAdmin;
+    address public admin;
+    function setPendingAdmin(address a) external onlyRole(ADMIN_ROLE) { pendingAdmin = a; }
+    function setPendingAdminUnsafe(address a) external { pendingAdmin = a; }
+    function acceptAdmin() external {
+        if (msg.sender != pendingAdmin) revert("not pending");
+        admin = msg.sender;
+        pendingAdmin = address(0);
+    }
+    function initialize(address a) external initializer { admin = a; }
+}
+"""
+
+
+def _tree(tmp_path, child=_CHILD):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "RoleBase.sol").write_text(_BASE)
+    (tmp_path / "src" / "Child.sol").write_text(child)
+    return tmp_path
+
+
+def test_an_inherited_role_guard_is_resolved_from_the_base(tmp_path):
+    # ``onlyRole`` is declared by the base, so a lexer-only read of the child
+    # finds no modifier body and calls every role-guarded writer unguarded --
+    # which reported "no asymmetry" on every OpenZeppelin-based contract.
+    leads = scan_tree(_tree(tmp_path))
+    assert len(leads) == 1
+    lead = leads[0]
+    assert lead.slot == "pendingAdmin"
+    assert lead.guarded == ("acceptAdmin", "setPendingAdmin")
+    assert lead.unguarded == ("setPendingAdminUnsafe",)
+    assert lead.guard_kinds == ("owner", "role")
+
+
+def test_a_hand_rolled_two_index_role_table_is_a_guard(tmp_path):
+    base = _BASE.replace(
+        'modifier onlyRole(bytes32 role) { _checkRole(role); _; }',
+        'modifier onlyRole(bytes32 role) { require(roles[role][msg.sender], "role"); _; }')
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "RoleBase.sol").write_text(base)
+    (tmp_path / "src" / "Child.sol").write_text(_CHILD)
+    leads = scan_tree(tmp_path)
+    assert len(leads) == 1
+    assert leads[0].guarded == ("acceptAdmin", "setPendingAdmin")
+    assert leads[0].unguarded == ("setPendingAdminUnsafe",)
+
+
+def test_the_negated_sender_guard_counts(tmp_path):
+    # ``if (msg.sender != pendingAdmin) revert`` is the second half of a
+    # two-step handover: a guard, not an unguarded sibling.
+    leads = scan_tree(_tree(tmp_path))
+    assert all("acceptAdmin" not in lead.unguarded for lead in leads)
+
+
+def test_a_negated_comparison_without_a_revert_is_not_a_guard(tmp_path):
+    child = _CHILD.replace(
+        'if (msg.sender != pendingAdmin) revert("not pending");',
+        'if (msg.sender != pendingAdmin) { admin = address(0); }')
+    leads = scan_tree(_tree(tmp_path, child))
+    assert any("acceptAdmin" in lead.unguarded for lead in leads)
+
+
+def test_an_initialiser_is_not_an_unguarded_sibling(tmp_path):
+    # An initializer writes the same config slots a guarded setter writes, once.
+    child = _CHILD.replace("address public admin;",
+                           "address public admin;\n    function setAdmin(address a) external onlyRole(ADMIN_ROLE) { admin = a; }")
+    leads = scan_tree(_tree(tmp_path, child))
+    assert all("initialize" not in lead.unguarded for lead in leads)

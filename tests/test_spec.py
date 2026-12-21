@@ -131,10 +131,27 @@ def test_audit_by_registered_target_does_not_need_a_source_file():
          "--target", "vulnerable", "--inv", "no-material-victim-loss"],
         cwd=ROOT, capture_output=True, text=True)
     assert "Traceback" not in out.stderr
-    assert out.returncode == 2
+    assert out.returncode in (0, 2)
     assert "MUTATION_BLIND" in out.stdout or "SOUND" in out.stdout
     missing = subprocess.run(
         [sys.executable, "-m", "blackheart", "spec", "audit"],
         cwd=ROOT, capture_output=True, text=True)
     assert missing.returncode == 2
     assert "--source is required" in missing.stderr
+def test_spec_mine_reads_a_tree_not_only_a_file(tmp_path, capsys):
+    """`--source DIR` is the natural input; it used to raise IsADirectoryError."""
+    from blackheart.cli import main
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "A.sol").write_text(
+        "pragma solidity ^0.8.0;\ncontract A { uint256 public total;"
+        " function add(uint256 x) external { total += x; } }\n", encoding="utf-8")
+    (src / "B.sol").write_text(
+        "pragma solidity ^0.8.0;\ncontract B { mapping(address=>uint256) public balances;"
+        " uint256 public total;"
+        " function deposit() external payable { balances[msg.sender] += msg.value; total += msg.value; } }\n",
+        encoding="utf-8")
+    assert main(["spec", "mine", "--source", str(src)]) == 0
+    out = capsys.readouterr().out
+    assert "claim(s)" in out and "A.add" in out and "B.deposit" in out

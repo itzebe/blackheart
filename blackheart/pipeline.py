@@ -2619,6 +2619,10 @@ def _run_protocol_source_pipeline(
     omitted: tuple[str, ...] = ()
     if not roots:
         roots, omitted = _protocol_roots(surfaces)
+    # The bases and libraries the tree imports are a declaration source: read
+    # for inheritance and constants, never composed as targets.
+    from .ingest.import_resolve import resolve_tree
+    declarations, _dep_gaps = resolve_tree(config.source_path)
     try:
         if config.compatibility is not None:
             with _guard(config.compatibility, identity):
@@ -2626,14 +2630,16 @@ def _run_protocol_source_pipeline(
                     surfaces, infer_links=config.protocol_infer_links,
                     name=protocol_name, roots=roots,
                     max_contracts=_MAX_PROTOCOL_COMPOSITION,
-                    skip=_vendored_surface(surfaces))
+                    skip=_vendored_surface(surfaces),
+                    declarations=declarations)
         else:
             with self_test_authority("source-pipeline-protocol"):
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
                     name=protocol_name, roots=roots,
                     max_contracts=_MAX_PROTOCOL_COMPOSITION,
-                    skip=_vendored_surface(surfaces))
+                    skip=_vendored_surface(surfaces),
+                    declarations=declarations)
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]
@@ -2930,7 +2936,7 @@ def _run_protocol_source_pipeline(
                 control_target, _control_report = build_protocol(
                     control_surfaces, infer_links=config.protocol_infer_links,
                     name=control_contract_name or "protocol-control",
-                    roots=control_roots)
+                    roots=control_roots, declarations=declarations)
                 control_target.name = identity.name
                 _apply_model_config(control_target, config)
             except Exception as exc:  # noqa: BLE001

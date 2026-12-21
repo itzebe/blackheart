@@ -90,3 +90,32 @@ def test_every_rule_names_a_chain_the_matrix_knows():
             "privilege-escalation", "signature-bypass", "auth-bypass",
             "cross-contract", "state-inconsistency", "denial-of-service",
         }
+
+
+def test_a_vendored_dependency_tree_is_never_the_matrix_s_lead(tmp_path):
+    """Foundry's `dependencies/` is vendored: OZ and forge-std are not the protocol."""
+    _write(tmp_path, "dependencies/@openzeppelin-contracts-5.4.0/utils/Address.sol", """
+pragma solidity ^0.8.0;
+library Address {
+    function functionDelegateCall(address t, bytes memory d) internal returns (bytes memory) {
+        (bool ok, bytes memory r) = t.delegatecall(d);
+        require(ok);
+        return r;
+    }
+}
+""")
+    _write(tmp_path, "dependencies/forge-std-1.16.0/src/Vm.sol", """
+pragma solidity ^0.8.0;
+interface Vm { function startPrank(address msgSender) external; }
+// tx.origin is read by a cheat helper
+""")
+    _write(tmp_path, "src/Market.sol", """
+pragma solidity ^0.8.0;
+contract Market {
+    mapping(address => uint256) public balanceOf;
+    function buy() external payable { balanceOf[msg.sender] += msg.value; }
+}
+""")
+    report = scan_chains(tmp_path)
+    assert report.chain_leads == [], report.chain_leads
+    assert report.files_seen == 1, "a vendored dependency must not be read as the tree"

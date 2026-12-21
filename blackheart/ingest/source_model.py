@@ -150,12 +150,23 @@ def _ledger_model(language_name: str):
 
 
 def _vyper_model(path: str, contract: str = "", detected: str = "vyper") -> DerivedModel:
-    """Vyper modules become the same ContractSurface the certifier consumes."""
+    """Vyper modules become the same ContractSurface the certifier consumes.
+
+    The files are read through :func:`blackheart.source_tree.is_production_path`,
+    the one hygiene rule every reader shares, so a mock or a test module under
+    ``tests/`` is not part of the protocol's surface.
+    """
+    from .. import source_tree
     from .protocol import build_protocol
     from .vyper_synth import vyper_to_surface
 
     root = Path(path).expanduser()
-    files = [root] if root.is_file() else sorted(root.rglob("*.vy"))
+    if root.is_file():
+        files = [root]
+    else:
+        files = sorted(
+            candidate for candidate in root.rglob("*.vy")
+            if source_tree.is_production_path(candidate.relative_to(root)))
     surfaces: dict[str, Any] = {}
     for candidate in files:
         try:
@@ -235,13 +246,23 @@ def _solidity_model(path: str, contract: str) -> DerivedModel:
             f"contract {contract!r} is not in {path!r}; found: "
             + ", ".join(sorted(names)))
 
+    from .import_resolve import resolve_tree
     from .protocol import build_protocol
 
     roots = (contract,) if contract else ()
     name = contract or Path(path).stem or "protocol"
+    # The tree's own contracts are the surface; everything it imports is a
+    # declaration source. A dependency that is not on disk stays a named gap.
+    declarations, _dep_gaps = resolve_tree(path)
     with source_authority():
-        target, _report = build_protocol(
-            {s.name: s for s in surfaces}, infer_links=True, name=name, roots=roots)
+        target, report = build_protocol(
+            {s.name: s for s in surfaces}, infer_links=True, name=name,
+            roots=roots, declarations=declarations)
+    if _dep_gaps:
+        report.notes = tuple(report.notes) + (
+            f"{len(_dep_gaps)} imported declaration(s) are not on disk and stay "
+            f"unresolved (first: {_dep_gaps[0].import_path} imported by "
+            f"{_dep_gaps[0].imported_by})",)
     return DerivedModel(target, target.name, "solidity")
 
 

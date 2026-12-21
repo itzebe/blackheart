@@ -14,13 +14,13 @@ target, and ``NO_VIOLATION`` means the witness did not reproduce at all.
 
 from __future__ import annotations
 
-import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import source_tree
 from .ingest.solidity import scan_source
 from .ingest.synthesize import SynthesisReport, SynthesizedTarget, synthesize
 from .ingest.verified import best_contract
@@ -82,21 +82,11 @@ class DifferentialResult:
 #: calls a contract is not an unmodelled entry point of that contract, and
 #: counting one made every repository with a Foundry suite permanently
 #: INCOMPLETE. The same list governs :func:`blackheart.ingest.solidity.ingest`.
-#: A harness tree is not the target's attack surface. ``corpus`` is where a
-#: fuzzer writes the repro it generated (an Echidna run drops
-#: ``corpus/echidna/foundry/Test.<n>.sol``, which imports ``forge-std``); reading
-#: one made a harness derive the whole forge-std library set -- 1,149 helpers
-#: merged into every contract, minutes of work, and ``console``/``MockERC20``
-#: standing in the target's surface. ``include_tests=True`` still reads it.
-_HARNESS_DIRS = frozenset({
-    "test", "tests", "script", "scripts", "mock", "mocks", "snapshots", "dev",
-    "corpus",
-})
-_BUILD_DIRS = frozenset({"out", "lib", "cache", "node_modules", ".git"})
-
-#: A generated repro's own name: Echidna writes ``Test.<digits>.sol`` beside the
-#: project it exercised, even when that is not under ``corpus/``.
-_GENERATED_TEST_RE = re.compile(r"^Test\.\d+\.sol$")
+#: The one tree-hygiene rule lives in :mod:`blackheart.source_tree`; these names
+#: are kept so this module's callers and tests do not change shape.
+_HARNESS_DIRS = source_tree.HARNESS_DIRS
+_BUILD_DIRS = source_tree.BUILD_DIRS
+_GENERATED_TEST_RE = source_tree.GENERATED_TEST_RE
 
 
 def load_source_tree(root: str | Path, *, include_tests: bool = False,

@@ -60,6 +60,8 @@ profitable proves nothing.
 | `bridge` | `lock`, `relay`, `burn` | a lock-and-mint bridge; a relay that does not check `processed` (or the source backing) mints a replayed message unbacked |
 | `perp` | `push`, `open`, `advance_time`, `revert`, `close` | a perpetual venue; a position priced at the manipulable mark (not the index) lets a mark push profit; an index-priced venue is the control |
 | `governance` | `propose`, `flash_loan`, `vote`, `execute`, `repay` | a token-vote governor; a `vote` that reads the live balance lets a flash loan pass a proposal, while a snapshot governor rejects it |
+| `univ4` | `swap`, `hook_drain` | a singleton pool whose hook runs with the manager's authority; an untrusted hook drains the reserves, while a pool that requires a trusted hook refuses it |
+| `intent` | `fill` | an intent/solver market; a fill accepted below the user's `min_out` lets the solver keep the difference, while a guarded market enforces the limit |
 
 ## The honesty rules
 

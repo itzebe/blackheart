@@ -122,6 +122,27 @@ _SOLIDITY: tuple[ScanRule, ...] = (
                  "old price and the existing holders absorb the difference.",
        question="Can I move the live rate and settle at this stored one before it is "
                 "refreshed, and is there a deviation bound?"),
+    _r("sol-silent-aggregate-update", "accounting-manipulation", "high", ("Solidity",),
+       r"\b(?:total|pool|aggregate|global)[A-Za-z]*(?:Debt|Deposits?|Supply|Borrows?|Balance)"
+       r"\b[^;\n]*=[^;\n]*\?[^;\n]*-[^;\n]*:\s*0",
+       guard=r"revert|require\s*\(|throw",
+       guard_lines=1,
+       rationale="An aggregate that would go negative is clamped to zero instead of "
+                 "reverting, so the per-account ledger and the pool's total diverge; "
+                 "a rate that divides by the aggregate then explodes and the inflated "
+                 "claim is accepted as collateral (the EVAA Main Pool, December 2026).",
+       question="When this aggregate update cannot be applied, does the whole "
+                "operation revert, or does the caller keep its own write?"),
+    _r("sol-uncapped-utilisation-rate", "accounting-manipulation", "high", ("Solidity",),
+       r"\b(?:interestRate|borrowRate|rate|apr|apy)[A-Za-z]*\s*=\s*[^;\n]*"
+       r"(?:totalBorrows|totalDebt|borrowed|utilization|utilisation|debt)[^;\n]*"
+       r"/[^;\n]*(?:totalDeposits|deposits|totalSupply|cash|liquidity)",
+       guard=r"Math\.min|\bmin\s*\(|MAX_RATE|maxRate|RATE_CAP|\bcap\b",
+       guard_lines=1,
+       rationale="A rate derived from utilisation with no ceiling returns an unbounded "
+                 "value when the deposit total is driven near zero, so a small claim is "
+                 "valued as enormous collateral.",
+       question="Is this rate bounded above, and is the denominator bounded below?"),
     _r("sol-paymaster-nonce", "replay-forgery", "high", ("Solidity",),
        r"function\s+validatePaymasterUserOp\s*\(",
        guard=r"usedNonce|consumed|usedOp|opHash\s*\]|_validateAndUpdateNonce"

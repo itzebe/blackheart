@@ -324,6 +324,22 @@ confirmed/reproduced/verified result, else `NOT_FOUND`/`UNMODELLED`/
 `NO_DECISION`). It adds no engine. Acceptance bar: `tests/test_driver.py`; see
 `docs/DRIVER.md`.
 
+## The operating restrictions are a floor, not a checklist
+
+`blackheart/mandate.py` (`blackheart restrictions`) states the ten limits this
+work runs under and binds each to the mechanism that enforces it -- the
+authorization record, the read-only source-review grant, the noise governor, the
+evidence gate, the deployment-truth gate, the no-threshold rule in `bounty gate`,
+the disclosure guard and the merge workflow. `docs/RESTRICTIONS.md` is generated
+from the module, and `tests/test_restrictions.py` fails if the document drifts,
+if a named enforcement point is deleted, or if the merge workflow stops
+implementing the condition the restriction claims.
+
+They are a floor: item 8 above (authorization first, local/forks only, no
+destructive testing, no fabricated evidence) and item 9 (the operator's word) are
+in tension only in appearance -- the restrictions are the one thing the operator's
+word cannot override. A run that would cross one stops and reports the boundary.
+
 ## How to work here
 
 1. **Read the mindset first.** `python3 -m blackheart mindset` before anything
@@ -370,6 +386,34 @@ that covers undeployed source, recorded with `source_only_authorized=True` and
 `NOT_DEPLOYED`, `STALE_SOURCE` and `UNKNOWN`. Do not submit a `STRONGLY_SUPPORTED`
 finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
 `is_confirmed`, SARIF import and the bounty gate.
+
+**A binding compares the *component's* artifact, at the *deployed* address, with
+the *tree's own settings*.** `deployment bind --source PATH --component NAME`
+selects the artifact **by name** (`_choose_artifact(..., contract_name)`) — never
+"whichever compiled artifact binds", which once compared `EthosProfile` against
+the largest artifact in its closure and reported a false block; compares the
+**proxy implementation** for an EIP-1967 proxy (the proxy is a 76-byte forwarder,
+so a tree-vs-proxy comparison can never match); honours `cbor_metadata = false`
+(without it a recompile carries a 13-byte CBOR tail the deployment does not have,
+so a byte-identical source reads as a length mismatch); and masks solc's own
+`deployedBytecode.immutableReferences` ranges (`IMMUTABLES_MASKED`), because the
+immutable slots are constructor inputs, not source. `IMMUTABLES_MASKED` and
+`METADATA_ONLY` are *bindings*, never equivalence proofs, and
+`validate_deployment_truth` accepts them only when the layout and AST checks do
+not contradict them. A component the build did not produce is a gap, not a guess.
+The selector diff must come from the **dispatcher**: counting every `PUSH4`
+immediate counts OZ 5 custom-error selectors, `Panic(uint256)` and a `0x63` byte
+inside pushed data, so a runtime with the tree's own six functions read as
+carrying six *extra* selectors (`selectors_in_bytecode` now uses
+`deployed_selectors.analyse_selectors`). A deployment built with an older
+compiler cannot be reproduced by a newer one, so `deployment bind --compiler
+VERSION` names the build's own compiler (SHA-256 verified, fail-closed).
+Measured on Ethos (Base): 8 of 12 in-repo contracts bound; the other four have
+the **same dispatch surface** and a different runtime that no compiler/settings
+combination reproduces (a different revision of the same interface), so a bug
+read in the tree must not be assumed deployed there. Acceptance bar: `tests/test_deployment_binding.py`
+(a local source binds against the implementation, not the proxy; a match on the
+proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare).
 
 ## Repository facts (avoid re-learning these)
 
@@ -435,7 +479,29 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   accounts struct is a `SolanaTarget` (`ingest/anchor_target.py`, account
   authorization + unchecked-CPI resolved through helper calls across modules;
   lamport arithmetic unmodelled), and one without is `BLIND` and points at
-  `svm study` (a study, never a certifier). The whole run is priced as one
+  `svm study` (a study, never a certifier). **The model reads the handler's own
+  guards, not only the `#[derive(Accounts)]` attributes**: Anchor puts a
+  handler's authorization in `validate()` (reached through
+  `#[access_control(ctx.accounts.validate())]`), and reading only the attributes
+  reported 28 of Squads V4's 35 instructions as "an unbound writable account".
+  A guard binds an account to a signer by equality (`require!`, `require_keys_eq!`,
+  `multisig.is_member(member.key())`, `spending_limit.members.contains(&member.key())`)
+  and *pins* it to another account when the other side is not a signer
+  (`require_keys_eq!(dest.key(), limit.destination)`); `seeds`, `token::authority`
+  and `close =` are the same pin edge, a PDA seeded only on constants is a
+  singleton, and authority propagates parent → child to a fixpoint. An inequality
+  binds nothing and a `/// CHECK:` comment is never a check. The pre-`constraint`
+  idiom (Squads V3) is read too: `Pubkey::find_program_address(...)` followed by
+  `if <pda> != <acct>.key() { return err!(..) }` pins the account to the seeds'
+  fields — a mismatch that only logs pins nothing, and an account may be reached
+  through a path (`ctx.accounts.delegate.key()`). Measured on Squads: V4
+  **28 → 1** of 35 instructions (the survivor is the rent collector of a handler
+  the multisig's config authority must sign — a centralization note, not an
+  unprivileged finding); V3 **8 → 5** of 34, the five being `/// CHECK:` accounts
+  passed through to the Squads MPL program, whose checks are not modelled — an
+  inter-program gap, named rather than cleared. Acceptance bar:
+  `tests/test_anchor_target.py`.
+  The whole run is priced as one
   campaign (ordering and multiplicity priced, exact sequences collapsed), and a
   Rust pallet witness gets a runnable model-level repro script
   (`repro/pallet.py`) plus a rendered `cargo test` harness
@@ -515,7 +581,8 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
-  `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/PROOF.md`, `docs/DELIVERY.md`.
+  `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/FUNNEL.md`, `docs/PROOF.md`,
+  `docs/DELIVERY.md`.
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
@@ -697,6 +764,101 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   helpers, a parameter-array loop, one `assembly` block).
   Acceptance bars: `tests/test_model_gap.py`, `tests/test_import_resolve.py`; see
   `docs/MODEL_GAPS.md`.
+
+<<<<<<< ours
+- **Reading a tree is not deriving a property from it.** `blackheart funnel --source
+  PATH` (`blackheart/funnel.py`) measures, per production contract, the entry
+  points the model read and the properties it derived — on the contract alone and
+  inside the composed protocol, because a bank derives its `solvency` only in the
+  composition. The exit code carries its denominator: a tree whose contracts are
+  read but derive **no property** is `BLOCKED` (exit 2), never "no violations",
+  and the contracts that derived nothing are printed as the model backlog. Measured:
+  `tests/fixtures/registry_plain` 1/1 operations modelled, 0 properties (blocked);
+  `harnesses/dvdf/src` 16/16, 3/3 targets; `harnesses/adversarial` 33/33, **7/12**
+  — both lending markets derive nothing. A propertyless contract now names the
+  **class** the surface is (`manipulation.model.classify`), because "derived
+  nothing" and "not a state-invariant class" are different answers: the two
+  lending markets have **byte-identical code** and differ only in the oracle the
+  deployment wires in, so no state invariant over that source can separate them
+  and the class belongs to `manipulation model` (`lending`,
+  `lending:spot-oracle-pump`). A class is never a property — the row stays
+  `NO_PROPERTY`, the verdict stays fail-closed (exit 2), and an ambiguity the
+  classifier cannot resolve is printed as its own reason. Acceptance bar:
+  `tests/test_funnel.py`; see `docs/FUNNEL.md`.
+
+- **A two-way index must agree with itself** (`unique-binding`). An identity
+  registry keeps `mapping(address => bytes32) identities` beside
+  `mapping(bytes32 => address) owners`; neither is a balance, a supply or an
+  authority slot, so no accounting or authorization invariant covered the class
+  where a second address binds a handle another address holds and one handle then
+  names two addresses. `synthesize` (and `ast_synth`) derives
+  `unique-binding:<forward>-<reverse>` from the shape — the two mappings are each
+  other's index by type and **one operation writes both** — and asserts every
+  non-empty forward entry agrees with its reverse, one-directionally, because a
+  reverse entry no binding names is what a legitimate re-registration also
+  produces. A numeric key is excluded on purpose: `mapping(address => uint256)
+  balanceOf` beside `mapping(uint256 => address) ownerOf` is an ERC-721 balance
+  and an owner, and pairing them would assert `ownerOf[balanceOf[a]] == a`
+  (pinned as a negative). `patch` derives the guard
+  `require(reverse[key] == address(0) || reverse[key] == <holder>)`, where the
+  holder is the address the binding is written **for** (the write's index, not
+  the caller) — and refuses, with its reason, when the key is a local the guard
+  would judge as zero at the top of the body, because there the missing control
+  is the write that clears the old entry. Measured: `tests/fixtures/registry`
+  `REPRODUCED` on `unique-binding:identities-owners` (two unprivileged steps) and
+  the guarded twin `NO_VIOLATION` at depth 4; the two-register witness's derived
+  guard is `PROVEN`. Acceptance bar: `tests/test_unique_binding.py`; see
+  `docs/UNIQUE_BINDING.md`.
+
+- **A role table is a trust root** (`role-authorization`). An AccessControl-shaped
+  contract gates operations on `mapping(K => mapping(address => bool)) hasRole`,
+  which is neither a balance nor an owner slot, so an unguarded `grantRole` let
+  any address hand itself `MINTER_ROLE` and mint with no invariant to break.
+  `synthesize` (and `ast_synth`) derives `role-authorization:<table>` from three
+  facts and no names — the declared leaf is `bool` (an allowance ledger is not a
+  role), some operation reads it **in a guard** (that is what makes it an
+  authority), and some operation writes it two levels deep — and asserts the
+  membership set never grows beyond the deployment's. `patch` derives
+  `require(table[role][msg.sender])` ("you may only grant a role you hold",
+  deliberately narrower than AccessControl's admin-role rule, which needs a
+  second table the witness does not show) and proves it on the **sub-target's**
+  state, because a composed guard reads `RoleVault.hasRole`. The fourth fact is
+  what keeps it honest: the patched operation must still complete once the actor
+  *holds* the role, so a guard that refuses everyone is `NOT_APPLICABLE`, not a
+  fix. Measured: `tests/fixtures/roles` `REPRODUCED` in one unprivileged step,
+  the guarded twin `NO_VIOLATION` at depth 4, the derived guard `PROVEN`.
+  Acceptance bar: `tests/test_role_authorization.py`; see
+  `docs/ROLE_AUTHORIZATION.md`.
+=======
+- **A tree's imports are a declaration source, never a target.** Three defects
+  were one mistake in different clothes. `ingest/source_model._source_files` used
+  a raw `rglob`, so a Foundry project's `dependencies/` and `lib/` were composed
+  as *targets* of the protocol: a 335 s model build, a search alphabet full of
+  OpenZeppelin, and a dependency's own behaviour attributable to the target. It
+  now uses `control.load_source_tree`'s one hygiene rule. `build_protocol(...,
+  declarations=)` reads the resolved import closure (`ingest/import_resolve`) for
+  inheritance, signatures and constants and never composes it; `source_model` and
+  the source pipeline both pass it, so `onlyOwner`/`onlyRole` and `SafeCast`
+  resolve while the dependency stays off the surface. `_resolve_inheritance`
+  prefers a base that *implements* a signature over an interface that merely
+  declares it (`EthosRewards is IEthosRewards, AccessControlV2` otherwise took
+  the interface's empty `hasRole`). Library-call normalisation compiled a regex
+  per (function body x library x helper), so `re`'s cache thrashed and a
+  368-contract registry took minutes; the patterns are `lru_cache`d and the
+  library set is filtered to the libraries a body actually names. Measured on the
+  live Ethos tree: model build 226 s -> 12.6 s and `EthosVouchV2` covers 22
+  contracts / 280 reachable functions (197 modelled) where it previously
+  composed 494 contracts. Acceptance bars: `tests/test_declaration_sources.py`,
+  `tests/test_json_output.py`.
+
+- **A report that carries a model value must still export.** An unknown callee's
+  `bytes32` return is deliberately explored as `b""` and `bytes(32)`
+  (`_opaque_domain`), so the model holds byte strings, and `hunt --json` died
+  with `Object of type bytes is not JSON serializable` *after* the search had
+  finished. `blackheart/jsonio.py` renders a byte string as `0x`-hex (and
+  anything else as `str`); `hunt` uses it. Acceptance bar:
+  `tests/test_json_output.py`.
+>>>>>>> theirs
 
 - **A profile that read nothing is not clean, and a truncated profile is not the
   tree's.** `blackheart model-gaps` defaulted to `--limit 20`, and
@@ -938,14 +1100,26 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   scanner recovers Substrate pallets/dispatchables **and** Anchor instruction
   handlers (`#[program]` plus every `Context<T>` function) with their
   `#[derive(Accounts)]` structs, per-field constraints, multi-line attributes and
-  cross-field `has_one` bindings. Three Anchor rules emit leads: an unbound writable
-  raw `UncheckedAccount`/`AccountInfo`, a CPI with no program-id check, and a read
+  cross-field `has_one` bindings. Four Anchor rules emit leads: an unbound writable
+  raw `UncheckedAccount`/`AccountInfo`, a CPI with no program-id check, a read
   after such a CPI through a path that does not re-check the account owner
   (`LazyAccount` reads, `AccountLoader::load_init` -- the framework re-checks it on
-  `load`/`load_mut`/`reload`, so the sibling paths are where a reassignment shows).
-  A program-id pin is a `==` or `!=` comparison or an `address =` constraint. FRAME
-  rules (`origin`, `weight`) are skipped on Anchor because its authorization lives
-  in the Accounts struct. A `/// CHECK:` comment is an assertion, not a check, so
+  `load`/`load_mut`/`reload`, so the sibling paths are where a reassignment shows),
+  and a `realloc` whose `realloc::payer` is not a `Signer` (growth debits the payer
+  through the system program, which refuses an unsigned sender, while a shrink
+  credits the excess lamports straight to it -- including lamports held beyond rent
+  -- with no signature check, so a payer the caller only names takes them).
+  A program-id pin is a `==` or `!=` comparison or an `address =` constraint, and
+  an instruction the program builds itself (`system_instruction::transfer(..)`,
+  `Instruction { program_id: <known program> }`) is not a caller-routed CPI, so it
+  is never a lead. FRAME
+  rules (`origin`, `weight`, and the two block-author/block-weight denial shapes:
+  `panic-in-dispatchable` and `unbounded-storage-iteration`) are skipped on Anchor,
+  because a Solana transaction is atomic, only the caller pays, and every input is
+  bounded by the account or transaction size -- so a panic or a long loop fails
+  that caller's own instruction and cannot harm another account or the network.
+  A unary deref (`*account.owner`) is not read as a multiplication. A `/// CHECK:`
+  comment is an assertion, not a check, so
   it never clears a lead. Acceptance bars: `tests/test_ingest_rust.py`,
   `tests/test_ingest_anchor.py`. The Go
   scanner recovers packages, functions, receivers, message handlers, consensus
@@ -954,17 +1128,39 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   public build that omits a module is reported as a stub, never as the full
   build's implementation. `ingest/golang_flags.py` turns the reachable surface
   into category-linked leads. Acceptance bar: `tests/test_golang_ingest.py`.
-  The Go deserialization leads
-  (`go-unbounded-varint-make`, `go-length-dispatched-deserialize`) carry a
-  **reachability** triage label (`blackheart/ingest/golang_reach.py`): the
-  identical unbounded-`make`-from-a-wire-length shape is a *remote* DoS only on
-  the `REMOTE` path, and a reverse call index classifies each lead `REMOTE` /
-  `CLIENT_SDK` / `DB_INTERNAL` / `BOUNDED` / `NO_ENTRY` -- the split that, on the
-  real Abelian node, separates `wire/msgblock.go` (RPC-reachable) from `sdkapi/*`
-  (client library) and `blockchain/ctautchainio.go` (node-written DB blob). A
-  remote lead outranks an otherwise-equal local one; the label is triage
-  metadata, never a verdict. Acceptance bar:
-  `tests/test_golang_reachability.py`.
+  **A Rust tree with a root Cargo workspace is filtered to its members.** A
+  repository vendors whole crates -- Anchor's `ts/packages/*/program` are real
+  SPL programs used by its TypeScript test harness, and it ships `docs-v2`
+  snippets -- and none of them is the target: scanning them made 140 of the 141
+  leads on the Anchor tree noise that buried a framework with no dispatchable of
+  its own. `ingest_rust` resolves each file's crate directory against the root
+  manifest's `[workspace] members` and reports the rest in
+  `RustSurfaceReport.skipped`, so the count travels with the surface. Naming a
+  vendored crate directly still reads it, because then that crate *is* the root,
+  and a tree with no root workspace is read whole. A workspace that yields no
+  dispatchable is a **library, not a clean program** -- the framework's security
+  lives in its `#[account(...)]` codegen, which this scanner does not read.
+  Acceptance bar: `tests/test_ingest_rust.py` (the vendored-crate cases).
+  **Reachability triage is universal: one engine for every language**
+  (`blackheart/reachability.py`). Every lead -- every `CandidateFlag` from
+  `evaluate_go` / `evaluate_rust` / `evaluate_java` / `evaluate_csharp` /
+  `evaluate_php`, every `VyperFlag`, Solidity functions, and every `scan`
+  text-rule lead -- carries the same vocabulary: `REMOTE` / `CLIENT_SDK` /
+  `DB_INTERNAL` / `BOUNDED` / `NO_ENTRY` / `UNKNOWN`. One reverse call index
+  (each language's own `calls`, else derived from the body) decides it, so the
+  identical dangerous shape in a client SDK, a node-written DB blob, or behind a
+  guard is never reported as remote -- the split that, on the real Abelian node,
+  separates `wire/msgblock.go` (RPC-reachable) from `sdkapi/*` (client library)
+  and `blockchain/ctautchainio.go` (node-written DB blob). Two honesty rules are
+  load-bearing: a **path alone never proves `REMOTE`** (it is `UNKNOWN`), and a
+  flag whose function the surface cannot locate is `UNKNOWN`, never a silent
+  clean. Each language supplies a thin adapter (`callables_from_*`, duck-typed so
+  there is no import cycle); `ingest/golang_reach.py` is now one such adapter.
+  Commands: `blackheart reachability <path> [--json]` triages any supported tree,
+  and the label rides every `ingest` and `scan` JSON. A remote lead outranks an
+  otherwise-equal local one; the label is triage metadata, never a verdict.
+  Acceptance bars: `tests/test_reachability.py` (one engine classifies Go, Java,
+  C#, PHP, Rust, Vyper and Solidity identically), `tests/test_golang_reachability.py`.
   **Java** is ingested by `blackheart/ingest/java.py` (classes, methods,
   annotations, fields, entry points) and `java_flags.py` (nine category-linked
   leads with a guarded twin for each: SQL/command injection, deserialization,
@@ -1069,6 +1265,35 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `ambiguous` gap, and a cast to an interface with no body (`IWETH`, `IVaultV2`)
   stays unresolved -- never a guessed implementation. Acceptance bar:
   `tests/test_safe_erc20_positional.py`.
+- **A link is resolved through the declarations a project imports.** A token
+  declared as an OZ type (`ERC20BurnableUpgradeable public token`) carries its
+  ERC20 core in a base that lives in `dependencies/`. `infer_calls(types=...)`
+  now resolves a receiver's declared type through the same declaration set the
+  synthesiser reads, so `token.safeTransferFrom(...)` is recognised as the
+  library wrapper and links to the token's `transferFrom` instead of staying an
+  unresolved `safeTransferFrom`. Declarations resolve types and are never
+  composed as targets. Both `build_protocol` inference sites pass them, the
+  first graph and the one re-inferred on the narrowed closure. Acceptance bar:
+  `tests/test_link_declarations.py`.
+- **A ledger is recognised by its inflow, not only by a total scalar.**
+  `_solvency_invariants` used to require an asset-denominated `total*` scalar
+  beside the claim mapping, so a registry-style ledger (`entries`, `vouches`)
+  derived nothing and its payout path was searched against no invariant. A
+  mapping credited by an operation that pulls the linked token in is the
+  stronger evidence, and now derives `solvency:<mapping>-<token>` on its own.
+  The evidence is narrow: the credited expression must be *the same amount the
+  transfer moved* (`OpModel.inflow_credited_mappings`), so a share ledger that
+  credits `amount * totalShares / totalAssets` and a fee split that credits less
+  than it pulled in derive nothing. Acceptance bar:
+  `tests/test_claim_solvency.py` (both directions).
+- **OZ 5.4's namespaced storage is not modelled, and it is a named gap.** An
+  `EthosWhuffie`-style token (OZ `ERC20Upgradeable` 5.4, `ERC20StorageLocation`)
+  has its `balanceOf`/`totalSupply` behind a namespaced struct, so the composed
+  token's reset state carries neither, `_is_erc20_state` is false and no token
+  link or solvency invariant is derived even though every ERC20 *function*
+  models. The functions resolve; the storage does not. The next step is to read
+  the `@custom:storage-location` struct as the token's state, not to relax the
+  predicate.
 - **A recorded reserve is a claim on the balance.** A contract that keeps a
   reserve (`reserve`, `reserve0`, `_reserveA`) states how much of a token it owes
   to hold, so the composition derives
@@ -1136,6 +1361,33 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   is `MODELLED` as a bounded re-entry, while `delegatecall` to an unknown receiver
   stays a gap. Acceptance bars: `tests/test_control.py`, `tests/test_synthesize.py`,
   `tests/test_model_coverage.py`.
+- **What a tree *is* is a claim about its own code, not about its files.**
+  The rule now lives in one module, `blackheart/source_tree.py`
+  (`HARNESS_DIRS`, `BUILD_DIRS`, `NON_SOURCE_DIRS`, `is_production_path`), and
+  `control.load_source_tree`, `delta_audit`, `ingest.detect_language` and the
+  Vyper deriver all read it. `detect_language` counted **every** file, so Curve's
+  `stableswap-ng` (21 Vyper contracts, 60 Python test files) was decided to be a
+  Python project and `recruit run` refused the target with *"no Solidity source
+  found ... its language is 'Python'"* -- the Vyper model was never consulted. It
+  counts production files first (build, vendored and harness paths excluded) and
+  falls back to every file only when nothing production is left, so a suite-only
+  tree still answers for itself instead of reading `unknown`. `vendor` is
+  excluded from the *language* decision and **not** from the *readers*: the Twyne
+  wrapper keeps compilable sources there. Acceptance bars:
+  `tests/test_source_tree_hygiene.py` (the Curve shape, the suite-only fallback,
+  a vendored dependency, and the Vyper model ignoring a harness `.vy`).
+- **A composed target derives its invariants once, and the fuzzer asks every
+  step.** `ProtocolTarget.invariants()` walks each contract's operations to find
+  ether, token and reserve shapes and reads its *initial* state -- a function of
+  the model, never of the live state -- but `fuzz._execute` calls it on every
+  execution, so Curve's 285-operation composition ran past **seven minutes with no
+  verdict**. It is memoised under a key describing the model's shape
+  (`extra_invariants` length, links, contracts, assumed set, seed presence), so an
+  invariant a caller appends after the build still appears and the returned list
+  is a copy. Measured after the fix: the same hunt finishes in **81 s** and
+  returns `INCOMPLETE MODEL COVERAGE` naming 516 reachable items outside the model
+  (first at `contracts/ProxyAdmin.vy:54`), which is the honest verdict, never a
+  clean one. Acceptance bar: `tests/test_protocol_invariants_cache.py`.
 - **The language boundary is one registry** (`blackheart/languages.py`,
   `blackheart languages`). Every language BLACKHEART claims to know is one entry
   with a computed tier — `EXECUTABLE` (a model is derived and searched),
@@ -1172,7 +1424,13 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `#[pallet::call(weight(<T as Config>::WeightInfo))]`: matching only the bare
   form reported `pallet-assets` (34 dispatchables) as having none. Rules judge
   only dispatchables, because a `pub fn` no dispatchable calls is not reachable by
-  an unprivileged account. Acceptance bar: `tests/test_ingest_rust.py`.
+  an unprivileged account. An engagement that names program ids gets a mechanical
+  scope: `ingest --language rust --program-id ID` keeps only the crates whose
+  `declare_id!` is a named id and **names every excluded crate with its own id**,
+  because a narrowed surface must never read as a clean one (a crate with no
+  `declare_id!` is kept -- it cannot be attributed to an out-of-scope program).
+  Acceptance bars: `tests/test_ingest_rust.py`,
+  `tests/test_ingest_rust_program_scope.py`.
 - **`blackheart interrogate` questions the code instead of suspecting it.** It
   derives the claims the source makes (authorization, loop termination, write
   ordering, supply conservation, one-shot initialization, no-panic, bounded work,
@@ -1269,6 +1527,62 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   gap. `UNREACHABLE` items do not block. Path coverage is function-level;
   branch enumeration remains the certifier's bounded job. Acceptance bar:
   `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
+- **Every bug class is counted, and a gap is never silent** (`blackheart/taxonomy/`,
+  `blackheart taxonomy`). 144 attack classes across nine sections (**110
+  modelled, 30 lead, 0 named gaps, 4 out of scope**), each `MODELLED`
+  (an executable vulnerable/guarded pair), `LEAD` (a triaged rule or an executable
+  check), `NAMED_GAP` (a reason and the next action that would open it) or
+  `OUT_OF_SCOPE` (a class that needs a trusted party to *be* the adversary: a
+  colluding relayer/operator majority, a builder market, a sequencer promise --
+  it carries the reason and where the finding belongs, and `validate()` refuses an
+  out-of-scope row that names a model, a lead or a next action, so it can never be
+  laundered into coverage). `validate()` runs at import and from `--check`: a
+  `MODELLED` row must name a registered model, a `LEAD` row a live rule or check,
+  a `NAMED_GAP` a reason and a next action, so the ledger cannot drift from the
+  code, and `doctor` fails closed on a claim that does not resolve. No engine can
+  promise "never miss a bug"; the guarantee is that a class is never *silently*
+  absent. The backlog was closed with the instrument each class needed: nine
+  pairs in `blackheart/invariants/defi_more_targets.py` (burn without supply
+  decrease, unbacked harvest, LIFO withdrawal queue, session-key expiry and
+  replay, restaking exit before a slash, wrong-chain bridge credit and
+  chain-account confusion), four in `blackheart/invariants/solana_targets.py`
+  (missing PDA, account type confusion, tampered CPI accounts, Token-2022
+  plaintext amount), and **eight executable checks** in `blackheart/checks/`
+  (`blackheart check`): `rwys-evm`/`rwys-solana` (read-what-you-sign over calldata
+  and over a hand-decoded legacy message), `chain-truth` (two independent
+  endpoints must agree; one is `INCOMPLETE`, never clean), `metadata-integrity`,
+  `dns-integrity`, `solana-txcheck` (ALT freeze, signer supply, packet and
+  account limits), `prompt-boundary` (untrusted content framed before it enters a
+  prompt) and `zk-ceremony` (a verifying key must carry its ceremony transcript).
+  A check returns leads with evidence and a stated limitation; a blocked or
+  incomplete check is never clean. `ingest/synthesize.py` also models a narrowing
+  cast as `x mod 2**N` instead of an identity, and `sol-narrowing-cast-limit`
+  finds the shape in source. This round added three invariant families
+  (`blackheart/invariants/family_targets.py`: monotonic counter reset, nonce
+  replay, reachability freeze), six privacy-primitive pairs
+  (`blackheart/invariants/privacy_targets.py`: ZK nullifier reuse, unbound proof,
+  FHE ACL/uninitialised/integrity, commit-reveal), four DeFi/cross-chain pairs
+  (`blackheart/invariants/defi_extra_targets.py`: wrapped-native backing, Merkle
+  claim, spending limit, L2 finality), two high-payout pairs
+  (`blackheart/invariants/cast_rate_targets.py`: a narrowing cast in a withdrawal
+  limit, an LST redeemed at a cached rate after a loss), three more
+  (`blackheart/invariants/v4_ai_targets.py`: a v4 lock released with a delta
+  outstanding, v4 pool isolation, an AI-oracle answer with no sanity band), seven
+  Solana rules
+  (`ingest/rust_flags.py`), a `sol-default-visibility` scan rule, and two priced
+  venues (`manipulation/sandbox.py`: `univ4`, `intent`). Each new pair breaks
+  under the adaptive certifier and holds under the bounded-exhaustive one; the
+  mutation audit now mutates dataclass state (`assurance/mutation.py`), so a weak
+  oracle is reported, not hidden. See `docs/TAXONOMY.md`; acceptance bars
+  `tests/test_taxonomy.py`, `tests/test_family_targets.py`,
+  `tests/test_privacy_targets.py`, `tests/test_defi_extra_targets.py`,
+  `tests/test_cast_rate_targets.py`,
+  `tests/test_v4_ai_targets.py`,
+  `tests/test_solana_depth.py`, `tests/test_venue_extra.py`,
+  `tests/test_mutation_sweep.py`, `tests/test_metamorphic_economic.py`,
+  `tests/test_defi_more_targets.py`, `tests/test_solana_targets.py`,
+  `tests/test_checks.py`.
+
 - **The capability statement** lives in `blackheart/capability.py` and is driven by
   `blackheart capability [--json]`. It is the honest, machine-readable answer to
   "can BLACKHEART find a payable bug unaided?" — currently **no**: it can drive
@@ -2039,6 +2353,55 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `known_or_fixed`) and `watch cycle --dedupe` (per-changed-target `known_issue`).
   Acceptance bar: `tests/test_search_dedupe.py`; see `docs/SEARCH.md`.
 
+- **A namespaced storage struct is a state namespace, and its getter is not a
+  type name.** OZ 5.4 keeps every ERC20 field in `ERC20Storage` behind a constant
+  slot and reads it through `ERC20Storage storage $ = _getERC20Storage();`. The
+  synthesiser aliased `$` for *writes* but never seeded `__ns_ERC20Storage`, so a
+  read landed on an absent key -- and it could not tokenise `$` at all, so
+  `return $._totalSupply;` fell through to the implicit-return fallback and
+  `totalSupply()` reported `('id', 'uint256')`: the *declared type spelling* as
+  its value. A getter that returns a type name is a silent wrong model, the one
+  thing worse than a gap. `$` is an identifier to the tokenizer now; the
+  storage-pointer declaration is stripped before the return extractor reads the
+  body; `__ns_<Type>` is seeded from the struct's own fields on every reset;
+  `_is_erc20_state` recognises the namespaced shape; and an unnamed return the
+  parser cannot read is `unmodelled`, never a type name. **A summary that ignores
+  inlined helpers is not a summary**: `OpModel.ordered` holds only the
+  operation's own statements, so `vouch -> _vouchAs` credited nothing and the
+  composition saw no claim. `SynthesizedTarget.inlined_steps` splices internal
+  callees (bounded depth, parameter substitution) and `inflow_claims` reads the
+  spliced list, with a credit counted only when it is denominated in the
+  transferred asset (the transfer amount or one of its additive terms; a
+  division is a share conversion and never qualifies). **The closure
+  re-inference resolves inheritance**: the narrowed closure keeps the *code* it
+  needs, not the base that declares the functions, so re-inferring on the raw
+  surfaces lost every inherited operation. Measured on the Ethos target: a
+  22-contract closure models 30 `EthosVouchV2` operations, derives
+  `EthosVouchV2:solvency:_activeBalance-EthosWhuffie`, certifies depth 2
+  exhaustively CLEAN in 96 s, and truncates at depth 3 over 200,000 sequences
+  with no witness (a bounded negative, not a proof). Acceptance bar:
+  `tests/test_namespaced_storage.py`.
+
+- **A claim is an amount, and a hint must be a whole word.** `_claim_mappings`
+  matched `TOKEN_CLAIM_HINTS` as *substrings* over the reset keys, so
+  `mapping(address => bool) pricingAllowed` read as an asset claim ("owed"
+  inside "allowed") and any `mapping(address => bool) isLocked` matched
+  `locked`. A contract that pays its tokens to whoever asks then looked like one
+  keeping accounts, and the `outflow` invariant -- the rule that catches a gift
+  -- was never derived: a false negative in the one place it must not happen.
+  The shape now comes from the declarations (`claim_ledger_names` in
+  `ingest/protocol.py`): a `bool`-valued mapping is a flag, never a ledger; a
+  hint must match a whole name segment (`totalOwed` yes, `pricingAllowed` no,
+  `allowance` no); and a mapping whose *struct* carries an amount
+  (`mapping(uint256 => MarketState)` with `poolBacking`) is a **struct ledger**
+  -- it suppresses `outflow` (the pool owes its sellers) but is never fed to the
+  solvency sum, whose values are records and not numbers, because a sum over an
+  unreadable mapping is the vacuous invariant this repository refuses. Measured
+  on Ethos: `EthosMarket` reads `markets` as its ledger and derives no
+  `outflow`, while `EthosVouchV2` keeps `solvency:_activeBalance-EthosWhuffie`
+  and gains no `vouches` sum. Acceptance bar:
+  `tests/test_claim_ledger_shape.py`.
+
 ## Capability depth: proven, not modelled (W0–W10)
 
 Each of these closes a "modelled → proven" gap and reports the limit it does not
@@ -2087,7 +2450,7 @@ close. Register: `docs/ROAD_TO_9.md`.
 ## Research-depth additions (keep these wired, not decorative)
 
 - **Manipulation ideation** (`blackheart/manipulation/`, `blackheart manipulation`) — the
-  "how can this be made to release value" layer. A 39-primitive catalog across
+  "how can this be made to release value" layer. A 41-primitive catalog across
   fund-release / accounting / authorization / market / state-machine families, each
   with a mechanism, impact, outcome, levers, preconditions, distinctive signals, a
   probe, the evidence to capture, the honest limit and references. The matcher
@@ -2287,6 +2650,37 @@ close. Register: `docs/ROAD_TO_9.md`.
   leads (missing `@nonreentrant`, raw call, unguarded privileged write, payable
   without a guard, ownerless init). `detect_language` reports a mixed tree as
   `unknown`, never a guess. Acceptance bar: `tests/test_ingest_vyper.py`.
+- **A Vyper `immutable` is a deployment value, and the front end used to read it
+  as zero.** `vyper_to_surface` kept only the state variable's *name*, so the
+  declaration's type and its `immutable` marker were thrown away: `N_COINS = 0`
+  made `assert N_COINS > 0` false for every actor, so the function behind it was
+  unreachable -- a clean verdict over a path that never ran. `ContractSurface`
+  now carries `state_types` (unwrapped from `public(...)`/`immutable(...)`) and
+  `immutables`, and `synthesize` applies the rule by type: a quantity or a word
+  is a declared input (`__deploy__<slot>`), a pointer or an authority slot stays
+  the unseeded third party (zero means "somebody else", and a guessed value must
+  not hand the actor a privilege), and an array or string is a **named gap**
+  (an empty array silently skips the loop the deployment would run). Fixture
+  `tests/fixtures/vyper_immutable`; acceptance bar `tests/test_vyper_immutable.py`
+  (the counterfactual without the input is not reached at all).
+- **Three Vyper lowering defects, found by profiling a live Curve tree.** The
+  model-gap profile went from 144 unmodelled statements across 6 constructs (112
+  of them unclassified `other`) to 77 across 12 named constructs with none
+  unclassified. `range(a, bound=N)` kept its keyword, so the header read
+  `i < bound=8` and every bounded pool loop became a phantom gap (64 of them);
+  `bound` is the compiler's *upper bound* on the iteration count, so it is now
+  the loop's high bound -- an over-approximation in the direction that cannot
+  hide a bug. Vyper's built-in constants (`ZERO_ADDRESS`, `EMPTY_BYTES32`,
+  `MAX_UINT256`, `MAX_INT128`, ...) are values, not names, and left unresolved
+  they made `require(x != ZERO_ADDRESS)` unreadable. Module constants resolve in
+  **dependency order** with `**` and integer `/` (`MAX_ALL_COINS = MAX_COINS + 1`,
+  `FEE_DENOMINATOR = 10 ** 10`), and a constant named like a struct field is no
+  longer rewritten into `pool.100`. The classifier names `raw-call`,
+  `membership-guard`, `value-array-local`, `value-array-write`,
+  `loop-bound-keyword`, `bytes-literal`, `type-expression` and
+  `unknown-identifier`, and `other` must be **empty** on a real tree: a shape
+  that recurs gets a rule, and every blind class must be a modelled objective
+  category. See `docs/MODEL_GAPS.md`.
 - **Declared parameter domains are honoured, not collapsed**
   (`discovery/search.py::_param_values`, `statespace/adaptive.py::_boundary_values`).
   Reducing a domain to `{min, max, 1, 2}` stepped over numeric windows the author
@@ -2539,6 +2933,30 @@ Acceptance bars: `tests/test_abstract.py`, `tests/test_mathref_prove.py`,
 `tests/test_state_proofs.py`, `tests/test_adversary_theorem.py`,
 `tests/test_repro_artifact.py`, `tests/test_incentives.py`.
 
+## The same quantity kept twice is an attack surface
+
+`blackheart/invariants/accounting_targets.py`, `blackheart differential --target
+ledger-desync`. A pool total and a per-account ledger diverge when an aggregate
+update clamps (`x > y ? x - y : 0`), skips, or is swallowed (try/catch, an error
+code, a partial `commit()`) instead of reverting, and a rate derived from the
+total then explodes: 100 tsTON became ~2.2M of collateral and ~$1.21M was
+borrowed out of EVAA's Main Pool in December 2026 with no admin key and every
+oracle honest. The guarded twin restores atomic ledger updates, a health check
+on withdrawal and a rate ceiling. The pair is `ledger-desync` /
+`ledger-desync-guarded`, registered and in `DIFFERENTIAL_PAIRS`, mapped to
+`accounting-manipulation` (`coverage.KIND_NOTE["ledger-desync"]`), named by the
+`evaa-2026-ledger-desync` catalogue entry and by two source rules
+(`sol-silent-aggregate-update`, `sol-uncapped-utilisation-rate`), carried by
+`doctrine.LEDGER_DESYNC_DOCTRINE`/`LEDGER_DESYNC_QUESTIONS` (rendered in the
+<<<<<<< ours
+doctrine, the document and every role prompt) and by `skills/ledger-desync/`;
+doc: `docs/LEDGER_DESYNC.md`.
+=======
+doctrine, the document and every role prompt) and by `skills/ledger-desync/`.
+>>>>>>> theirs
+`differential --target NAME` runs one pair, so a catalogue entry's replay hint is
+a runnable command. Acceptance bar: `tests/test_ledger_desync.py`.
+
 ## The financial model is part of the attack surface
 
 A contract can do exactly what its author specified and still hand an ordinary
@@ -2747,6 +3165,28 @@ the class ledger and the stateful search -- and adds no search engine.
   certificate is about the model pair, never the target.
 - **`lessons scaffold`** writes the failing-first test for a backlog entry, and
   `backlog --scaffolded DIR` skips what already has one.
+- **`lessons incidents`** is the class ledger measured against reality: it reads
+  DeFiLlama's keyless `/hacks` JSON (~1.4k dated records with a `technique`) and
+  gives **every** technique one of four dispositions -- `MODELLED`,
+  `VOCABULARY_GAP` (contract-shaped, words missing: a signal-table fix, not a
+  model), `NOT_A_CONTRACT_MODEL` (a stolen key, a phishing page, a hijacked DNS,
+  a supply-chain or compiler compromise: declared and counted, never silently
+  dropped) and `UNCLASSIFIED` (**exit 2**: the engine cannot say whether it lacks
+  the words or the class is out of scope). The class comes from the technique and
+  the incident's own description through the tactic vocabulary, and the off-chain
+  list is consulted first -- "key leaked via infrastructure" contains "leak" and
+  would otherwise be filed as source disclosure. Measured live (2026-12-21):
+  1,434 incidents, 79 techniques, 982 on 52 modelled techniques, 366 on 27
+  declared out-of-scope classes, **0 unclassified**. It adds no engine and probes
+  no target: an incident is a lead about the taxonomy, never a finding. Two
+  results: the vocabulary now names share accounting, swap logic, arithmetic
+  error, approval abuse, forged proof, malicious proposal, donation attacks,
+  deposit logic, risk parameters and caller impersonation; and the largest
+  in-scope shape (`Missing Input Validation` / `Risk Parameter Abuse`) became the
+  executable pair `param-unvalidated` -- a risk parameter accepted with no bound,
+  consumed by an operation that assumes it, breaking
+  `debt-covered-by-collateral` on the vulnerable twin and holding on the guarded
+  one. Acceptance bar: `tests/test_incident_classes.py`; see `docs/LESSONS.md`.
 - **`lessons backlog`** turns a learned mechanism with no model into an
   implementation task (file, `Target` shape, guarded twin, registry line,
   coverage mapping, acceptance bar). A learned *name* with no mechanism is not a
@@ -2936,7 +3376,56 @@ guarded `mint` beside an unguarded `transfer` is not noise. It also closes the
 nested-argument guard gap: `_authorizeUpgrade(address(impl));` now resolves its
 guard in `model_coverage._slot_from_body`. Acceptance bars:
 `tests/test_guard_asymmetry.py`, `tests/test_uups_guard_coverage.py`; see
-`docs/SIBLINGS.md`.
+`docs/SIBLINGS.md`. Three guard forms are load-bearing because missing one made
+the command report **no asymmetry** on code that had one: an **inherited**
+modifier (`onlyRole`/`onlyOwner` live in an OpenZeppelin base, so `scan_tree`
+resolves the contract's inheritance against its tree *and* its resolved
+dependencies before judging a guard, lazily), a **negated comparison that
+reverts** (`if (msg.sender != pendingOwner) revert` is a guard; without a revert
+it is a branch), and a **one-shot initialiser** (`initializer` writes the same
+config slots a setter does, once -- calling it unguarded produced 22 false leads
+on one tree). Measured on `trust-ethos/ethos-smart-contracts` (77 files, OZ 5.4
+via Soldeer): 3 false leads and a silent miss before, 0 leads on the audited tree
+and 1 on a planted missing-`onlyRole` sibling after.
+The lead has a **certified** form: `synthesize` derives `authorization:<slot>` for
+a **configuration** — a non-authority scalar every writer *sets* (a plain
+assignment whose value does not read the slot, is not computed by a call and does
+not come from a local bound to one) with at least one access-control writer
+(`owner`/`role`/`membership`/`signature`). `setFee` behind `onlyOwner` beside an
+unguarded `setFeeUnsafe` is `CERTIFIED` in one step on
+`tests/fixtures/privileged_config`, the guarded twin holds, and a per-actor ledger
+or a counter (`+=`) derives nothing. Measured on `trust-ethos/ethos-smart-contracts`
+(OZ 5.4): `authorization:contractAddressManager`, `authorization:pendingOwner`,
+`authorization:configuredMaximum/MinimumVouchAmount` derive and **hold**;
+`rewardPerTokenStored` (an accumulator) is not derived. A contract reached through
+a proxy is deployed **already initialised**: a readable `initializer` flag is
+seeded (`require(!_initialised)`), and an unreadable one (OZ keeps it behind
+assembly in namespaced storage) is assumed consumed and named in the report —
+otherwise every upgradeable contract would report an unguarded initialiser.
+Acceptance bar: `tests/test_privileged_config.py`.
+
+**A role guard written as a helper is the caller's guard.** OpenZeppelin 5
+writes `onlyRole` as `_checkRole(role); _;`, and `_checkRole` is *overloaded*
+(`(bytes32)` forwards to `(bytes32, address)`, which is `if (!hasRole(role,
+account)) revert`). Three gaps stacked, and each alone kept the operation out of
+the model: the inherited-overload disambiguation rewrote call sites in *function*
+bodies only, never in a **modifier body** -- where `_checkRole` actually lives --
+so the call named nothing and the operation was refused as
+`unresolved-internal-call`; and once it resolved, the guard lived in a helper, so
+the caller's own guard list stayed empty, `grantRole` read as **unguarded** and no
+`role-authorization` invariant was derived for the table it protects.
+`_guard_only_helpers` / `_inline_guard_only_calls` state a guard-only helper's
+abort at the call site as `require(...)` (a guard-only body is a text property:
+no assignment, creation, event, loop or external call), and
+`_role_authorization_spec` now reads a **conditional revert** as a guard and
+follows a **getter** (`hasRole(role, who)` returning `_roles[role][who]`), which
+is how OZ 5 spells the check. Measured on the live Ethos `ReverseAuction` tree:
+`AccessControlUpgradeable` 7/9 -> 9/9 modelled (4 gaps -> 0), `AccessControl`
+3/9 -> 9/9 (14 -> 2), `ReverseAuction` 10/22 -> 13/22 (34 gaps -> 27); the
+remaining gaps are array-of-struct parameters, a different construct. The pair is
+`grantRole` behind `onlyRole(ADMIN_ROLE)` beside an unguarded `grantRoleUnsafe`:
+the vulnerable twin breaks `role-authorization:_roles` in one step and the
+guarded twin holds. Acceptance bar: `tests/test_role_guard.py`.
 
 ## The pipeline carries the scanner leads (`pipeline --source`)
 

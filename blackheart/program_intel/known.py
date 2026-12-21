@@ -29,10 +29,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -67,7 +68,9 @@ was we were what when where which while who will with would you your
 """.split())
 
 _TOKEN = re.compile(r"[a-z0-9][a-z0-9+#._-]*")
-_BULLET = re.compile(r"^\s*(?:[-*+\u2022\u00b7]|\d+[.)])\s+(.*\S)\s*$")
+_BULLET = re.compile(
+    r"^\s*(?:[-*+\u2022\u00b7\u2013\u2014]|\d+[.)])\s*(.*\S)\s*$"
+)
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*\S)\s*$")
 
 #: Heading cues that open a section whose lines are known issues / exclusions.
@@ -81,7 +84,100 @@ _KNOWN_CUES = (
     "non-issues", "non issues", "out of scope", "out-of-scope", "excluded",
     "exclusions", "audit findings", "disclosed reports", "known limitations",
     "known limitation",
+    # A program that publishes its register of accepted findings calls it a
+    # "known risks" page. Without these the register itself was never opened and
+    # every entry on it read as novel work.
+    "known risk", "known risks", "known-risk", "known risks and",
 )
+
+#: Heading words that name a *process* rather than a list of issues. "Duplicate
+#: reports" is how a program splits a reward, and "What formal verification
+#: covers" lists proofs; neither is a known issue, and treating them as one put a
+#: reward formula and a theorem list into the exclusion corpus.
+_PROCESS_WORDS = (
+    "report", "submission", "reward", "payment", "compensation", "eligibility",
+    "fee", "process", "how we", "safe harbor", "formal verification",
+)
+#: Words that mark a heading as a history of issues even when it also names a
+#: process ("Previously reported", "Known risks", "Already disclosed").
+_HISTORY_WORDS = ("known", "previously", "prior", "past", "already", "disclosed")
+
+#: A documented-issue register numbers its entries (``V4-18``, ``SA-21``,
+#: ``TOB-7``, ``ND-SQD1-M1``). Every segment after the first must end in a digit,
+#: which keeps a version string, a date and a word that merely contains a hyphen
+#: out.
+_ENTRY_ID = r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[A-Z0-9-]*\d"
+#: An id and its title are often glued by the HTML->text reduction
+#: (``V4-18Spending-limit members...``), so an entry starts at the id boundary
+#: rather than at whitespace. The glued form needs two characters of prefix: one
+#: is ambiguous with the last letter of the word before it (``consensus`` +
+#: ``SA-01`` reads as ``...s`` + ``A-01``).
+_ENTRY_GLUED = re.compile(
+    r"[A-Z][A-Z0-9]{1,7}(?:-[A-Z0-9]+)*-[A-Z0-9-]*\d(?=[A-Z])"
+)
+_ENTRY_HEAD = re.compile(rf"^({_ENTRY_ID})(?=[A-Z]|\s|$|[,;])")
+#: An audit register prints the vendor before the id (``Certora H-01``), or an
+#: id with no hyphen at all (``Neodyme MPL2``).
+_ENTRY_TAIL = re.compile(rf"^\S+\s+(?P<id>{_ENTRY_ID}|[A-Z]{{2,4}}\d+)$")
+#: Where one inline cell ends and the next begins.
+_CELL_BOUNDARY = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[.!?])(?=[A-Z])")
+#: A page that lists its known risks as quoted titles glues them into one
+#: paragraph ("...the threshold change"V4-09 / SA-10 ->"The config authority...").
+_QUOTED_ITEM = re.compile(
+    r"(?<=[\u201d\u2019\"'])(?=[\u201c\u2018\"'])|(?<=\u2192)(?=[\u201c\u2018\"'])"
+)
+
+
+def _split_entries(body: str) -> list[str]:
+    """Split a run-on register line at each entry id.
+
+    The id is glued to the end of the previous entry's text and to the start of
+    its own title, so the boundary is found on the id itself. A match moves left
+    over an uppercase run while the longer id is still valid, or ``TOB-7`` is
+    read as ``OB-7``.
+    """
+    starts: list[int] = []
+    for match in _ENTRY_GLUED.finditer(body):
+        start = match.start()
+        while (start > 0 and body[start - 1].isupper()
+               and _ENTRY_GLUED.match(body, start - 1)):
+            start -= 1
+        if not starts or start > starts[-1]:
+            starts.append(start)
+    if not starts:
+        return [body]
+    bounds = starts + [len(body)]
+    return [part for part in
+            (body[a:b] for a, b in zip([0] + starts, bounds)) if part.strip()]
+
+
+#: The severity / status / category cells printed beside an entry. They say what
+#: state an entry is in, not what it is about, so a line that is *only* one of
+#: them is not part of the entry's wording.
+_ENTRY_METADATA = frozenset({
+    "critical", "high", "medium", "low", "info", "informational", "medium/high",
+    "not rated", "not a defect", "recommendation", "undetermined", "open",
+    "accepted", "by design", "fixed", "partly fixed", "open / partly fixed",
+    "misconfiguration", "documented behavior", "documented behaviour",
+    "requires member consensus", "social engineering", "finding", "severity", "fix",
+})
+
+
+def _opens_known_section(title: str) -> bool:
+    """Whether a heading opens a list of documented issues.
+
+    A cue alone is not enough: a heading that also names a process is only a list
+    when it names the history too ("Previously reported" yes, "Duplicate reports"
+    no).
+    """
+    if not any(cue in title for cue in _KNOWN_CUES):
+        return False
+    if any(word in title for word in _PROCESS_WORDS) and not any(
+        word in title for word in _HISTORY_WORDS
+    ):
+        return False
+    return True
+
 
 #: A short class lexicon, used only to tag an issue so a candidate's class can
 #: boost an otherwise borderline match. It never creates an issue by itself.
@@ -122,7 +218,9 @@ _NARROW_CLASSES = frozenset({
 _STATUS_PHRASES = re.compile(
     r"\b(fixed|resolved|patched|closed|remediated|acknowledged|by design|"
     r"won't fix|wont fix|accepted|known limitation|reported(?: in| on)? \d{4}|"
-    r"in v?\d+(?:\.\d+)*)\b",
+    r"in v?\d+(?:\.\d+)*|misconfiguration|documented behaviou?r|"
+    r"requires member consensus|social engineering|not a defect|not rated|"
+    r"recommendation|undetermined|partly fixed|medium/high)\b",
     re.IGNORECASE,
 )
 
@@ -146,13 +244,28 @@ def tokens(text: str) -> tuple[str, ...]:
 @lru_cache(maxsize=4096)
 def _tokens_cached(text: str) -> tuple[str, ...]:
     out: list[str] = []
-    for raw in _TOKEN.findall(text.lower()):
+
+    def normalise(raw: str) -> str:
         word = raw.strip("._-")
         if not word or word in _STOPWORDS:
-            continue
+            return ""
         if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
             word = word[:-1]
-        out.append(word)
+        return word
+
+    for raw in _TOKEN.findall(text.lower()):
+        # "spending-limit" and "spending limit" are one term: a program writes
+        # it both ways on one page. The parts replace the compound, because
+        # keeping both leaves a needle term no spaced candidate can match.
+        # De-duplication is per token, so a word the text repeats stays
+        # repeated -- the contiguous run is what tells a restatement apart.
+        parts = [p for p in re.split(r"[._-]+", raw) if len(p) > 1]
+        seen: list[str] = []
+        for candidate in (parts or [raw]):
+            word = normalise(candidate)
+            if word and word not in seen:
+                seen.append(word)
+        out.extend(seen)
     return tuple(out)
 
 
@@ -165,26 +278,44 @@ def phrase_in(needle: Iterable[str], hay: Iterable[str]) -> bool:
     return any(h[i:i + len(n)] == n for i in range(len(h) - len(n) + 1))
 
 
-def _lcs(a: tuple[str, ...], b: tuple[str, ...]) -> int:
-    """Length of the longest common *contiguous* run of tokens."""
+def _lcs_run(a: tuple[str, ...], b: tuple[str, ...]) -> tuple[str, ...]:
+    """The longest common *contiguous* run of tokens, as the run itself."""
     if not a or not b:
-        return 0
-    best = 0
+        return ()
+    best_end, best_len = 0, 0
     previous = [0] * (len(b) + 1)
     for token in a:
         current = [0] * (len(b) + 1)
         for j, other in enumerate(b, 1):
             if token == other:
                 current[j] = previous[j - 1] + 1
-                if current[j] > best:
-                    best = current[j]
+                if current[j] > best_len:
+                    best_end, best_len = j, current[j]
         previous = current
-    return best
+    if not best_len:
+        return ()
+    return tuple(b[best_end - best_len:best_end])
+
+
+#: Separates a register entry's headline from the explanation beside it.
+_HEADLINE_SEP = " \u2014 "
+
+
+#: A register id in the text. Case-sensitive, so ``Token-2022`` (a token
+#: standard) is not an id and stays a term; an id is matched by citation
+#: instead, and left in the tokens it would dominate every score (``V4-18``
+#: appears in one entry and nowhere in any candidate).
+_ID_TOKEN = re.compile(rf"(?<![A-Za-z0-9])(?:{_ENTRY_ID})(?![A-Za-z0-9])")
 
 
 @lru_cache(maxsize=4096)
 def _match_tokens(text: str) -> tuple[str, ...]:
-    stripped = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", text)
+    # An issue is identified by its headline. The explanation printed beside a
+    # register entry is context: a candidate that restates the title exactly was
+    # scoring 0.42 because it did not also restate the explanation.
+    text = text.split(_HEADLINE_SEP, 1)[0]
+    stripped = _ID_TOKEN.sub(" ", text)
+    stripped = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", stripped)
     stripped = _STATUS_PHRASES.sub(" ", stripped)
     return tokens(stripped)
 
@@ -387,6 +518,12 @@ def extract_known_issues(
     Conservative by construction: a line is only taken while a heading that
     announces known/already-reported/excluded material is open. A bullet under
     "In scope" is never a known issue, however much it looks like one.
+
+    Two shapes are read. A *list* is bullets or paragraphs under the heading, and
+    every line is an issue. A *register* numbers its entries (``V4-18``,
+    ``SA-21``, ``TOB-7``); in a register only the entries are issues, because the
+    prose around them describes the register ("Spend authority granted outside
+    the proposal process") and would otherwise be excluded as if it were one.
     """
     issues: list[KnownIssue] = []
     seen: set[str] = set()
@@ -397,6 +534,13 @@ def extract_known_issues(
     # the previous heading's level instead closed the section at its second
     # subsection, so every known issue after the first was silently dropped.
     section_level = 0
+
+    # Lines read since the section opened, each tagged with whether it belongs to
+    # a numbered entry. Held until the section closes so a section that turns out
+    # to be a register can drop the lines that are not entries.
+    pending: list[tuple[str, str]] = []
+    entry_ref = ""
+    entry_parts: list[str] = []
 
     def add(raw: str, section: str) -> None:
         line = " ".join(raw.split())
@@ -416,19 +560,59 @@ def extract_known_issues(
         seen.add(issue.key)
         issues.append(issue)
 
+    def flush_entry() -> None:
+        nonlocal entry_ref, entry_parts
+        if entry_ref:
+            body = " ".join(part for part in entry_parts if part).strip()
+            # A register's cells are inline elements, so the reduction glues the
+            # title to its description and the description to the status cells
+            # ("membersA spending", "limits.Not a defect"). The first boundary is
+            # the title/explanation split; every boundary is restored so the
+            # tokens are words and not "membersa" or "limits.not".
+            boundary = _CELL_BOUNDARY.search(body)
+            headline = body[: boundary.start()] if boundary else body
+            rest = _CELL_BOUNDARY.sub(" ", body[boundary.start():]) if boundary else ""
+            text = f"{entry_ref}: {headline}".strip() if headline else entry_ref
+            if rest.strip():
+                text += f"{_HEADLINE_SEP}{rest.strip()}"
+            pending.append((text, "entry"))
+        entry_ref, entry_parts = "", []
+
+    def flush_section() -> None:
+        nonlocal pending
+        if not pending:
+            return
+        # A section is a register, a bullet list or a set of paragraphs -- not a
+        # mixture. Once it numbers its entries, prose around them describes the
+        # register; once it lists bullets, a paragraph is commentary. Keeping the
+        # stronger shape is what stops "Spend authority granted outside the
+        # proposal process" from being excluded as if it were a known issue.
+        for kind in ("entry", "bullet", "para"):
+            if any(line_kind == kind for _, line_kind in pending):
+                for line, line_kind in pending:
+                    if line_kind == kind:
+                        add(line, section_name)
+                break
+        pending = []
+
     for raw in text.splitlines():
         heading = _HEADING.match(raw)
         if heading:
             level = len(heading.group(1))
             title = heading.group(2).strip().lower()
-            if section_open and level <= section_level:
+            flush_entry()
+            opening = _opens_known_section(title)
+            if section_open and (level <= section_level or opening):
+                flush_section()
                 section_open = False
                 section_name = ""
-            if any(cue in title for cue in _KNOWN_CUES):
+            if opening:
                 section_open = True
                 section_name = "known" if kind == "policy" else kind
                 section_level = level
-                inline = re.sub(r"^(known issues?|known bugs?)\s*[:\-]\s*", "", title)
+                inline = re.sub(
+                    r"^(known issues?|known bugs?|known risks?)\s*[:\-]\s*", "", title
+                )
                 if inline and inline != title:
                     for part in re.split(r"[;]", inline):
                         add(part, section_name)
@@ -439,12 +623,17 @@ def extract_known_issues(
         if not stripped:
             continue
 
-        # A plain-text heading, e.g. "Known issues:" on its own line. A bullet is
-        # never a heading, however short it is.
+        # A plain-text heading, e.g. "Known issues:" on its own line. It must
+        # *begin* with the cue: a table cell that happens to contain the word
+        # ("...de-duplicated first.") is not a heading, and treating it as one
+        # opened a section in the middle of a table.
         bullet_match = _BULLET.match(raw)
         plain = stripped.rstrip(":").strip().lower()
-        if (not bullet_match and len(plain.split()) <= 6
-                and any(cue == plain or cue in plain for cue in _KNOWN_CUES)):
+        if (not bullet_match and stripped.endswith(":")
+                and len(plain.split()) <= 6
+                and any(plain.startswith(cue) for cue in _KNOWN_CUES)):
+            flush_entry()
+            flush_section()
             section_open = True
             section_name = "known" if kind == "policy" else kind
             # A plain line carries no level: any structured heading ends it.
@@ -454,13 +643,47 @@ def extract_known_issues(
         if not section_open:
             continue
 
+        # A lead-in introduces the list that follows ("... are risks to
+        # understand and manage:"), and a cross-reference points at another page
+        # ("See known risks ->"). Neither is an issue, and both were being
+        # excluded as if they were. The cross-reference test is narrow on
+        # purpose: a quoted register item ends in an arrow too.
+        if not bullet_match and stripped.endswith(":"):
+            continue
+        if (not bullet_match and stripped.endswith("\u2192")
+                and len(stripped.split()) <= 8
+                and stripped.lower().startswith(("see ", "view ", "read ", "more "))):
+            continue
         body = bullet_match.group(1) if bullet_match else stripped
         # Sub-headings inside the section ("Out of scope:") close it again.
         if not bullet_match and len(body.split()) <= 4 and body.endswith(":"):
+            flush_entry()
+            flush_section()
             section_open = False
             continue
-        add(body, section_name)
 
+        for chunk in _split_entries(body):
+            head = _ENTRY_HEAD.match(chunk)
+            tail = None if head else _ENTRY_TAIL.match(chunk)
+            match = head or tail
+            if match is not None:
+                flush_entry()
+                entry_ref = match.group(1) if head else match.group("id")
+                rest = chunk[match.end():].strip() if head else ""
+                if rest:
+                    entry_parts.append(rest)
+                continue
+            if entry_ref:
+                if chunk.lower().strip(" .:") in _ENTRY_METADATA:
+                    continue
+                entry_parts.append(chunk)
+                continue
+            for part in _QUOTED_ITEM.split(chunk):
+                if part.strip():
+                    pending.append((part, "bullet" if bullet_match else "para"))
+
+    flush_entry()
+    flush_section()
     return issues
 
 
@@ -474,6 +697,17 @@ class KnownIssueCorpus:
     built_at: str = ""
     version: int = 1
 
+    @cached_property
+    def _idf(self) -> dict[str, float]:
+        """How distinctive each term is across the corpus."""
+        total = len(self.issues)
+        frequency: dict[str, int] = {}
+        for issue in self.issues:
+            for token in set(issue.match_tokens):
+                frequency[token] = frequency.get(token, 0) + 1
+        return {token: math.log(1.0 + total / (1.0 + count))
+                for token, count in frequency.items()}
+
     # -- construction ---------------------------------------------------- #
 
     def add_issue(self, issue: KnownIssue) -> bool:
@@ -483,6 +717,7 @@ class KnownIssueCorpus:
         if any(existing.key == issue.key for existing in self.issues):
             return False
         self.issues.append(issue)
+        self.__dict__.pop("_idf", None)
         return True
 
     def add_text(
@@ -642,21 +877,30 @@ class KnownIssueCorpus:
         if phrase_in(needle, hay):
             score = 1.0
         else:
-            # How much of the documented issue the candidate restates. The
-            # longest common *run* catches a reworded tail; the shared-term
-            # count catches reordering. No Jaccard term: a candidate is
-            # normally longer than the issue, and penalising its extra words
-            # would hide exactly the match we are looking for.
-            shared = max(float(_lcs(needle, hay)), 0.8 * len(nset & hset))
-            score = shared / len(needle)
+            # How much of the documented issue the candidate restates, weighted
+            # by how distinctive each term is: an unweighted count put a novel
+            # candidate at 0.50 on "proposal", "execution" and "vault" alone,
+            # which is the one band a human has to read. The common *run* is the
+            # primary signal (a restatement keeps the order); the shared mass is
+            # a weaker fallback for a reordered one. No Jaccard term: a candidate
+            # is normally longer than the issue, and penalising its extra words
+            # would hide the match we are looking for.
+            idf = self._idf
+            mass = sum(idf.get(token, 0.0) for token in nset) or 1.0
+            shared = sum(idf.get(token, 0.0) for token in nset & hset)
+            run = sum(idf.get(token, 0.0) for token in _lcs_run(needle, hay))
+            score = max(run, 0.8 * shared) / mass
         candidate_class = _classify(f"{category} {issue_category_hint(hay)}")
         if category and issue.category and _classify(category) == issue.category:
             candidate_class = issue.category
-        if issue.category and candidate_class == issue.category:
-            if issue.category in _NARROW_CLASSES:
-                score = max(score, 0.80)
-            else:
-                score = max(score, 0.50)
+        if (issue.category and candidate_class == issue.category
+                and issue.category in _NARROW_CLASSES):
+            # A narrow class is excluded wherever it appears ("a program that
+            # excludes self-XSS excludes it on every page"). A broad class is
+            # not: "missing rate limits on the login endpoint" does not exclude
+            # them on the signup endpoint, and a class floor alone put a novel
+            # reentrancy candidate in the review band on "proposal" and "vault".
+            score = max(score, 0.80)
         if asset and asset.lower() in issue.text.lower():
             score = min(1.0, score + 0.10)
         return score
