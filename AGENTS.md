@@ -1286,7 +1286,8 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   branch enumeration remains the certifier's bounded job. Acceptance bar:
   `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
 - **Every bug class is counted, and a gap is never silent** (`blackheart/taxonomy/`,
-  `blackheart taxonomy`). 142 attack classes across nine sections, each `MODELLED`
+  `blackheart taxonomy`). 144 attack classes across nine sections (98 modelled,
+  20 lead, 26 named gaps), each `MODELLED`
   (an executable vulnerable/guarded pair), `LEAD` (a triaged scanner rule) or
   `NAMED_GAP` (a reason and the next action that would open it). `validate()` runs
   at import and from `--check`: a `MODELLED` row must name a registered model, a

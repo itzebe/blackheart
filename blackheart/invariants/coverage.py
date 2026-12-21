@@ -108,6 +108,23 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
 # A representative note per kind: what the model actually demonstrates. This keeps
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
+    "wrap": "an unwrap that pays native without burning the wrapped token, so the "
+            "wrapped supply is no longer backed by the native it claims",
+    "merkle": "a claim that pays without recording the claimant, so one proof is "
+              "redeemed twice",
+    "session-key": "a delegated spender that never enforces its cap or expiry",
+    "l2": "a withdrawal released before the message is finalised, with no proof "
+          "that the originating chain settled it",
+    "cast": "a narrowing conversion compared against a limit while the full-width "
+            "value is paid, so a wrapped amount passes the check",
+    "lst": "a redemption paid at the staker's entry rate after a loss, so the first "
+           "to leave takes more than the backing holds",
+    "v4-lock": "a singleton lock released while a caller's delta is still "
+               "outstanding, so taken tokens are never settled",
+    "v4-pool": "pool state keyed by the currency instead of the pool id, so one "
+               "pool's operation debits another pool's backing",
+    "ai-oracle": "a consumer that adopts any answer an off-chain model returns, "
+                 "with no sanity band on the value it acts on",
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic; "
                "a fee multiplication that wraps; a deposit above the cap; a redeem that "
                "pays less than previewRedeem; a zero-asset deposit that mints a share; "
