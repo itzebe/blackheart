@@ -13216,6 +13216,24 @@ def cmd_lessons(args: argparse.Namespace) -> int:
             return 2
         return 0
 
+    if sub == "incidents":
+        from .lessons.incident_classes import HACKS_URL, read_ledger, render as render_incidents
+        rep = read_ledger(getattr(args, "url", "") or HACKS_URL,
+                          cache_dir=cache_dir,
+                          offline=getattr(args, "offline", False))
+        if args.json:
+            print(json.dumps(rep.to_dict(), indent=2, sort_keys=True))
+        else:
+            print(render_incidents(rep))
+        if rep.unavailable:
+            print(f"SOURCE_UNAVAILABLE: {rep.source}: {rep.unavailable}", file=sys.stderr)
+            return 2
+        if rep.unclassified:
+            print("UNCLASSIFIED: the engine cannot place "
+                  f"{len(rep.unclassified)} technique(s)", file=sys.stderr)
+            return 2
+        return 0
+
     if sub == "scaffold":
         result = scaffold(corpus, args.tactic, out=args.out, force=args.force)
         print(json.dumps(result.to_dict(), indent=2, sort_keys=True)
@@ -15274,6 +15292,16 @@ def build_parser() -> argparse.ArgumentParser:
     les_daily.add_argument("--limit", type=int, default=None,
                            help="cap on entries read from a listing feed")
     les_daily.add_argument("--json", action="store_true", help="render the report as JSON")
+
+    les_inc = lessub.add_parser(
+        "incidents",
+        help="dispose of every technique a live incident feed names: modelled, "
+             "vocabulary gap, or declared out of scope")
+    les_inc.add_argument("--url", default="",
+                         help="the incident JSON feed (default: DeFiLlama /hacks)")
+    les_inc.add_argument("--offline", action="store_true",
+                         help="read the cache only; a cache miss is SOURCE_UNAVAILABLE")
+    les_inc.add_argument("--json", action="store_true", help="render the ledger as JSON")
 
     les_digest = lessub.add_parser(
         "digest", help="inventory a tree: languages, sinks, gates, chain primitives")
