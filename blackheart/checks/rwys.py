@@ -20,7 +20,7 @@ from __future__ import annotations
 import base64
 import binascii
 
-from . import BLOCKED, INCOMPLETE, LEAD, NO_LEADS, CheckResult, Lead, result
+from . import BLOCKED, LEAD, NO_LEADS, CheckResult, Lead, result
 
 #: Selectors whose effect is a standing grant, so an intent that does not name
 #: them is worth a lead even when the calldata matches.
