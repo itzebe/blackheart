@@ -40,6 +40,7 @@ from .synthesize import (
     _stale_rate_spec,
     _share_issuance_spec,
     _vault_accounting_spec,
+    _unique_binding_spec,
     _state_shape,
     _version_wraps,
     _wrap_from_pragma,
@@ -528,6 +529,10 @@ def synthesize_ast_units(
         tuple(models), scalars)
     if accounting_spec is not None:
         invariants.append(accounting_spec)
+    binding_spec, binding_note = _unique_binding_spec(
+        tuple(models), resolved.state_types)
+    if binding_spec is not None:
+        invariants.append(binding_spec)
     seeded, unseeded = _seed_declared_state(resolved, scalars)
     has_unchecked = any(e.wrapping for m in models for e in m.effects)
     if ((wrap or has_unchecked)
@@ -559,6 +564,8 @@ def synthesize_ast_units(
         notes.append(issuance_note)
     if accounting_note:
         notes.append(accounting_note)
+    if binding_note:
+        notes.append(binding_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")

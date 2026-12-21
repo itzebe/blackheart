@@ -10152,6 +10152,89 @@ def _debt_conservation_spec(models: tuple["OpModel", ...],
                   "the total is the sum of the accounts")
 
 
+#: A forward binding ``mapping(address => K)`` and its reverse
+#: ``mapping(K => address)``, where ``K`` is an identity-like key. A numeric
+#: value is deliberately excluded: ``mapping(address => uint256) balanceOf``
+#: beside ``mapping(uint256 => address) ownerOf`` is an ERC-721 balance and an
+#: owner, not a binding and its reverse, and pairing them would assert nonsense.
+_BINDING_FORWARD_RE = re.compile(
+    r"^mapping\s*\(\s*address(?:\s+payable)?\s*=>\s*(bytes32|bytes|string)\s*\)$")
+_BINDING_REVERSE_RE = re.compile(
+    r"^mapping\s*\(\s*(bytes32|bytes|string)\s*=>\s*address(?:\s+payable)?\s*\)$")
+
+
+def _writes_mapping(model: "OpModel", name: str) -> bool:
+    return any(effect.target == name and not effect.local
+               and effect.kind in ("add", "sub", "assign", "push", "delete")
+               for effect in model.effects)
+
+
+def _unique_binding_spec(models: tuple["OpModel", ...],
+                         state_types: tuple[tuple[str, str], ...]
+                         ) -> tuple[Optional[InvariantSpec], str]:
+    """A two-way index must agree with itself after every sequence.
+
+    An identity registry keeps ``mapping(address => bytes32) identities`` and
+    ``mapping(bytes32 => address) owners``: the forward binding names a handle,
+    the reverse names its holder. Nothing about either mapping is a balance, so
+    no accounting invariant covers this -- and the class is real (ENS-style
+    registries, allowlists, ownership indexes): a second registration, or a
+    transfer that writes the new binding without clearing the old, leaves one
+    handle naming two addresses.
+
+    The property is one-directional on purpose: every non-empty forward entry
+    must agree with its reverse. A reverse entry nobody's binding names is a
+    stale index, which a legitimate re-registration also produces, so asserting
+    it would fire on correct code. Derived only when one operation writes both
+    mappings, which is what makes them an index of each other rather than two
+    unrelated maps that happen to share a type.
+    """
+    forward: dict[str, str] = {}
+    reverse: dict[str, str] = {}
+    for name, typ in state_types:
+        text = (typ or "").strip()
+        match = _BINDING_FORWARD_RE.match(text)
+        if match:
+            forward[name] = match.group(1)
+            continue
+        match = _BINDING_REVERSE_RE.match(text)
+        if match:
+            reverse[name] = match.group(1)
+    if not forward or not reverse:
+        return None, ""
+    for fwd, key_type in sorted(forward.items()):
+        for rev, rev_key in sorted(reverse.items()):
+            if rev_key != key_type:
+                continue
+            if not any(_writes_mapping(m, fwd) and _writes_mapping(m, rev)
+                       for m in models):
+                continue
+            return InvariantSpec(
+                f"unique-binding:{fwd}-{rev}",
+                f"every {fwd} binding agrees with its {rev} reverse",
+                _make_unique_binding(fwd, rev),
+                severity_if_broken="high",
+            ), ""
+    names = ", ".join(sorted(set(forward) | set(reverse)))
+    return None, (f"`{names}` look like a two-way index but no operation writes "
+                  "both sides, so the model does not claim they agree")
+
+
+def _make_unique_binding(forward: str, reverse: str):
+    def check(state: dict) -> Optional[bool]:
+        fwd = state.get(forward) or {}
+        rev = state.get(reverse) or {}
+        if not isinstance(fwd, dict) or not isinstance(rev, dict):
+            return None
+        for who, key in fwd.items():
+            if not key:
+                continue
+            if rev.get(key) != who:
+                return False
+        return True
+    return check
+
+
 def _make_debt_conservation(total: str, mapping: str, field: str):
     def check(state: dict) -> bool:
         ledger = state.get(mapping) or {}
@@ -11058,6 +11141,10 @@ def synthesize(contract: ContractSurface, *,
         tuple(models) + tuple(helpers), scalars, mappings)
     if debt_spec is not None:
         invariants.append(debt_spec)
+    binding_spec, binding_note = _unique_binding_spec(
+        tuple(models) + tuple(helpers), contract.state_types)
+    if binding_spec is not None:
+        invariants.append(binding_spec)
     factory_notes = _symbolic_factory_returns(
         models, tuple(merge_registry) + (contract.name,))
     factory_notes += _symbolic_factory_returns(
@@ -11144,6 +11231,8 @@ def synthesize(contract: ContractSurface, *,
         notes.append(accounting_note)
     if debt_note:
         notes.append(debt_note)
+    if binding_note:
+        notes.append(binding_note)
     if not invariants:
         notes.append("no conservation invariant derived: the contract has no "
                      "balance-like mapping paired with a supply scalar")
