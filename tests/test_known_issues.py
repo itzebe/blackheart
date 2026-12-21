@@ -246,14 +246,30 @@ def test_a_register_entry_is_matched_on_its_headline_not_its_explanation():
                         "spending limit is removed").verdict is Verdict.KNOWN
 
 
-def test_a_paraphrase_in_other_words_is_not_a_verdict():
-    """Deterministic token matching is a vocabulary match, and says so.
+def test_a_restated_headline_is_known_and_cites_the_entry():
+    """A register entry restated in its own words is an exclusion, with its id."""
+    corpus = KnownIssueCorpus(program="Acme")
+    corpus.add_text(html_to_text(REGISTER), source_url="https://acme.test/risks",
+                    kind="known-issues")
+    for candidate, entry in (
+        ("Spending-limit members are independent of multisig members", "V4-18"),
+        ("The remover chooses who collects the rent when a spending limit is removed",
+         "V4-22"),
+        ("Multisig creation could be front-run by copying an unsigned create key",
+         "TOB-7"),
+    ):
+        match = corpus.match(candidate)
+        assert match.verdict is Verdict.KNOWN, candidate
+        assert match.issue is not None and match.issue.text.startswith(entry)
 
-    "An approved transaction survives a config change" restates V4-09 without
-    sharing its words, and scores below the review band. That is a *miss*, not a
-    clean result: the structured screen (``match_root_cause``) and a human read
-    are what close it, and the corpus never reports a restatement as novel
-    *evidence* -- it reports that no documented issue shares a term.
+
+def test_an_explanation_only_restatement_names_the_entry_it_may_be():
+    """The headline is identity; the explanation is context.
+
+    This candidate restates V4-18's *explanation* and not its title, so it is not
+    ``KNOWN`` -- the conservative direction, because a false ``KNOWN`` suppresses
+    a real bug. It is also not silent: the best match travels with the verdict, so
+    a reviewer reads V4-18 before starting.
     """
     corpus = KnownIssueCorpus(program="Acme")
     corpus.add_text(html_to_text(REGISTER), source_url="https://acme.test/risks",
@@ -263,7 +279,34 @@ def test_a_paraphrase_in_other_words_is_not_a_verdict():
         "not remove their spending limits"
     )
     assert match.verdict is not Verdict.KNOWN
-    assert "no documented issue shares a term" in match.reason or "below the" in match.reason
+    assert match.issue is not None and match.issue.text.startswith("V4-18")
+    assert "V4-18" in match.reason or "K-" in match.reason
+
+
+def test_a_compound_and_its_spaced_form_are_one_term():
+    """A program writes "spending-limit" and "spending limit" on the same page."""
+    from blackheart.program_intel.known import tokens
+
+    assert "spending" in tokens("spending-limit") and "limit" in tokens("spending-limit")
+    corpus = _corpus("## Known issues\n- Missing spending-limit check on withdraw\n")
+    assert corpus.match("Missing spending limit check on withdraw").verdict is Verdict.KNOWN
+
+
+def test_generic_words_alone_never_exclude():
+    """Sharing "proposal", "execution" and "vault" is a review, not an exclusion."""
+    corpus = _corpus(
+        "## Known issues\n- Proposal execution does not check the vault balance\n")
+    match = corpus.match(
+        "A reentrancy in proposal execution lets a caller drain the vault")
+    assert match.verdict is not Verdict.KNOWN
+
+
+def test_an_issue_added_after_a_match_is_matched():
+    """The term weights are recomputed when the corpus grows."""
+    corpus = _corpus("## Known issues\n- alpha beta gamma\n")
+    assert corpus.match("alpha beta gamma").verdict is Verdict.KNOWN
+    corpus.add_text("## Known issues\n- delta epsilon zeta\n", source_url="u")
+    assert corpus.match("delta epsilon zeta").verdict is Verdict.KNOWN
 
 
 # --------------------------------------------------------------------------- #
