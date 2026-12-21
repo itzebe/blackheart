@@ -21,6 +21,30 @@ from .model import Provenance, Tactic, make_tactic
 #: Words that name a mechanism -> the objective category that models it. A word
 #: absent from this table maps to nothing, and the tactic stays UNMAPPED.
 CATEGORY_HINTS: tuple[tuple[str, str], ...] = (
+    # The industry's own phrasing, from a live incident feed (~1.4k dated
+    # records, `lessons incidents`). Each is multi-word and precedes the generic
+    # token it would otherwise be swallowed by ("arithmetic error" before
+    # "error", "approval abuse" before "transfer"), so a technique the world
+    # actually uses reaches the class that models it instead of a blank.
+    ("share accounting", "accounting-manipulation"),
+    ("fee accounting", "accounting-manipulation"),
+    ("key stored", "info-disclosure"),
+    ("decimal miscalculation", "decimals-mismatch"),
+    ("decimal", "decimals-mismatch"),
+    ("funding rate", "accounting-manipulation"),
+    ("spoofed event", "replay-forgery"),
+    ("misappropriation", "asset-theft"),
+    ("hash collision", "signature-bypass"),
+    ("swap logic", "slippage-manipulation"),
+    ("arithmetic error", "accounting-manipulation"),
+    ("approval abuse", "replay-forgery"),
+    ("forged proof", "cross-chain-replay"),
+    ("malicious proposal", "governance-manipulation"),
+    ("donation attack", "slippage-manipulation"),
+    ("deposit logic", "accounting-manipulation"),
+    ("risk parameter", "liquidation-bypass"),
+    ("caller impersonation", "auth-bypass"),
+    ("input validation", "accounting-manipulation"),
     ("reentran", "callback-reentrancy"),
     ("re-entran", "callback-reentrancy"),
     ("delegatecall", "storage-collision"),

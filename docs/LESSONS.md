@@ -192,6 +192,39 @@ A learned *name* with no mechanism fingerprint (an incident heading) is not a
 task: there is nothing to implement until a document describes how it worked.
 Those are counted separately.
 
+## The live class ledger (`lessons incidents`)
+
+A class list written once goes stale in months. `blackheart lessons incidents`
+reads DeFiLlama's keyless `/hacks` JSON -- ~1.4k dated records, each carrying a
+`classification` and a `technique` -- and gives **every** technique one of four
+dispositions:
+
+| disposition | meaning | what it costs |
+|---|---|---|
+| `MODELLED` | a modelled objective category covers it | nothing: the engine can break the class |
+| `VOCABULARY_GAP` | contract-shaped, no category matched | a signal-table fix, not a new model |
+| `NOT_A_CONTRACT_MODEL` | a stolen key, a phishing page, a hijacked DNS, a supply-chain or compiler compromise | declared, counted, never silently dropped |
+| `UNCLASSIFIED` | no disposition | **exit 2**: the engine cannot say whether it lacks the words or the class is out of scope |
+
+The class is resolved from the technique **and** the incident's own description,
+through the same vocabulary the tactic corpus uses, so the answer comes from the
+write-up and never from a guess. The off-chain list is consulted first, because
+"key leaked via infrastructure" contains "leak" and would otherwise be filed as
+source disclosure -- a declared out-of-scope class hidden behind a modelled one.
+
+Measured on the live corpus (2026-12-21): **1,434 incidents, 79 techniques --
+982 incidents on 52 modelled techniques, 366 on 27 declared out-of-scope
+classes, 0 vocabulary gaps, 0 unclassified.** The ledger is the instrument that
+keeps the taxonomy honest against reality; it adds no engine, probes no target,
+and an incident is a lead about the taxonomy, never a finding.
+
+Two shapes it surfaced are now executable models rather than words:
+`param-unvalidated` (a risk parameter accepted with no bound, consumed by an
+operation that assumes it -- the largest in-scope shape in the corpus) and the
+vocabulary that names share accounting, swap logic, arithmetic error, approval
+abuse, forged proof, malicious proposal, donation attacks, deposit logic, risk
+parameters and caller impersonation.
+
 ## Honesty contract
 
 * A lesson is never a finding; a conjecture is never a finding.

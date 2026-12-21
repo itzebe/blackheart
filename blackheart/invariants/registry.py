@@ -31,6 +31,7 @@ from .attack_targets import (
 )
 from .pq_targets import PQ_MIGRATION_TARGETS, PQ_TARGETS
 from .liability_targets import GuardedTreasuryVault, TreasuryVault
+from .param_targets import CollateralMarket, GuardedCollateralMarket
 from .math_targets import (
     GuardedIterationSolver,
     GuardedRoundingRoundTrip,
@@ -1300,6 +1301,21 @@ TARGET_SPECS.extend([
     TargetSpec("liability-drain-guarded", "liability-drain", GuardedTreasuryVault,
                guarded=True),
 ])
+# Unvalidated parameter: a risk parameter accepted with no bound, consumed by an
+# operation that assumes it, so an ordinary borrower opens a position the
+# collateral cannot repay. The largest shape in the live incident corpus
+# (`Missing Input Validation` / `Risk Parameter Abuse`).
+TARGET_SPECS.extend([
+    TargetSpec("param-unvalidated", "param-unvalidated", CollateralMarket),
+    TargetSpec("param-unvalidated-guarded", "param-unvalidated", GuardedCollateralMarket,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("param-unvalidated", "param-unvalidated-guarded",
+     "the collateral factor is accepted with no ceiling, so a borrower takes a loan "
+     "above 100 % of the collateral and the market is left with debt it cannot cover"),
+])
+
 DIFFERENTIAL_PAIRS.extend([
     ("liability-drain", "liability-drain-guarded",
      "the withdraw() entry point pays out the whole balance, including fees owed to a "

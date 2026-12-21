@@ -3158,6 +3158,28 @@ the class ledger and the stateful search -- and adds no search engine.
   certificate is about the model pair, never the target.
 - **`lessons scaffold`** writes the failing-first test for a backlog entry, and
   `backlog --scaffolded DIR` skips what already has one.
+- **`lessons incidents`** is the class ledger measured against reality: it reads
+  DeFiLlama's keyless `/hacks` JSON (~1.4k dated records with a `technique`) and
+  gives **every** technique one of four dispositions -- `MODELLED`,
+  `VOCABULARY_GAP` (contract-shaped, words missing: a signal-table fix, not a
+  model), `NOT_A_CONTRACT_MODEL` (a stolen key, a phishing page, a hijacked DNS,
+  a supply-chain or compiler compromise: declared and counted, never silently
+  dropped) and `UNCLASSIFIED` (**exit 2**: the engine cannot say whether it lacks
+  the words or the class is out of scope). The class comes from the technique and
+  the incident's own description through the tactic vocabulary, and the off-chain
+  list is consulted first -- "key leaked via infrastructure" contains "leak" and
+  would otherwise be filed as source disclosure. Measured live (2026-12-21):
+  1,434 incidents, 79 techniques, 982 on 52 modelled techniques, 366 on 27
+  declared out-of-scope classes, **0 unclassified**. It adds no engine and probes
+  no target: an incident is a lead about the taxonomy, never a finding. Two
+  results: the vocabulary now names share accounting, swap logic, arithmetic
+  error, approval abuse, forged proof, malicious proposal, donation attacks,
+  deposit logic, risk parameters and caller impersonation; and the largest
+  in-scope shape (`Missing Input Validation` / `Risk Parameter Abuse`) became the
+  executable pair `param-unvalidated` -- a risk parameter accepted with no bound,
+  consumed by an operation that assumes it, breaking
+  `debt-covered-by-collateral` on the vulnerable twin and holding on the guarded
+  one. Acceptance bar: `tests/test_incident_classes.py`; see `docs/LESSONS.md`.
 - **`lessons backlog`** turns a learned mechanism with no model into an
   implementation task (file, `Target` shape, guarded twin, registry line,
   coverage mapping, acceptance bar). A learned *name* with no mechanism is not a
