@@ -531,7 +531,8 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `docs/STATESPACE.md`, `docs/FUZZING.md`, `docs/DISCOVERY.md`, `docs/VALUE.md`,
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
-  `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/PROOF.md`, `docs/DELIVERY.md`.
+  `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/FUNNEL.md`, `docs/PROOF.md`,
+  `docs/DELIVERY.md`.
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
@@ -713,6 +714,18 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   helpers, a parameter-array loop, one `assembly` block).
   Acceptance bars: `tests/test_model_gap.py`, `tests/test_import_resolve.py`; see
   `docs/MODEL_GAPS.md`.
+
+- **Reading a tree is not deriving a property from it.** `blackheart funnel --source
+  PATH` (`blackheart/funnel.py`) measures, per production contract, the entry
+  points the model read and the properties it derived — on the contract alone and
+  inside the composed protocol, because a bank derives its `solvency` only in the
+  composition. The exit code carries its denominator: a tree whose contracts are
+  read but derive **no property** is `BLOCKED` (exit 2), never "no violations",
+  and the contracts that derived nothing are printed as the model backlog. Measured:
+  `tests/fixtures/registry` 3/3 operations modelled, 0 properties (blocked);
+  `harnesses/dvdf/src` 16/16, 3/3 targets; `harnesses/adversarial` 33/33, **7/12**
+  — both lending markets derive nothing. Acceptance bar: `tests/test_funnel.py`;
+  see `docs/FUNNEL.md`.
 
 - **A profile that read nothing is not clean, and a truncated profile is not the
   tree's.** `blackheart model-gaps` defaulted to `--limit 20`, and

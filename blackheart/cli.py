@@ -6252,6 +6252,30 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 1 if report.errors else 0
 
 
+def cmd_funnel(args: argparse.Namespace) -> int:
+    """Measure what a tree's model read, and what it derived from it.
+
+    The denominator travels with the verdict: every contract is profiled by
+    default, and a run that derived no property for any target fails closed
+    (exit 2) -- a contract the model can read but cannot state a property about
+    is not a clean target, it is a target with no hypothesis.
+    """
+    from .funnel import run_funnel
+
+    try:
+        report = run_funnel(args.source, contract=args.contract,
+                            max_contracts=args.max_contracts,
+                            deep=args.deep, compose=not args.no_compose)
+    except ValueError as exc:
+        print(f"funnel: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.render())
+    return 2 if report.blocked() else 0
+
+
 def cmd_model_gaps(args: argparse.Namespace) -> int:
     """Rank a tree's unmodelled constructs by the bug classes they blind.
 
@@ -14480,6 +14504,23 @@ def build_parser() -> argparse.ArgumentParser:
                          "before profiling, so inherited bases resolve for real")
     mg.add_argument("--json", action="store_true")
     mg.set_defaults(func=cmd_model_gaps)
+    fn = sub.add_parser(
+        "funnel",
+        help="measure what a tree's model read and what it derived from it",
+    )
+    fn.add_argument("--source", required=True, help="a source tree to measure")
+    fn.add_argument("--contract", default="", help="measure one contract")
+    fn.add_argument("--max-contracts", type=int, default=0,
+                    help="measure at most this many contracts (0 = the whole "
+                         "tree; a truncated measurement fails closed)")
+    fn.add_argument("--no-compose", action="store_true",
+                    help="skip the composed protocol pass (single-contract "
+                         "properties only)")
+    fn.add_argument("--deep", action="store_true",
+                    help="also run the source pipeline and report its verdict, "
+                         "witness and reproduction (never an upgrade)")
+    fn.add_argument("--json", action="store_true")
+    fn.set_defaults(func=cmd_funnel)
 
     bs = sub.add_parser(
         "blindspot",
