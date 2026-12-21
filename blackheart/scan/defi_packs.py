@@ -44,6 +44,13 @@ def _r(
 
 
 SOLIDITY_RULES: tuple[ScanRule, ...] = (
+    _r("sol-default-visibility", "access-control", "medium",
+       r"function\s+(?![^{;]*\b(?:public|external|internal|private)\b)"
+       r"[A-Za-z_]\w*\s*\([^)]*\)[^{;]*\{",
+       rationale="A 0.4 function with no visibility keyword is public: a helper "
+                 "meant to be internal is callable by anyone.",
+       question="Which unmarked function can I call directly?",
+       ),
     _r("sol-div-before-mul", "rounding-precision", "medium",
        r"\b\w+\s*/\s*\w+\s*\*\s*\w+",
        guard=r"mulDiv|Math\.mulDiv|fullMulDiv",

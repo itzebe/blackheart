@@ -1432,6 +1432,48 @@ DIFFERENTIAL_PAIRS.extend([
      "reveals a different secret than the one committed"),
 ])
 
+# Four DeFi / cross-chain classes the registry did not hold: an unwrap that does
+# not burn the wrapped asset, a claim with no per-address record, a spend that
+# ignores a session cap, and a withdrawal released before its proof finalises.
+from .defi_extra_targets import (  # noqa: E402 -- after TargetSpec
+    GuardedL2Withdraw,
+    GuardedMerkleClaim,
+    GuardedSpendingLimit,
+    GuardedWrappedNativeBacking,
+    L2WithdrawBeforeFinality,
+    MerkleClaim,
+    SpendingLimitBypass,
+    WrappedNativeBacking,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("wrapped-native-backing", "wrap", WrappedNativeBacking),
+    TargetSpec("wrapped-native-backing-guarded", "wrap",
+               GuardedWrappedNativeBacking, guarded=True),
+    TargetSpec("merkle-claim", "merkle", MerkleClaim),
+    TargetSpec("merkle-claim-guarded", "merkle", GuardedMerkleClaim, guarded=True),
+    TargetSpec("spending-limit", "session-key", SpendingLimitBypass),
+    TargetSpec("spending-limit-guarded", "session-key", GuardedSpendingLimit,
+               guarded=True),
+    TargetSpec("l2-withdraw-before-finality", "l2", L2WithdrawBeforeFinality),
+    TargetSpec("l2-withdraw-before-finality-guarded", "l2", GuardedL2Withdraw,
+               guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("wrapped-native-backing", "wrapped-native-backing-guarded",
+     "an unwrap pays the native asset without burning the wrapped one, so the "
+     "wrapped supply exceeds the native that backs it (the wrapping-confusion shape)"),
+    ("merkle-claim", "merkle-claim-guarded",
+     "a claim never records the claimant, so one address claims its leaf "
+     "repeatedly (the airdrop-proof-bypass shape)"),
+    ("spending-limit", "spending-limit-guarded",
+     "a session key spends without enforcing its cap, so the cap is exceeded "
+     "(the spending-limit-bypass shape)"),
+    ("l2-withdraw-before-finality", "l2-withdraw-before-finality-guarded",
+     "a withdrawal is released with no finalised proof, so value leaves before "
+     "the proof that backs it (the L2-finality-bypass shape)"),
+])
+
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
 
 

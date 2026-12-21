@@ -67,9 +67,19 @@ This round moved 16 rows up that ladder and closed three structural families:
   ciphertext decrypted to the caller's claimed value, and a commit-reveal reveal
   that does not hash to its commit.
 
+- **Four DeFi / cross-chain pairs** (`blackheart/invariants/defi_extra_targets.py`) —
+  an unwrap that pays native without burning wrapped (`wrap:native-backing`), a
+  Merkle claim that never records the claimant (`merkle:claimed-once`), a
+  session-key spend that ignores its cap (`spending-limit:cap`), and a withdrawal
+  released before its proof finalises (`l2:proof-finalised`).
+- **A scan rule** — `sol-default-visibility` fires on a 0.4 function with no
+  visibility keyword and stays silent on an explicit one, so the
+  default-visibility class moved from gap to lead.
+
 Every new pair breaks under the adaptive certifier on the vulnerable side and
 holds under the **bounded-exhaustive** certifier on the guarded side
-(`tests/test_family_targets.py`, `tests/test_privacy_targets.py`).
+(`tests/test_family_targets.py`, `tests/test_privacy_targets.py`,
+`tests/test_defi_extra_targets.py`).
 
 ## Two priced venues
 
@@ -82,7 +92,7 @@ is a named gap.
 
 ## What is still not covered, and why it is honest
 
-The ledger names 36 gaps. The largest are structural: narrowing casts (the model
+The ledger names 31 gaps. The largest are structural: narrowing casts (the model
 carries width-less integers), cross-contract state that no composition closure
 reaches, off-chain/agent components, FHE *primitive* internals (lattice or
 circuit arithmetic), and primitives with no local model (trusted setup). Each is a

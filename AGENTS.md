@@ -1297,13 +1297,16 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   (`blackheart/invariants/family_targets.py`: monotonic counter reset, nonce
   replay, reachability freeze), six privacy-primitive pairs
   (`blackheart/invariants/privacy_targets.py`: ZK nullifier reuse, unbound proof,
-  FHE ACL/uninitialised/integrity, commit-reveal), seven Solana rules
-  (`ingest/rust_flags.py`), and two priced venues (`manipulation/sandbox.py`:
-  `univ4`, `intent`). Each new pair breaks under the adaptive certifier and holds
-  under the bounded-exhaustive one; the mutation audit now mutates dataclass state
-  (`assurance/mutation.py`), so a weak oracle is reported, not hidden. See
-  `docs/TAXONOMY.md`; acceptance bars `tests/test_taxonomy.py`,
-  `tests/test_family_targets.py`, `tests/test_privacy_targets.py`,
+  FHE ACL/uninitialised/integrity, commit-reveal), four DeFi/cross-chain pairs
+  (`blackheart/invariants/defi_extra_targets.py`: wrapped-native backing, Merkle
+  claim, spending limit, L2 finality), seven Solana rules
+  (`ingest/rust_flags.py`), a `sol-default-visibility` scan rule, and two priced
+  venues (`manipulation/sandbox.py`: `univ4`, `intent`). Each new pair breaks
+  under the adaptive certifier and holds under the bounded-exhaustive one; the
+  mutation audit now mutates dataclass state (`assurance/mutation.py`), so a weak
+  oracle is reported, not hidden. See `docs/TAXONOMY.md`; acceptance bars
+  `tests/test_taxonomy.py`, `tests/test_family_targets.py`,
+  `tests/test_privacy_targets.py`, `tests/test_defi_extra_targets.py`,
   `tests/test_solana_depth.py`, `tests/test_venue_extra.py`,
   `tests/test_mutation_sweep.py`, `tests/test_metamorphic_economic.py`.
 

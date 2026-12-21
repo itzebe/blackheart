@@ -168,12 +168,10 @@ _TABLE: tuple[BugClass, ...] = (
        "sol-low-level-call",
        note="a low-level call whose success is unchecked is a static lead; the "
             "executable model covers the token-transfer consequence"),
-    _g("evm.visibility.default", "A", "Default visibility (public by default)",
-       "a 0.4 function with no visibility keyword is public, and the legacy front "
-       "end models 0.4 semantics, but no rule or invariant asserts the visibility "
-       "of an unmarked function",
-       "add a `sol-default-visibility` scan rule (0.4-only, guarded by an explicit "
-       "visibility keyword) and a lead for an unmarked state-changing function"),
+    _l("evm.visibility.default", "A", "Default visibility (public by default)",
+       "sol-default-visibility",
+       "a 0.4 function with no visibility keyword is public; the rule fires on the "
+       "unmarked declaration and stays silent on an explicit visibility keyword"),
     _m("evm.initializer.unprotected", "A", "Unprotected initializer / constructor",
        "authz-unprotected-init", "auth-bypass"),
     _m("evm.proxy.storage-collision", "A", "Uninitialized proxy / storage collision",
@@ -229,11 +227,10 @@ _TABLE: tuple[BugClass, ...] = (
        "sig-threshold-bypass", "signature-bypass",
        note="threshold-signing and threshold-non-owner cover the threshold and "
             "non-owner cases"),
-    _g("auth.spending-limit", "B", "Spending limit bypass",
-       "no model carries a per-period spending cap, so a transfer that exceeds the "
-       "cap without a guard is not a modelled class",
-       "model a rolling spending limit (a scalar cap and a period accumulator) and "
-       "derive `spending-limit:<cap>`"),
+    _m("auth.spending-limit", "B", "Spending limit bypass",
+       "spending-limit", "access-control",
+       "a session-key spend that ignores its cap is CERTIFIED on the vulnerable "
+       "model and refused on the guarded one"),
     _m("auth.timelock-bypass", "B", "Timelock bypass", "governance-no-timelock",
        "governance-manipulation"),
     _m("auth.config-authority", "B", "Config authority takeover", "authz-wrong-actor",
@@ -359,11 +356,10 @@ _TABLE: tuple[BugClass, ...] = (
        "attacker model excludes, so this class is out of scope by design",
        "no engine action; record it as an explicit out-of-scope class (a "
        "centralization finding, not an unprivileged attack)"),
-    _g("bridge.wrapped-native-confusion", "E", "Native token wrapping confusion (ETH vs WETH)",
-       "the model does not distinguish a native balance from its wrapped "
-       "counterpart, so a contract that treats one as the other is not caught",
-       "model a wrapped-native pair and derive `wrap:native-backing` (wrapped "
-       "supply equals the native it holds)"),
+    _m("bridge.wrapped-native-confusion", "E", "Native token wrapping confusion (ETH vs WETH)",
+       "wrapped-native-backing", "accounting-manipulation",
+       "an unwrap that pays native without burning wrapped breaks "
+       "`wrap:native-backing`; the guarded twin burns and holds"),
     _m("bridge.lock-mint-mismatch", "E", "Lock / mint mismatch", "bridge-remote-credit",
        "cross-chain-replay"),
     _m("bridge.burn-release-mismatch", "E", "Burn / release mismatch",
@@ -385,11 +381,11 @@ _TABLE: tuple[BugClass, ...] = (
        "does not see",
        "add an offline transaction-assembly check (a writable ALT used for an "
        "instruction must be frozen)"),
-    _g("l2.fraud-proof-bypass", "E", "L2 sequencer / fraud proof bypass",
-       "the sequencer-uptime model covers a stale price read during downtime, not "
-       "a fraud-proof or withdrawal-verification bypass",
-       "add an L2 rollup model with `l2:proof-finalised` (a withdrawal cannot be "
-       "released before the proof finalises)"),
+    _m("l2.fraud-proof-bypass", "E", "L2 sequencer / fraud proof bypass",
+       "l2-withdraw-before-finality", "cross-chain-replay",
+       "a withdrawal released with no finalised proof breaks `l2:proof-finalised`; "
+       "the guarded twin requires the proof. The sequencer-uptime model stays the "
+       "complementary stale-price pair"),
     _l("l2.withdrawal-mismatch", "E", "L2 withdrawal / deposit mismatch",
        "primitive:queue-window"),
 
@@ -415,11 +411,11 @@ _TABLE: tuple[BugClass, ...] = (
        "fabricated-collateral", "unbacked-debt"),
     _m("token.vesting-bypass", "F", "Vesting / lock bypass", "timing-cliff",
        "ordering-timing"),
-    _g("token.airdrop-merkle", "F", "Airdrop / Merkle proof bypass",
-       "no Merkle-claim model exists, so a proof that does not bind the leaf or "
-       "an unclaimed-once ledger is not searched",
-       "add a Merkle-claim model and derive `merkle:leaf-bound` and "
-       "`merkle:claimed-once`"),
+    _m("token.airdrop-merkle", "F", "Airdrop / Merkle proof bypass",
+       "merkle-claim", "replay-forgery",
+       "a claim that never records the claimant breaks `merkle:claimed-once`; the "
+       "guarded twin refuses a second claim. Leaf-binding is the same claimed-once "
+       "shape here, not a separate model"),
     _m("token.staking-double-claim", "F", "Staking rewards double-claim",
        "reward-double-claim", "reward-manipulation"),
 
