@@ -29,10 +29,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -67,7 +68,9 @@ was we were what when where which while who will with would you your
 """.split())
 
 _TOKEN = re.compile(r"[a-z0-9][a-z0-9+#._-]*")
-_BULLET = re.compile(r"^\s*(?:[-*+\u2022\u00b7]|\d+[.)])\s+(.*\S)\s*$")
+_BULLET = re.compile(
+    r"^\s*(?:[-*+\u2022\u00b7\u2013\u2014]|\d+[.)])\s*(.*\S)\s*$"
+)
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*\S)\s*$")
 
 #: Heading cues that open a section whose lines are known issues / exclusions.
@@ -241,13 +244,28 @@ def tokens(text: str) -> tuple[str, ...]:
 @lru_cache(maxsize=4096)
 def _tokens_cached(text: str) -> tuple[str, ...]:
     out: list[str] = []
-    for raw in _TOKEN.findall(text.lower()):
+
+    def normalise(raw: str) -> str:
         word = raw.strip("._-")
         if not word or word in _STOPWORDS:
-            continue
+            return ""
         if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
             word = word[:-1]
-        out.append(word)
+        return word
+
+    for raw in _TOKEN.findall(text.lower()):
+        # "spending-limit" and "spending limit" are one term: a program writes
+        # it both ways on one page. The parts replace the compound, because
+        # keeping both leaves a needle term no spaced candidate can match.
+        # De-duplication is per token, so a word the text repeats stays
+        # repeated -- the contiguous run is what tells a restatement apart.
+        parts = [p for p in re.split(r"[._-]+", raw) if len(p) > 1]
+        seen: list[str] = []
+        for candidate in (parts or [raw]):
+            word = normalise(candidate)
+            if word and word not in seen:
+                seen.append(word)
+        out.extend(seen)
     return tuple(out)
 
 
@@ -260,25 +278,34 @@ def phrase_in(needle: Iterable[str], hay: Iterable[str]) -> bool:
     return any(h[i:i + len(n)] == n for i in range(len(h) - len(n) + 1))
 
 
-def _lcs(a: tuple[str, ...], b: tuple[str, ...]) -> int:
-    """Length of the longest common *contiguous* run of tokens."""
+def _lcs_run(a: tuple[str, ...], b: tuple[str, ...]) -> tuple[str, ...]:
+    """The longest common *contiguous* run of tokens, as the run itself."""
     if not a or not b:
-        return 0
-    best = 0
+        return ()
+    best, best_end, best_len = 0, 0, 0
     previous = [0] * (len(b) + 1)
-    for token in a:
+    for i, token in enumerate(a):
         current = [0] * (len(b) + 1)
         for j, other in enumerate(b, 1):
             if token == other:
                 current[j] = previous[j - 1] + 1
-                if current[j] > best:
-                    best = current[j]
+                if current[j] > best_len:
+                    best, best_end, best_len = i + 1, j, current[j]
         previous = current
-    return best
+    if not best_len:
+        return ()
+    return tuple(b[best_end - best_len:best_end])
 
 
 #: Separates a register entry's headline from the explanation beside it.
 _HEADLINE_SEP = " \u2014 "
+
+
+#: A register id in the text. Case-sensitive, so ``Token-2022`` (a token
+#: standard) is not an id and stays a term; an id is matched by citation
+#: instead, and left in the tokens it would dominate every score (``V4-18``
+#: appears in one entry and nowhere in any candidate).
+_ID_TOKEN = re.compile(rf"(?<![A-Za-z0-9])(?:{_ENTRY_ID})(?![A-Za-z0-9])")
 
 
 @lru_cache(maxsize=4096)
@@ -287,7 +314,8 @@ def _match_tokens(text: str) -> tuple[str, ...]:
     # register entry is context: a candidate that restates the title exactly was
     # scoring 0.42 because it did not also restate the explanation.
     text = text.split(_HEADLINE_SEP, 1)[0]
-    stripped = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", text)
+    stripped = _ID_TOKEN.sub(" ", text)
+    stripped = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", stripped)
     stripped = _STATUS_PHRASES.sub(" ", stripped)
     return tokens(stripped)
 
@@ -615,6 +643,17 @@ def extract_known_issues(
         if not section_open:
             continue
 
+        # A lead-in introduces the list that follows ("... are risks to
+        # understand and manage:"), and a cross-reference points at another page
+        # ("See known risks ->"). Neither is an issue, and both were being
+        # excluded as if they were. The cross-reference test is narrow on
+        # purpose: a quoted register item ends in an arrow too.
+        if not bullet_match and stripped.endswith(":"):
+            continue
+        if (not bullet_match and stripped.endswith("\u2192")
+                and len(stripped.split()) <= 8
+                and stripped.lower().startswith(("see ", "view ", "read ", "more "))):
+            continue
         body = bullet_match.group(1) if bullet_match else stripped
         # Sub-headings inside the section ("Out of scope:") close it again.
         if not bullet_match and len(body.split()) <= 4 and body.endswith(":"):
@@ -658,6 +697,17 @@ class KnownIssueCorpus:
     built_at: str = ""
     version: int = 1
 
+    @cached_property
+    def _idf(self) -> dict[str, float]:
+        """How distinctive each term is across the corpus."""
+        total = len(self.issues)
+        frequency: dict[str, int] = {}
+        for issue in self.issues:
+            for token in set(issue.match_tokens):
+                frequency[token] = frequency.get(token, 0) + 1
+        return {token: math.log(1.0 + total / (1.0 + count))
+                for token, count in frequency.items()}
+
     # -- construction ---------------------------------------------------- #
 
     def add_issue(self, issue: KnownIssue) -> bool:
@@ -667,6 +717,7 @@ class KnownIssueCorpus:
         if any(existing.key == issue.key for existing in self.issues):
             return False
         self.issues.append(issue)
+        self.__dict__.pop("_idf", None)
         return True
 
     def add_text(
@@ -826,21 +877,30 @@ class KnownIssueCorpus:
         if phrase_in(needle, hay):
             score = 1.0
         else:
-            # How much of the documented issue the candidate restates. The
-            # longest common *run* catches a reworded tail; the shared-term
-            # count catches reordering. No Jaccard term: a candidate is
-            # normally longer than the issue, and penalising its extra words
-            # would hide exactly the match we are looking for.
-            shared = max(float(_lcs(needle, hay)), 0.8 * len(nset & hset))
-            score = shared / len(needle)
+            # How much of the documented issue the candidate restates, weighted
+            # by how distinctive each term is: an unweighted count put a novel
+            # candidate at 0.50 on "proposal", "execution" and "vault" alone,
+            # which is the one band a human has to read. The common *run* is the
+            # primary signal (a restatement keeps the order); the shared mass is
+            # a weaker fallback for a reordered one. No Jaccard term: a candidate
+            # is normally longer than the issue, and penalising its extra words
+            # would hide the match we are looking for.
+            idf = self._idf
+            mass = sum(idf.get(token, 0.0) for token in nset) or 1.0
+            shared = sum(idf.get(token, 0.0) for token in nset & hset)
+            run = sum(idf.get(token, 0.0) for token in _lcs_run(needle, hay))
+            score = max(run, 0.8 * shared) / mass
         candidate_class = _classify(f"{category} {issue_category_hint(hay)}")
         if category and issue.category and _classify(category) == issue.category:
             candidate_class = issue.category
-        if issue.category and candidate_class == issue.category:
-            if issue.category in _NARROW_CLASSES:
-                score = max(score, 0.80)
-            else:
-                score = max(score, 0.50)
+        if (issue.category and candidate_class == issue.category
+                and issue.category in _NARROW_CLASSES):
+            # A narrow class is excluded wherever it appears ("a program that
+            # excludes self-XSS excludes it on every page"). A broad class is
+            # not: "missing rate limits on the login endpoint" does not exclude
+            # them on the signup endpoint, and a class floor alone put a novel
+            # reentrancy candidate in the review band on "proposal" and "vault".
+            score = max(score, 0.80)
         if asset and asset.lower() in issue.text.lower():
             score = min(1.0, score + 0.10)
         return score
