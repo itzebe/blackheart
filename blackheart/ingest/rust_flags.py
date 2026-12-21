@@ -382,9 +382,9 @@ def _anchor_mint_unbound(m: RustModule, f: RustFunction) -> Optional[str]:
     if any(b in mint.attrs for b in _ANCHOR_BINDINGS) or re.search(
             r"mint\s*=\s*|token::mint\s*=", mint.attrs):
         return None
-    return (f"the token account's `mint` field carries no `mint =`/`address =`/"
-            f"`has_one = mint` constraint, so the caller can pass a mint they "
-            f"control")
+    return ("the token account's `mint` field carries no `mint =`/`address =`/"
+            "`has_one = mint` constraint, so the caller can pass a mint they "
+            "control")
 
 
 def _anchor_sysvar_unchecked(m: RustModule, f: RustFunction) -> Optional[str]:

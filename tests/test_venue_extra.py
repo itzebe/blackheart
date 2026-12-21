@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from blackheart.manipulation.sandbox import Scenario, Step, run_scenario
+from blackheart.manipulation.sandbox import Scenario, run_scenario
 
 
 def _run(**scenario) -> object:

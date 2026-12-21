@@ -183,7 +183,8 @@ def test_one_engine_classifies_every_language(language):
 
 
 def test_end_to_end_go_tree_carries_a_reachability_label():
-    import tempfile, pathlib
+    import tempfile
+    import pathlib
     from blackheart.ingest import ingest_go, evaluate_go
     d = pathlib.Path(tempfile.mkdtemp())
     (d / "go.mod").write_text("module example.com/x\n\ngo 1.23\n", encoding="utf-8")

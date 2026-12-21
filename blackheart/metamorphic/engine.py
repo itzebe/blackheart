@@ -41,7 +41,7 @@ Honesty rules, enforced in code:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 from ..models import AttackStep
 from ..toolchain.enforce import require_execution_authorized
@@ -749,7 +749,10 @@ def _price_sequence(target: Any, attack: list[AttackStep]) -> dict:
         account = _value_analyse(target, attack)
     except Exception as exc:  # noqa: BLE001 -- an unpriced lead is honest
         return {"priced": False, "reason": f"value engine could not price: {exc}"}
-    out = account.to_dict() if hasattr(account, "to_dict") else dict(account)
+    # ``analyse`` returns a ValueAccount, which has ``to_dict``; the fallback
+    # keeps a duck-typed mapping working without claiming the dataclass is one.
+    out = (account.to_dict() if hasattr(account, "to_dict")
+           else dict(cast(Any, account)))
     if not out.get("tracked"):
         return {"priced": False,
                 "reason": "no attacker-identifiable balance in the snapshot; the "
