@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 63
+    assert len(targets) == 64
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -356,6 +356,10 @@ def test_packaged_registry_is_complete_and_independent():
     moss = next(t for t in targets if t.slug == "microsoft-oss")
     assert moss.program_status == "ACTIVE"
     assert moss.platforms == ("direct",)
+    plyra = next(t for t in targets if t.slug == "plyra")
+    assert plyra.program_status == "ACTIVE"
+    assert plyra.platforms == ("immunefi",)
+    assert any(k.id == "PLYRA1-3" for k in plyra.known_issues)
     ticko = next(t for t in targets if t.slug == "ticko")
     assert ticko.program_status == "TESTNET_ONLY"
     assert any("Testnet only" in r for r in ticko.restrictions)

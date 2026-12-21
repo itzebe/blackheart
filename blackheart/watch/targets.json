@@ -3640,6 +3640,83 @@
       ],
       "value_class": "high",
       "notes": "Direct-submission paid OSS program ($300-$15k). Scope: Azure SDKs, FluentUI, PowerShell 7, TypeScript, VS Code, Agent Framework, Monaco, MsQuic. Start with PowerShell 7 (C#, security boundary; deserialization/injection/EoP in scope)."
+    },
+    {
+      "slug": "plyra",
+      "name": "Plyra",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "immunefi"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://immunefi.com/bug-bounty/plyra/",
+          "kind": "program",
+          "official": true
+        },
+        {
+          "url": "https://github.com/PlyraCode/plyra-protocol",
+          "kind": "scope",
+          "official": true
+        }
+      ],
+      "repos": [
+        {
+          "repo": "PlyraCode/plyra-protocol",
+          "role": "ForgeVaultV2 / ForgeFactoryV2 / WaterfallDistributor / MeridianMath / PortfolioSeal",
+          "provenance": "https://github.com/PlyraCode/plyra-protocol"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Live Immunefi program; source-only review performed (no active testing).",
+          "Audited by Hexens; post-audit fixes documented in the repo.",
+          "KYC required by Immunefi for payout."
+        ]
+      },
+      "restrictions": [
+        "Source-only review; no active testing against live systems without authorization",
+        "Test support out of scope: src/mocks/MockPortfolioSeal.sol, src/forge/TestDollar.sol, script/, test/",
+        "Known issues PLYRA1-3 and PLYRA1-10 are acknowledged and not eligible",
+        "KYC required by Immunefi for payout"
+      ],
+      "known_issues": [
+        {
+          "id": "PLYRA1-3",
+          "summary": "Idle cash is a tranche's first-loss cushion (documented in TRUST.md).",
+          "status": "EXCLUDED",
+          "keywords": [
+            "idle cash",
+            "first-loss",
+            "cushion"
+          ],
+          "do_not_report": true
+        },
+        {
+          "id": "PLYRA1-10",
+          "summary": "The call is kept to protect any future version that credits yield before a deposit (commented in code).",
+          "status": "EXCLUDED",
+          "keywords": [
+            "yield before deposit"
+          ],
+          "do_not_report": true
+        }
+      ],
+      "focus": [
+        "solidity",
+        "defi",
+        "credit-pool",
+        "merkle-seal"
+      ],
+      "value_class": "high",
+      "notes": "Live Immunefi program, Hexens-audited, small in-scope surface (ForgeVaultV2 three-tranche credit pool, ForgeFactoryV2, WaterfallDistributor, MeridianMath, PortfolioSeal). Manual review + repo invariants (2000/40) + a new per-actor conservation invariant found no exploitable bug. Seal deployed at 0x156102CBe1DEA177cF2c5C68CaE5B7837d5C46f3 (chain not stated in README; verify)."
     }
   ]
 }
