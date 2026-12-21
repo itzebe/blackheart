@@ -460,12 +460,24 @@ def _anchor_token2022_unvalidated(m: RustModule, f: RustFunction) -> Optional[st
 
 def _anchor_multisig_unchecked(m: RustModule, f: RustFunction) -> Optional[str]:
     """A multisig membership/threshold change with no signer consent."""
-    if not re.search(r"set_threshold|add_member|remove_member|change_threshold",
-                     f.body):
+    shape = r"set_threshold|add_member|remove_member|change_threshold"
+    if not re.search(shape, f.body):
         return None
-    if re.search(r"is_signer|signer\s*==|require!\(", f.body):
+    if not m.anchor:
+        if re.search(r"is_signer|signer\s*==|require!\(", f.body):
+            return None
+        return _snippet(f, shape)
+    # On Anchor the consent lives in the Accounts struct: a `Signer` field, or a
+    # `signer`/`has_one` binding on the account being changed. A struct this file
+    # does not declare (a wrapper delegating to another module) cannot be judged.
+    accounts = m.accounts_for(f.accounts_struct) if f.accounts_struct else None
+    if accounts is None:
         return None
-    return _snippet(f, r"set_threshold|add_member|remove_member|change_threshold")
+    if any("Signer" in field.type for field in accounts.fields):
+        return None
+    if any(re.search(r"\bsigner\b|has_one", field.attrs) for field in accounts.fields):
+        return None
+    return _snippet(f, shape)
 
 
 RUST_RULES: tuple[RustRule, ...] = (
