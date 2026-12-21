@@ -626,10 +626,11 @@ def extract_known_issues(
         for chunk in _split_entries(body):
             head = _ENTRY_HEAD.match(chunk)
             tail = None if head else _ENTRY_TAIL.match(chunk)
-            if head or tail:
+            match = head or tail
+            if match is not None:
                 flush_entry()
-                entry_ref = head.group(1) if head else tail.group("id")
-                rest = chunk[head.end():].strip() if head else ""
+                entry_ref = match.group(1) if head else match.group("id")
+                rest = chunk[match.end():].strip() if head else ""
                 if rest:
                     entry_parts.append(rest)
                 continue
