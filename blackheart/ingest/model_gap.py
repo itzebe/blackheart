@@ -12,9 +12,10 @@ is there.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Optional
 
 #: Objective categories (from ``objectives._OBJECTIVE_CATALOG``) a construct
 #: blinds while the model cannot read it. ``("*",)`` blinds every class, so it
@@ -22,6 +23,7 @@ from typing import Iterable
 #: behind it.
 CONSTRUCT_BLINDS: dict[str, tuple[str, ...]] = {
     "inline-assembly": ("*",),
+    "unknown-identifier": ("*",),
     "unknown-guard-identifier": (
         "access-control", "auth-bypass", "privilege-escalation"),
     "unresolved-internal-call": (
@@ -30,6 +32,13 @@ CONSTRUCT_BLINDS: dict[str, tuple[str, ...]] = {
         "accounting-manipulation", "asset-theft", "unbacked-debt"),
     "safeerc20-library-call": (
         "asset-theft", "silent-transfer-failure", "accounting-manipulation"),
+    "raw-call": ("asset-theft", "access-control", "storage-collision"),
+    "membership-guard": ("access-control", "auth-bypass"),
+    "bytes-literal": ("signature-bypass", "replay-forgery"),
+    "type-expression": ("rounding-precision", "decimals-mismatch"),
+    "value-array-local": ("accounting-manipulation", "asset-theft"),
+    "value-array-write": ("accounting-manipulation", "state-inconsistency"),
+    "loop-bound-keyword": ("denial-of-service", "accounting-manipulation"),
     "unbounded-loop": ("denial-of-service", "accounting-manipulation"),
     "assignment-in-condition": ("accounting-manipulation", "access-control"),
     "struct-literal-write": ("accounting-manipulation", "state-inconsistency"),
@@ -46,12 +55,51 @@ _SAFE_ERC20 = (
     "safeIncreaseAllowance", "safeDecreaseAllowance")
 
 
+#: A Solidity/Vyper elementary type, as it appears when the parser hands an
+#: expression through as an identifier (``convert(x, uint256)``, ``empty(bytes32)``).
+_TYPE_TOKENS = frozenset({
+    "address", "bool", "bytes", "string", "byte",
+    "bytes1", "bytes2", "bytes4", "bytes8", "bytes16", "bytes32",
+    "int", "int8", "int16", "int32", "int64", "int128", "int256",
+    "uint", "uint8", "uint16", "uint32", "uint64", "uint128", "uint256",
+})
+
+#: A local whose declared type is a value array: ``uint256[] fees = 0``,
+#: ``uint256[2] amounts = [...]``, ``uint8[] types = base.asset_types``. The
+#: model refuses these on purpose -- binding the elements to zeros would invent
+#: values -- so the profile names the shape instead of leaving it unclassified.
+_VALUE_ARRAY_LOCAL_RE = re.compile(
+    r"^[A-Za-z_]\w*\s*(?:\[\s*\d*\s*\])+\s+[A-Za-z_]\w*\s*=")
+
+#: A list literal written anywhere (``pool[i].coins = [_a, _b]``).
+_LIST_LITERAL_RE = re.compile(r"=\s*\[")
+
+#: A membership test: ``require(msg.sender in admins)``, ``x not in [a, b]``.
+_MEMBERSHIP_RE = re.compile(r"(?:^|\W)(?:not\s+)?in\s+(?:\[|[A-Za-z_(])")
+
+#: The low-level calls a Vyper/Solidity body can make to a target it chooses.
+_RAW_CALLS = ("raw_call", "raw_log", "delegatecall", "staticcall", "callcode")
+
+#: Statement keywords that look like a call because they take parentheses.
+_KEYWORDS = (
+    "if ", "require", "assert", "revert", "emit", "return", "else", "while",
+    "for ", "delete", "throw", "break", "continue")
+
+
+def _unknown_identifier(statement: str) -> Optional[str]:
+    """The identifier an ``unknown identifier(s)`` reason names, if any."""
+    match = re.search(r"unknown identifier\(s\)\s*([A-Za-z_]\w*)", statement)
+    return match.group(1) if match else None
+
+
 def classify_statement(statement: str) -> str:
     """Name the construct an unmodelled statement uses, or ``"other"``.
 
     Conservative by design: a statement whose shape is not recognised is
     ``"other"`` (which blinds every class), never a guessed construct -- the
-    profile must not overstate what it knows.
+    profile must not overstate what it knows. ``other`` should therefore be
+    empty on a real tree: a bucket nobody can act on is a backlog item with no
+    name, so a shape that recurs is added here as a rule, not left to guesswork.
     """
     s = (statement or "").strip()
     if not s:
@@ -60,8 +108,13 @@ def classify_statement(statement: str) -> str:
         return "unknown-guard-identifier"
     if s.startswith(_SAFE_ERC20):
         return "safeerc20-library-call"
-    if "declared but not modelled" in s:
+    if "declared but not modelled" in s or "which the model could not read" in s:
         return "unmodelled-helper-call"
+    if s.startswith(("for ", "while ", "do ", "if ")) and "bound=" in s:
+        # Vyper's ``range(a, bound=N)`` annotation is not a value: kept, it made
+        # the header unreadable and every iteration a phantom gap (the unroll
+        # records it as ``if (k < bound=N)``).
+        return "loop-bound-keyword"
     if s.startswith(("for ", "while ", "do ")):
         return "unbounded-loop"
     if s.startswith("break") or s.startswith("continue"):
@@ -70,11 +123,32 @@ def classify_statement(statement: str) -> str:
         return "try-catch"
     if "assembly" in s:
         return "inline-assembly"
+    ident = _unknown_identifier(s)
+    if ident is not None:
+        # A bytes literal (``b"..."``) tokenises as the identifier ``b``; a type
+        # name is what ``convert``/``empty`` leave behind.
+        if ident == "b":
+            return "bytes-literal"
+        if ident in _TYPE_TOKENS:
+            return "type-expression"
+        return "unknown-identifier"
     if s.startswith("return"):
         return "return-of-unresolved-call"
     if s.startswith("delete"):
         return "delete-nested-mapping"
+    if s.startswith(_RAW_CALLS):
+        return "raw-call"
+    if _MEMBERSHIP_RE.search(s) and (s.startswith("require") or s.startswith("assert")):
+        return "membership-guard"
+    if _VALUE_ARRAY_LOCAL_RE.match(s):
+        return "value-array-local"
+    if _LIST_LITERAL_RE.search(s):
+        return "value-array-write"
     if s.startswith("_") and "(" in s:
+        return "unresolved-internal-call"
+    if re.match(r"^[A-Za-z_]\w*\s*\(", s) and not s.startswith(_KEYWORDS):
+        # A bare call in statement position (``upkeep_oracles(xp, amp, D)``):
+        # the callee's body is what the model could not read.
         return "unresolved-internal-call"
     if "[" in s and "=" in s and "(" in s:
         return "struct-literal-write"

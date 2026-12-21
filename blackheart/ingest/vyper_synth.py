@@ -160,10 +160,30 @@ def _rewrite_unsafe(text: str) -> str:
         text = text[:match.start()] + f"({args[0]} {op} {args[1]})" + text[i + 1:]
 
 
+#: Vyper's built-in constants. They are values, not identifiers the model can
+#: resolve, and leaving them unresolved turned ``require(x != ZERO_ADDRESS)`` --
+#: a real zero-address guard -- into a statement the model could not read.
+_VYPER_CONSTANTS: dict[str, str] = {
+    "ZERO_ADDRESS": "address(0)",
+    "EMPTY_BYTES32": "0x" + "00" * 32,
+    "MAX_UINT256": str(2**256 - 1),
+    "MAX_INT256": str(2**255 - 1),
+    "MIN_INT256": str(-(2**255)),
+    "MAX_UINT128": str(2**128 - 1),
+    "MAX_INT128": str(2**127 - 1),
+    "MIN_INT128": str(-(2**127)),
+    "MAX_UINT8": "255",
+    "MAX_INT8": "127",
+    "MIN_INT8": "-128",
+}
+
+
 def _lower_builtins(text: str) -> str:
     text = re.sub(r"\bempty\(\s*address\s*\)", "address(0)", text)
     text = re.sub(r"\bempty\([^()]*\)", "0", text)
     text = re.sub(r"\bmax_value\(\s*uint256\s*\)", str(2**256 - 1), text)
+    for name, value in _VYPER_CONSTANTS.items():
+        text = re.sub(rf"(?<!\.)\b{name}\b", value, text)
     return _rewrite_unsafe(text)
 
 
@@ -193,10 +213,29 @@ _VYPER_LOCAL_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*:\s*([A-Za-z_][\w\[\], ]*?)\s*(?:=\s*(.+))?$")
 
 
+#: Vyper's ``range(n, bound=N)`` keyword. ``bound`` is the compiler's *upper
+#: bound* on the iteration count, not part of the range value: kept verbatim it
+#: produced the header ``i < bound=8``, which no reader could parse, so every
+#: iteration of every bounded Curve loop became a phantom gap.
+_RANGE_BOUND_RE = re.compile(r"\bbound\s*=\s*(.+)$")
+
+
 def _for_header(match: re.Match) -> Optional[str]:
-    """Lower ``for i in range(a, b)`` to the Solidity ``for`` the model unrolls."""
+    """Lower ``for i in range(a, b)`` to the Solidity ``for`` the model unrolls.
+
+    ``range(a, bound=N)`` iterates from ``a`` to the loop's real upper bound,
+    which Vyper guarantees is at most ``N``. The header is built from ``N``, so
+    the model may run iterations the source would not -- an over-approximation
+    in the direction that cannot hide a bug (the unroll is already a declared
+    over-approximation of a guarded loop).
+    """
     var = match.group(1)
     args = _split_top(match.group(2))
+    if args:
+        bound_match = _RANGE_BOUND_RE.search(args[-1])
+        if bound_match:
+            bound_value = bound_match.group(1).strip()
+            args = [bound_value] if len(args) == 1 else [args[0], bound_value]
     if len(args) == 1:
         lo, hi = "0", args[0]
     elif len(args) == 2:
@@ -297,6 +336,17 @@ def _logical_lines(source: str) -> list[str]:
     return out
 
 
+def _unwrap_decl(decl: str) -> str:
+    """``public(immutable(uint256))`` -> ``uint256``; ``uint256`` unchanged."""
+    text = decl.strip()
+    for _ in range(4):
+        match = re.fullmatch(r"(?:public|immutable|constant)\s*\((.+)\)", text)
+        if not match:
+            break
+        text = match.group(1).strip()
+    return text
+
+
 def _normalize_type(typ: str) -> str:
     """``DynArray[uint256, N]`` -> ``uint256[]`` so the local-decl regex reads it."""
     match = re.match(r"DynArray\[\s*([A-Za-z_]\w*)\s*,", typ.strip())
@@ -309,22 +359,59 @@ _CONSTANT_DECL_RE = re.compile(
     r"^([A-Za-z_]\w*)\s*:\s*constant\s*\([^)]*\)\s*=\s*(.+?)\s*$")
 
 
+#: An integer-only expression, with Vyper's ``**`` power and its ``/`` (which is
+#: integer division on integers -- evaluating it as Python's float division
+#: would invent a fraction for a compile-time constant).
+_INT_EXPR_RE = re.compile(r"[\d\s+\-*/%()]+")
+
+
 def _constant_values(source: str) -> dict[str, str]:
-    """True ``NAME: constant(T) = <int expr>`` values, evaluated to literals.
+    """True ``NAME: constant(T) = <expr>`` values, evaluated to literals.
 
     A Vyper ``constant`` is compile-time, unlike an ``immutable`` (deployment
     time). Substituting its literal lets an expression like ``x * PRECISION``
     model instead of failing closed on an unresolved identifier.
+
+    Resolved in dependency order, because constants are routinely written in
+    terms of each other (``MAX_ALL_COINS = MAX_COINS + 1``) and a one-pass
+    reader left every dependent name unresolved. A value that is still not an
+    integer expression after substitution is kept verbatim only when it is a
+    literal (an address or ``bytes32``); anything else is dropped, never
+    guessed.
     """
-    values: dict[str, str] = {}
+    raw: dict[str, str] = {}
     for line in strip_vyper_noise(source).splitlines():
         match = _CONSTANT_DECL_RE.match(line.strip())
-        if not match or not re.fullmatch(r"[\d\s+\-*/%()]+", match.group(2)):
-            continue
-        try:
-            values[match.group(1)] = str(eval(match.group(2), {"__builtins__": {}}))  # noqa: S307
-        except Exception:
-            continue
+        if match:
+            raw[match.group(1)] = match.group(2).strip()
+    values: dict[str, str] = {}
+    for _ in range(len(raw) + 1):
+        progressed = False
+        for name, expr in raw.items():
+            if name in values:
+                continue
+            resolved = expr
+            for known, known_value in values.items():
+                resolved = re.sub(rf"(?<!\.)\b{known}\b", known_value, resolved)
+            if re.fullmatch(r"0x[0-9a-fA-F]+|b\"[^\"]*\"|b'[^']*'", resolved):
+                values[name] = resolved
+                progressed = True
+                continue
+            if not _INT_EXPR_RE.fullmatch(resolved) or len(resolved) > 200:
+                continue
+            try:
+                value = eval(  # noqa: S307 - integer-only, no builtins
+                    re.sub(r"(?<!/)/(?!/)", "//", resolved), {"__builtins__": {}})
+            except Exception:
+                continue
+            # A constant is read from untrusted source: a tower like
+            # ``2 ** 2 ** 64`` would hang the reader, so a value that large is
+            # left unresolved (a named gap) instead of computed.
+            if isinstance(value, int) and value.bit_length() <= 1024:
+                values[name] = str(value)
+                progressed = True
+        if not progressed:
+            break
     return values
 
 
@@ -338,7 +425,9 @@ def _to_solidity_body(body: str, constants: Optional[dict[str, str]] = None,
         text = raw.strip()
         if constants:
             for cname, cvalue in constants.items():
-                text = re.sub(rf"\b{re.escape(cname)}\b", cvalue, text)
+                # ``(?<!\.)`` keeps a struct field named like a constant
+                # (``pool.FEE_DENOMINATOR``) from becoming ``pool.100``.
+                text = re.sub(rf"(?<!\.)\b{re.escape(cname)}\b", cvalue, text)
         if text in ("pass", "..."):
             continue
         if re.match(r"log\s+[A-Za-z_][\w.]*\s*\(", text):
@@ -436,6 +525,17 @@ def vyper_to_surface(source: str, name: str = "Vyper", path: str = "<vyper>") ->
                       for fn in report.functions)
     modifiers = ("nonreentrant",) if any(f.nonreentrant for f in report.functions) else ()
     state_vars = [state_rename.get(var, var) for var in state_vars]
+    # The declaration text carries the type and the modifiers:
+    # ``N_COINS: public(immutable(uint256))``. Keeping only the name threw both
+    # away, so ``synthesize`` guessed at mappings and read every immutable as 0.
+    state_types: list[tuple[str, str]] = []
+    immutables: list[str] = []
+    for var, decl in report.state_vars.items():
+        renamed = state_rename.get(var, var)
+        typ = _unwrap_decl(decl)
+        state_types.append((renamed, typ))
+        if "immutable" in decl:
+            immutables.append(renamed)
     return ContractSurface(
         name=name,
         kind="contract",
@@ -443,6 +543,8 @@ def vyper_to_surface(source: str, name: str = "Vyper", path: str = "<vyper>") ->
         line=1,
         functions=functions,
         state_vars=tuple(state_vars),
+        state_types=tuple(state_types),
+        immutables=tuple(immutables),
         modifiers_defined=modifiers,
     )
 

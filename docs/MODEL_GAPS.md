@@ -25,12 +25,75 @@ and *what that costs*.
 | `return-of-unresolved-call` | `return dexSwap(...)` | accounting-manipulation |
 | `try-catch` | `try f() { } catch { }` | accounting-manipulation, denial-of-service |
 | `break-continue` | `break;` | denial-of-service, accounting-manipulation |
+| `raw-call` | `raw_call(target, data, value=msg.value)` | asset-theft, access-control, storage-collision |
+| `membership-guard` | `require(msg.sender in admins)` | access-control, auth-bypass |
+| `value-array-local` | `uint256[] fees = 0` | accounting-manipulation, asset-theft |
+| `value-array-write` | `pool[i].coins = [_a, _b]` | accounting-manipulation, state-inconsistency |
+| `loop-bound-keyword` | `range(n, bound=8)` kept as `i < bound=8` | denial-of-service, accounting-manipulation |
+| `bytes-literal` | `assign digest: unknown identifier(s) b` | signature-bypass, replay-forgery |
+| `type-expression` | `convert(x, uint256)`, `empty(bytes32)` | rounding-precision, decimals-mismatch |
+| `unknown-identifier` | a name the model cannot resolve | all |
 | `inline-assembly` | `assembly { ... }` | all |
 | `other` | anything unrecognised | all |
 
 The ranking is `blind classes × frequency`: a construct that blinds more classes
 ranks higher, because a model that cannot read it is blind to everything behind
-it. `inline-assembly` and `other` blind every class and rank first.
+it. `inline-assembly`, `unknown-identifier` and `other` blind every class and
+rank first.
+
+**`other` must be empty on a real tree.** A construct nobody can act on is a
+backlog item with no name, so a shape that recurs gets a rule here rather than
+being left to a guess — and the table's blind classes must be modelled objective
+categories, or the ranking points at work nobody can do (`tests/test_model_gap.py`
+asserts both).
+
+## What one live Curve tree taught the classifier
+
+Profiling `curvefi/curve-stablecoin`-style Vyper (`research/recruit/curve`) went
+from **144 unmodelled statements across 6 constructs, 112 of them `other`** to
+**77 across 12 named constructs and zero `other`**. Three of the causes were
+defects, not gaps, and each is fixed:
+
+- **Vyper's `range(a, bound=N)` kept its keyword.** `bound=` is the compiler's
+  *upper bound* on the iteration count, not part of the range value. Kept
+  verbatim the header read `i < bound=8`, which no reader could parse, so every
+  iteration of every bounded pool loop became a phantom gap (64 of them). The
+  keyword is now stripped and `N` becomes the loop's high bound — an
+  over-approximation in the direction that cannot hide a bug, since the unroll
+  is already a declared over-approximation of a guarded loop.
+- **Vyper's built-in constants were unresolved identifiers.** `ZERO_ADDRESS`,
+  `EMPTY_BYTES32`, `MAX_UINT256`, `MAX_INT128` and friends are values, not names
+  the model can look up. Left unresolved, `require(x != ZERO_ADDRESS)` — a real
+  zero-address guard — was a statement the model could not read.
+- **Module constants were read one pass, integer-only.** `MAX_ALL_COINS =
+  MAX_COINS + 1` depends on another constant, and `FEE_DENOMINATOR = 10 ** 10`
+  uses a power; both were dropped, so a loop bound and every fee computation
+  stayed unresolved. Constants now resolve in dependency order, with `**` and
+  Vyper's integer `/`, and a constant named like a struct field
+  (`pool.FEE_DENOMINATOR`) is no longer rewritten into `pool.100`.
+
+## A Vyper `immutable` is a deployment value, not a zero
+
+An immutable has no value anywhere in the source — it is written by `__init__`
+at deployment. The translator kept only the state variable's *name*, so the
+declaration's type and its `immutable` marker were thrown away and every
+immutable read as `0`. `N_COINS = 0` makes `assert N_COINS > 0` false for every
+actor, so the function behind it is **unreachable**: a clean verdict over a path
+that never ran (`tests/fixtures/vyper_immutable`).
+
+The rule is the one the Solidity front end already applies to a constructor
+parameter, applied by type:
+
+| immutable type | treatment | why |
+|---|---|---|
+| a quantity (`uint*`, `int*`, `bool`, `bytesN`) | declared input `__deploy__<slot>` | any value is holdable; the search chooses it |
+| an address / contract reference | read as zero, not an input | zero means "somebody else"; seeding one would hand the actor a privilege or a pointer |
+| an authority slot (`OWNER`, `admin`, …) | read as zero, not an input | a guessed deployment value must not hand an unprivileged actor a privilege |
+| an array or a string | **named gap** | an empty array silently skips every loop the deployment would run |
+
+Measured on the live Curve tree: 205 of 261 functions modelled (from 207), with
+`exchange_underlying` now a named gap instead of a model over an empty immutable
+array, and `__deploy__N_COINS` in the alphabet of the operations that read it.
 
 ## The construct closed this pass
 
