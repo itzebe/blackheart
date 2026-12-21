@@ -938,8 +938,12 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   scanner recovers Substrate pallets/dispatchables **and** Anchor instruction
   handlers (`#[program]` plus every `Context<T>` function) with their
   `#[derive(Accounts)]` structs, per-field constraints, multi-line attributes and
-  cross-field `has_one` bindings. Two Anchor rules emit leads: an unbound writable
-  raw `UncheckedAccount`/`AccountInfo`, and a CPI with no program-id check. FRAME
+  cross-field `has_one` bindings. Three Anchor rules emit leads: an unbound writable
+  raw `UncheckedAccount`/`AccountInfo`, a CPI with no program-id check, and a read
+  after such a CPI through a path that does not re-check the account owner
+  (`LazyAccount` reads, `AccountLoader::load_init` -- the framework re-checks it on
+  `load`/`load_mut`/`reload`, so the sibling paths are where a reassignment shows).
+  A program-id pin is a `==` or `!=` comparison or an `address =` constraint. FRAME
   rules (`origin`, `weight`) are skipped on Anchor because its authorization lives
   in the Accounts struct. A `/// CHECK:` comment is an assertion, not a check, so
   it never clears a lead. Acceptance bars: `tests/test_ingest_rust.py`,

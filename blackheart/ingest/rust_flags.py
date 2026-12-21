@@ -32,12 +32,13 @@ class RustRule:
     test: Callable[[RustModule, RustFunction], Optional[str]]
 
 
+def _window(body: str, start: int, width: int = 110) -> str:
+    return " ".join(body[max(0, start - 30):start + width].split())
+
+
 def _snippet(func: RustFunction, pattern: str, width: int = 110) -> Optional[str]:
     m = re.search(pattern, func.body)
-    if not m:
-        return None
-    start = max(0, m.start() - 30)
-    return " ".join(func.body[start:start + width].split())
+    return _window(func.body, m.start(), width) if m else None
 
 
 def _has(body: str, pattern: str) -> bool:
@@ -201,12 +202,74 @@ def _anchor_unchecked_writable(m: RustModule, f: RustFunction) -> Optional[str]:
     return evidence[0] if evidence else None
 
 
+_ANCHOR_CPI = r"\binvoke(?:_signed)?\s*\(|\bCpiContext::new(?:_with_signer)?\s*\("
+# A program id pinned by comparison (either direction) or by an `address =` constraint.
+_ANCHOR_PINNED_PROGRAM = r"\.key\(\)\s*[!=]=|program_id\s*\(\)\s*[!=]=|address\s*="
+_ANCHOR_OWNER_RECHECK = r"(?:unload|reload)\s*\("
+# Reads that re-check the owner versus reads that do not. `AccountLoader::load` and
+# `load_mut` re-check it (as does `Account::reload`), but a `LazyAccount` read and
+# `AccountLoader::load_init` do not.
+_ANCHOR_UNCHECKED_READ = {
+    "LazyAccount": r"load|load_mut|load_[A-Za-z0-9_]+|load_mut_[A-Za-z0-9_]+",
+    "AccountLoader": r"load_init",
+}
+
+
 def _anchor_unchecked_cpi(m: RustModule, f: RustFunction) -> Optional[str]:
     if not re.search(r"\binvoke(_signed)?\s*\(", f.body):
         return None
-    if re.search(r"\.key\(\)\s*==|program_id\s*\(\)\s*==|address\s*=", f.body):
+    if re.search(_ANCHOR_PINNED_PROGRAM, f.body):
         return None
     return _snippet(f, r"\binvoke(_signed)?\s*\(")
+
+
+def _anchor_stale_read_after_cpi(m: RustModule, f: RustFunction) -> Optional[str]:
+    """A caller-routed CPI followed by a typed read that does not re-check the owner.
+
+    The mechanism is the framework's own asymmetry: ``AccountLoader::load`` /
+    ``load_mut`` and ``Account::reload`` re-check the account owner, but
+    ``LazyAccount``'s reads and ``AccountLoader::load_init`` do not. A CPI that
+    reassigns the account therefore makes the following read return data now owned
+    by another program. The read is only reachable when the CPI's program id is
+    the caller's choice, so a pinned id or an intervening ``unload``/``reload``
+    clears it.
+    """
+    body = f.body
+    fields = {field.name: field.type for field in _anchor_fields(m, f)}
+    cpi = re.search(_ANCHOR_CPI, body)
+    if cpi is None:
+        return None
+    if re.search(_ANCHOR_PINNED_PROGRAM, body):
+        return None
+    if cpi.group(0).startswith("CpiContext") and _typed_program_first_arg(
+        body, cpi.end(), fields
+    ):
+        # A `Program`/`Interface` field pins the program id by its own check.
+        return None
+    for name, ty in fields.items():
+        read = next((p for t, p in _ANCHOR_UNCHECKED_READ.items() if t in ty), None)
+        if read is None:
+            continue
+        escaped = re.escape(name)
+        hit = re.search(rf"accounts\.{escaped}\.({read})\s*\(", body[cpi.end():])
+        if hit is None:
+            continue
+        start = cpi.end() + hit.start()
+        if re.search(rf"accounts\.{escaped}\.{_ANCHOR_OWNER_RECHECK}", body[cpi.end():start]):
+            continue
+        return _window(body, start)
+    return None
+
+
+def _typed_program_first_arg(body: str, start: int, fields: dict[str, str]) -> bool:
+    """Is this `CpiContext::new(...)`'s program a typed `Program`/`Interface` field?"""
+    args = body[start:start + 200].split(",", 1)[0]
+    for name, ty in fields.items():
+        if re.search(rf"\baccounts\.{re.escape(name)}\b", args) and (
+            "Program<" in ty or "Interface<" in ty
+        ):
+            return True
+    return False
 
 
 RUST_RULES: tuple[RustRule, ...] = (
@@ -306,6 +369,16 @@ RUST_RULES: tuple[RustRule, ...] = (
         "Is the invoked program id constrained to the expected program, or can I pass "
         "my own program and have it return success?",
         _anchor_unchecked_cpi,
+    ),
+    RustRule(
+        "anchor-stale-read-after-cpi", "access-control", "medium",
+        "A caller-routed CPI followed by a read through a path that does not re-check "
+        "the account owner (`LazyAccount` reads, `AccountLoader::load_init`) returns data "
+        "owned by another program once that CPI reassigns the account, while the sibling "
+        "paths (`AccountLoader::load`/`load_mut`, `Account::reload`) refuse it.",
+        "Can I route this CPI to a program I control, reassign this account, and have "
+        "the handler read the value I wrote?",
+        _anchor_stale_read_after_cpi,
     ),
 )
 
