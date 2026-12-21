@@ -58,16 +58,16 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-65 independent records, in four groups:
+67 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
 | B | 17 | DeFi and Web3 |
-| C | 29 | additional programs |
+| C | 31 | additional programs |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **85 policy URLs**, **49 repositories**, **43 contracts** across
+Recorded sources: **89 policy URLs**, **50 repositories**, **64 contracts** across
 6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Seven records
 have a named known-issue exclusion. Eight have **no public program** and say so
 rather than inventing one.

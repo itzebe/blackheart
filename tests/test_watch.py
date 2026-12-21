@@ -325,14 +325,14 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 65
+    assert len(targets) == 67
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
     # Every record is separate and no two share a slug.
     assert len({t.slug for t in targets}) == len(targets)
     # The mission's participation restrictions are enforced by default.
-    assert [t.slug for t in targets if t.submission_permitted] == []
+    assert [t.slug for t in targets if t.submission_permitted] == ["blockonomics", "ethos"]
     google = next(t for t in targets if t.slug == "google-oss-vrp")
     assert google.program_status == "ACTIVE"  # verified from the official rules page
     assert google.eligibility.ai_agent_allowed == "true"
