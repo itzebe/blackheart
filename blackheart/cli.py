@@ -1260,14 +1260,16 @@ def cmd_hunt(args: argparse.Namespace) -> int:
             ))
         except (ValueError, TypeError):
             repro = None
+    from . import jsonio as _jsonio
+
     payload = result.to_dict()
     if repro is not None:
         payload["reproduction"] = repro.to_dict()
     if args.out:
-        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        Path(args.out).write_text(_jsonio.dumps(payload, indent=2), encoding="utf-8")
 
     if args.json:
-        print(json.dumps(payload, indent=2))
+        print(_jsonio.dumps(payload, indent=2))
         return 0
 
     print(f"hunt target={result.target} stages={len(result.stages)}")
@@ -2342,6 +2344,40 @@ def cmd_engines(args: argparse.Namespace) -> int:
     return 2
 
 
+def _resolve_named_compiler(value: str) -> str:
+    """A ``--compiler`` version resolves to a verified binary; a path is used as given.
+
+    A deployment is built with the compiler its authors pinned, and recompiling
+    it with a newer one changes the runtime (Ethos: 0.8.26 deployed, 0.8.33 in
+    the tree). Naming the version lets the recompile reproduce the deployment;
+    the official release is SHA-256 verified before it runs, and
+    ``$BLACKHEART_SOLC_INSTALL=off`` keeps a missing version a hard failure.
+    """
+    text = (value or "").strip()
+    if not text:
+        return ""
+    import re as _re
+
+    if _re.fullmatch(r"v?\d+\.\d+\.\d+(\+commit\.[0-9a-f]+)?", text):
+        from .ingest.solc import _versioned_solc
+        from .toolchain.solc_install import ensure_solc, install_policy
+
+        installed = _versioned_solc(text)
+        if installed:
+            return installed
+        if install_policy():
+            path, _why = ensure_solc(text)
+            if path:
+                return path
+        raise SystemExit(f"deployment bind: solc {text} is not installed and could not "
+                         "be fetched (set BLACKHEART_SOLC_INSTALL=off to keep it a "
+                         "hard NO_COMPILER)")
+    if not Path(text).exists():
+        raise SystemExit(f"deployment bind: --compiler {text!r} is neither a version "
+                         "nor an existing file")
+    return text
+
+
 def cmd_deployment(args: argparse.Namespace) -> int:
     """Bind a live deployment to a component and a compatibility record."""
     from .ingest.deployment import bind_deployment, read_source_tree, write_binding
@@ -2355,6 +2391,10 @@ def cmd_deployment(args: argparse.Namespace) -> int:
         include_paths=args.include_path, remappings=args.remapping,
         equivalence=getattr(args, "equivalence", True),
         local_source=local_source,
+        compiler=_resolve_named_compiler(getattr(args, "compiler", "")),
+        # A tree is also the project: its foundry.toml/remappings.txt and its
+        # pinned compiler are what make the recompile reproduce the runtime.
+        source_root=args.source if local_source and Path(args.source).is_dir() else "",
     )
     if args.out:
         write_binding(binding, args.out)
@@ -4627,10 +4667,12 @@ def cmd_spec(args: argparse.Namespace) -> int:
     if action == "validate":
         result = validate(source, path=str(path),
                           max_depth=int(getattr(args, "depth", 2)))
+    else:
+        result = mine(source, path=str(path))
+    if action == "validate":
         weak = [row for row in result.audit if row.get("status") == "SURVIVED"]
         errors = [row for row in result.audit if row.get("status") == "ERROR"]
     else:
-        result = mine(source, path=str(path))
         weak, errors = [], []
     if getattr(args, "json", False):
         print(json.dumps(result.as_dict(), indent=2))
@@ -13672,6 +13714,10 @@ def build_parser() -> argparse.ArgumentParser:
     db.add_argument("--remapping", action="append", default=[], dest="remapping",
                     help="solc remapping (repeatable), e.g. "
                          "@openzeppelin/=node_modules/@openzeppelin/")
+    db.add_argument("--compiler", default="",
+                    help="the compiler the deployment was built with: a solc version "
+                         "(fetched SHA-256 verified) or a binary path; a recompile with "
+                         "a newer compiler cannot reproduce an older runtime")
     db.add_argument("--no-equivalence", dest="equivalence",
                     action="store_false", default=True,
                     help="skip the recompiled-source selector/layout equivalence check")

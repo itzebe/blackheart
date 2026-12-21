@@ -645,6 +645,12 @@ def _parse_body(body: str, path: str, start_line: int, *,
         if lowered.startswith("return"):
             result = lowered[len("return"):].strip().rstrip(";").strip()
             continue
+        if re.match(r"^revert\b", lowered):
+            # `revert CustomError(a, b);` (and a bare `revert;`) aborts the path
+            # exactly as a failing guard does. Treating it as unreadable made
+            # every function with a custom-error check UNMODELLED.
+            steps.append(Guard("0"))
+            continue
         if lowered.startswith("assembly"):
             gaps.append(ExtractionGap(
                 path, _line_of(body, clean, start_line),

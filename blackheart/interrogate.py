@@ -54,9 +54,32 @@ _AUTH_PATTERNS = (
 )
 
 
+#: Modifiers that gate *when* or *how often* a function runs, never *who* may
+#: call it. Counting any modifier as authorization marked a `whenNotPaused`
+#: function SURVIVED -- the same false negative a bare `msg.sender` used to cause.
+_NON_AUTH_MODIFIERS = frozenset({
+    "nonreentrant", "whennotpaused", "whenpaused", "initializer", "reinitializer",
+    "onlyinitializing", "whennotshutdown", "lock", "locked", "whennotlocked",
+    "notexpired", "cooldown", "once", "onlyonce",
+})
+
+#: A modifier whose name states an authorization rule. The rule is the *prefix*,
+#: not a noun allow-list: `onlySlasher`, `onlyKeeper`, `onlyCurator` are all
+#: authorization, and a noun list always misses the next one.
+_AUTH_MODIFIER = re.compile(
+    r"^(?:only|requires?|restricted|auth|guarded|guard|signature|validate)",
+    re.IGNORECASE,
+)
+
+
+def _auth_modifier(name: str) -> bool:
+    text = re.sub(r"[^a-z0-9]", "", (name or "").split("(")[0].lower())
+    return bool(text) and text not in _NON_AUTH_MODIFIERS and bool(_AUTH_MODIFIER.match(text))
+
+
 def _solidity_guard(func) -> bool:
     """Does this function actually check *who* is calling?"""
-    if func.modifiers:
+    if any(_auth_modifier(m) for m in func.modifiers or ()):
         return True
     body = func.body
     return any(re.search(pattern, body, re.IGNORECASE) for pattern in _AUTH_PATTERNS)
@@ -261,7 +284,21 @@ def _solidity_claims(report) -> list[Verdict]:
                     "and changing state?"
                 ),
             )
-            if not guarded:
+            inherited = re.search(rf"\bsuper\.{re.escape(func.name)}\s*\(", func.body)
+            if inherited and not guarded:
+                verdicts.append(
+                    Verdict(
+                        claim=claim,
+                        status=SURVIVED,
+                        method="static: the override delegates to the base implementation",
+                        evidence=f"super.{func.name}(...)",
+                        blind_spot=(
+                            "the guard is in the base function, whose body this check "
+                            "did not read; confirm it there"
+                        ),
+                    )
+                )
+            elif not guarded:
                 verdicts.append(
                     Verdict(
                         claim=claim,
@@ -283,8 +320,10 @@ def _solidity_claims(report) -> list[Verdict]:
                     Verdict(
                         claim=claim,
                         status=SURVIVED,
-                        method="static: guard token present in modifiers or body",
-                        evidence=", ".join(func.modifiers) or "guard token in body",
+                        method="static: authorization-shaped guard in modifiers or body",
+                        evidence=(", ".join(m for m in (func.modifiers or ())
+                                            if _auth_modifier(m))
+                                  or "authorization check in body"),
                         blind_spot=(
                             "a guard that checks the wrong dimension (a role that can be "
                             "self-granted, a signature without a nonce) passes this check"

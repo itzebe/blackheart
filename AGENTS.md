@@ -387,6 +387,34 @@ that covers undeployed source, recorded with `source_only_authorized=True` and
 finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
 `is_confirmed`, SARIF import and the bounty gate.
 
+**A binding compares the *component's* artifact, at the *deployed* address, with
+the *tree's own settings*.** `deployment bind --source PATH --component NAME`
+selects the artifact **by name** (`_choose_artifact(..., contract_name)`) — never
+"whichever compiled artifact binds", which once compared `EthosProfile` against
+the largest artifact in its closure and reported a false block; compares the
+**proxy implementation** for an EIP-1967 proxy (the proxy is a 76-byte forwarder,
+so a tree-vs-proxy comparison can never match); honours `cbor_metadata = false`
+(without it a recompile carries a 13-byte CBOR tail the deployment does not have,
+so a byte-identical source reads as a length mismatch); and masks solc's own
+`deployedBytecode.immutableReferences` ranges (`IMMUTABLES_MASKED`), because the
+immutable slots are constructor inputs, not source. `IMMUTABLES_MASKED` and
+`METADATA_ONLY` are *bindings*, never equivalence proofs, and
+`validate_deployment_truth` accepts them only when the layout and AST checks do
+not contradict them. A component the build did not produce is a gap, not a guess.
+The selector diff must come from the **dispatcher**: counting every `PUSH4`
+immediate counts OZ 5 custom-error selectors, `Panic(uint256)` and a `0x63` byte
+inside pushed data, so a runtime with the tree's own six functions read as
+carrying six *extra* selectors (`selectors_in_bytecode` now uses
+`deployed_selectors.analyse_selectors`). A deployment built with an older
+compiler cannot be reproduced by a newer one, so `deployment bind --compiler
+VERSION` names the build's own compiler (SHA-256 verified, fail-closed).
+Measured on Ethos (Base): 8 of 12 in-repo contracts bound; the other four have
+the **same dispatch surface** and a different runtime that no compiler/settings
+combination reproduces (a different revision of the same interface), so a bug
+read in the tree must not be assumed deployed there. Acceptance bar: `tests/test_deployment_binding.py`
+(a local source binds against the implementation, not the proxy; a match on the
+proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare).
+
 ## Repository facts (avoid re-learning these)
 
 - **Stdlib-only Python** package `blackheart/` (requires-python >=3.11; no runtime
@@ -715,6 +743,7 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   Acceptance bars: `tests/test_model_gap.py`, `tests/test_import_resolve.py`; see
   `docs/MODEL_GAPS.md`.
 
+<<<<<<< ours
 - **Reading a tree is not deriving a property from it.** `blackheart funnel --source
   PATH` (`blackheart/funnel.py`) measures, per production contract, the entry
   points the model read and the properties it derived — on the contract alone and
@@ -778,6 +807,36 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   the guarded twin `NO_VIOLATION` at depth 4, the derived guard `PROVEN`.
   Acceptance bar: `tests/test_role_authorization.py`; see
   `docs/ROLE_AUTHORIZATION.md`.
+=======
+- **A tree's imports are a declaration source, never a target.** Three defects
+  were one mistake in different clothes. `ingest/source_model._source_files` used
+  a raw `rglob`, so a Foundry project's `dependencies/` and `lib/` were composed
+  as *targets* of the protocol: a 335 s model build, a search alphabet full of
+  OpenZeppelin, and a dependency's own behaviour attributable to the target. It
+  now uses `control.load_source_tree`'s one hygiene rule. `build_protocol(...,
+  declarations=)` reads the resolved import closure (`ingest/import_resolve`) for
+  inheritance, signatures and constants and never composes it; `source_model` and
+  the source pipeline both pass it, so `onlyOwner`/`onlyRole` and `SafeCast`
+  resolve while the dependency stays off the surface. `_resolve_inheritance`
+  prefers a base that *implements* a signature over an interface that merely
+  declares it (`EthosRewards is IEthosRewards, AccessControlV2` otherwise took
+  the interface's empty `hasRole`). Library-call normalisation compiled a regex
+  per (function body x library x helper), so `re`'s cache thrashed and a
+  368-contract registry took minutes; the patterns are `lru_cache`d and the
+  library set is filtered to the libraries a body actually names. Measured on the
+  live Ethos tree: model build 226 s -> 12.6 s and `EthosVouchV2` covers 22
+  contracts / 280 reachable functions (197 modelled) where it previously
+  composed 494 contracts. Acceptance bars: `tests/test_declaration_sources.py`,
+  `tests/test_json_output.py`.
+
+- **A report that carries a model value must still export.** An unknown callee's
+  `bytes32` return is deliberately explored as `b""` and `bytes(32)`
+  (`_opaque_domain`), so the model holds byte strings, and `hunt --json` died
+  with `Object of type bytes is not JSON serializable` *after* the search had
+  finished. `blackheart/jsonio.py` renders a byte string as `0x`-hex (and
+  anything else as `str`); `hunt` uses it. Acceptance bar:
+  `tests/test_json_output.py`.
+>>>>>>> theirs
 
 - **A profile that read nothing is not clean, and a truncated profile is not the
   tree's.** `blackheart model-gaps` defaulted to `--limit 20`, and
@@ -1184,6 +1243,35 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `ambiguous` gap, and a cast to an interface with no body (`IWETH`, `IVaultV2`)
   stays unresolved -- never a guessed implementation. Acceptance bar:
   `tests/test_safe_erc20_positional.py`.
+- **A link is resolved through the declarations a project imports.** A token
+  declared as an OZ type (`ERC20BurnableUpgradeable public token`) carries its
+  ERC20 core in a base that lives in `dependencies/`. `infer_calls(types=...)`
+  now resolves a receiver's declared type through the same declaration set the
+  synthesiser reads, so `token.safeTransferFrom(...)` is recognised as the
+  library wrapper and links to the token's `transferFrom` instead of staying an
+  unresolved `safeTransferFrom`. Declarations resolve types and are never
+  composed as targets. Both `build_protocol` inference sites pass them, the
+  first graph and the one re-inferred on the narrowed closure. Acceptance bar:
+  `tests/test_link_declarations.py`.
+- **A ledger is recognised by its inflow, not only by a total scalar.**
+  `_solvency_invariants` used to require an asset-denominated `total*` scalar
+  beside the claim mapping, so a registry-style ledger (`entries`, `vouches`)
+  derived nothing and its payout path was searched against no invariant. A
+  mapping credited by an operation that pulls the linked token in is the
+  stronger evidence, and now derives `solvency:<mapping>-<token>` on its own.
+  The evidence is narrow: the credited expression must be *the same amount the
+  transfer moved* (`OpModel.inflow_credited_mappings`), so a share ledger that
+  credits `amount * totalShares / totalAssets` and a fee split that credits less
+  than it pulled in derive nothing. Acceptance bar:
+  `tests/test_claim_solvency.py` (both directions).
+- **OZ 5.4's namespaced storage is not modelled, and it is a named gap.** An
+  `EthosWhuffie`-style token (OZ `ERC20Upgradeable` 5.4, `ERC20StorageLocation`)
+  has its `balanceOf`/`totalSupply` behind a namespaced struct, so the composed
+  token's reset state carries neither, `_is_erc20_state` is false and no token
+  link or solvency invariant is derived even though every ERC20 *function*
+  models. The functions resolve; the storage does not. The next step is to read
+  the `@custom:storage-location` struct as the token's state, not to relax the
+  predicate.
 - **A recorded reserve is a claim on the balance.** A contract that keeps a
   reserve (`reserve`, `reserve0`, `_reserveA`) states how much of a token it owes
   to hold, so the composition derives
@@ -1995,7 +2083,7 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `tests/test_scoreboard.py`.
   See `docs/BOUNTY.md`.
 - **Hourly bounty watchtower** lives in `blackheart/watch/` and is driven by
-  `blackheart watch`. It keeps 59 independent target records (policy URLs,
+  `blackheart watch`. It keeps 61 independent target records (policy URLs,
   repositories, contracts, eligibility, restrictions, known issues) and detects
   official-policy, repository and deployed-contract changes read-only. Every
   participation gate defaults to false; a security-relevant change on a gated
@@ -2242,6 +2330,55 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   `bounty gate --dedupe` (fills `duplicate_check`; `--assume-known` opts into
   `known_or_fixed`) and `watch cycle --dedupe` (per-changed-target `known_issue`).
   Acceptance bar: `tests/test_search_dedupe.py`; see `docs/SEARCH.md`.
+
+- **A namespaced storage struct is a state namespace, and its getter is not a
+  type name.** OZ 5.4 keeps every ERC20 field in `ERC20Storage` behind a constant
+  slot and reads it through `ERC20Storage storage $ = _getERC20Storage();`. The
+  synthesiser aliased `$` for *writes* but never seeded `__ns_ERC20Storage`, so a
+  read landed on an absent key -- and it could not tokenise `$` at all, so
+  `return $._totalSupply;` fell through to the implicit-return fallback and
+  `totalSupply()` reported `('id', 'uint256')`: the *declared type spelling* as
+  its value. A getter that returns a type name is a silent wrong model, the one
+  thing worse than a gap. `$` is an identifier to the tokenizer now; the
+  storage-pointer declaration is stripped before the return extractor reads the
+  body; `__ns_<Type>` is seeded from the struct's own fields on every reset;
+  `_is_erc20_state` recognises the namespaced shape; and an unnamed return the
+  parser cannot read is `unmodelled`, never a type name. **A summary that ignores
+  inlined helpers is not a summary**: `OpModel.ordered` holds only the
+  operation's own statements, so `vouch -> _vouchAs` credited nothing and the
+  composition saw no claim. `SynthesizedTarget.inlined_steps` splices internal
+  callees (bounded depth, parameter substitution) and `inflow_claims` reads the
+  spliced list, with a credit counted only when it is denominated in the
+  transferred asset (the transfer amount or one of its additive terms; a
+  division is a share conversion and never qualifies). **The closure
+  re-inference resolves inheritance**: the narrowed closure keeps the *code* it
+  needs, not the base that declares the functions, so re-inferring on the raw
+  surfaces lost every inherited operation. Measured on the Ethos target: a
+  22-contract closure models 30 `EthosVouchV2` operations, derives
+  `EthosVouchV2:solvency:_activeBalance-EthosWhuffie`, certifies depth 2
+  exhaustively CLEAN in 96 s, and truncates at depth 3 over 200,000 sequences
+  with no witness (a bounded negative, not a proof). Acceptance bar:
+  `tests/test_namespaced_storage.py`.
+
+- **A claim is an amount, and a hint must be a whole word.** `_claim_mappings`
+  matched `TOKEN_CLAIM_HINTS` as *substrings* over the reset keys, so
+  `mapping(address => bool) pricingAllowed` read as an asset claim ("owed"
+  inside "allowed") and any `mapping(address => bool) isLocked` matched
+  `locked`. A contract that pays its tokens to whoever asks then looked like one
+  keeping accounts, and the `outflow` invariant -- the rule that catches a gift
+  -- was never derived: a false negative in the one place it must not happen.
+  The shape now comes from the declarations (`claim_ledger_names` in
+  `ingest/protocol.py`): a `bool`-valued mapping is a flag, never a ledger; a
+  hint must match a whole name segment (`totalOwed` yes, `pricingAllowed` no,
+  `allowance` no); and a mapping whose *struct* carries an amount
+  (`mapping(uint256 => MarketState)` with `poolBacking`) is a **struct ledger**
+  -- it suppresses `outflow` (the pool owes its sellers) but is never fed to the
+  solvency sum, whose values are records and not numbers, because a sum over an
+  unreadable mapping is the vacuous invariant this repository refuses. Measured
+  on Ethos: `EthosMarket` reads `markets` as its ledger and derives no
+  `outflow`, while `EthosVouchV2` keeps `solvency:_activeBalance-EthosWhuffie`
+  and gains no `vouches` sum. Acceptance bar:
+  `tests/test_claim_ledger_shape.py`.
 
 ## Capability depth: proven, not modelled (W0–W10)
 
@@ -2789,8 +2926,12 @@ on withdrawal and a rate ceiling. The pair is `ledger-desync` /
 `evaa-2026-ledger-desync` catalogue entry and by two source rules
 (`sol-silent-aggregate-update`, `sol-uncapped-utilisation-rate`), carried by
 `doctrine.LEDGER_DESYNC_DOCTRINE`/`LEDGER_DESYNC_QUESTIONS` (rendered in the
+<<<<<<< ours
 doctrine, the document and every role prompt) and by `skills/ledger-desync/`;
 doc: `docs/LEDGER_DESYNC.md`.
+=======
+doctrine, the document and every role prompt) and by `skills/ledger-desync/`.
+>>>>>>> theirs
 `differential --target NAME` runs one pair, so a catalogue entry's replay hint is
 a runnable command. Acceptance bar: `tests/test_ledger_desync.py`.
 

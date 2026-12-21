@@ -36,7 +36,7 @@ from .verified import best_contract, source_files
 #: is a byte-identical proof; ``METADATA_ONLY`` matches the code and every
 #: selector/layout check and differs only in the CBOR trailer, which records the
 #: compiler input rather than any code. Anything else is a real divergence.
-BINDING_STATUSES = ("EQUIVALENT", "METADATA_ONLY")
+BINDING_STATUSES = ("EQUIVALENT", "METADATA_ONLY", "IMMUTABLES_MASKED")
 
 
 @dataclass
@@ -168,12 +168,24 @@ def bind_deployment(
         from .solc import discover_compile_settings
         settings = discover_compile_settings(source_root)
 
+    # The runtime comparison must compile the *component*, not every file in the
+    # operator's tree: a tree holds files at different pragmas (a 0.8.33 V2
+    # contract beside a 0.8.26 legacy one) and compiling all of them fails on a
+    # pragma no single compiler satisfies. Its imports still resolve from the
+    # whole tree.
+    entry_files: tuple[str, ...] = ()
+    if local_source and component:
+        for path, text in sorted(local_source.items()):
+            if any(s.name == component for s in scan_source(text, path)):
+                entry_files = (path,)
+                break
     truth = deployment_truth(address, rpc_url, client=client,
                              source_client=source_client, recompile=recompile,
                              include_paths=include_paths, remappings=remappings,
                              local_source=local_source, compiler=compiler,
                              source_origin=source_origin,
-                             compile_settings=settings, project_root=project_root)
+                             compile_settings=settings, project_root=project_root,
+                             entry_files=entry_files, component=component)
     truth_dict = truth.to_dict()
     inferred_settings = dict(
         (truth.runtime_binding or {}).get("compile_settings") or {})
@@ -189,9 +201,10 @@ def bind_deployment(
                         reason=f"deployment truth is not bound: {why}",
                         missing=["source_bound"])
 
-    target = address
-    if truth.status == "IMPLEMENTATION_VERIFIED":
-        target = truth.implementation
+    # A proxy's code lives in its implementation, so every runtime comparison
+    # (smoke test, equivalence) reads the implementation -- whatever the status
+    # label says about where the source came from.
+    target = (truth.implementation or address) if truth.proxy else address
     if local_source:
         att = local_attestation(chain_id, target, local_source, compiler)
         files = dict(local_source)
@@ -243,18 +256,28 @@ def bind_deployment(
     evm = settings.get("evm_version", bundle.evm_version if bundle is not None else "")
     bhash = settings.get("bytecode_hash",
                          bundle.bytecode_hash if bundle is not None else "")
+    cbor = settings.get("cbor_metadata",
+                        getattr(bundle, "cbor_metadata", None) if bundle is not None else None)
     if not remappings and bundle is not None and bundle.remappings:
         remappings = list(bundle.remappings)
     smoke = smoke_test
     smoke_detail = ""
+    # A local tree can hold files at different pragmas (a V2 contract at 0.8.33
+    # beside a legacy 0.8.26 one), so the build is narrowed to the component's
+    # own file; its imports still resolve from the whole tree.
+    if local_source and chosen.path in files:
+        entry_files = (chosen.path,)
     if smoke == "auto":
         compiled = compile_sources(
             files, compiler=compiler, timeout=timeout,
+            entry_files=entry_files,
             include_paths=include_paths, remappings=remappings,
             project_root=compile_root, optimizer=opt, optimizer_runs=opt_runs,
-            via_ir=via, evm_version=evm, bytecode_hash=bhash)
+            via_ir=via, evm_version=evm, bytecode_hash=bhash,
+            cbor_metadata=cbor)
         smoke = "passed" if compiled.ok else "failed"
         smoke_detail = compiled.reason
+        compiler = compiler or compiled.compiler_version
     if smoke not in ("passed", "failed", "not-run"):
         return _blocked(address=address, chain_id=chain_id, component=component,
                         repository=repository, commit=commit, truth=truth_dict,
@@ -276,9 +299,11 @@ def bind_deployment(
         report = check_equivalence(
             files, runtime, compiler=compiler, timeout=timeout,
             optimizer=opt, optimizer_runs=opt_runs, via_ir=via, evm_version=evm,
-            bytecode_hash=bhash,
+            bytecode_hash=bhash, cbor_metadata=cbor,
             include_paths=include_paths, remappings=remappings,
-            project_root=compile_root, constructor_args=constructor_args,
+            project_root=compile_root, entry_files=entry_files,
+            contract_name=component,
+            constructor_args=constructor_args,
             chain_id=chain_id, contract_address=target)
         equivalence_payload = report.to_dict()
         truth_dict["equivalence"] = equivalence_payload

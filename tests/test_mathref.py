@@ -570,3 +570,29 @@ def test_the_cli_rounding_spec_accepts_an_exact_side_formula():
     assert inv.expr == "z" and inv.other == "x / y" and inv.direction == "up"
     legacy = _math_invariant("rounding:assets * totalShares / totalAssets:down")
     assert legacy.other == "" and legacy.direction == "down"
+
+
+def test_a_custom_error_revert_is_a_terminal_statement_not_a_gap(tmp_path):
+    """`revert CustomError(a, b);` aborts the path; it is not unreadable.
+
+    Every v0.8.4+ contract guards with a custom error, so counting it as an
+    unreadable statement made those functions UNMODELLED for no reason.
+    """
+    from blackheart.mathref.source import extract_function
+
+    source = tmp_path / "Guard.sol"
+    source.write_text(
+        """
+pragma solidity ^0.8.0;
+contract Guard {
+    error TooBig(uint256 a, uint256 b);
+    function half(uint256 x) external pure returns (uint256) {
+        if (x > 100) revert TooBig(x, 100);
+        return x / 2;
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    model = extract_function(str(source), "half", contract="Guard")
+    assert not model.gaps, [g.construct + " " + g.detail for g in model.gaps]

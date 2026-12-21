@@ -202,3 +202,44 @@ def test_deployment_truth_binds_the_source_to_the_runtime(monkeypatch):
     assert mismatch.source_bound is False
     assert mismatch.runtime_binding["status"] == "MISMATCH"
     assert truth_mod.validate_deployment_truth(mismatch.to_dict())[0] is False
+
+
+def test_the_tree_settings_are_a_first_guess_not_a_pin():
+    """A deployment built by a different pipeline than the tree's foundry.toml
+    still gets a chance to bind.
+
+    ``_inference_candidates`` returns nothing when every setting is known, which
+    made the recompile mismatch final for a pinned build. Measured on four Ethos
+    contracts on Base whose deployed runtime is 7-84% larger than the tree's
+    via-ir build: the tree's own settings are now the preferred candidate, and
+    the unpinned matrix follows.
+    """
+    from blackheart.ingest.truth import infer_compile_settings
+
+    tree = {"via_ir": True, "bytecode_hash": "none", "optimizer": True,
+            "optimizer_runs": 200, "evm_version": "cancun"}
+    tried: list[dict] = []
+
+    def never(candidate):
+        tried.append(dict(candidate))
+        return None
+
+    won, result = infer_compile_settings({"evm_version": "cancun"}, never, prefer=tree)
+    assert won is None and result is None
+    assert tried[0] == tree, "the tree's own settings are tried first"
+    assert any(not c["via_ir"] for c in tried[1:]), "a non-via-ir build is reachable"
+    assert any(c["optimizer"] is False for c in tried[1:])
+    assert all(c.get("evm_version") == "cancun" for c in tried), "evm_version stays pinned"
+
+
+def test_a_pinned_setting_is_never_varied():
+    from blackheart.ingest.truth import infer_compile_settings
+
+    tried: list[dict] = []
+
+    def never(candidate):
+        tried.append(dict(candidate))
+        return None
+
+    infer_compile_settings({"optimizer": False}, never)
+    assert tried and all(c["optimizer"] is False for c in tried)

@@ -36,7 +36,9 @@ _EIP1167_SUFFIX = bytes.fromhex("5af43d82803e903d91602b57fd5bf3")
 class RuntimeBinding:
     """Whether the verified source actually reproduces the deployed runtime."""
 
-    status: str  # EXACT | METADATA_ONLY | MISMATCH | NO_DEPLOYED_CODE | NO_RECOMPILE | RECOMPILE_FAILED
+    #: EXACT | METADATA_ONLY | IMMUTABLES_MASKED | MISMATCH | NO_DEPLOYED_CODE |
+    #: NO_RECOMPILE | RECOMPILE_FAILED
+    status: str
     detail: str = ""
     recompiled_length: int = 0
     deployed_length: int = 0
@@ -47,7 +49,9 @@ class RuntimeBinding:
 
     @property
     def bound(self) -> bool:
-        return self.status in ("EXACT", "METADATA_ONLY")
+        # IMMUTABLES_MASKED is a binding: the code is identical apart from the
+        # ranges solc fills from the constructor, which are deployment inputs.
+        return self.status in ("EXACT", "METADATA_ONLY", "IMMUTABLES_MASKED")
 
     def to_dict(self) -> dict:
         out = {"status": self.status, "bound": self.bound, "detail": self.detail,

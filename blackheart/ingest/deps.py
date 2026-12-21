@@ -35,9 +35,11 @@ import io
 import json
 import re
 import tarfile
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -45,10 +47,15 @@ from typing import Callable, Optional
 __all__ = [
     "DEFAULT_REGISTRY",
     "DependencyVendor",
+    "SOLDEER_INSTALL_DIR",
+    "SOLDEER_LOCK",
+    "SoldeerDependency",
     "VENDOR_PREFIX",
     "VendoredPackage",
     "declared_dependencies",
+    "declared_soldeer_dependencies",
     "select_version",
+    "vendor_soldeer_dependencies",
     "vendor_solidity_dependencies",
 ]
 
@@ -56,6 +63,11 @@ DEFAULT_REGISTRY = "https://registry.npmjs.org"
 #: Where the vendored sources land, relative to the project root. ``load_source_tree``
 #: reads it (it is not a build directory), and the pipeline never screens it.
 VENDOR_PREFIX = "vendor/npm"
+#: Foundry's Soldeer package manager pins its archives in ``soldeer.lock`` and
+#: installs them under ``dependencies/<name>-<version>/``, which is exactly what
+#: the project's own ``foundry.toml`` remappings point at.
+SOLDEER_LOCK = "soldeer.lock"
+SOLDEER_INSTALL_DIR = "dependencies"
 
 _MAX_PACKAGE_BYTES = 64 * 1024 * 1024
 _MAX_METADATA_BYTES = 32 * 1024 * 1024
@@ -251,11 +263,158 @@ def _safe_members(archive: tarfile.TarFile) -> list[tarfile.TarInfo]:
     for member in archive.getmembers():
         if not member.isfile() or not member.name.endswith(".sol"):
             continue
-        name = member.name.lstrip("./")
+        name = member.name
+        # A member that is absolute or climbs out is refused, never rewritten:
+        # ``lstrip("./")`` silently turned ``../../evil.sol`` into ``evil.sol``
+        # and accepted a hostile archive instead of naming it.
         if name.startswith("/") or ".." in Path(name).parts:
+            continue
+        if name.startswith("./"):
+            name = name[2:]
+        if not name:
             continue
         members.append(member)
     return members
+
+
+@dataclass(frozen=True)
+class SoldeerDependency:
+    """One pinned archive from ``soldeer.lock``."""
+
+    name: str
+    version: str
+    url: str
+    checksum: str
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "version": self.version,
+                "url": self.url, "checksum": self.checksum}
+
+
+def declared_soldeer_dependencies(root: str | Path
+                                  ) -> tuple[list[SoldeerDependency], str]:
+    """``([deps], lock_path)`` from Foundry's ``soldeer.lock``.
+
+    The lock pins each archive by URL *and* SHA-256, which is what makes a
+    dependency reproducible without running ``forge``. An entry missing a name,
+    an HTTPS url or a checksum is dropped rather than guessed at.
+    """
+    lock = Path(root) / SOLDEER_LOCK
+    if not lock.is_file():
+        return [], ""
+    try:
+        data = tomllib.loads(lock.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return [], str(lock)
+    out: list[SoldeerDependency] = []
+    for entry in data.get("dependencies") or []:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        url = entry.get("url")
+        checksum = entry.get("checksum")
+        version = entry.get("version", "")
+        if not (isinstance(name, str) and name
+                and isinstance(url, str) and url
+                and isinstance(checksum, str) and checksum):
+            continue
+        out.append(SoldeerDependency(name=name, version=str(version),
+                                     url=url, checksum=checksum.lower()))
+    return out, str(lock)
+
+
+def _archive_members(data: bytes) -> list[tuple[str, bytes]]:
+    """``(relative_path, bytes)`` for every Solidity member of a tar or zip archive."""
+    out: list[tuple[str, bytes]] = []
+    if data[:4] == b"PK\x03\x04":
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in archive.infolist():
+                if info.is_dir() or not info.filename.endswith(".sol"):
+                    continue
+                name = info.filename
+                if name.startswith("/") or ".." in Path(name).parts:
+                    continue
+                if name.startswith("./"):
+                    name = name[2:]
+                if name:
+                    out.append((name, archive.read(info)))
+        return out
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
+        for member in _safe_members(archive):
+            handle = archive.extractfile(member)
+            if handle is not None:
+                out.append((member.name, handle.read()))
+    return out
+
+
+def _package_dir_name(dep: SoldeerDependency) -> str:
+    """``dependencies/@openzeppelin-contracts-5.4.0`` -- Foundry's own layout."""
+    base = dep.name.replace("/", "-")
+    return f"{base}-{dep.version}" if dep.version else base
+
+
+def vendor_soldeer_dependencies(
+    root: str | Path,
+    *,
+    dest: str = SOLDEER_INSTALL_DIR,
+    fetch: Optional[Callable[[str], bytes]] = None,
+    max_package_bytes: int = _MAX_PACKAGE_BYTES,
+) -> DependencyVendor:
+    """Fetch every ``soldeer.lock`` archive into ``dependencies/<name>-<version>/``.
+
+    Four rules match the npm path: the pinned URL is honoured (HTTPS only), the
+    archive is verified against the lock's SHA-256 before anything is written,
+    only ``.sol`` members land on disk, and a failure is a named gap. The layout
+    is Foundry's, so the project's own ``foundry.toml`` remappings resolve the
+    bases the model was missing.
+    """
+    base = Path(root)
+    record = DependencyVendor(root=str(base))
+    declared, manifest = declared_soldeer_dependencies(base)
+    record.manifest = manifest
+    if not declared:
+        return record
+    target = base / dest
+    record.dest = str(target)
+    get = fetch or _default_fetch
+    digest = hashlib.sha256()
+
+    for dep in declared:
+        package = VendoredPackage(name=dep.name, requested=dep.version)
+        try:
+            if not dep.url.startswith("https://"):
+                raise ValueError("a Soldeer dependency must be pinned to an HTTPS archive")
+            data = get(dep.url)
+            if len(data) > max_package_bytes:
+                raise ValueError(f"archive larger than {max_package_bytes} bytes")
+            sha = hashlib.sha256(data).hexdigest()
+            if sha != dep.checksum:
+                raise ValueError(f"checksum mismatch (sha256 {sha[:16]}...)")
+            members = _archive_members(data)
+            if not members:
+                raise ValueError("the archive carries no Solidity sources")
+            package_dir = target / _package_dir_name(dep)
+            written = 0
+            for name, payload in members:
+                out = package_dir / name
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(payload)
+                written += 1
+                digest.update(name.encode("utf-8"))
+                digest.update(payload)
+            package = VendoredPackage(
+                name=dep.name, requested=dep.version, version=dep.version,
+                tarball=dep.url, sha256=sha, files=written, bytes=len(data))
+            record.solidity_files += written
+        except (ValueError, OSError, urllib.error.URLError,
+                tarfile.TarError, zipfile.BadZipFile) as exc:
+            package = VendoredPackage(name=dep.name, requested=dep.version,
+                                      error=str(exc)[:300])
+            record.gaps.append(f"{dep.name}: {package.error}")
+        record.packages.append(package)
+
+    record.digest = digest.hexdigest() if record.solidity_files else ""
+    return record
 
 
 def vendor_solidity_dependencies(
@@ -351,5 +510,8 @@ def is_vendored_path(path: str) -> bool:
     well as root-relative ones, and a prefix-only test missed every absolute one.
     """
     parts = (path or "").replace("\\", "/").split("/")
-    return any(parts[i] == "vendor" and parts[i + 1] == "npm"
-               for i in range(len(parts) - 1))
+    if any(parts[i] == "vendor" and parts[i + 1] in {"npm", "soldeer"}
+           for i in range(len(parts) - 1)):
+        return True
+    # Foundry's Soldeer installs every declared package under ``dependencies/``.
+    return "dependencies" in parts[:-1]

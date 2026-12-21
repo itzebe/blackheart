@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21",
+  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20",
   "note": "Every record is independent. Participation gates default to false; monitoring is always allowed.",
   "targets": [
     {
@@ -3364,6 +3364,490 @@
       ],
       "value_class": "medium",
       "notes": "Sei mainnet is EVM (chain id 1329, verified over RPC). The only public Beluga protocol is beluga.fi (github.com/belugaprotocol, last commit 2021-08-05) on BSC/Fantom/Polygon/Harmony; its own README calls the contracts outdated and not for production, and it has no lending, liquidation or collateral code. It is not this target. A private Sei deployment may exist unverified: it then has no public name, so only an address from the operator can start the work (reverse + evm-fuzz + fork)."
+    },
+    {
+      "slug": "blockonomics",
+      "name": "Blockonomics",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program",
+          "kind": "program",
+          "official": true,
+          "note": "Official support article; states scope, severity/rewards, ineligible reports, known issues, rules and the submission channel on one page."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "true",
+        "participation_authorized": true,
+        "platform_participation_allowed": true,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator authorized active testing of www.blockonomics.co on 2026-12-20; the authorization record is research/private/blockonomics/authorization.json.",
+          "The policy excludes 'reports from AI-based scanners or automated tools without a live, working proof-of-concept'; AI assistance is not banned, but every finding needs a reproducible PoC.",
+          "KYC is not stated on the policy page, so it stays unknown."
+        ]
+      },
+      "restrictions": [
+        "Scope is exactly one asset: www.blockonomics.co (accepted severities Critical and High). help.blockonomics.co (Freshdesk) and every other subdomain or domain are out of scope.",
+        "A report from an AI-based scanner or automated tool without a live, working proof-of-concept is ineligible; missing-header reports and high-traffic scanner output are excluded.",
+        "Generic DoS or rate-limiting issues, social engineering/phishing/brute force, and vulnerabilities in unsupported browsers or outdated app versions are out of scope.",
+        "The ten known issues are expected behaviour and are not eligible.",
+        "Submission is a ticket on help.blockonomics.co with a working PoC; bounties are paid in BTC and amounts are indicative (Critical $1,000+, High $100-$500).",
+        "No source repository and no deployed contract are in scope, so only the web layer applies, and only after the operator authorises active testing.",
+        "Active testing authorized 2026-12-20, limited to https://www.blockonomics.co; no other host may be contacted and help.blockonomics.co stays out of scope."
+      ],
+      "known_issues": [
+        {
+          "id": "BLOCKONOMICS-KI-01-PASSWORD-POLICY",
+          "summary": "No password complexity or max-length enforcement",
+          "status": "EXCLUDED",
+          "keywords": [
+            "password complexity",
+            "password length",
+            "weak password"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-02-RESET-NEW-ACCOUNT",
+          "summary": "Password reset flow allows creation of a new account",
+          "status": "EXCLUDED",
+          "keywords": [
+            "password reset",
+            "new account"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-03-SESSION-PASSWORD-CHANGE",
+          "summary": "Sessions are not invalidated on password or email change",
+          "status": "EXCLUDED",
+          "keywords": [
+            "session",
+            "password change",
+            "email change"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-04-SESSION-2FA-SETUP",
+          "summary": "Sessions are not invalidated on 2FA setup",
+          "status": "EXCLUDED",
+          "keywords": [
+            "2fa",
+            "two-factor",
+            "session"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-05-LOGOUT-OTHER-SESSIONS",
+          "summary": "Logout does not destroy other active sessions",
+          "status": "EXCLUDED",
+          "keywords": [
+            "logout",
+            "session"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-06-RESET-LINK-AFTER-CHANGE",
+          "summary": "Password reset links remain valid after password or email change",
+          "status": "EXCLUDED",
+          "keywords": [
+            "reset link",
+            "password reset"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-07-SESSION-COOKIE-REUSE",
+          "summary": "Session cookies can be reused to access an account",
+          "status": "EXCLUDED",
+          "keywords": [
+            "session cookie",
+            "cookie reuse"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-08-DMARC",
+          "summary": "DMARC record missing",
+          "status": "EXCLUDED",
+          "keywords": [
+            "dmarc"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-09-VERSION-DISCLOSURE",
+          "summary": "Server version disclosure",
+          "status": "EXCLUDED",
+          "keywords": [
+            "server version",
+            "version disclosure"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-10-OUTDATED-FRONTEND",
+          "summary": "Frontend libraries not on latest versions",
+          "status": "EXCLUDED",
+          "keywords": [
+            "outdated library",
+            "frontend library",
+            "outdated dependency"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        }
+      ],
+      "focus": [
+        "www.blockonomics.co",
+        "authentication",
+        "idor",
+        "xss",
+        "csrf",
+        "sqli",
+        "rce",
+        "sensitive-data-exposure"
+      ],
+      "value_class": "medium",
+      "notes": "Verified 2026-12-20 from the official support article (fetched read-only, HTTP 200). Web-only program: one host, www.blockonomics.co, with no repository or contract in scope, so recruit assesses it NO_SOURCE and only web-probe/web-crawl/web-scan apply, under an operator authorization. The ten known issues were copied verbatim from the policy's own list."
+    },
+    {
+      "slug": "ethos",
+      "name": "Ethos",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://whitepaper.ethos.network/security/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "Official bug bounty: scope (app/api/markets + smart contracts), severity classes and rewards, known issues, safe harbor, submission by email."
+        },
+        {
+          "url": "https://whitepaper.ethos.network/security/contracts-and-ownership",
+          "kind": "scope",
+          "official": true,
+          "note": "Official list of all 21 deployed contracts on Base, with the 3/5 owner and 2/5 admin Safes."
+        },
+        {
+          "url": "https://whitepaper.ethos.network/security/smart-contract-audits",
+          "kind": "audits",
+          "official": true,
+          "note": "Three Sherlock competitions (2024) and two Guardian audits (2026); audited or previously reported bugs are ineligible."
+        }
+      ],
+      "repos": [
+        {
+          "repo": "trust-ethos/ethos-smart-contracts",
+          "role": "Ethos protocol smart contracts (MIT, audited by Guardian July 2026)",
+          "provenance": "https://github.com/trust-ethos/ethos-smart-contracts"
+        }
+      ],
+      "contracts": [
+        {
+          "key": "ethos-contractaddressmanager",
+          "chain_id": 8453,
+          "address": "0xC31252d6bE0252018F1b12deF25f6582dB0f3E9a",
+          "name": "ContractAddressManager",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosattestation",
+          "chain_id": 8453,
+          "address": "0x27499D9A439D1c7B4538f247625cc7aA159D3c14",
+          "name": "EthosAttestation",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosdiscussion",
+          "chain_id": 8453,
+          "address": "0x2820b3aB3543ADB80810f11F2651f0DD9A04E801",
+          "name": "EthosDiscussion",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosprofile",
+          "chain_id": 8453,
+          "address": "0x209820B843900Ef77BD639455cDE15F38A252a36",
+          "name": "EthosProfile",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosreview",
+          "chain_id": 8453,
+          "address": "0x6D3A8Fd5cF89f9a429BFaDFd970968F646AFF325",
+          "name": "EthosReview",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-reputationmarket",
+          "chain_id": 8453,
+          "address": "0xC26F339F4E46C776853b1c190eC17173DBe059Bf",
+          "name": "ReputationMarket",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosvote",
+          "chain_id": 8453,
+          "address": "0x89e6Ff2Ce8318433E011d848D8a35FbFeE60c2Ed",
+          "name": "EthosVote",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosvouch",
+          "chain_id": 8453,
+          "address": "0xD89E6B7687f862dd6D24B3B2D4D0dec6A89A6fdd",
+          "name": "EthosVouch",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-interactioncontrol",
+          "chain_id": 8453,
+          "address": "0x0A31c99B8eDD563CDF01534a82956Eda5CDB4CE5",
+          "name": "InteractionControl",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-signatureverifier",
+          "chain_id": 8453,
+          "address": "0x78a32a705bFc1600e0A2E056316E44877BDa7f57",
+          "name": "SignatureVerifier",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosslash",
+          "chain_id": 8453,
+          "address": "0xB2C41DebA270E1eA6abBe0e2fA70432630634a59",
+          "name": "EthosSlash",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosbroker",
+          "chain_id": 8453,
+          "address": "0x5fab43B6E906F05d5D5e9D4b0582dd7b4Eedc7E7",
+          "name": "EthosBroker",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosbond",
+          "chain_id": 8453,
+          "address": "0x21380B24Ee8B4A8D809A5049D0a9Ac047828384A",
+          "name": "EthosBond",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosproject",
+          "chain_id": 8453,
+          "address": "0x8B92d27846559Abd7CEE0c01435a35f3d7731C35",
+          "name": "EthosProject",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethoslistingpass",
+          "chain_id": 8453,
+          "address": "0xADA5A6e455cB93e8A934D09eb564Ff465d923C54",
+          "name": "EthosListingPass",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-reverseauction",
+          "chain_id": 8453,
+          "address": "0xD56695235933cE2d9de477467b44378322eCD194",
+          "name": "ReverseAuction",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethoswhuffie",
+          "chain_id": 8453,
+          "address": "0xeeee77bC7e82c0d4166d52F58239D4c5Bf41eeee",
+          "name": "EthosWhuffie",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosvouchv2",
+          "chain_id": 8453,
+          "address": "0x8B5Ef9c00152CaDBfedA4f59212EDB6e2e45de11",
+          "name": "EthosVouchV2",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosrewards",
+          "chain_id": 8453,
+          "address": "0xC7994A22318eCEb08767FD21Cd8F4D4e8803548A",
+          "name": "EthosRewards",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosmarket",
+          "chain_id": 8453,
+          "address": "0x27F49210bc000BEE3197aFB4397969df35810919",
+          "name": "EthosMarket",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-adaptivelmsrpricing",
+          "chain_id": 8453,
+          "address": "0xf07dCB42fA74Daa0Dcd5e66042E217B7775dB7d1",
+          "name": "AdaptiveLMSRPricing",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        }
+      ],
+      "eligibility": {
+        "ai_agent_allowed": "true",
+        "participation_authorized": true,
+        "platform_participation_allowed": true,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator authorized the engagement on 2026-12-20 ('Pivot to ethos bug bounty and go all in on everything within scope'); the authorization record is research/private/ethos/authorization.json.",
+          "Contracts are authorized for source analysis and local-fork testing only, which is what the policy itself requires; the web services are recorded PASSIVE_ONLY until a written safe-harbor acknowledgement is obtained from security@ethos.network.",
+          "The policy neither permits nor forbids automated tooling; every submission needs a working PoC, and ai_agent_allowed stays unknown rather than guessed.",
+          "ai_agent_allowed is true on the recorded basis that the policy contains no prohibition on automated tooling or AI assistance, and every submission needs a working PoC a human reviews; it is a judgement, not a quoted clause."
+        ]
+      },
+      "restrictions": [
+        "Web scope: app.ethos.network, api.ethos.network (echo) and ethos.markets; the scope table marks all three as Production (x) and the policy asks for test environments where possible.",
+        "Full denial-of-service attacks against app.ethos.network are prohibited; testing must not raise infrastructure cost or exhaust API rate limits.",
+        "Smart contracts: local forks of testnet or mainnet only. Replicating tests on public mainnet is prohibited.",
+        "Third-party dependencies not controlled by Ethos (X, Cloudflare, Intercom, Alchemy, Moralis) are out of scope.",
+        "Publicly known bugs, bugs reported in a previous audit (Sherlock 2024 x3, Guardian 2026) and the two listed contract known issues are ineligible.",
+        "Submission is one vulnerability per report, in English, by email to security@ethos.network, with reproduction steps and impact.",
+        "Safe harbor is published but conditional on notifying security@ethos.network and receiving written acknowledgement; recovered funds must be returned 90% within 24 hours."
+      ],
+      "known_issues": [
+        {
+          "id": "ETHOS-KI-01-MARKET-EXTREME-PRICE",
+          "summary": "Reputation Market vote purchase limitations when price reaches 0% or 100%",
+          "status": "EXCLUDED",
+          "keywords": [
+            "reputation market",
+            "0%",
+            "100%",
+            "price limit",
+            "vote purchase"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://whitepaper.ethos.network/security/bug-bounty"
+        },
+        {
+          "id": "ETHOS-KI-02-VOUCH-ATTESTATION-ACCOUNTING",
+          "summary": "EthosVouch attestation claim: a direct vouch against the former profile can drop out of that subject's voucher accounting; no principal lost or frozen",
+          "status": "EXCLUDED",
+          "keywords": [
+            "vouch",
+            "attestation claim",
+            "voucher accounting",
+            "subject profile"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://whitepaper.ethos.network/security/bug-bounty"
+        },
+        {
+          "id": "ETHOS-KI-03-POLICY-WIDE-WEB-EXCLUSIONS",
+          "summary": "Policy-wide web exclusions: error messages/stack traces, banner disclosure, clickjacking, logout CSRF, autocomplete, non-sensitive cookie flags, captcha bypass, brute force/lockout, username enumeration, missing security headers, cache poisoning, SSL/TLS, self-XSS, unsupported browsers, known library CVEs without exploitability, SPF/DMARC, source disclosure, non-confidential information disclosure, malicious file upload/download, email bombing, request flooding, lack of rate limiting",
+          "status": "EXCLUDED",
+          "keywords": [
+            "stack trace",
+            "banner",
+            "clickjacking",
+            "logout csrf",
+            "autocomplete",
+            "cookie flags",
+            "captcha",
+            "brute force",
+            "username enumeration",
+            "security headers",
+            "cache poisoning",
+            "ssl",
+            "tls",
+            "self-xss",
+            "unsupported browser",
+            "library cve",
+            "spf",
+            "dmarc",
+            "source disclosure",
+            "email bombing",
+            "rate limiting",
+            "request flooding"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://whitepaper.ethos.network/security/bug-bounty"
+        }
+      ],
+      "focus": [
+        "ethos-vouch",
+        "reputation-market",
+        "ethos-market",
+        "ethos-rewards",
+        "ethos-slash",
+        "ethos-bond",
+        "ethos-broker",
+        "access-control",
+        "accounting-manipulation",
+        "asset-theft",
+        "unbacked-debt",
+        "signature-verification"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-20 from the official policy, the official contract list (21 contracts on Base, 3/5 owner Safe, 2/5 admin Safe) and the audit page (Sherlock 2024 x3, Guardian 2026). Contract rewards are the largest: Critical = 10% of contract value, High = $5,000. Web rewards are $1,000/$500/$50. Known issues include the two contract-specific entries above."
     }
   ]
 }
