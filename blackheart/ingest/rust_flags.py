@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 from ..objectives import _OBJECTIVE_CATALOG
 from .flags import CandidateFlag
@@ -202,10 +202,21 @@ def _anchor_unchecked_writable(m: RustModule, f: RustFunction) -> Optional[str]:
     return evidence[0] if evidence else None
 
 
-_ANCHOR_CPI = r"\binvoke(?:_signed)?\s*\(|\bCpiContext::new(?:_with_signer)?\s*\("
+_ANCHOR_CPI = re.compile(
+    r"(?P<ctx>\bCpiContext::new(?:_with_signer)?\s*\()"
+    r"|(?P<invoke>\binvoke(?:_signed)?\s*\(\s*&?\s*"
+    r"(?:(?P<path>[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)\s*\("
+    r"|(?P<local>[A-Za-z_][A-Za-z0-9_]*)))"
+)
 # A program id pinned by comparison (either direction) or by an `address =` constraint.
 _ANCHOR_PINNED_PROGRAM = r"\.key\(\)\s*[!=]=|program_id\s*\(\)\s*[!=]=|address\s*="
 _ANCHOR_OWNER_RECHECK = r"(?:unload|reload)\s*\("
+# An instruction the program builds itself names its own callee, so it is not the
+# caller's choice: `system_instruction::transfer(..)`, `spl_token::instruction::..`,
+# or `Instruction { program_id: <known program> }`.
+_ANCHOR_LOCAL_KNOWN_PROGRAM = re.compile(
+    r"_instruction::|program_id\s*:\s*(?:[A-Za-z0-9_:]+::)?(?:id\(\)|ID)\b"
+)
 # Reads that re-check the owner versus reads that do not. `AccountLoader::load` and
 # `load_mut` re-check it (as does `Account::reload`), but a `LazyAccount` read and
 # `AccountLoader::load_init` do not.
@@ -215,12 +226,64 @@ _ANCHOR_UNCHECKED_READ = {
 }
 
 
+def _anchor_cpis(body: str) -> Iterator[re.Match[str]]:
+    """Every CPI in the body whose program id the caller can choose."""
+    for match in _ANCHOR_CPI.finditer(body):
+        if match.group("invoke"):
+            if match.group("path"):
+                continue
+            local = match.group("local")
+            assigned = re.search(
+                rf"\b{re.escape(local)}\s*(?::[^;=]*)?=\s*([^;]*);", body
+            )
+            if assigned and _ANCHOR_LOCAL_KNOWN_PROGRAM.search(assigned.group(1)):
+                continue
+        yield match
+
+
 def _anchor_unchecked_cpi(m: RustModule, f: RustFunction) -> Optional[str]:
-    if not re.search(r"\binvoke(_signed)?\s*\(", f.body):
+    match = next((m for m in _anchor_cpis(f.body) if m.group("invoke")), None)
+    if match is None:
         return None
     if re.search(_ANCHOR_PINNED_PROGRAM, f.body):
         return None
-    return _snippet(f, r"\binvoke(_signed)?\s*\(")
+    return _window(f.body, match.start())
+
+
+_ANCHOR_REALLOC_PAYER = r"realloc\s*::\s*payer\s*=\s*([A-Za-z_][A-Za-z0-9_]*)"
+
+
+def _anchor_realloc_unsigned_payer(m: RustModule, f: RustFunction) -> Optional[str]:
+    """A ``realloc`` whose payer is not a signer.
+
+    The two directions are not symmetric. Growing transfers lamports *from* the
+    payer through the system program, which refuses an unsigned ``from``; shrinking
+    credits the excess directly (``Lamports::add_lamports``) and Anchor checks no
+    signature. So a payer the caller merely names receives the account's lamports
+    -- including any it holds beyond rent -- on any shrink, while the same
+    declaration cannot grow at all. The docs' example uses a ``Signer``, but
+    nothing enforces it.
+    """
+    fields = _anchor_fields(m, f)
+    if not fields:
+        return None
+    by_name = {field.name: field for field in fields}
+    for field in fields:
+        if not re.search(r"\brealloc\s*=", field.attrs):
+            continue
+        match = re.search(_ANCHOR_REALLOC_PAYER, field.attrs)
+        if match is None:
+            continue
+        payer = by_name.get(match.group(1))
+        if payer is None or payer.name == field.name or "Signer" in payer.type:
+            continue
+        return (
+            f"`{field.name}` reallocates with `realloc::payer = {payer.name}`, typed "
+            f"`{payer.type}`: a shrink credits the account's excess lamports to "
+            f"`{payer.name}` with no signature check (growth is refused unsigned only "
+            f"because the system transfer requires one)"
+        )
+    return None
 
 
 def _anchor_stale_read_after_cpi(m: RustModule, f: RustFunction) -> Optional[str]:
@@ -236,7 +299,7 @@ def _anchor_stale_read_after_cpi(m: RustModule, f: RustFunction) -> Optional[str
     """
     body = f.body
     fields = {field.name: field.type for field in _anchor_fields(m, f)}
-    cpi = re.search(_ANCHOR_CPI, body)
+    cpi = next(_anchor_cpis(body), None)
     if cpi is None:
         return None
     if re.search(_ANCHOR_PINNED_PROGRAM, body):
@@ -379,6 +442,17 @@ RUST_RULES: tuple[RustRule, ...] = (
         "Can I route this CPI to a program I control, reassign this account, and have "
         "the handler read the value I wrote?",
         _anchor_stale_read_after_cpi,
+    ),
+    RustRule(
+        "anchor-realloc-unsigned-payer", "accounting-manipulation", "low",
+        "`realloc` is not symmetric: growth transfers lamports from `realloc::payer` "
+        "through the system program, which refuses an unsigned sender, while a shrink "
+        "credits the excess lamports straight to that account with no signature check "
+        "and no limit to the rent saved. A payer the caller only names therefore "
+        "receives the account's lamports on any shrink.",
+        "Can I name myself as `realloc::payer` on a shrink and take the account's "
+        "lamports without signing anything?",
+        _anchor_realloc_unsigned_payer,
     ),
 )
 
