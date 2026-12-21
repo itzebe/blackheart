@@ -11,13 +11,19 @@ silently absent.** Every class is counted, and every class the engine cannot mod
 carries the reason it cannot and the next action that would open it. A clean
 result over a target is only meaningful against this denominator.
 
+Current state (2026-12-21): **144 classes — 110 modelled, 30 lead only, 0 named
+gaps, 4 out of scope.** The backlog is empty because every class the engine can
+open has been opened; the four out-of-scope rows are the classes that need a
+trusted-party adversary, which the unprivileged-attacker model excludes by
+design.
+
 ```
 blackheart taxonomy            # the full ledger, by section
 blackheart taxonomy --check    # exit 2 if a claim does not resolve
 blackheart taxonomy --json     # machine-readable
 ```
 
-## The three statuses
+## The four statuses
 
 - **MODELLED** — an executable vulnerable/guarded pair (or a derived model)
   exists and the certifier breaks the vulnerable side while the control holds.
@@ -27,14 +33,24 @@ blackheart taxonomy --json     # machine-readable
   manipulation catalogue). A flag is a lead, never a finding: it still needs a
   reproduction, evidence and an independent review.
 - **NAMED_GAP** — the engine cannot see the class. The row carries the reason and
-  the next action. A gap is counted, never hidden.
+  the next action. A gap is counted, never hidden. (None remain today; the status
+  stays in the ledger because a new class starts here.)
+- **OUT_OF_SCOPE** — the class needs a trusted party to *be* the adversary: a
+  colluding relayer or operator majority, a block-builder market, a sequencer
+  promise. The one thing the unprivileged-attacker question excludes is
+  privilege, so claiming to model these would be a lie. The row carries the
+  reason and where the finding belongs instead (`centralization`,
+  `market-structure`, ...), and `validate()` refuses an out-of-scope row that
+  names a model, a lead or a next action, so it can never be laundered into
+  coverage.
 
 ## Validation — a claim must resolve
 
 `validate()` runs at import and from `--check`. A `MODELLED` row must name a
 model that exists in `invariants.registry.TARGET_SPECS`; a `LEAD` row must name a
-rule that exists in `scan.all_rules()` or `ingest.rust_flags.RUST_RULES`; a
-`NAMED_GAP` must carry a reason and a next action. A row that names something
+rule that exists in `scan.all_rules()`, `ingest.rust_flags.RUST_RULES` or the
+check registry (`blackheart.checks`); a `NAMED_GAP` must carry a reason and a
+next action; an `OUT_OF_SCOPE` row must carry a reason and a `belongs_to` kind. A row that names something
 that does not exist fails closed, so the ledger cannot drift from the code. The
 doctor runs `taxonomy --check` as a hard gate, so a new class with no home cannot
 merge silently.
@@ -104,11 +120,47 @@ each discriminating: the same attack is `PROFITABLE` on the vulnerable market an
 scenarios; `manipulation model` does not yet auto-detect them from source, which
 is a named gap.
 
+## Closing the backlog: what moved and how
+
+The previous round left 26 named gaps. Each was closed by the instrument the
+class actually needs, never by relabelling:
+
+- **Nine executable pairs** (`blackheart/invariants/defi_more_targets.py`) — a burn
+  that never lowers supply, a harvest that pays a strategy for value it did not
+  earn, an LST withdrawal queue served last-in-first-out, a session key that
+  outlives its expiry or replays one authorisation, an operator that exits before
+  a reported slash lands, a bridge that credits a message on the wrong chain, and
+  an account credited on a chain it does not belong to. Each guarded twin differs
+  in one method and holds.
+- **Four Solana / Token-2022 pairs** (`blackheart/invariants/solana_targets.py`) —
+  an account written and paid against without the PDA check, a user account read
+  as a vault because the type tag is not checked, a CPI that debits an account the
+  signer does not own, and a confidential transfer that records the plaintext
+  amount. The models assert the *check*; the runtime's account serialisation, seed
+  hashing and zero-knowledge proof are named limits.
+- **Eight executable checks** (`blackheart/checks/`, `blackheart check`) — the
+  classes that are not a state machine at all: read-what-you-sign over EVM calldata
+  and over a hand-decoded Solana legacy message, chain truth across two independent
+  endpoints, metadata content against its committed hash, a frontend domain's
+  DNSSEC/CAA posture, a Solana transaction plan (ALT freeze, signer supply, packet
+  and account limits), untrusted content entering a prompt without the framing
+  boundary, and a verifying key with no ceremony transcript. A check returns
+  leads with evidence and its limitation; a blocked or incomplete check is never
+  clean.
+- **Cast width in the source model** (`ingest/synthesize.py`) — a narrowing cast is
+  now `x mod 2**N` instead of an identity, so a guard that reads `uint128(amount)`
+  while the code credits `amount` is modelled with both numbers, and
+  `sol-narrowing-cast-limit` finds the shape in real source.
+- **Four classes recorded out of scope** — relayer/validator collusion, operator
+  collusion, builder censorship/proposer theft and sequencer preconfirmation
+  bribery each need a trusted-party majority, so they carry a reason and where the
+  finding belongs instead of a model that would pretend to see them.
+
 ## What is still not covered, and why it is honest
 
-The ledger names 31 gaps. The largest are structural: narrowing casts (the model
-carries width-less integers), cross-contract state that no composition closure
-reaches, off-chain/agent components, FHE *primitive* internals (lattice or
-circuit arithmetic), and primitives with no local model (trusted setup). Each is a
-counted row with a next action, not a silence. Re-run `blackheart taxonomy
---check` after adding a class or a model; the ledger and the code cannot diverge.
+Zero named gaps remain, which is a statement about the *ledger*, not about any
+target: a model is a representative of its class and a check reads one artifact.
+The limits are now carried where they belong — in each model's note and each
+check's limitation — and the four out-of-scope rows name the classes no local
+engine can decide. Re-run `blackheart taxonomy --check` after adding a class or a
+model; the ledger and the code cannot diverge.

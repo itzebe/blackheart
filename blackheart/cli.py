@@ -4951,6 +4951,59 @@ def cmd_languages(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check(args: argparse.Namespace) -> int:
+    """Run one executable check and report its leads (0 clean, 1 lead, 2 blocked)."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from . import checks
+
+    action = getattr(args, "check_action", None) or "list"
+    if action == "list":
+        for check_id in checks.check_ids():
+            spec = checks.get(check_id)
+            print(f"{check_id:18s} {spec.title}\n"
+                  f"    limit: {spec.limitation}")
+        return 0
+
+    def _read_intent() -> dict:
+        return _json.loads(_Path(args.intent).read_text())
+
+    if action == "rwys-evm":
+        result = checks.get("rwys-evm").runner(args.calldata, _read_intent())
+    elif action == "rwys-solana":
+        result = checks.get("rwys-solana").runner(args.transaction, _read_intent())
+    elif action == "chain-truth":
+        result = checks.get("chain-truth").runner(args.endpoint, args.method)
+    elif action == "metadata-integrity":
+        content = _Path(args.file).read_bytes()
+        result = checks.get("metadata-integrity").runner(args.hash, content)
+    elif action == "dns-integrity":
+        result = checks.get("dns-integrity").runner(args.domain)
+    elif action == "solana-txcheck":
+        plan = _json.loads(_Path(args.plan).read_text())
+        result = checks.get("solana-txcheck").runner(plan)
+    elif action == "prompt-boundary":
+        result = checks.get("prompt-boundary").runner(_Path(args.file).read_text())
+    elif action == "zk-ceremony":
+        result = checks.get("zk-ceremony").runner(args.dir)
+    else:  # pragma: no cover - argparse constrains the value
+        raise SystemExit(f"unknown check: {action}")
+
+    if getattr(args, "json", False):
+        print(_json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"{result.check_id}: {result.status}")
+        for lead in result.leads:
+            print(f"  [{lead.severity}] {lead.rule}: {lead.title}")
+            for key, value in lead.evidence.items():
+                print(f"      {key}: {value}")
+        print(f"  limit: {result.limitation}")
+    if result.status in (checks.BLOCKED, checks.INCOMPLETE):
+        return 2
+    return 1 if result.leads else 0
+
+
 def cmd_taxonomy(args: argparse.Namespace) -> int:
     """Print the bug-class ledger, and refuse an inconsistent one."""
     from . import taxonomy
@@ -4963,7 +5016,16 @@ def cmd_taxonomy(args: argparse.Namespace) -> int:
             return 1
         summary = taxonomy.counts()
         print(f"OK — {summary['total']} classes: {summary['MODELLED']} modelled, "
-              f"{summary['LEAD']} lead only, {summary['NAMED_GAP']} named gaps.")
+              f"{summary['LEAD']} lead only, {summary['NAMED_GAP']} named gaps, "
+              f"{summary['OUT_OF_SCOPE']} out of scope.")
+        return 0
+    if getattr(args, "out_of_scope", False):
+        for bug in taxonomy.out_of_scope():
+            print(f"[{bug.section}] {bug.key}: {bug.title}\n"
+                  f"    why not: {bug.reason}\n"
+                  f"    belongs to: {bug.belongs_to}")
+            if bug.note:
+                print(f"    note:    {bug.note}")
         return 0
     if getattr(args, "gaps", False):
         for bug in taxonomy.gaps():
@@ -14417,9 +14479,73 @@ def build_parser() -> argparse.ArgumentParser:
                     help="list only the named gaps, with the next action to open each")
     tx.add_argument("--section", choices=tuple("ABCDEFGHI"),
                     help="show only one section of the master list")
-    tx.add_argument("--status", choices=("MODELLED", "LEAD", "NAMED_GAP"),
+    tx.add_argument("--status",
+                    choices=("MODELLED", "LEAD", "NAMED_GAP", "OUT_OF_SCOPE"),
                     help="show only classes at one status")
+    tx.add_argument("--out-of-scope", action="store_true",
+                    help="list the classes that need a trusted-party adversary, "
+                         "with where each belongs")
     tx.set_defaults(func=cmd_taxonomy)
+
+    ck = sub.add_parser(
+        "check",
+        help="executable checks for classes an invariant model cannot express "
+             "(read-what-you-sign, chain truth, metadata, DNS, Solana transaction, "
+             "prompt boundary, ZK ceremony)",
+    )
+    cks = ck.add_subparsers(dest="check_action")
+    cks.add_parser("list", help="list every registered check").set_defaults(func=cmd_check)
+
+    ck_evm = cks.add_parser("rwys-evm", help="compare EVM calldata to a declared intent")
+    ck_evm.add_argument("--calldata", required=True)
+    ck_evm.add_argument("--intent", required=True, help="JSON intent file")
+    ck_evm.add_argument("--json", action="store_true")
+    ck_evm.set_defaults(func=cmd_check)
+
+    ck_sol = cks.add_parser("rwys-solana",
+                            help="compare a base64 legacy transaction to a declared intent")
+    ck_sol.add_argument("--transaction", required=True, help="base64 legacy transaction")
+    ck_sol.add_argument("--intent", required=True, help="JSON intent file")
+    ck_sol.add_argument("--json", action="store_true")
+    ck_sol.set_defaults(func=cmd_check)
+
+    ck_truth = cks.add_parser("chain-truth",
+                              help="the same read from two independent endpoints must agree")
+    ck_truth.add_argument("--endpoint", action="append", required=True)
+    ck_truth.add_argument("--method", default="eth_blockNumber")
+    ck_truth.add_argument("--json", action="store_true")
+    ck_truth.set_defaults(func=cmd_check)
+
+    ck_meta = cks.add_parser("metadata-integrity",
+                             help="fetched metadata content must match its on-chain hash")
+    ck_meta.add_argument("--hash", required=True, help="the hash the token commits to")
+    ck_meta.add_argument("--file", required=True, help="the fetched metadata file")
+    ck_meta.add_argument("--json", action="store_true")
+    ck_meta.set_defaults(func=cmd_check)
+
+    ck_dns = cks.add_parser("dns-integrity",
+                            help="a frontend domain's DNSSEC / CAA / address posture")
+    ck_dns.add_argument("--domain", required=True)
+    ck_dns.add_argument("--json", action="store_true")
+    ck_dns.set_defaults(func=cmd_check)
+
+    ck_tx = cks.add_parser("solana-txcheck",
+                           help="a Solana transaction plan: ALT freeze, signer supply, size")
+    ck_tx.add_argument("--plan", required=True, help="JSON plan file")
+    ck_tx.add_argument("--json", action="store_true")
+    ck_tx.set_defaults(func=cmd_check)
+
+    ck_prompt = cks.add_parser("prompt-boundary",
+                               help="untrusted content must be framed before a prompt")
+    ck_prompt.add_argument("--file", required=True, help="the prompt template")
+    ck_prompt.add_argument("--json", action="store_true")
+    ck_prompt.set_defaults(func=cmd_check)
+
+    ck_zk = cks.add_parser("zk-ceremony",
+                           help="a verifying key must carry the ceremony that produced it")
+    ck_zk.add_argument("--dir", required=True)
+    ck_zk.add_argument("--json", action="store_true")
+    ck_zk.set_defaults(func=cmd_check)
 
     lim = sub.add_parser(
         "limits",

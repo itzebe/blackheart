@@ -44,7 +44,18 @@ from typing import Iterable
 MODELLED = "MODELLED"
 LEAD = "LEAD"
 NAMED_GAP = "NAMED_GAP"
-STATUSES: tuple[str, ...] = (MODELLED, LEAD, NAMED_GAP)
+#: A class this engine must never claim: it needs a trusted party to be the
+#: adversary (a colluding majority, a builder market, a ceremony), which is the
+#: one thing the unprivileged-attacker model excludes. The row is explicit, with
+#: the reason and where the finding belongs, so it is never silently absent.
+OUT_OF_SCOPE = "OUT_OF_SCOPE"
+STATUSES: tuple[str, ...] = (MODELLED, LEAD, NAMED_GAP, OUT_OF_SCOPE)
+
+#: Where an out-of-scope class belongs instead of this engine.
+OUT_OF_SCOPE_KINDS: tuple[str, ...] = (
+    "centralization", "market-structure", "social-engineering",
+    "ceremony-provenance", "infrastructure",
+)
 
 #: Sections of the master bug list, A-I. Every section must hold at least one row.
 SECTIONS: dict[str, str] = {
@@ -87,7 +98,7 @@ class BugClass:
     category: str = ""
     #: Registry target name or derived-model family (``MODELLED`` rows).
     model: str = ""
-    #: Scan rule, ingest rule, or ``primitive:<id>`` (``LEAD`` rows).
+    #: Scan rule, ingest rule, ``primitive:<id>`` or a check id (``LEAD`` rows).
     lead: str = ""
     #: Why the class is not opened (``NAMED_GAP`` rows).
     reason: str = ""
@@ -95,11 +106,14 @@ class BugClass:
     next_action: str = ""
     #: An honest limitation on a ``MODELLED`` or ``LEAD`` row.
     note: str = ""
+    #: Why the class needs a trusted-party adversary (``OUT_OF_SCOPE`` rows).
+    belongs_to: str = ""
 
     def to_dict(self) -> dict:
         out = {"key": self.key, "section": self.section, "title": self.title,
                "status": self.status}
-        for name in ("category", "model", "lead", "reason", "next_action", "note"):
+        for name in ("category", "model", "lead", "reason", "next_action", "note",
+                     "belongs_to"):
             value = getattr(self, name)
             if value:
                 out[name] = value
@@ -120,6 +134,12 @@ def _g(key: str, section: str, title: str, reason: str,
        next_action: str, note: str = "") -> BugClass:
     return BugClass(key, section, title, NAMED_GAP, reason=reason,
                     next_action=next_action, note=note)
+
+
+def _x(key: str, section: str, title: str, reason: str, belongs_to: str,
+       note: str = "") -> BugClass:
+    return BugClass(key, section, title, OUT_OF_SCOPE, reason=reason,
+                    belongs_to=belongs_to, note=note)
 
 
 # --------------------------------------------------------------------------- #
@@ -155,11 +175,12 @@ _TABLE: tuple[BugClass, ...] = (
        "wrapped value passes the check and breaks `cast:no-truncate`; the guarded "
        "twin compares the full-width value. The cast is modelled explicitly, not "
        "inferred from source (see the cast-inference gap)"),
-    _g("evm.integer.cast-inference", "A", "Cast inference in the source model",
-       "the synthesiser carries width-less integers, so it does not infer a "
-       "narrowing cast from real source and hand a range invariant to the certifier",
-       "add fixed-width types to `synthesize` and derive `cast:no-truncate` on an "
-       "inferred narrowing conversion"),
+    _m("evm.integer.cast-inference", "A", "Cast inference in the source model",
+       "cast-truncated-limit", "accounting-manipulation",
+       note="the executable pair is the class; the source front now carries the "
+            "cast width (a narrowing cast truncates instead of being identity) and "
+            "`sol-narrowing-cast-limit` finds the shape -- a derived "
+            "`cast:no-truncate` invariant over source is not automatic"),
     _m("evm.rounding.round-up", "A", "Rounding up in the user's favour",
        "rounding-precision", "rounding-precision"),
     _m("evm.rounding.round-down", "A", "Rounding down / fee floors to zero",
@@ -217,16 +238,14 @@ _TABLE: tuple[BugClass, ...] = (
             "handler never asserts"),
     _m("solana.missing-owner", "B", "Missing owner check (Solana)",
        "anchor-target", "access-control"),
-    _g("solana.missing-pda", "B", "Missing PDA check / fake PDA",
-       "the Anchor model resolves signer/owner constraints, but not PDA "
-       "derivation (seeds/bump), so a substituted account with the right owner is "
-       "not caught",
-       "model `seeds`/`bump` from the accounts struct and derive "
-       "`pda:<account>` (the account address must equal the derived PDA)"),
-    _g("solana.account-type-confusion", "B", "Account confusion / type confusion",
-       "the model checks each account's signer/owner constraints, not that the "
-       "account passed in one instruction is the one a later instruction expects",
-       "add a cross-instruction account-identity invariant to the Anchor target"),
+    _m("solana.missing-pda", "B", "Missing PDA check / fake PDA",
+       "solana-pda-unchecked", "access-control",
+       note="the model asserts the account the program writes and pays against "
+            "is its derived address; seed hashing is the runtime's job"),
+    _m("solana.account-type-confusion", "B", "Account confusion / type confusion",
+       "solana-account-confusion", "access-control",
+       note="the model asserts the account's type tag is checked before its "
+            "fields are read as a vault; the byte layout is not modelled"),
     _m("auth.privilege-escalation", "B", "Privilege escalation (Proposer -> Executor)",
        "priv-role-escalation", "privilege-escalation"),
     _m("auth.multisig-threshold", "B", "Multisig threshold bypass",
@@ -241,11 +260,10 @@ _TABLE: tuple[BugClass, ...] = (
        "governance-manipulation"),
     _m("auth.config-authority", "B", "Config authority takeover", "authz-wrong-actor",
        "access-control"),
-    _g("aa.session-key-expiry", "B", "Session key never expires (ERC-4337)",
-       "the paymaster-replay model covers nonce reuse, not a session key with no "
-       "expiry field or an expiry the validator never checks",
-       "model a session-key validator and derive `session-key:expires` (a key past "
-       "its expiry must not validate)"),
+    _m("aa.session-key-expiry", "B", "Session key never expires (ERC-4337)",
+       "session-key-expiry", "access-control",
+       note="the model asserts the validator consults the expiry; the validator's "
+            "storage layout and the bundler are not modelled"),
     _m("aa.paymaster-abuse", "B", "Paymaster sponsorship abuse", "aa-paymaster-replay",
        "replay-forgery"),
     _l("aa.entrypoint-bypass", "B", "Bundler / EntryPoint bypass", "sol-paymaster-nonce"),
@@ -279,11 +297,11 @@ _TABLE: tuple[BugClass, ...] = (
        "signature-bypass", note="a proof accepted for a public input it was not computed over"),
     _m("zk.nullifier-reuse", "C", "ZK: nullifier reuse / double-spend proof", "zk-nullifier-reuse",
        "replay-forgery", note="a nullifier spent more than once"),
-    _g("zk.trusted-setup", "C", "ZK: trusted setup / toxic waste leak",
-       "a trusted setup is an off-chain ceremony, not a state machine, so it is "
-       "outside what the certifier can execute",
-       "record it as an off-chain provenance check (the ceremony transcript and "
-       "the verifying key hash), not a state-machine invariant"),
+    _l("zk.trusted-setup", "C", "ZK: trusted setup / toxic waste leak",
+       "zk-ceremony",
+       note="a provenance check: a verifying key with no transcript, or a "
+            "transcript whose hash matches no key, is a lead; whether the "
+            "ceremony was honest is not observable"),
     _m("sig.commit-reveal", "C", "Commit-reveal bypass", "commit-reveal-mismatch",
        "ordering-timing", note="a reveal that does not hash to its commit"),
     _m("sig.vrf-randomness", "C", "VRF / randomness manipulation", "weak-randomness",
@@ -331,11 +349,10 @@ _TABLE: tuple[BugClass, ...] = (
        "silent-transfer-failure"),
     _m("defi.allowance-drain", "D", "Approval / infinite allowance drain",
        "allowance-reuse", "signature-bypass"),
-    _g("defi.harvest-theft", "D", "Vault / strategy harvest theft",
-       "the cross-protocol-strategy pair covers a consumer trusting a reporter's "
-       "report, not the harvest fee / strategy-share split",
-       "model a strategy that reports its own harvest and derive "
-       "`harvest:no-fee-theft` (the harvester's cut cannot exceed the declared fee)"),
+    _m("defi.harvest-theft", "D", "Vault / strategy harvest theft",
+       "harvest-unbacked", "accounting-manipulation",
+       note="the model asserts the asset total only rises by what was transferred "
+            "in; the fee-share split itself is the guarded twin's `report`"),
     _m("defi.reward-inflation", "D", "Yield / rewards inflation",
        "reward-manipulation", "reward-manipulation"),
     _m("defi.lst-restaking", "D", "LST / restaking: slashing / exchange rate",
@@ -343,11 +360,10 @@ _TABLE: tuple[BugClass, ...] = (
        "a staker redeems at their entry price, so after a permissionless loss "
        "report the first to leave is paid more than the backing holds and breaks "
        "`lst:exchange-rate`; the guarded twin pays at the live rate"),
-    _g("defi.lst-withdrawal-queue", "D", "LST withdrawal-queue bypass",
-       "the exchange-rate model covers slashing, not a queue: whether a claim may "
-       "jump an earlier request is not represented",
-       "add a FIFO withdrawal queue to the LST model and derive `lst:queue-order` "
-       "(a claim pays only the head, once)"),
+    _m("defi.lst-withdrawal-queue", "D", "LST withdrawal-queue bypass",
+       "lst-queue-bypass", "ordering-timing",
+       note="the model is the queue's ordering, not the LST's rate or its "
+            "unbonding period"),
     _l("defi.uniswap-v4-hook", "D", "Uniswap v4 hook (malicious / ordering / drain)",
        "primitive:univ4-hook-drain",
        "priced in the market sandbox as the `univ4` venue (an untrusted hook drains "
@@ -361,11 +377,13 @@ _TABLE: tuple[BugClass, ...] = (
        "cross-chain-replay"),
     _m("bridge.cross-chain-replay", "E", "Cross-chain replay", "cross-chain-replay",
        "cross-chain-replay"),
-    _g("bridge.relayer-collusion", "E", "Relayer / validator collusion",
-       "a trusted-party majority is exactly the privilege the unprivileged "
-       "attacker model excludes, so this class is out of scope by design",
-       "no engine action; record it as an explicit out-of-scope class (a "
-       "centralization finding, not an unprivileged attack)"),
+    _x("bridge.relayer-collusion", "E", "Relayer / validator collusion",
+       "a relayer or validator majority is the trusted-party privilege the "
+       "unprivileged-attacker model excludes, so no local engine can decide it",
+       "centralization",
+       note="what is in scope is the *consequence*: a bridge whose message "
+            "verification trusts a threshold the attacker cannot reach is the "
+            "`bridge-message-spoof` model's territory"),
     _m("bridge.wrapped-native-confusion", "E", "Native token wrapping confusion (ETH vs WETH)",
        "wrapped-native-backing", "accounting-manipulation",
        "an unwrap that pays native without burning wrapped breaks "
@@ -381,16 +399,14 @@ _TABLE: tuple[BugClass, ...] = (
     _m("solana.cpi-malicious-program", "E", "CPI: malicious program called",
        "anchor-target", "access-control",
        note="the cpi-program-id invariant: an invoke with no program-id check"),
-    _g("solana.cpi-tampered-accounts", "E", "CPI: tampered accounts / instruction data",
-       "the CPI model checks the program id, not that the account list and "
-       "instruction data passed to it are the ones the handler intended",
-       "extend the CPI invariant to bind the account list and instruction data "
-       "(`cpi:args-bound`)"),
-    _g("solana.alt-not-frozen", "E", "CPI: lookup table not frozen",
-       "address lookup tables are a transaction-assembly concern the state model "
-       "does not see",
-       "add an offline transaction-assembly check (a writable ALT used for an "
-       "instruction must be frozen)"),
+    _m("solana.cpi-tampered-accounts", "E", "CPI: tampered accounts / instruction data",
+       "solana-cpi-accounts", "access-control",
+       note="the model binds the CPI's source account to the signer; the "
+            "instruction data itself is not modelled"),
+    _l("solana.alt-not-frozen", "E", "CPI: lookup table not frozen",
+       "solana-txcheck",
+       note="an offline plan check: an ALT that is used and not frozen, or one "
+            "that supplies a signer, is a lead"),
     _m("l2.fraud-proof-bypass", "E", "L2 sequencer / fraud proof bypass",
        "l2-withdraw-before-finality", "cross-chain-replay",
        "a withdrawal released with no finalised proof breaks `l2:proof-finalised`; "
@@ -410,11 +426,10 @@ _TABLE: tuple[BugClass, ...] = (
        "sol-unguarded-mint",
        note="a static lead on Solidity; the JS/TS and Python models derive "
             "supply-authorization and execute it"),
-    _g("token.burn-bypass", "F", "Token burn bypass",
-       "the silent-transfer model covers a burn to address(0), not burning a "
-       "balance the caller does not own",
-       "add `erc20:burn-own-only` to the token model (a burn must debit the "
-       "caller's balance)"),
+    _m("token.burn-bypass", "F", "Token burn bypass",
+       "token-burn-bypass", "accounting-manipulation",
+       note="the model asserts the supply covers every balance after a burn; the "
+            "allowance path of `burnFrom` is the same invariant"),
     _m("token.transfer-tax-bypass", "F", "Transfer tax / blacklist bypass",
        "fee-on-transfer", "silent-transfer-failure"),
     _m("rwa.mint-without-backing", "F", "KYC / RWA mint without backing",
@@ -444,29 +459,26 @@ _TABLE: tuple[BugClass, ...] = (
        note="a written vault/state with no seeds/address binding"),
     _l("solana.token2022-hook", "G", "SPL Token-2022 (transfer hook / confidential)", "anchor-token2022-unvalidated",
        note="a Token-2022 hook/extension with no validation"),
-    _g("solana.tx-buffer-dos", "G", "Batch / transaction buffer DoS",
-       "transaction size and buffer limits are a runtime concern the state model "
-       "does not see",
-       "add an offline transaction-assembly check (a batch that exceeds the "
-       "transaction or buffer limit is a lead)"),
+    _l("solana.tx-buffer-dos", "G", "Batch / transaction buffer DoS",
+       "solana-txcheck",
+       note="an offline plan check: a transaction over the 1232-byte packet "
+            "limit or the 64-account lock limit is a lead"),
     _l("solana.multisig-membership", "G", "Multisig membership / threshold change", "anchor-multisig-unchecked",
        note="a membership/threshold change with no signer consent"),
 
     # -- H. 2025-2026 new --------------------------------------------------- #
-    _g("ai.agent-prompt-injection", "H", "AI agent: prompt injection",
-       "the engine analyses contracts, not an agent's instruction channel; the "
-       "untrusted-framing boundary is defensive, not an attack model",
-       "add an agent-surface model: an on-chain instruction the agent reads that "
-       "changes its action; derive `agent:instruction-integrity`"),
+    _l("ai.agent-prompt-injection", "H", "AI agent: prompt injection",
+       "prompt-boundary",
+       note="a template check: untrusted content that enters a prompt without "
+            "the framing boundary is a lead; the agent's runtime is not run"),
     _m("ai.agent-oracle-lie", "H", "AI agent: agent oracle lies",
        "ai-oracle-unbounded", "oracle-manipulation",
        "a consumer that adopts any answer breaks `ai-oracle:answer-bounded`; the "
        "off-chain model, its prompt and its data are out of scope"),
-    _g("ai.agent-signs-malicious", "H", "AI agent: agent signs a malicious tx",
-       "the wallet's display-vs-effect gap is not modelled (see "
-       "web.read-what-you-sign)",
-       "add a read-what-you-sign check: the effect a transaction has differs from "
-       "what the UI shows"),
+    _l("ai.agent-signs-malicious", "H", "AI agent: agent signs a malicious tx",
+       "rwys-evm",
+       note="the read-what-you-sign check: calldata that does not match the "
+            "declared intent, or grants a standing approval, is a lead"),
     _m("ai.oracle-unvalidated", "H", "AI oracle: fake price, no validation",
        "ai-oracle-unbounded", "oracle-manipulation",
        "an answer outside the sanity band is adopted on the vulnerable model and "
@@ -475,14 +487,16 @@ _TABLE: tuple[BugClass, ...] = (
     _l("intent.solver-frontrun", "H", "Solver front-running", "primitive:frontrun"),
     _m("intent.expiry-bypass", "H", "Intent expiry bypass", "timing-expiry",
        "ordering-timing"),
-    _g("restaking.slashing-bypass", "H", "Restaking: AVS slashing bypass",
-       "no restaking or AVS model exists",
-       "add a restaking model and derive `restaking:slashable` (a slashable "
-       "condition must reduce the operator's stake)"),
-    _g("restaking.operator-collusion", "H", "Restaking: operator collusion",
-       "a colluding operator set is a trusted-party majority, out of scope for "
-       "the unprivileged model by design",
-       "record it as an explicit out-of-scope class (a centralization finding)"),
+    _m("restaking.slashing-bypass", "H", "Restaking: AVS slashing bypass",
+       "restaking-slash-bypass", "accounting-manipulation",
+       note="the model is the offence-to-slash lifecycle and the unbonding hold; "
+            "the AVS's own fraud proof is not modelled"),
+    _x("restaking.operator-collusion", "H", "Restaking: operator collusion",
+       "a colluding operator majority holds the privilege the unprivileged "
+       "attacker model excludes",
+       "centralization",
+       note="the unprivileged shape (one operator escaping a slash) is modelled "
+            "as `restaking-slash-bypass`"),
     _m("restaking.points-inflation", "H", "Restaking: points inflation",
        "reward-manipulation", "reward-manipulation"),
     _m("rwa.offchain-unbacked", "H", "RWA: off-chain asset not backed",
@@ -493,22 +507,24 @@ _TABLE: tuple[BugClass, ...] = (
        "info-disclosure", note="a decryption granted to an unauthorized address"),
     _m("zk.coprocessor-wrong-state", "H", "ZK coprocessor: proof for wrong state", "zk-proof-unbound",
        "signature-bypass", note="a proof for one state authorising another"),
-    _g("mev.builder-censorship", "H", "MEV-Boost: builder censorship / proposer steals",
-       "a block-builder/proposer market is a trusted-party game, not a contract "
-       "state machine",
-       "record it as an explicit out-of-scope class (a market-structure finding)"),
+    _x("mev.builder-censorship", "H", "MEV-Boost: builder censorship / proposer steals",
+       "censorship and proposer theft are decided by the block market's "
+       "participants, not by any contract the engine can read",
+       "market-structure",
+       note="the on-chain part (an ordering-dependent payout) is priced by "
+            "`blackheart market simulate`"),
     _m("aa.7702-delegation", "H", "ERC-7702: delegation hijack / EOA code injection",
        "eip7702-delegation-drain", "access-control"),
     _m("aa.4337-paymaster-griefing", "H", "ERC-4337 v0.8: paymaster gas griefing",
        "aa-paymaster-replay", "replay-forgery"),
-    _g("aa.session-key-replay", "H", "ERC-4337: session key replay",
-       "the paymaster-replay model covers a user-op nonce, not a session key "
-       "reused across contexts",
-       "add `session-key:single-use` to the session-key model"),
-    _g("chainabstraction.account-confusion", "H", "Chain abstraction: cross-chain account confusion",
-       "no cross-chain account model exists",
-       "model a cross-chain account and derive `chain:account-bound` (an action "
-       "on chain B is bound to the account and chain the intent named)"),
+    _m("aa.session-key-replay", "H", "ERC-4337: session key replay",
+       "session-key-replay", "replay-forgery",
+       note="the model asserts one authorisation executes once; the signature "
+            "scheme and the bundler are not modelled"),
+    _m("chainabstraction.account-confusion", "H", "Chain abstraction: cross-chain account confusion",
+       "chain-account-confusion", "cross-chain-replay",
+       note="the model asserts a message's target chain is part of its identity; "
+            "the remote chain's execution is not modelled"),
     _m("v4.singleton-state", "H", "Uniswap v4 singleton: pool state confusion",
        "v4-pool-confusion", "state-inconsistency",
        "state keyed by the currency instead of the pool id breaks `v4:pool-isolated`; "
@@ -517,42 +533,42 @@ _TABLE: tuple[BugClass, ...] = (
        "v4-unlock-imbalance", "accounting-manipulation",
        "an unlock that releases the lock with a delta outstanding breaks "
        "`v4:balanced-at-unlock`; the guarded twin refuses until every delta is zero"),
-    _g("solana.blinks-phishing", "H", "Solana Blinks / Actions: phishing action",
-       "a Blink is a web action a wallet renders; the dApp display-vs-effect gap "
-       "is not modelled",
-       "add the read-what-you-sign check (web.read-what-you-sign) to cover a "
-       "Blink whose displayed action differs from the signed transaction"),
-    _g("token2022.confidential-leak", "H", "Token-2022 confidential: amount leak",
-       "Token-2022 confidential transfers are not modelled",
-       "add the Token-2022 account model and derive `token2022:amount-confidential`"),
-    _g("l2.based-rollup-preconf", "H", "L2 based rollup: preconfirmation / sequencer bribery",
-       "a preconfirmation market is a trusted-party game, not a contract state "
-       "machine",
-       "record it as an explicit out-of-scope class (a market-structure finding)"),
+    _l("solana.blinks-phishing", "H", "Solana Blinks / Actions: phishing action",
+       "rwys-solana",
+       note="the check decodes a legacy message and reports a program or "
+            "instruction the action never named; the Blink's metadata is not "
+            "fetched"),
+    _m("token2022.confidential-leak", "H", "Token-2022 confidential: amount leak",
+       "token2022-confidential", "info-disclosure",
+       note="the model asserts no plaintext amount is recorded; the "
+            "zero-knowledge proof and the auditor key are not modelled"),
+    _x("l2.based-rollup-preconf", "H", "L2 based rollup: preconfirmation / sequencer bribery",
+       "a preconfirmation is a promise by a sequencer, not a state transition a "
+       "contract enforces, so no local engine can falsify it",
+       "market-structure",
+       note="the contract-side consequence (a withdrawal released before "
+            "finality) is modelled as `l2-withdraw-before-finality`"),
 
     # -- I. Web / off-chain ------------------------------------------------- #
     _l("web.secret-in-repo", "I", "API key leak / private key in repo",
        "secret-private-key",
        note="plus the gitleaks adapter and the generic secret pack"),
-    _g("web.rpc-indexer-lie", "I", "RPC / indexer lies (frontend shows wrong balance)",
-       "the engine reads the chain, not what a frontend displays, so a lying RPC "
-       "or indexer is invisible",
-       "add a chain-truth check: the same read from two independent endpoints must "
-       "agree, and a display value must equal the on-chain read"),
-    _g("web.ipfs-metadata", "I", "IPFS / metadata tampering",
-       "token metadata is off-chain content; no model binds a token to its "
-       "metadata hash",
-       "add a metadata-integrity check (a token's on-chain metadata hash must "
-       "equal the fetched content's hash)"),
-    _g("web.read-what-you-sign", "I", "Frontend: read-what-you-sign bypass",
-       "the display-vs-effect gap between a wallet's rendering and a "
-       "transaction's actual effect is not modelled",
-       "add a read-what-you-sign check: decode the calldata and compare it to the "
-       "fields the UI presents"),
-    _g("web.dns-hijack", "I", "DNS / domain hijack for frontend",
-       "DNS and TLS are infrastructure outside the contract and dApp model",
-       "record it as an infrastructure check (DNSSEC and certificate transparency "
-       "for the program's frontend domain)"),
+    _l("web.rpc-indexer-lie", "I", "RPC / indexer lies (frontend shows wrong balance)",
+       "chain-truth",
+       note="the check compares the same read from independent endpoints; a "
+            "single endpoint is INCOMPLETE, never clean"),
+    _l("web.ipfs-metadata", "I", "IPFS / metadata tampering",
+       "metadata-integrity",
+       note="the check compares the fetched content to the hash it is given; a "
+            "token that commits to no hash is BLOCKED, not clean"),
+    _l("web.read-what-you-sign", "I", "Frontend: read-what-you-sign bypass",
+       "rwys-evm",
+       note="the check compares the decoded calldata to the declared intent; it "
+            "cannot see what the UI actually rendered"),
+    _l("web.dns-hijack", "I", "DNS / domain hijack for frontend",
+       "dns-integrity",
+       note="an observation of DNSSEC/CAA/addresses now; it is not proof of a "
+            "hijack and does not see a registrar compromise"),
     _m("web.cors", "I", "CORS with credentials on a dApp API", "mcp-cors",
        "cors-credential-leak",
        note="the live web probe also covers reflected-origin CORS"),
@@ -591,6 +607,16 @@ def counts() -> dict[str, int]:
     return out
 
 
+def out_of_scope() -> tuple[BugClass, ...]:
+    """The classes this engine must never claim, with where each belongs."""
+    return tuple(sorted(by_status(OUT_OF_SCOPE), key=lambda b: (b.section, b.key)))
+
+
+def covered() -> int:
+    """Rows this engine can say something about: modelled plus lead."""
+    return len(by_status(MODELLED)) + len(by_status(LEAD))
+
+
 def gaps() -> tuple[BugClass, ...]:
     """The classes BLACKHEART does not open, ranked by section then key."""
     return tuple(sorted(by_status(NAMED_GAP), key=lambda b: (b.section, b.key)))
@@ -614,11 +640,14 @@ def render_markdown(*, section: str | None = None,
         "",
         f"{summary['total']} attack classes across {summary['sections']} sections, "
         f"verified {VERIFIED_AT}: {summary[MODELLED]} modelled, "
-        f"{summary[LEAD]} lead only, {summary[NAMED_GAP]} named gaps.",
+        f"{summary[LEAD]} lead only, {summary[NAMED_GAP]} named gaps, "
+        f"{summary[OUT_OF_SCOPE]} out of scope.",
         "",
         "A class is MODELLED only when an executable vulnerable/guarded pair (or a "
         "derived model) exists; a LEAD produces a statically triaged lead; a "
-        "NAMED_GAP is counted and carries the next action that would open it. "
+        "NAMED_GAP is counted and carries the next action that would open it; an "
+        "OUT_OF_SCOPE row needs a trusted-party adversary and names where the "
+        "finding belongs instead. "
         "A model is a representative of its class, never proof the class is absent.",
         "",
         "| class | section | status | what covers it | next action |",
@@ -635,6 +664,11 @@ def render_markdown(*, section: str | None = None,
             if bug.note:
                 covers += f" -- {bug.note}"
             action = ""
+        elif bug.status == OUT_OF_SCOPE:
+            covers = f"not this engine: {bug.reason}"
+            action = f"belongs to {bug.belongs_to}"
+            if bug.note:
+                covers += f" -- {bug.note}"
         else:
             covers = bug.reason
             action = bug.next_action
@@ -664,6 +698,12 @@ def _lead_sources() -> set[str]:
 
         sources.update(f"primitive:{key}" for key in BY_ID)
     except Exception:  # pragma: no cover
+        pass
+    try:
+        from ..checks import check_ids
+
+        sources.update(check_ids())
+    except Exception:  # pragma: no cover - the registry must exist
         pass
     return sources
 
@@ -710,6 +750,16 @@ def validate() -> None:
                     f"{bug.key}: category {bug.category!r} is not an objective category")
             if bug.lead or bug.reason or bug.next_action:
                 problems.append(f"{bug.key}: a MODELLED row carries gap/lead fields")
+        elif bug.status == OUT_OF_SCOPE:
+            if not bug.reason or not bug.belongs_to:
+                problems.append(f"{bug.key}: an OUT_OF_SCOPE row needs a reason and "
+                                f"where the finding belongs")
+            if bug.belongs_to and bug.belongs_to not in OUT_OF_SCOPE_KINDS:
+                problems.append(f"{bug.key}: belongs_to {bug.belongs_to!r} is not one "
+                                f"of {OUT_OF_SCOPE_KINDS}")
+            if bug.model or bug.lead or bug.next_action:
+                problems.append(f"{bug.key}: an OUT_OF_SCOPE row carries model/lead/"
+                                f"next-action fields")
         elif bug.status == LEAD:
             if bug.lead not in leads:
                 problems.append(f"{bug.key}: lead {bug.lead!r} does not exist")

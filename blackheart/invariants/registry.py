@@ -1537,6 +1537,120 @@ DIFFERENTIAL_PAIRS.extend([
      "price outside the sanity band is used as a real one (the AI-oracle shape)"),
 ])
 
+# Seven money classes with deterministic models: a burn that never debits, a
+# harvest credited on the strategy's own report, a LIFO withdrawal queue, a
+# session key that never expires and one that never consumes its nonce, an
+# operator that exits before a reported slash, and a bridge message credited on
+# the wrong chain.
+from .defi_more_targets import (  # noqa: E402 -- after TargetSpec
+    ChainAccountConfusion,
+    GuardedChainAccountConfusion,
+    GuardedHarvestUnbacked,
+    GuardedLstQueueBypass,
+    GuardedRestakingSlashBypass,
+    GuardedSessionKeyExpiry,
+    GuardedSessionKeyReplay,
+    GuardedTokenBurnBypass,
+    HarvestUnbacked,
+    LstQueueBypass,
+    RestakingSlashBypass,
+    SessionKeyExpiry,
+    SessionKeyReplay,
+    TokenBurnBypass,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("token-burn-bypass", "burn", TokenBurnBypass),
+    TargetSpec("token-burn-bypass-guarded", "burn", GuardedTokenBurnBypass,
+               guarded=True),
+    TargetSpec("harvest-unbacked", "harvest", HarvestUnbacked),
+    TargetSpec("harvest-unbacked-guarded", "harvest", GuardedHarvestUnbacked,
+               guarded=True),
+    TargetSpec("lst-queue-bypass", "lst-queue", LstQueueBypass),
+    TargetSpec("lst-queue-bypass-guarded", "lst-queue", GuardedLstQueueBypass,
+               guarded=True),
+    TargetSpec("session-key-expiry", "session-expiry", SessionKeyExpiry),
+    TargetSpec("session-key-expiry-guarded", "session-expiry",
+               GuardedSessionKeyExpiry, guarded=True),
+    TargetSpec("session-key-replay", "session-replay", SessionKeyReplay),
+    TargetSpec("session-key-replay-guarded", "session-replay",
+               GuardedSessionKeyReplay, guarded=True),
+    TargetSpec("restaking-slash-bypass", "restaking", RestakingSlashBypass),
+    TargetSpec("restaking-slash-bypass-guarded", "restaking",
+               GuardedRestakingSlashBypass, guarded=True),
+    TargetSpec("chain-account-confusion", "chain-account", ChainAccountConfusion),
+    TargetSpec("chain-account-confusion-guarded", "chain-account",
+               GuardedChainAccountConfusion, guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("token-burn-bypass", "token-burn-bypass-guarded",
+     "a burn lowers the total supply without debiting the burner, so the "
+     "remaining balances are no longer covered by the supply"),
+    ("harvest-unbacked", "harvest-unbacked-guarded",
+     "a harvest credits the strategy's own reported amount with no transfer "
+     "behind it, so the harvester redeems value the vault never received"),
+    ("lst-queue-bypass", "lst-queue-bypass-guarded",
+     "a withdrawal queue is served last-in-first-out, so a request made later is "
+     "paid while an earlier one is stranded"),
+    ("session-key-expiry", "session-key-expiry-guarded",
+     "a session key keeps spending after its expiry, so a leaked key never dies"),
+    ("session-key-replay", "session-key-replay-guarded",
+     "an authorised call does not consume its nonce, so the same authorisation "
+     "executes twice"),
+    ("restaking-slash-bypass", "restaking-slash-bypass-guarded",
+     "an operator withdraws between a reported offence and the slash, so the "
+     "slash finds no stake to seize"),
+    ("chain-account-confusion", "chain-account-confusion-guarded",
+     "a message is identified by its nonce only, so one addressed to another "
+     "chain is credited here"),
+])
+
+# Four Solana / Token-2022 account classes: an unchecked PDA, an account read
+# without its type tag, a CPI built from a caller-supplied account list, and a
+# confidential transfer that records the plaintext amount.
+from .solana_targets import (  # noqa: E402 -- after TargetSpec
+    GuardedSolanaAccountConfusion,
+    GuardedSolanaCpiAccounts,
+    GuardedSolanaPdaUnchecked,
+    GuardedToken2022Confidential,
+    SolanaAccountConfusion,
+    SolanaCpiAccounts,
+    SolanaPdaUnchecked,
+    Token2022Confidential,
+)
+
+TARGET_SPECS.extend([
+    TargetSpec("solana-pda-unchecked", "solana-pda", SolanaPdaUnchecked),
+    TargetSpec("solana-pda-unchecked-guarded", "solana-pda",
+               GuardedSolanaPdaUnchecked, guarded=True),
+    TargetSpec("solana-account-confusion", "solana-account",
+               SolanaAccountConfusion),
+    TargetSpec("solana-account-confusion-guarded", "solana-account",
+               GuardedSolanaAccountConfusion, guarded=True),
+    TargetSpec("solana-cpi-accounts", "solana-cpi", SolanaCpiAccounts),
+    TargetSpec("solana-cpi-accounts-guarded", "solana-cpi",
+               GuardedSolanaCpiAccounts, guarded=True),
+    TargetSpec("token2022-confidential", "token2022", Token2022Confidential),
+    TargetSpec("token2022-confidential-guarded", "token2022",
+               GuardedToken2022Confidential, guarded=True),
+])
+DIFFERENTIAL_PAIRS.extend([
+    ("solana-pda-unchecked", "solana-pda-unchecked-guarded",
+     "the program writes and pays against an account the caller names instead "
+     "of the PDA it derives, so the pool settles an obligation it never "
+     "recorded (the missing-PDA-check shape)"),
+    ("solana-account-confusion", "solana-account-confusion-guarded",
+     "an account is read as a vault because ownership is checked but the type "
+     "tag is not, so a user account's caller-chosen score is paid out of the "
+     "pool (the account-type-confusion shape)"),
+    ("solana-cpi-accounts", "solana-cpi-accounts-guarded",
+     "a CPI is built from a caller-supplied account list, so the callee debits "
+     "an account the signer does not own (the tampered-accounts shape)"),
+    ("token2022-confidential", "token2022-confidential-guarded",
+     "a confidential transfer writes the plaintext amount beside the "
+     "commitment, so the amount the extension promises to hide is readable"),
+])
+
 _BY_NAME = {spec.name: spec for spec in TARGET_SPECS}
 
 

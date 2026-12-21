@@ -68,8 +68,56 @@ def test_the_gap_list_is_the_backlog() -> None:
 def test_counts_add_up() -> None:
     counts = taxonomy.counts()
     assert (counts[taxonomy.MODELLED] + counts[taxonomy.LEAD]
-            + counts[taxonomy.NAMED_GAP]) == counts["total"]
+            + counts[taxonomy.NAMED_GAP] + counts[taxonomy.OUT_OF_SCOPE]
+            ) == counts["total"]
     assert counts["total"] == len(taxonomy.all_classes())
+    # ``covered`` is modelled plus lead: an out-of-scope row is never covered.
+    assert taxonomy.covered() == counts[taxonomy.MODELLED] + counts[taxonomy.LEAD]
+
+
+def test_an_out_of_scope_row_names_a_reason_and_where_it_belongs() -> None:
+    rows = taxonomy.out_of_scope()
+    assert rows, "the ledger must record the classes it cannot decide"
+    for bug in rows:
+        assert bug.reason.strip(), bug.key
+        assert bug.belongs_to in taxonomy.OUT_OF_SCOPE_KINDS, bug.key
+        assert not bug.model and not bug.lead and not bug.next_action, bug.key
+
+
+def test_an_out_of_scope_row_cannot_be_laundered_into_coverage(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    bad = taxonomy.BugClass("x.scope", "A", "scope", taxonomy.OUT_OF_SCOPE,
+                            reason="why", model="callback-reentrancy")
+    monkeypatch.setattr(taxonomy, "_TABLE", taxonomy._TABLE + (bad,))
+    with pytest.raises(RuntimeError, match="OUT_OF_SCOPE"):
+        taxonomy.validate()
+
+
+def test_an_out_of_scope_row_without_a_kind_is_refused(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    bad = taxonomy.BugClass("x.scope2", "A", "scope", taxonomy.OUT_OF_SCOPE,
+                            reason="why", belongs_to="somewhere")
+    monkeypatch.setattr(taxonomy, "_TABLE", taxonomy._TABLE + (bad,))
+    with pytest.raises(RuntimeError, match="belongs_to"):
+        taxonomy.validate()
+
+
+def test_the_trusted_party_classes_are_out_of_scope_not_gaps() -> None:
+    """The four classes that need a trusted adversary are recorded as such."""
+    expected = {"bridge.relayer-collusion", "restaking.operator-collusion",
+                "mev.builder-censorship", "l2.based-rollup-preconf"}
+    assert {bug.key for bug in taxonomy.out_of_scope()} == expected
+    assert all(taxonomy.get(key).status == taxonomy.OUT_OF_SCOPE for key in expected)
+
+
+def test_every_lead_row_resolves_to_a_check_or_a_rule() -> None:
+    from blackheart.checks import check_ids
+
+    ids = set(check_ids())
+    check_rows = [bug for bug in taxonomy.by_status(taxonomy.LEAD)
+                  if bug.lead in ids]
+    # The checks are load-bearing: at least the ten rows they close.
+    assert len(check_rows) >= 10
 
 
 def test_the_ledger_covers_the_whole_master_list() -> None:
@@ -127,10 +175,21 @@ def test_cli_json_filters_by_section(capsys: pytest.CaptureFixture[str]) -> None
     assert all(row["section"] == "G" for row in payload["classes"])
 
 
-def test_cli_markdown_names_the_gap_actions(capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_markdown_names_where_an_out_of_scope_class_belongs(
+        capsys: pytest.CaptureFixture[str]) -> None:
     parser = build_parser()
-    args = parser.parse_args(["taxonomy", "--status", "NAMED_GAP"])
+    args = parser.parse_args(["taxonomy", "--status", "OUT_OF_SCOPE"])
     assert args.func(args) == 0
     out = capsys.readouterr().out
-    first = taxonomy.gaps()[0]
-    assert first.next_action.split()[0] in out
+    first = taxonomy.out_of_scope()[0]
+    assert first.belongs_to in out
+    assert first.title in out
+
+
+def test_cli_out_of_scope_lists_every_row(capsys: pytest.CaptureFixture[str]) -> None:
+    parser = build_parser()
+    args = parser.parse_args(["taxonomy", "--out-of-scope"])
+    assert args.func(args) == 0
+    out = capsys.readouterr().out
+    for bug in taxonomy.out_of_scope():
+        assert bug.key in out

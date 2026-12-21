@@ -80,7 +80,8 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
                             "tick-range-manipulation", "mechanism-feedback",
                             "ai-oracle"),
-    "accounting-manipulation": ("stake-rate-gap", "liability-drain",
+    "accounting-manipulation": ("stake-rate-gap", "liability-drain", "burn",
+                                "harvest", "restaking",
                                 "fabricated-collateral", "ledger-desync",
                                 "valuation-inconsistency", "mechanism-feedback",
                                 "wrap", "cast", "v4-lock"),
@@ -88,13 +89,17 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
                       "fabricated-collateral", "valuation-inconsistency"),
     "asset-theft": ("native-yield-mint", "bridge-remote-credit",
                     "valuation-inconsistency", "mechanism-feedback", "lst"),
-    "cross-chain-replay": ("bridge-remote-credit", "bridge-message-spoof",
+    "cross-chain-replay": ("chain-account",
+"bridge-remote-credit", "bridge-message-spoof",
                            "pq-verifier-domain", "l2"),
-    "replay-forgery": ("aa-paymaster-replay", "pq-rotation", "merkle"),
+    "replay-forgery": ("session-replay",
+"aa-paymaster-replay", "pq-rotation", "merkle"),
     "signature-bypass": ("aa-paymaster-replay", "pq-legacy-claim",
                          "pq-verifier-domain"),
     "auth-bypass": ("eip7702-delegation-drain", "pq-legacy-claim"),
-    "access-control": ("eip7702-delegation-drain", "session-key"),
+    "access-control": ("session-expiry", "solana-pda", "solana-account",
+                       "solana-cpi",
+"eip7702-delegation-drain", "session-key"),
     "callback-reentrancy": ("transient-guard-reentry",),
     "state-inconsistency": ("transient-guard-reentry", "v4-pool"),
     # 2026: a reward paid on gross volume with no cost (Drift, "artificial trading").
@@ -108,6 +113,27 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
 # A representative note per kind: what the model actually demonstrates. This keeps
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
+    "solana-pda": "a program that writes and pays against an account the caller "
+                  "names instead of the PDA it derives",
+    "solana-account": "an account read as a vault because ownership is checked "
+                      "but the type tag is not",
+    "solana-cpi": "a CPI built from a caller-supplied account list, so the callee "
+                  "debits an account the signer does not own",
+    "token2022": "a confidential transfer that records the plaintext amount "
+                 "beside the commitment",
+    "burn": "a burn that lowers the supply without debiting the burner, so the "
+            "remaining balances are no longer covered",
+    "harvest": "a harvest credited on the strategy's own report with no transfer "
+               "behind it, so the harvester redeems value the vault never received",
+    "restaking": "an operator that exits between a reported offence and the slash, "
+                 "so the slash finds no stake to seize",
+    "lst-queue": "a withdrawal queue served last-in-first-out, so a later request "
+                 "is paid while an earlier one is stranded",
+    "session-expiry": "a session key that keeps spending past its expiry",
+    "session-replay": "an authorised call that never consumes its nonce, so one "
+                      "authorisation executes twice",
+    "chain-account": "a bridge message identified by its nonce only, so one "
+                     "addressed to another chain is credited here",
     "wrap": "an unwrap that pays native without burning the wrapped token, so the "
             "wrapped supply is no longer backed by the native it claims",
     "merkle": "a claim that pays without recording the claimant, so one proof is "
