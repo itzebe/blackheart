@@ -1,0 +1,120 @@
+"""Acceptance bar for ``blackheart funnel``: what the model read, and what it derived.
+
+The load-bearing property is the one the command exists for: a tree the model can
+read perfectly and derives nothing for is **blocked**, never clean. Every test
+below pins one half of that sentence.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from blackheart.funnel import bare_id, family_of, run_funnel
+
+ROOT = Path(__file__).resolve().parent.parent
+REGISTRY = ROOT / "tests" / "fixtures" / "registry"
+SOLVENCY = ROOT / "tests" / "fixtures" / "solvency"
+FACTORY = ROOT / "tests" / "fixtures" / "factory_vault"
+SHARE_ISSUANCE = ROOT / "tests" / "fixtures" / "share_issuance"
+
+
+def run(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, "-m", "blackheart", *args], cwd=ROOT,
+                          capture_output=True, text=True, timeout=240)
+
+
+def test_a_tree_that_derives_nothing_is_blocked_not_clean() -> None:
+    report = run_funnel(str(REGISTRY))
+    row = report.rows[0]
+    # The model read every operation: the gap is derivation, not parsing.
+    assert (row.modelled, row.entry_points) == (3, 3)
+    assert row.properties == ()
+    assert row.status == "NO_PROPERTY"
+    assert "no property was derived" in report.blocked()
+
+
+def test_the_cli_exits_two_on_a_tree_with_no_property() -> None:
+    result = run("funnel", "--source", str(REGISTRY))
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "BLOCKED - no property was derived" in result.stdout
+    assert "the model backlog, not a clean result" in result.stdout
+
+
+def test_a_tree_with_a_property_is_not_blocked() -> None:
+    report = run_funnel(str(SOLVENCY))
+    assert report.blocked() == ""
+    assert "solvency" in report.families()
+    assert run("funnel", "--source", str(SOLVENCY)).returncode == 0
+
+
+def test_the_composition_supplies_a_property_the_contract_cannot_derive_alone() -> None:
+    report = run_funnel(str(SOLVENCY))
+    bank = next(r for r in report.rows if r.name == "VulnerableBank")
+    assert bank.single == (), "a lone bank derives no invariant; the composition does"
+    assert any("solvency" in p for p in bank.composed)
+    assert bank.status == "PROPERTY"
+
+
+def test_a_truncated_profile_fails_closed() -> None:
+    report = run_funnel(str(FACTORY), max_contracts=1)
+    assert report.truncated
+    assert "partial profile is not the tree's" in report.blocked()
+    result = run("funnel", "--source", str(FACTORY), "--max-contracts", "1")
+    assert result.returncode == 2
+
+
+def test_an_interface_is_counted_but_is_not_a_target(tmp_path: Path) -> None:
+    (tmp_path / "IThing.sol").write_text(
+        "pragma solidity ^0.8.20;\n"
+        "interface IThing { function poke() external; }\n"
+        "contract Thing { uint256 public value; "
+        "function poke() external { value += 1; } }\n",
+        encoding="utf-8")
+    report = run_funnel(str(tmp_path))
+    kinds = {r.name: r.status for r in report.rows}
+    assert kinds["IThing"] == "NOT_A_TARGET"
+    assert kinds["Thing"] != "NOT_A_TARGET"
+    # An interface alone cannot satisfy the measurement.
+    assert report.with_property or report.blocked()
+
+
+def test_no_compose_reports_the_single_contract_layer_only() -> None:
+    report = run_funnel(str(SOLVENCY), compose=False)
+    bank = next(r for r in report.rows if r.name == "VulnerableBank")
+    assert bank.composed == ()
+    assert bank.properties == ()
+
+
+def test_an_unknown_contract_name_is_refused() -> None:
+    result = run("funnel", "--source", str(SOLVENCY), "--contract", "Nope")
+    assert result.returncode == 2
+    assert "is not in" in result.stderr
+
+
+def test_json_is_machine_readable() -> None:
+    result = run("funnel", "--source", str(REGISTRY), "--json")
+    payload = json.loads(result.stdout)
+    assert payload["total_contracts"] == 1
+    assert payload["contracts"][0]["status"] == "NO_PROPERTY"
+    assert payload["blocked"]
+    assert payload["truncated"] is False
+
+
+def test_deep_attaches_the_pipeline_verdict_and_never_upgrades_it() -> None:
+    report = run_funnel(str(SHARE_ISSUANCE), deep=True)
+    assert report.deep is not None
+    assert report.deep["status"] == "REPRODUCED"
+    assert report.deep["invariant"] == "round-trip:share-issuance"
+    assert "CONFIRMED" not in json.dumps(report.deep)
+
+
+def test_family_and_bare_id_group_a_composed_instance() -> None:
+    assert family_of("Bank:solvency:balanceOf-Token", "Bank") == "solvency"
+    assert family_of("solvency:balanceOf-Token") == "solvency"
+    assert family_of("Child@Factory:child:conservation:x", "Child") == "conservation"
+    assert family_of("Vault#2:authorization:owner", "Vault") == "authorization"
+    assert bare_id("Bank:solvency:x", "Bank") == "solvency:x"
+    assert bare_id("share-price-never-falls", "Bank") == "share-price-never-falls"
