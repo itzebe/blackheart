@@ -402,6 +402,7 @@ def test_every_shape_a_real_vyper_pool_emits_has_a_name():
             "unmodelled-helper-call",
         "delete votes[a][b]": "delete-nested-mapping",
         "assembly { x := 1 }": "inline-assembly",
+        "deployment value `rates` is not modelled": "opaque-deployment-value",
     }
     for statement, construct in shapes.items():
         assert classify_statement(statement) == construct, statement
