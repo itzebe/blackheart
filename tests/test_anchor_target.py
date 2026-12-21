@@ -551,3 +551,221 @@ def test_a_method_taking_context_is_not_an_instruction(tmp_path):
     target = _target(tmp_path, METHOD_WITH_CONTEXT)
     assert target is not None
     assert [name.split(".")[-1] for name in target.declared_instructions] == ["withdraw"]
+
+
+# --------------------------------------------------------------------------- #
+# The handler's own guards
+#
+# Anchor puts a handler's authorization in `validate()` -- a method on the
+# accounts struct, reached through `#[access_control(ctx.accounts.validate())]`
+# -- not in the `#[derive(Accounts)]` attributes. Reading only the attributes
+# reported 28 of Squads V4's 35 instructions as "an unbound writable account";
+# reading the guards leaves one (the rent collector of a handler the multisig's
+# config authority must sign).
+# --------------------------------------------------------------------------- #
+
+def _program(struct_name: str, accounts: str, impl_body: str = "") -> str:
+    return f"""
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {{
+    use super::*;
+    pub fn run(ctx: Context<{struct_name}>) -> Result<()> {{ Ok(()) }}
+}}
+{accounts}
+{impl_body}
+"""
+
+
+GUARDED_ACCOUNTS = """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: Account<'info, Vault>,
+    pub authority: Signer<'info>,
+}
+"""
+
+EQUALITY_GUARD = """
+impl Withdraw<'_> {
+    fn validate(&self) -> Result<()> {
+        require!(self.authority.key() == self.vault.authority, ErrorCode::Unauthorized);
+        Ok(())
+    }
+}
+"""
+
+
+def test_a_validate_equality_guard_binds_the_account(tmp_path):
+    target = _target(tmp_path, _program("Withdraw", GUARDED_ACCOUNTS, EQUALITY_GUARD))
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not cert.violations, "the handler's own guard binds the account"
+
+
+def test_the_same_struct_without_the_guard_is_still_found(tmp_path):
+    """Precision, not a blanket suppression: the guard is what clears it."""
+    target = _target(tmp_path, _program("Withdraw", GUARDED_ACCOUNTS))
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert cert.violations
+
+
+def test_an_inequality_guard_binds_nothing(tmp_path):
+    guard = """
+impl Withdraw<'_> {
+    fn validate(&self) -> Result<()> {
+        require!(self.authority.key() != self.vault.authority, ErrorCode::Unauthorized);
+        Ok(())
+    }
+}
+"""
+    target = _target(tmp_path, _program("Withdraw", GUARDED_ACCOUNTS, guard))
+    assert target is not None
+    assert certify(target, CertifyConfig(max_depth=2)).violations
+
+
+def test_require_keys_eq_binds_the_account(tmp_path):
+    accounts = """
+#[derive(Accounts)]
+pub struct SetTreasury<'info> {
+    #[account(mut)]
+    pub config: Account<'info, Config>,
+    pub authority: Signer<'info>,
+}
+"""
+    guard = """
+impl SetTreasury<'_> {
+    fn validate(&self) -> Result<()> {
+        require_keys_eq!(
+            self.config.authority,
+            self.authority.key(),
+            ErrorCode::Unauthorized
+        );
+        Ok(())
+    }
+}
+"""
+    target = _target(tmp_path, _program("SetTreasury", accounts, guard))
+    assert target is not None
+    assert not certify(target, CertifyConfig(max_depth=2)).violations
+
+
+MEMBERSHIP_ACCOUNTS = """
+#[derive(Accounts)]
+pub struct Execute<'info> {
+    pub multisig: Account<'info, Multisig>,
+    pub member: Signer<'info>,
+    #[account(mut, seeds = [b"prop", multisig.key().as_ref()], bump)]
+    pub proposal: Account<'info, Proposal>,
+}
+"""
+
+MEMBERSHIP_GUARD = """
+impl Execute<'_> {
+    fn validate(&self) -> Result<()> {
+        require!(
+            self.multisig.is_member(self.member.key()).is_some(),
+            ErrorCode::NotAMember
+        );
+        Ok(())
+    }
+}
+"""
+
+
+def test_a_membership_check_authorizes_the_multisig_and_its_pda(tmp_path):
+    target = _target(tmp_path, _program("Execute", MEMBERSHIP_ACCOUNTS,
+                                        MEMBERSHIP_GUARD))
+    assert target is not None
+    assert not certify(target, CertifyConfig(max_depth=2)).violations
+
+
+def test_a_pda_of_an_unauthorized_parent_stays_a_lead(tmp_path):
+    target = _target(tmp_path, _program("Execute", MEMBERSHIP_ACCOUNTS))
+    assert target is not None
+    assert certify(target, CertifyConfig(max_depth=2)).violations
+
+
+def test_a_singleton_pda_is_not_caller_chosen(tmp_path):
+    accounts = """
+#[derive(Accounts)]
+pub struct SetFee<'info> {
+    #[account(mut, seeds = [b"config"], bump)]
+    pub config: Account<'info, Config>,
+}
+"""
+    target = _target(tmp_path, _program("SetFee", accounts))
+    assert target is not None
+    assert not certify(target, CertifyConfig(max_depth=2)).violations
+
+
+def test_a_pda_seeded_on_a_caller_chosen_account_stays_a_lead(tmp_path):
+    accounts = """
+#[derive(Accounts)]
+pub struct SetFee<'info> {
+    pub user: AccountInfo<'info>,
+    #[account(mut, seeds = [b"vault", user.key().as_ref()], bump)]
+    pub config: Account<'info, Config>,
+}
+"""
+    target = _target(tmp_path, _program("SetFee", accounts))
+    assert target is not None
+    assert certify(target, CertifyConfig(max_depth=2)).violations
+
+
+SPEND_ACCOUNTS = """
+#[derive(Accounts)]
+pub struct Spend<'info> {
+    pub member: Signer<'info>,
+    #[account(mut, seeds = [b"limit"], bump)]
+    pub limit: Account<'info, Limit>,
+    #[account(mut)]
+    pub destination: AccountInfo<'info>,
+}
+"""
+
+SPEND_GUARD = """
+impl Spend<'_> {
+    fn validate(&self) -> Result<()> {
+        require!(self.limit.members.contains(&self.member.key()), ErrorCode::Unauthorized);
+        require_keys_eq!(self.destination.key(), self.limit.destination, ErrorCode::InvalidDestination);
+        Ok(())
+    }
+}
+"""
+
+
+def test_an_account_pinned_to_a_bound_account_is_bound(tmp_path):
+    """The destination is fixed by the spending limit, so it is not the caller's."""
+    target = _target(tmp_path, _program("Spend", SPEND_ACCOUNTS, SPEND_GUARD))
+    assert target is not None
+    assert not certify(target, CertifyConfig(max_depth=2)).violations
+
+
+def test_an_unpinned_destination_stays_a_lead(tmp_path):
+    guard = """
+impl Spend<'_> {
+    fn validate(&self) -> Result<()> {
+        require!(self.limit.members.contains(&self.member.key()), ErrorCode::Unauthorized);
+        Ok(())
+    }
+}
+"""
+    target = _target(tmp_path, _program("Spend", SPEND_ACCOUNTS, guard))
+    assert target is not None
+    assert certify(target, CertifyConfig(max_depth=2)).violations
+
+
+def test_a_pda_seeded_on_a_caller_argument_stays_a_lead(tmp_path):
+    """`args.index` is chosen by the caller, so the PDA is not a singleton."""
+    accounts = """
+#[derive(Accounts)]
+pub struct SetFee<'info> {
+    #[account(mut, seeds = [b"vault", args.index.to_le_bytes().as_ref()], bump)]
+    pub config: Account<'info, Config>,
+}
+"""
+    target = _target(tmp_path, _program("SetFee", accounts))
+    assert target is not None
+    assert certify(target, CertifyConfig(max_depth=2)).violations

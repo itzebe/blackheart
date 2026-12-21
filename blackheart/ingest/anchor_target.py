@@ -21,6 +21,34 @@ _BOUND = ("Signer", "has_one", "owner", "constraint")
 _CPI = re.compile(r"\binvoke(_signed)?\s*\(")
 _CPI_CHECK = re.compile(
     r"\.key\(\)\s*[!=]=|program_id\s*\(\)\s*[!=]=|address\s*=|require_keys_eq!")
+# A guard binds an account to the signer only by equality: `require!(a != b)`
+# restricts nothing. `multisig.is_member(member.key())` is the membership form,
+# and it authorizes writes to the multisig's own accounts. A rendered guard wraps
+# at the dot (`self.multisig\n    .member_has_permission`), so every dot is
+# whitespace-tolerant.
+_GUARD_SIGNER_LEFT = re.compile(
+    r"\b(\w+)\s*\.\s*key\(\)\s*==\s*(\w+)\s*\.\s*(\w+)")
+_GUARD_SIGNER_RIGHT = re.compile(
+    r"\b(\w+)\s*\.\s*(\w+)\s*==\s*(\w+)\s*\.\s*key\(\)")
+_GUARD_MEMBER = re.compile(
+    r"\b(\w+)\s*\.\s*(?:is_member|member_has_permission)\s*\(\s*"
+    r"(\w+)\s*\.\s*key\(\)")
+# `require_keys_eq!(account.field, signer.key(), ...)` is the macro form; it has
+# no `==` for the patterns above to see.
+_GUARD_KEYS_EQ_ACCOUNT_FIRST = re.compile(
+    r"require_(?:keys_)?eq!\s*\(\s*(\w+)\s*\.\s*(\w+)\s*,\s*"
+    r"(\w+)\s*\.\s*key\(\)")
+_GUARD_KEYS_EQ_SIGNER_FIRST = re.compile(
+    r"require_(?:keys_)?eq!\s*\(\s*(\w+)\s*\.\s*key\(\)\s*,\s*"
+    r"(\w+)\s*\.\s*(\w+)")
+# `<acct>.<list>.contains(&<other>.key())`: a signer in the list authorizes the
+# account that owns the list (a spending-limit member); any other account in the
+# list is pinned by it (an allowed destination).
+_GUARD_LIST = re.compile(
+    r"\b(\w+)\s*\.\s*\w+\s*\.\s*contains\s*\(\s*&\s*(\w+)\s*\.\s*key\(\)")
+_SEEDS = re.compile(r"seeds\s*=\s*\[(.*?)\]", re.S)
+_EDGE_ATTRS = (re.compile(r"token\s*::\s*(?:authority|mint)\s*=\s*(\w+)"),
+               re.compile(r"close\s*=\s*(\w+)"))
 
 
 @dataclass(frozen=True)
@@ -41,7 +69,144 @@ def _is_bound(field: Any) -> bool:
     # `MsAuth` uses it for the multisig PDA).
     if re.search(r"\bsigner\b", getattr(field, "attrs", "")):
         return True
+    # `address = ...` pins the account to a computed address, so the caller
+    # cannot choose which account is written (Squads' rent collector).
+    if re.search(r"\baddress\s*=", getattr(field, "attrs", "")):
+        return True
     return any(word in getattr(field, "attrs", "") for word in _BOUND)
+
+
+def _signer_names(accounts: Any) -> set[str]:
+    return {field.name for field in getattr(accounts, "fields", ())
+            if _is_bound(field) and (
+                "Signer" in getattr(field, "type", "")
+                or re.search(r"\bsigner\b", getattr(field, "attrs", "")))}
+
+
+def _guard_relations(text: str, signers: set[str]
+                     ) -> tuple[set[str], dict[str, set[str]]]:
+    """What a handler's guards bind, in two senses.
+
+    *Bound to a signer* -- the write is the caller's own. *Pinned to another
+    account* -- the caller cannot choose which account is written, so the write
+    is only as attacker-chosen as the account it is pinned to.
+    """
+    bound: set[str] = set()
+    pinned: dict[str, set[str]] = {}
+
+    def account_vs_key(account: str, other: str) -> None:
+        if other in signers:
+            bound.add(account)
+        else:
+            pinned.setdefault(account, set()).add(other)
+
+    for key_side, account, _field in _GUARD_SIGNER_LEFT.findall(text):
+        if key_side in signers:
+            bound.add(account)
+        else:
+            # `<x>.key() == <account>.<field>`: the *key* side is the one that
+            # must be the fixed value, so the account is pinned to `x`.
+            pinned.setdefault(key_side, set()).add(account)
+    for account, _field, other in _GUARD_SIGNER_RIGHT.findall(text):
+        account_vs_key(account, other)
+    for account, signer in _GUARD_MEMBER.findall(text):
+        if signer in signers:
+            bound.add(account)
+    for account, _field, other in _GUARD_KEYS_EQ_ACCOUNT_FIRST.findall(text):
+        account_vs_key(account, other)
+    for key_side, account, _field in _GUARD_KEYS_EQ_SIGNER_FIRST.findall(text):
+        if key_side in signers:
+            bound.add(account)
+        else:
+            pinned.setdefault(key_side, set()).add(account)
+    for owner, other in _GUARD_LIST.findall(text):
+        if other in signers:
+            bound.add(owner)
+        else:
+            pinned.setdefault(other, set()).add(owner)
+    return bound, pinned
+
+
+def _seed_parents(accounts: Any) -> dict[str, set[str]]:
+    """Which sibling accounts a field's authority is derived from.
+
+    ``seeds`` and ``token::authority``/``token::mint`` pin a PDA or token
+    account to its parents; ``close = X`` sends the reclaimed lamports to X, so
+    the write is only as attacker-chosen as X.
+    """
+    names = {field.name for field in getattr(accounts, "fields", ())}
+    out: dict[str, set[str]] = {}
+    for field in getattr(accounts, "fields", ()):
+        attrs = getattr(field, "attrs", "")
+        parents: set[str] = set()
+        match = _SEEDS.search(attrs)
+        if match is not None and re.search(r"\bbump\b", attrs):
+            parents |= {name for name in re.findall(r"\b(\w+)\b", match.group(1))
+                        if name in names and name != field.name}
+        for pattern in _EDGE_ATTRS:
+            parents |= {name for name in pattern.findall(attrs)
+                        if name in names and name != field.name}
+        if parents:
+            out[field.name] = parents
+    return out
+
+
+def _singleton_pdas(accounts: Any) -> set[str]:
+    """A PDA seeded only on constants has one address; the caller cannot pick it.
+
+    A seed list needs ``bump`` to be verified at all, and it can only reference
+    the struct's own fields or the instruction's ``args`` -- so a list with
+    neither is a constant address. A string literal is stripped by the scanner,
+    which is why the test is "names no field and no args", not "is all caps".
+    """
+    names = {field.name for field in getattr(accounts, "fields", ())}
+    out: set[str] = set()
+    for field in getattr(accounts, "fields", ()):
+        attrs = getattr(field, "attrs", "")
+        match = _SEEDS.search(attrs)
+        if match is None or not re.search(r"\bbump\b", attrs):
+            continue
+        identifiers = set(re.findall(r"\b(\w+)\b", match.group(1)))
+        if not (identifiers & (names - {field.name})) and not (
+                identifiers & {"args", "_args"}):
+            out.add(field.name)
+    return out
+
+
+def _with_seed_authority(bound: set[str],
+                         parents: dict[str, set[str]]) -> set[str]:
+    """A field pinned to an authorized account is authorized the same way."""
+    out = set(bound)
+    changed = True
+    while changed:
+        changed = False
+        for field, owners in parents.items():
+            if field not in out and out & owners:
+                out.add(field)
+                changed = True
+    return out
+
+
+def _guard_text(fn: Any, accounts: Any, modules: Any) -> str:
+    """The handler's checks plus the accounts struct's ``impl`` helpers.
+
+    Anchor puts a handler's authorization in
+    ``#[access_control(ctx.accounts.validate())]`` -- a method on the accounts
+    struct, not in the handler body -- which is where Squads keeps every one of
+    its guards. Reading only the body saw none of them.
+    """
+    parts = [text for _name, text, _impl in _reachable(fn, modules)]
+    struct_name = _bare_type(getattr(accounts, "name", ""))
+    impls = [methods for impl_name, methods in _helper_index(modules)[2].items()
+             if _bare_type(impl_name) == struct_name]
+    # The accounts struct's impl declares the handler; a *state* struct that
+    # shares its name (Squads has two `ProgramConfig`s) declares only its
+    # `invariant`. Prefer the impl that carries the handler.
+    own = [methods for methods in impls if fn.name in methods]
+    for methods in (own or impls):
+        parts.extend(methods.values())
+    # `self.<field>` inside the accounts struct's impl is that field.
+    return re.sub(r"\bself\s*\.\s*", "", "\n".join(parts))
 
 
 def _helper_index(modules: Any) -> tuple[dict[str, list[str]], dict[str, str],
@@ -123,14 +288,8 @@ def _resolve(call: str, by_name: dict[str, list[str]],
     return None
 
 
-def _cpi_unchecked(fn: Any, modules: Any) -> bool:
-    """True when the instruction reaches an ``invoke`` with no program-id check
-    anywhere in the call graph it can reach across every module. A qualified
-    call (``helpers::check``) is resolved by its path; an ambiguous bare name is
-    unchecked, never assumed checked."""
-    body = getattr(fn, "body", "")
-    if not _CPI.search(body):
-        return False
+def _reachable(fn: Any, modules: Any) -> list[tuple[str, str, str]]:
+    """Every function body the handler can reach, by the resolver's own rules."""
     by_name, by_qual, by_impl = _helper_index(modules)
     imports: dict[str, str] = {}
     for module in modules:
@@ -139,14 +298,14 @@ def _cpi_unchecked(fn: Any, modules: Any) -> bool:
             break
     seen: set[str] = set()
     stack: list[tuple[str, str, str]] = [
-        (fn.name, body, getattr(fn, "enclosing_impl", ""))]
+        (fn.name, getattr(fn, "body", ""), getattr(fn, "enclosing_impl", ""))]
+    out: list[tuple[str, str, str]] = []
     while stack:
         name, text, impl = stack.pop()
         if name in seen:
             continue
         seen.add(name)
-        if _CPI_CHECK.search(text):
-            return False
+        out.append((name, text, impl))
         for receiver, called in re.findall(r"(?:(\w+)\.)?([\w:]+)(?=\s*\()", text):
             called = called.lstrip(":")
             if called in seen:
@@ -156,7 +315,18 @@ def _cpi_unchecked(fn: Any, modules: Any) -> bool:
                                 is_self=(receiver == "self"))
             if resolved is not None:
                 stack.append((called, resolved, impl if receiver == "self" else ""))
-    return True
+    return out
+
+
+def _cpi_unchecked(fn: Any, modules: Any) -> bool:
+    """True when the instruction reaches an ``invoke`` with no program-id check
+    anywhere in the call graph it can reach across every module. A qualified
+    call (``helpers::check``) is resolved by its path; an ambiguous bare name is
+    unchecked, never assumed checked."""
+    if not _CPI.search(getattr(fn, "body", "")):
+        return False
+    return not any(_CPI_CHECK.search(text)
+                   for _name, text, _impl in _reachable(fn, modules))
 
 
 class SolanaTarget(PureState):
@@ -343,8 +513,17 @@ def build_solana_target(report: Any) -> Optional[SolanaTarget]:
             continue
         seen.add(key)
         declared.append(f"{module_name}.{fn_name}")
+        signers = _signer_names(accounts)
+        text = _guard_text(fn, accounts, modules)
+        guard_bound, pinned = _guard_relations(text, signers)
+        bound = ({field.name for field in accounts.fields if _is_bound(field)}
+                 | _singleton_pdas(accounts) | guard_bound)
+        parents = _seed_parents(accounts)
+        for field, owners in pinned.items():
+            parents.setdefault(field, set()).update(owners)
+        bound = _with_seed_authority(bound, parents)
         mut_fields = tuple(
-            (field.name, _is_bound(field))
+            (field.name, field.name in bound)
             for field in accounts.fields
             if "mut" in getattr(field, "attrs", "")
         )
