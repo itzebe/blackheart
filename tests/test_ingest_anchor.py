@@ -329,6 +329,48 @@ pub struct Frame<'info> {
 """
 
 
+# A membership change's consent lives in the Accounts struct, not the body.
+MULTISIG_GUARDED = """
+use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+
+    pub fn add_member(ctx: Context<AddMember>, new_member: Pubkey) -> Result<()> {
+        ctx.accounts.multisig.add_member(new_member);
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct AddMember<'info> {
+    #[account(mut, seeds = [b"multisig"], bump, signer)]
+    pub multisig: Account<'info, Multisig>,
+}
+"""
+
+MULTISIG_UNGUARDED = """
+use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+
+    pub fn add_member(ctx: Context<AddMember>, new_member: Pubkey) -> Result<()> {
+        ctx.accounts.multisig.add_member(new_member);
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct AddMember<'info> {
+    #[account(mut)]
+    pub multisig: Account<'info, Multisig>,
+}
+"""
+
+
 def _scan(tmp_path: Path, source: str):
     (tmp_path / "lib.rs").write_text(source, encoding="utf-8")
     return ingest_rust(tmp_path)
@@ -528,6 +570,13 @@ def test_a_signer_payer_and_a_self_payer_stay_silent(tmp_path):
 def test_a_locally_built_instruction_is_not_a_caller_routed_cpi(tmp_path):
     flags = evaluate_rust(_scan(tmp_path, LOCAL_INSTRUCTION))
     assert not [f for f in flags if f.rule == "anchor-unchecked-cpi"]
+
+
+def test_a_multisig_change_is_judged_by_its_struct_not_its_body(tmp_path):
+    """The rule is Substrate-only: on Anchor consent is in the Accounts struct."""
+    for source in (MULTISIG_GUARDED, MULTISIG_UNGUARDED):
+        flags = evaluate_rust(_scan(tmp_path, source))
+        assert "anchor-multisig-unchecked" not in {f.rule for f in flags}
 
 
 def test_frame_shaped_rules_do_not_fire_on_anchor(tmp_path):

@@ -1,10 +1,15 @@
-"""Solana depth: the seven Anchor classes the executable model does not cover.
+"""Solana depth: the six Anchor classes the executable model does not cover.
 
 Each rule must fire on the vulnerable shape and stay silent on its guarded twin.
 The twins differ only in the check that closes the class (a bound close
 destination, a mint identity, a real sysvar type, ``init`` instead of
-``init_if_needed``, seeds/bump, an extension check, a signer requirement), so a
-rule that fires on the twin is a false positive, not recall.
+``init_if_needed``, seeds/bump, an extension check), so a rule that fires on the
+twin is a false positive, not recall.
+
+``anchor-multisig-unchecked`` is not here: on Anchor the consent lives in the
+Accounts struct (a `Signer` bound by `has_one`/`constraint`, or an `impl`
+`validate()`), which a body-level rule cannot see -- every membership change in
+the in-scope Squads tree is guarded that way. The rule is Substrate-only.
 """
 
 from __future__ import annotations
@@ -186,7 +191,6 @@ NEW_RULES = (
     "anchor-init-if-needed",
     "anchor-pda-unchecked",
     "anchor-token2022-unvalidated",
-    "anchor-multisig-unchecked",
 )
 
 

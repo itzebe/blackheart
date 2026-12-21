@@ -52,6 +52,13 @@ pub mod pallet {
             Ok(())
         }
 
+        #[pallet::call_index(9)]
+        #[pallet::weight(10_000)]
+        pub fn adds_member(origin: OriginFor<T>, who: u32) -> DispatchResult {
+            Self::add_member(who);
+            Ok(())
+        }
+
         #[pallet::call_index(2)]
         #[pallet::weight(10_000)]
         pub fn saturates(origin: OriginFor<T>, amount: u64) -> DispatchResult {
@@ -226,6 +233,7 @@ def test_dispatchables_are_recovered_from_the_weighted_attribute(tmp_path):
         ("unchecked-transfer-result", "ignores_result"),
         ("unbounded-loop-in-dispatchable", "loops"),
         ("write-before-guard", "writes_early"),
+        ("anchor-multisig-unchecked", "adds_member"),
     ],
 )
 def test_each_rule_fires_on_its_shape(tmp_path, rule, function):
