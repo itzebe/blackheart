@@ -460,22 +460,18 @@ def _anchor_token2022_unvalidated(m: RustModule, f: RustFunction) -> Optional[st
 
 def _anchor_multisig_unchecked(m: RustModule, f: RustFunction) -> Optional[str]:
     """A multisig membership/threshold change with no signer consent."""
+    # On Anchor the consent lives in the Accounts struct (`Signer`, `has_one`,
+    # `constraint`, a `signer` marker, or an `impl` `validate()` one call away),
+    # and a body-level or field-level regex cannot decide whether the signer that
+    # is present is bound to the account being changed. Every membership change in
+    # the in-scope Squads tree is guarded that way, so the rule would be all
+    # noise. A precise version needs the signer-to-account binding, not the shape.
+    if m.anchor:
+        return None
     shape = r"set_threshold|add_member|remove_member|change_threshold"
     if not re.search(shape, f.body):
         return None
-    if not m.anchor:
-        if re.search(r"is_signer|signer\s*==|require!\(", f.body):
-            return None
-        return _snippet(f, shape)
-    # On Anchor the consent lives in the Accounts struct: a `Signer` field, or a
-    # `signer`/`has_one` binding on the account being changed. A struct this file
-    # does not declare (a wrapper delegating to another module) cannot be judged.
-    accounts = m.accounts_for(f.accounts_struct) if f.accounts_struct else None
-    if accounts is None:
-        return None
-    if any("Signer" in field.type for field in accounts.fields):
-        return None
-    if any(re.search(r"\bsigner\b|has_one", field.attrs) for field in accounts.fields):
+    if re.search(r"is_signer|signer\s*==|require!\(", f.body):
         return None
     return _snippet(f, shape)
 

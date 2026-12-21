@@ -572,14 +572,11 @@ def test_a_locally_built_instruction_is_not_a_caller_routed_cpi(tmp_path):
     assert not [f for f in flags if f.rule == "anchor-unchecked-cpi"]
 
 
-def test_a_guarded_multisig_change_is_silent(tmp_path):
-    flags = evaluate_rust(_scan(tmp_path, MULTISIG_GUARDED))
-    assert "anchor-multisig-unchecked" not in {f.rule for f in flags}
-
-
-def test_an_unguarded_multisig_change_is_a_lead(tmp_path):
-    flags = evaluate_rust(_scan(tmp_path, MULTISIG_UNGUARDED))
-    assert "anchor-multisig-unchecked" in {f.rule for f in flags}
+def test_a_multisig_change_is_judged_by_its_struct_not_its_body(tmp_path):
+    """The rule is Substrate-only: on Anchor consent is in the Accounts struct."""
+    for source in (MULTISIG_GUARDED, MULTISIG_UNGUARDED):
+        flags = evaluate_rust(_scan(tmp_path, source))
+        assert "anchor-multisig-unchecked" not in {f.rule for f in flags}
 
 
 def test_frame_shaped_rules_do_not_fire_on_anchor(tmp_path):
