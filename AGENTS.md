@@ -3154,6 +3154,22 @@ config slots a setter does, once -- calling it unguarded produced 22 false leads
 on one tree). Measured on `trust-ethos/ethos-smart-contracts` (77 files, OZ 5.4
 via Soldeer): 3 false leads and a silent miss before, 0 leads on the audited tree
 and 1 on a planted missing-`onlyRole` sibling after.
+The lead has a **certified** form: `synthesize` derives `authorization:<slot>` for
+a **configuration** — a non-authority scalar every writer *sets* (a plain
+assignment whose value does not read the slot, is not computed by a call and does
+not come from a local bound to one) with at least one access-control writer
+(`owner`/`role`/`membership`/`signature`). `setFee` behind `onlyOwner` beside an
+unguarded `setFeeUnsafe` is `CERTIFIED` in one step on
+`tests/fixtures/privileged_config`, the guarded twin holds, and a per-actor ledger
+or a counter (`+=`) derives nothing. Measured on `trust-ethos/ethos-smart-contracts`
+(OZ 5.4): `authorization:contractAddressManager`, `authorization:pendingOwner`,
+`authorization:configuredMaximum/MinimumVouchAmount` derive and **hold**;
+`rewardPerTokenStored` (an accumulator) is not derived. A contract reached through
+a proxy is deployed **already initialised**: a readable `initializer` flag is
+seeded (`require(!_initialised)`), and an unreadable one (OZ keeps it behind
+assembly in namespaced storage) is assumed consumed and named in the report —
+otherwise every upgradeable contract would report an unguarded initialiser.
+Acceptance bar: `tests/test_privileged_config.py`.
 
 ## The pipeline carries the scanner leads (`pipeline --source`)
 

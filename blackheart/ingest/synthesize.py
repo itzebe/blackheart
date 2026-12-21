@@ -6376,6 +6376,14 @@ def interpret(func: FunctionSurface, owner_var: str,
     aliases: dict[str, str] = {}
 
     body = func.body
+    if _initialiser_consumed(func, modifier_bodies):
+        guards.append(("lit", 0))
+        guard_text.append(
+            "initializer: deployment state, assumed already consumed")
+        if loop_notes is not None:
+            loop_notes.append(
+                f"{func.name}: the initializer flag is unreadable (namespaced "
+                "storage); the call is assumed already consumed by deployment")
     body = _replace_new_deployments(body)
     body = _opaque_type_members(body, opaques)
     body = _opaque_abi_decode(
@@ -9894,11 +9902,61 @@ def _vault_accounting_spec(models: tuple["OpModel", ...], scalars: tuple[str, ..
     return spec, check, note
 
 
+#: The modifiers that make a write a deployment-time one.
+_INITIALISER_MODIFIERS = frozenset({"initializer", "reinitializer"})
+
+#: The flag an initialiser modifier tests, in the two readable spellings.
+_INITIALISER_FLAG_RE = re.compile(
+    r"(?:require\s*\(\s*!\s*([A-Za-z_]\w*)\s*[,)]"
+    r"|if\s*\(\s*([A-Za-z_]\w*)\s*\)\s*\{?\s*revert)")
+
+
+def _initialiser_consumed(func: "FunctionSurface",
+                          modifier_bodies: "dict[str, str] | None") -> bool:
+    """Whether this call is deployment-time because of an unreadable initialiser.
+
+    A ``initialize`` behind ``initializer`` is not an attacker entry point: the
+    deployment consumed it. When the flag is readable the model seeds it (so the
+    call reverts on its own); when it is not -- OpenZeppelin's lives behind
+    assembly in namespaced storage -- the call is assumed consumed and the
+    assumption is named, rather than reported as an unguarded initialiser on
+    every upgradeable contract.
+    """
+    for modifier in func.modifiers or ():
+        name = (modifier or "").split("(")[0].strip()
+        if name not in _INITIALISER_MODIFIERS:
+            continue
+        body = (modifier_bodies or {}).get(name, "")
+        if not _INITIALISER_FLAG_RE.search(body or ""):
+            return True
+    return False
+
+
+def _initialiser_flag(contract: "ContractSurface") -> "str | None":
+    """The state flag an initialiser modifier guards on, when it is readable.
+
+    A contract reached through a proxy is deployed **already initialised**, so
+    its ``initialize`` is not an attacker entry point. OpenZeppelin keeps the
+    flag behind assembly in namespaced storage, which the model cannot read; a
+    hand-written ``require(!_initialised)`` it can.
+    """
+    for name, body in contract.modifier_bodies:
+        if name not in _INITIALISER_MODIFIERS:
+            continue
+        match = _INITIALISER_FLAG_RE.search(body or "")
+        if match:
+            return match.group(1) or match.group(2)
+    return None
+
+
 def _seed_declared_state(contract: "ContractSurface", scalars: tuple[str, ...]
                          ) -> tuple[dict[str, int], list[str]]:
     """``(seed, unseeded)`` from the declarations' own initialisers."""
     seeded: dict[str, int] = {}
     unseeded: list[str] = []
+    flag = _initialiser_flag(contract)
+    if flag and flag in scalars:
+        seeded[flag] = 1
     for name, text in contract.state_inits:
         if name not in scalars:
             continue
@@ -10398,6 +10456,99 @@ def _authorization_invariants(owner_var: str,
             f"{slot} only changes through an authorized operation",
             (lambda name, value: lambda state: state.get(name) == value)(slot, expected),
             severity_if_broken="critical",
+        ))
+    return specs
+
+
+#: The guard kinds that make a writer an *authorized* writer of a slot. A
+#: ``one-shot`` initialiser is deliberately absent: it writes at deployment.
+_AC_GUARD_KINDS = frozenset({"owner", "role", "membership", "signature"})
+
+
+def _value_computed(model: "OpModel", value: tuple) -> bool:
+    """Whether an assigned value is computed rather than handed in.
+
+    ``rewardPerTokenStored = newRpt`` looks like a setter, but ``newRpt`` is a
+    local bound from ``rewardPerToken()``: the slot is an accumulator. One hop
+    through the operation's own local bindings separates the two, so an accrual
+    is not asserted to be a configuration a guard protects.
+    """
+    if _value_calls(value):
+        return True
+    if isinstance(value, tuple) and len(value) > 1 and value[0] == "id":
+        name = value[1]
+        for step in model.ordered:
+            if (isinstance(step, _Effect) and step.local and step.target == name
+                    and _value_calls(step.value)):
+                return True
+    return False
+
+
+def _value_calls(value: tuple) -> bool:
+    """Whether an assigned expression invokes a function.
+
+    ``rewardPerTokenStored = rewardPerToken()`` computes the next value, so the
+    slot is an accumulator rather than a configuration a guard protects.
+    """
+    stack = [value]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, tuple) or not node:
+            continue
+        if node[0] in ("call", "mcall"):
+            return True
+        stack.extend(child for child in node[1:] if isinstance(child, tuple))
+    return False
+
+
+def _config_authorization_specs(models: tuple["OpModel", ...],
+                                contract: ContractSurface,
+                                scalars: Iterable[str],
+                                seeded: dict) -> list[InvariantSpec]:
+    """A configuration scalar a guarded setter owns is a trust root.
+
+    ``setFee`` behind ``onlyOwner`` beside an unguarded ``setFeeUnsafe`` is the
+    ordinary access-control omission, and nothing covered it unless the slot
+    happened to be named like an owner. Derived only for a slot every writer
+    *sets* -- a plain assignment whose value does not read the slot -- because a
+    counter moved by ``+=`` is accounting, and an unguarded ``claim`` that
+    updates it is not an authority question. A deployment-time writer
+    (``initializer``) neither justifies nor breaks the claim: it is not a
+    post-deployment write. The expected value is the one the reset state carries,
+    so a setter that is unreachable for the unprivileged actors the model
+    explores leaves the invariant holding, and an unguarded sibling breaks it.
+    """
+    from .guard_asymmetry import guard_kind
+
+    scalars = set(scalars)
+    by_name = {func.name: func for func in contract.functions}
+    writers: dict[str, list[tuple[OpModel, _Effect, "str | None"]]] = {}
+    for model in models:
+        func = by_name.get(model.name)
+        kind = guard_kind(func, contract) if func is not None else None
+        if kind == "one-shot":
+            continue
+        for effect in model.effects:
+            if (effect.local or effect.index is not None
+                    or effect.index2 is not None or effect.member):
+                continue
+            if effect.target not in scalars:
+                continue
+            writers.setdefault(effect.target, []).append((model, effect, kind))
+    specs: list[InvariantSpec] = []
+    for slot, entries in sorted(writers.items()):
+        if not any(kind in _AC_GUARD_KINDS for _, _, kind in entries):
+            continue
+        if any(effect.kind != "assign" or _reads_slot([effect.value], slot, {})
+               or _value_computed(model, effect.value)
+               for model, effect, _ in entries):
+            continue
+        expected = seeded.get(slot, 0)
+        specs.append(InvariantSpec(
+            f"authorization:{slot}",
+            f"{slot} only changes through an authorized operation",
+            (lambda name, value: lambda state: state.get(name) == value)(slot, expected),
+            severity_if_broken="high",
         ))
     return specs
 
@@ -11217,6 +11368,11 @@ def synthesize(contract: ContractSurface, *,
                  for slot in _delegation_slots(contract)
                  if slot in scalars and slot in written}
     invariants.extend(_authorization_invariants(owner_var, scalars, delegated))
+    claimed = {spec.inv_id for spec in invariants}
+    invariants.extend(
+        spec for spec in _config_authorization_specs(
+            tuple(models), contract, scalars, seeded_preview)
+        if spec.inv_id not in claimed)
     uses_ether = _models_use_ether(tuple(models))
     share_price = _share_price_check(tuple(models), scalars, uses_ether)
     if share_price is not None:
