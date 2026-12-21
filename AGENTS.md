@@ -490,10 +490,17 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   (`require_keys_eq!(dest.key(), limit.destination)`); `seeds`, `token::authority`
   and `close =` are the same pin edge, a PDA seeded only on constants is a
   singleton, and authority propagates parent → child to a fixpoint. An inequality
-  binds nothing and a `/// CHECK:` comment is never a check. Measured on Squads
-  V4: **28 → 1** of 35 instructions; the survivor is the rent collector of a
-  handler the multisig's config authority must sign (a centralization note, not
-  an unprivileged finding). Acceptance bar: `tests/test_anchor_target.py`.
+  binds nothing and a `/// CHECK:` comment is never a check. The pre-`constraint`
+  idiom (Squads V3) is read too: `Pubkey::find_program_address(...)` followed by
+  `if <pda> != <acct>.key() { return err!(..) }` pins the account to the seeds'
+  fields — a mismatch that only logs pins nothing, and an account may be reached
+  through a path (`ctx.accounts.delegate.key()`). Measured on Squads: V4
+  **28 → 1** of 35 instructions (the survivor is the rent collector of a handler
+  the multisig's config authority must sign — a centralization note, not an
+  unprivileged finding); V3 **8 → 5** of 34, the five being `/// CHECK:` accounts
+  passed through to the Squads MPL program, whose checks are not modelled — an
+  inter-program gap, named rather than cleared. Acceptance bar:
+  `tests/test_anchor_target.py`.
   The whole run is priced as one
   campaign (ordering and multiplicity priced, exact sequences collapsed), and a
   Rust pallet witness gets a runnable model-level repro script
