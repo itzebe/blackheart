@@ -259,7 +259,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     "Start here": (
         "version", "info", "init", "demo", "guide", "doctor", "readiness",
         "capability", "scorecard", "lift", "spec", "proof", "semantics", "artifact",
-        "provenance", "limits", "completeness", "taxonomy", "mindset", "doctrine",
+        "provenance", "limits", "restrictions", "completeness", "taxonomy", "mindset", "doctrine",
     ),
     "Research": (
         "objectives", "chains", "chain", "hypothesize", "hypothesis", "threatmodel",
