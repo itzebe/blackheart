@@ -110,8 +110,19 @@ def detect_language(path: str) -> str:
     pallet directory may hold more markdown than Rust, and a Foundry project may
     vendor a ``.rs`` file. Ties are reported honestly as ``unknown`` rather than
     guessed, because the wrong scanner produces a confident, empty surface.
+
+    Only *production* files count (see :mod:`blackheart.source_tree`): a tree's
+    language is a claim about its own code, and a test harness is written in
+    whatever the tests are written in. Curve's ``stableswap-ng`` holds 21 Vyper
+    contracts and 60 Python test files, and counting both decided the tree was a
+    Python project -- so a Vyper target was refused by the Solidity pipeline as
+    "its language is Python". When nothing production is left (a tree that is
+    only a suite), the count falls back to every file rather than answering
+    ``unknown`` about a tree it can see.
     """
     from pathlib import Path
+
+    from .. import source_tree
 
     root = Path(path).expanduser()
     if root.is_file():
@@ -136,6 +147,15 @@ def detect_language(path: str) -> str:
         counts["javascript"] += 100
     if (root / "tsconfig.json").is_file():
         counts["typescript"] += 100
+    suffix_language = {
+        ".rs": "rust", ".sol": "solidity", ".vy": "vyper", ".go": "go",
+        ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+        ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
+        ".py": "python", ".java": "java", ".cs": "csharp", ".php": "php",
+        ".rb": "ruby",
+    }
+    production: dict[str, int] = {}
+    every_file: dict[str, int] = {}
     for candidate in root.rglob("*"):
         try:
             relative = candidate.relative_to(root)
@@ -143,15 +163,14 @@ def detect_language(path: str) -> str:
             continue
         if any(part in skip for part in relative.parts):
             continue
-        language = {
-            ".rs": "rust", ".sol": "solidity", ".vy": "vyper", ".go": "go",
-            ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
-            ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
-            ".py": "python", ".java": "java", ".cs": "csharp", ".php": "php",
-            ".rb": "ruby",
-        }.get(candidate.suffix)
+        language = suffix_language.get(candidate.suffix)
         if language:
-            counts[language] += 1
+            every_file[language] = every_file.get(language, 0) + 1
+            if source_tree.is_production_path(relative):
+                production[language] = production.get(language, 0) + 1
+    # A tree's own code decides; a suite-only tree still answers for itself.
+    for language, count in (production or every_file).items():
+        counts[language] += count
     present = {k: v for k, v in counts.items() if v > 0}
     if not present:
         return "unknown"

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from . import source_tree
 from .pipeline import PipelineConfig, run_source_pipeline
 from .pursuit import NextAction, Residual, assert_no_negative, residual_for
 
@@ -69,9 +70,8 @@ _SKIP_DIRS = {"lib", "node_modules", "target", "build", "out", "artifacts", ".gi
 
 #: Harness trees are not deployable: a change there does not need a targeted
 #: pass (the full-model fallback still models the real tree). Same hygiene as
-#: ``control.load_source_tree``.
-_HARNESS_DIRS = {"mock", "mocks", "test", "tests", "script", "scripts",
-                 "snapshots", "dev"}
+#: ``control.load_source_tree``, from the one module that defines it.
+_HARNESS_DIRS = source_tree.HARNESS_DIRS
 
 #: Map the pipeline's own verdict to a pursuit status. A status not listed is
 #: read as INCOMPLETE (work not done), never as a clean result.
