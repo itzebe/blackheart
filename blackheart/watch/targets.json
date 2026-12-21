@@ -3480,6 +3480,75 @@
       ],
       "value_class": "medium",
       "notes": "Pure open-source, self-hosted Bugzilla/email program for the Client Bug Bounty; the Web Bug Bounty is HackerOne-scoped. Firefox is heavily fuzzed; source-level logic/web bugs are the realistic surface."
+    },
+    {
+      "slug": "mozilla-web",
+      "name": "Mozilla Web and Services Bug Bounty",
+      "group": "C",
+      "program_status": "CLOSED",
+      "platforms": [
+        "hackerone"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.mozilla.org/en-US/security/web-bug-bounty/",
+          "kind": "program",
+          "official": true,
+          "note": "paused 2026-09-11; reopen Q1 2027; critical only via Bugzilla/email during the pause"
+        },
+        {
+          "url": "https://www.mozilla.org/en-US/security/bug-bounty/web-eligible-sites/",
+          "kind": "scope",
+          "official": true,
+          "note": "eligible websites/services are listed on the HackerOne Mozilla policy scope tab"
+        },
+        {
+          "url": "https://hackerone.com/mozilla",
+          "kind": "submission",
+          "official": true,
+          "note": "HackerOne program policy and scope"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "mozilla/kitsune",
+          "role": "support.mozilla.org source (Django)",
+          "provenance": "https://github.com/mozilla/kitsune"
+        },
+        {
+          "repo": "mozilla/bedrock",
+          "role": "www.mozilla.org source",
+          "provenance": "https://github.com/mozilla/bedrock"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Paused since 2026-09-11; reopens Q1 2027.",
+          "During the pause only critical severity is accepted, via Bugzilla or security@mozilla.org.",
+          "Scope is on HackerOne and was not machine-verifiable here (Cloudflare 403)."
+        ]
+      },
+      "restrictions": [
+        "Program paused 2026-09-11; no new submissions until Q1 2027",
+        "During the pause only critical severity findings are accepted (Bugzilla or security@mozilla.org)",
+        "Eligible websites and services are listed on the HackerOne Mozilla policy scope tab",
+        "Use a local development instance; do not run aggressive scanning against live services"
+      ],
+      "known_issues": [],
+      "focus": [
+        "web",
+        "python",
+        "django",
+        "javascript"
+      ],
+      "value_class": "medium",
+      "notes": "Web and Services Bug Bounty; paused until Q1 2027. Kept registered so the watchtower detects reopening. The kitsune weak-PRNG watch-token lead (Low) is recorded for submission when it reopens."
     }
   ]
 }
