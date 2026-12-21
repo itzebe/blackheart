@@ -21,7 +21,7 @@ import tomllib
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 
 from .solidity import line_of
 
@@ -168,6 +168,8 @@ class RustModule:
     uses: tuple[str, ...] = ()
     anchor: bool = False
     accounts: tuple[AnchorAccounts, ...] = ()
+    #: The ``declare_id!`` value, when this module is a program crate root.
+    program_id: Optional[str] = None
 
     @property
     def dispatchables(self) -> tuple[RustFunction, ...]:
@@ -199,6 +201,56 @@ class RustSurfaceReport:
     @property
     def dispatchables(self) -> tuple[RustFunction, ...]:
         return tuple(f for f in self.functions if f.is_dispatchable)
+
+    @property
+    def programs(self) -> tuple[tuple[str, str], ...]:
+        """``(program id, crate directory)`` for every crate that declares one."""
+        base = Path(self.root) if Path(self.root).is_dir() else Path(self.root).parent
+        found: dict[str, str] = {}
+        for module in self.modules:
+            if module.program_id is None:
+                continue
+            crate = _crate_dir(base, base / module.path)
+            rel = crate.relative_to(base) if crate.is_relative_to(base) else crate
+            found.setdefault(module.program_id, str(rel))
+        return tuple(sorted(found.items()))
+
+    def scope_to_programs(self, ids: Iterable[str]) -> tuple["RustSurfaceReport", tuple[tuple[str, str], ...]]:
+        """Keep the crates of the named programs; report the ones excluded.
+
+        A module belongs to the program whose ``declare_id!`` shares its crate
+        directory. A crate that declares no id is kept: it cannot be attributed
+        to an out-of-scope program, and dropping it would read as a clean surface
+        for code that was never opened. The excluded crates travel with the
+        report so the denominator is visible.
+        """
+        wanted = set(ids)
+        if not wanted:
+            return self, ()
+        base = Path(self.root) if Path(self.root).is_dir() else Path(self.root).parent
+        crate_program: dict[Path, str] = {}
+        for module in self.modules:
+            if module.program_id is not None:
+                crate_program[_crate_dir(base, base / module.path)] = module.program_id
+        dropped: set[Path] = set()
+        excluded: dict[str, str] = {}
+        for crate, program in crate_program.items():
+            if program not in wanted:
+                dropped.add(crate)
+                rel = crate.relative_to(base) if crate.is_relative_to(base) else crate
+                excluded.setdefault(program, str(rel))
+
+        def crate_of(relative: str) -> Path:
+            return _crate_dir(base, base / relative)
+
+        scoped = RustSurfaceReport(
+            root=self.root,
+            files=tuple(f for f in self.files if crate_of(f) not in dropped),
+            modules=tuple(m for m in self.modules if crate_of(m.path) not in dropped),
+            errors=self.errors,
+            skipped=self.skipped,
+        )
+        return scoped, tuple(sorted(excluded.items()))
 
 
 def _match_brace(src: str, open_index: int) -> int:
@@ -543,6 +595,14 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
 
     storage = tuple(_STORAGE.findall(src))
     uses = tuple(re.findall(r"\buse\s+([^;]+);", src))
+    # `strip_rust_noise` blanks string literals, so the id is read from the raw
+    # text at the macro's offset (offsets are preserved). A commented-out
+    # `declare_id!` is blanked in `src` and so cannot name a program.
+    declared = None
+    macro = _DECLARE_ID.search(src)
+    if macro:
+        key = _BASE58_KEY.match(raw, macro.end())
+        declared = key.group(1) if key else None
     if not functions and not storage and not accounts:
         return None
     return RustModule(
@@ -554,6 +614,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
         uses=uses,
         anchor=anchor,
         accounts=accounts,
+        program_id=declared,
     )
 
 
@@ -594,6 +655,10 @@ def _workspace_members(root: Path) -> Optional[tuple[tuple[str, ...], bool]]:
         return None
     members = tuple(m for m in workspace.get("members") or () if isinstance(m, str))
     return members, isinstance(data.get("package"), dict)
+
+
+_DECLARE_ID = re.compile(r'declare_id!\s*\(')
+_BASE58_KEY = re.compile(r'\s*"([1-9A-HJ-NP-Za-km-z]{32,44})"')
 
 
 def _crate_dir(root: Path, file: Path) -> Path:

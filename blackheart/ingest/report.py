@@ -172,6 +172,8 @@ def rust_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
         "leads_by_rule": dict(sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0]))),
         "errors": list(report.errors),
         "skipped": list(report.skipped),
+        "programs": [{"program_id": pid, "crate": crate}
+                     for pid, crate in report.programs],
         "disclaimer": DISCLAIMER,
         "surface": [
             {
@@ -194,7 +196,11 @@ def rust_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
     }
 
 
-def render_rust_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
+def render_rust_markdown(
+    report,
+    flags: tuple[CandidateFlag, ...],
+    excluded_programs: tuple[tuple[str, str], ...] = (),
+) -> str:
     """The human-readable form of a Rust surface scan."""
     lines: list[str] = []
     lines.append("# Attack-surface ingestion (Rust / Substrate)")
@@ -206,7 +212,20 @@ def render_rust_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
     lines.append(f"- leads: {len(flags)}")
     if report.skipped:
         lines.append(f"- skipped (vendored: no member of the root workspace): {len(report.skipped)}")
+    if excluded_programs:
+        lines.append(f"- excluded by --program-id: {len(excluded_programs)} program crate(s)")
     lines.append("")
+
+    if report.programs or excluded_programs:
+        lines.append("## Programs")
+        lines.append("")
+        lines.append("| program id | crate | status |")
+        lines.append("|---|---|---|")
+        for pid, crate in report.programs:
+            lines.append(f"| `{pid}` | `{crate}` | in scope |")
+        for pid, crate in excluded_programs:
+            lines.append(f"| `{pid}` | `{crate}` | excluded (--program-id) |")
+        lines.append("")
 
     if not report.dispatchables:
         lines.append(

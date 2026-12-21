@@ -6076,10 +6076,25 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         from .ingest.report import render_rust_markdown, rust_as_dict
 
         rust_report = ingest_rust(args.path)
+        excluded_programs: tuple[tuple[str, str], ...] = ()
+        if args.program_id:
+            rust_report, excluded_programs = rust_report.scope_to_programs(
+                args.program_id
+            )
         rust_flags = evaluate_rust(rust_report)
         payload = rust_as_dict(rust_report, rust_flags)
         payload["language_coverage"] = coverage.to_dict()
-        text = render_rust_markdown(rust_report, rust_flags)
+        payload["programs"] = [{"program_id": pid, "crate": crate}
+                               for pid, crate in rust_report.programs]
+        if args.program_id:
+            payload["scope"] = {
+                "program_ids": list(args.program_id),
+                "excluded": [{"program_id": pid, "crate": crate}
+                             for pid, crate in excluded_programs],
+            }
+        text = render_rust_markdown(
+            rust_report, rust_flags, excluded_programs=excluded_programs
+        )
         not_read = unread_sources(args.path, "rust")
         if not_read:
             payload["not_read"] = list(not_read)
@@ -14681,6 +14696,10 @@ def build_parser() -> argparse.ArgumentParser:
                      metavar="LANG",
                      help="record an explicit partial-coverage exception for LANG "
                           "(repeatable; never a clean-coverage claim)")
+    ing.add_argument("--program-id", action="append", default=[], metavar="ID",
+                     help="with --language rust: keep only the program crates whose "
+                          "declare_id! is ID (repeatable); every other program crate "
+                          "is named in the report as excluded, never silently dropped")
     ing.add_argument("--fetch-deps", action="store_true",
                      help="materialise the tree's pinned git submodules (https-only) "
                           "before scanning, so inherited bases resolve for real")
