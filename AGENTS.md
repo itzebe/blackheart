@@ -995,6 +995,19 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   public build that omits a module is reported as a stub, never as the full
   build's implementation. `ingest/golang_flags.py` turns the reachable surface
   into category-linked leads. Acceptance bar: `tests/test_golang_ingest.py`.
+  **A Rust tree with a root Cargo workspace is filtered to its members.** A
+  repository vendors whole crates -- Anchor's `ts/packages/*/program` are real
+  SPL programs used by its TypeScript test harness, and it ships `docs-v2`
+  snippets -- and none of them is the target: scanning them made 140 of the 141
+  leads on the Anchor tree noise that buried a framework with no dispatchable of
+  its own. `ingest_rust` resolves each file's crate directory against the root
+  manifest's `[workspace] members` and reports the rest in
+  `RustSurfaceReport.skipped`, so the count travels with the surface. Naming a
+  vendored crate directly still reads it, because then that crate *is* the root,
+  and a tree with no root workspace is read whole. A workspace that yields no
+  dispatchable is a **library, not a clean program** -- the framework's security
+  lives in its `#[account(...)]` codegen, which this scanner does not read.
+  Acceptance bar: `tests/test_ingest_rust.py` (the vendored-crate cases).
   **Reachability triage is universal: one engine for every language**
   (`blackheart/reachability.py`). Every lead -- every `CandidateFlag` from
   `evaluate_go` / `evaluate_rust` / `evaluate_java` / `evaluate_csharp` /
