@@ -20,6 +20,9 @@ These tests pin the properties that make the Anchor path trustworthy:
   account owner (``LazyAccount`` reads, ``AccountLoader::load_init``) is a lead,
   while ``unload``, a pinned program id and a checked ``AccountLoader::load``
   clear it;
+* a ``realloc`` whose ``realloc::payer`` is not a ``Signer`` is a lead, because a
+  shrink credits that account's excess lamports with no signature check while
+  growth is refused unsigned;
 * FRAME-only rules (origin, weight) do not fire on Anchor;
 * every rule maps to a category in the objective catalog.
 """
@@ -182,6 +185,113 @@ pub struct CrossBound<'info> {
     #[account(mut)]
     pub integration_acc_3: UncheckedAccount<'info>,
     pub authority: Signer<'info>,
+}
+"""
+
+
+# `realloc` is asymmetric: growth debits the payer through the system program, which
+# refuses an unsigned sender, while a shrink credits the excess lamports to the payer
+# directly, with no signature check and no limit to the rent saved.
+REALLOC = """
+use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+
+    pub fn trim_unsafe(ctx: Context<TrimUnsafe>, space: u64) -> Result<()> {
+        ctx.accounts.data.realloc(space, false)?;
+        Ok(())
+    }
+
+    pub fn trim_safe(ctx: Context<TrimSafe>, space: u64) -> Result<()> {
+        ctx.accounts.data.realloc(space, false)?;
+        Ok(())
+    }
+
+    pub fn trim_program_owned(ctx: Context<TrimProgramOwned>, space: u64) -> Result<()> {
+        ctx.accounts.data.realloc(space, false)?;
+        Ok(())
+    }
+
+    pub fn trim_self(ctx: Context<TrimSelf>, space: u64) -> Result<()> {
+        ctx.accounts.data.realloc(space, false)?;
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct TrimUnsafe<'info> {
+    #[account(mut, realloc = space, realloc::payer = user, realloc::zero = false)]
+    pub data: Account<'info, Profile>,
+    /// CHECK: the caller names who receives the refund
+    pub user: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct TrimSafe<'info> {
+    #[account(mut, realloc = space, realloc::payer = payer, realloc::zero = false)]
+    pub data: Account<'info, Profile>,
+    pub payer: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct TrimProgramOwned<'info> {
+    #[account(mut, realloc = space, realloc::payer = config, realloc::zero = false)]
+    pub data: Account<'info, Profile>,
+    #[account(mut)]
+    pub config: Account<'info, Config>,
+}
+
+#[derive(Accounts)]
+pub struct TrimSelf<'info> {
+    #[account(mut, realloc = space, realloc::payer = data, realloc::zero = false)]
+    pub data: Account<'info, Profile>,
+}
+"""
+
+
+# An instruction the program builds itself names its own callee (`system_instruction::`
+# and friends), so it is not a caller-routed CPI and must not be a lead.
+LOCAL_INSTRUCTION = """
+use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+
+    pub fn pay(ctx: Context<Pay>, amount: u64) -> Result<()> {
+        invoke(
+            &system_instruction::transfer(ctx.accounts.from.key, ctx.accounts.to.key, amount),
+            &[
+                ctx.accounts.from.to_account_info(),
+                ctx.accounts.to.to_account_info(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn pay_local(ctx: Context<Pay>, amount: u64) -> Result<()> {
+        let ix =
+            system_instruction::transfer(ctx.accounts.from.key, ctx.accounts.to.key, amount);
+        invoke(
+            &ix,
+            &[
+                ctx.accounts.from.to_account_info(),
+                ctx.accounts.to.to_account_info(),
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct Pay<'info> {
+    #[account(mut)]
+    pub from: Signer<'info>,
+    #[account(mut)]
+    pub to: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
 }
 """
 
@@ -365,6 +475,26 @@ def test_unload_a_pinned_id_and_a_checked_loader_clear_the_stale_read(tmp_path):
 def test_a_negative_program_id_comparison_pins_the_cpi(tmp_path):
     flags = evaluate_rust(_scan(tmp_path, STALE_READ))
     assert "pinned" not in {f.function for f in flags if f.rule == "anchor-unchecked-cpi"}
+
+
+def test_a_realloc_payer_that_is_not_a_signer_is_a_lead(tmp_path):
+    flags = evaluate_rust(_scan(tmp_path, REALLOC))
+    leads = {f.function: f for f in flags if f.rule == "anchor-realloc-unsigned-payer"}
+    assert set(leads) == {"trim_unsafe", "trim_program_owned"}
+    assert "`user`" in leads["trim_unsafe"].evidence
+    assert "UncheckedAccount" in leads["trim_unsafe"].evidence
+    assert "`config`" in leads["trim_program_owned"].evidence
+
+
+def test_a_signer_payer_and_a_self_payer_stay_silent(tmp_path):
+    flags = evaluate_rust(_scan(tmp_path, REALLOC))
+    flagged = {f.function for f in flags if f.rule == "anchor-realloc-unsigned-payer"}
+    assert not (flagged & {"trim_safe", "trim_self"}), flagged
+
+
+def test_a_locally_built_instruction_is_not_a_caller_routed_cpi(tmp_path):
+    flags = evaluate_rust(_scan(tmp_path, LOCAL_INSTRUCTION))
+    assert not [f for f in flags if f.rule == "anchor-unchecked-cpi"]
 
 
 def test_frame_only_rules_do_not_fire_on_anchor(tmp_path):
