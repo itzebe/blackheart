@@ -5257,6 +5257,35 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0 if result.status == "PASS" else (2 if result.status == "BLOCKED" else 1)
 
 
+def cmd_reachability(args: argparse.Namespace) -> int:
+    """Triage a tree's flagged code by remote reachability (the universal vocabulary)."""
+    from collections import Counter
+    from .reachability import REACHABILITY_RANK, triage_tree
+    try:
+        language, rows = triage_tree(args.target, language=args.language or None)
+    except ValueError as exc:
+        print(f"reachability: {exc}", file=sys.stderr)
+        return 2
+    summary = dict(sorted(
+        Counter(r["reachability"] or "UNKNOWN" for r in rows).items(),
+        key=lambda kv: REACHABILITY_RANK.get(kv[0], 1),
+    ))
+    if args.json:
+        print(json.dumps({"target": args.target, "language": language,
+                          "summary": summary, "rows": rows}, indent=2))
+        return 0
+    print(f"reachability triage — {language}: {len(rows)} item(s) from {args.target}")
+    if summary:
+        print("  " + ", ".join(f"{k}={v}" for k, v in summary.items()))
+    ordered = sorted(rows, key=lambda r: (
+        REACHABILITY_RANK.get(r["reachability"] or "UNKNOWN", 1), r["path"], r["line"]))
+    for r in ordered:
+        tag = r["reachability"] or "UNKNOWN"
+        suffix = f"  [{r['rule']}]" if r["rule"] else ""
+        print(f"  {tag:<12} {r['path']}:{r['line']}  {r['function']}{suffix}")
+    return 0
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
     """Scan any source tree with the in-engine rule packs -- leads only.
 
@@ -14525,6 +14554,15 @@ def build_parser() -> argparse.ArgumentParser:
     scn.add_argument("--resume", action="store_true",
                      help="reuse unchanged files from --checkpoint")
     scn.set_defaults(func=cmd_scan)
+
+    rch = sub.add_parser(
+        "reachability",
+        help="triage a tree's flagged code by remote reachability (any supported language)")
+    rch.add_argument("target", help="the source tree (or a single file)")
+    rch.add_argument("--language", default="", metavar="LANG",
+                     help="force the language: go/rust/java/csharp/php/vyper/solidity")
+    rch.add_argument("--json", action="store_true")
+    rch.set_defaults(func=cmd_reachability)
 
     mcp = sub.add_parser(
         "mcp", help="read-only MCP server study (authorization-gated)")

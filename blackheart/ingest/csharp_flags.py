@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from ..objectives import _OBJECTIVE_CATALOG
+from ..reachability import annotate_flags, callables_from_csharp
 from .csharp import CSharpClass, CSharpMethod, CSharpSurfaceReport
 from .flags import CandidateFlag
 
@@ -302,4 +303,4 @@ def evaluate_csharp(report: CSharpSurfaceReport) -> tuple[CandidateFlag, ...]:
                 ))
     order = {"high": 0, "medium": 1, "low": 2, "info": 3}
     flags.sort(key=lambda f: (order.get(f.severity_hint, 9), f.path, f.line, f.rule))
-    return tuple(flags)
+    return annotate_flags(flags, callables_from_csharp(report))

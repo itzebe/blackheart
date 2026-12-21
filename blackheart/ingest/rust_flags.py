@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterator, Optional
 
 from ..objectives import _OBJECTIVE_CATALOG
+from ..reachability import annotate_flags, callables_from_rust
 from .flags import CandidateFlag
 from .rust import RustFunction, RustModule, RustSurfaceReport
 
@@ -487,4 +488,4 @@ def evaluate_rust(report: RustSurfaceReport) -> tuple[CandidateFlag, ...]:
                 )
     order = {s: i for i, s in enumerate(("medium", "low", "info"))}
     flags.sort(key=lambda f: (order[f.severity_hint], f.path, f.line, f.rule))
-    return tuple(flags)
+    return annotate_flags(flags, callables_from_rust(report))

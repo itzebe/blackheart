@@ -961,17 +961,26 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   public build that omits a module is reported as a stub, never as the full
   build's implementation. `ingest/golang_flags.py` turns the reachable surface
   into category-linked leads. Acceptance bar: `tests/test_golang_ingest.py`.
-  The Go deserialization leads
-  (`go-unbounded-varint-make`, `go-length-dispatched-deserialize`) carry a
-  **reachability** triage label (`blackheart/ingest/golang_reach.py`): the
-  identical unbounded-`make`-from-a-wire-length shape is a *remote* DoS only on
-  the `REMOTE` path, and a reverse call index classifies each lead `REMOTE` /
-  `CLIENT_SDK` / `DB_INTERNAL` / `BOUNDED` / `NO_ENTRY` -- the split that, on the
-  real Abelian node, separates `wire/msgblock.go` (RPC-reachable) from `sdkapi/*`
-  (client library) and `blockchain/ctautchainio.go` (node-written DB blob). A
-  remote lead outranks an otherwise-equal local one; the label is triage
-  metadata, never a verdict. Acceptance bar:
-  `tests/test_golang_reachability.py`.
+  **Reachability triage is universal: one engine for every language**
+  (`blackheart/reachability.py`). Every lead -- every `CandidateFlag` from
+  `evaluate_go` / `evaluate_rust` / `evaluate_java` / `evaluate_csharp` /
+  `evaluate_php`, every `VyperFlag`, Solidity functions, and every `scan`
+  text-rule lead -- carries the same vocabulary: `REMOTE` / `CLIENT_SDK` /
+  `DB_INTERNAL` / `BOUNDED` / `NO_ENTRY` / `UNKNOWN`. One reverse call index
+  (each language's own `calls`, else derived from the body) decides it, so the
+  identical dangerous shape in a client SDK, a node-written DB blob, or behind a
+  guard is never reported as remote -- the split that, on the real Abelian node,
+  separates `wire/msgblock.go` (RPC-reachable) from `sdkapi/*` (client library)
+  and `blockchain/ctautchainio.go` (node-written DB blob). Two honesty rules are
+  load-bearing: a **path alone never proves `REMOTE`** (it is `UNKNOWN`), and a
+  flag whose function the surface cannot locate is `UNKNOWN`, never a silent
+  clean. Each language supplies a thin adapter (`callables_from_*`, duck-typed so
+  there is no import cycle); `ingest/golang_reach.py` is now one such adapter.
+  Commands: `blackheart reachability <path> [--json]` triages any supported tree,
+  and the label rides every `ingest` and `scan` JSON. A remote lead outranks an
+  otherwise-equal local one; the label is triage metadata, never a verdict.
+  Acceptance bars: `tests/test_reachability.py` (one engine classifies Go, Java,
+  C#, PHP, Rust, Vyper and Solidity identically), `tests/test_golang_reachability.py`.
   **Java** is ingested by `blackheart/ingest/java.py` (classes, methods,
   annotations, fields, entry points) and `java_flags.py` (nine category-linked
   leads with a guarded twin for each: SQL/command injection, deserialization,
