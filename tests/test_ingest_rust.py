@@ -423,3 +423,26 @@ def test_a_root_package_is_production_and_its_src_is_kept(tmp_path):
 
     assert [m.path for m in report.modules] == ["src/lib.rs"]
     assert report.skipped == ()
+
+
+def test_the_report_names_what_it_did_not_read_and_the_library_surface(tmp_path):
+    from blackheart.ingest.report import render_rust_markdown, rust_as_dict
+
+    root = _workspace(tmp_path, '["programs/*"]')
+    owned = root / "programs" / "lib"
+    owned.mkdir(parents=True)
+    (owned / "Cargo.toml").write_text('[package]\nname = "lib"\n', encoding="utf-8")
+    (owned / "lib.rs").write_text("pub fn helper() -> u32 { 1 }\n", encoding="utf-8")
+    vendored = root / "ts" / "spl"
+    vendored.mkdir(parents=True)
+    (vendored / "Cargo.toml").write_text('[package]\nname = "spl"\n', encoding="utf-8")
+    (vendored / "lib.rs").write_text(PALLET, encoding="utf-8")
+
+    report = ingest_rust(root)
+    flags = evaluate_rust(report)
+
+    payload = rust_as_dict(report, flags)
+    assert payload["skipped"] == ["ts/spl/lib.rs"]
+    text = render_rust_markdown(report, flags)
+    assert "`ts/spl/lib.rs`" in text
+    assert "library surface, not a clean target" in text
