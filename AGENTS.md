@@ -724,8 +724,16 @@ finding, and do not hand-edit a record to `CONFIRMED`: the gate re-applies on
   and the contracts that derived nothing are printed as the model backlog. Measured:
   `tests/fixtures/registry_plain` 1/1 operations modelled, 0 properties (blocked);
   `harnesses/dvdf/src` 16/16, 3/3 targets; `harnesses/adversarial` 33/33, **7/12**
-  — both lending markets derive nothing. Acceptance bar: `tests/test_funnel.py`;
-  see `docs/FUNNEL.md`.
+  — both lending markets derive nothing. A propertyless contract now names the
+  **class** the surface is (`manipulation.model.classify`), because "derived
+  nothing" and "not a state-invariant class" are different answers: the two
+  lending markets have **byte-identical code** and differ only in the oracle the
+  deployment wires in, so no state invariant over that source can separate them
+  and the class belongs to `manipulation model` (`lending`,
+  `lending:spot-oracle-pump`). A class is never a property — the row stays
+  `NO_PROPERTY`, the verdict stays fail-closed (exit 2), and an ambiguity the
+  classifier cannot resolve is printed as its own reason. Acceptance bar:
+  `tests/test_funnel.py`; see `docs/FUNNEL.md`.
 
 - **A two-way index must agree with itself** (`unique-binding`). An identity
   registry keeps `mapping(address => bytes32) identities` beside

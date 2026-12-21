@@ -119,3 +119,76 @@ def test_family_and_bare_id_group_a_composed_instance() -> None:
     assert family_of("Vault#2:authorization:owner", "Vault") == "authorization"
     assert bare_id("Bank:solvency:x", "Bank") == "solvency:x"
     assert bare_id("share-price-never-falls", "Bank") == "share-price-never-falls"
+
+
+# -- naming the class a surface *is* -----------------------------------------
+
+ADVERSARIAL = ROOT / "harnesses" / "adversarial"
+
+
+def test_a_surface_with_no_state_property_names_the_layer_that_prices_it() -> None:
+    # "Derived nothing" and "not a state-invariant class" are different answers.
+    # A lending market's defect is a price the attacker moves; naming the class
+    # is what keeps the backlog honest.
+    report = run_funnel(str(ADVERSARIAL / "src"), compose=False)
+    row = next(r for r in report.rows if r.name == "VulnerableLendingMarket")
+    assert row.status == "NO_PROPERTY"
+    assert row.properties == ()
+    assert row.venue == "lending"
+    assert "class: lending" in report.render()
+    assert "the manipulation layer prices this" in report.render()
+
+
+def test_a_surface_no_layer_reads_says_so_rather_than_inventing_a_class() -> None:
+    report = run_funnel(str(ADVERSARIAL / "src"), compose=False)
+    row = next(r for r in report.rows if r.name == "SpotOracle")
+    assert row.venue == ""
+    assert row.class_note
+    assert row.class_note in report.render()
+
+
+def test_a_class_is_not_a_property_and_the_verdict_stays_fail_closed(
+        tmp_path: Path) -> None:
+    # The classifier answering "lending" must not turn a propertyless tree into
+    # a pass: a class is what the surface is, never what must hold about it.
+    (tmp_path / "Market.sol").write_text(
+        """pragma solidity ^0.8.20;
+interface IOracle { function price(address asset) external view returns (uint256); }
+contract Market {
+    IOracle public oracle;
+    mapping(address => uint256) public collateralOf;
+    mapping(address => uint256) public debtOf;
+    function depositCollateral(uint256 amount) external { collateralOf[msg.sender] += amount; }
+    function borrow(uint256 amount) external {
+        uint256 maxDebt = (collateralOf[msg.sender] * oracle.price(address(this))) / 2e18;
+        require(debtOf[msg.sender] + amount <= maxDebt, "undercollateralised");
+        debtOf[msg.sender] += amount;
+    }
+}
+""", encoding="utf-8")
+    report = run_funnel(str(tmp_path))
+    row = next(r for r in report.rows if r.name == "Market")
+    assert row.venue == "lending"
+    assert row.status == "NO_PROPERTY"
+    assert "no property was derived" in report.blocked()
+    assert run("funnel", "--source", str(tmp_path)).returncode == 2
+
+
+def test_the_lending_twins_are_one_source_so_no_state_invariant_separates_them() -> None:
+    # The decisive fact behind the classification: the vulnerable and guarded
+    # markets differ only in the oracle the deployment wires in. A state
+    # invariant over this source cannot discriminate them, which is why the
+    # class belongs to the manipulation layer.
+    import re
+
+    text = (ADVERSARIAL / "src" / "vault" / "LendingMarket.sol").read_text(
+        encoding="utf-8")
+
+    def body(name: str) -> str:
+        start = text.index("contract " + name)
+        end = text.index("}", text.index("function borrow", start))
+        segment = re.sub(r"//[^\n]*", "", text[start:end])
+        segment = re.sub(r"\b(Vulnerable|Safe)LendingMarket\b", "M", segment)
+        return re.sub(r"\s+", " ", segment).strip()
+
+    assert body("VulnerableLendingMarket") == body("SafeLendingMarket")
