@@ -39,7 +39,7 @@ from __future__ import annotations
 import hashlib
 import urllib.parse
 from dataclasses import dataclass, field
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 from ..authz import AssetStatus, classify_asset, classify_asset_by_pattern
 from ..models import AuthorizationRecord
@@ -378,9 +378,12 @@ class Congruence:
 
     def _compare(self, canonical_req: CongruenceRequest, canonical: Observation,
                  variant: CongruenceRequest, observed: Observation) -> CongruenceResult:
-        base = dict(relation="same-gate", axis=_axis_of(variant.label), url=self.url,
-                    canonical=_signature(canonical_req), variant=_signature(variant),
-                    status=observed.status)
+        # ``**base`` splats into a dataclass with typed fields, so the mapping is
+        # ``Any``-valued; a ``dict[str, object]`` inference fails the type check.
+        base: dict[str, Any] = dict(
+            relation="same-gate", axis=_axis_of(variant.label), url=self.url,
+            canonical=_signature(canonical_req), variant=_signature(variant),
+            status=observed.status)
 
         if observed.status == 0:
             if "changed between identical requests" in (observed.error or ""):
@@ -459,8 +462,9 @@ class Congruence:
             return []
         req = CongruenceRequest(label="object", url=self.url)
         owner = self.observe(req)
-        base = dict(relation="different-gate", axis="identity", url=self.url,
-                    canonical="owner", variant="second identity", status=owner.status)
+        base: dict[str, Any] = dict(
+            relation="different-gate", axis="identity", url=self.url,
+            canonical="owner", variant="second identity", status=owner.status)
         if owner.status == 0:
             return [self._blocked("different-gate", "identity", req, req,
                                   owner.error or "owner request was not sent")]
