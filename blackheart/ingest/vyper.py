@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Iterable
 
 from ..objectives import _OBJECTIVE_CATALOG
+from ..reachability import annotate_flags, callables_from_vyper
 
 SEVERITIES = ("info", "low", "medium")
 
@@ -93,13 +94,14 @@ class VyperFlag:
     line: int
     evidence: str
     rationale: str
+    reachability: str = ""
 
     def as_dict(self) -> dict:
         return {
             "rule": self.rule, "category": self.category,
             "severity_hint": self.severity_hint, "function": self.function,
             "location": f"{self.path}:{self.line}", "evidence": self.evidence,
-            "rationale": self.rationale,
+            "rationale": self.rationale, "reachability": self.reachability,
         }
 
 
@@ -219,7 +221,7 @@ def evaluate_vyper(report: VyperSurfaceReport) -> list[VyperFlag]:
         add("vyper-ownerless-init", "access-control", "info", first,
             "self.owner is used but no __init__ assigns it",
             "the owner slot may never be set, or set by an unexpected path")
-    return flags
+    return list(annotate_flags(flags, callables_from_vyper(report)))
 
 
 def vyper_as_dict(report: VyperSurfaceReport, flags: Iterable[VyperFlag]) -> dict:

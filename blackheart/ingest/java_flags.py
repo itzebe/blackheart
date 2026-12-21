@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from ..objectives import _OBJECTIVE_CATALOG
+from ..reachability import annotate_flags, callables_from_java
 from .flags import CandidateFlag
 from .java import JavaClass, JavaMethod, JavaSurfaceReport
 
@@ -283,4 +284,4 @@ def evaluate_java(report: JavaSurfaceReport) -> tuple[CandidateFlag, ...]:
                 ))
     order = {"high": 0, "medium": 1, "low": 2, "info": 3}
     flags.sort(key=lambda f: (order.get(f.severity_hint, 9), f.path, f.line, f.rule))
-    return tuple(flags)
+    return annotate_flags(flags, callables_from_java(report))

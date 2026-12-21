@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from ..ingest.flags import CandidateFlag
+from ..reachability import annotate_flags
 from .model import (
     ALLOWED,
     GENERIC,
@@ -687,6 +688,7 @@ def scan_tree(
         )
         for flag in unique
     )
+    unique = list(annotate_flags(unique, path_only=True))
     return ScanReport(
         root=str(root_path),
         coverage=tuple(coverage),
