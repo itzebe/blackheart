@@ -3364,6 +3364,122 @@
       ],
       "value_class": "medium",
       "notes": "Sei mainnet is EVM (chain id 1329, verified over RPC). The only public Beluga protocol is beluga.fi (github.com/belugaprotocol, last commit 2021-08-05) on BSC/Fantom/Polygon/Harmony; its own README calls the contracts outdated and not for production, and it has no lending, liquidation or collateral code. It is not this target. A private Sei deployment may exist unverified: it then has no public name, so only an address from the operator can start the work (reverse + evm-fuzz + fork)."
+    },
+    {
+      "slug": "microsoft-msrc",
+      "name": "Microsoft Bug Bounty Programs (MSRC)",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/bounty",
+          "kind": "program",
+          "official": true,
+          "note": "up to $250,000; per-product scope (Azure, M365, Windows, Hyper-V, ...)"
+        },
+        {
+          "url": "https://msrc.microsoft.com/",
+          "kind": "submission",
+          "official": true,
+          "note": "self-hosted MSRC portal; secure@microsoft.com fallback"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Self-hosted intake: MSRC portal (msrc.microsoft.com) or secure@microsoft.com.",
+          "Rewards discretionary; complete reports with PoC + reproduction qualify for higher awards."
+        ]
+      },
+      "restrictions": [
+        "CVD: private report and time to remediate before disclosure",
+        "Follow Rules of Engagement; no customer-data access, no DoS",
+        "Per-product sub-program scope pages define eligible products/versions"
+      ],
+      "known_issues": [],
+      "focus": [
+        "azure",
+        "windows",
+        "m365",
+        "cloud",
+        "oss"
+      ],
+      "value_class": "high",
+      "notes": "Big-tech self-hosted program; closest analogue to Google VRP. Per-product sub-programs; very high researcher competition."
+    },
+    {
+      "slug": "mozilla",
+      "name": "Mozilla Security Bug Bounty",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.mozilla.org/en-US/security/bug-bounty/",
+          "kind": "program",
+          "official": true,
+          "note": "Client + Web Bug Bounty; Bugzilla + security@mozilla.org"
+        },
+        {
+          "url": "https://bugzilla.mozilla.org/",
+          "kind": "submission",
+          "official": true,
+          "note": "self-hosted Bugzilla"
+        },
+        {
+          "url": "https://www.mozilla.org/en-US/security/bug-bounty/web-eligible-sites/",
+          "kind": "scope",
+          "official": true,
+          "note": "eligible web properties"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "mozilla-firefox/firefox",
+          "role": "Firefox source (GitHub mirror of mozilla-central; mozilla/gecko-dev is archived)",
+          "provenance": "https://github.com/mozilla-firefox/firefox"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Submission via Bugzilla (bugzilla.mozilla.org); questions to security@mozilla.org.",
+          "Original, previously unreported bugs only; test on provided staging where the scope says so."
+        ]
+      },
+      "restrictions": [
+        "Original and previously unreported only (duplicates do not pay)",
+        "Test on provided staging instances where the scope says so, not production",
+        "No harm to availability or stability; do not store user data (delete after notifying)",
+        "Must not be on a US sanctions list or in a sanctioned country",
+        "Web Bug Bounty scope is listed on HackerOne, not self-hosted; the Client Bug Bounty (Bugzilla) is the self-hosted path"
+      ],
+      "known_issues": [],
+      "focus": [
+        "firefox",
+        "rust",
+        "c++",
+        "javascript",
+        "web"
+      ],
+      "value_class": "medium",
+      "notes": "Pure open-source, self-hosted Bugzilla/email program for the Client Bug Bounty; the Web Bug Bounty is HackerOne-scoped. Firefox is heavily fuzzed; source-level logic/web bugs are the realistic surface."
     }
   ]
 }
