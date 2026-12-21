@@ -19,6 +19,7 @@ import hashlib
 import json
 from contextlib import contextmanager
 from dataclasses import dataclass
+import re
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -280,13 +281,42 @@ def _rust_model(path: str) -> DerivedModel:
 
     from .anchor_target import build_solana_target
 
-    anchor = build_solana_target(report)
+    anchor = build_solana_target(report, callees=_callee_reports(path))
     if anchor is not None:
         return DerivedModel(anchor, anchor.name, "anchor")
     raise ModelNotDerivable(
         "no model: a Substrate pallet needs a Total value and a Balances map, "
         "and an Anchor program needs a #[program] module with #[derive(Accounts)] "
         "structs")
+
+
+def _callee_reports(root: str) -> list:
+    """Reports of the program crates this one declares a path dependency on.
+
+    A CPI's authorization can live in the callee, so the callee's own accounts
+    structs are read -- but only the crates the manifest names, and only under
+    the workspace root. A dependency that is absent or outside the workspace is
+    not read, and the delegation then stays unresolved (a lead, never cleared).
+    """
+    from .rust import ingest_rust
+
+    base = Path(root).expanduser().resolve()
+    crate = base if (base / "Cargo.toml").is_file() else base.parent
+    manifest = crate / "Cargo.toml"
+    if not manifest.is_file():
+        return []
+    workspace = crate.parent
+    reports = []
+    for rel in re.findall(r'path\s*=\s*"([^"]+)"',
+                          manifest.read_text(errors="replace")):
+        dep = (crate / rel).resolve()
+        if not dep.is_dir() or workspace not in dep.parents:
+            continue
+        try:
+            reports.append(ingest_rust(dep))
+        except Exception:  # noqa: BLE001 -- a callee that cannot be read is a gap
+            continue
+    return reports
 
 
 def _ledger_language(path: str) -> str:
