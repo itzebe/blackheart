@@ -3549,6 +3549,97 @@
       ],
       "value_class": "medium",
       "notes": "Web and Services Bug Bounty; paused until Q1 2027. Kept registered so the watchtower detects reopening. The kitsune weak-PRNG watch-token lead (Low) is recorded for submission when it reopens."
+    },
+    {
+      "slug": "microsoft-oss",
+      "name": "Microsoft Open Source Bounty Program",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/opensourcebountyprogram",
+          "kind": "program",
+          "official": true
+        },
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/bounty-programs",
+          "kind": "scope",
+          "official": true
+        },
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/bounty-guidelines",
+          "kind": "terms",
+          "official": true
+        }
+      ],
+      "repos": [
+        {
+          "repo": "PowerShell/PowerShell",
+          "role": "PowerShell 7",
+          "provenance": "https://github.com/PowerShell/PowerShell"
+        },
+        {
+          "repo": "microsoft/TypeScript",
+          "role": "TypeScript",
+          "provenance": "https://github.com/microsoft/TypeScript"
+        },
+        {
+          "repo": "microsoft/vscode",
+          "role": "Visual Studio Code",
+          "provenance": "https://github.com/microsoft/vscode"
+        },
+        {
+          "repo": "microsoft/fluentui",
+          "role": "FluentUI",
+          "provenance": "https://github.com/microsoft/fluentui"
+        },
+        {
+          "repo": "microsoft/monaco-editor",
+          "role": "Monaco editor",
+          "provenance": "https://github.com/microsoft/monaco-editor"
+        },
+        {
+          "repo": "microsoft/msquic",
+          "role": "MsQuic",
+          "provenance": "https://github.com/microsoft/msquic"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Direct submission through the MSRC Researcher Portal (msrc.microsoft.com/report).",
+          "Critical or Important severity only; reproducible on the most recent maintained branch.",
+          "Complete report required for the high award tier."
+        ]
+      },
+      "restrictions": [
+        "Critical or Important severity only; reproducible on the most recent maintained branch",
+        "Complete report required for the high award tier",
+        "samples/, tutorials, demo/prototype/DevUI, dependency confusion are out of scope",
+        "semantic-kernel and autogen are NOT in the Agent Framework scope",
+        "Submit through the MSRC Researcher Portal (msrc.microsoft.com/report)"
+      ],
+      "known_issues": [],
+      "focus": [
+        "csharp",
+        "c",
+        "typescript",
+        "javascript",
+        "python",
+        "go",
+        "rust",
+        "java"
+      ],
+      "value_class": "high",
+      "notes": "Direct-submission paid OSS program ($300-$15k). Scope: Azure SDKs, FluentUI, PowerShell 7, TypeScript, VS Code, Agent Framework, Monaco, MsQuic. Start with PowerShell 7 (C#, security boundary; deserialization/injection/EoP in scope)."
     }
   ]
 }

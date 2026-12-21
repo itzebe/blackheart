@@ -58,26 +58,26 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-62 independent records, in four groups:
+63 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
-| B | 14 | DeFi and Web3 |
+| B | 15 | DeFi and Web3 |
 | C | 29 | additional programs |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **78 policy URLs**, **41 repositories**, **38 contracts** across
+Recorded sources: **81 policy URLs**, **47 repositories**, **38 contracts** across
 6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Seven records
 have a named known-issue exclusion. Eight have **no public program** and say so
 rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 52 of 62 have an official policy URL; the 8 without one carry only unofficial
+- 53 of 63 have an official policy URL; the 8 without one carry only unofficial
   listings, and the 7 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
   than inventing a program.
-- 23 of 62 have a verified repository; 39 are named gaps.
+- 24 of 63 have a verified repository; 39 are named gaps.
 - 6 of 58 have a verified contract inventory; 52 are named gaps. A target with no
   recorded address is not claimed to be covered.
 
@@ -212,7 +212,7 @@ A target is actionable only when **all** of these are recorded true:
 3. `eligibility.platform_participation_allowed` — the operator participates on
    the platform (HackerOne, Immunefi, HackenProof, Bugcrowd, …).
 
-Current state: **none of the 62 records is permitted**. HackerOne and Immunefi
+Current state: **none of the 63 records is permitted**. HackerOne and Immunefi
 platforms are excluded by the operator's standing preference; Safe is `CLOSED`
 (prior research recorded it closed until 2026-12-01); Ticko is `TESTNET_ONLY`;
 seven records have no public program. A policy sentence that appears to allow AI

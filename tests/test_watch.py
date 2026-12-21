@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 62
+    assert len(targets) == 63
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -353,6 +353,9 @@ def test_packaged_registry_is_complete_and_independent():
     mweb = next(t for t in targets if t.slug == "mozilla-web")
     assert mweb.program_status == "CLOSED"
     assert mweb.research_only
+    moss = next(t for t in targets if t.slug == "microsoft-oss")
+    assert moss.program_status == "ACTIVE"
+    assert moss.platforms == ("direct",)
     ticko = next(t for t in targets if t.slug == "ticko")
     assert ticko.program_status == "TESTNET_ONLY"
     assert any("Testnet only" in r for r in ticko.restrictions)
