@@ -3380,6 +3380,29 @@ assembly in namespaced storage) is assumed consumed and named in the report —
 otherwise every upgradeable contract would report an unguarded initialiser.
 Acceptance bar: `tests/test_privileged_config.py`.
 
+**A role guard written as a helper is the caller's guard.** OpenZeppelin 5
+writes `onlyRole` as `_checkRole(role); _;`, and `_checkRole` is *overloaded*
+(`(bytes32)` forwards to `(bytes32, address)`, which is `if (!hasRole(role,
+account)) revert`). Three gaps stacked, and each alone kept the operation out of
+the model: the inherited-overload disambiguation rewrote call sites in *function*
+bodies only, never in a **modifier body** -- where `_checkRole` actually lives --
+so the call named nothing and the operation was refused as
+`unresolved-internal-call`; and once it resolved, the guard lived in a helper, so
+the caller's own guard list stayed empty, `grantRole` read as **unguarded** and no
+`role-authorization` invariant was derived for the table it protects.
+`_guard_only_helpers` / `_inline_guard_only_calls` state a guard-only helper's
+abort at the call site as `require(...)` (a guard-only body is a text property:
+no assignment, creation, event, loop or external call), and
+`_role_authorization_spec` now reads a **conditional revert** as a guard and
+follows a **getter** (`hasRole(role, who)` returning `_roles[role][who]`), which
+is how OZ 5 spells the check. Measured on the live Ethos `ReverseAuction` tree:
+`AccessControlUpgradeable` 7/9 -> 9/9 modelled (4 gaps -> 0), `AccessControl`
+3/9 -> 9/9 (14 -> 2), `ReverseAuction` 10/22 -> 13/22 (34 gaps -> 27); the
+remaining gaps are array-of-struct parameters, a different construct. The pair is
+`grantRole` behind `onlyRole(ADMIN_ROLE)` beside an unguarded `grantRoleUnsafe`:
+the vulnerable twin breaks `role-authorization:_roles` in one step and the
+guarded twin holds. Acceptance bar: `tests/test_role_guard.py`.
+
 ## The pipeline carries the scanner leads (`pipeline --source`)
 
 `ingest` reports the scanner leads; `pipeline --source` used to drop them, so the

@@ -124,7 +124,13 @@ def test_a_guard_delegated_to_a_view_helper_refuses_an_ordinary_caller():
     state = target.reset()
     assert target.step(state, "setX", "attacker", {"v": 7}) is False
     assert state.get("x") == 0
-    assert "_onlyAdmin" in (target.last_failure or "")
+    # The guard is stated in the caller's own frame now (``_onlyAdmin``'s body
+    # is inlined as the ``require`` it is), so the refusal names the condition
+    # and the report carries it -- where before the caller's guard list was
+    # empty and only the helper's name appeared in the failure.
+    assert "msg.sender == admin" in (target.last_failure or "")
+    guarded = next(m for m in target.op_models() if m.name == "setX")
+    assert any("msg.sender == admin" in text for text in guarded.guard_text)
 
     state = target.reset()
     assert target.step(state, "setX", "admin", {"v": 7}) is True

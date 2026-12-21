@@ -7432,8 +7432,11 @@ class SynthesizedTarget(Target, PureState):
                     passed = bool(_eval(guard, state, actor, params, ctx))
                     self._record_guard(model.name, guard_index, passed)
                     if not passed:
+                        text = (model.guard_text[guard_index]
+                                if guard_index < len(model.guard_text) else "")
                         self.last_failure = (
-                            f"{model.name}: guard {guard_index} refused")
+                            f"{model.name}: guard {guard_index} refused"
+                            + (f" ({text})" if text else ""))
                         return fail()
                 except (ValueError, TypeError, KeyError) as exc:
                     self.last_failure = (
@@ -9677,9 +9680,7 @@ def _disambiguate_inherited_overloads(contract: ContractSurface,
             if typ:
                 returns[renamed[id(func)]] = typ
 
-    def rewrite(func) -> str:
-        types = _call_site_types(contract, func, structs)
-        body = func.body
+    def rewrite_body(body: str, types: dict) -> str:
         for name, funcs in overloaded.items():
             def decide(match, text, funcs=funcs, extension=False):
                 close = _match_paren(text, match.end() - 1)
@@ -9702,9 +9703,138 @@ def _disambiguate_inherited_overloads(contract: ContractSurface,
                 decide)
         return body
 
+    def rewrite(func) -> str:
+        return rewrite_body(func.body, _call_site_types(contract, func, structs))
+
+    # A modifier body is code the model inlines, so it names the same overloads
+    # a function body does. ``onlyRole`` is where OpenZeppelin's
+    # ``_checkRole(role)`` lives -- not in any function body -- so leaving the
+    # modifier text alone made every ``onlyRole``-guarded operation a gap.
+    modifier_bodies = tuple(
+        (name, rewrite_body(body, {})) for name, body in contract.modifier_bodies)
+
     return replace(contract, functions=tuple(
         replace(func, name=renamed.get(id(func), func.name), body=rewrite(func))
-        for func in contract.functions))
+        for func in contract.functions), modifier_bodies=modifier_bodies)
+
+
+_GUARD_TOKEN_RE = re.compile(r"\b(?:require|assert|revert|if)\b")
+_ASSIGNMENT_IN_BODY_RE = re.compile(r"(?<![=!<>+\-*/%&|^])=(?!=)")
+_GUARD_FORBIDDEN_RE = re.compile(r"\b(?:new|emit|delete|for|while|try|assembly)\b")
+_EXTERNAL_CALL_IN_BODY_RE = re.compile(r"\.[ \t]*[A-Za-z_]\w*[ \t]*\(")
+_BARE_GUARD_CALL_RE = re.compile(
+    r"^\s*([A-Za-z_]\w*)\s*\([^;()]*\)\s*;\s*$", re.S)
+
+
+def _guard_only_helpers(contract: ContractSurface
+                        ) -> dict[str, tuple[tuple[str, ...], str]]:
+    """The helpers whose whole body is a guard, by model name.
+
+    ``_checkRole(role)`` forwards to ``_checkRole(role, msg.sender)``, which is
+    ``if (!hasRole(role, account)) revert``. The model executes that chain
+    correctly, but the *guard* lives in a helper, so the caller's own guard list
+    is empty: ``grantRole`` reads as unguarded in the report and no
+    ``role-authorization`` invariant is derived for the table it protects.
+    Inlining the guard at the call site states the same condition in the
+    caller's own frame, which is what every consumer of the ledger reads.
+
+    Guard-only is a text property, decided before the helpers are modelled: no
+    assignment, no creation, no event, no loop, no external call, and either a
+    ``require``/``assert``/``revert``/``if`` or a single bare call to another
+    guard-only helper (which is how the one-argument overload forwards).
+    """
+    candidates: dict[str, tuple[tuple[str, ...], str]] = {}
+    pending: dict[str, tuple[tuple[str, ...], str]] = {}
+    for func in contract.functions:
+        if func.externally_callable or func.declaration_only or func.returns:
+            continue
+        body = _strip_comments(func.body or "").strip()
+        if not body:
+            continue
+        if (_ASSIGNMENT_IN_BODY_RE.search(body) or _GUARD_FORBIDDEN_RE.search(body)
+                or _EXTERNAL_CALL_IN_BODY_RE.search(body)):
+            continue
+        params = tuple(_param_name(p) for p in func.params)
+        if _GUARD_TOKEN_RE.search(body):
+            candidates[func.name] = (params, body)
+        elif _BARE_GUARD_CALL_RE.match(body):
+            pending[func.name] = (params, body)
+    # A forwarder is guard-only when the helper it names is.
+    for _ in range(len(pending) + 1):
+        progressed = False
+        for name, (params, body) in list(pending.items()):
+            target = _BARE_GUARD_CALL_RE.match(body).group(1)
+            if target in candidates or target in {n for n in pending if n not in (name,)}:
+                if target in candidates:
+                    candidates[name] = (params, body)
+                    del pending[name]
+                    progressed = True
+        if not progressed:
+            break
+    return candidates
+
+
+_GUARD_IF_REVERT_RE = re.compile(
+    r"^\s*if\s*\((?P<cond>.*)\)\s*\{\s*revert\b[^;]*;\s*\}\s*$", re.S)
+
+
+def _guard_body_as_require(body: str) -> str:
+    """``if (!x) { revert ...; }`` -> ``require(x);``.
+
+    A guard-only helper's abort is a precondition, and stating it as a
+    ``require`` is what puts it in the caller's guard list (and its guard text)
+    rather than in an effect the ledger has to reconstruct. The model discards
+    a candidate's state on any revert, so hoisting the check to the top of the
+    operation changes nothing it can observe.
+    """
+    m = _GUARD_IF_REVERT_RE.match(body)
+    if m is None:
+        return body
+    cond = m.group("cond").strip()
+    if cond.startswith("!"):
+        inner = cond[1:].strip()
+        if inner.startswith("(") and inner.endswith(")"):
+            inner = inner[1:-1].strip()
+        return f"require({inner});"
+    return f"require(!({cond}));"
+
+
+def _inline_guard_only_calls(body: str,
+                             helpers: dict[str, tuple[tuple[str, ...], str]]
+                             ) -> str:
+    """Replace a statement-position call to a guard-only helper with its body.
+
+    A call is expanded only when its arguments carry no ``;`` or nested
+    parentheses, so the match is one whole statement and the arguments are
+    bound textually. A call whose arity does not match its helper is left alone
+    and stays the gap it was.
+    """
+    if not helpers:
+        return body
+    for _ in range(4):
+        changed = False
+        for name, (params, guard_body) in helpers.items():
+            pattern = re.compile(
+                rf"(?<![A-Za-z0-9_$.]){re.escape(name)}\s*\([^;()]*\)\s*;")
+
+            def decide(match, text, params=params, guard_body=guard_body):
+                invocation = text[match.start():match.end()].strip()
+                if invocation.endswith(";"):
+                    invocation = invocation[:-1].rstrip()
+                open_paren = invocation.find("(")
+                if open_paren < 0 or not invocation.endswith(")"):
+                    return None
+                if len(_split_args(invocation[open_paren + 1:-1])) != len(params):
+                    return None
+                bound = bind_modifier_arguments(guard_body, params, invocation)
+                return "{ " + _guard_body_as_require(bound) + " }"
+
+            rewritten = _rewrite_calls_outside_strings(body, pattern, decide)
+            if rewritten != body:
+                body, changed = rewritten, True
+        if not changed:
+            break
+    return body
 
 
 def _resolve_inheritance(contract: ContractSurface,
@@ -10639,6 +10769,38 @@ def _role_authorization_spec(models: tuple["OpModel", ...],
                    if _ROLE_TABLE_RE.search((typ or "").strip())}
     if not role_tables:
         return None, ""
+    # A guard reads the table through its own getter as often as directly:
+    # OpenZeppelin 5 keeps the table private and exposes ``hasRole(role, who)``
+    # returning ``_roles[role][who]``, so the guard's expression names the
+    # getter, not the table.
+    getters: dict[str, str] = {}
+    for model in models:
+        expr = model.return_expr
+        if not isinstance(expr, tuple) or expr[:1] != ("index",):
+            continue
+        names: set[str] = set()
+        _two_level_names(expr, names)
+        tables = names & role_tables
+        if len(tables) == 1:
+            getters[model.name] = next(iter(tables))
+
+    def table_reads(node, out: set[str]) -> set[str]:
+        if not isinstance(node, tuple) or not node:
+            return out
+        if (node[0] == "index" and isinstance(node[1], tuple)
+                and node[1][:1] == ("index",)):
+            inner = node[1][1]
+            if (isinstance(inner, tuple) and inner[:1] == ("id",)
+                    and inner[1] in role_tables):
+                out.add(inner[1])
+        if node[0] == "call" and len(node) > 1 and isinstance(node[1], str):
+            table = getters.get(node[1])
+            if table is not None:
+                out.add(table)
+        for part in node[1:]:
+            if isinstance(part, tuple):
+                table_reads(part, out)
+        return out
     # The table must gate an operation that does not itself write it. A role
     # gates *other* operations (``mint`` reads ``hasRole``, ``grantRole`` writes
     # it); a vote receipt is read and written by the same operation
@@ -10652,7 +10814,14 @@ def _role_authorization_spec(models: tuple["OpModel", ...],
                         and effect.index is not None and effect.index2 is not None}
         read_here: set[str] = set()
         for guard in model.guards:
-            _two_level_names(guard, read_here)
+            table_reads(guard, read_here)
+        # A conditional revert *is* the guard when it is written as one:
+        # ``if (!hasRole(role, msg.sender)) revert`` aborts the operation on the
+        # condition, whether the check sits in the body or in a helper the body
+        # calls (``onlyRole`` -> ``_checkRole``).
+        for effect in model.effects:
+            if effect.kind == "revert" and effect.condition is not None:
+                table_reads(effect.condition, read_here)
         guarded |= read_here - written_here
     # A nested write is ``target`` plus ``index`` and ``index2``: a table a
     # nobody writes twice cannot be the source of a membership change.
@@ -11388,6 +11557,20 @@ def synthesize(contract: ContractSurface, *,
     # every call to the name.
     contract = _disambiguate_inherited_overloads(
         contract, _struct_index(contract, registry or {}))
+    # A guard written as a helper (``onlyRole`` -> ``_checkRole``) is the
+    # caller's guard, so it is stated in the caller's frame before the model
+    # reads it. The executor already applies it; without this the report says
+    # the operation is unguarded and the table it protects derives no invariant.
+    guard_helpers = _guard_only_helpers(contract)
+    if guard_helpers:
+        contract = replace(
+            contract,
+            functions=tuple(
+                replace(func, body=_inline_guard_only_calls(func.body, guard_helpers))
+                for func in contract.functions),
+            modifier_bodies=tuple(
+                (name, _inline_guard_only_calls(body, guard_helpers))
+                for name, body in contract.modifier_bodies))
     # ``ids.unsafeMemoryAccess(i)`` names a library function through an array
     # receiver. Qualifying it here -- before the merge chooses which libraries
     # to inline -- is what puts ``Arrays`` in the closure; the unqualified
