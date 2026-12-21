@@ -3409,6 +3409,25 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         + (f" (gaps: {', '.join(cov['unmodelled_categories'])})" if cov["unmodelled"] else ""),
     ))
 
+    # The bug-class ledger is the denominator for the bug-type axis: a class with
+    # no row is a class nobody counts. An inconsistent ledger claims coverage the
+    # code does not have, so it must fail the doctor, not warn.
+    from . import taxonomy
+
+    try:
+        taxonomy.validate()
+        ledger_ok, ledger_detail = True, "consistent"
+    except RuntimeError as exc:  # pragma: no cover - defensive
+        ledger_ok, ledger_detail = False, str(exc)[:200]
+    tax = taxonomy.counts()
+    checks.append((
+        "bug-class ledger",
+        ledger_ok,
+        f"{tax['total']} classes: {tax['MODELLED']} modelled, {tax['LEAD']} lead, "
+        f"{tax['NAMED_GAP']} named gaps"
+        + ("" if ledger_ok else f" -- {ledger_detail}"),
+    ))
+
     from .attackdb import verify_all_chains
 
     chain_report = verify_all_chains()
@@ -4929,6 +4948,41 @@ def cmd_languages(args: argparse.Namespace) -> int:
         print("\n".join(lines))
         return 0
     print(languages.render_markdown())
+    return 0
+
+
+def cmd_taxonomy(args: argparse.Namespace) -> int:
+    """Print the bug-class ledger, and refuse an inconsistent one."""
+    from . import taxonomy
+
+    if getattr(args, "check", False):
+        try:
+            taxonomy.validate()
+        except RuntimeError as exc:
+            print(f"INCONSISTENT: {exc}")
+            return 1
+        summary = taxonomy.counts()
+        print(f"OK — {summary['total']} classes: {summary['MODELLED']} modelled, "
+              f"{summary['LEAD']} lead only, {summary['NAMED_GAP']} named gaps.")
+        return 0
+    if getattr(args, "gaps", False):
+        for bug in taxonomy.gaps():
+            print(f"[{bug.section}] {bug.key}: {bug.title}\n"
+                  f"    why not: {bug.reason}\n"
+                  f"    next:    {bug.next_action}")
+        return 0
+    if getattr(args, "json", False):
+        payload = taxonomy.as_dict()
+        if getattr(args, "section", None):
+            payload["classes"] = [c for c in payload["classes"]
+                                  if c["section"] == args.section]
+        if getattr(args, "status", None):
+            payload["classes"] = [c for c in payload["classes"]
+                                  if c["status"] == args.status]
+        print(json.dumps(payload, indent=2))
+        return 0
+    print(taxonomy.render_markdown(section=getattr(args, "section", None),
+                                   status=getattr(args, "status", None)))
     return 0
 
 
@@ -14301,6 +14355,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="show only the languages at one tier",
     )
     lang.set_defaults(func=cmd_languages)
+
+    tx = sub.add_parser(
+        "taxonomy",
+        help="the bug-class ledger: every attack type, what opens it, and every gap",
+    )
+    tx.add_argument("--json", action="store_true", help="emit the ledger as JSON")
+    tx.add_argument("--check", action="store_true",
+                    help="exit 1 if the bug-class ledger is inconsistent")
+    tx.add_argument("--gaps", action="store_true",
+                    help="list only the named gaps, with the next action to open each")
+    tx.add_argument("--section", choices=tuple("ABCDEFGHI"),
+                    help="show only one section of the master list")
+    tx.add_argument("--status", choices=("MODELLED", "LEAD", "NAMED_GAP"),
+                    help="show only classes at one status")
+    tx.set_defaults(func=cmd_taxonomy)
 
     lim = sub.add_parser(
         "limits",

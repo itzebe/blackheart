@@ -78,23 +78,25 @@ CATEGORY_KIND: dict[str, str] = {
 #: mapping is never replaced, so no existing claim is weakened.
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
-                            "tick-range-manipulation", "mechanism-feedback"),
+                            "tick-range-manipulation", "mechanism-feedback",
+                            "ai-oracle"),
     "accounting-manipulation": ("stake-rate-gap", "liability-drain",
                                 "fabricated-collateral", "ledger-desync",
-                                "valuation-inconsistency", "mechanism-feedback"),
+                                "valuation-inconsistency", "mechanism-feedback",
+                                "wrap", "cast", "v4-lock"),
     "unbacked-debt": ("native-yield-mint", "bridge-remote-credit",
                       "fabricated-collateral", "valuation-inconsistency"),
     "asset-theft": ("native-yield-mint", "bridge-remote-credit",
-                    "valuation-inconsistency", "mechanism-feedback"),
+                    "valuation-inconsistency", "mechanism-feedback", "lst"),
     "cross-chain-replay": ("bridge-remote-credit", "bridge-message-spoof",
-                           "pq-verifier-domain"),
-    "replay-forgery": ("aa-paymaster-replay", "pq-rotation"),
+                           "pq-verifier-domain", "l2"),
+    "replay-forgery": ("aa-paymaster-replay", "pq-rotation", "merkle"),
     "signature-bypass": ("aa-paymaster-replay", "pq-legacy-claim",
                          "pq-verifier-domain"),
     "auth-bypass": ("eip7702-delegation-drain", "pq-legacy-claim"),
-    "access-control": ("eip7702-delegation-drain",),
+    "access-control": ("eip7702-delegation-drain", "session-key"),
     "callback-reentrancy": ("transient-guard-reentry",),
-    "state-inconsistency": ("transient-guard-reentry",),
+    "state-inconsistency": ("transient-guard-reentry", "v4-pool"),
     # 2026: a reward paid on gross volume with no cost (Drift, "artificial trading").
     "reward-manipulation": ("wash-trade-reward",),
     # Numerics-defined defects: the property is about the arithmetic, not the
@@ -106,6 +108,23 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
 # A representative note per kind: what the model actually demonstrates. This keeps
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
+    "wrap": "an unwrap that pays native without burning the wrapped token, so the "
+            "wrapped supply is no longer backed by the native it claims",
+    "merkle": "a claim that pays without recording the claimant, so one proof is "
+              "redeemed twice",
+    "session-key": "a delegated spender that never enforces its cap or expiry",
+    "l2": "a withdrawal released before the message is finalised, with no proof "
+          "that the originating chain settled it",
+    "cast": "a narrowing conversion compared against a limit while the full-width "
+            "value is paid, so a wrapped amount passes the check",
+    "lst": "a redemption paid at the staker's entry rate after a loss, so the first "
+           "to leave takes more than the backing holds",
+    "v4-lock": "a singleton lock released while a caller's delta is still "
+               "outstanding, so taken tokens are never settled",
+    "v4-pool": "pool state keyed by the currency instead of the pool id, so one "
+               "pool's operation debits another pool's backing",
+    "ai-oracle": "a consumer that adopts any answer an off-chain model returns, "
+                 "with no sanity band on the value it acts on",
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic; "
                "a fee multiplication that wraps; a deposit above the cap; a redeem that "
                "pays less than previewRedeem; a zero-asset deposit that mints a share; "

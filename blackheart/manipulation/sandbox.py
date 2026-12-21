@@ -33,7 +33,8 @@ PROFITABLE = "PROFITABLE"
 UNPROFITABLE = "UNPROFITABLE"
 INCOMPLETE = "INCOMPLETE"
 
-VENUES = ("constant_product", "erc4626", "lending", "orderbook", "staking", "bridge", "perp", "governance")
+VENUES = ("constant_product", "erc4626", "lending", "orderbook", "staking",
+          "bridge", "perp", "governance", "univ4", "intent")
 
 
 @dataclass(frozen=True)
@@ -776,6 +777,105 @@ def _governance(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) 
             ledger.unpriced.add(f"step:{step.kind}")
 
 
+def _univ4(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """A singleton AMM whose hook is called with full pool authority.
+
+    In the vulnerable pool the hook registered at pool creation is never checked,
+    so the attacker registers a pool with their own hook and drains the shared
+    pool manager's reserves through it. The guarded pool requires a trusted hook
+    (``hook_trusted``) before a hook action may move value, so the same drain is
+    refused. The drain is the attacker's gain; no market move is required.
+    """
+    state = scenario.state
+    reserve_x = int(state.get("reserve_x", 0))
+    reserve_y = int(state.get("reserve_y", 0))
+    asset_x = state.get("asset_x", "x")
+    asset_y = state.get("asset_y", "y")
+    hook_trusted = bool(state.get("hook_trusted", False))
+    guarded = bool(state.get("guarded", False))
+    drained = False
+    for step in scenario.steps:
+        if step.kind == "swap":
+            direction = step.params.get("direction", "x->y")
+            amount = int(step.params.get("amount", 0))
+            asset_in, asset_out = ((asset_x, asset_y) if direction == "x->y"
+                                   else (asset_y, asset_x))
+            if not ledger.take(asset_in, amount):
+                results.append(StepResult("swap", f"attacker lacks {amount} {asset_in}"))
+                continue
+            pool = Pool(reserve_x, reserve_y, int(state.get("fee_bps", 30)))
+            out, pool = _swap(pool, direction, amount)
+            reserve_x, reserve_y = pool.reserve_x, pool.reserve_y
+            ledger.add(asset_out, out)
+            results.append(StepResult("swap", f"{amount} {asset_in} -> {out} {asset_out}"))
+        elif step.kind == "hook_drain":
+            amount = int(step.params.get("amount", 0))
+            if guarded and not hook_trusted:
+                results.append(StepResult(
+                    "hook_drain", "hook action refused: the hook is not trusted",
+                    note="the guarded pool manager validates the hook before it runs"))
+                continue
+            if amount > reserve_x or drained:
+                results.append(StepResult("hook_drain", "nothing left to drain"))
+                continue
+            reserve_x -= amount
+            ledger.add(asset_x, amount)
+            drained = True
+            results.append(StepResult(
+                "hook_drain", f"hook moved {amount} {asset_x} out of the pool",
+                note="an untrusted hook runs with the pool manager's authority"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by univ4",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+    del scenario
+
+
+def _intent(scenario: Scenario, ledger: _Ledger, results: list[StepResult]) -> None:
+    """An intent/solver market, and the fill that ignores the user's limit.
+
+    A user signs an intent with ``min_out``; the solver may fill it. In the
+    vulnerable market the fill is accepted at any ``quote`` the solver names, so
+    the solver keeps ``min_out - quote``. The guarded market refuses a fill below
+    ``min_out``. The edge is the shortfall the user was promised would not happen.
+    """
+    state = scenario.state
+    min_out = int(state.get("min_out", 0))
+    quote = int(state.get("quote", 0))
+    fill_amount = int(state.get("fill_amount", 0))
+    asset = state.get("asset", "asset")
+    quote_asset = state.get("quote_asset", "quote")
+    guarded = bool(state.get("guarded", False))
+    filled = False
+    for step in scenario.steps:
+        if step.kind == "fill":
+            if filled:
+                results.append(StepResult("fill", "intent already filled"))
+                continue
+            out = int(step.params.get("out", quote))
+            if guarded and out < min_out:
+                results.append(StepResult(
+                    "fill", f"fill refused: {out} < min_out {min_out}",
+                    note="a guarded solver market enforces the user's limit"))
+                continue
+            filled = True
+            if not ledger.take(quote_asset, out):
+                results.append(StepResult(
+                    "fill", f"solver lacks {out} {quote_asset} to pay the user",
+                    note="capital is not invented"))
+                continue
+            ledger.add(asset, fill_amount)
+            results.append(StepResult(
+                "fill", f"filled at {out} for {fill_amount} {asset}",
+                note="the solver keeps the difference between the asset's value "
+                     "and the price it paid, which the user's limit was meant to stop"))
+        else:
+            results.append(StepResult(step.kind, "not modelled by intent",
+                                      note="unmodelled step"))
+            ledger.unpriced.add(f"step:{step.kind}")
+    del scenario
+
+
 #: State keys a venue cannot run without. A scenario missing one is incomplete.
 _REQUIRED_STATE: dict[str, tuple[str, ...]] = {
     "constant_product": ("reserve_x", "reserve_y"),
@@ -786,6 +886,8 @@ _REQUIRED_STATE: dict[str, tuple[str, ...]] = {
     "bridge": ("source_locked", "dest_supply"),
     "perp": ("index_price",),
     "governance": ("quorum", "proposal_value"),
+    "univ4": ("reserve_x", "reserve_y"),
+    "intent": ("min_out", "quote", "fill_amount"),
 }
 
 _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
@@ -797,6 +899,8 @@ _MODELS: dict[str, Callable[[Scenario, _Ledger, list[StepResult]], None]] = {
     "bridge": _bridge,
     "perp": _perp,
     "governance": _governance,
+    "univ4": _univ4,
+    "intent": _intent,
 }
 
 

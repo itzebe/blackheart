@@ -65,6 +65,17 @@ The value of a lead is measured in **one field's unit** -- the field that moved
 most -- never a sum of denominations. Summing shares and underlying is how a real
 drain gets reported as zero.
 
+## The value ledger travels with a lead
+
+A metamorphic relation measures a per-field delta; the universal value engine
+measures the money. Every lead's `attack_sequence` is priced through
+`value.analyse`, and the account (profit, victim loss, repeatability) is carried
+on `RelationResult.economic`. When the target exposes no attacker-identifiable
+balance, the entry says `priced: false` with the reason instead of reporting a
+zero as if it were measured. Measured: the `valuation-inconsistency` lead prices
+at a positive attacker profit, and `rounding-precision` reports its per-field
+delta as the impact. Acceptance bar: `tests/test_metamorphic_economic.py`.
+
 ## Honesty rules (enforced in code)
 
 * A divergence is a **lead, never a finding**. It still needs a bound deployment

@@ -19,6 +19,16 @@ from .invariants.registry import differential_pairs
 STATUSES = ("yes", "partial", "no")
 
 
+def _registry_pair_count() -> int:
+    """The live pair count, so a measured-recall claim cannot drift from the code."""
+    try:
+        from .invariants.registry import differential_pairs
+
+        return len(differential_pairs())
+    except Exception:  # pragma: no cover - capability must render without the registry
+        return 0
+
+
 @dataclass(frozen=True)
 class Capability:
     name: str

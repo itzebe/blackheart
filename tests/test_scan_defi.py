@@ -61,6 +61,9 @@ CASES: tuple[tuple[str, str, str], ...] = (
     ("sol-arbitrary-call-target",
      "target.call(data);",
      'require(allowlist[target], "not allowed");\n    target.call(data);'),
+    ("sol-default-visibility",
+     "function settle() {",
+     "function settle() internal {"),
 )
 
 

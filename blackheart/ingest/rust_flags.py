@@ -335,6 +335,121 @@ def _typed_program_first_arg(body: str, start: int, fields: dict[str, str]) -> b
             return True
     return False
 
+# --------------------------------------------------------------------------- #
+# Solana depth: the classes the Anchor model does not execute
+#
+# Each rule is precision-first: it fires only on the shape whose missing check
+# is the defect, and a field that carries any Anchor binding (address/owner/
+# seeds/has_one/constraint) clears it. A `/// CHECK:` comment is stripped by the
+# parser and never clears a field, because an assertion is not a check.
+# --------------------------------------------------------------------------- #
+
+def _anchor_fields_of(m: RustModule, f: RustFunction):
+    return _anchor_fields(m, f)
+
+
+def _anchor_close_unbound(m: RustModule, f: RustFunction) -> Optional[str]:
+    """An account closed into a destination that is not bound to an authority."""
+    for field in _anchor_fields_of(m, f):
+        found = re.search(r"close\s*=\s*([A-Za-z_]\w*)", field.attrs)
+        if not found:
+            continue
+        dest = found.group(1)
+        if re.search(r"authority|owner|admin|payer|treasury|signer", dest, re.I):
+            continue
+        dest_field = None
+        if f.accounts_struct:
+            accounts = m.accounts_for(f.accounts_struct)
+            dest_field = accounts.field(dest) if accounts else None
+        if dest_field is not None and any(b in dest_field.attrs
+                                          for b in _ANCHOR_BINDINGS):
+            continue
+        return (f"`{field.name}` is closed into `{dest}`, which carries no "
+                f"address/owner/seeds/has_one/constraint binding to an authority")
+    return None
+
+
+def _anchor_mint_unbound(m: RustModule, f: RustFunction) -> Optional[str]:
+    """A mint used to mint/transfer with no mint-identity constraint."""
+    if not re.search(r"mint_to|token::mint|transfer_checked|token::transfer", f.body):
+        return None
+    accounts = m.accounts_for(f.accounts_struct) if f.accounts_struct else None
+    if accounts is None:
+        return None
+    mint = accounts.field("mint")
+    if mint is None:
+        return None
+    if any(b in mint.attrs for b in _ANCHOR_BINDINGS) or re.search(
+            r"mint\s*=\s*|token::mint\s*=", mint.attrs):
+        return None
+    return (f"the token account's `mint` field carries no `mint =`/`address =`/"
+            f"`has_one = mint` constraint, so the caller can pass a mint they "
+            f"control")
+
+
+def _anchor_sysvar_unchecked(m: RustModule, f: RustFunction) -> Optional[str]:
+    """A sysvar read from a caller-supplied account rather than the real sysvar."""
+    for field in _anchor_fields_of(m, f):
+        if not re.search(r"clock|rent|blockhash|instructions|sysvar", field.name, re.I):
+            continue
+        if any(t in field.type for t in ("Sysvar", "Clock", "Rent", "EpochSchedule",
+                                         "RecentBlockhashes")):
+            continue
+        if any(b in field.attrs for b in _ANCHOR_BINDINGS):
+            continue
+        return (f"`{field.name}` is read as a sysvar but its type is "
+                f"`{field.type}` and it carries no `address = sysvar::...` check")
+    return None
+
+
+def _anchor_init_if_needed(m: RustModule, f: RustFunction) -> Optional[str]:
+    """`init_if_needed` on a security-critical account lets it be re-initialised."""
+    for field in _anchor_fields_of(m, f):
+        if "init_if_needed" not in field.attrs:
+            continue
+        if not re.search(r"authority|owner|admin|config|state|vault|treasury|pool",
+                         field.name, re.I):
+            continue
+        return (f"`{field.name}` uses `init_if_needed`; a one-shot security account "
+                f"can be re-initialised by a later caller")
+    return None
+
+
+def _anchor_pda_unchecked(m: RustModule, f: RustFunction) -> Optional[str]:
+    """A PDA-shaped account written with no seeds/bump derivation."""
+    for field in _anchor_fields_of(m, f):
+        if not re.search(r"vault|pool|state|pda|config|escrow|treasury", field.name,
+                         re.I):
+            continue
+        if any(b in field.attrs for b in _ANCHOR_BINDINGS):
+            continue
+        if "mut" not in field.attrs:
+            continue
+        return (f"`{field.name}` is written but carries no `seeds`/`bump` or "
+                f"`address` constraint, so the caller may substitute an account "
+                f"they control")
+    return None
+
+
+def _anchor_token2022_unvalidated(m: RustModule, f: RustFunction) -> Optional[str]:
+    """A Token-2022 transfer hook / extension used with no validation."""
+    if not re.search(r"TransferHook|transfer_hook|ExtensionType|confidential", f.body):
+        return None
+    if re.search(r"check_extension|verify.*hook|hook_program\s*==|address\s*=",
+                 f.body):
+        return None
+    return _snippet(f, r"TransferHook|transfer_hook|ExtensionType|confidential")
+
+
+def _anchor_multisig_unchecked(m: RustModule, f: RustFunction) -> Optional[str]:
+    """A multisig membership/threshold change with no signer consent."""
+    if not re.search(r"set_threshold|add_member|remove_member|change_threshold",
+                     f.body):
+        return None
+    if re.search(r"is_signer|signer\s*==|require!\(", f.body):
+        return None
+    return _snippet(f, r"set_threshold|add_member|remove_member|change_threshold")
+
 
 RUST_RULES: tuple[RustRule, ...] = (
     RustRule(
@@ -455,6 +570,60 @@ RUST_RULES: tuple[RustRule, ...] = (
         "lamports without signing anything?",
         _anchor_realloc_unsigned_payer,
     ),
+    RustRule(
+        "anchor-close-unbound", "asset-theft", "high",
+        "An account closed into a destination the caller supplies moves the closed "
+        "account's lamports to whoever that destination is, so the rent and any "
+        "residual balance are stolen rather than returned to the authority.",
+        "Who receives the closed account's lamports, and can I make that address mine?",
+        _anchor_close_unbound,
+    ),
+    RustRule(
+        "anchor-mint-unbound", "access-control", "high",
+        "A token account used to mint or transfer whose mint is not constrained lets "
+        "the caller substitute a mint they control, so the program mints or moves the "
+        "wrong asset.",
+        "Is the token account's mint bound to the expected mint, or can I pass my own?",
+        _anchor_mint_unbound,
+    ),
+    RustRule(
+        "anchor-sysvar-unchecked", "ordering-timing", "medium",
+        "A sysvar read from a caller-supplied account rather than the real sysvar lets "
+        "the caller choose the clock or rent the program reasons over.",
+        "Is this Clock/Rent account the real sysvar, or can I pass one I control?",
+        _anchor_sysvar_unchecked,
+    ),
+    RustRule(
+        "anchor-init-if-needed", "access-control", "high",
+        "`init_if_needed` on a security-critical account lets a later caller "
+        "re-initialise state that was meant to be written once, resetting an "
+        "authority or configuration.",
+        "Can a later caller re-run this instruction and re-initialise the account?",
+        _anchor_init_if_needed,
+    ),
+    RustRule(
+        "anchor-pda-unchecked", "access-control", "high",
+        "A PDA-shaped account that is written with no seeds/bump or address "
+        "constraint lets the caller substitute an account they control for the "
+        "program's own vault or state.",
+        "Is this vault/state account derived from known seeds, or can I pass my own?",
+        _anchor_pda_unchecked,
+    ),
+    RustRule(
+        "anchor-token2022-unvalidated", "access-control", "medium",
+        "A Token-2022 transfer hook or extension used with no validation lets a "
+        "malicious mint's hook run arbitrary code or leak a confidential amount.",
+        "Is the Token-2022 extension validated, or does the mint choose the hook?",
+        _anchor_token2022_unvalidated,
+    ),
+    RustRule(
+        "anchor-multisig-unchecked", "access-control", "high",
+        "A multisig membership or threshold change with no signer consent lets any "
+        "caller add themselves or lower the threshold.",
+        "Does changing the multisig membership or threshold require the current "
+        "threshold's signatures?",
+        _anchor_multisig_unchecked,
+    ),
 )
 
 # Linkage invariant: every rule's category must exist in the objective catalog.
@@ -486,6 +655,6 @@ def evaluate_rust(report: RustSurfaceReport) -> tuple[CandidateFlag, ...]:
                         question=rule.question,
                     )
                 )
-    order = {s: i for i, s in enumerate(("medium", "low", "info"))}
+    order = {s: i for i, s in enumerate(("critical", "high", "medium", "low", "info"))}
     flags.sort(key=lambda f: (order[f.severity_hint], f.path, f.line, f.rule))
     return annotate_flags(flags, callables_from_rust(report))
