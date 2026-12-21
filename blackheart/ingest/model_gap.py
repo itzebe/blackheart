@@ -44,6 +44,7 @@ CONSTRUCT_BLINDS: dict[str, tuple[str, ...]] = {
     "struct-literal-write": ("accounting-manipulation", "state-inconsistency"),
     "delete-nested-mapping": ("accounting-manipulation", "access-control"),
     "return-of-unresolved-call": ("accounting-manipulation",),
+    "opaque-deployment-value": ("accounting-manipulation", "asset-theft"),
     "try-catch": ("accounting-manipulation", "denial-of-service"),
     "break-continue": ("denial-of-service", "accounting-manipulation"),
     "other": ("*",),
@@ -106,6 +107,10 @@ def classify_statement(statement: str) -> str:
         return "other"
     if s.startswith("guard:"):
         return "unknown-guard-identifier"
+    if s.startswith("deployment value"):
+        # A deployment-time value (a Vyper ``immutable``) the model cannot
+        # represent: an empty array would skip the loop the deployment runs.
+        return "opaque-deployment-value"
     if s.startswith(_SAFE_ERC20):
         return "safeerc20-library-call"
     if "declared but not modelled" in s or "which the model could not read" in s:
