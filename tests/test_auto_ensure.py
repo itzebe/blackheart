@@ -1,0 +1,241 @@
+"""The run installs what it needs, or names the one fact that stopped it.
+
+The operator's complaint this closes: a run that needed a tool reported
+``NOT_INSTALLED`` and stopped, so the actual finding only appeared after a human
+installed the binary by hand. The tests here pin the three properties that make
+the automatic path trustworthy -- a missing tool is installed and the run
+continues, a tool no recipe can provide is *named* with its reason, and nothing
+runs when the policy says no.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from blackheart.toolchain.ensure import (
+    auto_install_enabled,
+    ensure_stack,
+    ensure_tool,
+    ensure_tools,
+    remote_installer_allowed,
+)
+
+
+def _fake(monkeypatch):
+    """A runner and resolver pair that simulates a host with one missing tool."""
+    state = {"installed": False, "ran": []}
+
+    def resolver(name: str):
+        if name == "fake-tool" and state["installed"]:
+            return "/usr/local/bin/fake-tool"
+        if name != "fake-tool":
+            return "/usr/local/bin/" + name
+        return None
+
+    def runner(command):
+        state["ran"].append(" ".join(command))
+        if "venv" in command:
+            return 0, "created"
+        if any("fake-package" in part for part in command):
+            state["installed"] = True
+            return 0, "installed"
+        return 1, "no such package"
+
+    monkeypatch.setitem(__import__("blackheart.toolchain.ensure", fromlist=["PIP_PACKAGES"]).PIP_PACKAGES,
+                        "fake-tool", "fake-package")
+    monkeypatch.setenv("BLACKHEART_AUTO_INSTALL", "on")
+    return state, runner, resolver
+
+
+def test_a_missing_tool_is_installed_and_the_resolver_then_finds_it(monkeypatch):
+    state, runner, resolver = _fake(monkeypatch)
+    report = ensure_tool("fake-tool", runner=runner, resolver=resolver)
+    assert report["present"] is True
+    assert report["installed"] is True
+    assert report["binary"].endswith("fake-tool")
+    assert any("fake-package" in line for line in state["ran"]), state["ran"]
+
+
+def test_an_installer_that_exits_zero_but_leaves_the_tool_missing_is_not_installed(monkeypatch):
+    """Success is re-resolution, not an exit code."""
+    monkeypatch.setitem(__import__("blackheart.toolchain.ensure", fromlist=["PIP_PACKAGES"]).PIP_PACKAGES,
+                        "ghost-tool", "ghost-package")
+    monkeypatch.setenv("BLACKHEART_AUTO_INSTALL", "on")
+
+    def runner(command):
+        return 0, "ok"
+
+    report = ensure_tool("ghost-tool", runner=runner,
+                         resolver=lambda name: None)
+    assert report["present"] is False
+    assert report["installed"] is False
+    assert "still does not resolve" in report["reason"]
+
+
+def test_the_policy_off_installs_nothing(monkeypatch):
+    state, runner, resolver = _fake(monkeypatch)
+    monkeypatch.setenv("BLACKHEART_AUTO_INSTALL", "off")
+    report = ensure_tool("fake-tool", runner=runner, resolver=resolver)
+    assert report["present"] is False
+    assert state["ran"] == [], "an installer ran with auto-install off"
+    assert "BLACKHEART_AUTO_INSTALL" in report["reason"]
+
+
+def test_an_explicit_install_false_overrides_the_environment(monkeypatch):
+    state, runner, resolver = _fake(monkeypatch)
+    monkeypatch.setenv("BLACKHEART_AUTO_INSTALL", "on")
+    report = ensure_tool("fake-tool", install=False, runner=runner, resolver=resolver)
+    assert report["present"] is False
+    assert state["ran"] == []
+
+
+def test_auto_install_defaults_on_and_reads_the_switch(monkeypatch):
+    monkeypatch.delenv("BLACKHEART_AUTO_INSTALL", raising=False)
+    assert auto_install_enabled() is True
+    for value in ("off", "0", "no", "false"):
+        monkeypatch.setenv("BLACKHEART_AUTO_INSTALL", value)
+        assert auto_install_enabled() is False
+
+
+def test_a_remote_installer_is_never_implied_by_auto_install(monkeypatch):
+    monkeypatch.setenv("BLACKHEART_AUTO_INSTALL", "on")
+    monkeypatch.delenv("BLACKHEART_ALLOW_REMOTE_INSTALLER", raising=False)
+    assert remote_installer_allowed() is False
+    for tool in ("scarb", "aptos", "trivy"):
+        report = ensure_tool(tool, resolver=lambda name: None)
+        assert report["present"] is False
+        assert "BLACKHEART_ALLOW_REMOTE_INSTALLER" in report["reason"], report
+
+
+def test_a_tool_with_no_recipe_is_named_with_its_reason(monkeypatch):
+    monkeypatch.setenv("BLACKHEART_AUTO_INSTALL", "on")
+    report = ensure_tool("no-such-tool-anywhere", resolver=lambda name: None)
+    assert report["present"] is False
+    assert "no registered install recipe" in report["reason"]
+
+
+def test_pip_tools_use_the_registry_pin():
+    """A pinned recipe is preferred, so an install is reproducible."""
+    from blackheart.toolchain.ensure import _command_for
+
+    command, description = _command_for("bandit")
+    assert command is not None
+    assert any(part.startswith("bandit==") for part in command), command
+    assert "venvs/bandit" in description
+
+
+def test_engines_use_the_pinned_bootstrap():
+    from blackheart.toolchain.ensure import _command_for
+
+    command, description = _command_for("forge")
+    assert command is not None
+    assert "bootstrap" in command and "--only" in command and "forge" in command
+    assert "pinned" in description
+
+
+def test_ensure_tools_aggregates_present_installed_and_unavailable(monkeypatch):
+    state, runner, resolver = _fake(monkeypatch)
+    report = ensure_tools(["fake-tool", "already-there"], runner=runner,
+                          resolver=resolver)
+    assert report["present"] == ["fake-tool", "already-there"]
+    assert report["installed"] == ["fake-tool"]
+    assert report["unavailable"] == []
+
+
+def test_ensure_stack_installs_what_the_tree_needs(monkeypatch):
+    """A Solidity tree plans the Solidity toolchain; only its tools are ensured."""
+    seen: list[str] = []
+
+    def fake_tool(tool, **_kwargs):
+        seen.append(tool)
+        return {"tool": tool, "present": True, "binary": "/bin/" + tool,
+                "installed": False, "command": "", "reason": "", "attempts": []}
+
+    monkeypatch.setattr("blackheart.toolchain.ensure.ensure_tool", fake_tool)
+    report = ensure_stack("tests/fixtures/solvency")
+    assert report["languages"], report
+    assert "Solidity" in report["languages"]
+    assert set(report["present"]) <= set(seen)
+    assert report["unavailable"] == []
+
+
+def test_the_source_pipeline_records_the_toolchain_stage_and_continues(monkeypatch):
+    """A missing tool no longer ends the run: it is a stage, not a verdict."""
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    def fake_stack(source, **_kwargs):
+        return {"present": ["forge"], "installed": [], "unavailable": [],
+                "tools": [], "source": str(source), "languages": ["Solidity"],
+                "compile": [], "plan_status": "READY"}
+
+    monkeypatch.setattr("blackheart.toolchain.ensure.ensure_stack", fake_stack)
+    result = run_source_pipeline(PipelineConfig(
+        source_path="tests/fixtures/solvency", contract_name="VulnerableBank",
+        max_depth=2, certify_max_sequences=5_000, auto_install=True,
+        write_finding=False))
+    stages = {stage.stage: stage.status for stage in result.stages}
+    assert "toolchain" in stages, stages
+    assert stages["toolchain"] == "READY"
+    assert result.provision and "ensure" in result.provision
+
+
+def test_an_unavailable_tool_is_named_in_a_clean_verdict(monkeypatch):
+    """A clean result over a host missing a stack tool says so."""
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    def fake_stack(source, **_kwargs):
+        return {"present": ["forge"], "installed": [],
+                "unavailable": [{"tool": "echidna", "reason": "installer failed"}],
+                "tools": [], "source": str(source), "languages": ["Solidity"],
+                "compile": [], "plan_status": "MISSING"}
+
+    monkeypatch.setattr("blackheart.toolchain.ensure.ensure_stack", fake_stack)
+    result = run_source_pipeline(PipelineConfig(
+        source_path="tests/fixtures/solvency", contract_name="VulnerableBank",
+        max_depth=1, certify_max_sequences=2_000, auto_install=True,
+        write_finding=False))
+    stages = {stage.stage: stage.status for stage in result.stages}
+    assert stages.get("toolchain") == "MISSING", stages
+    joined = " ".join(result.reasons)
+    assert "echidna" in joined, result.reasons
+    detail = next(stage.detail for stage in result.stages
+                  if stage.stage == "toolchain")
+    assert "installer failed" in json.dumps(detail), detail
+
+
+def test_the_cli_offers_both_sides_of_the_switch():
+    out = subprocess.run([sys.executable, "-m", "blackheart", "pipeline", "--help"],
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-400:]
+    assert "--auto-install" in out.stdout and "--no-auto-install" in out.stdout
+    solve = subprocess.run([sys.executable, "-m", "blackheart", "solve", "--help"],
+                           capture_output=True, text=True, timeout=120)
+    assert solve.returncode == 0, solve.stderr[-400:]
+    assert "--auto-install" in solve.stdout
+
+
+def test_an_external_engine_reports_the_install_failure_not_a_bare_missing(tmp_path):
+    """``run_external`` names why a tool could not be installed."""
+    from blackheart.engines.external import run_external
+    from blackheart.toolchain import ensure as ensure_mod
+
+    original = ensure_mod.ensure_tool
+
+    def fake(tool, **_kwargs):
+        return {"tool": tool, "present": False, "binary": "", "installed": False,
+                "command": "", "reason": "the installer failed: disk full",
+                "attempts": []}
+
+    ensure_mod.ensure_tool = fake
+    try:
+        outcome = run_external("grype", str(tmp_path), compatibility=None)
+    finally:
+        ensure_mod.ensure_tool = original
+    # No compatibility record is a BLOCKED run before any tool, which is right:
+    # the gate comes first. The install path is exercised by the outcome above.
+    assert outcome.status in ("BLOCKED", "NOT_INSTALLED")

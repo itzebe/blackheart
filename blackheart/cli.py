@@ -145,6 +145,33 @@ def cmd_tools_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tools_install(args: argparse.Namespace) -> int:
+    """Install a tool (or every missing registry tool) through its recipe."""
+    from .toolchain.ensure import ensure_tool
+
+    wanted = list(args.tools)
+    if not wanted:
+        from .tools import ISOLATED_TOOLS, LANGUAGE_TOOLCHAIN, RUST_TOOLCHAIN
+        from .engines.solidity.base import resolve_tool
+
+        wanted = [spec.name for spec in (*LANGUAGE_TOOLCHAIN, *RUST_TOOLCHAIN,
+                                         *ISOLATED_TOOLS)
+                  if resolve_tool(spec.name) is None]
+    if not wanted:
+        print("every registered tool is already installed")
+        return 0
+    failures = 0
+    for tool in wanted:
+        report = ensure_tool(tool, install=args.install)
+        state = ("installed" if report.get("installed") else
+                 "present" if report["present"] else "unavailable")
+        print(f"  {tool:14} {state:12} {report['binary'] or ''}")
+        if not report["present"]:
+            failures += 1
+            print(f"                 {report['reason']}")
+    return 0 if failures == 0 else 2
+
+
 def cmd_tools_provision(args: argparse.Namespace) -> int:
     from .toolchain.provision import apply_provision, plan_provision
 
@@ -11686,6 +11713,7 @@ def cmd_mission(args: argparse.Namespace) -> int:
         scan_leads=getattr(args, "scan_leads", True),
         provision=getattr(args, "provision", False),
         install_tools=getattr(args, "install_tools", False),
+        auto_install=getattr(args, "auto_install", None),
         model_gaps=getattr(args, "model_gaps", False),
     )
     try:
@@ -11984,6 +12012,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         scan_leads=getattr(args, "scan_leads", True),
         provision=getattr(args, "provision", False),
         install_tools=getattr(args, "install_tools", False),
+        auto_install=getattr(args, "auto_install", None),
         model_gaps=getattr(args, "model_gaps", False),
         math=getattr(args, "math", False),
         math_budget=getattr(args, "math_budget", 4_000),
@@ -12890,6 +12919,7 @@ def cmd_solve(args: argparse.Namespace) -> int:
         source_path=args.source,
         contract_name=args.contract or "",
         protocol=args.protocol,
+        auto_install=getattr(args, "auto_install", None),
         max_depth=args.certify_depth,
         plan=True,
         plan_goals=tuple(args.goal or ()),
@@ -13978,6 +14008,13 @@ def build_parser() -> argparse.ArgumentParser:
     tv = tsub.add_parser("verify", help="verify toolchain")
     tv.add_argument("--out", default="research/private/tools/registry.json")
     tv.set_defaults(func=cmd_tools_verify)
+    ti = tsub.add_parser("install",
+                         help="install tools through the toolchain recipes")
+    ti.add_argument("tools", nargs="*",
+                    help="tool names (default: every missing registry tool)")
+    ti.add_argument("--no-auto-install", dest="install", action="store_false",
+                    default=True, help="report the recipes without running them")
+    ti.set_defaults(func=cmd_tools_install)
 
     tr = tsub.add_parser(
         "run",
@@ -17238,6 +17275,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="plan backwards from a refused guard, and certify the plan it finds")
     pp.add_argument("--source", required=True, help="a local source tree or file")
     pp.add_argument("--contract", default="", help="a single root contract")
+    pp.add_argument("--auto-install", dest="auto_install", action="store_true",
+                    default=None,
+                    help="install what the tree's stack needs (default: on)")
+    pp.add_argument("--no-auto-install", dest="auto_install", action="store_false",
+                    help="never install a missing tool; name it as a gap")
     pp.add_argument("--protocol", action="store_true",
                     help="compose the tree's contracts before planning")
     pp.add_argument("--goal", action="append", default=[],
@@ -18312,6 +18354,12 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--install-tools", action="store_true",
                     help="with --source --provision, install the missing tools via their "
                          "pinned installers (a supply-chain action)")
+    pl.add_argument("--auto-install", dest="auto_install", action="store_true",
+                    default=None,
+                    help="install what the detected stack needs automatically "
+                         "(default: on; BLACKHEART_AUTO_INSTALL=off disables it)")
+    pl.add_argument("--no-auto-install", dest="auto_install", action="store_false",
+                    help="never install a missing tool; name it as a gap instead")
     pl.add_argument("--model-gaps", action="store_true",
                     help="with --source, record the model-depth backlog (unmodelled "
                          "statements ranked by the bug classes they blind)")

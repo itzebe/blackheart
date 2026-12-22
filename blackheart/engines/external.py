@@ -371,9 +371,23 @@ def run_external(
         return ExternalOutcome(name, "BLOCKED", "no compatibility record; nothing was run")
     paths = resolve_tool(spec.name)
     if paths is None:
-        return ExternalOutcome(
-            name, "NOT_INSTALLED",
-            f"{name} is not installed on this host; install: {spec.install or 'see ' + spec.docs}")
+        # A missing binary is a setup fact, not a result. Install it through the
+        # toolchain's own recipe and carry on; only a tool no recipe can provide
+        # stays NOT_INSTALLED, with the reason.
+        from ..toolchain.ensure import ensure_tool
+
+        def _lookup(name: str):
+            found = resolve_tool(name)
+            return found.binary if found is not None else None
+
+        ensured = ensure_tool(spec.name, resolver=_lookup)
+        if ensured["present"]:
+            paths = resolve_tool(spec.name)
+        if paths is None:
+            return ExternalOutcome(
+                name, "NOT_INSTALLED",
+                (f"{name} is not installed and could not be installed: "
+                 f"{ensured['reason']}; install: {spec.install or 'see ' + spec.docs}"))
     decision = bind(compatibility, ExecutionTarget(
         name=target, repository=repository, commit=commit))
     if decision.decision != "ADMIT":

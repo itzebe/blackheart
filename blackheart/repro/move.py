@@ -54,7 +54,13 @@ def _aptos() -> str | None:
     if found:
         return found
     local = Path.home() / ".local" / "bin" / "aptos"
-    return str(local) if local.is_file() else None
+    if local.is_file():
+        return str(local)
+    from ..toolchain.ensure import ensure_tool
+
+    if ensure_tool("aptos")["present"]:
+        return shutil.which("aptos") or (str(local) if local.is_file() else None)
+    return None
 
 
 def render_package(spec: LanguageReproSpec, source_text: str) -> tuple[str, str]:

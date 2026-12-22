@@ -114,7 +114,11 @@ def fetch(target: ForkTarget, timeout: int = 900) -> tuple[int, str]:
 def runner(target: ForkTarget, forge_bin: str = "") -> FoundryRunner:
     if not forge_bin:
         from ..engines.solidity.base import resolve_tool
+        from ..toolchain.ensure import ensure_tool
+
         found = resolve_tool("forge")
+        if found is None and ensure_tool("forge")["present"]:
+            found = resolve_tool("forge")
         forge_bin = found.binary if found is not None else "forge"
     return FoundryRunner(target.harness_path(repo_root()), forge_bin=forge_bin)
 

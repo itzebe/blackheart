@@ -47,6 +47,10 @@ def _offline_toolchain_installs(tmp_path_factory):
 
     os.environ["BLACKHEART_SOLC_INSTALL"] = "off"
     os.environ["BLACKHEART_RPC_CACHE"] = str(tmp_path_factory.mktemp("rpc") / "cache.json")
+    # Automatic toolchain installation is on for an operator and off for the
+    # suite: a test that needs the install path injects a runner/resolver
+    # (``tests/test_auto_ensure.py``) instead of touching the host.
+    os.environ["BLACKHEART_AUTO_INSTALL"] = "off"
     yield
 
 

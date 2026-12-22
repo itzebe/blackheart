@@ -97,6 +97,35 @@ whose tool the resolver still cannot find is not installed. A `manual` tool is
 reported with its docs, never run; a raw `curl | bash` is never used. Skill:
 `skills/toolchain-autoprovision/`; acceptance bar: `tests/test_autoprovision.py`.
 
+**A missing tool installs itself, at the moment the run needs it**
+(`toolchain/ensure.py`). The round trip this removes is the one that mattered:
+a run reported `NOT_INSTALLED`/`UNAVAILABLE`, the operator then installed the
+binary by hand, and only the *next* run found the bug. `ensure_tool(name)`
+resolves the binary, and when it is absent installs it from the most official
+recipe available — `engines bootstrap --only <name>` for a pinned engine, a
+pinned `pip`/`npm`/`cargo`/`go`/`apt` recipe otherwise (a pip tool lands in its
+own venv under `~/.blackheart/venvs/<tool>`, and the console scripts are linked
+into `~/.blackheart/bin` so `resolve_tool` finds them), `apt-get update` once and
+a retry when a fresh host has no package index, and a runtime first when the
+installer needs one (`go install` gets Go, `cargo install` gets Cargo). Success
+is **re-resolution**, never an exit code. `BLACKHEART_AUTO_INSTALL=off` turns it
+off; an official *remote* installer (`install.sh`, rustup, scarb, aptos, sui —
+`REMOTE_RECIPES`) runs only with `BLACKHEART_ALLOW_REMOTE_INSTALLER=1`, because
+a shell pipe is a supply-chain action; a rustup *component* (clippy) is named as
+one rather than guessed at. It is wired into the paths that need a binary:
+`run_external` (every registered scanner/engine), `poc run`/`pocgen`, `fork`,
+`ingest runner`, `live_v3_fork`, `targets`, `dvdf`, the metamorphic fork, the
+historical corpus, `repro/lang|cairo|move`, and the source pipeline, which
+installs what the *detected stack* needs before the run (`ensure_stack`, a
+`toolchain` stage) and names any tool it could not install in a clean verdict —
+with `--auto-install` / `--no-auto-install` on `pipeline` and `solve`, and
+`blackheart tools install [TOOL…]` for the registry. Measured on this host: six
+missing scanners (`bandit`, `pip-audit`, `njsscan`, `retire`, `cppcheck`,
+`clang-tidy`) installed unattended, and `bandit` then produced its HIGH-severity
+`B602` lead through `run_external` in the same call. Installation is not
+execution: `pip-audit`-style tools that need project input are installed and
+still reported as needing it. Acceptance bar: `tests/test_auto_ensure.py`.
+
 **The gate is enforced at the engine boundary, not only at the CLI**
 (`blackheart/toolchain/enforce.py`). `run_sequence` in both executors, the statespace
 explorer, `hunt()`, `Campaign.run_active`, `EngineOrchestrator.run`, every

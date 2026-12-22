@@ -166,6 +166,15 @@ def _default_runner(command: list[str], cwd: str, timeout: int) -> subprocess.Co
     # that happens to omit it must not make an installed forge look absent.
     if command and command[0] == "forge":
         resolved = resolve_tool("forge")
+        if resolved is None:
+            from ..toolchain.ensure import ensure_tool
+
+            def _lookup(name: str):
+                found = resolve_tool(name)
+                return found.binary if found is not None else None
+
+            if ensure_tool("forge", resolver=_lookup)["present"]:
+                resolved = resolve_tool("forge")
         if resolved is not None:
             command = [resolved.binary, *command[1:]]
     return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
@@ -187,8 +196,22 @@ def run_poc_text(solidity: str, *, test_name: str = "test_witness",
         return PocRunOutcome("BLOCKED", "gate refused: " + "; ".join(decision.reasons),
                              test_name)
     if runner is None and resolve_tool("forge") is None:
-        return PocRunOutcome("BLOCKED", "forge is not installed on this host; nothing was run",
-                             test_name)
+        # A missing forge is a setup fact: install it through the pinned
+        # toolchain recipe and continue. Only a failure to install is BLOCKED.
+        # The lookup goes through this module's resolver, so a caller that
+        # declares forge absent is honoured rather than silently overridden.
+        from ..toolchain.ensure import ensure_tool
+
+        def _lookup(name: str):
+            found = resolve_tool(name)
+            return found.binary if found is not None else None
+
+        ensured = ensure_tool("forge", resolver=_lookup)
+        if not ensured["present"]:
+            return PocRunOutcome(
+                "BLOCKED",
+                f"forge is not installed and could not be installed: {ensured['reason']}",
+                test_name)
 
     project = Path(keep_dir) if keep_dir else Path(tempfile.mkdtemp(prefix="blackheart-poc-"))
     try:

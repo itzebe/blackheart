@@ -63,9 +63,15 @@ def render_package(spec: LanguageReproSpec, source_text: str) -> tuple[str, str]
 def run_cairo_repro(spec: LanguageReproSpec) -> LangReproOutcome:
     scarb = shutil.which("scarb")
     if scarb is None:
-        return LangReproOutcome(
-            "UNAVAILABLE",
-            "scarb not installed (https://docs.swmansion.com/scarb)")
+        from ..toolchain.ensure import ensure_tool
+
+        ensured = ensure_tool("scarb")
+        scarb = shutil.which("scarb")
+        if scarb is None:
+            return LangReproOutcome(
+                "UNAVAILABLE",
+                f"scarb is not installed and could not be installed: "
+                f"{ensured['reason']} (https://docs.swmansion.com/scarb)")
     try:
         source_text = Path(spec.source).expanduser().read_text(encoding="utf-8")
     except OSError as exc:

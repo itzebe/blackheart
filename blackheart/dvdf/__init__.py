@@ -131,11 +131,16 @@ class DVDFHarness:
         forge = self.forge_bin
         if not forge:
             from ..engines.solidity.base import resolve_tool
+            from ..toolchain.ensure import ensure_tool
+
             found = resolve_tool("forge")
+            if found is None and ensure_tool("forge")["present"]:
+                found = resolve_tool("forge")
             forge = found.binary if found is not None else ""
         if not forge:
             raise FileNotFoundError(
-                "forge not found; run ./install.sh (or add ~/.foundry/bin to PATH)"
+                "forge could not be installed; run `blackheart engines bootstrap` "
+                "and read the reason it reports"
             )
         cmd = [forge, *args]
         proc = subprocess.run(

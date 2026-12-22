@@ -22,7 +22,18 @@ from .authz import GateDecision, authorize_active_testing
 
 
 def _forge_available() -> bool:
-    return resolve_tool("forge") is not None
+    if resolve_tool("forge") is not None:
+        return True
+    from .toolchain.ensure import ensure_tool
+
+    # Resolve through this module's ``resolve_tool`` so a caller (or a test)
+    # that declares forge absent is honoured; the install path still runs when
+    # the policy allows it.
+    def _lookup(name: str):
+        found = resolve_tool(name)
+        return found.binary if found is not None else None
+
+    return bool(ensure_tool("forge", resolver=_lookup)["present"])
 
 
 # Structured hypotheses for the Twyne wrapper engagement (mission section 6).

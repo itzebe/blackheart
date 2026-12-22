@@ -116,6 +116,11 @@ PROVISION_SPECS: dict[str, ProvisionSpec] = {
                                 "https://learn.microsoft.com/dotnet/core/tools/"),
     "native test frameworks": ProvisionSpec(("node",), "manual",
                                             "install Node.js (nodejs.org)", "https://nodejs.org/"),
+    "clippy": ProvisionSpec(("cargo-clippy",), "manual",
+                            "rustup component add clippy",
+                            "https://doc.rust-lang.org/clippy/"),
+    "myth": ProvisionSpec(("myth",), "pip", "pip install mythril",
+                          "https://github.com/ConsenSysDiligence/mythril"),
 }
 
 #: Kinds safe to auto-run from the official package managers. ``install.sh`` (a

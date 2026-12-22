@@ -140,6 +140,12 @@ class PipelineConfig:
     #: through the pinned installers (a supply-chain action, so it is explicit).
     provision: bool = False
     install_tools: bool = False
+    #: Install what the detected stack needs without being asked. ``None`` follows
+    #: ``BLACKHEART_AUTO_INSTALL`` (on by default): a missing binary is a setup
+    #: fact, and a run that stops to report it makes the operator finish the
+    #: job. ``False`` is the old fail-closed behaviour; a tool no recipe can
+    #: provide still ends up named as a gap, never silently absent.
+    auto_install: Optional[bool] = None
     #: Record the model-depth backlog (``ingest.model_gap``): the statements the
     #: model could not read, ranked by the bug classes they blind.
     model_gaps: bool = False
@@ -2902,8 +2908,13 @@ def _run_protocol_source_pipeline(
             _stage(result, "certify", "INCOMPLETE", reason)
             return result
         result.status = "NO_VIOLATION"
+        unavailable = ((result.provision or {}).get("ensure") or {}).get("unavailable") or []
+        tail = ("; " + ", ".join(row["tool"] for row in unavailable) +
+                " could not be installed, so no engine needing them ran"
+                if unavailable else "")
         result.reasons = [f"no violation within depth {config.max_depth} over the "
-                          "composed protocol model; this is a bound, not proof of safety"]
+                          "composed protocol model; this is a bound, not proof of "
+                          f"safety{tail}"]
         _stage(result, "certify", "NO_VIOLATION", result.reasons[0])
         return result
 
@@ -3274,10 +3285,30 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         address=f"local:{config.contract_name or Path(config.source_path).name}",
         chain_id=0)
 
+    from .toolchain.ensure import auto_install_enabled, ensure_stack
+
+    auto = auto_install_enabled() if config.auto_install is None else config.auto_install
+    if auto and not config.install_tools and not config.provision:
+        # Install what the detected stack needs before the run needs it. This is
+        # the same plan ``ingest --install-tools`` uses, executed automatically so
+        # a missing binary never ends a run as "not installed"; a tool no recipe
+        # can provide is named in the stage and in the verdict, never hidden.
+        ensured = ensure_stack(config.source_path)
+        result.provision = {"ensure": ensured}
+        if ensured["unavailable"]:
+            missing = ", ".join(f"{row['tool']} ({row['reason']})"
+                                for row in ensured["unavailable"][:4])
+            result.reasons.append(
+                f"stack tools unavailable: {missing}; the core engines ran, the "
+                f"tools that need them did not")
+            _stage(result, "toolchain", "MISSING", result.reasons[-1], ensured)
+        else:
+            detail = ("all stack tools present" if not ensured["installed"]
+                      else "installed: " + ", ".join(ensured["installed"]))
+            _stage(result, "toolchain", "READY", detail, ensured)
     if config.provision or config.install_tools:
-        # Provision the stack's verified toolchain first, so the run is set up for
-        # whatever it is given. --install-tools is the consent gate for the
-        # supply-chain step; without it this only plans and reports.
+        # The explicit path: plan (``--provision``) or install through the pinned
+        # recipes (``--install-tools``), which is the operator's own consent gate.
         from .toolchain.provision import apply_provision, plan_provision
 
         plan = plan_provision(config.source_path)

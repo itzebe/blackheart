@@ -673,12 +673,44 @@ mission already reads.
 | `templates/tool-compatibility.json` | the record a mission fills in | every mission artefact |
 | `blackheart/toolchain/` + `blackheart compat check` | the fail-closed gate | the command line |
 | `blackheart/toolchain/enforce.py` | the gate at the engine boundary | every engine, Python API and CLI |
+| `blackheart/toolchain/ensure.py` | installing a missing tool at the moment a run needs it | `run_external`, the PoC/fork/repro paths, the source pipeline |
 | `docs/HUNT.md`, `docs/STATESPACE.md`, `docs/ENGINES.md` | `--compatibility` at the entry points | the hunt, the explorer, engine dispatch |
 | `tests/test_tool_compatibility.py` | the acceptance bar for the record | CI |
 | `tests/test_engine_enforcement.py` | the acceptance bar for enforcement | CI |
 
 Changing the policy means changing `blackheart/doctrine.py` and this document
 together; the test fails otherwise.
+
+## Installing a missing tool (not a negative result)
+
+A verified record says what *may* run; it does not install anything. The layer
+that does is `blackheart/toolchain/ensure.py`:
+
+| state | what happens |
+|---|---|
+| the binary resolves | nothing; the run continues |
+| it is missing, and a recipe exists | the recipe runs, then the binary is **re-resolved**; the run continues |
+| the installer exits 0 but the binary still does not resolve | not installed; the reason is reported |
+| no recipe (a rustup component, a tool needing a remote installer) | reported with the exact command and the consent variable |
+| `BLACKHEART_AUTO_INSTALL=off` | nothing is installed; the old fail-closed path |
+
+Recipes, in order of preference: `engines bootstrap --only <name>` (pinned
+version from the manifest), a pinned `pip`/`npm`/`cargo`/`go` package, an `apt`
+package (with one index refresh on a fresh host), and — only with
+`BLACKHEART_ALLOW_REMOTE_INSTALLER=1` — the repository's own `install.sh` or a
+tool's official shell installer. A shell pipe is never run implicitly. A pip
+tool installs into `~/.blackheart/venvs/<tool>` and its console scripts are
+linked into `~/.blackheart/bin`, the two roots `resolve_tool` searches, so an
+installed tool is found by the next process rather than only by the shell that
+installed it.
+
+The source pipeline calls `ensure_stack(path)`: the languages the tree actually
+contains decide the tools, and the `toolchain` stage records `READY` (all
+present), what it installed, or `MISSING` with each tool's reason. A clean
+verdict over a host missing a stack tool names that tool in its verdict line, so
+"clean" is never read as "every engine ran".
+
+Acceptance bar: `tests/test_auto_ensure.py`.
 
 ## Limits (honest)
 

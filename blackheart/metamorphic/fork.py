@@ -83,8 +83,11 @@ def resolve_anvil() -> Optional[str]:
     installed" on a host where it had just been installed.
     """
     from ..engines.solidity.base import resolve_tool
+    from ..toolchain.ensure import ensure_tool
 
     found = resolve_tool("anvil")
+    if found is None and ensure_tool("anvil")["present"]:
+        found = resolve_tool("anvil")
     for candidate in ((found.binary if found is not None else None),
                       str(__import__("pathlib").Path.home() / ".blackheart" / "bin" / "anvil"),
                       str(__import__("pathlib").Path.home() / ".foundry" / "bin" / "anvil")):

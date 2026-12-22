@@ -387,10 +387,25 @@ def render_harness(spec: LanguageReproSpec) -> str:
 
 
 def _runtime(language: str) -> str:
+    """The interpreter for a language, installed if the policy allows.
+
+    A missing runtime is the same setup fact as a missing engine: install it
+    through the toolchain recipe (apt for the distro runtimes) and carry on,
+    rather than returning UNAVAILABLE for a reason the operator must fix by hand.
+    """
     for name in _RUNTIMES[language]:
         path = shutil.which(name)
         if path:
             return path
+    from ..toolchain.ensure import auto_install_enabled, ensure_tool
+
+    if not auto_install_enabled():
+        return ""
+    for name in _RUNTIMES[language]:
+        if ensure_tool(name)["present"]:
+            path = shutil.which(name)
+            if path:
+                return path
     return ""
 
 
