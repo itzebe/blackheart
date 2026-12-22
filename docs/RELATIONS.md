@@ -108,3 +108,75 @@ Run on this repository's own 201-model differential corpus:
    and the peers.
 3. Feed a `DIVERGENT` peer relation straight into `bounty gate` as a candidate,
    with the majority's behaviour as the reproduction's control.
+
+## The two families the catalogue cannot express
+
+A state relation is not enough for every class in the wild. Two shapes needed a
+different question, and both are now executable:
+
+- **`liveness`** -- an operation that was available must stay available. This is
+  a property of the set of reachable states, not of any transition, so it is
+  evaluated on the search graph: `good` is every state from which an admitting
+  state is reachable (reverse reachability), and a **dead end** is a state
+  reached *after* the operation worked that is not in `good`. Only an *expanded*
+  state can be a dead end -- an unexpanded frontier leaf has no successors
+  recorded, and reading its emptiness as "nothing admits the operation" made
+  every leaf a false dead end. A truncated search is not evaluated at all.
+  Reference pair: `liveness-dos` / `liveness-dos-guarded` (the Unstoppable
+  shape: a third-party donation inflates the price, the next deposit mints zero
+  shares and reverts for ever; the twin rounds the depositor up so the guard can
+  never be defeated). Measured: `VALIDATED`, witness `victim:donate ->
+  attacker:deposit`, beyond the declared invariants.
+- **`supply`** -- an aggregate total that moves exactly with a ledger's sum
+  (`totalSupply` equals the sum of balances). Proposed only when a probe moved
+  the two by the **same** amount; a probe in which one moved and the other did
+  not is the thing the relation *tests*, so it is not a reason to withhold the
+  proposal. Withholding it there let the defect mask the relation. Measured on
+  `tests/fixtures/natspec_vault`: `totalSupply` frozen while `balances` moves,
+  found in three steps.
+
+## What is wrong here that nobody has named yet
+
+`blackheart unnamed` is the command the families exist for. It derives the
+model, generates the relations, **resolves an oracle automatically**, and
+classifies every broken relation:
+
+| verdict | meaning |
+|---|---|
+| `DECLARED` | the author's own NatSpec required the relation and the code breaks it |
+| `NAMED` | the target's declared invariants already fail on the same state -- a known class |
+| `UNNAMED` | no declared invariant expresses it, and an independent implementation holds it |
+| `UNVERIFIED` | broken, with no oracle: a lead, and the command can fail on it |
+| `BLIND` | no model could be derived, or no relation generated -- never clean |
+
+The oracle is provisioned, never assumed: the guarded twin (`--control-source`,
+`--pair`), another contract in the tree implementing the same operations, or a
+registered model in the corpus that implements them. Three rules keep it honest:
+
+- A peer must implement **the target's interface** (`|A∩B| / |A| >= 0.6`, at
+  least three shared operations). Dividing by the smaller set let a two-function
+  model score 1.00 against a ten-function vault and be used as its oracle.
+- A peer only speaks about relations over **fields it actually carries**; a field
+  it lacks is `MISSING`, never `HOLDS` (a missing field reads as zero).
+- A **truncated** search, an incomplete model, or an `UNVERIFIED` lead is a gap,
+  and `--fail-on-gap` exits 2 on all three.
+
+`--record DIR` writes the `DECLARED`/`UNNAMED`/`UNVERIFIED` relations as
+`UNCONFIRMED` finding leads with a content-derived id, exactly as the manipulation
+leads are recorded. A relation is a lead about the model, never a finding.
+
+Measured: `--pair erc4626 --depth 3` reports `UNNAMED_RELATION_BROKEN` with the
+control as oracle (`donation_assets` never decreases, witness
+`attacker:donate -> victim:deposit -> victim:withdraw`); `--pair liveness-dos`
+reports the `liveness` break; `--source tests/fixtures/natspec_vault` reports
+`NAMED_CLASS` on the ledger/total relation with two NatSpec claims mapped.
+
+## The author's prose as a reference
+
+`relations.intent` reads NatSpec (and Vyper docstrings) for sentences that make a
+claim -- a modal verb or a family keyword -- and maps them to a family. Sentences
+that carry no relation are reported `UNMAPPED` with their text and line: that is
+the model backlog in the author's own vocabulary. A claim that names no field
+(`the sum of all balances is conserved`) is attached to the model's own relation
+of that family rather than discarded; a `conservation`-worded claim may adopt a
+`supply` relation, because the words differ and the property does not.

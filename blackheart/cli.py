@@ -13283,6 +13283,60 @@ def _corpus_readable(path: str) -> bool:
     return True
 
 
+def cmd_unnamed(args: argparse.Namespace) -> int:
+    """Derive what the code does not name: a relation, its oracle, its verdict."""
+    from .relations import investigate, render_unnamed
+    from .invariants.registry import make_target
+
+    target = control = None
+    if args.pair:
+        from .relations.discover import _pair_members
+        try:
+            vuln, guarded = _pair_members(args.pair)
+        except KeyError as exc:
+            print(str(exc))
+            return 2
+        target, control = make_target(vuln), make_target(guarded)
+    elif args.target:
+        try:
+            target = make_target(args.target)
+        except KeyError as exc:
+            print(str(exc))
+            return 2
+    elif not args.source:
+        print("unnamed needs --source PATH, --target NAME or --pair KIND")
+        return 2
+    if args.control_source:
+        from .ingest.source_model import derive_model_target
+        try:
+            control = derive_model_target(args.control_source,
+                                          contract=args.contract).target
+        except Exception as exc:
+            print(f"the control model could not be derived: {exc}")
+            return 2
+    report = investigate(path=args.source, contract=args.contract,
+                         target=target, control=control,
+                         depth=args.depth, budget=args.budget, peers=args.peers,
+                         provision=args.provision)
+    print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+          if args.json else render_unnamed(report))
+    if args.record:
+        from .findings import FindingRepository
+        from .relations.unnamed import to_finding_records
+        repo = FindingRepository(args.record)
+        for record in to_finding_records(report):
+            repo.save(record)
+        print(f"recorded {len(to_finding_records(report))} lead(s) in {args.record}")
+    if args.fail_on_gap and (not report.model_complete or report.truncated
+                             or report.unverified):
+        return 2
+    if report.verdict == "UNNAMED_RELATION_BROKEN":
+        return 0
+    if report.verdict in ("BLIND", "INCOMPLETE"):
+        return 2
+    return 1
+
+
 def cmd_relations(args: argparse.Namespace) -> int:
     """Derive a target's own state algebra and falsify it.
 
@@ -15703,6 +15757,39 @@ def build_parser() -> argparse.ArgumentParser:
                            help="only the first N pairs (default: all)")
     rel_pairs.add_argument("--json", action="store_true", help="render the sweep as JSON")
     rel.set_defaults(func=cmd_relations)
+
+    unnamed = sub.add_parser(
+        "unnamed",
+        help="what is wrong here that nobody has named yet: derive the relation, "
+             "resolve the oracle, classify the verdict",
+    )
+    unnamed.add_argument("--source", default="",
+                         help="a local source tree or file to derive the model from")
+    unnamed.add_argument("--contract", default="",
+                         help="with --source: one root contract")
+    unnamed.add_argument("--target", default="",
+                         help="a registered model name")
+    unnamed.add_argument("--pair", default="",
+                         help="a differential pair: the vulnerable member is the "
+                              "target and the control is the oracle")
+    unnamed.add_argument("--control-source", default="",
+                         help="a guarded twin to use as the oracle")
+    unnamed.add_argument("--depth", type=int, default=3,
+                         help="max sequence length searched (default: 3)")
+    unnamed.add_argument("--budget", type=int, default=20000,
+                         help="state budget (default: 20000)")
+    unnamed.add_argument("--peers", type=int, default=3,
+                         help="max references to provision (default: 3)")
+    unnamed.add_argument("--no-provision", dest="provision", action="store_false",
+                         help="do not derive or match a reference")
+    unnamed.add_argument("--record", default="",
+                         help="write UNNAMED/UNVERIFIED relations as UNCONFIRMED finding "
+                              "leads into this findings directory")
+    unnamed.add_argument("--fail-on-gap", dest="fail_on_gap", action="store_true",
+                         help="exit 2 when the model is incomplete, the search truncated, "
+                              "or a broken relation has no oracle")
+    unnamed.add_argument("--json", action="store_true", help="render the report as JSON")
+    unnamed.set_defaults(func=cmd_unnamed)
 
     inc = sub.add_parser(
         "incidents",

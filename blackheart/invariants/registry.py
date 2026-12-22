@@ -88,6 +88,7 @@ from .class_targets import (
     GuardedAccessRegistry,
     GuardedCallbackVault,
 )
+from .liveness_targets import GuardedLivenessVault, LivenessDosVault
 from .logic_targets import (
     ExpiringOffer,
     GuardedExpiringOffer,
@@ -433,6 +434,8 @@ class TargetSpec:
 TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("vulnerable", "erc4626", VulnerableVault),
     TargetSpec("safe", "erc4626", SafeVault, guarded=True),
+    TargetSpec("liveness-dos", "liveness-dos", LivenessDosVault),
+    TargetSpec("liveness-dos-guarded", "liveness-dos", GuardedLivenessVault, guarded=True),
     TargetSpec("unchecked-underflow", "erc4626", UncheckedUnderflowToken),
     TargetSpec("unchecked-underflow-guarded", "erc4626", GuardedUncheckedUnderflowToken, guarded=True),
     TargetSpec("unchecked-mul-overflow", "erc4626", UncheckedMulOverflow),

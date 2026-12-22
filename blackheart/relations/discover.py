@@ -26,7 +26,8 @@ from ..invariants.engine import Target
 
 #: Relation kinds, in generation priority order. Each is one family of property
 #: an author relies on without writing it down.
-KINDS = ("conservation", "ordering", "monotone", "invariance", "nonneg")
+KINDS = ("conservation", "supply", "ordering", "monotone", "invariance",
+         "nonneg", "liveness")
 
 #: The modelled objective category a relation kind is an *instance* of. The map
 #: is information for the operator: it says which class ledger the candidate
@@ -37,6 +38,8 @@ CATALOGUE = {
     "monotone": "accounting-manipulation",
     "invariance": "access-control",
     "nonneg": "accounting-manipulation",
+    "liveness": "denial-of-service",
+    "supply": "accounting-manipulation",
 }
 
 #: The actor the whole engine reasons about. A field no probe by this actor can
@@ -212,6 +215,11 @@ def _holds(rel: Relation, before: dict, after: dict, step_actor: str = "") -> bo
         left, right = rel.parts
         return (sum(before.get(k, 0) for k in left) + sum(before.get(k, 0) for k in right)
                 == sum(after.get(k, 0) for k in left) + sum(after.get(k, 0) for k in right))
+    if rel.kind == "supply":
+        ledger, totals = rel.parts
+        return (sum(after.get(k, 0) for k in ledger) - sum(before.get(k, 0) for k in ledger)
+                == sum(after.get(k, 0) for k in totals)
+                - sum(before.get(k, 0) for k in totals))
     if rel.kind == "ordering":
         a, b = rel.fields
         return after.get(a, 0) <= after.get(b, 0)
@@ -322,7 +330,7 @@ def generate_relations(target: Target, *, cap: int = 24) -> tuple[list[Relation]
     relation would fire on every correct contract. Only the actor-summed form is
     proposed, and that is the accounting invariant an author actually relies on.
     """
-    baseline, moved, probes = _probe(target)
+    baseline, moved, probe_log = _probe(target)
     actors = frozenset(actor for op in target.ops() for actor in op.actors)
     relations: list[Relation] = []
     seen: set[str] = set()
@@ -337,6 +345,17 @@ def generate_relations(target: Target, *, cap: int = 24) -> tuple[list[Relation]
     by_leaf: dict[str, list[str]] = {}
     for name, (leaf, _actor) in split.items():
         by_leaf.setdefault(leaf, []).append(name)
+    # A mapping key that is not an actor (``balances.<contract>``) still belongs
+    # to the ledger its head names; reading it as a family of its own invented a
+    # relation between a ledger and itself.
+    for leaf in list(by_leaf):
+        for name, (candidate, actor) in list(split.items()):
+            if actor is not None or name == leaf or not name.startswith(leaf + "."):
+                continue
+            if len(by_leaf[leaf]) > 1:
+                by_leaf[leaf].append(name)
+                by_leaf.pop(candidate, None)
+                split[name] = (leaf, name[len(leaf) + 1:])
 
     # nonneg: every quantity starts at or above zero.
     for name in numeric:
@@ -364,11 +383,11 @@ def generate_relations(target: Target, *, cap: int = 24) -> tuple[list[Relation]
 
     # invariance: actor A cannot move a field that does not name A.
     for actor in sorted(actors):
-        for name, probes in moved.items():
+        for name, field_probes in moved.items():
             leaf, owner = split.get(name, (name, None))
             if owner == actor:
                 continue
-            if all(step_actor != actor for _before, _after, step_actor in probes):
+            if all(step_actor != actor for _before, _after, step_actor in field_probes):
                 add(Relation(f"invariance:{actor}:{name}", "invariance", (name,),
                              f"`{actor}` never changes `{name}`", actor=actor))
 
@@ -392,7 +411,7 @@ def generate_relations(target: Target, *, cap: int = 24) -> tuple[list[Relation]
     # aggregate is deliberately not proposed: the third ledger may be exactly
     # where the value is meant to go, so the candidate would fire on correct
     # code. That is a declared limit of this family, not a silent one.
-    for before, after, _actor in probes:
+    for before, after, _actor in probe_log:
         deltas = {}
         for leaf, keys in by_leaf.items():
             delta = (sum(after.get(k, 0) for k in keys)
@@ -409,6 +428,51 @@ def generate_relations(target: Target, *, cap: int = 24) -> tuple[list[Relation]
                      "conservation", keys_a + keys_b,
                      f"sum(`{leaf_a}`) + sum(`{leaf_b}`) is conserved",
                      parts=(keys_a, keys_b)))
+
+    # supply: an aggregate total that moves exactly with a ledger's sum. This is
+    # the most common accounting invariant in token code (`totalSupply` equals
+    # the sum of balances), and it is proposed only when every probe moved the
+    # two by the *same* amount -- co-movement alone is not enough to make it a
+    # property, and a frozen total beside a moving ledger is the defect.
+    heads = {name.rsplit(".", 1)[0] for name in split if "." in name}
+    aggregates = [name for name in baseline
+                  if isinstance(baseline.get(name), int)
+                  and split.get(name, (name, None))[1] is None
+                  and name not in heads]
+    for leaf, keys in by_leaf.items():
+        if not keys or any(split.get(k, (k, None))[1] is None for k in keys):
+            continue
+        for total in aggregates:
+            matched = 0
+            sound = True
+            for before, after, _actor in probe_log:
+                delta_leaf = (sum(after.get(k, 0) for k in keys)
+                              - sum(before.get(k, 0) for k in keys))
+                delta_total = after.get(total, 0) - before.get(total, 0)
+                if delta_leaf and delta_total:
+                    # Both moved: they must have moved by the same amount, or the
+                    # total is a scaling of the ledger rather than its sum.
+                    if delta_leaf != delta_total:
+                        sound = False
+                        break
+                    matched += 1
+                # One moved alone. That is precisely what the relation tests for,
+                # so it is not a reason to withhold the proposal -- withholding it
+                # would let the defect mask the relation (the frozen total beside
+                # a moving ledger is the bug, not evidence against the property).
+            if sound and matched:
+                add(Relation(f"supply:sum({leaf})~{total}", "supply",
+                             tuple(keys) + (total,),
+                             f"`{total}` moves exactly with sum(`{leaf}`)",
+                             parts=(tuple(keys), (total,))))
+
+    # liveness: an operation that was available must stay available. The
+    # relation is over the *operation*, so it cannot be generated from a probe --
+    # a probe only ever sees one transition -- and it is evaluated on the search
+    # graph (see ``discover``) rather than per edge.
+    for op in target.ops():
+        add(Relation(f"liveness:{op.name}", "liveness", (op.name,),
+                     f"`{op.name}` stays available once it was available"))
 
     note = ""
     if len(relations) > cap:
@@ -428,6 +492,59 @@ def generate_relations(target: Target, *, cap: int = 24) -> tuple[list[Relation]
 
 def _key(snapshot: dict) -> tuple:
     return tuple(sorted(snapshot.items()))
+
+
+def _liveness(edges: list[tuple[tuple, tuple, str]],
+              paths: dict[tuple, tuple],
+              expanded: set[tuple]) -> dict[str, tuple]:
+    """Operations that were available and became permanently unavailable.
+
+    A bounded graph property, not an edge property: the question is whether an
+    operation that *did* apply somewhere can still apply anywhere reachable from
+    a state it no longer applies in. ``good`` is every state from which an
+    admitting state is reachable (reverse reachability), and a dead end is a
+    state reachable *after* the operation worked that is not in ``good``.
+
+    The bound is the graph, so a dead end is reported with it: "no continuation
+    within the explored graph admits it again" is not "never again".
+
+    Only an *expanded* state can be a dead end. A state the search stopped at
+    (the depth or budget frontier) has no successors recorded, so reading its
+    emptiness as "nothing admits the operation" would make every frontier leaf a
+    false dead end -- and a truncated search is not evaluated at all.
+    """
+    succ: dict[tuple, set] = {}
+    admitting: dict[tuple, set[str]] = {}
+    for parent, child, op_name in edges:
+        succ.setdefault(parent, set()).add(child)
+        admitting.setdefault(parent, set()).add(op_name)
+
+    out: dict[str, tuple] = {}
+    for op_name in {name for names in admitting.values() for name in names}:
+        roots = [key for key, names in admitting.items() if op_name in names]
+        if not roots:
+            continue
+        good: set = set(roots)
+        work = list(roots)
+        while work:  # states that can still reach an admitting state
+            key = work.pop()
+            for parent in (p for p, children in succ.items() if key in children):
+                if parent not in good:
+                    good.add(parent)
+                    work.append(parent)
+        forward: set = set(roots)
+        work = list(roots)
+        while work:  # states reachable once the operation has worked
+            key = work.pop()
+            for child in succ.get(key, ()):
+                if child not in forward:
+                    forward.add(child)
+                    work.append(child)
+        dead = [key for key in forward if key not in good and key in expanded]
+        if dead:
+            key = min(dead, key=lambda k: len(paths.get(k, ())))
+            out[op_name] = (paths.get(key, ()), key)
+    return out
 
 
 def _declared_covers(target: Target, state: Any) -> bool:
@@ -463,12 +580,16 @@ def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
         return report
 
     violations: dict[str, tuple] = {}
+    edges: list[tuple[tuple, tuple, str]] = []
+    paths: dict[tuple, tuple] = {}
+    expanded: set[tuple] = set()
     ops = target.ops()
     combos = [(op.name, actor, dict(params))
               for op in ops for actor in op.actors for params in _param_sets(op, per_param)]
 
     root = target.reset()
     root_snap = _flatten(target.snapshot(root))
+    paths[_key(root_snap)] = ()
     seen = {_key(root_snap)}
     frontier: list[tuple[Any, dict, tuple]] = [(root, root_snap, ())]
     states = 0
@@ -476,6 +597,7 @@ def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
         state, snap, path = frontier.pop()
         if len(path) >= max_depth:
             continue
+        expanded.add(_key(snap))
         for op_name, actor, params in combos:
             child = copy.deepcopy(state)
             try:
@@ -485,20 +607,35 @@ def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
             after = _flatten(target.snapshot(child))
             seq = path + ((op_name, actor),)
             for rel in relations:
-                if rel.rel_id in violations:
+                if rel.kind == "liveness" or rel.rel_id in violations:
                     continue
                 if not _holds(rel, snap, after, actor):
                     violations[rel.rel_id] = (seq, snap, after, child)
             key = _key(after)
+            edges.append((_key(snap), key, op_name))
             if key in seen:
                 continue
+            paths.setdefault(key, seq)
             seen.add(key)
             states += 1
             frontier.append((child, after, seq))
 
     report.states_explored = states
     report.truncated = bool(frontier) and states >= max_states
+    dead_ends = {} if report.truncated else _liveness(edges, paths, expanded)
     for rel in relations:
+        if rel.kind == "liveness":
+            dead = dead_ends.get(rel.fields[0])
+            if dead is None:
+                report.verdicts.append(RelationVerdict(rel, "HOLDS"))
+            else:
+                sequence, key = dead
+                report.verdicts.append(RelationVerdict(
+                    rel, "CANDIDATE", sequence=sequence,
+                    detail=(f"no continuation within the explored {states}-state "
+                            f"graph admits `{rel.fields[0]}` again"),
+                ))
+            continue
         found = violations.get(rel.rel_id)
         if found is None:
             report.verdicts.append(RelationVerdict(rel, "HOLDS"))
@@ -515,8 +652,20 @@ def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
         ))
     if report.truncated:
         report.note = (report.note + "; " if report.note else "") + \
-            f"search truncated at the {max_states}-state budget"
+            f"search truncated at the {max_states}-state budget; liveness not evaluated"
     return report
+
+
+def _pair_members(kind_or_name: str) -> tuple[str, str]:
+    """Resolve a pair by kind or by either member's name."""
+    from ..invariants.registry import TARGET_SPECS, differential_pairs
+
+    by_name = {spec.name: spec for spec in TARGET_SPECS}
+    for vuln, control in differential_pairs():
+        if kind_or_name in (vuln, control) or by_name[vuln].kind == kind_or_name:
+            return vuln, control
+    raise KeyError(f"unknown pair: {kind_or_name} "
+                   f"(known kinds: {sorted({spec.kind for spec in TARGET_SPECS})})")
 
 
 def discover_pair(kind_or_name: str, *, max_depth: int = 3,

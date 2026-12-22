@@ -77,6 +77,7 @@ CATEGORY_KIND: dict[str, str] = {
 #: the engine can break a *shape* of the same class. It is additive: the primary
 #: mapping is never replaced, so no existing claim is weakened.
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
+    "denial-of-service": ("liveness-dos",),
     "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
                             "tick-range-manipulation", "mechanism-feedback",
                             "ai-oracle"),

@@ -99,3 +99,172 @@ def test_relations_are_generated_only_for_aggregates_as_monotone():
     for relation in relations:
         if relation.kind == "monotone":
             assert "." not in relation.fields[0], relation.rel_id
+
+
+# --------------------------------------------------------------------------- #
+# The DoS-by-revert class (liveness) and the ledger/total class (supply)
+# --------------------------------------------------------------------------- #
+
+def test_liveness_fires_on_the_poisoned_vault_and_the_twin_holds_it():
+    from blackheart.relations import discover_pair
+
+    report = discover_pair("liveness-dos", max_depth=3)
+    validated = {v["relation"]["kind"]: v for v in report.validated}
+    assert "liveness" in validated
+    verdict = validated["liveness"]
+    assert verdict["relation"]["fields"] == ["deposit"]
+    assert any(op.endswith("donate") for op, _actor in verdict["sequence"])
+    assert "no continuation" in verdict["detail"]
+
+
+def test_supply_fires_when_the_total_freezes_beside_the_ledger():
+    from blackheart.ingest.source_model import derive_model_target
+    from blackheart.relations import discover
+
+    target = derive_model_target("tests/fixtures/natspec_vault").target
+    report = discover(target, max_depth=3)
+    supply = [v for v in report.verdicts if v.relation.kind == "supply"]
+    assert supply, "the ledger/total relation was not generated"
+    assert any(v.status == "CANDIDATE" for v in supply)
+    broken = next(v for v in supply if v.status == "CANDIDATE")
+    assert "totalSupply" in " ".join(broken.relation.fields)
+
+
+def test_a_dead_end_is_never_read_from_an_unexpanded_frontier():
+    """Every operation was available on the guarded vault, so none is dead."""
+    from blackheart.invariants.registry import make_target
+    from blackheart.relations import discover
+
+    report = discover(make_target("liveness-dos-guarded"), max_depth=2)
+    liveness = [v for v in report.verdicts if v.relation.kind == "liveness"]
+    assert liveness and all(v.status == "HOLDS" for v in liveness)
+
+
+# --------------------------------------------------------------------------- #
+# The author's prose as a reference
+# --------------------------------------------------------------------------- #
+
+def test_intent_reads_a_natspec_claim_and_its_fields():
+    from blackheart.relations.intent import extract_intent
+
+    claims = extract_intent("tests/fixtures/natspec_vault")
+    texts = " ".join(claim.text for claim in claims)
+    assert "never decreased" in texts
+    monotone = [c for c in claims if c.family == "monotone"]
+    assert monotone and "totalSupply" in monotone[0].fields
+
+
+def test_an_unmapped_sentence_is_reported_never_dropped():
+    from blackheart.relations.intent import IntentClaim, _claims_from
+
+    claims = _claims_from("The keeper must be paid on Tuesdays.", "x.sol", 7)
+    assert claims and claims[0].family == ""      # UNMAPPED, with its text
+    assert "keeper" in claims[0].text
+
+
+def test_a_claim_with_no_field_is_attached_to_the_models_own_relation():
+    from blackheart.relations.intent import IntentClaim, declared_relations
+
+    relation = type("R", (), {"rel_id": "supply:x", "kind": "supply",
+                              "fields": ("a", "b")})
+    claim = IntentClaim("The sum of all balances is conserved.", "v.sol", 3,
+                        family="conservation")
+    declared = declared_relations([claim], ["a", "b"], [relation])
+    assert declared and declared[0].fields == ("a", "b")
+
+
+# --------------------------------------------------------------------------- #
+# The investigator: named, unnamed, unverified, blind
+# --------------------------------------------------------------------------- #
+
+def test_an_unnamed_relation_is_corroborated_by_the_control():
+    from blackheart.invariants.registry import make_target
+    from blackheart.relations import investigate
+
+    report = investigate(target=make_target("vulnerable"),
+                         control=make_target("safe"), depth=3)
+    assert report.verdict == "UNNAMED_RELATION_BROKEN"
+    assert report.unnamed, "no relation was classified UNNAMED"
+    assert all(v.oracle.startswith("control:") for v in report.unnamed)
+
+
+def test_the_dos_class_is_unnamed_and_the_control_holds_it():
+    from blackheart.invariants.registry import make_target
+    from blackheart.relations import investigate
+
+    report = investigate(target=make_target("liveness-dos"),
+                         control=make_target("liveness-dos-guarded"), depth=3)
+    liveness = [v for v in report.unnamed if v.relation.kind == "liveness"]
+    assert liveness, [v.status for v in report.verdicts]
+    assert liveness[0].oracle == "control:control"
+
+
+def test_a_peer_that_lacks_the_field_is_never_an_oracle():
+    from blackheart.relations.discover import Relation
+    from blackheart.relations.unnamed import _reference_from
+
+    class _Target:
+        name = "bare"
+
+        class _Op:
+            name = "deposit"
+            actors = ("a",)
+            param_domain = {}
+
+        def ops(self):
+            return [self._Op()]
+
+        def reset(self):
+            return {}
+
+        def snapshot(self, _state):
+            return {"unrelated": 0}
+
+        def step(self, _state, *_args):
+            return None
+
+        def invariants(self):
+            return []
+
+    relation = Relation("invariance:a:x", "invariance", ("x",), "x holds")
+    reference = _reference_from("bare", "peer:corpus", _Target(), [relation], depth=1, budget=5)
+    assert reference is not None
+    assert reference.status[relation.rel_id] == "MISSING"
+
+
+def test_a_tree_with_no_model_is_blind_never_clean(tmp_path):
+    from blackheart.relations import investigate
+
+    (tmp_path / "notes.txt").write_text("no code here\n")
+    report = investigate(path=str(tmp_path), depth=1, budget=50, provision=False)
+    assert report.verdict in ("BLIND", "INCOMPLETE")
+    assert not report.unnamed
+
+
+def test_the_unnamed_cli_exits_nonzero_when_a_gap_remains(tmp_path):
+    import subprocess
+    import sys
+
+    # A truncated search is a gap, and a gap cannot exit 0.
+    completed = subprocess.run(
+        [sys.executable, "-m", "blackheart", "unnamed", "--pair", "erc4626",
+         "--depth", "3", "--budget", "5", "--fail-on-gap"],
+        capture_output=True, text=True)
+    assert completed.returncode == 2, completed.stdout + completed.stderr
+    assert "unnamed:" in completed.stdout
+
+
+def test_the_unnamed_cli_records_unconfirmed_leads(tmp_path):
+    import subprocess
+    import sys
+
+    from blackheart.findings import FindingRepository, FindingVerdict
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "blackheart", "unnamed", "--pair", "erc4626",
+         "--depth", "3", "--record", str(tmp_path)],
+        capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    records = FindingRepository(tmp_path).all()
+    assert records and all(r.status == FindingVerdict.UNCONFIRMED.value
+                           for r in records)

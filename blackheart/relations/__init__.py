@@ -36,6 +36,7 @@ from .discover import (
 )
 
 __all__ = [
+    "investigate",
     "CATALOGUE",
     "KINDS",
     "PairReport",
@@ -47,3 +48,4 @@ __all__ = [
     "generate_relations",
     "render",
 ]
+from .unnamed import investigate, render as render_unnamed

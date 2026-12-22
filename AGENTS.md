@@ -2645,28 +2645,53 @@ close. Register: `docs/ROAD_TO_9.md`.
   nodes falls back to the lexer and the report says so. `pipeline --source --ast` /
   `--compiler-ast` prefer it. Acceptance bar: `tests/test_ast_synthesis.py`; see
   `docs/AST_SYNTHESIS.md`.
-- **A bug class is derived, not matched** (`blackheart/relations/`, `blackheart
-  relations {discover,pairs,peers}`). A class is a state relation the author
-  relied on, violated by a reachable sequence, so the algebra of the target's own
-  state is a class generator that does not lag a write-up. Five families are
-  proposed from **observed behaviour**, never a field name: `nonneg`,
-  `monotone` (aggregates only), `invariance` (actor `A` never moves a field that
-  does not name `A`), `ordering` (an actor's own quantities), `conservation` (a
-  probe that moved exactly two leaf families oppositely). The probe is the
-  **one-hop neighbourhood**, not the reset state: probing only from reset
-  proposed "never decreases" for a balance designed to decrease and the pair
-  filter reported an ordinary withdraw as a class. Behaviour cannot be its own
-  oracle (a defect masks the relation that would catch it), so the reference is
-  the guarded twin (`--pair`) or the **majority of implementations of the same
-  interface** (`peers --kind`, proposed from the union of their behaviour) -- the
-  mechanism that runs ahead of the write-ups. Measured: 201 corpus pairs -> 10
-  validated relations, 1 beyond the declared invariant set at depth 2; 76 kinds
-  -> 49 divergent relations, 30 with exactly one odd implementation; the ERC-4626
-  donation class derived with witness `donate -> victim:deposit ->
-  victim:withdraw` and validated by the control, beyond the target's declared
-  invariants. Honest limit: a DoS-by-revert class is invisible (it is the
-  `assure live` dead-end question, and the harness run *completes* and finds
-  nothing rather than reading clean). Acceptance bar: `tests/test_relations.py`;
+- **A bug class is derived from the target's own algebra, and a miss must name
+  its blind spot** (`blackheart/relations/`, `blackheart
+  relations {discover,pairs,peers}`, `blackheart unnamed`). A class is a state
+  relation the author relied on, violated by a reachable sequence, so the algebra
+  of the target's own state is a class generator that does not lag a write-up.
+  Seven families are proposed from **observed behaviour**, never a field name:
+  `nonneg`, `monotone` (aggregates only), `invariance` (actor `A` never moves a
+  field that does not name `A`), `ordering`, `conservation`, `supply` (an
+  aggregate total that moves exactly with a ledger's sum -- proposed only when a
+  probe moved the two by the same amount, because a lone move is the thing the
+  relation *tests*) and `liveness` (an operation that was available stays
+  available; a graph property, so it is evaluated as a dead end over reverse
+  reachability, and only an **expanded** state can be one -- an unexpanded
+  frontier leaf made every leaf a false dead end, and a truncated search is not
+  evaluated at all). The probe is the **one-hop neighbourhood**, not the reset
+  state: probing only from reset proposed "never decreases" for a balance
+  designed to decrease and the pair filter reported an ordinary withdraw as a
+  class. Behaviour cannot be its own oracle (a defect masks the relation that
+  would catch it), so the reference is the guarded twin (`--pair`), the
+  **majority of implementations of the same interface** (`peers --kind`), or the
+  author's own NatSpec (`relations.intent`: a sentence with a modal or a family
+  keyword becomes a claim; one that maps to nothing is reported `UNMAPPED`, never
+  dropped).
+  `blackheart unnamed {--source PATH | --target NAME | --pair KIND}` is the
+  command all of it exists for: derive the model, generate the relations,
+  **resolve the oracle automatically** (a twin, another contract in the tree
+  implementing the same operations, or a registered model that does), and
+  classify every broken relation `DECLARED` (the author's prose required it),
+  `NAMED` (a declared invariant fails on the same state), `UNNAMED` (no model
+  expresses it and an independent implementation holds it), `UNVERIFIED` (no
+  oracle) or `BLIND` (no model, or no relation). A peer must implement the
+  target's interface (>= 0.6 of it and >= 3 shared operations -- dividing by the
+  smaller set let a two-function model score 1.00 against a ten-function vault)
+  and only speaks about relations over **fields it carries**; a field it lacks is
+  `MISSING`, never `HOLDS`. `--fail-on-gap` exits 2 on a truncated search, an
+  incomplete model, or a lead with no oracle; `--record DIR` writes the leads
+  `UNCONFIRMED`, with a content-derived id, as the manipulation leads are
+  recorded. Measured: 201 corpus pairs -> 10 validated relations, 1 beyond the
+  declared invariant set at depth 2; 76 kinds -> 49 divergent relations, 30 with
+  exactly one odd implementation; the ERC-4626 donation class
+  (`donation_assets` never decreases, witness `attacker:donate ->
+  victim:deposit -> victim:withdraw`) `UNNAMED` with the control as oracle; the
+  Unstoppable DoS class `VALIDATED` on the new `liveness-dos` /
+  `liveness-dos-guarded` pair (witness `victim:donate -> attacker:deposit`,
+  beyond the declared invariants, guarded twin clean); the ledger/total class
+  firing on `tests/fixtures/natspec_vault` with two NatSpec claims mapped. A
+  relation is a lead, never a finding. Acceptance bar: `tests/test_relations.py`;
   see `docs/RELATIONS.md`.
 - **Falsification-first belief gate** (`blackheart/belief/`, `blackheart belief`) — BLACKHEART
   does not believe what code says about itself until it has tried to break each claim.
