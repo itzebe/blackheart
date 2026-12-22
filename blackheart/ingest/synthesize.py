@@ -12061,6 +12061,13 @@ def synthesize(contract: ContractSurface, *,
     # The reset state's own values, so a delegation invariant compares against
     # the state the certifier starts from rather than an invented constant.
     seeded_preview, _unseeded_preview = _seed_declared_state(contract, scalars)
+    # A constructor literal (``add_liq_slippage_metapool = 950000``) is the value
+    # the reset state carries, so a config/delegation invariant must compare
+    # against it, not 0 -- ignoring it failed the invariant at reset on every
+    # owner-set constant, a false positive worse than a gap.
+    for _ctor_slot, _ctor_value in _constructor_state(contract).literals.items():
+        if _ctor_slot in scalars:
+            seeded_preview[_ctor_slot] = _ctor_value
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     # Only a slot some operation can write can break, and only a slot the
     # contract *delegates to* is a trust root: a plugin registry that anyone may

@@ -109,3 +109,31 @@ contract Initialised {
     assert "authorization:feeBps" in report.invariants
     assert [v for v in _certify(target).violations
             if v["invariant_id"] == "authorization:feeBps"] == []
+
+
+def test_a_constructor_set_config_constant_is_the_expected_value():
+    """A config slot the constructor sets to a non-zero constant must hold at reset.
+
+    ``slippage = 950000`` in the constructor is the deployed value, so
+    ``authorization:slippage`` must compare against 950000, not the declaration
+    default 0. Comparing against 0 made the invariant fail *before any operation*
+    -- a false positive on every owner-set constant (CurveAMO_V2's
+    ``add_liq_slippage_metapool`` was reported as an unprivileged write whose only
+    "witness" was an unrelated ERC20 transfer).
+    """
+    source = """
+pragma solidity ^0.8.19;
+contract Config {
+    uint256 public slippage;
+    address public owner;
+    constructor() { owner = msg.sender; slippage = 950000; }
+    modifier onlyOwner() { require(msg.sender == owner, "no"); _; }
+    function setSlippage(uint256 s) external onlyOwner { slippage = s; }
+}
+"""
+    target, report = _model("Config", source)
+    assert "authorization:slippage" in report.invariants
+    inv = next(i for i in target.invariants() if i.inv_id.endswith("authorization:slippage"))
+    assert inv.holds(target.reset())                       # 950000, not 0
+    assert [v for v in _certify(target).violations
+            if v["invariant_id"] == "authorization:slippage"] == []
