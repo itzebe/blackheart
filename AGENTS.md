@@ -497,9 +497,18 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   through a path (`ctx.accounts.delegate.key()`). Measured on Squads: V4
   **28 → 1** of 35 instructions (the survivor is the rent collector of a handler
   the multisig's config authority must sign — a centralization note, not an
-  unprivileged finding); V3 **8 → 5** of 34, the five being `/// CHECK:` accounts
-  passed through to the Squads MPL program, whose checks are not modelled — an
-  inter-program gap, named rather than cleared. Acceptance bar:
+  unprivileged finding); V3 **8 → 0** of 34. The V3 zeros are not a free pass:
+  a `/// CHECK:` account is *delegated* — cleared only when the caller hands it
+  to a CPI whose callee (a crate the caller's `Cargo.toml` names by path, under
+  the workspace root) binds the same account in its own `#[derive(Accounts)]`
+  struct, by signer/constraint/`init`/constant seed. The op records
+  `delegated=((field, "module.Struct.field"), ...)` and the coverage notes name
+  it, so the trust edge is evidence, not an assumption; no callee report, a
+  callee that does not bind it, or a dependency outside the workspace leaves the
+  lead standing. The CPI check reads the same way: a `Program<'info, T>` /
+  `Interface<'info, T>` target, a fixed instruction constructor, or a comparison
+  of the program account's key with a program id (`ms_ix.program_id !=
+  ix_program_info.key`, `.key` without a call) is a check. Acceptance bar:
   `tests/test_anchor_target.py`.
   The whole run is priced as one
   campaign (ordering and multiplicity priced, exact sequences collapsed), and a

@@ -19,8 +19,37 @@ from ..invariants.engine import InvariantSpec, OpSpec, PureState
 
 _BOUND = ("Signer", "has_one", "owner", "constraint")
 _CPI = re.compile(r"\binvoke(_signed)?\s*\(")
+# A program account is checked when it is compared with a program id. Squads V3
+# compares `ms_ix.program_id != ix_program_info.key` (`.key`, no call), so both
+# orders and both spellings count.
+_PROGRAMISH = r"[\w\.]*program[\w\.]*"
 _CPI_CHECK = re.compile(
-    r"\.key\(\)\s*[!=]=|program_id\s*\(\)\s*[!=]=|address\s*=|require_keys_eq!")
+    r"&?\s*" + _PROGRAMISH + r"\s*[!=]=\s*&?\s*[\w\.]+\.key\b"
+    r"|&?\s*[\w\.]+\.key\b\s*[!=]=\s*&?\s*" + _PROGRAMISH
+    + r"|address\s*=|require_keys_eq!")
+# `Program<'info, T>` / `Interface<'info, T>` deserializes only when the account
+# *is* `T::id()`, so a CPI through that field needs no comparison in the body.
+_PROGRAM_TYPE = re.compile(r"\b(?:Program|Interface)\s*<")
+_PROGRAM_LOCAL = re.compile(
+    r"let\s+(\w+)\s*(?::[^=]+)?=\s*(?:self|ctx\s*\.\s*accounts)\s*\.\s*(\w+)"
+    r"\s*\.\s*to_account_info\s*\(\s*\)")
+_CPI_CONTEXT = re.compile(
+    r"CpiContext\s*::\s*new\s*\(\s*(?:self\s*\.\s*)?(\w+)")
+# The program account of a raw `invoke(&ix, &[<program>, ...])` is the first
+# entry of the account-info array (Solana's ABI), so its key can be compared.
+_INVOKE_FIRST = re.compile(
+    r"invoke(?:_signed)?\s*\([^;]*?&\s*\[\s*(?:\w+\s*\.\s*)*(\w+)"
+    r"\s*\.\s*to_account_info")
+# A CPI hands accounts to a callee's `#[derive(Accounts)]` struct. The literal
+# names both sides (`transaction: self.transaction.to_account_info()`), so the
+# caller's field can be resolved to the callee's check.
+_CPI_LITERAL = re.compile(r"\b([A-Z]\w*)\s*\{([^{}]*to_account_info[^{}]*)\}", re.S)
+_CPI_PAIR = re.compile(
+    r"(\w+)\s*:\s*(?:\w+\s*\.\s*)*(\w+)\s*\.\s*to_account_info")
+# The program id is fixed by the constructor, not chosen by the caller.
+_FIXED_PROGRAM = re.compile(
+    r"invoke(?:_signed)?\s*\(\s*&\s*(?:system_instruction|spl_token|"
+    r"spl_token_2022|token_instruction|spl_associated_token_account)\s*::")
 # A guard binds an account to the signer only by equality: `require!(a != b)`
 # restricts nothing. `multisig.is_member(member.key())` is the membership form,
 # and it authorizes writes to the multisig's own accounts. A rendered guard wraps
@@ -72,6 +101,8 @@ class AnchorOp:
     name: str
     mut_fields: tuple[tuple[str, bool], ...]
     cpi_unchecked: bool = False
+    # caller field -> "module.Struct.field" whose check the CPI relies on
+    delegated: tuple[tuple[str, str], ...] = ()
 
 
 def _is_bound(field: Any) -> bool:
@@ -356,15 +387,90 @@ def _reachable(fn: Any, modules: Any) -> list[tuple[str, str, str]]:
     return out
 
 
-def _cpi_unchecked(fn: Any, modules: Any) -> bool:
+def _cpi_program_fields(text: str, accounts: Any) -> set[str]:
+    """The accounts struct fields that are the program of a CPI in this text."""
+    locals_ = dict(_PROGRAM_LOCAL.findall(text))
+    names = {field.name for field in accounts.fields}
+    found: set[str] = set()
+    for target in _CPI_CONTEXT.findall(text) + _INVOKE_FIRST.findall(text):
+        field = locals_.get(target, target)
+        if field in names:
+            found.add(field)
+    return found
+
+
+def _typed_program_cpi(text: str, accounts: Any) -> bool:
+    """A CPI whose program account is checked: a ``Program<'info, T>`` field
+    (Anchor enforces ``T::id()``), a fixed instruction constructor, or a key
+    comparison against the program account itself."""
+    if _FIXED_PROGRAM.search(text):
+        return True
+    targets = _cpi_program_fields(text, accounts)
+    for field in targets:
+        pattern = (r"\b" + re.escape(field) + r"\s*\.\s*key\(\)\s*[!=]="
+                   r"|[!=]=\s*[\w\.]*" + re.escape(field) + r"\s*\.\s*key\(\)")
+        if re.search(pattern, text):
+            return True
+    typed = {field.name for field in accounts.fields
+             if _PROGRAM_TYPE.search(getattr(field, "type", "") or "")}
+    return bool(targets & typed)
+
+
+def _callee_registry(reports: Any) -> dict[str, tuple[str, Any]]:
+    """``StructName -> (module name, accounts)`` for the callees in reach."""
+    out: dict[str, tuple[str, Any]] = {}
+    for report in reports or ():
+        for module in getattr(report, "modules", ()):
+            for accounts in getattr(module, "accounts", ()) or ():
+                out.setdefault(getattr(accounts, "name", ""),
+                               (module.name, accounts))
+    return out
+
+
+def _callee_binds(field: Any, accounts: Any) -> bool:
+    """The callee binds the account: a signer/constraint/has_one, an ``init``
+    (the program creates it, so it cannot be an existing victim's account), or
+    a PDA seeded only on constants."""
+    if _is_bound(field):
+        return True
+    if re.search(r"\binit\b", getattr(field, "attrs", "") or ""):
+        return True
+    return field.name in _singleton_pdas(accounts)
+
+
+def _delegated(text: str, accounts: Any,
+               callees: dict[str, tuple[str, Any]]) -> dict[str, str]:
+    """Caller fields whose account is handed to a callee that binds it."""
+    own = {field.name for field in accounts.fields}
+    out: dict[str, str] = {}
+    for struct_name, body in _CPI_LITERAL.findall(text):
+        callee = callees.get(struct_name)
+        if callee is None:
+            continue
+        module_name, callee_accounts = callee
+        for callee_field, caller_field in _CPI_PAIR.findall(body):
+            if caller_field not in own:
+                continue
+            field = next((f for f in callee_accounts.fields
+                          if f.name == callee_field), None)
+            if field is not None and _callee_binds(field, callee_accounts):
+                out[caller_field] = f"{module_name}.{struct_name}.{callee_field}"
+    return out
+
+
+def _cpi_unchecked(fn: Any, modules: Any, accounts: Any = None) -> bool:
     """True when the instruction reaches an ``invoke`` with no program-id check
     anywhere in the call graph it can reach across every module. A qualified
     call (``helpers::check``) is resolved by its path; an ambiguous bare name is
     unchecked, never assumed checked."""
     if not _CPI.search(getattr(fn, "body", "")):
         return False
-    return not any(_CPI_CHECK.search(text)
-                   for _name, text, _impl in _reachable(fn, modules))
+    joined = "\n".join(text for _name, text, _impl in _reachable(fn, modules))
+    if _CPI_CHECK.search(joined):
+        return False
+    if accounts is not None and _typed_program_cpi(joined, accounts):
+        return False
+    return True
 
 
 class SolanaTarget(PureState):
@@ -414,12 +520,22 @@ class SolanaTarget(PureState):
                 "reachable": True, "status": "UNMODELLED", "reason": reason,
                 "modelled_statements": 0,
             })
+        delegated = [(name, field, where)
+                     for name, op in self._ops.items()
+                     for field, where in op.delegated]
+        notes = [f"anchor target: {len(self._declared)} of "
+                 f"{len(self._declared) + len(self._skipped)} declared "
+                 f"operation(s) modelled"]
+        if delegated:
+            name, field, where = delegated[0]
+            notes.append(
+                f"{len(delegated)} account(s) trusted through a callee CPI "
+                f"(first: {name} {field} -> {where}); the callee's own struct "
+                f"binds it")
         return {
             "contracts": [contract],
             "functions": functions,
-            "notes": (f"anchor target: {len(self._declared)} of "
-                      f"{len(self._declared) + len(self._skipped)} declared "
-                      f"operation(s) modelled",),
+            "notes": tuple(notes),
             "available": True,
         }
 
@@ -497,15 +613,20 @@ def _accounts_registry(modules: list[Any]) -> dict[str, Any]:
     return registry
 
 
-def build_solana_target(report: Any) -> Optional[SolanaTarget]:
+def build_solana_target(report: Any,
+                        callees: Any = ()) -> Optional[SolanaTarget]:
     """Build a :class:`SolanaTarget` from an Anchor ``RustSurfaceReport``.
 
     Every instruction the tree declares is accounted for. ``Self`` resolves to
     the enclosing ``impl`` type, a struct declared in another module resolves
     through the tree-wide registry, and an instruction whose struct cannot be
-    resolved is carried as a named gap rather than silently dropped.
+    resolved is carried as a named gap rather than silently dropped. ``callees``
+    are the reports of the programs this one can CPI into, used only to resolve
+    a delegation: an account the caller does not bind is trusted only when the
+    callee's own struct binds it, and the evidence travels with the op.
     """
     modules = list(getattr(report, "modules", ()))
+    callee_registry = _callee_registry(callees)
     registry = _accounts_registry(modules)
     candidates: list[tuple[bool, str, str, Any, Any]] = []
     skipped: list[tuple[str, str]] = []
@@ -561,15 +682,18 @@ def build_solana_target(report: Any) -> Optional[SolanaTarget]:
         for field, owners in pinned.items():
             parents.setdefault(field, set()).update(owners)
         bound = _with_seed_authority(bound, parents)
+        delegated = _delegated(text, accounts, callee_registry)
+        bound |= set(delegated)
         mut_fields = tuple(
             (field.name, field.name in bound)
             for field in accounts.fields
             if "mut" in getattr(field, "attrs", "")
         )
-        cpi = _cpi_unchecked(fn, modules)
+        cpi = _cpi_unchecked(fn, modules, accounts)
         if mut_fields or cpi:
             ops.append(AnchorOp(f"{module_name}.{fn_name}", mut_fields,
-                                cpi_unchecked=cpi))
+                                cpi_unchecked=cpi,
+                                delegated=tuple(sorted(delegated.items()))))
     if not ops:
         return None
     return SolanaTarget(tuple(ops), declared=tuple(declared),

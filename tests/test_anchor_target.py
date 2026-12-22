@@ -842,3 +842,85 @@ impl CreateProxy<'_> {
     target = _target(tmp_path, _program("CreateProxy", INLINE_PDA_ACCOUNTS, check))
     assert target is not None
     assert certify(target, CertifyConfig(max_depth=2)).violations
+
+
+# --------------------------------------------------------------------------- #
+# Inter-program trust: the caller does not bind the account, the callee does.
+# --------------------------------------------------------------------------- #
+
+DELEGATING_HEAD = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod proxy {
+    use super::*;
+    pub fn run(ctx: Context<Forward>) -> Result<()> {
+        let accounts = Forwarded {
+            record: ctx.accounts.record.to_account_info(),
+            authority: ctx.accounts.authority.to_account_info(),
+        };
+        let context = CpiContext::new(ctx.accounts.callee.to_account_info(), accounts);
+        callee::cpi::write(context, 1)?;
+        Ok(())
+    }
+}
+#[derive(Accounts)]
+pub struct Forward {
+    /// CHECK: the callee checks this record
+    #[account(mut)]
+    pub record: AccountInfo<'info>,
+    pub authority: Signer<'info>,
+    pub callee: Program<'info, Callee>,
+}
+"""
+
+CALLEE_BOUND = """
+use anchor_lang::prelude::*;
+#[derive(Accounts)]
+pub struct Forwarded<'info> {
+    #[account(mut, has_one = authority)]
+    pub record: Account<'info, Record>,
+    pub authority: Signer<'info>,
+}
+"""
+
+CALLEE_UNBOUND = """
+use anchor_lang::prelude::*;
+#[derive(Accounts)]
+pub struct Forwarded<'info> {
+    #[account(mut)]
+    pub record: AccountInfo<'info>,
+    pub authority: Signer<'info>,
+}
+"""
+
+
+def _target_with_callee(tmp_path, caller, callee):
+    caller_dir = tmp_path / "caller"
+    callee_dir = tmp_path / "callee"
+    for directory, source in ((caller_dir, caller), (callee_dir, callee)):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "lib.rs").write_text(source, encoding="utf-8")
+    return build_solana_target(ingest_rust(caller_dir),
+                               callees=[ingest_rust(callee_dir)])
+
+
+def test_a_callee_that_binds_the_account_closes_the_gap(tmp_path):
+    target = _target_with_callee(tmp_path, DELEGATING_HEAD, CALLEE_BOUND)
+    assert target is not None
+    assert not certify(target, CertifyConfig(max_depth=2)).violations
+    op = target._ops["lib.run"]
+    assert ("record", "lib.Forwarded.record") in op.delegated
+
+
+def test_a_callee_that_does_not_bind_it_leaves_the_lead(tmp_path):
+    target = _target_with_callee(tmp_path, DELEGATING_HEAD, CALLEE_UNBOUND)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert any(v["invariant_id"] == "authorization" for v in cert.violations)
+
+
+def test_without_the_callee_report_the_lead_stands(tmp_path):
+    target = _target(tmp_path, DELEGATING_HEAD)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert any(v["invariant_id"] == "authorization" for v in cert.violations)
