@@ -151,3 +151,82 @@ def test_an_interface_declaration_does_not_shadow_an_implemented_base():
         derived, registry={s.name: s for s in (interface, base, derived)})
 
     assert "ping" in report.modelled_ops, report.unmodelled_ops
+
+
+_REMAPPED = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {Ownable} from "@dep/Ownable.sol";
+
+contract Sealed is Ownable {
+  uint256 public fee;
+
+  function setFee(uint256 f) external onlyOwner {
+    fee = f;
+  }
+}
+"""
+
+_REMAPPED_BASE = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+contract Ownable {
+  address public owner;
+
+  modifier onlyOwner() {
+    require(msg.sender == owner, "not owner");
+    _;
+  }
+}
+"""
+
+
+def _remapped_tree(root: Path) -> Path:
+    # A base under lib/ named through a *remapping*, not a relative path: the
+    # hygiene loader skips lib/, so only the target's own import closure finds it.
+    (root / "src").mkdir(parents=True)
+    (root / "lib" / "dep" / "src").mkdir(parents=True)
+    (root / "remappings.txt").write_text("@dep/=lib/dep/src/\n")
+    (root / "src" / "Sealed.sol").write_text(_REMAPPED)
+    (root / "lib" / "dep" / "src" / "Ownable.sol").write_text(_REMAPPED_BASE)
+    return root
+
+
+def test_a_remapped_vendored_base_resolves_in_the_single_contract_model(tmp_path):
+    """The single-contract pipeline must read the target's own import closure.
+
+    A base imported through a remapping (``@openzeppelin/...`` -> ``lib/...``) is
+    not under the screened tree, so without resolving the closure its modifier
+    body is unreadable and every ``onlyOwner`` operation is a gap. The fix merges
+    the target's closure so the inherited guard resolves -- while the dependency
+    stays a declaration source, never a target.
+    """
+    from blackheart.control import load_source_tree
+    from blackheart.ingest.model_gap import _scan_registry
+    from blackheart.ingest.synthesize import resolve_imports, synthesize
+    from blackheart.pipeline import _contract_registry, _import_closure_registry
+
+    root = _remapped_tree(tmp_path)
+    files = load_source_tree(str(root), suffixes=(".sol",))
+    contracts = list(_scan_registry(files).values())
+    contract = next(c for c in contracts if c.name == "Sealed")
+    assert contract.path == "src/Sealed.sol"
+
+    registry = _contract_registry(contracts)
+    registry.update(resolve_imports(contract, contracts))
+    # Without the closure the base is unreadable: onlyOwner is a named gap.
+    bare, _ = synthesize(contract, registry=dict(registry))
+    assert not bare._op_models["setFee"].modelled
+
+    closure = _import_closure_registry(str(root), contract)
+    assert "Ownable" in closure
+    for name, surface in closure.items():
+        registry.setdefault(name, surface)
+    target, _ = synthesize(contract, registry=registry)
+    op = target._op_models["setFee"]
+    assert op.modelled, op.unmodelled
+    assert op.guards, "the inherited onlyOwner guard must be read"
+    # A declaration source, not a composed target: one contract, with the base's
+    # state merged in (``owner``) rather than Ownable standing as its own target.
+    assert target.name == "ingest:Sealed"
+    assert "owner" in target.contract.state_vars

@@ -2092,6 +2092,33 @@ def _contract_registry(contracts) -> dict[str, Any]:
     return tree_registry(contracts)
 
 
+def _import_closure_registry(source_path: str, contract, project_root: str = "") -> dict[str, Any]:
+    """The target's own import closure: inherited bases under ``lib/``/``node_modules``.
+
+    A base a contract inherits may live in a vendored dependency the hygiene loader
+    skips (OpenZeppelin ``Ownable2Step`` under ``lib/``), so its modifier body
+    (``onlyOwner``) and state are unreadable and every guarded operation stays a gap.
+    Resolve only the target's own import closure -- never the whole tree, and never
+    composed as a target -- so an inherited guard resolves. A dependency not on disk
+    stays a named gap. In-tree surfaces win: the caller merges with ``setdefault``.
+    """
+    from .ingest.import_resolve import resolve_dependencies
+
+    root = _project_root(source_path, project_root)
+    path = Path(contract.path)
+    abs_path = path if path.is_absolute() else (Path(source_path).expanduser() / path)
+    try:
+        rel = str(abs_path.resolve().relative_to(root))
+    except (ValueError, OSError):
+        rel = contract.path
+    try:
+        closure, _gaps = resolve_dependencies(root, [rel])
+    except Exception:
+        return {}
+    return closure
+
+
+
 def _pick_contract(contracts, name: str = ""):
     if name:
         named = [c for c in contracts if c.name == name]
@@ -3533,6 +3560,12 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     # A vendored tree declares one name many times; the import graph says which
     # copy the target inherits, so it overrides the scan-order choice.
     registry.update(resolve_imports(contract, contracts))
+    # A base the target inherits may live in a vendored dependency under lib/: merge the
+    # target's own import closure so an inherited modifier (onlyOwner) and its state
+    # resolve, without composing the dependency as a target. In-tree surfaces win.
+    for _dep_name, _dep_surface in _import_closure_registry(
+            config.source_path, contract, config.project_root).items():
+        registry.setdefault(_dep_name, _dep_surface)
     identity = _source_identity(files, contract, config.source_path)
     result.target = identity.name
     result.identity = identity.to_dict()
