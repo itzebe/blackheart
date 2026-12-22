@@ -676,7 +676,7 @@ def extract_known_issues(
         # register; once it lists bullets, a paragraph is commentary. Keeping the
         # stronger shape is what stops "Spend authority granted outside the
         # proposal process" from being excluded as if it were a known issue.
-        kinds = ("entry", "bullet", "para")
+        kinds: tuple[str, ...] = ("entry", "bullet", "para")
         if section_name == "audit":
             # An audit's findings are a register. Prose under the same heading
             # ("we recommend remediation", "rating criteria in Appendix A")
@@ -693,15 +693,19 @@ def extract_known_issues(
 
     lines = text.splitlines()
 
-    def is_audit_entry_heading(index: int) -> bool:
-        """A numbered heading that opens a finding: it is followed by the
-        severity line an audit prints under every title. An exploit scenario is
-        numbered the same way, but its steps are followed by another step."""
-        if _AUDIT_ENTRY_HEADING.match(lines[index].strip()) is None:
-            return False
+    def audit_entry_title(index: int) -> str:
+        """The title of the numbered finding heading at ``index``, else ``""``.
+
+        A finding heading is followed by the severity line an audit prints under
+        every title. An exploit scenario is numbered the same way, but its steps
+        are followed by another step.
+        """
+        match = _AUDIT_ENTRY_HEADING.match(lines[index].strip())
+        if match is None:
+            return ""
         following = next((line.strip() for line in lines[index + 1:index + 4]
                           if line.strip()), "")
-        return following.lower().startswith("severity")
+        return match.group("title").strip() if following.lower().startswith("severity") else ""
 
     for index, raw in enumerate(lines):
         heading = _HEADING.match(raw)
@@ -760,11 +764,11 @@ def extract_known_issues(
             continue
 
         if section_name == "audit":
-            if is_audit_entry_heading(index):
+            title = audit_entry_title(index)
+            if title:
                 flush_entry()
                 entry_open = True
-                entry_parts.append(
-                    _AUDIT_ENTRY_HEADING.match(stripped).group("title").strip())
+                entry_parts.append(title)
                 continue
             id_label = _FINDING_ID_LABEL.search(stripped)
             if id_label is not None and entry_open:
