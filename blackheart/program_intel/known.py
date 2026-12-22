@@ -163,6 +163,54 @@ _ENTRY_METADATA = frozenset({
 })
 
 
+#: An audit publishes its findings under a plain-text heading ("4 Findings",
+#: "03 | Vulnerabilities", "Detailed Findings"); the PDF->text reduction leaves
+#: it without markdown markers, so the markdown heading matcher never saw it and
+#: every audit corpus came back empty. Only an *audit* document is read this
+#: way: in a policy, "Findings" is not a register of known issues.
+_AUDIT_HEADING = re.compile(
+    r"^\s*(?:\d{1,2}\s*[|.]?\s+|\d{1,2}\s*\|\s*)?"
+    r"(?P<title>(?:(?:detailed|general|main|security|audit)\s+)?"
+    r"(?:(?:findings|vulnerabilities)(?:\s+summary)?"
+    r"|issues\s+(?:discovered|found)))\s*$",
+    re.I,
+)
+#: A heading that names a taxonomy, an appendix or a process is not a list of
+#: issues: "A. Vulnerability Categories" describes classes, "Fix Review Results"
+#: reports on fixes, and "Scope" bounds the engagement.
+_AUDIT_HEADING_REJECT = (
+    "categor", "appendix", "methodolog", "taxonomy", "rating", "classification",
+    "criteria", "fix review", "recommendation", "timeline", "scope", "about",
+)
+#: The cell labels a register prints after an entry's title.
+_TITLE_END_LABEL = re.compile(
+    r"\b(?:Severity|Impact|Affected Component|Status|Description)\b")
+#: A lettered heading ends an audit's findings list ("A. Vulnerability
+#: Categories", "C | About the auditors"). A *numbered* line does not: an audit
+#: numbers its exploit-scenario steps the same way it numbers a finding, and
+#: closing on those truncated the register after the first finding that had a
+#: scenario.
+_AUDIT_SECTION_HEADING = re.compile(r"^\s*[A-Z]\.\s+\S")
+#: A numbered heading inside an audit's findings section starts one entry
+#: ("4. Functions invariant and invalidate_prior_transactions called in wrong
+#: order"). Trail of Bits numbers its findings and prints the id in the body.
+_AUDIT_ENTRY_HEADING = re.compile(r"^\s*\d{1,2}\.\s+(?P<title>[A-Z][^\n]{4,140})$")
+#: A PDF code listing labels its ranges ("L21C5-L37C6"); that is a source
+#: range, not a finding id, and taking it made a code excerpt a known issue.
+_CODE_RANGE_ID = re.compile(r"^L\d+C\d+-L\d+C\d+$")
+#: The finding id printed inside an entry ("Finding ID: TOB-SQUADS-4").
+_FINDING_ID_LABEL = re.compile(
+    r"^\s*finding\s*id\s*[:#]?\s*(?P<id>" + _ENTRY_ID + r")\s*$", re.I
+)
+
+
+def _opens_audit_findings(title: str) -> bool:
+    """Whether a plain-text heading opens an audit's list of findings."""
+    if not _AUDIT_HEADING.match(title):
+        return False
+    return not any(word in title for word in _AUDIT_HEADING_REJECT)
+
+
 def _opens_known_section(title: str) -> bool:
     """Whether a heading opens a list of documented issues.
 
@@ -540,6 +588,7 @@ def extract_known_issues(
     # to be a register can drop the lines that are not entries.
     pending: list[tuple[str, str]] = []
     entry_ref = ""
+    entry_open = False
     entry_parts: list[str] = []
 
     def add(raw: str, section: str) -> None:
@@ -561,22 +610,62 @@ def extract_known_issues(
         issues.append(issue)
 
     def flush_entry() -> None:
-        nonlocal entry_ref, entry_parts
-        if entry_ref:
+        nonlocal entry_ref, entry_open, entry_parts
+        if entry_open:
             body = " ".join(part for part in entry_parts if part).strip()
             # A register's cells are inline elements, so the reduction glues the
             # title to its description and the description to the status cells
             # ("membersA spending", "limits.Not a defect"). The first boundary is
             # the title/explanation split; every boundary is restored so the
             # tokens are words and not "membersa" or "limits.not".
+            # An entry printed over several lines puts its title on the first
+            # one and its explanation under it; the title is the identity.
+            first = entry_parts[0].strip() if entry_parts else ""
+            if len(entry_parts) > 1 and len(tokens(first)) >= 2:
+                headline = re.sub(r"\s*[\u2013\u2014]\s*", " ", first).strip()
+                rest = " ".join(entry_parts[1:])
+                text = (f"{entry_ref}: {headline}" if entry_ref else headline).strip()
+                if rest.strip():
+                    text += f"{_HEADLINE_SEP}{rest.strip()}"
+                if text:
+                    pending.append((text, "entry"))
+                entry_ref, entry_open, entry_parts = "", False, []
+                return
             boundary = _CELL_BOUNDARY.search(body)
-            headline = body[: boundary.start()] if boundary else body
-            rest = _CELL_BOUNDARY.sub(" ", body[boundary.start():]) if boundary else ""
-            text = f"{entry_ref}: {headline}".strip() if headline else entry_ref
+            rest_start = boundary.start() if boundary else len(body)
+            # A register row prints its cells in order ("<title> Severity Impact
+            # Affected Component Status <severity> ..."), and the title ends at
+            # the first cell label even when no case change marks it.
+            label = _TITLE_END_LABEL.search(body)
+            if label is not None and label.start() < rest_start:
+                rest_start = label.start()
+            headline = body[:rest_start]
+            if boundary is not None and len(tokens(headline)) < 2:
+                # A title glued to its own first word ("TransactionMessage Not
+                # Validated") split into a one-word title, an identity no
+                # candidate can be held to. Take the word the title was glued to.
+                following = body[boundary.start():].split()
+                consumed = 0
+                for word in following[:3]:
+                    headline = f"{headline} {word}"
+                    consumed += 1
+                    if len(tokens(headline)) >= 2:
+                        break
+                rest_start = boundary.start() + len(" ".join(following[:consumed]))
+            # The reduction renders a title's own word break as a dash
+            # ("Transaction — Message Not Validated"), which is the same string
+            # that separates the headline from the explanation. Left in place it
+            # cut the title at its first dash and the issue was identified by a
+            # single generic word, so every candidate mentioning "transaction"
+            # was excluded as a restatement of it.
+            headline = re.sub(r"\s*[\u2013\u2014]\s*", " ", headline).strip()
+            rest = _CELL_BOUNDARY.sub(" ", body[rest_start:])
+            text = (f"{entry_ref}: {headline}" if entry_ref else headline).strip()
             if rest.strip():
                 text += f"{_HEADLINE_SEP}{rest.strip()}"
-            pending.append((text, "entry"))
-        entry_ref, entry_parts = "", []
+            if text:
+                pending.append((text, "entry"))
+        entry_ref, entry_open, entry_parts = "", False, []
 
     def flush_section() -> None:
         nonlocal pending
@@ -587,7 +676,14 @@ def extract_known_issues(
         # register; once it lists bullets, a paragraph is commentary. Keeping the
         # stronger shape is what stops "Spend authority granted outside the
         # proposal process" from being excluded as if it were a known issue.
-        for kind in ("entry", "bullet", "para"):
+        kinds: tuple[str, ...] = ("entry", "bullet", "para")
+        if section_name == "audit":
+            # An audit's findings are a register. Prose under the same heading
+            # ("we recommend remediation", "rating criteria in Appendix A")
+            # describes the report, and taking it as an issue would exclude a
+            # candidate that merely shares its words.
+            kinds = ("entry",)
+        for kind in kinds:
             if any(line_kind == kind for _, line_kind in pending):
                 for line, line_kind in pending:
                     if line_kind == kind:
@@ -595,7 +691,23 @@ def extract_known_issues(
                 break
         pending = []
 
-    for raw in text.splitlines():
+    lines = text.splitlines()
+
+    def audit_entry_title(index: int) -> str:
+        """The title of the numbered finding heading at ``index``, else ``""``.
+
+        A finding heading is followed by the severity line an audit prints under
+        every title. An exploit scenario is numbered the same way, but its steps
+        are followed by another step.
+        """
+        match = _AUDIT_ENTRY_HEADING.match(lines[index].strip())
+        if match is None:
+            return ""
+        following = next((line.strip() for line in lines[index + 1:index + 4]
+                          if line.strip()), "")
+        return match.group("title").strip() if following.lower().startswith("severity") else ""
+
+    for index, raw in enumerate(lines):
         heading = _HEADING.match(raw)
         if heading:
             level = len(heading.group(1))
@@ -628,6 +740,14 @@ def extract_known_issues(
         # ("...de-duplicated first.") is not a heading, and treating it as one
         # opened a section in the middle of a table.
         bullet_match = _BULLET.match(raw)
+        if kind == "audit" and not bullet_match and _opens_audit_findings(stripped):
+            flush_entry()
+            flush_section()
+            section_open = True
+            section_name = "audit"
+            # A plain line carries no level: any structured heading ends it.
+            section_level = 6
+            continue
         plain = stripped.rstrip(":").strip().lower()
         if (not bullet_match and stripped.endswith(":")
                 and len(plain.split()) <= 6
@@ -643,6 +763,18 @@ def extract_known_issues(
         if not section_open:
             continue
 
+        if section_name == "audit":
+            title = audit_entry_title(index)
+            if title:
+                flush_entry()
+                entry_open = True
+                entry_parts.append(title)
+                continue
+            id_label = _FINDING_ID_LABEL.search(stripped)
+            if id_label is not None and entry_open:
+                entry_ref = id_label.group("id")
+                continue
+
         # A lead-in introduces the list that follows ("... are risks to
         # understand and manage:"), and a cross-reference points at another page
         # ("See known risks ->"). Neither is an issue, and both were being
@@ -656,7 +788,17 @@ def extract_known_issues(
             continue
         body = bullet_match.group(1) if bullet_match else stripped
         # Sub-headings inside the section ("Out of scope:") close it again.
-        if not bullet_match and len(body.split()) <= 4 and body.endswith(":"):
+        # An audit prints the same shape *inside* a finding ("Description:",
+        # "Recommendation:"), so there it is part of the entry, not a boundary.
+        if section_name == "audit" and _AUDIT_SECTION_HEADING.match(stripped):
+            # "A. Vulnerability Categories" ends the register; the findings are
+            # the entries above it.
+            flush_entry()
+            flush_section()
+            section_open = False
+            continue
+        if (section_name != "audit" and not bullet_match
+                and len(body.split()) <= 4 and body.endswith(":")):
             flush_entry()
             flush_section()
             section_open = False
@@ -667,13 +809,17 @@ def extract_known_issues(
             tail = None if head else _ENTRY_TAIL.match(chunk)
             match = head or tail
             if match is not None:
+                ref = match.group(1) if head else match.group("id")
+                if _CODE_RANGE_ID.match(ref):
+                    continue
                 flush_entry()
-                entry_ref = match.group(1) if head else match.group("id")
+                entry_open = True
+                entry_ref = ref
                 rest = chunk[match.end():].strip() if head else ""
                 if rest:
                     entry_parts.append(rest)
                 continue
-            if entry_ref:
+            if entry_open:
                 if chunk.lower().strip(" .:") in _ENTRY_METADATA:
                     continue
                 entry_parts.append(chunk)
@@ -869,7 +1015,9 @@ class KnownIssueCorpus:
     def _score(self, issue: KnownIssue, hay: tuple[str, ...], category: str,
                asset: str) -> float:
         needle = issue.match_tokens
-        if not needle:
+        # One shared word is not a restatement: a title that reduced to a single
+        # generic word ("transaction") matched every candidate that mentioned it.
+        if len(needle) < 2:
             return 0.0
         nset, hset = set(needle), set(hay)
         if not (nset & hset):

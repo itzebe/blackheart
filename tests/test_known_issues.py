@@ -589,3 +589,124 @@ def test_cli_gate_without_corpus_fails_closed(tmp_path, capsys):
 
 def test_thresholds_are_ordered():
     assert known_mod.POSSIBLY_THRESHOLD < known_mod.KNOWN_THRESHOLD
+
+
+# --------------------------------------------------------------------------- #
+# An audit's findings are a register, and its heading is plain text
+# --------------------------------------------------------------------------- #
+
+#: The three shapes the four Squads v4 auditors print, reduced the way a PDF
+#: reduction leaves them: no markdown markers, titles glued to their cells, and
+#: the id either leading the row or printed inside the body.
+NEODYME_AUDIT = """Security Audit - Acme Multisig v4
+
+4 Findings
+
+ND-SQD1-M1 - Remove Any Spending Limit
+Severity Impact Affected Component Status
+Medium Anyone can remove spending limits from all squads and obtain the rent.
+Config Transaction Execute Resolved
+
+ND-SQD1-I3 - TransactionMessage Not Validated
+Severity Impact Affected Component Status
+Info Unexecutable Proposals Transaction Validation Resolved
+Users are able to create Vault Tx or Batch Tx that contain bogus messages.
+"""
+
+CERTORA_AUDIT = """Security Audit - Acme
+
+Main Issues Discovered
+
+SQ-001 - Unintended Signer delegation in execute_message
+In the typical Solana access control model the privileges of each account are
+abstracted to Signer and Writable privileges.
+
+SQ-002 - Lack of account validation past function boundaries in realloc_if_needed
+The function realloc_if_needed is responsible for reallocating the account.
+"""
+
+TOB_AUDIT = """Squads Security Assessment
+
+Detailed Findings
+
+1. Reliance on vulnerable dependencies
+Severity: Undetermined Difficulty: Undetermined
+Type: Patching Finding ID: TOB-SQUADS-1
+Target:Cargo.lock
+
+2. Attacker can front-run multisig creation transaction
+Severity: High Difficulty: High
+Type: Access Controls Finding ID: TOB-SQUADS-7
+
+Exploit Scenario
+1. Alice, a user of Acme, tries to create a multisig.
+2. Eve creates the multisig first.
+3. Alice's transaction fails.
+
+A. Vulnerability Categories
+SC001 Data Validation
+SC002 Auditing and Logging
+"""
+
+
+def test_an_audit_register_is_read_from_its_plain_text_heading():
+    issues = extract_known_issues(NEODYME_AUDIT, kind="audit")
+    ids = [issue.text.split(":")[0] for issue in issues]
+    assert ids == ["ND-SQD1-M1", "ND-SQD1-I3"]
+    assert "Remove Any Spending Limit" in issues[0].text
+
+
+def test_a_glued_title_keeps_more_than_one_word():
+    """``TransactionMessage Not Validated`` must not reduce to ``Transaction``.
+
+    A one-word identity made every candidate that mentioned "transaction" a
+    restatement of this issue.
+    """
+    issues = extract_known_issues(NEODYME_AUDIT, kind="audit")
+    needle = issues[1].match_tokens
+    assert len(needle) >= 2
+    assert "transactionmessage" in needle
+    assert "validated" in needle
+
+
+def test_a_certora_register_is_read():
+    issues = extract_known_issues(CERTORA_AUDIT, kind="audit")
+    assert [issue.text.split(":")[0] for issue in issues] == ["SQ-001", "SQ-002"]
+
+
+def test_a_numbered_finding_is_read_and_an_exploit_scenario_is_not():
+    issues = extract_known_issues(TOB_AUDIT, kind="audit")
+    titles = [issue.text.split(" \u2014 ")[0] for issue in issues]
+    assert any("front-run" in title for title in titles)
+    # A numbered exploit step is not a finding: its next line is another step,
+    # not the severity line every finding prints under its title.
+    assert not any("Alice, a user" in title for title in titles)
+
+
+def test_a_taxonomy_heading_does_not_open_a_corpus():
+    issues = extract_known_issues(TOB_AUDIT, kind="audit")
+    assert not any("SC001" in issue.text for issue in issues)
+
+
+def test_a_policy_findings_heading_is_not_a_known_issue_register():
+    """Only an audit is read this way; in a policy, "Findings" is not a register."""
+    text = "# Policy\n\n## Findings\n\n- A reflected XSS in the search box.\n"
+    assert extract_known_issues(text, kind="policy") == []
+
+
+def test_a_code_range_marker_is_not_a_finding_id():
+    text = "4 Findings\n\nL21C5-L37C6 Relevant Code\nimpl Config {\n"
+    assert extract_known_issues(text, kind="audit") == []
+
+
+def test_a_single_word_title_never_reads_as_known():
+    """A one-word identity is not evidence of a duplicate.
+
+    It used to score 1.00 against any candidate containing that word, which is
+    the one direction that must never happen: a novel finding suppressed.
+    """
+    corpus = KnownIssueCorpus(program="acme")
+    corpus.add_text("4 Findings\n\nSQ-001 - Transaction\nSeverity: Info\n",
+                    kind="audit")
+    assert corpus.issues
+    assert corpus.match("A transaction is replayed across two chains").verdict != Verdict.KNOWN
