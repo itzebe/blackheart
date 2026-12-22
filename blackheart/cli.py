@@ -12012,6 +12012,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         mutation_classes=tuple(getattr(args, "mutation_class", []) or ()),
         dataflow=getattr(args, "dataflow", False),
         manipulation=getattr(args, "manipulation", False),
+        flash=getattr(args, "flash", False),
         financial=getattr(args, "financial", False),
         constructor_args=constructor_args,
         proxy=getattr(args, "proxy", False),
@@ -13281,6 +13282,37 @@ def _corpus_readable(path: str) -> bool:
         print(f"CORPUS_UNREADABLE: {file}: {exc}", file=sys.stderr)
         return False
     return True
+
+
+def cmd_flash(args: argparse.Namespace) -> int:
+    """Fund the actor and see what the actor's own bundle can take."""
+    from .value.flash import PROFITABLE, INCOMPLETE, UNMODELLED, flash_bundles, render
+    from .invariants.registry import make_target
+
+    target = None
+    if args.target:
+        try:
+            target = make_target(args.target)
+        except KeyError as exc:
+            print(str(exc))
+            return 2
+    elif args.source:
+        from .ingest.source_model import derive_model_target
+        try:
+            target = derive_model_target(args.source, contract=args.contract).target
+        except Exception as exc:
+            print(f"no model could be derived: {exc}")
+            return 2
+    else:
+        print("flash needs --target NAME or --source PATH")
+        return 2
+    report = flash_bundles(target, actor=args.actor, depth=args.depth,
+                           fee_bps=args.fee_bps, budget=args.budget)
+    print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+          if args.json else render(report))
+    if report.status in (UNMODELLED, INCOMPLETE):
+        return 2
+    return 0 if report.status == PROFITABLE else 1
 
 
 def cmd_unnamed(args: argparse.Namespace) -> int:
@@ -15791,6 +15823,25 @@ def build_parser() -> argparse.ArgumentParser:
     unnamed.add_argument("--json", action="store_true", help="render the report as JSON")
     unnamed.set_defaults(func=cmd_unnamed)
 
+    flash = sub.add_parser(
+        "flash",
+        help="search the actor's own atomic bundles with unlimited temporary "
+             "capital, repaid before profit is counted",
+    )
+    flash.add_argument("--target", default="", help="a registered model name")
+    flash.add_argument("--source", default="",
+                       help="a local source tree (one model per tree)")
+    flash.add_argument("--contract", default="", help="with --source: one root")
+    flash.add_argument("--actor", default="", help="the unprivileged actor")
+    flash.add_argument("--depth", type=int, default=4,
+                       help="bundle length bound (default: 4)")
+    flash.add_argument("--fee-bps", type=int, default=0,
+                       help="flash fee in basis points (default: 0)")
+    flash.add_argument("--budget", type=int, default=200000,
+                       help="bundle budget (default: 200000)")
+    flash.add_argument("--json", action="store_true", help="render as JSON")
+    flash.set_defaults(func=cmd_flash)
+
     inc = sub.add_parser(
         "incidents",
         help="historical exploit catalogue: what was exploited and the model that replays it",
@@ -18186,6 +18237,10 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--manipulation", action="store_true",
                     help="with --source, add manipulation-ideation leads "
                          "(how the protocol can be made to release value)")
+    pl.add_argument("--flash", action="store_true",
+                    help="with --source, fund the actor with unlimited temporary "
+                         "capital repaid in the same bundle and search its own "
+                         "atomic bundles (the capital-gated class)")
     pl.add_argument("--financial", action="store_true",
                     help="with --source, add financial-model leads (an asset valued "
                          "two ways, a mechanism that moves the price it settles at) "

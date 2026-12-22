@@ -78,7 +78,8 @@ CATEGORY_KIND: dict[str, str] = {
 #: mapping is never replaced, so no existing claim is weakened.
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "denial-of-service": ("liveness-dos",),
-    "oracle-manipulation": ("stake-rate-gap", "sequencer-stale-price",
+    "oracle-manipulation-extra": (),
+    "oracle-manipulation": ("flash-atomic", "stake-rate-gap", "sequencer-stale-price",
                             "tick-range-manipulation", "mechanism-feedback",
                             "ai-oracle"),
     "accounting-manipulation": ("stake-rate-gap", "liability-drain", "burn",

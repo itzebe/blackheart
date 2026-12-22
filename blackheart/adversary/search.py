@@ -261,6 +261,10 @@ class ProfileSearch:
     conditioning: SearchConditioning
     certificate: CoverageCertificate
     witnesses: list[Witness] = field(default_factory=list)
+    #: The capital-gated bundles, when the profile can borrow. A flash-only actor
+    #: declares the capability; this is the search that actually funds it, and it
+    #: is empty for a profile that cannot borrow.
+    flash: dict = field(default_factory=dict)
 
     @property
     def reproducible(self) -> bool:
@@ -272,6 +276,7 @@ class ProfileSearch:
             "certificate": self.certificate.to_dict(),
             "witnesses": [w.to_dict() for w in self.witnesses],
             "reproducible": self.reproducible,
+            "flash": dict(self.flash),
         }
 
     def summary(self) -> str:
@@ -295,6 +300,11 @@ class ProfileSearch:
             lines.append(f"  - {w.invariant_id} length={w.length} "
                          f"attacker_reachable={w.reachable_by_attacker} "
                          f"[{mark}] {seq}")
+        if self.flash:
+            lines.append(f"  flash: {self.flash.get('status')} "
+                         f"own_capital={self.flash.get('own_capital')} "
+                         f"backing={self.flash.get('backing')} "
+                         f"net={(self.flash.get('best') or {}).get('net')}")
         for reason in cond.reasons:
             lines.append(f"  . {reason}")
         return "\n".join(lines)
@@ -321,6 +331,18 @@ def search_for_profile(target: Any, profile: AdversaryProfile, *,
     if not actor:
         actor = detect_actor(target)
     conditioning = conditioning_for(profile, depth=depth, actor=actor)
+    flash: dict = {}
+    if Capability.FLASH_CAPITAL in profile.capabilities:
+        # The profile declares that the actor can borrow, so the search funds it:
+        # a capital-gated attack is invisible to a search that measures profit
+        # against the attacker's own wallet (the Morpho/SynFutures shape).
+        from ..value.flash import flash_bundles
+
+        # A capital attack is a *bundle*: borrow, move, extract, repay. Three
+        # steps cannot express it, so the flash search gets the bundle bound even
+        # when the profile's own transaction scope is tighter.
+        flash = flash_bundles(target, depth=max(4, conditioning.max_depth),
+                              actor=actor, budget=max_sequences).to_dict()
     certificate = certify(target, CertifyConfig(
         max_depth=conditioning.max_depth,
         max_sequences=max_sequences,
@@ -341,4 +363,4 @@ def search_for_profile(target: Any, profile: AdversaryProfile, *,
             reproducible=broke,
             replay_error=error,
         ))
-    return ProfileSearch(conditioning, certificate, witnesses)
+    return ProfileSearch(conditioning, certificate, witnesses, flash)

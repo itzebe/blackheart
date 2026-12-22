@@ -219,6 +219,11 @@ class PipelineConfig:
     #: Add SSA-lite whole-program taint flows to the source run. This is a lead
     #: stage, never a finding and never a substitute for the certifier.
     dataflow: bool = False
+    #: Fund the unprivileged actor with unlimited temporary capital, repaid in
+    #: the same bundle, and search its own atomic bundles. This is the class a
+    #: capital-free search cannot see: revenue bounded by the protocol's
+    #: liquidity rather than by the attacker's wallet.
+    flash: bool = False
     #: Add manipulation-ideation leads (how the protocol can be made to release
     #: value) to the source run. A lead stage, never a finding.
     manipulation: bool = False
@@ -285,6 +290,8 @@ class PipelineConfig:
             "mutation_classes": list(self.mutation_classes),
             "dataflow": self.dataflow,
             "manipulation": self.manipulation,
+        "flash": self.flash,
+            "flash": self.flash,
             "financial": self.financial,
             "constructor_args": list(self.constructor_args),
             "proxy": self.proxy,
@@ -320,6 +327,7 @@ class PipelineResult:
     source_trace: list[dict] = field(default_factory=list)
     dataflow: dict = field(default_factory=dict)
     manipulation: dict = field(default_factory=dict)
+    flash: dict = field(default_factory=dict)
     financial: dict = field(default_factory=dict)
     #: Scanner leads (``CandidateFlag.as_dict()``) the model search did not certify.
     leads: list[dict] = field(default_factory=list)
@@ -490,6 +498,8 @@ class PipelineResult:
             "source_trace": list(self.source_trace),
             "dataflow": self.dataflow,
             "manipulation": self.manipulation,
+        "flash": self.flash,
+            "flash": self.flash,
             "financial": self.financial,
             "poc": self.poc,
             "poc_control": self.poc_control,
@@ -2730,6 +2740,26 @@ def _run_protocol_source_pipeline(
                                 "detail": f"{type(exc).__name__}: {exc}"}
             _stage(result, "financial", "ERROR", result.financial["detail"])
 
+    if config.flash:
+        try:
+            from .value.flash import flash_bundles as _flash
+
+            # The same model the certifier searched, now funded: a capital-gated
+            # attack is invisible to a search that measures profit against the
+            # attacker's own wallet.
+            flash_report = _flash(target, depth=4)
+            result.flash = flash_report.to_dict()
+            _stage(result, "flash", flash_report.status,
+                   (f"own capital {flash_report.own_capital}, borrowed "
+                    f"{flash_report.best.borrowed if flash_report.best else 0}, "
+                    f"net {flash_report.best.net if flash_report.best else 0} of a "
+                    f"{flash_report.backing} backing"),
+                   result.flash)
+        except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+            result.flash = {"status": "ERROR",
+                            "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "flash", "ERROR", result.flash["detail"])
+
     if config.manipulation:
         try:
             from .manipulation import build_plan, compose_chains, match_contract
@@ -2737,8 +2767,8 @@ def _run_protocol_source_pipeline(
             targets = []
             all_surfaces = tuple(surfaces.values())
             for name, surface in surfaces.items():
-                report = match_contract(surface, surfaces=all_surfaces)
-                plan = build_plan(report, compose_chains(report))
+                man_report = match_contract(surface, surfaces=all_surfaces)
+                plan = build_plan(man_report, compose_chains(man_report))
                 targets.append(plan.to_dict())
             from .manipulation.model import (
                 contracts_from_source, model_contracts, run_model_targets,
@@ -3632,6 +3662,23 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                                "detail": f"{type(exc).__name__}: {exc}"}
             _stage(result, "dataflow", "ERROR", result.dataflow["detail"])
 
+    if config.flash:
+        try:
+            from .value.flash import flash_bundles as _flash
+
+            flash_report = _flash(target, depth=4)
+            result.flash = flash_report.to_dict()
+            _stage(result, "flash", flash_report.status,
+                   (f"own capital {flash_report.own_capital}, borrowed "
+                    f"{flash_report.best.borrowed if flash_report.best else 0}, "
+                    f"net {flash_report.best.net if flash_report.best else 0} of a "
+                    f"{flash_report.backing} backing"),
+                   result.flash)
+        except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+            result.flash = {"status": "ERROR",
+                            "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "flash", "ERROR", result.flash["detail"])
+
     if config.manipulation:
         try:
             from .manipulation import build_plan, compose_chains, match_contract
@@ -3640,9 +3687,9 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                 contracts_from_source, model_contracts, run_model_targets,
             )
 
-            report = match_contract(contract, surfaces=(contract,))
-            chains = compose_chains(report)
-            result.manipulation = build_plan(report, chains).to_dict()
+            man_report = match_contract(contract, surfaces=(contract,))
+            chains = compose_chains(man_report)
+            result.manipulation = build_plan(man_report, chains).to_dict()
             control = None
             if config.control_source:
                 control = model_contracts(

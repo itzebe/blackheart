@@ -88,6 +88,7 @@ from .class_targets import (
     GuardedAccessRegistry,
     GuardedCallbackVault,
 )
+from .flash_targets import FlashDrainMarket, GuardedFlashDrainMarket
 from .liveness_targets import GuardedLivenessVault, LivenessDosVault
 from .logic_targets import (
     ExpiringOffer,
@@ -434,6 +435,9 @@ class TargetSpec:
 TARGET_SPECS: list[TargetSpec] = [
     TargetSpec("vulnerable", "erc4626", VulnerableVault),
     TargetSpec("safe", "erc4626", SafeVault, guarded=True),
+    TargetSpec("flash-atomic-drain", "flash-atomic", FlashDrainMarket),
+    TargetSpec("flash-atomic-drain-guarded", "flash-atomic", GuardedFlashDrainMarket,
+               guarded=True),
     TargetSpec("liveness-dos", "liveness-dos", LivenessDosVault),
     TargetSpec("liveness-dos-guarded", "liveness-dos", GuardedLivenessVault, guarded=True),
     TargetSpec("unchecked-underflow", "erc4626", UncheckedUnderflowToken),

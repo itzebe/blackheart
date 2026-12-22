@@ -2674,6 +2674,36 @@ close. Register: `docs/ROAD_TO_9.md`.
   nodes falls back to the lexer and the report says so. `pipeline --source --ast` /
   `--compiler-ast` prefer it. Acceptance bar: `tests/test_ast_synthesis.py`; see
   `docs/AST_SYNTHESIS.md`.
+- **Capital is part of the model, and the loan is repaid before profit counts**
+  (`blackheart/value/flash.py`, `blackheart flash`,
+  `blackheart/invariants/flash_targets.py`). The Morpho/SynFutures class -- $7 of
+  own funds, $284M borrowed with no collateral, 28% of a protocol drained, repaid
+  in the same second -- is invisible to a search that measures profit against the
+  attacker's wallet, because the revenue is bounded by the **protocol's
+  liquidity**. The primitive credits the actor `C` units of the target's own value
+  for one bundle, records `C * (1+fee)`, runs the actor's own operations
+  (a flash borrower has one transaction) and asks whether the bundle can repay.
+  It is mechanism-agnostic: the credit lands in the per-actor asset family the
+  universal value engine already classifies, so **any** value-bearing model can be
+  funded, and a model with none is `UNMODELLED`, never immune. Four rules, each
+  measured: profit is `end - debt - own_capital` (a richer bundle that cannot
+  repay is `UNPROFITABLE`); the bundle must **end flat** (holding another token is
+  valued at a price the bundle itself moved -- before this rule a three-step
+  open position read as 272% of backing); own capital is printed beside borrowed;
+  and the loan ladder comes from the target's own magnitudes. The reference pair
+  `flash-atomic-drain`/`-guarded` is a settlement paying an entitlement at the
+  **live** pool price against users' backing vs a control paying the **bundle-start**
+  price; measured `PROFITABLE` at 7 own units, 99.67% of backing, broken
+  `reserve-covers-claims`, guarded twin `INFEASIBLE` over the same 115,588 bundles.
+  The guarded twin's first version recorded the price at *subscription* and the
+  search subscribed after the swap -- the control refuted the design, not the
+  attacker. Wired universally, not as a command: a profile declaring
+  `FLASH_CAPITAL` **funds the actor** in `adversary search` (`ProfileSearch.flash`,
+  at the bundle bound `max(4, depth)`), and `pipeline --source --flash` runs the
+  stage on the composed model in both source paths. A capital-gated bundle is a
+  lead about the model, never a finding. `INCOMPLETE` exits 2. Acceptance bar:
+  `tests/test_flash_capital.py`; see `docs/FLASH.md`.
+
 - **A bug class is derived from the target's own algebra, and a miss must name
   its blind spot** (`blackheart/relations/`, `blackheart
   relations {discover,pairs,peers}`, `blackheart unnamed`). A class is a state
