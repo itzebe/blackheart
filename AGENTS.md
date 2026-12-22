@@ -2105,7 +2105,7 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `tests/test_scoreboard.py`.
   See `docs/BOUNTY.md`.
 - **Hourly bounty watchtower** lives in `blackheart/watch/` and is driven by
-  `blackheart watch`. It keeps 61 independent target records (policy URLs,
+  `blackheart watch`. It keeps 67 independent target records (policy URLs,
   repositories, contracts, eligibility, restrictions, known issues) and detects
   official-policy, repository and deployed-contract changes read-only. Every
   participation gate defaults to false; a security-relevant change on a gated
@@ -3261,6 +3261,23 @@ stdlib-only module with its own acceptance bar; none adds a search engine.
 - **`frame_untrusted`** (`blackheart/untrusted.py`) — nonce-tagged framing of
   tool output as data, not instructions; the prompt-injection boundary for any
   tool result. Acceptance bar: `tests/test_untrusted.py`.
+
+- **`blackheart export`** (`blackheart/exportverify.py`) — a tamper-evident,
+  stdlib-only export of a findings bundle a recipient verifies **without**
+  BLACKHEART, its stores or the network: every evidence SHA-256 must match the
+  manifest, an optional chained-log head must re-hash from `GENESIS`, and the
+  archive SHA-256 is compared with an independently supplied pin. A pin without
+  an independent hash is **`absent`, never `matched`**; a `PASS` covers the
+  bindings **present**, not the ones left out. Ported from ARTEX's
+  `evidence/exportverify`. Acceptance bar: `tests/test_exportverify.py`; see
+  `docs/EXPORT.md`.
+
+- **`blackheart oob`** (`blackheart/oob.py`) — a task-scoped, HMAC-bound
+  out-of-band callback allocator for blind SSRF/XSS: a token bound to one task
+  proves the target reached it and cannot be read across tasks. The listener is
+  opt-in (no port unless started), bounded (1024 probes, 128/task, 256
+  interactions), and discards the callback body. Ported from ARTEX's `oob`.
+  Acceptance bar: `tests/test_oob.py`; see `docs/OOB.md`.
 
 Copying is not attestation: each module keeps its own limits (the retester runs
 the operator's command, the graph asserts no vulnerability, the governor paces

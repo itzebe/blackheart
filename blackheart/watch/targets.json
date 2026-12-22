@@ -3366,6 +3366,449 @@
       "notes": "Sei mainnet is EVM (chain id 1329, verified over RPC). The only public Beluga protocol is beluga.fi (github.com/belugaprotocol, last commit 2021-08-05) on BSC/Fantom/Polygon/Harmony; its own README calls the contracts outdated and not for production, and it has no lending, liquidation or collateral code. It is not this target. A private Sei deployment may exist unverified: it then has no public name, so only an address from the operator can start the work (reverse + evm-fuzz + fork)."
     },
     {
+      "slug": "microsoft-msrc",
+      "name": "Microsoft Bug Bounty Programs (MSRC)",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/bounty",
+          "kind": "program",
+          "official": true,
+          "note": "up to $250,000; per-product scope (Azure, M365, Windows, Hyper-V, ...)"
+        },
+        {
+          "url": "https://msrc.microsoft.com/",
+          "kind": "submission",
+          "official": true,
+          "note": "self-hosted MSRC portal; secure@microsoft.com fallback"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Self-hosted intake: MSRC portal (msrc.microsoft.com) or secure@microsoft.com.",
+          "Rewards discretionary; complete reports with PoC + reproduction qualify for higher awards."
+        ]
+      },
+      "restrictions": [
+        "CVD: private report and time to remediate before disclosure",
+        "Follow Rules of Engagement; no customer-data access, no DoS",
+        "Per-product sub-program scope pages define eligible products/versions"
+      ],
+      "known_issues": [],
+      "focus": [
+        "azure",
+        "windows",
+        "m365",
+        "cloud",
+        "oss"
+      ],
+      "value_class": "high",
+      "notes": "Big-tech self-hosted program; closest analogue to Google VRP. Per-product sub-programs; very high researcher competition."
+    },
+    {
+      "slug": "mozilla",
+      "name": "Mozilla Security Bug Bounty",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.mozilla.org/en-US/security/bug-bounty/",
+          "kind": "program",
+          "official": true,
+          "note": "Client + Web Bug Bounty; Bugzilla + security@mozilla.org"
+        },
+        {
+          "url": "https://bugzilla.mozilla.org/",
+          "kind": "submission",
+          "official": true,
+          "note": "self-hosted Bugzilla"
+        },
+        {
+          "url": "https://www.mozilla.org/en-US/security/bug-bounty/web-eligible-sites/",
+          "kind": "scope",
+          "official": true,
+          "note": "eligible web properties"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "mozilla-firefox/firefox",
+          "role": "Firefox source (GitHub mirror of mozilla-central; mozilla/gecko-dev is archived)",
+          "provenance": "https://github.com/mozilla-firefox/firefox"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Submission via Bugzilla (bugzilla.mozilla.org); questions to security@mozilla.org.",
+          "Original, previously unreported bugs only; test on provided staging where the scope says so."
+        ]
+      },
+      "restrictions": [
+        "Original and previously unreported only (duplicates do not pay)",
+        "Test on provided staging instances where the scope says so, not production",
+        "No harm to availability or stability; do not store user data (delete after notifying)",
+        "Must not be on a US sanctions list or in a sanctioned country",
+        "Web Bug Bounty scope is listed on HackerOne, not self-hosted; the Client Bug Bounty (Bugzilla) is the self-hosted path"
+      ],
+      "known_issues": [],
+      "focus": [
+        "firefox",
+        "rust",
+        "c++",
+        "javascript",
+        "web"
+      ],
+      "value_class": "medium",
+      "notes": "Pure open-source, self-hosted Bugzilla/email program for the Client Bug Bounty; the Web Bug Bounty is HackerOne-scoped. Firefox is heavily fuzzed; source-level logic/web bugs are the realistic surface."
+    },
+    {
+      "slug": "mozilla-web",
+      "name": "Mozilla Web and Services Bug Bounty",
+      "group": "C",
+      "program_status": "CLOSED",
+      "platforms": [
+        "hackerone"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.mozilla.org/en-US/security/web-bug-bounty/",
+          "kind": "program",
+          "official": true,
+          "note": "paused 2026-09-11; reopen Q1 2027; critical only via Bugzilla/email during the pause"
+        },
+        {
+          "url": "https://www.mozilla.org/en-US/security/bug-bounty/web-eligible-sites/",
+          "kind": "scope",
+          "official": true,
+          "note": "eligible websites/services are listed on the HackerOne Mozilla policy scope tab"
+        },
+        {
+          "url": "https://hackerone.com/mozilla",
+          "kind": "submission",
+          "official": true,
+          "note": "HackerOne program policy and scope"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "mozilla/kitsune",
+          "role": "support.mozilla.org source (Django)",
+          "provenance": "https://github.com/mozilla/kitsune"
+        },
+        {
+          "repo": "mozilla/bedrock",
+          "role": "www.mozilla.org source",
+          "provenance": "https://github.com/mozilla/bedrock"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Paused since 2026-09-11; reopens Q1 2027.",
+          "During the pause only critical severity is accepted, via Bugzilla or security@mozilla.org.",
+          "Scope is on HackerOne and was not machine-verifiable here (Cloudflare 403)."
+        ]
+      },
+      "restrictions": [
+        "Program paused 2026-09-11; no new submissions until Q1 2027",
+        "During the pause only critical severity findings are accepted (Bugzilla or security@mozilla.org)",
+        "Eligible websites and services are listed on the HackerOne Mozilla policy scope tab",
+        "Use a local development instance; do not run aggressive scanning against live services"
+      ],
+      "known_issues": [],
+      "focus": [
+        "web",
+        "python",
+        "django",
+        "javascript"
+      ],
+      "value_class": "medium",
+      "notes": "Web and Services Bug Bounty; paused until Q1 2027. Kept registered so the watchtower detects reopening. The kitsune weak-PRNG watch-token lead (Low) is recorded for submission when it reopens."
+    },
+    {
+      "slug": "microsoft-oss",
+      "name": "Microsoft Open Source Bounty Program",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/opensourcebountyprogram",
+          "kind": "program",
+          "official": true
+        },
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/bounty-programs",
+          "kind": "scope",
+          "official": true
+        },
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/bounty-guidelines",
+          "kind": "terms",
+          "official": true
+        }
+      ],
+      "repos": [
+        {
+          "repo": "PowerShell/PowerShell",
+          "role": "PowerShell 7",
+          "provenance": "https://github.com/PowerShell/PowerShell"
+        },
+        {
+          "repo": "microsoft/TypeScript",
+          "role": "TypeScript",
+          "provenance": "https://github.com/microsoft/TypeScript"
+        },
+        {
+          "repo": "microsoft/vscode",
+          "role": "Visual Studio Code",
+          "provenance": "https://github.com/microsoft/vscode"
+        },
+        {
+          "repo": "microsoft/fluentui",
+          "role": "FluentUI",
+          "provenance": "https://github.com/microsoft/fluentui"
+        },
+        {
+          "repo": "microsoft/monaco-editor",
+          "role": "Monaco editor",
+          "provenance": "https://github.com/microsoft/monaco-editor"
+        },
+        {
+          "repo": "microsoft/msquic",
+          "role": "MsQuic",
+          "provenance": "https://github.com/microsoft/msquic"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Direct submission through the MSRC Researcher Portal (msrc.microsoft.com/report).",
+          "Critical or Important severity only; reproducible on the most recent maintained branch.",
+          "Complete report required for the high award tier."
+        ]
+      },
+      "restrictions": [
+        "Critical or Important severity only; reproducible on the most recent maintained branch",
+        "Complete report required for the high award tier",
+        "samples/, tutorials, demo/prototype/DevUI, dependency confusion are out of scope",
+        "semantic-kernel and autogen are NOT in the Agent Framework scope",
+        "Submit through the MSRC Researcher Portal (msrc.microsoft.com/report)"
+      ],
+      "known_issues": [],
+      "focus": [
+        "csharp",
+        "c",
+        "typescript",
+        "javascript",
+        "python",
+        "go",
+        "rust",
+        "java"
+      ],
+      "value_class": "high",
+      "notes": "Direct-submission paid OSS program ($300-$15k). Scope: Azure SDKs, FluentUI, PowerShell 7, TypeScript, VS Code, Agent Framework, Monaco, MsQuic. Start with PowerShell 7 (C#, security boundary; deserialization/injection/EoP in scope)."
+    },
+    {
+      "slug": "plyra",
+      "name": "Plyra",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "immunefi"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://immunefi.com/bug-bounty/plyra/",
+          "kind": "program",
+          "official": true
+        },
+        {
+          "url": "https://github.com/PlyraCode/plyra-protocol",
+          "kind": "scope",
+          "official": true
+        }
+      ],
+      "repos": [
+        {
+          "repo": "PlyraCode/plyra-protocol",
+          "role": "ForgeVaultV2 / ForgeFactoryV2 / WaterfallDistributor / MeridianMath / PortfolioSeal",
+          "provenance": "https://github.com/PlyraCode/plyra-protocol"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Live Immunefi program; source-only review performed (no active testing).",
+          "Audited by Hexens; post-audit fixes documented in the repo.",
+          "KYC required by Immunefi for payout."
+        ]
+      },
+      "restrictions": [
+        "Source-only review; no active testing against live systems without authorization",
+        "Test support out of scope: src/mocks/MockPortfolioSeal.sol, src/forge/TestDollar.sol, script/, test/",
+        "Known issues PLYRA1-3 and PLYRA1-10 are acknowledged and not eligible",
+        "KYC required by Immunefi for payout"
+      ],
+      "known_issues": [
+        {
+          "id": "PLYRA1-3",
+          "summary": "Idle cash is a tranche's first-loss cushion (documented in TRUST.md).",
+          "status": "EXCLUDED",
+          "keywords": [
+            "idle cash",
+            "first-loss",
+            "cushion"
+          ],
+          "do_not_report": true
+        },
+        {
+          "id": "PLYRA1-10",
+          "summary": "The call is kept to protect any future version that credits yield before a deposit (commented in code).",
+          "status": "EXCLUDED",
+          "keywords": [
+            "yield before deposit"
+          ],
+          "do_not_report": true
+        }
+      ],
+      "focus": [
+        "solidity",
+        "defi",
+        "credit-pool",
+        "merkle-seal"
+      ],
+      "value_class": "high",
+      "notes": "Live Immunefi program, Hexens-audited, small in-scope surface (ForgeVaultV2 three-tranche credit pool, ForgeFactoryV2, WaterfallDistributor, MeridianMath, PortfolioSeal). Manual review + repo invariants (2000/40) + a new per-actor conservation invariant found no exploitable bug. Seal deployed at 0x156102CBe1DEA177cF2c5C68CaE5B7837d5C46f3 (chain not stated in README; verify)."
+    },
+    {
+      "slug": "mortise",
+      "name": "Mortise",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://github.com/mortiseagentvault/mortise/security/policy",
+          "kind": "program",
+          "official": true
+        },
+        {
+          "url": "https://github.com/mortiseagentvault/mortise",
+          "kind": "scope",
+          "official": true
+        }
+      ],
+      "repos": [
+        {
+          "repo": "mortiseagentvault/mortise",
+          "role": "Post-quantum ERC-7579 vault (HSS/SLH-DSA) + modules",
+          "provenance": "https://github.com/mortiseagentvault/mortise"
+        }
+      ],
+      "contracts": [
+        {
+          "key": "mortise-gate",
+          "chain_id": 4663,
+          "address": "0x5713DF62cFa2dACe935fc207543817dd6348b567",
+          "name": "MortiseGate",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-factory",
+          "chain_id": 4663,
+          "address": "0xCbB00808600C62C008C9F6cd3b8A0b0a1374d3A8",
+          "name": "MortiseFactory",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-timelock",
+          "chain_id": 4663,
+          "address": "0x45d02022232D78AA78716B837DDD63fb57Af40Be",
+          "name": "MortiseTimelock",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-subvaults",
+          "chain_id": 4663,
+          "address": "0x7d42FD334B2e342234eb47c0Caf4b3012260F81b",
+          "name": "MortiseSubVaults",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-safe7579",
+          "chain_id": 4663,
+          "address": "0x7579d6Dd6F1e9F57729a59049174ed6Fd7fC0003",
+          "name": "Safe7579",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        }
+      ],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Private GitHub security advisory (no platform bounty).",
+          "Source-only review performed; formal verification (Halmos + Certora)."
+        ]
+      },
+      "restrictions": [
+        "Report via private GitHub security advisory; no public issue, PR or discussion",
+        "Out of scope: lib/ (upstream) and the protocols the adapters call",
+        "Contracts are immutable; fixes ship as new contracts or modules"
+      ],
+      "known_issues": [],
+      "focus": [
+        "solidity",
+        "defi",
+        "account-abstraction",
+        "post-quantum"
+      ],
+      "value_class": "high",
+      "notes": "Post-quantum ERC-7579 modular vault (HSS SP 800-208 + SLH-DSA FIPS 205) on Robinhood Chain 4663, 76 src contracts, Halmos 131 + Certora 9. Source-only review of the PQ state management found it sound (an execution failure spends the HSS index via the EntryPoint's catch; a _review-disallowed call does not spend it, by design). No payable bug found."
+    },
+    {
       "slug": "blockonomics",
       "name": "Blockonomics",
       "group": "C",
