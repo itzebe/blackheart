@@ -17,7 +17,7 @@ from pathlib import Path
 
 from blackheart.ingest.protocol import build_protocol
 from blackheart.ingest.solidity import scan_source
-from blackheart.ingest.synthesize import _creation_bindings, _creation_effects
+from blackheart.ingest.synthesize import _creation_bindings
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "creation_params"
 
