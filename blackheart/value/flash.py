@@ -33,7 +33,6 @@ Three rules keep it honest:
 from __future__ import annotations
 
 import copy
-import itertools
 
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -288,7 +287,7 @@ def _capitals(target: Any, state: Any) -> list[int]:
                 if isinstance(value, int) and value > 0:
                     values.add(value)
     ordered = sorted(v for v in values if v >= 0)
-    return tuple(ordered[:MAX_CAPITALS])
+    return ordered[:MAX_CAPITALS]
 
 
 def _broken(target: Any, state: Any) -> tuple[str, ...]:

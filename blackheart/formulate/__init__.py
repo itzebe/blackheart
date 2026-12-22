@@ -524,7 +524,7 @@ def _lead_hypotheses(source: str) -> list[Hypothesis]:
 
     hypotheses: list[Hypothesis] = []
     try:
-        flags = list(_scan(source))[:20]
+        flags = list(_scan(source).flags)[:20]
     except Exception:
         return hypotheses
     for flag in flags:
