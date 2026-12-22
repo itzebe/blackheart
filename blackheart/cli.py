@@ -13283,6 +13283,95 @@ def _corpus_readable(path: str) -> bool:
     return True
 
 
+def cmd_relations(args: argparse.Namespace) -> int:
+    """Derive a target's own state algebra and falsify it.
+
+    Exit 0 when a relation is VALIDATED by the control, 1 when the search broke
+    nothing (a bounded miss, never a clean target), 2 when nothing could be
+    generated or the arguments name nothing.
+    """
+    from .relations import discover, discover_pair, render
+    from .invariants.registry import differential_pairs, make_target
+
+    command = getattr(args, "relations_cmd", None)
+    if command == "peers":
+        from .relations.discover import discover_peers
+        try:
+            report = discover_peers(args.kind, max_depth=args.depth,
+                                    max_states=args.budget)
+        except KeyError as exc:
+            print(str(exc))
+            return 2
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+              if args.json else render(report))
+        return 0 if report.divergent() else 1
+    if command == "pairs":
+        from .relations import PairReport
+        pairs = differential_pairs()
+        if args.limit:
+            pairs = pairs[:args.limit]
+        reports: list[PairReport] = []
+        for vuln, _control in pairs:
+            try:
+                reports.append(discover_pair(vuln, max_depth=args.depth,
+                                             max_states=args.budget))
+            except Exception as exc:  # a pair that cannot be built is a gap
+                reports.append(PairReport(kind="", vulnerable=vuln, control="",
+                                          verdicts=[{"status": "ERROR",
+                                                     "detail": str(exc)}]))
+        total = sum(len(r.validated) for r in reports)
+        beyond = sum(len(r.beyond_declared) for r in reports)
+        if args.json:
+            print(json.dumps({"pairs": [r.to_dict() for r in reports],
+                              "validated": total, "beyond_declared": beyond},
+                             indent=2, sort_keys=True, default=str))
+        else:
+            for report in reports:
+                print(f"{report.vulnerable:<34} {len(report.validated):>2} validated "
+                      f"({len(report.beyond_declared)} beyond declared)")
+            print(f"{len(reports)} pair(s): {total} validated relation(s); "
+                  f"{beyond} beyond the declared invariant set; "
+                  "a bounded miss is not a clean target")
+        return 0 if total else 1
+    if command != "discover":
+        print("usage: blackheart relations {discover,pairs}")
+        return 2
+    if args.pair:
+        try:
+            report = discover_pair(args.pair, max_depth=args.depth,
+                                   max_states=args.budget, cap=args.cap)
+        except KeyError as exc:
+            print(str(exc))
+            return 2
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+              if args.json else render(report))
+        return 0 if report.validated else 1
+    if args.source:
+        from .ingest.source_model import derive_model_target
+        try:
+            derived = derive_model_target(args.source, contract=args.contract or "")
+        except Exception as exc:
+            print(f"the model could not be derived from {args.source}: {exc}")
+            return 2
+        target = derived.target
+    elif args.target:
+        try:
+            target = make_target(args.target)
+        except KeyError as exc:
+            print(str(exc))
+            return 2
+    else:
+        print("relations discover needs --target NAME, --source PATH or --pair KIND")
+        return 2
+    report = discover(target, max_depth=args.depth, max_states=args.budget,
+                      cap=args.cap)
+    print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+          if args.json else render(report))
+    if not report.generated:
+        return 2
+    return 1
+
+
 def cmd_lessons(args: argparse.Namespace) -> int:
     """Stay on top: learn new lessons, digest code, formulate and exercise a plan."""
     from .lessons import (FeedRefused, backlog, digest, exercise, formulate,
@@ -15567,6 +15656,53 @@ def build_parser() -> argparse.ArgumentParser:
         les_sub.add_argument("--cache", default="",
                              help="the feed cache directory (default: beside the corpus)")
     les.set_defaults(func=cmd_lessons)
+
+    rel = sub.add_parser(
+        "relations",
+        help="generate a target's own state relations and falsify them",
+    )
+    relsub = rel.add_subparsers(dest="relations_cmd")
+
+    rel_disc = relsub.add_parser(
+        "discover", help="derive the relations of one target and search for a break")
+    rel_disc.add_argument("--target", default="",
+                          help="registered target name (see `blackheart differential --list`)")
+    rel_disc.add_argument("--source", default="",
+                          help="a local source tree or file to derive the model from")
+    rel_disc.add_argument("--contract", default="",
+                          help="with --source: one root contract (default: compose the tree)")
+    rel_disc.add_argument("--pair", default="",
+                          help="a differential pair by kind or member name: only a "
+                               "relation the vulnerable twin breaks and the control holds "
+                               "is VALIDATED")
+    rel_disc.add_argument("--depth", type=int, default=3,
+                          help="max sequence length searched (default: 3)")
+    rel_disc.add_argument("--budget", type=int, default=20000,
+                          help="state budget for the search (default: 20000)")
+    rel_disc.add_argument("--cap", type=int, default=24,
+                          help="cap on generated relations (default: 24)")
+    rel_disc.add_argument("--json", action="store_true", help="render the report as JSON")
+
+    rel_peers = relsub.add_parser(
+        "peers", help="compare every implementation of one interface against the majority")
+    rel_peers.add_argument("--kind", required=True,
+                           help="target kind, e.g. erc4626 (see `blackheart differential --list`)")
+    rel_peers.add_argument("--depth", type=int, default=2,
+                           help="max sequence length searched (default: 2)")
+    rel_peers.add_argument("--budget", type=int, default=3000,
+                           help="state budget per member (default: 3000)")
+    rel_peers.add_argument("--json", action="store_true", help="render the report as JSON")
+
+    rel_pairs = relsub.add_parser(
+        "pairs", help="sweep every differential pair and count validated relations")
+    rel_pairs.add_argument("--depth", type=int, default=2,
+                           help="max sequence length searched (default: 2)")
+    rel_pairs.add_argument("--budget", type=int, default=4000,
+                           help="state budget per target (default: 4000)")
+    rel_pairs.add_argument("--limit", type=int, default=0,
+                           help="only the first N pairs (default: all)")
+    rel_pairs.add_argument("--json", action="store_true", help="render the sweep as JSON")
+    rel.set_defaults(func=cmd_relations)
 
     inc = sub.add_parser(
         "incidents",

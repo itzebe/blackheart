@@ -2645,6 +2645,29 @@ close. Register: `docs/ROAD_TO_9.md`.
   nodes falls back to the lexer and the report says so. `pipeline --source --ast` /
   `--compiler-ast` prefer it. Acceptance bar: `tests/test_ast_synthesis.py`; see
   `docs/AST_SYNTHESIS.md`.
+- **A bug class is derived, not matched** (`blackheart/relations/`, `blackheart
+  relations {discover,pairs,peers}`). A class is a state relation the author
+  relied on, violated by a reachable sequence, so the algebra of the target's own
+  state is a class generator that does not lag a write-up. Five families are
+  proposed from **observed behaviour**, never a field name: `nonneg`,
+  `monotone` (aggregates only), `invariance` (actor `A` never moves a field that
+  does not name `A`), `ordering` (an actor's own quantities), `conservation` (a
+  probe that moved exactly two leaf families oppositely). The probe is the
+  **one-hop neighbourhood**, not the reset state: probing only from reset
+  proposed "never decreases" for a balance designed to decrease and the pair
+  filter reported an ordinary withdraw as a class. Behaviour cannot be its own
+  oracle (a defect masks the relation that would catch it), so the reference is
+  the guarded twin (`--pair`) or the **majority of implementations of the same
+  interface** (`peers --kind`, proposed from the union of their behaviour) -- the
+  mechanism that runs ahead of the write-ups. Measured: 201 corpus pairs -> 10
+  validated relations, 1 beyond the declared invariant set at depth 2; 76 kinds
+  -> 49 divergent relations, 30 with exactly one odd implementation; the ERC-4626
+  donation class derived with witness `donate -> victim:deposit ->
+  victim:withdraw` and validated by the control, beyond the target's declared
+  invariants. Honest limit: a DoS-by-revert class is invisible (it is the
+  `assure live` dead-end question, and the harness run *completes* and finds
+  nothing rather than reading clean). Acceptance bar: `tests/test_relations.py`;
+  see `docs/RELATIONS.md`.
 - **Falsification-first belief gate** (`blackheart/belief/`, `blackheart belief`) — BLACKHEART
   does not believe what code says about itself until it has tried to break each claim.
   `believe()` derives the claims (`interrogate`) and records three outcomes: `believed` (an

@@ -1,0 +1,709 @@
+"""Generate a target's state relations from behaviour, then try to break them.
+
+Every relation here is produced by *observing* the target, never by matching a
+name in a catalogue: a pair that moves in opposite directions is a conservation
+candidate, a counter that only ever rises is a monotone candidate, a field no
+unprivileged probe touches is an invariance candidate. The generator therefore
+proposes classes nobody has written down, because the space is the target's own
+state algebra.
+
+The search is bounded and explicit. It walks ``(operation, actor, parameter)``
+transitions depth-first, de-duplicates states by snapshot, and checks every
+relation on every *edge* -- a transition relation needs both endpoints, which is
+why this cannot be an ``InvariantSpec`` over a single state. A miss is
+``not found within budget``, and the bound travels with the verdict.
+"""
+
+from __future__ import annotations
+
+import copy
+import itertools
+
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+from ..invariants.engine import Target
+
+#: Relation kinds, in generation priority order. Each is one family of property
+#: an author relies on without writing it down.
+KINDS = ("conservation", "ordering", "monotone", "invariance", "nonneg")
+
+#: The modelled objective category a relation kind is an *instance* of. The map
+#: is information for the operator: it says which class ledger the candidate
+#: belongs to, never that the candidate is already modelled.
+CATALOGUE = {
+    "conservation": "accounting-manipulation",
+    "ordering": "unbacked-debt",
+    "monotone": "accounting-manipulation",
+    "invariance": "access-control",
+    "nonneg": "accounting-manipulation",
+}
+
+#: The actor the whole engine reasons about. A field no probe by this actor can
+#: move is an authorization candidate; if a target names no such actor the
+#: ``invariance`` family is skipped rather than guessed.
+UNPRIVILEGED = "attacker"
+
+STATUSES = ("CANDIDATE", "HOLDS", "UNEQUIVOCAL")
+
+#: Join statuses for a vulnerable/guarded pair.
+PAIR_STATUSES = ("VALIDATED", "VULNERABLE_ONLY", "CONTROL_ALSO_BREAKS",
+                 "CONTROL_ONLY", "NOT_FOUND")
+
+
+@dataclass(frozen=True)
+class Relation:
+    """One generated property, named by its own shape."""
+
+    rel_id: str
+    kind: str
+    fields: tuple[str, ...]
+    title: str
+    #: ``+1`` for a non-decreasing counter, ``-1`` for non-increasing.
+    sign: int = 1
+    #: ``conservation`` only: the two groups of snapshot keys whose sums are
+    #: compared, so the relation reads ``sum(parts[0]) + sum(parts[1])``.
+    parts: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
+    #: ``invariance`` only: the actor that must not be able to move ``fields``.
+    actor: str = ""
+
+    def to_dict(self) -> dict:
+        return {"rel_id": self.rel_id, "kind": self.kind,
+                "fields": list(self.fields), "title": self.title,
+                "sign": self.sign, "actor": self.actor,
+                "parts": [list(group) for group in self.parts],
+                "catalogue": CATALOGUE.get(self.kind, "")}
+
+
+@dataclass
+class RelationVerdict:
+    relation: Relation
+    status: str
+    sequence: tuple[tuple[str, str], ...] = ()
+    before: dict = field(default_factory=dict)
+    after: dict = field(default_factory=dict)
+    #: True when a *declared* invariant also fails on the violating state, so the
+    #: target's own model already expresses this property. False means the
+    #: hand-written invariant set would have missed it.
+    declared_covered: bool = False
+    detail: str = ""
+
+    @property
+    def beyond_declared(self) -> bool:
+        return self.status == "CANDIDATE" and not self.declared_covered
+
+    def to_dict(self) -> dict:
+        return {"relation": self.relation.to_dict(), "status": self.status,
+                "sequence": [list(step) for step in self.sequence],
+                "before": self.before, "after": self.after,
+                "declared_covered": self.declared_covered,
+                "beyond_declared": self.beyond_declared,
+                "detail": self.detail}
+
+
+@dataclass
+class RelationReport:
+    target: str
+    verdicts: list[RelationVerdict] = field(default_factory=list)
+    states_explored: int = 0
+    max_depth: int = 0
+    budget: int = 0
+    truncated: bool = False
+    generated: int = 0
+    generation_cap: int = 0
+    note: str = ""
+
+    @property
+    def candidates(self) -> list[RelationVerdict]:
+        return [v for v in self.verdicts if v.status == "CANDIDATE"]
+
+    @property
+    def beyond_declared(self) -> list[RelationVerdict]:
+        return [v for v in self.verdicts if v.beyond_declared]
+
+    def to_dict(self) -> dict:
+        return {"target": self.target,
+                "verdicts": [v.to_dict() for v in self.verdicts],
+                "states_explored": self.states_explored,
+                "max_depth": self.max_depth, "budget": self.budget,
+                "truncated": self.truncated,
+                "generated": self.generated,
+                "generation_cap": self.generation_cap,
+                "candidates": [v.relation.rel_id for v in self.candidates],
+                "beyond_declared": [v.relation.rel_id for v in self.beyond_declared],
+                "note": self.note}
+
+
+@dataclass
+class PairReport:
+    """A relation kept only when the vulnerable twin breaks it and the control holds."""
+
+    kind: str
+    vulnerable: str
+    control: str
+    verdicts: list[dict] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "vulnerable": self.vulnerable,
+                "control": self.control, "verdicts": list(self.verdicts)}
+
+    @property
+    def validated(self) -> list[dict]:
+        return [v for v in self.verdicts if v["status"] == "VALIDATED"]
+
+    @property
+    def beyond_declared(self) -> list[dict]:
+        return [v for v in self.validated if v.get("beyond_declared")]
+
+
+# --------------------------------------------------------------------------- #
+# Flattening
+# --------------------------------------------------------------------------- #
+
+def _flatten(snapshot: Any, prefix: str = "", depth: int = 0) -> dict[str, int]:
+    """Numeric leaves of a snapshot as dotted keys.
+
+    A composed target nests its sub-snapshots, so a shallow read would compare
+    two empty dicts and call every relation satisfied.
+    """
+    out: dict[str, int] = {}
+    if depth > 6:
+        return out
+    if isinstance(snapshot, dict):
+        for key, value in snapshot.items():
+            path = f"{prefix}.{key}" if prefix else str(key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int):
+                out[path] = value
+            elif isinstance(value, (dict, list)):
+                out.update(_flatten(value, path, depth + 1))
+    elif isinstance(snapshot, list):
+        for index, value in enumerate(snapshot):
+            path = f"{prefix}[{index}]"
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int):
+                out[path] = value
+            elif isinstance(value, (dict, list)):
+                out.update(_flatten(value, path, depth + 1))
+    return out
+
+
+def _param_sets(op: Any, per_param: int = 2) -> list[dict]:
+    """A small, deterministic parameter grid for the probe and the search.
+
+    Two values per parameter is enough to *generate* relations and keeps the
+    search honest: the certifier's fuller alphabet is a different tool, and a
+    relation this search cannot break says nothing about the values it did not
+    try.
+    """
+    names = list(op.param_domain)
+    if not names:
+        return [{}]
+    choices = [list(op.param_domain[name])[:per_param] or [0] for name in names]
+    return [dict(zip(names, combo)) for combo in itertools.product(*choices)]
+
+
+def _holds(rel: Relation, before: dict, after: dict, step_actor: str = "") -> bool:
+    if rel.kind == "nonneg":
+        return after.get(rel.fields[0], 0) >= 0
+    if rel.kind == "conservation":
+        left, right = rel.parts
+        return (sum(before.get(k, 0) for k in left) + sum(before.get(k, 0) for k in right)
+                == sum(after.get(k, 0) for k in left) + sum(after.get(k, 0) for k in right))
+    if rel.kind == "ordering":
+        a, b = rel.fields
+        return after.get(a, 0) <= after.get(b, 0)
+    if rel.kind == "monotone":
+        delta = after.get(rel.fields[0], 0) - before.get(rel.fields[0], 0)
+        return delta >= 0 if rel.sign >= 0 else delta <= 0
+    if rel.kind == "invariance":
+        if rel.actor and step_actor != rel.actor:
+            return True
+        return after.get(rel.fields[0], 0) == before.get(rel.fields[0], 0)
+    return True
+
+
+def _split(field: str, actors: frozenset[str]) -> tuple[str, str | None]:
+    """``balances.attacker`` -> ``("balances", "attacker")``; aggregates keep ``None``.
+
+    The state names its own actors (the engine's snapshot is per-actor), so the
+    leaf/actor split is read from the key, never from a list of field names.
+    """
+    head, _, tail = field.rpartition(".")
+    tail = tail.split("[", 1)[0]
+    if head and tail in actors:
+        return head, tail
+    return field, None
+
+
+# --------------------------------------------------------------------------- #
+# Generation
+# --------------------------------------------------------------------------- #
+
+def _probe_states(target: Target) -> list[Any]:
+    """The reset state and every state one operation can reach from it.
+
+    An operation that reverts from the reset state tells you nothing about the
+    field it would move -- ``withdraw`` from a zero balance never decreases
+    anything -- so a probe from reset alone proposes "never decreases" for a
+    balance that is exactly designed to decrease, and the pair filter then
+    reports it as a validated class. Probing the *one-hop neighbourhood* is what
+    makes the proposal sound: every operation is seen from every state another
+    operation can produce, so both directions of a two-way quantity are observed
+    before a monotone claim is made.
+    """
+    origins = [target.reset()]
+    seen = {_key(_flatten(target.snapshot(origins[0])))}
+    combos = [(op.name, actor, params) for op in target.ops()
+              for actor in op.actors for params in _param_sets(op)]
+    for name, actor, params in combos:
+        state = target.reset()
+        try:
+            target.step(state, name, actor, dict(params))
+        except Exception:
+            continue
+        key = _key(_flatten(target.snapshot(state)))
+        if key in seen:
+            continue
+        seen.add(key)
+        origins.append(state)
+    return origins
+
+
+def _probe(target: Target) -> tuple[dict, dict[str, list[tuple[dict, dict, str]]],
+                                    list[tuple[dict, dict, str]]]:
+    """Run every operation once per actor from several states and record movement.
+
+    Returns the baseline snapshot and, per field, the probes that moved it as
+    ``(before, after, actor)``. Behaviour is the only signal used: a field is a
+    quantity because it moves like one.
+    """
+    origins = _probe_states(target)
+    baseline = _flatten(target.snapshot(origins[0]))
+    moved: dict[str, list[tuple[dict, dict, str]]] = {}
+    probes: list[tuple[dict, dict, str]] = []
+    for origin in origins:
+        start = _flatten(target.snapshot(origin))
+        for op in target.ops():
+            for actor in op.actors:
+                for params in _param_sets(op):
+                    state = copy.deepcopy(origin)
+                    before = start
+                    try:
+                        target.step(state, op.name, actor, dict(params))
+                    except Exception:
+                        continue
+                    after = _flatten(target.snapshot(state))
+                    probes.append((before, after, actor))
+                    for name in set(before) | set(after):
+                        if before.get(name, 0) != after.get(name, 0):
+                            moved.setdefault(name, []).append((before, after, actor))
+    return baseline, moved, probes
+
+
+def generate_relations(target: Target, *, cap: int = 24) -> tuple[list[Relation], str]:
+    """Relations the target's behaviour suggests, with a note when capped.
+
+    Each family is proposed only when a probe *demonstrates* its shape, and the
+    shape is read from the state's own structure:
+
+    * ``nonneg``      -- a quantity that starts at or above zero;
+    * ``monotone``    -- a field no probe in any direction moved backwards;
+    * ``invariance``  -- actor ``A`` never moved a field that does not name ``A``;
+    * ``ordering``    -- one of an actor's own quantities started at or below
+      another of the same actor's;
+    * ``conservation``-- two leaf families whose *actor sums* moved oppositely,
+      which is how a transfer between ledgers looks.
+
+    A per-actor ledger paired with itself is deliberately not a conservation
+    candidate: moving value between two ledgers is what a transfer *is*, so the
+    relation would fire on every correct contract. Only the actor-summed form is
+    proposed, and that is the accounting invariant an author actually relies on.
+    """
+    baseline, moved, probes = _probe(target)
+    actors = frozenset(actor for op in target.ops() for actor in op.actors)
+    relations: list[Relation] = []
+    seen: set[str] = set()
+
+    def add(rel: Relation) -> None:
+        if rel.rel_id not in seen:
+            seen.add(rel.rel_id)
+            relations.append(rel)
+
+    numeric = [name for name, value in baseline.items() if isinstance(value, int)]
+    split = {name: _split(name, actors) for name in set(numeric) | set(moved)}
+    by_leaf: dict[str, list[str]] = {}
+    for name, (leaf, _actor) in split.items():
+        by_leaf.setdefault(leaf, []).append(name)
+
+    # nonneg: every quantity starts at or above zero.
+    for name in numeric:
+        if baseline[name] >= 0:
+            add(Relation(f"nonneg:{name}", "nonneg", (name,),
+                         f"`{name}` never goes negative"))
+
+    # monotone: an *aggregate* every probe, from every origin, moved one way only.
+    # A per-actor balance is expected to rise and fall (a withdraw returns it), so
+    # "never decreases" on one is not a property an author relies on -- and
+    # proposing it made the majority filter flag an ordinary withdraw.
+    for name, probes in moved.items():
+        if split.get(name, (name, None))[1] is not None:
+            continue
+        deltas = [after.get(name, 0) - before.get(name, 0)
+                  for before, after, _actor in probes]
+        if not deltas:
+            continue
+        if all(delta >= 0 for delta in deltas) and any(delta > 0 for delta in deltas):
+            add(Relation(f"monotone-up:{name}", "monotone", (name,),
+                         f"`{name}` never decreases", sign=1))
+        elif all(delta <= 0 for delta in deltas) and any(delta < 0 for delta in deltas):
+            add(Relation(f"monotone-down:{name}", "monotone", (name,),
+                         f"`{name}` never increases", sign=-1))
+
+    # invariance: actor A cannot move a field that does not name A.
+    for actor in sorted(actors):
+        for name, probes in moved.items():
+            leaf, owner = split.get(name, (name, None))
+            if owner == actor:
+                continue
+            if all(step_actor != actor for _before, _after, step_actor in probes):
+                add(Relation(f"invariance:{actor}:{name}", "invariance", (name,),
+                             f"`{actor}` never changes `{name}`", actor=actor))
+
+    # ordering: one of an actor's quantities at or below another of the same one.
+    for leaf_a, leaf_b in itertools.combinations(sorted(by_leaf), 2):
+        for actor in sorted(actors):
+            a = f"{leaf_a}.{actor}"
+            b = f"{leaf_b}.{actor}"
+            if a not in baseline or b not in baseline:
+                continue
+            if baseline[a] == baseline[b] or baseline[a] > baseline[b]:
+                continue
+            if not (moved.get(a) or moved.get(b)):
+                continue
+            add(Relation(f"ordering:{a}<={b}", "ordering", (a, b),
+                         f"`{a}` never exceeds `{b}`"))
+
+    # conservation: a probe that moved exactly two leaf families in opposite
+    # directions is a transfer between ledgers, and the accounting invariant an
+    # author relies on is that the pair is conserved. A probe that also moved an
+    # aggregate is deliberately not proposed: the third ledger may be exactly
+    # where the value is meant to go, so the candidate would fire on correct
+    # code. That is a declared limit of this family, not a silent one.
+    for before, after, _actor in probes:
+        deltas = {}
+        for leaf, keys in by_leaf.items():
+            delta = (sum(after.get(k, 0) for k in keys)
+                     - sum(before.get(k, 0) for k in keys))
+            if delta:
+                deltas[leaf] = delta
+        if len(deltas) != 2:
+            continue
+        leaf_a, leaf_b = sorted(deltas)
+        if deltas[leaf_a] * deltas[leaf_b] >= 0:
+            continue
+        keys_a, keys_b = tuple(by_leaf[leaf_a]), tuple(by_leaf[leaf_b])
+        add(Relation(f"conservation:sum({leaf_a})+sum({leaf_b})",
+                     "conservation", keys_a + keys_b,
+                     f"sum(`{leaf_a}`) + sum(`{leaf_b}`) is conserved",
+                     parts=(keys_a, keys_b)))
+
+    note = ""
+    if len(relations) > cap:
+        by_kind = {kind: [r for r in relations if r.kind == kind] for kind in KINDS}
+        kept: list[Relation] = []
+        for kind in KINDS:
+            kept.extend(by_kind[kind][:max(1, cap // len(KINDS))])
+        relations = kept[:cap]
+        note = (f"generated relations capped at {cap}: "
+                f"{len(seen) - len(relations)} candidate(s) not searched")
+    return relations, note
+
+
+# --------------------------------------------------------------------------- #
+# Search
+# --------------------------------------------------------------------------- #
+
+def _key(snapshot: dict) -> tuple:
+    return tuple(sorted(snapshot.items()))
+
+
+def _declared_covers(target: Target, state: Any) -> bool:
+    """True when a *declared* invariant already fails on this state."""
+    for inv in target.invariants():
+        try:
+            if inv.evaluate(state) is False:
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
+             cap: int = 24, per_param: int = 2,
+             relations: Optional[list[Relation]] = None) -> RelationReport:
+    """Generate the target's relations and search for a sequence that breaks one.
+
+    ``relations`` supplies a pre-generated set (the peer differential shares one
+    union across implementations of the same interface), so every member is
+    judged against the same properties.
+    """
+    name = getattr(target, "name", "target")
+    if relations is None:
+        relations, note = generate_relations(target, cap=cap)
+    else:
+        note = ""
+    report = RelationReport(target=name, max_depth=max_depth, budget=max_states,
+                            generated=len(relations), generation_cap=cap, note=note)
+    if not relations:
+        report.note = (note + "; " if note else "") + \
+            "no relation could be generated from this target's behaviour"
+        return report
+
+    violations: dict[str, tuple] = {}
+    ops = target.ops()
+    combos = [(op.name, actor, dict(params))
+              for op in ops for actor in op.actors for params in _param_sets(op, per_param)]
+
+    root = target.reset()
+    root_snap = _flatten(target.snapshot(root))
+    seen = {_key(root_snap)}
+    frontier: list[tuple[Any, dict, tuple]] = [(root, root_snap, ())]
+    states = 0
+    while frontier and states < max_states:
+        state, snap, path = frontier.pop()
+        if len(path) >= max_depth:
+            continue
+        for op_name, actor, params in combos:
+            child = copy.deepcopy(state)
+            try:
+                target.step(child, op_name, actor, dict(params))
+            except Exception:
+                continue
+            after = _flatten(target.snapshot(child))
+            seq = path + ((op_name, actor),)
+            for rel in relations:
+                if rel.rel_id in violations:
+                    continue
+                if not _holds(rel, snap, after, actor):
+                    violations[rel.rel_id] = (seq, snap, after, child)
+            key = _key(after)
+            if key in seen:
+                continue
+            seen.add(key)
+            states += 1
+            frontier.append((child, after, seq))
+
+    report.states_explored = states
+    report.truncated = bool(frontier) and states >= max_states
+    for rel in relations:
+        found = violations.get(rel.rel_id)
+        if found is None:
+            report.verdicts.append(RelationVerdict(rel, "HOLDS"))
+            continue
+        seq, before, after, state = found
+        report.verdicts.append(RelationVerdict(
+            rel, "CANDIDATE", sequence=seq,
+            before={k: before.get(k) for k in rel.fields},
+            after={k: after.get(k) for k in rel.fields},
+            declared_covered=_declared_covers(target, state),
+            detail=("the target's own invariant set also fails here"
+                    if _declared_covers(target, state)
+                    else "no declared invariant fails here: the model did not express this"),
+        ))
+    if report.truncated:
+        report.note = (report.note + "; " if report.note else "") + \
+            f"search truncated at the {max_states}-state budget"
+    return report
+
+
+def discover_pair(kind_or_name: str, *, max_depth: int = 3,
+                  max_states: int = 20_000, cap: int = 24) -> PairReport:
+    """Run both members of a differential pair and keep the relations only one breaks."""
+    from ..invariants.registry import TARGET_SPECS, differential_pairs, make_target
+
+    by_name = {spec.name: spec for spec in TARGET_SPECS}
+    match = None
+    for vuln, control in differential_pairs():
+        if kind_or_name in (vuln, control) or by_name[vuln].kind == kind_or_name:
+            match = (vuln, control)
+            break
+    if match is None:
+        raise KeyError(f"unknown pair: {kind_or_name} "
+                       f"(known kinds: {sorted({spec.kind for spec in TARGET_SPECS})})")
+    vuln_name, control_name = match
+    left = discover(make_target(vuln_name), max_depth=max_depth,
+                    max_states=max_states, cap=cap)
+    right = discover(make_target(control_name), max_depth=max_depth,
+                     max_states=max_states, cap=cap)
+    control_status = {(v.relation.kind, v.relation.fields): v.status
+                      for v in right.verdicts}
+    report = PairReport(kind=by_name[vuln_name].kind,
+                        vulnerable=vuln_name, control=control_name)
+    for verdict in left.verdicts:
+        key = (verdict.relation.kind, verdict.relation.fields)
+        other = control_status.get(key)
+        if verdict.status == "CANDIDATE" and other == "HOLDS":
+            status = "VALIDATED"
+        elif verdict.status == "CANDIDATE" and other == "CANDIDATE":
+            status = "CONTROL_ALSO_BREAKS"
+        elif verdict.status == "CANDIDATE":
+            status = "VULNERABLE_ONLY"
+        elif other == "CANDIDATE":
+            status = "CONTROL_ONLY"
+        else:
+            status = "NOT_FOUND"
+        entry = verdict.to_dict()
+        entry["status"] = status
+        entry["control_status"] = other or "NOT_GENERATED"
+        report.verdicts.append(entry)
+    return report
+
+
+@dataclass
+class PeerReport:
+    """Several implementations of one interface, judged against one relation set.
+
+    This is the oracle a write-up would otherwise supply. A relation is proposed
+    from the *union* of every member's behaviour, so a field one implementation
+    legitimately moves both ways is not proposed as monotone for anyone; a
+    relation that holds for every member but one makes that member the odd one
+    out, and no catalogue, control or disclosure is needed to say so.
+    """
+
+    kind: str
+    members: list[str] = field(default_factory=list)
+    relations: int = 0
+    verdicts: list[dict] = field(default_factory=list)
+    states: dict[str, int] = field(default_factory=dict)
+
+    def divergent(self) -> list[dict]:
+        return [v for v in self.verdicts if v["status"] == "DIVERGENT"]
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "members": list(self.members),
+                "relations": self.relations, "states": dict(self.states),
+                "verdicts": list(self.verdicts),
+                "divergent": [v["relation"]["rel_id"] for v in self.divergent()]}
+
+
+def discover_peers(kind: str, *, max_depth: int = 2, max_states: int = 3_000,
+                   cap: int = 24) -> PeerReport:
+    """Compare every implementation of ``kind`` against the union of their relations.
+
+    A relation that every member holds but one is ``DIVERGENT`` for that member:
+    the shape is named by the relation, the reference is the majority, and the
+    lead exists before anybody writes it up. A relation every member holds is
+    ``CONSISTENT``; one no member holds was never a property and is ``REFUTED``.
+    """
+    from ..invariants.registry import TARGET_SPECS, make_target
+
+    members = [spec.name for spec in TARGET_SPECS if spec.kind == kind]
+    if len(members) < 2:
+        raise KeyError(f"kind {kind!r} has {len(members)} member(s): a peer "
+                       "differential needs at least two implementations")
+    union: dict[str, Relation] = {}
+    for name in members:
+        try:
+            proposed, _note = generate_relations(make_target(name), cap=cap)
+        except Exception:
+            continue
+        for relation in proposed:
+            union.setdefault(relation.rel_id, relation)
+    shared = list(union.values())[:cap]
+    report = PeerReport(kind=kind, members=members, relations=len(shared))
+    outcomes: dict[str, dict[str, dict]] = {}
+    for name in members:
+        try:
+            found = discover(make_target(name), max_depth=max_depth,
+                             max_states=max_states, relations=shared)
+        except Exception as exc:
+            report.states[name] = 0
+            outcomes[name] = {"__error__": {"status": "ERROR", "detail": str(exc)}}
+            continue
+        report.states[name] = found.states_explored
+        outcomes[name] = {v.relation.rel_id: v.to_dict() for v in found.verdicts}
+    for relation in shared:
+        statuses = {name: outcomes[name].get(relation.rel_id, {}).get("status", "UNREACHED")
+                    for name in members}
+        breaking = [name for name, status in statuses.items() if status == "CANDIDATE"]
+        holding = [name for name, status in statuses.items() if status == "HOLDS"]
+        if breaking and holding:
+            status = "DIVERGENT"
+        elif breaking:
+            status = "REFUTED"
+        else:
+            status = "CONSISTENT"
+        report.verdicts.append({
+            "status": status,
+            "relation": relation.to_dict(),
+            "breaking": breaking,
+            "holding": holding,
+            "statuses": statuses,
+            "witnesses": {name: outcomes[name].get(relation.rel_id, {}).get("sequence", [])
+                          for name in breaking},
+        })
+    return report
+
+
+# --------------------------------------------------------------------------- #
+# Rendering
+# --------------------------------------------------------------------------- #
+
+def render(report: RelationReport | PairReport | PeerReport) -> str:
+    if isinstance(report, PeerReport):
+        lines = [f"relations: peers of {report.kind} "
+                 f"({len(report.members)} implementation(s), "
+                 f"{report.relations} shared relation(s))"]
+        for entry in report.verdicts:
+            rel = entry["relation"]
+            line = f"  {entry['status']:<11} {rel['kind']:<13} {rel['title']}"
+            if entry["status"] == "DIVERGENT":
+                line += f"  breaks: {', '.join(entry['breaking'])}"
+                for name in entry["breaking"]:
+                    seq = entry["witnesses"].get(name) or []
+                    if seq:
+                        line += f" [{name}: " + " -> ".join(
+                            f"{actor}:{op}" for op, actor in seq) + "]"
+                        break
+            lines.append(line)
+        lines.append(f"  {len(report.divergent())} divergent relation(s); "
+                     "the reference is the majority, never a write-up; "
+                     "a bounded miss is not a clean target")
+        return "\n".join(lines)
+    if isinstance(report, PairReport):
+        lines = [f"relations: pair {report.vulnerable} / {report.control} "
+                 f"({report.kind})"]
+        for entry in report.verdicts:
+            rel = entry["relation"]
+            line = f"  {entry['status']:<20} {rel['kind']:<13} {rel['title']}"
+            if entry["status"] == "VALIDATED":
+                seq = " -> ".join(f"{actor}:{op}" for op, actor in entry["sequence"])
+                line += f"  [{seq}]"
+                if entry.get("beyond_declared"):
+                    line += "  (beyond the declared invariants)"
+            lines.append(line)
+        lines.append(f"  {len(report.validated)} validated relation(s); "
+                     f"{len(report.beyond_declared)} beyond the declared set")
+        return "\n".join(lines)
+
+    lines = [f"relations: {report.target} "
+             f"(depth {report.max_depth}, {report.states_explored} state(s), "
+             f"{report.generated} relation(s))"]
+    for verdict in report.verdicts:
+        rel = verdict.relation
+        line = f"  {verdict.status:<11} {rel.kind:<13} {rel.title}"
+        if verdict.status == "CANDIDATE":
+            seq = " -> ".join(f"{actor}:{op}" for op, actor in verdict.sequence)
+            line += f"  [{seq}]"
+            if verdict.beyond_declared:
+                line += "  (beyond the declared invariants)"
+        lines.append(line)
+    if report.note:
+        lines.append(f"  note: {report.note}")
+    lines.append(f"  {len(report.candidates)} candidate(s); "
+                 f"{len(report.beyond_declared)} beyond the declared set; "
+                 "a bounded miss is not a clean target")
+    return "\n".join(lines)
