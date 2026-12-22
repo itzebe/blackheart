@@ -3484,6 +3484,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
            if feed.missing else ""),
     ))
 
+    # Every construct the model can refuse must name the remedy that reads it. A
+    # construct with no remedy is a gap the engine cannot even escalate, which is
+    # the shape of a silent miss.
+    from .escalation import unremedied_constructs
+
+    unremedied = unremedied_constructs()
+    checks.append((
+        "every model gap has a remedy",
+        not unremedied,
+        f"{len(unremedied)} construct(s) with no engine or front end"
+        + (f": {', '.join(unremedied)}" if unremedied else ""),
+    ))
+
     from .attackdb import verify_all_chains
 
     chain_report = verify_all_chains()
@@ -6451,6 +6464,9 @@ def cmd_model_gaps(args: argparse.Namespace) -> int:
         payload["total_contracts"] = detail.total_contracts
         payload["skipped_contracts"] = list(detail.skipped_contracts)
         payload["truncated"] = detail.truncated
+        from .escalation import plan as plan_escalation
+
+        payload["escalation"] = plan_escalation(profile).to_dict()
         if report is not None:
             payload["dependencies"] = report.to_dict()
         print(json.dumps(payload, indent=2))
@@ -6482,6 +6498,35 @@ def cmd_model_gaps(args: argparse.Namespace) -> int:
               f"{', '.join(gap.blinds)}")
         if gap.examples:
             print(f"        e.g. {gap.examples[0]}")
+    # Every gap carries the thing that can read it. Planning needs no tool and no
+    # record, so an operator is never told "unmodelled" without being told what
+    # reads it; --escalate installs what it can and runs the mapped engines.
+    from .escalation import escalate, plan as plan_escalation, render as render_escalation
+
+    # The remedies are narrowed to the engines the verified toolchain documents
+    # for this tree's own stack, so a Vyper tree is never handed a Solidity-only
+    # engine. An unreadable stack offers nothing and says so.
+    try:
+        from .toolchain.detect import detect_stack
+
+        languages = tuple(entry.language.lower()
+                          for entry in detect_stack(args.path).languages)
+    except Exception:  # noqa: BLE001 -- detection is an enhancement, not a gate
+        languages = ()
+    ledger = plan_escalation(profile, languages=languages)
+    if getattr(args, "escalate", False):
+        ledger = escalate(
+            args.path, profile,
+            compatibility=getattr(args, "compatibility", "") or None,
+            install=getattr(args, "install", False),
+            languages=languages,
+            target_component=getattr(args, "component", "") or "",
+            repository=getattr(args, "repository", "") or "",
+            commit=getattr(args, "commit", "") or "")
+    print("")
+    print(render_escalation(ledger))
+    if args.json:
+        pass
     if detail.truncated:
         return 2
     if not profiled:
@@ -14833,6 +14878,24 @@ def build_parser() -> argparse.ArgumentParser:
                     help="materialise the tree's pinned git submodules (https-only) "
                          "before profiling, so inherited bases resolve for real")
     mg.add_argument("--json", action="store_true")
+    mg.add_argument("--escalate", action="store_true",
+                    help="install what can be installed and run the engines the "
+                         "unmodelled constructs map to (never a finding, always a "
+                         "recorded attempt)")
+    mg.add_argument("--install", action="store_true",
+                    help="with --escalate: install the missing tools through the "
+                         "repository's own pinned installers first")
+    mg.add_argument("--compatibility", default="",
+                    help="with --escalate: the compatibility record that admits "
+                         "this tree (no record means no engine is invoked)")
+    mg.add_argument("--component", default="",
+                    help="with --escalate: the target component the record names "
+                         "(the gate binds a record to the component it verified)")
+    mg.add_argument("--repository", default="",
+                    help="with --escalate: the repository the record was verified "
+                         "against")
+    mg.add_argument("--commit", default="",
+                    help="with --escalate: the commit the record was verified at")
     mg.set_defaults(func=cmd_model_gaps)
     fn = sub.add_parser(
         "funnel",

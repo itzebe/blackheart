@@ -739,6 +739,23 @@ CLASS_LEDGER_DOCTRINE = (
     "is still a gap the coverage ledger must name."
 )
 
+#: A gap the model cannot read must carry the thing that can read it. Stated once
+#: here and rendered in the doctrine, the prompt block and `model-gaps`.
+ESCALATION_DOCTRINE = (
+    "A shape the model cannot read is not a footnote, it is a hand-off. Every "
+    "construct the model refuses -- a value array it will not hold, an internal "
+    "call it cannot follow, inline assembly -- names the reader that can: an "
+    "engine the verified toolchain documents for that stack, or a front end the "
+    "repository already has. The remedy is planned on every run, so no operator is "
+    "ever told \"unmodelled\" without being told what reads it, and it is "
+    "language-aware, so a Vyper tree is never handed a Solidity-only engine. "
+    "Escalation installs what can be installed through the pinned installers and "
+    "runs the rest behind the compatibility gate; an engine that did not run leaves "
+    "its construct open, and an engine that ran and found nothing is not clean. "
+    "Trying is not closing: the gap stays a gap until a model covers the shape or "
+    "the engine reports on it."
+)
+
 #: The four questions the class is hunted with, so a mission can ask them by name.
 LEDGER_DESYNC_QUESTIONS: tuple[tuple[str, str], ...] = (
     ("pair", "which quantity is recorded twice -- an aggregate and a per-account ledger?"),
@@ -974,6 +991,7 @@ def doctrine_dict() -> dict:
         "language_aware_policy": LANGUAGE_AWARE_POLICY,
         "financial_model_doctrine": FINANCIAL_MODEL_DOCTRINE,
         "class_ledger_doctrine": CLASS_LEDGER_DOCTRINE,
+        "escalation_doctrine": ESCALATION_DOCTRINE,
         "ledger_desync_doctrine": LEDGER_DESYNC_DOCTRINE,
         "ledger_desync_questions": [
             {"key": k, "question": q} for k, q in LEDGER_DESYNC_QUESTIONS],
@@ -1210,6 +1228,15 @@ def doctrine_document() -> str:
                  "incidents` shows the same corpus with its dispositions. The "
                  "shipped snapshot (`blackheart/taxonomy/data/incidents_techniques"
                  ".json`) is the denominator CI enforces offline.")
+    lines.append("")
+    lines.append("## A shape the model cannot read is a hand-off")
+    lines.append("")
+    lines.append(ESCALATION_DOCTRINE)
+    lines.append("")
+    lines.append("`blackheart model-gaps` names every construct and the reader for "
+                 "it; `--escalate` installs what can be installed and runs the "
+                 "mapped engines behind the gate; `blackheart doctor` fails if a "
+                 "construct has no remedy at all.")
     lines.append("")
     lines.append("## The financial model is part of the attack surface")
     lines.append("")
