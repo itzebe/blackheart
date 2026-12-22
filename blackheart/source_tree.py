@@ -40,6 +40,11 @@ __all__ = [
 HARNESS_DIRS: frozenset[str] = frozenset({
     "test", "tests", "script", "scripts", "mock", "mocks", "snapshots", "dev",
     "corpus",
+    # Fuzzing / formal-verification harness dirs. A harness often *disables* a
+    # guard so the fuzzer can reach the body (Frax's echidna copy comments out
+    # ``onlyOwnerOrFactory``), so reading it as production reported a guarded
+    # setter as unguarded -- a false positive, worse than a gap.
+    "echidna", "medusa", "halmos", "certora", "crytic", "fuzz", "fuzzing",
 })
 
 #: Compiler output, vendored dependencies and tool caches. Never the tree's own
