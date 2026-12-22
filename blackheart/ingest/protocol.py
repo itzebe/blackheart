@@ -1809,15 +1809,23 @@ def _child_instance_markers(targets: dict[str, SynthesizedTarget]) -> set[str]:
 
 
 def _creation_seeds(reports: dict[str, "SynthesisReport"]
-                    ) -> tuple[dict[str, dict], list[str]]:
+                    ) -> tuple[dict[str, dict], dict[str, tuple[str, ...]],
+                               list[str]]:
     """Group every applied creation's bound constructor state by child marker.
 
     Two creations of one type with different seeds are ambiguous: the model keeps
     a single instance per type, so it cannot apply both. Such a marker is left
     unseeded and named -- a guess between two real deployments would be worse than
     the honest gap.
+
+    A creation whose arguments are the creating function's own parameters has no
+    fixed value to seed: its value-typed slots are declared deployment inputs of
+    the child instance (``deploy_inputs``), offered to the operations whose guard
+    reads them, and its pointer/authority slots stay at the third-party default.
     """
     seeds: dict[str, dict] = {}
+    inputs: dict[str, set[str]] = {}
+    unseeded: dict[str, set[str]] = {}
     conflicted: set[str] = set()
     for report in reports.values():
         for binding in getattr(report, "creations", ()) or ():
@@ -1829,14 +1837,30 @@ def _creation_seeds(reports: dict[str, "SynthesisReport"]
                 conflicted.add(marker)
             else:
                 seeds.setdefault(marker, values)
+            inputs.setdefault(marker, set()).update(binding.deploy_inputs)
+            unseeded.setdefault(marker, set()).update(binding.unseeded)
     notes: list[str] = []
+    for marker in sorted(unseeded):
+        notes.append(
+            f"{marker}: the creation's caller-chosen pointer/authority slot(s) "
+            f"{', '.join(sorted(unseeded[marker]))} stay at the third-party "
+            "default; a guessed value would hand the caller a privilege the "
+            "deployment did not give it")
     for marker in sorted(conflicted):
         seeds.pop(marker, None)
+        inputs.pop(marker, None)
         notes.append(
             f"{marker}: more than one creation of the same type passes different "
             "constructor arguments; the model keeps one instance, so none is "
             "applied and the child's constructor state is not asserted")
-    return seeds, notes
+    return seeds, {m: tuple(sorted(v)) for m, v in inputs.items()}, notes
+
+
+def _apply_creation_inputs(target, inputs: tuple[str, ...]) -> None:
+    """Declare a creation's caller-chosen slots as the child's deployment inputs."""
+    if inputs:
+        target.deploy_inputs = tuple(sorted(set(target.deploy_inputs)
+                                            | set(inputs)))
 
 
 def build_protocol(
@@ -1977,7 +2001,7 @@ def build_protocol(
     # in-tree creation's bound constructor values to the instance it deployed.
     # This runs before ``fresh_instance`` copies ``T``'s seed, so the ``T#2``
     # instance inherits the applied state, and again on ``T#2`` for its own args.
-    creation_seeds, creation_notes = _creation_seeds(reports)
+    creation_seeds, creation_inputs, creation_notes = _creation_seeds(reports)
     notes.extend(creation_notes)
     # A per-slot instance (``T@Parent:slot``) is a *distinct* deployment: a
     # constructor that deploys the same type into several slots deploys several
@@ -1995,6 +2019,7 @@ def build_protocol(
             child = targets.get(marker[len(CREATED_PREFIX):])
             if child is not None:
                 child.seed.update(seed)
+                _apply_creation_inputs(child, creation_inputs.get(marker, ()))
                 if "@" in marker:
                     child.retarget_authority(seed)
     for marker in sorted(_child_instance_markers(targets)):
@@ -2005,6 +2030,8 @@ def build_protocol(
     for marker, seed in creation_seeds.items():
         if marker.endswith("#2") and marker in targets:
             targets[marker].seed.update(seed)
+            _apply_creation_inputs(targets[marker],
+                                   creation_inputs.get(marker, ()))
             targets[marker].retarget_authority(seed)
     resolved_surfaces = {n: _resolve_inheritance(s, {**declarations, **contracts})
                          for n, s in contracts.items()}

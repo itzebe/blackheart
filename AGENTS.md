@@ -743,14 +743,39 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `tests/fixtures/factory_vault` is `REPRODUCED` on
   `ChildVault@FactoryVault:child:ether:solvency:balanceOf` only because the
   child's owner is bound to the factory, and `INCOMPLETE` without the binding;
-  the guarded twin is not a violation; the unresolvable twin is `INCOMPLETE`
-  with the creation gap at `FactoryVaultUnresolvable.sol`. The DAO's three
+  the guarded twin is not a violation; a state-derived argument the model cannot
+  read is still `INCOMPLETE` with the creation gap at
+  `FactoryVaultUnresolvable.sol`. The DAO's three
   `new ManagedAccount(address(this), ...)` now bind distinct accounts, each owned
-  by the DAO, so `rewardAccount.payOut` is reachable. The remaining `new DAO(...)`
-  in `DAO_Creator.createDAO` takes the caller's parameters (`_curator`, ...),
-  which are runtime inputs of `splitDAO`; applying them soundly needs
-  creation-time inputs, so it stays a named gap at `DAO.sol:893` and the case is
-  `INCOMPLETE`, never clean. Acceptance bar: `tests/test_creation_effect.py`.
+  by the DAO, so `rewardAccount.payOut` is reachable. Acceptance bar:
+  `tests/test_creation_effect.py`.
+
+  **A creating function's own parameter is the caller's choice, not a gap.** The
+  remaining `new DAO(...)` in `DAO_Creator.createDAO` passes `_curator`,
+  `_proposalDeposit`, `_minTokensToCreate` and `_closingTime` -- its own
+  parameters -- and the binding refused every identifier, so the creation stayed
+  unapplied and the DAO case was `UNMODELLED` at `DAO.sol:893` even though the
+  caller *does* choose those values. The creation path now applies exactly the
+  rule a constructor parameter already follows in `_constructor_state`: an
+  argument naming the creating function's parameter fills a **value-typed** slot
+  as a declared deployment input of the child (`__deploy__<slot>`, offered only
+  to the operations whose guard reads it) and a **pointer or authority** slot
+  stays at the third-party default, named in the report's notes -- never seeded
+  from a caller-chosen address, because a guessed owner would hand the caller a
+  privilege the deployment did not give it. An argument that is genuinely
+  unreadable (a state variable) still leaves the creation `UNMODELLED` at its
+  `file:line`. Measured: the DAO composition is **COMPLETE -- 50/50 reachable
+  functions across 9 contracts, 0 gaps** (it was `INCOMPLETE` on the one creation
+  gap), `DAO#2` carries `deploy_inputs=('closingTime','minTokensToCreate',
+  'proposalDeposit')`, and the benchmark case moves from `UNMODELLED` to
+  `BUDGET_EXHAUSTED` -- the model is no longer the wall; the alphabet is
+  (8,510 sequences at depth 4; 200,000 at depth 4 and 2,000,000 at depth 5 also
+  truncate). The planner now runs on the DAO and names the next wall itself:
+  `newProposal`, `vote` and `splitDAO` all refuse at step 0 from the initial
+  state. Acceptance bar: `tests/test_creation_arguments.py` (a caller parameter
+  is a declared input; an authority is unseeded and named; a state-derived
+  argument is still a gap; the child's guarded operation offers
+  `__deploy__<slot>`).
 - **A grown array element is a zeroed struct, and one `if` is one decision.**
   Two silent wrong models, both exposed by the DAO's `splitDAO`.
   `proposals[id].splitData.length++` appends an element, and the model held the
