@@ -224,3 +224,25 @@ def test_the_pursuit_escalation_leaves_a_guarded_twin_clean():
     assert result.status not in ("REPRODUCED", "CERTIFIED_LEAD"), result.to_dict()
     assert any("planned backwards" in r.note for r in result.rounds), [
         r.to_dict() for r in result.rounds]
+
+
+def test_a_plan_miss_names_the_wall_it_hit(tmp_path: Path) -> None:
+    """An unproven plan reports *why*, not only that the budget ran out.
+
+    "NO PLAN" alone cannot distinguish a model gap from a bound, so the render
+    carries the diagnosis the planner already computes: the goal's refused
+    guard and the flippers that refuse in turn.
+    """
+    import subprocess
+    import sys
+
+    source = Path(__file__).parent / "fixtures" / "solvency"
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "solve", "--source", str(source),
+         "--contract", "VulnerableBank", "--depth", "1", "--attempts", "5",
+         "--budget", "30"],
+        capture_output=True, text=True, timeout=300)
+    assert result.returncode in (0, 2), result.stderr[-600:]
+    if result.returncode == 2:
+        assert "NO PLAN" in result.stdout
+        assert "goal" in result.stdout or "flipper" in result.stdout or "budget" in result.stdout

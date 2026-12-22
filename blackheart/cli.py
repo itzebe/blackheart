@@ -12914,6 +12914,13 @@ def cmd_solve(args: argparse.Namespace) -> int:
                 print(f"  {i + 1}. {step['actor']} {step['action']}({params})")
         else:
             print(f"NO PLAN -- {plan.get('reason', '')}")
+            # A miss must name the wall: which goal refused, on what, and which
+            # operations that would write it refuse in turn. Without this the
+            # operator sees "no plan" and cannot tell a model gap from a bound.
+            for diag in plan.get("diagnostics", [])[:6]:
+                print(f"  goal {diag.get('goal')}: {diag.get('refused')}")
+                for flipper in diag.get("flippers_refuse", [])[:6]:
+                    print(f"    flipper {flipper['op']}: {flipper['refused']}")
     # A certified plan is a witness the run priced and verified; an unproven one
     # is a bounded miss and exits 2, exactly like a pursuit residual.
     return 0 if plan.get("proven") else 2
@@ -17229,8 +17236,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="how far back the planner chains operations (default 6)")
     pp.add_argument("--attempts", type=int, default=20_000,
                     help="attempt cap for the planner (default 20,000)")
-    pp.add_argument("--budget", type=float, default=0.0,
-                    help="wall-clock seconds for the planner (0 = no budget)")
+    pp.add_argument("--budget", type=float, default=180.0,
+                    help="wall-clock seconds for the whole solve (default 180; "
+                         "0 = no budget -- the pipeline's own enumeration runs "
+                         "first, so an unbounded solve on a deep target appears "
+                         "to hang)")
     pp.add_argument("--certify-depth", type=int, default=2, dest="certify_depth",
                     help="forward-certifier depth run first (default 2: the planner "
                          "is the escalation, not the first search)")
