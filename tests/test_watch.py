@@ -331,8 +331,10 @@ def test_packaged_registry_is_complete_and_independent():
     assert groups == {"A", "B", "C", "D"}
     # Every record is separate and no two share a slug.
     assert len({t.slug for t in targets}) == len(targets)
-    # The mission's participation restrictions are enforced by default.
-    assert [t.slug for t in targets if t.submission_permitted] == ["blockonomics", "ethos"]
+    # The mission's participation restrictions are enforced by default. Blockonomics
+    # was suspended by the operator on 2026-12-22 ("save this for later"), so only
+    # Ethos still carries every participation gate.
+    assert [t.slug for t in targets if t.submission_permitted] == ["ethos"]
     google = next(t for t in targets if t.slug == "google-oss-vrp")
     assert google.program_status == "ACTIVE"  # verified from the official rules page
     assert google.eligibility.ai_agent_allowed == "true"

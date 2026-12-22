@@ -3821,20 +3821,21 @@
           "url": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program",
           "kind": "program",
           "official": true,
-          "note": "Official support article; states scope, severity/rewards, ineligible reports, known issues, rules and the submission channel on one page."
+          "note": "Official support article; states scope, severity/rewards, ineligible reports, known issues, rules and the submission channel on one page. Re-read 2026-12-22 (HTTP 200, article modified 2026-11-23); rendered page sha256 0a9fe236ce01fc770a07df2d2d9dd0cdcafe775a045ace538e8d30b6be8f80d3, normalised with `program normalize --html`: www.blockonomics.co in scope (Critical, High), the two other rows out of scope, payouts Critical $1,000+ / High $100-$500."
         }
       ],
       "repos": [],
       "contracts": [],
       "eligibility": {
         "ai_agent_allowed": "true",
-        "participation_authorized": true,
-        "platform_participation_allowed": true,
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
         "nigeria_eligible": "unknown",
         "kyc_required": "unknown",
         "notes": [
-          "Operator authorized active testing of www.blockonomics.co on 2026-12-20; the authorization record is research/private/blockonomics/authorization.json.",
-          "The policy excludes 'reports from AI-based scanners or automated tools without a live, working proof-of-concept'; AI assistance is not banned, but every finding needs a reproducible PoC.",
+          "SUSPENDED 2026-12-22 by the operator: 'Save this for later' and 'don't spam AI-generated reports; one valid report is valued more than ten random ones'. Both operator decisions are therefore false and monitoring is the only permitted activity.",
+          "The 2026-12-20 authorization for read-only active testing of www.blockonomics.co stands on record (research/private/blockonomics/authorization.json) and can be re-enabled by the operator; nothing here revokes it, it pauses it.",
+          "The policy excludes 'reports from AI-based scanners or automated tools without a live, working proof-of-concept'; AI assistance is not banned, but every finding needs a reproducible PoC, so a lead is never a report.",
           "KYC is not stated on the policy page, so it stays unknown."
         ]
       },
@@ -3845,7 +3846,7 @@
         "The ten known issues are expected behaviour and are not eligible.",
         "Submission is a ticket on help.blockonomics.co with a working PoC; bounties are paid in BTC and amounts are indicative (Critical $1,000+, High $100-$500).",
         "No source repository and no deployed contract are in scope, so only the web layer applies, and only after the operator authorises active testing.",
-        "Active testing authorized 2026-12-20, limited to https://www.blockonomics.co; no other host may be contacted and help.blockonomics.co stays out of scope."
+        "Active testing was authorized 2026-12-20, limited to https://www.blockonomics.co; the operator suspended it on 2026-12-22 ('save this for later'), so no request may be sent until it is re-enabled. help.blockonomics.co stays out of scope regardless."
       ],
       "known_issues": [
         {
@@ -3983,7 +3984,7 @@
         "sensitive-data-exposure"
       ],
       "value_class": "medium",
-      "notes": "Verified 2026-12-20 from the official support article (fetched read-only, HTTP 200). Web-only program: one host, www.blockonomics.co, with no repository or contract in scope, so recruit assesses it NO_SOURCE and only web-probe/web-crawl/web-scan apply, under an operator authorization. The ten known issues were copied verbatim from the policy's own list."
+      "notes": "Verified 2026-12-20 from the official support article (fetched read-only, HTTP 200); re-read 2026-12-22. Web-only program: one host, www.blockonomics.co, with no repository or contract in scope, so recruit assesses it NO_SOURCE and only web-probe/web-crawl/web-scan apply, under an operator authorization. The ten known issues were copied verbatim from the policy's own list. State on 2026-12-22: the unauthenticated surface was a bounded negative (14 pages crawled, 8 probe families, 10/10 exposed-file paths 404, OAuth redirect_url validated with error 1046; research/private/blockonomics/session.md); every payable class in the policy (auth bypass, IDOR, stored XSS/CSRF with impact, SQLi, sensitive-data access) sits behind /dashboard, which answers 401 unauthenticated, so an account is a precondition and none was supplied. Named leads awaiting an account: login redirect_url echo, merchant callback-URL fetch (SSRF), wallet/store/invoice object IDOR, activation-code logic, API-key scope."
     },
     {
       "slug": "ethos",
