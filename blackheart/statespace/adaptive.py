@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -160,10 +161,15 @@ class AdaptiveReport:
     coverage_pairs: int = 0
     coverage_adjacencies: int = 0
     decisions: list[dict] = field(default_factory=list)
+    #: Why the search stopped before its sequence budget, if it did. A clock
+    #: stop is ``exhausted: false`` like any other truncation: "not found in
+    #: this budget" is never a clean target.
+    truncated_reason: str = ""
 
     def to_dict(self) -> dict:
         return {
             "target": self.target,
+            "truncated_reason": self.truncated_reason,
             "sequences_tried": self.sequences_tried,
             "steps_evaluated": self.steps_evaluated,
             "priority_divergences": self.priority_divergences,
@@ -373,7 +379,8 @@ class AdaptiveExplorer:
         small = 1 if _has_small(seq) else 0
         return (actors, small, _key(seq))
 
-    def explore(self, hypotheses: Optional[list] = None) -> AdaptiveReport:
+    def explore(self, hypotheses: Optional[list] = None,
+                deadline: Optional[float] = None) -> AdaptiveReport:
         cfg = self.config
         report = AdaptiveReport(target=getattr(self.target, "name", "target"))
 
@@ -439,6 +446,9 @@ class AdaptiveExplorer:
         for depth in range(1, cfg.max_steps + 1):
             if report.sequences_tried >= cfg.max_sequences:
                 break
+            if deadline is not None and time.monotonic() >= deadline:
+                report.truncated_reason = "wall clock"
+                break
             pool = self._sequences_at_depth(depth)
             remaining = [s for s in pool if _key(s) not in tried]
             if not remaining:
@@ -459,6 +469,12 @@ class AdaptiveExplorer:
                                           self._static_rank(s)))
             dirty = False
             while remaining and report.sequences_tried < cfg.max_sequences:
+                # One strategy may not outlive the portfolio's clock: the
+                # adaptive order re-sorts the pending pool, and on a wide
+                # alphabet that is where an unbounded fallback used to hang.
+                if deadline is not None and time.monotonic() >= deadline:
+                    report.truncated_reason = "wall clock"
+                    break
                 if dirty:
                     remaining.sort(key=lambda s: (self._score(s, cov_pairs, cov_adj, profit_pairs),
                                                   self._static_rank(s)))

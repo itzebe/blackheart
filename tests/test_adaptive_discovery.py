@@ -383,3 +383,23 @@ def test_cli_campaign_on_a_clean_control_reports_no_candidate():
     assert out.returncode == 0, out.stderr
     payload = json.loads(out.stdout)
     assert payload["campaign"]["candidates_detected"] == 0
+
+
+def test_the_adaptive_search_stops_on_its_clock_and_says_so():
+    """A strategy may not outlive the portfolio's clock.
+
+    On the DAO's 38-operation alphabet the adaptive order re-sorts the pending
+    pool, so an unbounded fallback ran for hours and `solve --budget` claimed a
+    bound it did not honour. An expired deadline stops the search, and the
+    report names the clock: a stop on the clock is `exhausted: false`, never a
+    clean target.
+    """
+    import time as _time
+
+    case = next(c for c in corpus_mod.modelled_cases()
+                if c.case_id == "H08-share-inflation")
+    explorer = _adaptive(case.vulnerable(), max_sequences=100_000)
+    rep = explorer.explore(deadline=_time.monotonic() - 1.0)
+    assert rep.truncated_reason == "wall clock"
+    assert rep.sequences_tried == 0
+    assert rep.to_dict()["truncated_reason"] == "wall clock"

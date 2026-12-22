@@ -348,8 +348,8 @@ def _target_thread_safe(target: Any) -> bool:
         return False
 
 
-def _execute_strategy(target: Any, cfg: PortfolioConfig,
-                      strategy: str) -> tuple[StageResult, list[dict], dict]:
+def _execute_strategy(target: Any, cfg: PortfolioConfig, strategy: str,
+                      deadline: float | None = None) -> tuple[StageResult, list[dict], dict]:
     """Run one strategy in isolation; return its stage, raw hits and extras.
 
     The caller owns normalisation, pricing and the union, so a parallel run
@@ -411,9 +411,11 @@ def _execute_strategy(target: Any, cfg: PortfolioConfig,
             rep = AdaptiveExplorer(target, AdaptiveConfig(
                 seed=cfg.seed, max_steps=cfg.adaptive_depth,
                 max_sequences=cfg.adaptive_sequences,
-            )).explore()
+            )).explore(deadline=deadline)
             stage.ran = True
             stage.sequences = rep.sequences_tried
+            if rep.truncated_reason:
+                stage.note = f"stopped early: {rep.truncated_reason}"
             violations = [v.to_dict() for v in rep.violations]
         elif strategy == "guided":
             from ..statespace.explore import ExploreConfig, StateSpaceExplorer
@@ -540,9 +542,11 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
         # seam for a process backend later; correctness is order-preserving.
         from ..parallel import map_parallel
 
+        parallel_deadline = (time.monotonic() + cfg.time_budget
+                             if cfg.time_budget > 0 else None)
         outcomes = map_parallel(
             _execution_order(cfg),
-            lambda s: _execute_strategy(search_target, cfg, s),
+            lambda s: _execute_strategy(search_target, cfg, s, parallel_deadline),
             workers=cfg.workers,
         )
         for outcome in outcomes:
@@ -560,7 +564,7 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
                     note=(f"not run: the {cfg.time_budget}s portfolio budget was "
                           "spent by the earlier strategies")))
                 continue
-            merge(_execute_strategy(search_target, cfg, strategy))
+            merge(_execute_strategy(search_target, cfg, strategy, deadline))
 
     # A stable, useful order: shortest first, then by invariant id.
     result.violations = sorted(

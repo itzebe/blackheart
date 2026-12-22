@@ -12889,6 +12889,11 @@ def cmd_solve(args: argparse.Namespace) -> int:
         plan_depth=args.depth,
         plan_attempts=args.attempts,
         plan_time_budget=args.budget,
+        # ``--budget`` bounds the whole run, not only the planner: the
+        # pipeline's own bounded-negative fallback runs before the plan, and a
+        # planner budget that leaves the search unbounded is a lie about a
+        # bound.
+        time_budget=float(args.budget or 0),
         write_finding=False,
     ))
     plan = result.plan or {}
