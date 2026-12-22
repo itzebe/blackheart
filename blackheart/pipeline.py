@@ -330,6 +330,8 @@ class PipelineResult:
     provision: dict = field(default_factory=dict)
     #: The model-depth backlog when ``model_gaps`` was set.
     model_gaps: dict = field(default_factory=dict)
+    #: The escalation plan for every unmodelled construct (remedy, availability).
+    escalation: dict = field(default_factory=dict)
     belief: dict = field(default_factory=dict)
     poc: dict = field(default_factory=dict)
     poc_control: dict = field(default_factory=dict)
@@ -3317,6 +3319,22 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.model_gaps = {**profile.to_dict(), "profiled": list(profiled)}
             _stage(result, "model-gaps", "PROFILED", profile.verdict_line(),
                    result.model_gaps)
+            # Every gap carries the reader that can cover it. Planning needs no
+            # tool and no record, so an incomplete model is never reported without
+            # the remedy for the shape it could not read.
+            from .escalation import plan as plan_escalation
+
+            try:
+                from .toolchain.detect import detect_stack
+
+                languages = tuple(e.language.lower()
+                                  for e in detect_stack(config.source_path).languages)
+            except Exception:  # noqa: BLE001 -- detection is not a gate
+                languages = ()
+            ledger = plan_escalation(profile, languages=languages)
+            result.escalation = ledger.to_dict()
+            _stage(result, "escalation", ledger.status, ledger.detail,
+                   result.escalation)
         except Exception as exc:  # noqa: BLE001 -- a profiling failure is a gap
             result.model_gaps = {"error": str(exc)}
 

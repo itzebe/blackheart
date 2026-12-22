@@ -3141,6 +3141,28 @@ the class ledger and the stateful search -- and adds no search engine.
   miscompilation), four vocabulary gaps, and one technique with no row. The rule is
   `doctrine.CLASS_LEDGER_DOCTRINE`, rendered into every role prompt; `lessons daily`
   carries the missing-class half. Acceptance bar: `tests/test_taxonomy_feed.py`.
+- **A shape the model cannot read is a hand-off, not a footnote.**
+  `blackheart/escalation.py` maps every construct `model_gap.classify_statement`
+  can emit to the reader that covers it — an engine the verified toolchain
+  documents for that stack (Slither/Wake/Halmos/Echidna/Medusa, run through the
+  existing compatibility gate by `engines.stage.run_engine_stage`) or a front end
+  the repository already has (the solc AST, the protocol composition, the Vyper
+  reader). `model-gaps` plans it on every run, so no operator is told
+  "unmodelled" without the remedy; `--escalate [--install]` installs what can be
+  installed through the pinned installers and runs the rest; `doctor` fails if a
+  construct has no remedy at all, and the test reads the classifier's own `return`
+  literals from its AST so the map cannot fall behind it. The remedies are
+  intersected with `toolchain.registry`, so a Vyper tree is never handed a
+  Solidity-only engine (Vyper: Slither + the AST/Vyper readers). Trying is not
+  closing: an engine that ran and found nothing is not clean, and the construct
+  stays a gap until a model covers the shape. The rule is
+  `doctrine.ESCALATION_DOCTRINE`, rendered into the doctrine and every role
+  prompt. Acceptance bar: `tests/test_escalation.py`; see `docs/ESCALATION.md`.
+  Measured on the live Curve tree (Vyper, 205/261 functions): 12 constructs
+  planned; Slither installed by `engines bootstrap`, admitted by a real record and
+  invoked, reporting `PARTIAL` with 0 leads — the honest wall, never a clean
+  result.
+
 - **`lessons daily`** is the one command an operator runs every day: it composes
   `sync` (ingest the feeds, map each lesson to a model) and `backlog` (the
   learned mechanisms with no model, as implementation tasks) and prints what to
