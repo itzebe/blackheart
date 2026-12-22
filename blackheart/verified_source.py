@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
-from .watch.source import SourceBundle, SourceClient
+from .watch.source import SourceBundle
 
 
 def _to_bytes(value: Any) -> bytes:
@@ -180,14 +180,26 @@ class Attestation:
         }
 
 
+def _default_source_client() -> Any:
+    """Default source client: universal (Sourcify -> Blockscout -> Etherscan V2).
+
+    Imported lazily so ``verified_source`` stays import-light and the universal
+    client can import ``SourceClient``/``SourceBundle`` without a cycle.
+    """
+    from .source_fetch import UniversalSourceClient
+
+    return UniversalSourceClient()
+
+
 def attest(chain_id: int, address: str, *, client: Optional[Any] = None) -> Attestation:
     """Fetch the verified source for an address and report it honestly.
 
-    Network is injectable so the pipeline is testable without a live Sourcify. A
-    fetch failure is ``error``; an address Sourcify does not have is
+    Network is injectable so the pipeline is testable without a live source. The
+    default client is *universal*: Sourcify v2, then the chain's Blockscout, then
+    Etherscan V2. A fetch failure is ``error``; an address no source has is
     ``not_verified``. Neither is ever reported as a clean attestation.
     """
-    client = client or SourceClient()
+    client = client or _default_source_client()
     try:
         bundle = client.fetch(chain_id, address)
     except Exception as exc:  # a transport that raises is an error, not "verified"

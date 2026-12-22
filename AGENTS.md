@@ -2749,12 +2749,21 @@ close. Register: `docs/ROAD_TO_9.md`.
   a `--compatibility RECORD`; no record exits 2, a missing tool is `BLOCKED`, never
   a silent empty model. Acceptance bars: `tests/test_solidity_abi.py`,
   `tests/test_ingest_compile.py`.
-- **Verified-source attestation** (`blackheart/verified_source.py`, Sourcify v2)
-  and **cached deployment reads** (`blackheart/deployment_fetch.py`). The cache is
-  keyed by `(chain, address, block)`, an unchanged address is never re-fetched, and
-  an unreachable RPC is `RPC_UNAVAILABLE`, never a clean read. Read-only; no
-  transaction path exists. Acceptance bars: `tests/test_verified_source.py`,
-  `tests/test_deployment_fetch.py`.
+- **Verified-source attestation** (`blackheart/verified_source.py`) is now **universal**
+  (`blackheart/source_fetch.py`, `UniversalSourceClient`): it tries Sourcify v2 (keyless),
+  then the chain's Blockscout (keyless, best-effort -- public instances sit behind a
+  Cloudflare bot-challenge that 403s scripted clients, so a block is a note, never a
+  false "not verified"), then the Etherscan V2 multichain API (needs `ETHERSCAN_API_KEY`,
+  covers Etherscan/Basescan/Arbiscan/... from one key). The first source with real files
+  wins and the bundle names it; every source missing is `not_verified` (a gap), an
+  unreachable source is `error` -- never a clean claim. The `SourceCode` decoder handles
+  single-file and double-braced standard-JSON. This fixes the real blind spot that a
+  contract verified only on Basescan (not Sourcify) was `BYTECODE_ONLY` to the tool.
+  Acceptance bar: `tests/test_universal_source_fetch.py`. Paired with **cached deployment
+  reads** (`blackheart/deployment_fetch.py`): the cache is keyed by `(chain, address, block)`,
+  an unchanged address is never re-fetched, and an unreachable RPC is `RPC_UNAVAILABLE`,
+  never a clean read. Read-only; no transaction path exists. Acceptance bars:
+  `tests/test_verified_source.py`, `tests/test_deployment_fetch.py`.
 - **Grounded hypothesis proposer** (`blackheart/hypothesis/llm.py`). A provider may
   propose, but a proposal is dropped unless every required field is present and its
   component/asset appears in the threat model; no provider is `NO_PROVIDER`, never
