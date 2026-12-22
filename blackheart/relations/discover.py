@@ -412,16 +412,16 @@ def generate_relations(target: Target, *, cap: int = 24) -> tuple[list[Relation]
     # where the value is meant to go, so the candidate would fire on correct
     # code. That is a declared limit of this family, not a silent one.
     for before, after, _actor in probe_log:
-        deltas = {}
+        leaf_deltas: dict[str, int] = {}
         for leaf, keys in by_leaf.items():
             delta = (sum(after.get(k, 0) for k in keys)
                      - sum(before.get(k, 0) for k in keys))
             if delta:
-                deltas[leaf] = delta
-        if len(deltas) != 2:
+                leaf_deltas[leaf] = delta
+        if len(leaf_deltas) != 2:
             continue
-        leaf_a, leaf_b = sorted(deltas)
-        if deltas[leaf_a] * deltas[leaf_b] >= 0:
+        leaf_a, leaf_b = sorted(leaf_deltas)
+        if leaf_deltas[leaf_a] * leaf_deltas[leaf_b] >= 0:
             continue
         keys_a, keys_b = tuple(by_leaf[leaf_a]), tuple(by_leaf[leaf_b])
         add(Relation(f"conservation:sum({leaf_a})+sum({leaf_b})",

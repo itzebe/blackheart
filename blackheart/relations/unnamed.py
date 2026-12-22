@@ -32,9 +32,7 @@ from typing import Any, Optional
 
 from .discover import (
     Relation,
-    RelationVerdict,
     _flatten,
-    _key,
     discover,
     generate_relations,
 )
