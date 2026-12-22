@@ -8713,11 +8713,18 @@ class CreationEffect:
     function: str
     file: str
     line: int
+    #: The creating function's own parameter names. An argument that names one
+    #: is the *caller's* choice, not an unreadable expression: a value-typed one
+    #: is a declared deployment input of the child, a pointer or authority one
+    #: stays at the third-party default (the same rule a constructor parameter
+    #: follows in ``_constructor_state``).
+    params: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {"parent": self.parent, "child_type": self.child_type,
                 "marker": self.marker, "args": list(self.args),
-                "function": self.function, "file": self.file, "line": self.line}
+                "function": self.function, "file": self.file,
+                "line": self.line, "params": list(self.params)}
 
 
 @dataclass(frozen=True)
@@ -8734,11 +8741,21 @@ class CreationBinding:
     seed: tuple[tuple[str, Any], ...] = ()
     unknown: tuple[str, ...] = ()
     reason: str = ""
+    #: Child slots whose value is a declared deployment input the search
+    #: chooses (``__deploy__<slot>``), offered to the operations whose guard
+    #: reads it -- a creating function's value-typed parameter is the caller's.
+    deploy_inputs: tuple[str, ...] = ()
+    #: Child slots left at their declared default: the argument is a pointer or
+    #: an authority the caller merely names, and a guessed value must not hand
+    #: an unprivileged actor a privilege.
+    unseeded: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {**self.effect.to_dict(), "applied": self.applied,
                 "seed": dict(self.seed), "unknown": list(self.unknown),
-                "reason": self.reason}
+                "reason": self.reason,
+                "deploy_inputs": list(self.deploy_inputs),
+                "unseeded": list(self.unseeded)}
 
 
 def _iter_new_sites(text: str) -> Iterable[tuple[str, int, int]]:
@@ -8818,7 +8835,8 @@ def _creation_effects(contract: ContractSurface,
                         args=_split_args(body[rhs_start + open_idx + 1:
                                               rhs_start + close_idx]),
                         function=func.name, file=declaring.path or "",
-                        line=func.line + body[:rhs_start + open_idx].count("\n")))
+                        line=func.line + body[:rhs_start + open_idx].count("\n"),
+                        params=tuple(_param_name(p) for p in func.params)))
         for typ, open_idx, close_idx in _iter_new_sites(clean):
             if typ not in names or open_idx in recorded:
                 continue
@@ -8828,7 +8846,8 @@ def _creation_effects(contract: ContractSurface,
                 parent=contract.name, child_type=typ, marker=marker,
                 args=_split_args(body[open_idx + 1:close_idx]), function=func.name,
                 file=declaring.path or "",
-                line=func.line + body[:open_idx].count("\n")))
+                line=func.line + body[:open_idx].count("\n"),
+                params=tuple(_param_name(p) for p in func.params)))
     return tuple(out)
 
 
@@ -8846,6 +8865,12 @@ def _ctor_for_args(child: ContractSurface, arity: int) -> Optional[FunctionSurfa
 def _reads_any(text: str, names: Iterable[str]) -> bool:
     return any(re.search(rf"(?<![\w.]){re.escape(name)}(?![\w])", text)
                for name in names)
+
+
+#: A constructor argument that is the creating function's own parameter: the
+#: caller chooses it, so it is a deployment input (or the third-party default),
+#: never an expression the model failed to read.
+_CREATION_INPUT = object()
 
 
 def _creation_binding(effect: CreationEffect, child: ContractSurface,
@@ -8869,14 +8894,24 @@ def _creation_binding(effect: CreationEffect, child: ContractSurface,
             reason=(f"no constructor of {effect.child_type} matches "
                     f"{len(effect.args)} argument(s)"))
     pnames = tuple(_param_name(p) for p in ctor.params)
+    caller_params = frozenset(effect.params)
     frame: dict[str, Any] = {}
     unknown_args: list[str] = []
     for pname, arg in zip(pnames, effect.args):
+        text = arg.strip()
+        # An argument that names the creating function's own parameter is the
+        # caller's choice, not an expression the model failed to read. The
+        # slot it fills is decided below, exactly as ``_constructor_state``
+        # decides a constructor parameter: a quantity becomes a deployment
+        # input, a pointer or authority stays at the third-party default.
+        if text in caller_params:
+            frame[pname] = _CREATION_INPUT
+            continue
         try:
             value = _eval(parse_expression(arg), {}, creator, {}, {})
         except (ValueError, TypeError, KeyError, ZeroDivisionError,
                 OverflowError, AttributeError, IndexError):
-            unknown_args.append(arg.strip())
+            unknown_args.append(text)
             continue
         frame[pname] = creator if value == "this" else value
     if unknown_args:
@@ -8886,8 +8921,11 @@ def _creation_binding(effect: CreationEffect, child: ContractSurface,
                     + ", ".join(sorted(set(unknown_args)))))
 
     names = {var for var, _typ in child.state_types}
+    declared = dict(child.state_types)
     seed: dict[str, Any] = {}
     unknown: list[str] = []
+    inputs: list[str] = []
+    unseeded: list[str] = []
     for candidate in (f for f in child.functions
                       if f.is_constructor and (f.body or "").strip()):
         for match in _CTOR_ASSIGN_RE.finditer(strip_noise(candidate.body or "")):
@@ -8903,6 +8941,13 @@ def _creation_binding(effect: CreationEffect, child: ContractSurface,
                 if _reads_any(rhs, pnames):
                     unknown.append(f"{name} = {rhs}")
                 continue
+            if value is _CREATION_INPUT:
+                if (_AUTHORITY_SLOT_RE.search(name)
+                        or _is_pointer_type(declared.get(name, ""))):
+                    unseeded.append(name)
+                else:
+                    inputs.append(name)
+                continue
             if value == "this":
                 value = creator
             if _AUTHORITY_SLOT_RE.search(name) and value != creator:
@@ -8916,7 +8961,9 @@ def _creation_binding(effect: CreationEffect, child: ContractSurface,
             effect, False, unknown=tuple(unknown),
             reason=("constructor slot(s) depend on an argument the model cannot "
                     "resolve: " + ", ".join(unknown)))
-    return CreationBinding(effect, True, seed=tuple(sorted(seed.items())))
+    return CreationBinding(effect, True, seed=tuple(sorted(seed.items())),
+                           deploy_inputs=tuple(sorted(set(inputs))),
+                           unseeded=tuple(sorted(set(unseeded))))
 
 
 def _creation_bindings(contract: ContractSurface,

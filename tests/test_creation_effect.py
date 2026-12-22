@@ -73,12 +73,24 @@ def test_a_constructor_creation_binds_its_arguments():
     assert dict(binding.seed) == {"owner": "FactoryVault"}
 
 
-def test_an_unresolvable_argument_is_not_bound():
+def test_a_caller_chosen_authority_is_unseeded_and_named():
+    """The caller chooses it, so it is not a gap -- and not a guess either."""
     surfaces = _surfaces()
-    binding = _creation_bindings(
-        surfaces["FactoryVaultUnresolvable"], surfaces)[0]
+    bindings = {b.effect.function: b for b in _creation_bindings(
+        surfaces["FactoryVaultUnresolvable"], surfaces)}
+    binding = bindings["deploy"]
+    assert binding.applied
+    assert binding.unseeded == ("owner",)
+    assert binding.seed == ()
+
+
+def test_a_state_derived_argument_is_not_bound():
+    surfaces = _surfaces()
+    bindings = {b.effect.function: b for b in _creation_bindings(
+        surfaces["FactoryVaultUnresolvable"], surfaces)}
+    binding = bindings["deployConfigured"]
     assert not binding.applied
-    assert "owner_" in binding.reason
+    assert "configured" in binding.reason
     assert binding.seed == ()
 
 
@@ -141,7 +153,7 @@ def test_an_unresolvable_creation_makes_the_run_incomplete(tmp_path):
     assert gap["child_type"] == "ChildVault"
     assert gap["path"].endswith("FactoryVaultUnresolvable.sol")
     assert gap["line"] > 0
-    assert "owner_" in gap["reason"]
+    assert "configured" in gap["reason"]
     # A creation gap is a named gap, never a clean verdict.
     assert any("gap" in str(reason).lower() for reason in (result.reasons or []))
 
@@ -151,7 +163,8 @@ def test_the_creation_effect_is_load_bearing(monkeypatch, tmp_path):
     bounded negative -- the false clean this model removes."""
     import blackheart.ingest.protocol as protocol
 
-    monkeypatch.setattr(protocol, "_creation_seeds", lambda reports: ({}, []))
+    monkeypatch.setattr(protocol, "_creation_seeds",
+                        lambda reports: ({}, {}, []))
     result = _run("FactoryVault", tmp_path)
     assert result.status in {"INCOMPLETE", "NO_VIOLATION"}, result.to_dict()
     assert "solvency" not in (result.invariant_id or "")
