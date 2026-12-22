@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, cast
 
 from .watch.fetch import ErrorKind, HttpFetcher
 from .watch.source import SourceBundle, SourceClient
@@ -179,7 +179,7 @@ class UniversalSourceClient:
         if short is not None:
             return short
         try:
-            payload = json.loads(result.body.decode("utf-8"))
+            payload = json.loads(cast(bytes, result.body or b"").decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
             bundle.status = "error"
             bundle.error = f"unparseable JSON: {exc}"
@@ -233,7 +233,7 @@ class UniversalSourceClient:
         if short is not None:
             return short
         try:
-            payload = json.loads(result.body.decode("utf-8"))
+            payload = json.loads(cast(bytes, result.body or b"").decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
             bundle.status = "error"
             bundle.error = f"unparseable JSON: {exc}"
