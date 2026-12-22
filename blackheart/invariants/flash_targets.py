@@ -26,7 +26,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .engine import InvariantSpec, OpSpec, PureState, Target
+from .engine import InvariantSpec, OpSpec, PureState
 
 BPS = 10_000
 FEE_BPS = 30
@@ -61,7 +61,7 @@ class FlashState:
 
 class _FlashMarket(PureState):
     name = "flash-market"
-    actors = ("attacker", "victim")
+    actors = ["attacker", "victim"]
 
     def reset(self) -> FlashState:
         return FlashState(quote={"attacker": POCKET, "victim": 0},
@@ -77,10 +77,10 @@ class _FlashMarket(PureState):
 
     def ops(self) -> list[OpSpec]:
         return [
-            OpSpec("subscribe", self.actors, {"amount": (0, 1, 500_000)}),
+            OpSpec("subscribe", self.actors, {"amount": [0, 1, 500_000]}),
             OpSpec("claim", self.actors, {}),
-            OpSpec("swap_y_for_x", self.actors, {"amount": (0, 1, 500_000)}),
-            OpSpec("swap_x_for_y", self.actors, {"amount": (0, 1, 500_000)}),
+            OpSpec("swap_y_for_x", self.actors, {"amount": [0, 1, 500_000]}),
+            OpSpec("swap_x_for_y", self.actors, {"amount": [0, 1, 500_000]}),
         ]
 
     def invariants(self) -> list[InvariantSpec]:
