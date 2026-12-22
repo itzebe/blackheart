@@ -3468,6 +3468,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         + ("" if ledger_ok else f" -- {ledger_detail}"),
     ))
 
+    # The bug-class ledger is measured against a live incident corpus. A technique
+    # the corpus names and the ledger does not place is a class the engine claims
+    # not to know -- the deepest way to miss a bug. Offline, from the shipped
+    # snapshot, so CI enforces it without a network call.
+    from .taxonomy.feed import recorded_report
+
+    feed = recorded_report()
+    checks.append((
+        "incident classes reconciled",
+        not feed.missing,
+        f"{len(feed.rows)} technique(s): {len(feed.by('PLACED'))} placed, "
+        f"{len(feed.by('DECLARED'))} declared out of scope"
+        + (f" (missing: {', '.join(r.technique for r in feed.missing)})"
+           if feed.missing else ""),
+    ))
+
     from .attackdb import verify_all_chains
 
     chain_report = verify_all_chains()
@@ -5050,6 +5066,26 @@ def cmd_taxonomy(args: argparse.Namespace) -> int:
     """Print the bug-class ledger, and refuse an inconsistent one."""
     from . import taxonomy
 
+    if getattr(args, "reconcile", False):
+        from .taxonomy.feed import live_report, recorded_report, render as render_feed
+
+        if getattr(args, "url", "") or getattr(args, "offline", False):
+            report = live_report(url=getattr(args, "url", "") or "",
+                                 offline=getattr(args, "offline", False))
+        else:
+            report = recorded_report()
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True)
+              if getattr(args, "json", False) else render_feed(report))
+        if report.unavailable:
+            print(f"SOURCE_UNAVAILABLE: {report.source}: {report.unavailable}",
+                  file=sys.stderr)
+            return 2
+        if report.missing:
+            print("MISSING_CLASS: the corpus knows "
+                  f"{len(report.missing)} class(es) the ledger does not place",
+                  file=sys.stderr)
+            return 2
+        return 0
     if getattr(args, "check", False):
         try:
             taxonomy.validate()
@@ -14647,6 +14683,12 @@ def build_parser() -> argparse.ArgumentParser:
     tx.add_argument("--out-of-scope", action="store_true",
                     help="list the classes that need a trusted-party adversary, "
                          "with where each belongs")
+    tx.add_argument("--reconcile", action="store_true",
+                    help="place every technique a live incident corpus names against "
+                         "this ledger; a class it does not place is a gap (exit 2)")
+    tx.add_argument("--url", default="",
+                    help="reconcile against this incident JSON feed (default: the "
+                         "shipped snapshot; --offline reads the cache only)")
     tx.set_defaults(func=cmd_taxonomy)
 
     ck = sub.add_parser(

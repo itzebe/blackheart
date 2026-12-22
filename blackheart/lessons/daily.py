@@ -25,6 +25,11 @@ class DailyReport:
     tasks: list[ImplementationTask] = field(default_factory=list)
     name_only: list[str] = field(default_factory=list)
     unavailable: list[str] = field(default_factory=list)
+    #: Techniques the recorded incident corpus names and the bug-class ledger does
+    #: not place: the class-level half of "what to build next".
+    classes_missing: list[str] = field(default_factory=list)
+    classes_placed: int = 0
+    classes_declared: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -35,6 +40,9 @@ class DailyReport:
             "tasks": [t.to_dict() for t in self.tasks],
             "name_only": list(self.name_only),
             "unavailable": list(self.unavailable),
+            "classes": {"placed": self.classes_placed,
+                        "declared_out_of_scope": self.classes_declared,
+                        "missing": list(self.classes_missing)},
         }
 
     def render(self) -> str:
@@ -52,6 +60,12 @@ class DailyReport:
             lines.append("no unmapped mechanism: every learned lesson maps to a model")
         if self.name_only:
             lines.append(f"learned names with no mechanism (not tasks): {len(self.name_only)}")
+        lines.append(
+            f"classes: {self.classes_placed} incident technique(s) placed on the "
+            f"bug-class ledger, {self.classes_declared} declared out of scope, "
+            f"{len(self.classes_missing)} missing")
+        for name in self.classes_missing[:10]:
+            lines.append(f"  - MISSING CLASS: {name}  ->  blackheart taxonomy --reconcile")
         if self.unavailable:
             lines.append(f"SOURCE_UNAVAILABLE: {', '.join(self.unavailable)}")
         return "\n".join(lines)
@@ -73,6 +87,9 @@ def daily(corpus, *, cache_dir: str, feeds=(), offline: bool = False,
     tasks = backlog(corpus)
     names = name_only(corpus)
     summary = corpus.summary()
+    from ..taxonomy.feed import recorded_report
+
+    classes = recorded_report()
     return DailyReport(
         lessons=len(report.tactics),
         usable=len([t for t in report.tactics if t.usable]),
@@ -82,4 +99,7 @@ def daily(corpus, *, cache_dir: str, feeds=(), offline: bool = False,
         tasks=list(tasks),
         name_only=list(names),
         unavailable=[r.feed for r in report.unavailable],
+        classes_missing=[r.technique for r in classes.missing],
+        classes_placed=len(classes.by("PLACED")),
+        classes_declared=len(classes.by("DECLARED")),
     )

@@ -49,36 +49,38 @@ UNCLASSIFIED = "UNCLASSIFIED"
 DISPOSITIONS = (MODELLED, VOCABULARY_GAP, NOT_A_CONTRACT_MODEL, UNCLASSIFIED)
 
 #: Shapes no contract model can express, with the reason each is declared out of
-#: scope. This list is doctrine, not a guess: a stolen key signs a *valid*
-#: transaction, so every guard the source has is satisfied.
-OFF_CHAIN: tuple[tuple[str, str], ...] = (
-    ("private key", "a stolen key signs a valid transaction; every source guard passes"),
-    ("key compromised", "a compromised key signs a valid transaction"),
-    ("hot wallet", "the hot wallet's key is the authority; a theft of it is not a code defect"),
-    ("key leaked", "the authority was leaked, not bypassed"),
-    ("weak key", "the key's entropy is the defect, and it is not in the contract"),
-    ("deployer key", "the deployer's key is the authority"),
-    ("validator key", "validator control is infrastructure, not contract code"),
-    ("api key", "an off-chain credential, not a contract state"),
-    ("phishing", "the user is induced to sign; the contract behaved as written"),
-    ("dns", "the name resolves elsewhere; no contract ran"),
-    ("frontend", "the interface was replaced; the contract is unchanged"),
-    ("malware", "the signing device is compromised"),
-    ("supply chain", "a dependency or build was replaced, not the contract logic"),
-    ("impersonation scam", "a look-alike project, not this code"),
-    ("social engineering", "a human was deceived, not a guard bypassed"),
-    ("rug", "the operator's own withdrawal; the authority acted as designed"),
-    ("backdoor", "a deliberately planted path: a trust finding, not an unprivileged one"),
-    ("exit scam", "the operator left with the funds"),
-    ("social account", "a social-media account was taken over; no contract ran"),
-    ("account takeover", "an off-chain account was taken over"),
-    ("market maker bot", "a third-party bot's own strategy was exploited"),
-    ("database", "a database was breached; the contract ran as written"),
-    ("cdn", "a delivery network was compromised"),
-    ("brute for", "the key's entropy was the defect, not the code"),
-    ("address poisoning", "a look-alike address deceived the signer"),
-    ("blind signing", "the signer could not see what they approved"),
-    ("compiler", "a compiler miscompilation is not visible in the source the model reads"),
+#: scope and the taxonomy's own ``belongs_to`` kind (``OUT_OF_SCOPE_KINDS``). The
+#: kind is what lets the bug-class ledger check that it *declares* this class
+#: instead of merely tolerating it. This list is doctrine, not a guess: a stolen
+#: key signs a *valid* transaction, so every guard the source has is satisfied.
+OFF_CHAIN: tuple[tuple[str, str, str], ...] = (
+    ("private key", "a stolen key signs a valid transaction; every source guard passes", "infrastructure"),
+    ("key compromised", "a compromised key signs a valid transaction", "infrastructure"),
+    ("hot wallet", "the hot wallet's key is the authority; a theft of it is not a code defect", "infrastructure"),
+    ("key leaked", "the authority was leaked, not bypassed", "infrastructure"),
+    ("weak key", "the key's entropy is the defect, and it is not in the contract", "infrastructure"),
+    ("deployer key", "the deployer's key is the authority", "infrastructure"),
+    ("validator key", "validator control is infrastructure, not contract code", "infrastructure"),
+    ("api key", "an off-chain credential, not a contract state", "infrastructure"),
+    ("phishing", "the user is induced to sign; the contract behaved as written", "social-engineering"),
+    ("dns", "the name resolves elsewhere; no contract ran", "infrastructure"),
+    ("frontend", "the interface was replaced; the contract is unchanged", "infrastructure"),
+    ("malware", "the signing device is compromised", "infrastructure"),
+    ("supply chain", "a dependency or build was replaced, not the contract logic", "infrastructure"),
+    ("impersonation scam", "a look-alike project, not this code", "social-engineering"),
+    ("social engineering", "a human was deceived, not a guard bypassed", "social-engineering"),
+    ("rug", "the operator's own withdrawal; the authority acted as designed", "centralization"),
+    ("backdoor", "a deliberately planted path: a trust finding, not an unprivileged one", "centralization"),
+    ("exit scam", "the operator left with the funds", "centralization"),
+    ("social account", "a social-media account was taken over; no contract ran", "social-engineering"),
+    ("account takeover", "an off-chain account was taken over", "social-engineering"),
+    ("market maker bot", "a third-party bot's own strategy was exploited", "market-structure"),
+    ("database", "a database was breached; the contract ran as written", "infrastructure"),
+    ("cdn", "a delivery network was compromised", "infrastructure"),
+    ("brute for", "the key's entropy was the defect, not the code", "infrastructure"),
+    ("address poisoning", "a look-alike address deceived the signer", "social-engineering"),
+    ("blind signing", "the signer could not see what they approved", "social-engineering"),
+    ("compiler", "a compiler miscompilation is not visible in the source the model reads", "infrastructure"),
 )
 
 #: Words that make a technique contract-shaped: the class is one the engine
@@ -159,7 +161,7 @@ def classify_technique(technique: str, description: str = "") -> tuple[str, str,
     class behind a modelled one.
     """
     text = f"{technique} {description}".lower()
-    for needle, reason in OFF_CHAIN:
+    for needle, reason, _kind in OFF_CHAIN:
         if needle in text:
             return NOT_A_CONTRACT_MODEL, "", reason
     category = category_for(technique) or category_for(description)
@@ -170,6 +172,20 @@ def classify_technique(technique: str, description: str = "") -> tuple[str, str,
                 "contract-shaped, and no modelled class matched the words: the "
                 "signal table is missing this phrase")
     return UNCLASSIFIED, "", "no disposition: the engine cannot place this technique"
+
+
+def off_chain_kind(technique: str, description: str = "") -> str:
+    """The taxonomy ``belongs_to`` kind for an out-of-scope technique, or ``""``.
+
+    The bug-class ledger declares each out-of-scope class by kind; this is how a
+    technique is matched to that declaration, so an incident the engine will not
+    model is still *counted* against a row that says so.
+    """
+    text = f"{technique} {description}".lower()
+    for needle, _reason, kind in OFF_CHAIN:
+        if needle in text:
+            return kind
+    return ""
 
 
 def ledger(records: Iterable[dict[str, Any]], *, source: str = HACKS_URL,

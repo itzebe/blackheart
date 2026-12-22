@@ -3126,6 +3126,21 @@ new ways in*, and *digest a whole codebase and try to make it misbehave*.
 `blackheart lessons` composes what exists -- the tactic corpus, the chain matrix,
 the class ledger and the stateful search -- and adds no search engine.
 
+- **The class ledger is reconciled against a live corpus, and a class it cannot
+  place is a gap.** `blackheart taxonomy --reconcile` (`blackheart/taxonomy/feed.py`)
+  maps every technique a public incident feed names onto the ledger's own rows:
+  `PLACED` on a row of any status (a row that says "not opened" is a statement,
+  not a silence), `DECLARED` when a row declares its out-of-scope kind, else
+  `MISSING_CLASS` with exit 2. The snapshot
+  `blackheart/taxonomy/data/incidents_techniques.json` ships in the package and is
+  what `doctor` and CI enforce offline. Measured: 79 techniques, 72 placed, 7
+  declared, 0 missing. It found nine out-of-scope classes the corpus names most but
+  no row declared (private key / hot wallet / deployer / validator / session key
+  compromise, weak key generation, DNS-frontend-CDN-database-supply-chain-malware
+  compromise, phishing, rug/backdoor, a bot's own strategy, compiler
+  miscompilation), four vocabulary gaps, and one technique with no row. The rule is
+  `doctrine.CLASS_LEDGER_DOCTRINE`, rendered into every role prompt; `lessons daily`
+  carries the missing-class half. Acceptance bar: `tests/test_taxonomy_feed.py`.
 - **`lessons daily`** is the one command an operator runs every day: it composes
   `sync` (ingest the feeds, map each lesson to a model) and `backlog` (the
   learned mechanisms with no model, as implementation tasks) and prints what to
