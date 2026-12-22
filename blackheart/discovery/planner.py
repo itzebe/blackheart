@@ -110,6 +110,39 @@ def _failure_text(target: Any, op_name: str) -> Optional[str]:
     return getattr(_sub_target(target, op_name), "last_failure", None)
 
 
+def _calldata_gap(target: Any, op_name: str) -> str:
+    """A gate that reads an opaque ``bytes`` parameter byte by byte, named.
+
+    ``if (data.length >= 4 && data[0] == 104 && data[1] == 55 && ...)`` is the
+    code spelling a selector out of a ``bytes`` argument: the value it accepts is
+    **calldata for another function**, and a model whose bytes parameter carries
+    no calldata cannot supply it. That is a gap in the model, not a refusal by the
+    target, so it is reported with the bytes compared -- never left as the bare
+    "reverts" an operator cannot act on.
+    """
+    model = _model_of(target, op_name)
+    if model is None:
+        return ""
+    params = set(getattr(model, "params", ()) or ())
+    by_param: dict[str, dict[int, int]] = {}
+    # Every gate is read, not only the one the model happened to refuse on: the
+    # DAO refuses on a hash comparison first, and the byte comparison that makes
+    # the value unobtainable sits further down the same operation.
+    for cond, _truth, _hard in _gate_conditions(model):
+        for name, bytes_ in _byte_comparisons(cond, params).items():
+            by_param.setdefault(name, {}).update(bytes_)
+    notes = []
+    for name, bytes_ in by_param.items():
+        ordered = [bytes_[i] for i in sorted(bytes_)]
+        spelled = "0x" + "".join(f"{b:02x}" for b in ordered if b is not None)
+        notes.append(
+            f"{name} is compared byte by byte ({', '.join(str(b) for b in ordered)}"
+            f" = {spelled}); that value is calldata for another function and the "
+            "model's opaque bytes parameter carries none -- a calldata gap, not a "
+            "refusal by the target")
+    return "; ".join(notes)
+
+
 def _failure_condition(target: Any, op_name: str) -> Optional[tuple]:
     """The condition node the model refused on, or ``None`` when it cannot name one.
 
@@ -395,6 +428,41 @@ def _new_container_keys(before: Any, after: Any) -> dict[str, set]:
         added.discard("length")
         if added:
             out[slot] = added
+    return out
+
+
+def _byte_comparisons(node: Any, params: set[str],
+                      negated: bool = False) -> dict[str, dict[int, int]]:
+    """`bytes` positions an operation pins to a constant, with its polarity.
+
+    ``if (data[0] != 104 || data[1] != 55) revert`` and
+    ``if (data[0] == 104 && data[1] == 55) ...`` are the same constraint; a
+    negation flips ``!=`` into an equality and passes through ``&&``/``||``
+    (De Morgan), which is what makes both spellings readable.
+    """
+    out: dict[str, dict[int, int]] = {}
+    if not isinstance(node, tuple) or not node:
+        return out
+    if node[0] == "not" and len(node) > 1:
+        return _byte_comparisons(node[1], params, not negated)
+    if node[0] == "bin" and len(node) == 4 and node[1] in ("==", "!="):
+        equal = (node[1] == "==") != negated
+        if equal:
+            sides = (node[2], node[3])
+            index = next((s for s in sides if s[0] == "index" and len(s) == 3),
+                         None)
+            literal = next((s for s in sides if s[0] == "num"), None)
+            if index is not None and literal is not None:
+                base, position = index[1], index[2]
+                if (base[0] == "id" and base[1] in params
+                        and position[0] == "num" and isinstance(position[1], int)
+                        and isinstance(literal[1], int)
+                        and 0 <= literal[1] <= 255):
+                    out.setdefault(str(base[1]), {})[position[1]] = literal[1]
+    for part in node[1:]:
+        if isinstance(part, tuple):
+            for name, bytes_ in _byte_comparisons(part, params, negated).items():
+                out.setdefault(name, {}).update(bytes_)
     return out
 
 
@@ -950,8 +1018,16 @@ class _Planner:
         """
         if self.out_of_budget():
             return None
-        self.attempts += 1
         actor = actor or _actor_for(goal, self.actor)
+        # An operation that already ran in this prefix is not re-applied: without
+        # that rule an operation whose gate is satisfied by its own first run
+        # (``openRound`` after ``openRound``) fans the search out at every level
+        # without moving the goal. It is enforced on the *goal* as well as on the
+        # flippers, because a plan that ran ``open`` twice slipped through while
+        # only the flipper side was checked.
+        if (goal.name, actor) in used:
+            return None
+        self.attempts += 1
         trial = copy.deepcopy(state)
         if _run(self.target, trial, goal, actor, params) \
                 and (accept is None or accept(trial)):
@@ -984,8 +1060,8 @@ class _Planner:
         return None
 
     def _flip(self, state: dict, goal: Any, actor: str, params: dict, depth: int,
-              seen: frozenset, used: frozenset, flipper: Any, refused_on: str,
-              reads: frozenset,
+              seen: frozenset, used: frozenset, flipper: Any,
+              refused_on: Optional[str], reads: frozenset,
               accept: Any = None) -> Optional[tuple[list[AttackStep], dict]]:
         """Try one flipper in front of the goal.
 
@@ -1020,9 +1096,12 @@ class _Planner:
                            refused_on, who)
                     if key in seen:
                         continue
+                    # The goal is not in this ``used``: the prefix runs *before*
+                    # it, and ``rest`` below runs it after. So the flipper's own
+                    # chain is told the goal is spoken for, while ``rest`` is not.
                     pre = self.chain(state, flipper, candidate, depth - 1,
-                                     seen | {key}, used | {(flipper.name, who)},
-                                     actor=who)
+                                     seen | {key},
+                                     used | {(goal.name, actor)}, actor=who)
                     if not pre:
                         continue
                     pre_steps, mid = pre
@@ -1042,8 +1121,13 @@ class _Planner:
                     # of the same.
                     if _failure_text(self.target, goal.name) == refused_on:
                         continue
+                    # The prefix's own steps count: a plan that re-applied one of
+                    # them (a second ``deposit`` by the same address) slipped
+                    # through while only the flipper itself was recorded.
+                    prefix_used = used | {(step.action, step.actor)
+                                          for step in pre_steps}
                     rest = self.chain(mid, goal, params, depth - 1,
-                                      seen | {key}, used | {(flipper.name, who)},
+                                      seen | {key}, prefix_used,
                                       actor=actor, accept=accept)
                     if rest:
                         return (pre_steps + rest[0], rest[1])
@@ -1162,6 +1246,7 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
             "goal": goal_name,
             "accepted_first": accepted,
             "refused": "" if accepted else (_failure_text(target, goal_name) or ""),
+            "calldata_gap": "" if accepted else _calldata_gap(target, goal_name),
             "flippers": [f.name for f in flippers],
             "flippers_refuse": [
                 {"op": f.name,

@@ -3726,6 +3726,14 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                                        started=_started)
         if fallback is not None:
             cert = fallback
+    if not cert.broke:
+        # The same escalation the deployment path has. Without it ``config.plan``
+        # was honoured only by ``run_pipeline``, so ``blackheart solve --source``
+        # reported "no plan was attempted" and a bounded negative looked like the
+        # end of the investigation.
+        planned = _plan_escalation(result, target, config)
+        if planned is not None:
+            cert = planned
     if cert.broke and config.patch:
         try:
             from .patch import control_for

@@ -243,6 +243,27 @@ def test_a_plan_miss_names_the_wall_it_hit(tmp_path: Path) -> None:
          "--budget", "30"],
         capture_output=True, text=True, timeout=300)
     assert result.returncode in (0, 2), result.stderr[-600:]
+    # A plan must actually have been *attempted*: the source path once dropped
+    # ``config.plan`` entirely, so ``solve --source`` printed "no plan was
+    # attempted" and a bounded negative looked like the end of the investigation.
+    assert "no plan was attempted" not in result.stdout, result.stdout[-600:]
     if result.returncode == 2:
         assert "NO PLAN" in result.stdout
         assert "goal" in result.stdout or "flipper" in result.stdout or "budget" in result.stdout
+
+
+def test_the_source_path_plans_end_to_end():
+    """`solve --source` renders a certified plan and states its assumption."""
+    import subprocess
+    import sys
+
+    source = Path(__file__).parent / "fixtures" / "planner_actors"
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "solve", "--source", str(source),
+         "--contract", "RoundVault", "--goal", "execute", "--depth", "5",
+         "--attempts", "20000"],
+        capture_output=True, text=True, timeout=900)
+    assert result.returncode == 0, (result.stdout[-1200:], result.stderr[-600:])
+    assert "CERTIFIED" in result.stdout
+    assert "assumption:" in result.stdout, result.stdout[-800:]
+    assert "execute(" in result.stdout

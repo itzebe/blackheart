@@ -105,12 +105,40 @@ def test_a_created_id_binds_only_the_parameter_that_indexes_that_container():
     assert unrelated == {}
 
 
+def test_a_plan_never_reapplies_an_operation_for_the_same_address():
+    """One operation per address: without it a self-perpetuating gate fans out.
+
+    ``open`` succeeds at every level once the first round exists, so a search
+    that allows a second ``open`` by the same address grows the plan instead of
+    moving the goal. The rule covers the *goal* as well as the flippers, and the
+    steps a prefix already used count too.
+    """
+    result = _plan("TicketDesk", "payout")
+    assert result.found, result.reason
+    keys = [(step.action, step.actor) for step in result.steps]
+    assert len(keys) == len(set(keys)), keys
+
+
 def test_a_gate_about_the_sender_is_recognised():
     target = _target("RoundVault")
     p = planner._Planner(target, per_level=3, param_cap=6, attempts_cap=10,
                          actor="attacker")
     assert p.sender_gated("vote") is True
     assert p.sender_gated("execute") is False
+
+
+def test_a_gate_that_reads_a_bytes_argument_byte_by_byte_names_its_wall():
+    """`proof[0] == 0xde && proof[1] == 0xad` is calldata the model cannot supply.
+
+    The gap is reported with the bytes and the value they spell -- an operator
+    can act on that; "reverts" is not actionable. The DAO's own wall is the same
+    shape: `_transactionData` compared against `0x6837ff1e` (`splitDAO()`).
+    """
+    result = _plan("ProofGate", "claim")
+    assert not result.found
+    walls = [diag.get("calldata_gap", "") for diag in result.diagnostics]
+    assert any("0xdead" in wall for wall in walls), result.diagnostics
+    assert any("calldata gap" in wall for wall in walls)
 
 
 @pytest.mark.slow

@@ -12922,6 +12922,9 @@ def cmd_solve(args: argparse.Namespace) -> int:
                 print(f"  {i + 1}. {step['actor']} {step['action']}({params})")
         else:
             print(f"NO PLAN -- {plan.get('reason', '')}")
+            for diag in plan.get("diagnostics", []):
+                if diag.get("calldata_gap"):
+                    print(f"  wall: {diag['calldata_gap']}")
             # A miss must name the wall: which goal refused, on what, and which
             # operations that would write it refuse in turn. Without this the
             # operator sees "no plan" and cannot tell a model gap from a bound.

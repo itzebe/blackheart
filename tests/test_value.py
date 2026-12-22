@@ -139,6 +139,46 @@ def test_a_cross_contract_mint_is_unbacked_value_creation():
     assert any("unbacked" in n for n in acct.notes)
 
 
+def test_an_incomplete_control_replay_never_clears_the_unbacked_caveat():
+    """A replay that cannot run is not evidence that the impact stands.
+
+    The control is "the witness minus the cross-contract mint". If one of its
+    steps cannot replay, the state it evaluates is not that control, so clearing
+    the caveat would claim an impact nothing tested -- the direction that turns a
+    DoS lead into a false Critical.
+    """
+    class _Unreplayable:
+        name = "unreplayable"
+        targets = {"Vault": None}
+
+        def reset(self):
+            return {"balances": {"attacker": 0, "victim": 0}, "totalSupply": 0}
+
+        def snapshot(self, state):
+            return state
+
+        def step(self, state, op, actor, params):
+            if op == "Token.mint":
+                state["balances"]["attacker"] += 100
+                state["totalSupply"] += 100
+                return
+            raise RuntimeError("the step cannot replay on this model")
+
+        def invariants(self):
+            class _Inv:
+                inv_id = "Vault:erc4626:nonzero-shares"
+
+                def evaluate(self, state):
+                    return False
+
+            return [_Inv()]
+
+    acct = analyse(_Unreplayable(), [_step("Token.mint"), _step("Vault.deposit")],
+                   "Vault:erc4626:nonzero-shares")
+    assert acct.unbacked_value_creation is True
+    assert any("did not complete" in note for note in acct.notes), acct.notes
+
+
 def test_a_same_contract_mint_is_a_real_impact():
     """A public mint on the contract whose invariant broke is a real mint bug."""
     def mint(state, op, actor, params):

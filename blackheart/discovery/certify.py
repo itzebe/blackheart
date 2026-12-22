@@ -945,7 +945,8 @@ def certify_planned(
     cert.bound = dict(cert.bound, **bound)
     if cert.proven:
         cert.reason = (f"planned {len(plan.steps)} step(s) backwards from "
-                       f"{plan.goal}, certified: {cert.reason}")
+                       f"{plan.goal}; {len(cert.witness)} certified step(s) "
+                       f"reproduce the violation: {cert.reason}")
     else:
         cert.reason = (f"planned {len(plan.steps)} step(s) from {plan.goal} but "
                        f"the path did not reproduce: {cert.reason}")

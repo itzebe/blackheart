@@ -705,6 +705,7 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
                     if getattr(i, "inv_id", "") == invariant_id), None)
         if inv is not None:
             replay = target.reset()
+            replay_ok = True
             for s in sequence:
                 action = str(getattr(s, "action", ""))
                 if (action.endswith(".mint")
@@ -713,8 +714,14 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
                 try:
                     target.step(replay, s.action, s.actor, dict(s.params))
                 except Exception:  # noqa: BLE001
-                    pass
-            still = inv.evaluate(replay)
+                    # A step that cannot replay means the control is *not* the
+                    # witness minus the mint, so its verdict is not evidence in
+                    # either direction. Silence here once let an incomplete
+                    # replay clear the flag and claim an impact the replay never
+                    # tested.
+                    replay_ok = False
+                    break
+            still = inv.evaluate(replay) if replay_ok else None
             if still is False:
                 acct.unbacked_value_creation = False
                 acct.notes.append(
@@ -724,6 +731,11 @@ def analyse(target: Any, sequence: list[Any], invariant_id: str = "",
                 acct.notes.append(
                     "the invariant does not break without the cross-contract "
                     "mint; the witness depended on minting the asset")
+            else:
+                acct.notes.append(
+                    "the control replay (witness minus the cross-contract mint) "
+                    "did not complete, so whether the impact stands is "
+                    "unestablished; the unbacked-value caveat is kept")
         acct.notes.append(
             "attacker gain is a mint on a different contract than the broken "
             "invariant (unbacked value creation); the invariant break is a DoS "

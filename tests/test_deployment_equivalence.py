@@ -330,11 +330,15 @@ def test_the_recompile_uses_the_project_s_own_compile_settings(tmp_path):
     assert payload["source_bound"] is True, payload["runtime_binding"]
     assert payload["runtime_binding"]["status"] in ("EXACT", "METADATA_ONLY")
 
-    # The same bind without the project root keeps solc's defaults, so the
-    # evidence says "different bytecode" -- which is why the settings travel.
+    # The same bind without a project root has no *declared* settings, so the
+    # bind infers them (a bounded matrix over optimizer/runs/via_ir/metadata)
+    # and -- this is the part the evidence needs -- records the set it used, so
+    # a reviewer can re-run the compile rather than guess how it was made.
     unset = truth_from_local_source(ADDRESS, 1, files, runtime).to_dict()
-    assert unset["source_bound"] is False
-    assert unset["runtime_binding"]["status"] == "MISMATCH"
+    assert unset["source_bound"] is True
+    assert unset["runtime_binding"]["status"] in ("EXACT", "METADATA_ONLY")
+    assert unset["compile_settings"].get("optimizer") is True
+    assert unset["compile_settings"].get("optimizer_runs") == 200
 
 
 @pytest.mark.skipif(not _solc_present(), reason="no solc on this host")

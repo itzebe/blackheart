@@ -543,7 +543,13 @@ def truth_from_local_source(
         truth = truth_for_deployment(
             deployed, attestation=att, runtime_binding=binding,
             equivalence=equivalence, source_origin="local-source")
-        truth.compile_settings = settings
+        # The evidence must say how the runtime was reproduced. A tree whose
+        # settings were not declared still binds, because the bind infers them,
+        # and then the *inferred* set is what the record carries -- an empty
+        # ``compile_settings`` beside an EXACT binding hides the one fact an
+        # independent reviewer needs to re-run the compile.
+        truth.compile_settings = settings or dict(
+            binding.get("compile_settings") or {})
         return truth
     return truth_for_deployment(
         deployed, attestation=att, runtime_binding=binding,

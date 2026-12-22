@@ -1357,7 +1357,14 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   guarded twins are a bounded miss. The DAO's next wall is now a **calldata**
   one: `executeProposal` needs the proposal to carry `splitDAO`'s selector in an
   opaque bytes parameter the alphabet does not supply (40 000 attempts, named
-  as a bound). Acceptance bars: `tests/test_planner_steering.py`,
+  as a bound) -- and `_calldata_gap` now **names** it, reading every gate of the
+  operation, following negation so `data[0] != 104 || ... revert` reads as the
+  equality it is, and reporting the bytes with the value they spell
+  (`0x6837ff1e`); `tests/fixtures/planner_actors/ProofGate.sol` pins the rule.
+  `used` is keyed `(operation, address)` and enforced on the goal too, and it
+  includes a prefix's own steps: a plan that re-applied `open` slipped through
+  while only the flipper side was checked, so a plan is now a set of distinct
+  `(operation, address)` steps. Acceptance bars: `tests/test_planner_steering.py`,
   `tests/test_planner_actors.py`.
 - **A deadline-gated operation takes the clock as an input.** `require(block.timestamp >= unlock)` decides whether an operation applies at all, and the model's clock is a constant, so the operation could never run: a contract whose drain sits one step behind a deadline came back as a bounded negative. Waiting is free and needs no privilege, so the block time is an input of exactly the operations whose reachability depends on it -- `_reads_time_gate` walks the guards and branches (through the helpers they call, which is where the DAO's `proposalPassed` keeps its comparison) and adds `__block_timestamp__` with `TIME_DOMAIN` (`1`, `+1s`, `+1 day`, `+30 days`, `+1 year`). A timestamp read inside arithmetic (an accrual) gates nothing and is deliberately not offered, so a rate calculation's alphabet is not multiplied. Measured on `tests/fixtures/timelock`: the drain is reached with the clock (`deposit(100) -> withdraw(100, t=+1y)`) and the same contract with the input removed is not reached at all -- the false negative the rule removes -- while the guarded twin stays clean. Acceptance bar: `tests/test_time_gate.py`.
 - **Value is part of the model.** `msg.value` is a bounded input (`__value__` on a

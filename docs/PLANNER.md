@@ -166,6 +166,13 @@ the one its own earlier step created.
   violates an invariant") and keeps searching when a candidate chain does not
   violate, instead of returning the first chain that executed. That is what lets
   `open(amount=0)` be rejected in favour of `open(amount=1)`.
+* **One operation per address.** `used` is keyed `(operation, address)` and is
+  enforced on the *goal* as well as on the flippers, and it includes the steps a
+  prefix already used: `open` succeeds at every level once a round exists, so a
+  plan that re-applied it would grow instead of moving the goal. A plan is
+  therefore a set of distinct `(operation, address)` steps -- and a lifecycle
+  that genuinely needs one twice is a miss here, named as one, and the
+  exhaustive certifier's job.
 
 Measured on `tests/fixtures/planner_actors` (a propose/vote/pay round whose
 first id is 1 and whose author may not vote for itself):
@@ -177,12 +184,28 @@ first id is 1 and whose author may not vote for itself):
 | `TicketDesk` (`credit/create/approve(ticketId)/payout`) | **CERTIFIED** `ether:solvency:credit`, same shape -- the rule does not know a single name from the first target |
 | `TicketDeskGuarded` | not found |
 
-The DAO's remaining wall is named rather than hidden: `executeProposal` refuses
-at its `proposalHash != keccak256(recipient, amount, transactionData)` check,
-because the proposal must be created carrying the DAO's own `splitDAO` selector
-and arguments -- a **calldata-content** gap in the model (the bytes parameter's
-alphabet carries no selector), not an actor or id gap. 40 000 attempts do not
-cross it, and the attempt cap is reported as a bound.
+The DAO's remaining wall is a **calldata** one, and the planner now names it
+instead of returning a bare "reverts". `executeProposal` requires the proposal
+to carry a transaction whose first four bytes are `104, 55, 255, 30` -- the
+`splitDAO()` selector -- and the model's opaque `bytes` parameter carries no
+calldata. `_calldata_gap` reads **every** gate of the operation (the DAO refuses
+on a hash comparison first; the byte comparison that makes the value
+unobtainable sits further down), follows polarity through `not` so
+`if (data[0] != 104 || data[1] != 55) revert` and
+`if (data[0] == 104 && ...)` read the same, and reports the bytes with the value
+they spell:
+
+```
+wall: _transactionData is compared byte by byte (104, 55, 255, 30 = 0x6837ff1e);
+      that value is calldata for another function and the model's opaque bytes
+      parameter carries none -- a calldata gap, not a refusal by the target
+```
+
+`tests/fixtures/planner_actors/ProofGate.sol` pins the rule
+(`proof[0] != 0xde || proof[1] != 0xad`). Supplying the calldata -- and
+dispatching the call it names to the in-tree function with decoded arguments --
+is the next modelling capability, and it is a gap in the model, not in the
+search: 40 000 attempts do not cross it and the run reports the bound.
 
 ## Budget
 
