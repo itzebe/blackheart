@@ -933,7 +933,8 @@ def certify_planned(
                              time_budget=time_budget, actor=actor)
     bound = {"max_depth": max_depth, "per_level": per_level,
              "attempts_cap": attempts_cap, "attempts": plan.attempts,
-             "goal": plan.goal, "planning": plan.reason}
+             "goal": plan.goal, "planning": plan.reason,
+             "assumptions": list(plan.assumptions)}
     if not plan.steps:
         return Certificate(name, "", proven=False, explored=plan.attempts,
                            bound=bound, reason=plan.reason,

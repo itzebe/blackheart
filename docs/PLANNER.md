@@ -138,6 +138,52 @@ On the DAO this moved the wall. `newProposal` is now reachable
 898 attempts), where before it refused on `balanceOf(msg.sender)` at every
 level.
 
+## A second address, and the id the plan created
+
+Two things a one-actor, one-parameter sweep cannot express, and neither is a
+privilege: an attacker can hold more than one address, and the id it must name is
+the one its own earlier step created.
+
+* **The actor.** A gate that reads `msg.sender` is about *who* sends. When a
+  step's own gate names the sender, the planner tries it as each address the
+  model lets act, records which address ran it (`AttackStep.actor`), and keeps
+  the **goal** with the adversary, because the gain has to end up with it. A
+  plan that needs a second address says so on `PlanResult.assumptions`: "an
+  attacker can hold several, so a second address is a sybil assumption, not a
+  privilege". Preparation is normally the same address's business -- the actor
+  that needs the state a step produces is the actor that produces it -- so the
+  pool is the goal's actor first, then the others.
+* **The id.** `open` writes `rounds[nextRound]` and `execute` takes
+  `rounds[_id]`; the id to name is the key the state **gained**, never the
+  all-minimum corner the alphabet starts at (the DAO's slot 0 is empty and its
+  first proposal is id 1). `_new_container_keys` diffs the state across the
+  earlier step (dict keys and a grown `length`), and `_created_bindings` binds
+  each new id to the parameter that **indexes that container** in the goal's own
+  gates: `rounds[_id]`, `orders[_orderId]`, `requests[_request]`. The rule is
+  structural -- no target's names appear in it.
+* **The verdict reaches the search.** A chain whose goal merely *ran* is not a
+  plan: `chain` takes an `accept` predicate (the root passes "the end state
+  violates an invariant") and keeps searching when a candidate chain does not
+  violate, instead of returning the first chain that executed. That is what lets
+  `open(amount=0)` be rejected in favour of `open(amount=1)`.
+
+Measured on `tests/fixtures/planner_actors` (a propose/vote/pay round whose
+first id is 1 and whose author may not vote for itself):
+
+| target | planner |
+|---|---|
+| `RoundVault` | **CERTIFIED** `ether:solvency:balances` in 1 390 attempts / 0.9 s: `deposit(1)` -> `open(0)` -> `open(amount=1)` -> `deposit(1)` as a **second address** -> `vote(id=2)` as that address -> `execute(id=2)`, certified and reproducible |
+| `RoundVaultGuarded` (debits the claim) | not found at the same bound: a bounded miss, stated as one |
+| `TicketDesk` (`credit/create/approve(ticketId)/payout`) | **CERTIFIED** `ether:solvency:credit`, same shape -- the rule does not know a single name from the first target |
+| `TicketDeskGuarded` | not found |
+
+The DAO's remaining wall is named rather than hidden: `executeProposal` refuses
+at its `proposalHash != keccak256(recipient, amount, transactionData)` check,
+because the proposal must be created carrying the DAO's own `splitDAO` selector
+and arguments -- a **calldata-content** gap in the model (the bytes parameter's
+alphabet carries no selector), not an actor or id gap. 40 000 attempts do not
+cross it, and the attempt cap is reported as a bound.
+
 ## Budget
 
 The attempt cap is split evenly across the goals, so a goal that cannot break an
@@ -177,17 +223,16 @@ holds, and the planner claims nothing.
   then has nothing to work backwards from (reported, never guessed).
 * One operation per plan, so a lifecycle that must repeat a step (a second
   deposit) is a miss.
-* The DAO's `vote` is the current wall, and it is named precisely. The plan
-  reaches `createTokenProxy(_tokenHolder=attacker) -> newProposal(...)` (898
-  attempts) and stops: `vote` refuses on its **creator** check because the only
-  holder is the proposal's own creator, and the proposal it must vote on is id
-  `1` while the steering starts from id `0` (the DAO carries an empty slot 0).
-  Both verified by hand on the model: a second deposit for `victim` plus
-  `vote(victim, _proposalID=1)` succeeds. The two missing capabilities are
-  therefore **two actors in one plan** and **an id the plan itself created** --
-  not a wider bound. `splitDAO` stays further out: the split deploys a child DAO
-  whose constructor state (`closingTime`, `balances`, `totalSupply`) the model
-  does not carry.
+* The DAO's `executeProposal` is the current wall, and it is a **calldata**
+  one: the proposal must be created carrying `splitDAO`'s selector and
+  arguments, so the model's opaque `bytes` parameter has to hold a value its
+  alphabet does not carry. Two capabilities that used to sit in front of it --
+  a second address (the creator may not vote for itself) and the id the plan
+  created (slot 0 is empty, the first proposal is id 1) -- are now planned
+  generically and proved on `tests/fixtures/planner_actors`; a **chain** to
+  `newProposal` is found in ~900 attempts, but a *plan* also has to break an
+  invariant, and a proposal alone does not. `splitDAO` stays further out: it
+  deploys a child DAO whose constructor state the model does not carry.
 * A write to an element of a dynamic array past its modelled length is accepted
   by the model (Solidity would revert). A fixture that guards its own index
   (`require(id < rounds.length)`) is faithful; a target that does not can produce

@@ -12915,6 +12915,8 @@ def cmd_solve(args: argparse.Namespace) -> int:
             print("no plan was attempted")
         elif plan.get("proven"):
             print(f"CERTIFIED {plan['invariant']} -- {plan['reason']}")
+            for note in plan.get("bound", {}).get("assumptions", []):
+                print(f"  assumption: {note}")
             for i, step in enumerate(plan.get("witness", [])):
                 params = ", ".join(f"{k}={v!r}" for k, v in step["params"].items())
                 print(f"  {i + 1}. {step['actor']} {step['action']}({params})")

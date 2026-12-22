@@ -64,6 +64,9 @@ class PlanResult:
     #: bare "ran out" hides whether the goal is unreachable through the model
     #: (every flipper itself refuses) or merely beyond the budget.
     diagnostics: list[dict] = field(default_factory=list)
+    #: What the plan assumes beyond the code: an address other than the
+    #: adversary's, for example. Named, never hidden in a step list.
+    assumptions: list[str] = field(default_factory=list)
 
     @property
     def found(self) -> bool:
@@ -364,6 +367,77 @@ def _is_knob_node(node: Any, name: str) -> bool:
         return True
     return (name == "__block_timestamp__"
             and node == ("member", ("id", "block"), "timestamp"))
+
+
+def _mentions_sender(node: Any) -> bool:
+    """Whether a condition names the caller, so *who* sends is what it gates."""
+    return any(item == ("sender",) for item in _nodes(node))
+
+
+def _new_container_keys(before: Any, after: Any) -> dict[str, set]:
+    """Keys a step added to a container the state holds -- an id it created.
+
+    ``open`` writes ``rounds[nextRound]`` and the next step must name that id:
+    the key the state *gained*, never the all-minimum index the alphabet starts
+    at (the DAO's slot 0 is empty, and its first proposal is id 1).
+    """
+    out: dict[str, set] = {}
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return out
+    for slot, value in after.items():
+        prior = before.get(slot)
+        if not isinstance(value, dict) or not isinstance(prior, dict):
+            continue
+        added = {key for key in value if key not in prior}
+        grown, was = value.get("length"), prior.get("length")
+        if isinstance(grown, int) and isinstance(was, int) and grown > was:
+            added |= set(range(was, grown))
+        added.discard("length")
+        if added:
+            out[slot] = added
+    return out
+
+
+def _root_name(node: Any) -> Optional[str]:
+    """The state name a path starts from (``proposals[_id].yea`` -> proposals)."""
+    while isinstance(node, tuple) and node:
+        if node[0] == "id" and len(node) > 1:
+            return str(node[1])
+        if node[0] in ("member", "index") and len(node) > 1:
+            node = node[1]
+            continue
+        return None
+    return None
+
+
+def _created_bindings(target: Any, op_name: str, created: dict[str, set],
+                      params: dict) -> dict[str, Any]:
+    """Bind each new id to the parameter that indexes the container it is in.
+
+    The rule is structural, not name-based: wherever the operation indexes a
+    container the earlier step grew (``rounds[_id]``, ``orders[_orderId]``,
+    ``requests[_request]``), the index parameter takes the created key.
+    """
+    if not created or not params:
+        return {}
+    model = _model_of(target, op_name)
+    if model is None:
+        return {}
+    nodes: list[Any] = [cond for cond, _t, _h in _gate_conditions(model)]
+    for step in getattr(model, "ordered", ()):
+        nodes.extend(getattr(step, attr, None)
+                     for attr in ("condition", "index", "value", "target"))
+    out: dict[str, Any] = {}
+    for root in nodes:
+        for item in _nodes(root):
+            if item[0] != "index" or len(item) != 3:
+                continue
+            slot = _root_name(item[1])
+            index = item[2]
+            if slot in created and index and index[0] == "id" \
+                    and index[1] in params:
+                out.setdefault(index[1], min(created[slot]))
+    return out
 
 
 def _threshold_values(gates: list[tuple[Any, bool, bool]], frame: dict,
@@ -751,6 +825,9 @@ class _Planner:
         #: deposit that opens the goal was never tried.
         self.flipper_cap = 0
         self.flipper_share_exhausted = False
+        #: ``op name -> whether its gate reads ``msg.sender```` (cached: it is a
+        #: static property of the model, not of the state).
+        self._sender_gated: dict[str, bool] = {}
         self._ops = {op.name: op for op in target.ops()}
         self._writes: dict[str, set[str]] = {}
         self._views: dict[tuple[str, str], set[str]] = {}
@@ -855,8 +932,9 @@ class _Planner:
         return ranked[:self.per_level]
 
     def chain(self, state: dict, goal: Any, params: dict, depth: int,
-              seen: frozenset,
-              used: frozenset = frozenset()) -> Optional[tuple[list[AttackStep], dict]]:
+              seen: frozenset, used: frozenset = frozenset(),
+              actor: str = "",
+              accept: Any = None) -> Optional[tuple[list[AttackStep], dict]]:
         """Steps that make ``goal(params)`` complete, and the state they leave.
 
         Returning the state with the steps keeps the search linear in the number
@@ -873,9 +951,10 @@ class _Planner:
         if self.out_of_budget():
             return None
         self.attempts += 1
-        actor = _actor_for(goal, self.actor)
+        actor = actor or _actor_for(goal, self.actor)
         trial = copy.deepcopy(state)
-        if _run(self.target, trial, goal, actor, params):
+        if _run(self.target, trial, goal, actor, params) \
+                and (accept is None or accept(trial)):
             return ([AttackStep(index=0, actor=actor, action=goal.name,
                                 params=dict(params), target_contract=_contract(goal))],
                     trial)
@@ -884,8 +963,7 @@ class _Planner:
         failure = _failure_condition(self.target, goal.name)
         refused_on = _failure_text(self.target, goal.name)
         reads = self.refused_paths(failure, goal.name)
-        candidates = [f for f in self.flippers(failure, goal.name)
-                      if f.name not in used]
+        candidates = self.flippers(failure, goal.name)
         # A flipper is a sub-goal, so it gets a share of what is left: the one
         # that cannot open *this* goal must not spend the budget the next one
         # needed (the DAO's ``splitDAO`` versus its ``createTokenProxy``).
@@ -898,7 +976,7 @@ class _Planner:
                 self.flipper_cap = self.attempts + share
             try:
                 found = self._flip(state, goal, actor, params, depth, seen, used,
-                                   flipper, refused_on, reads)
+                                   flipper, refused_on, reads, accept)
             finally:
                 self.flipper_cap, self.flipper_share_exhausted = restore
             if found:
@@ -907,45 +985,100 @@ class _Planner:
 
     def _flip(self, state: dict, goal: Any, actor: str, params: dict, depth: int,
               seen: frozenset, used: frozenset, flipper: Any, refused_on: str,
-              reads: frozenset) -> Optional[tuple[list[AttackStep], dict]]:
-        """Try one flipper in front of the goal, with the actor's own arguments.
+              reads: frozenset,
+              accept: Any = None) -> Optional[tuple[list[AttackStep], dict]]:
+        """Try one flipper in front of the goal.
 
-        Both the flipper's and the goal's arguments are chosen against the state
-        in which each step runs: after a deposit the token-holder gate is open,
-        and a deadline a flipper moved is read from the new state, not from the
-        initial one.
+        Three things a plan needs that a single-actor, single-parameter sweep
+        cannot express, each derived from the model rather than from a name:
+
+        * **The actor.** A gate that reads ``msg.sender`` is about *who* sends,
+          and the adversary can hold more than one address, so a flipper whose
+          own gate is about the sender is tried as each actor in turn. The goal
+          keeps the adversary: the gain has to end up with it.
+        * **The id the plan created.** ``open`` writes ``rounds[nextRound]`` and
+          ``execute`` takes ``rounds[_id]``; the id to name is the key the
+          earlier step *added*, not the all-minimum corner the alphabet starts
+          at.
+        * **The goal's arguments against the state the flipper leaves**, because
+          a deposit opens a holder gate and a proposal moves the deadline.
         """
-        flipper_actor = _actor_for(flipper, self.actor)
+        # Preparation is normally the same address's business: the actor that
+        # needs the state a step produces is the actor that produces it. A gate
+        # about *who* sends may still be satisfied by another address the
+        # attacker holds (the second address that votes on its own proposal).
+        actors = [actor]
+        if self.sender_gated(flipper.name):
+            actors += [a for a in self._actor_pool() if a != actor]
         for fparams in _goal_param_sets(flipper, cap=max(self.param_cap, 16)):
             for candidate in _guard_steered(self.target, flipper, fparams,
-                                            flipper_actor, state, reads):
-                key = (flipper.name, repr(sorted(candidate.items())), refused_on)
-                if key in seen:
-                    continue
-                pre = self.chain(state, flipper, candidate, depth - 1,
-                                 seen | {key}, used | {flipper.name})
-                if not pre:
-                    continue
-                pre_steps, mid = pre
-                for goal_params in _guard_steered(self.target, goal, params,
-                                                  actor, mid, reads):
-                    trial = copy.deepcopy(mid)
-                    if _run(self.target, trial, goal, actor, goal_params):
-                        return (pre_steps + [AttackStep(
-                                    index=0, actor=actor, action=goal.name,
-                                    params=dict(goal_params),
-                                    target_contract=_contract(goal))],
-                                trial)
-                # A flipper that leaves the goal refused on the *same* condition
-                # has not moved the plan forward: spend the remaining depth on the
-                # next candidate instead of on more of the same.
-                if _failure_text(self.target, goal.name) == refused_on:
-                    continue
-                rest = self.chain(mid, goal, params, depth - 1, seen | {key},
-                                  used | {flipper.name})
-                if rest:
-                    return (pre_steps + rest[0], rest[1])
+                                            actors[0], state, reads):
+                for who in actors:
+                    if (flipper.name, who) in used:
+                        continue
+                    key = (flipper.name, repr(sorted(candidate.items())),
+                           refused_on, who)
+                    if key in seen:
+                        continue
+                    pre = self.chain(state, flipper, candidate, depth - 1,
+                                     seen | {key}, used | {(flipper.name, who)},
+                                     actor=who)
+                    if not pre:
+                        continue
+                    pre_steps, mid = pre
+                    for goal_params in self._goal_runs(goal, params, actor,
+                                                       state, mid, reads):
+                        trial = copy.deepcopy(mid)
+                        if _run(self.target, trial, goal, actor, goal_params) \
+                                and (accept is None or accept(trial)):
+                            return (pre_steps + [AttackStep(
+                                        index=0, actor=actor, action=goal.name,
+                                        params=dict(goal_params),
+                                        target_contract=_contract(goal))],
+                                    trial)
+                    # A flipper that leaves the goal refused on the *same*
+                    # condition has not moved the plan forward: spend the
+                    # remaining depth on the next candidate instead of on more
+                    # of the same.
+                    if _failure_text(self.target, goal.name) == refused_on:
+                        continue
+                    rest = self.chain(mid, goal, params, depth - 1,
+                                      seen | {key}, used | {(flipper.name, who)},
+                                      actor=actor, accept=accept)
+                    if rest:
+                        return (pre_steps + rest[0], rest[1])
         return None
+
+    def _goal_runs(self, goal: Any, params: dict, actor: str, before: dict,
+                   after: dict, reads: frozenset):
+        """The goal's parameter assignments, including the ids just created."""
+        created = _new_container_keys(_state_frame(before, goal.name),
+                                      _state_frame(after, goal.name))
+        bindings = _created_bindings(self.target, goal.name, created, params)
+        bases = [params]
+        if bindings and any(bindings.get(k) != params.get(k) for k in bindings):
+            bases.append({**params, **bindings})
+        for base in bases:
+            for goal_params in _guard_steered(self.target, goal, base, actor,
+                                              after, reads):
+                yield goal_params
+
+    def _actor_pool(self) -> list[str]:
+        """The adversary first, then every other address the model lets act."""
+        seen: set[str] = set()
+        for op in self._ops.values():
+            seen |= set(getattr(op, "actors", ()) or ())
+        return [self.actor] + sorted(a for a in seen if a and a != self.actor)
+
+    def sender_gated(self, op_name: str) -> bool:
+        """Whether an operation's own gate is about who is calling it."""
+        cached = self._sender_gated.get(op_name)
+        if cached is None:
+            model = _model_of(self.target, op_name)
+            cached = bool(model) and any(
+                _mentions_sender(cond) for cond, _t, _h in _gate_conditions(model))
+            self._sender_gated[op_name] = cached
+        return cached
 
 
 def _resolve_goals(ops: tuple[str, ...], goals: tuple[str, ...]) -> tuple[str, ...]:
@@ -1042,8 +1175,12 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
         for base in _goal_param_sets(goal):
             goal_sets.extend(_guard_steered(target, goal, base, goal_actor,
                                             start, goal_reads))
+        def violates(end: dict) -> bool:
+            return bool(violated(end, list(invs)))
+
         for params in goal_sets:
-            planned = planner.chain(start, goal, params, max_depth, frozenset())
+            planned = planner.chain(start, goal, params, max_depth, frozenset(),
+                                    accept=violates)
             if not planned:
                 continue
             steps, end = planned
@@ -1053,13 +1190,21 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
                                        params=dict(s.params),
                                        target_contract=s.target_contract)
                             for i, s in enumerate(steps)]
+                actors = sorted({step.actor for step in numbered if step.actor})
+                assumptions = []
+                if len(actors) > 1:
+                    assumptions.append(
+                        "the plan acts from more than one address ("
+                        + ", ".join(actors) + "): an attacker can hold several, "
+                        "so a second address is a sybil assumption, not a "
+                        "privilege")
                 return PlanResult(
                     target=name, goal=goal_name, steps=numbered,
                     invariant=bad[0], attempts=planner.attempts,
                     reason=(f"planned {len(numbered)} step(s) backwards from "
                             f"{goal_name}; each earlier step satisfies a guard the "
                             "model had refused"),
-                    diagnostics=planner.diagnostics,
+                    diagnostics=planner.diagnostics, assumptions=assumptions,
                 )
         if planner.exhausted or planner.timed_out:
             break

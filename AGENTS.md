@@ -1337,7 +1337,28 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   in 898 attempts, where `newProposal` previously refused on
   `balanceOf(msg.sender)` at every level. The next wall is named, not hidden:
   `vote` needs a **second** holder (its creator check) and the **id** the plan
-  created (1, not 0). Acceptance bar: `tests/test_planner_steering.py`.
+  created (1, not 0). Both are now planned **generically**, because neither is
+  a privilege: a step whose own gate names `msg.sender` is tried as each address
+  the model lets act (`sender_gated`, `_actor_pool`), the goal keeps the
+  adversary, and a plan that needs two addresses states that on
+  `PlanResult.assumptions`; and `_new_container_keys` diffs the state across the
+  earlier step (dict keys and a grown `length`) so `_created_bindings` can bind
+  the **key the state gained** to the parameter that indexes that container in
+  the goal's gates (`rounds[_id]`, `orders[_orderId]`, `requests[_request]`) --
+  a structural rule that names no target. `chain` also takes an `accept`
+  predicate (the root passes "the end state violates an invariant"), so the
+  search rejects a chain whose goal merely *ran* and keeps going --
+  `open(amount=0)` is superseded by `open(amount=1)`. Measured on
+  `tests/fixtures/planner_actors`: `RoundVault` is **CERTIFIED**
+  `ether:solvency:balances` in 1 390 attempts (deposit -> open -> open(amount=1)
+  -> deposit from a **second address** -> vote(id=2) from it -> execute(id=2)),
+  and the **renamed** `TicketDesk` (`credit/create/approve(ticketId)/payout`)
+  yields the same plan and certificate -- the rule knows no target's names; both
+  guarded twins are a bounded miss. The DAO's next wall is now a **calldata**
+  one: `executeProposal` needs the proposal to carry `splitDAO`'s selector in an
+  opaque bytes parameter the alphabet does not supply (40 000 attempts, named
+  as a bound). Acceptance bars: `tests/test_planner_steering.py`,
+  `tests/test_planner_actors.py`.
 - **A deadline-gated operation takes the clock as an input.** `require(block.timestamp >= unlock)` decides whether an operation applies at all, and the model's clock is a constant, so the operation could never run: a contract whose drain sits one step behind a deadline came back as a bounded negative. Waiting is free and needs no privilege, so the block time is an input of exactly the operations whose reachability depends on it -- `_reads_time_gate` walks the guards and branches (through the helpers they call, which is where the DAO's `proposalPassed` keeps its comparison) and adds `__block_timestamp__` with `TIME_DOMAIN` (`1`, `+1s`, `+1 day`, `+30 days`, `+1 year`). A timestamp read inside arithmetic (an accrual) gates nothing and is deliberately not offered, so a rate calculation's alphabet is not multiplied. Measured on `tests/fixtures/timelock`: the drain is reached with the clock (`deposit(100) -> withdraw(100, t=+1y)`) and the same contract with the input removed is not reached at all -- the false negative the rule removes -- while the guarded twin stays clean. Acceptance bar: `tests/test_time_gate.py`.
 - **Value is part of the model.** `msg.value` is a bounded input (`__value__` on a
   payable operation's domain), credited to a `__balance__` slot on entry;
