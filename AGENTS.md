@@ -2674,6 +2674,38 @@ close. Register: `docs/ROAD_TO_9.md`.
   nodes falls back to the lexer and the report says so. `pipeline --source --ast` /
   `--compiler-ast` prefer it. Acceptance bar: `tests/test_ast_synthesis.py`; see
   `docs/AST_SYNTHESIS.md`.
+- **The front door derives exploitation from the codebase, across eight levers**
+  (`blackheart/formulate/`, `blackheart formulate --source PATH`). A catalogue
+  answers "is this one of the bugs I know"; this answers *what is wrong here*,
+  including classes nobody has named, by deriving candidate attacks from the
+  target's own structure and falsifying each with the strongest engine that can
+  express it. Eight **levers**, because they need different searches: `MONEY`
+  (per-actor asset family + value-moving ops), `AUTHORITY` (a slot some writers
+  guard and another does not), `DELEGATION` (a code slot written *and* called
+  through), `STATE` (the relations the behaviour exhibits), `ORDERING` (a guard
+  reading the clock/nonce), `INFORMATION` (a scalar one op prices on and another
+  writes), `AVAILABILITY` (an operation that can be made unreachable) and `INPUT`
+  (a lead the scanner sees and no model can run). Four rules: **every hypothesis
+  cites a structural fact** (an asset family, a guarded writer, a clock input, a
+  code slot, a `file:line` asymmetry; one derived without one is dropped and the
+  drop is reported), **every verdict names its engine or the reason none can
+  act** (`UNTESTABLE` is never clean, `BLIND` means no model at all), **a bounded
+  miss is not a negative** (`HELD` prints depth, sequences and bundle budget), and
+  **a witness is a lead about the model**, never a finding. It is universal by
+  construction: the model dispatch is the tree's (`ingest/source_model.py`), so a
+  JavaScript and a Solidity tree are falsified by the same code, and a stack with
+  no executable model gets its scanner leads named untestable instead of a clean
+  result. Measured: `proxy_trust` AUTHORITY `FALSIFIED` in 1 step (unguarded
+  `upgrade`), its guarded twin not a finding; `natspec_vault` MONEY via capital
+  (borrow 1, net 301); `solvency --contract VulnerableBank` MONEY at depth 4 in
+  4 steps; a JavaScript token MONEY+STATE in 1 step, guarded twin clean; a
+  prose-only tree `BLIND` (exit 2). CLI exit codes: 0 falsified, 1 bounded miss,
+  2 blind or untestable. Acceptance bar: `tests/test_formulate.py`; see
+  `docs/FORMULATE.md`. On the way it fixed three silent defects: a composed
+  target's snapshot nests per contract (so the MONEY lever silently vanished),
+  `synthesize.snapshot` crashed sorting a mixed int/str mapping, and a capital
+  bundle found before the budget ran out was reported `INCOMPLETE`.
+
 - **Capital is part of the model, and the loan is repaid before profit counts**
   (`blackheart/value/flash.py`, `blackheart flash`,
   `blackheart/invariants/flash_targets.py`). The Morpho/SynFutures class -- $7 of

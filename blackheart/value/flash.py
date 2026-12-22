@@ -138,25 +138,47 @@ def _flatten(snapshot: dict) -> dict:
     return flat
 
 
-def _actor_fields(target: Any, snapshot: dict, actor: str) -> tuple[str, ...]:
-    """The actor's own asset fields, by the value engine's own classifier.
+def _flat(target: Any, state: Any) -> dict:
+    """The flat value view; a composed target nests per contract."""
+    reader = getattr(target, "value_snapshot", None) or target.snapshot
+    return dict(reader(state))
 
-    A flash loan credits the actor, so it must land in what the model says the
-    actor *owns*. The classifier decides that from structure (a per-actor map)
-    and the name only disambiguates ownership; a target with no per-actor asset
-    family has nowhere to put borrowed capital, and that is reported.
+
+#: The scalar an asset ledger pairs with. A contract that carries one is the
+#: token the actor actually holds; a mapping without one is a *claim* the actor
+#: is owed, and crediting borrowed capital there would invent a deposit.
+_SUPPLY_SCALARS = ("totalsupply", "total_shares", "totalshares", "supply", "total")
+
+
+def _ledger_contracts(snapshot: dict) -> set[str]:
+    return {name.rsplit(".", 1)[0] for name, value in snapshot.items()
+            if isinstance(value, int) and not isinstance(value, bool)
+            and name.rsplit(".", 1)[-1].lower() in _SUPPLY_SCALARS}
+
+
+def _actor_fields(target: Any, snapshot: dict, actor: str) -> tuple[str, ...]:
+    """The asset ledgers the actor's borrowed capital can land in.
+
+    A flash loan is denominated in the protocol's own asset, so it must land in
+    an **asset ledger** -- a per-actor map that a supply scalar pairs with --
+    never in a claim mapping: crediting `balances[attacker]` of a bank would
+    invent a deposit that no token backs, and the bundle would then "repay"
+    itself out of value that never existed. A target with no such ledger is
+    reported UNMODELLED rather than funded by guesswork.
     """
-    fields: list[str] = []
-    for name, value in snapshot.items():
-        if not isinstance(value, dict) or actor not in value:
-            continue
-        if classify_field(name, value) is FieldKind.ASSET:
-            fields.append(name)
-    return tuple(fields)
+    asset_fields = [(name, value) for name, value in snapshot.items()
+                    if isinstance(value, dict)
+                    and classify_field(name, value) is FieldKind.ASSET]
+    owned = tuple(name for name, value in asset_fields if actor in value)
+    if owned:
+        return owned
+    ledgers = _ledger_contracts(snapshot)
+    return tuple(name for name, _v in asset_fields
+                 if name.rsplit(".", 1)[0] in ledgers)
 
 
 def _holdings(target: Any, state: Any, actor: str) -> dict[str, int]:
-    snapshot = target.snapshot(state)
+    snapshot = _flat(target, state)
     return {name: int(snapshot.get(name, {}).get(actor, 0))
             for name in _actor_fields(target, snapshot, actor)}
 
@@ -168,6 +190,26 @@ def _value_of(target: Any, state: Any, actor: str, field_name: str = "") -> int:
     return sum(holdings.values())
 
 
+def _entry(state: Any, name: str) -> Any:
+    """Resolve a (possibly contract-qualified) field in either state shape.
+
+    A single-contract model keeps fields as attributes, a composed one keeps
+    each contract's fields in a nested mapping while the *flat* snapshot names
+    them ``Contract.field``. Reading only the attribute form made the credit a
+    silent no-op on every composed target.
+    """
+    if not isinstance(state, dict):
+        return getattr(state, name, None)
+    if name in state:
+        return state[name]
+    if "." in name:
+        head, _, tail = name.rpartition(".")
+        sub = state.get(head)
+        if isinstance(sub, dict):
+            return sub.get(tail)
+    return None
+
+
 def _credit(target: Any, state: Any, actor: str, amount: int,
             field_name: str = "") -> bool:
     """Credit ``amount`` into every asset field the actor owns, or refuse.
@@ -177,7 +219,7 @@ def _credit(target: Any, state: Any, actor: str, amount: int,
     cannot be credited without inventing a field, so it is refused rather than
     guessed at.
     """
-    snapshot = target.snapshot(state)
+    snapshot = _flat(target, state)
     fields = _actor_fields(target, snapshot, actor)
     if field_name:
         fields = tuple(f for f in fields if f == field_name) or fields
@@ -185,7 +227,7 @@ def _credit(target: Any, state: Any, actor: str, amount: int,
         return False
     credited = False
     for name in fields:
-        entry = getattr(state, name, None)
+        entry = _entry(state, name)
         if isinstance(entry, dict):
             entry[actor] = int(entry.get(actor, 0)) + amount
             credited = True
@@ -194,7 +236,7 @@ def _credit(target: Any, state: Any, actor: str, amount: int,
 
 def _backing(target: Any, state: Any) -> int:
     """The protocol's own value: the liquidity an attack can actually take."""
-    snapshot = target.snapshot(state)
+    snapshot = _flat(target, state)
     total = 0
     for name, value in snapshot.items():
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -292,7 +334,7 @@ def flash_bundles(target: Any, *, actor: str = "", depth: int = DEFAULT_DEPTH,
     report = FlashReport(target=name, actor=chosen, fee_bps=fee_bps, depth=depth)
 
     root = target.reset()
-    snapshot = target.snapshot(root)
+    snapshot = _flat(target, root)
     if not _actor_fields(target, snapshot, chosen):
         report.status = UNMODELLED
         report.note = (f"the model carries no per-actor asset family for {chosen!r}, "
@@ -366,6 +408,7 @@ def flash_bundles(target: Any, *, actor: str = "", depth: int = DEFAULT_DEPTH,
                 walk(child, sequence, capital, depth_left - 1)
                 sequence.pop()
 
+    truncated = False
     for capital in ladder:
         for length in range(1, depth + 1):
             state = copy.deepcopy(root)
@@ -374,23 +417,29 @@ def flash_bundles(target: Any, *, actor: str = "", depth: int = DEFAULT_DEPTH,
             start_holdings = _holdings(target, state, chosen)
             walk(state, [], capital, length)
         if report.scenarios >= budget:
-            report.status = INCOMPLETE
-            report.note = (f"stopped at the {budget}-bundle budget; a bounded miss "
-                           "is not a clean target")
-            return report
+            truncated = True
+            break
 
     report.bundles.sort(key=lambda bundle: bundle.net, reverse=True)
     report.bundles = report.bundles[:12]
+    # A found bundle outranks the budget that stopped the search: reporting
+    # INCOMPLETE after a profitable bundle was already recorded hid a witness
+    # behind a truncation notice.
     if report.best and report.best.status == PROFITABLE:
         report.status = PROFITABLE
     elif report.bundles:
         report.status = UNPROFITABLE
+    elif truncated:
+        report.status = INCOMPLETE
     else:
         report.status = INFEASIBLE
     report.note = (f"searched {report.scenarios} bundles at depth {depth}, loans "
                    f"{list(ladder)}, fee {fee_bps} bps; the absolute revenue is "
                    f"bounded by the protocol's backing ({report.backing}), and an "
                    f"own-capital of {report.own_capital} is what the attacker held")
+    if truncated and report.status != PROFITABLE:
+        report.note += (f"; the search stopped at its {budget}-bundle budget, so it "
+                        "is a bounded miss, not a clean target")
     return report
 
 

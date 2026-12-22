@@ -13284,6 +13284,22 @@ def _corpus_readable(path: str) -> bool:
     return True
 
 
+def cmd_formulate(args: argparse.Namespace) -> int:
+    """Derive how a codebase can be exploited, from the codebase itself."""
+    from .formulate import FALSIFIED, formulate
+
+    report = formulate(source=args.source, contract=args.contract or "",
+                       depth=args.depth, budget=args.budget,
+                       flash_depth=args.flash_depth)
+    print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+          if args.json else report.render())
+    if report.status == FALSIFIED:
+        return 0
+    if report.tier != "EXECUTABLE" or report.untestable:
+        return 2
+    return 1
+
+
 def cmd_flash(args: argparse.Namespace) -> int:
     """Fund the actor and see what the actor's own bundle can take."""
     from .value.flash import PROFITABLE, INCOMPLETE, UNMODELLED, flash_bundles, render
@@ -15822,6 +15838,23 @@ def build_parser() -> argparse.ArgumentParser:
                               "or a broken relation has no oracle")
     unnamed.add_argument("--json", action="store_true", help="render the report as JSON")
     unnamed.set_defaults(func=cmd_unnamed)
+
+    formulate = sub.add_parser(
+        "formulate",
+        help="derive how a codebase can be exploited (money, authority, state, "
+             "ordering, information, availability, delegation, input)",
+    )
+    formulate.add_argument("--source", required=True, help="a source tree")
+    formulate.add_argument("--contract", default="",
+                           help="compose one contract's link closure only")
+    formulate.add_argument("--depth", type=int, default=3,
+                           help="sequence bound (default: 3)")
+    formulate.add_argument("--budget", type=int, default=200000,
+                           help="sequence budget (default: 200000)")
+    formulate.add_argument("--flash-depth", type=int, default=4,
+                           help="capital-bundle bound (default: 4)")
+    formulate.add_argument("--json", action="store_true", help="render as JSON")
+    formulate.set_defaults(func=cmd_formulate)
 
     flash = sub.add_parser(
         "flash",

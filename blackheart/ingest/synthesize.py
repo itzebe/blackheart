@@ -7371,7 +7371,12 @@ class SynthesizedTarget(Target, PureState):
     def snapshot(self, state: dict) -> dict:
         snap = {}
         for key, value in state.items():
-            snap[key] = dict(sorted(value.items())) if isinstance(value, dict) else value
+            # Sort by the rendered key: a mapping can legitimately hold both
+            # integer and string keys (an array-like slot beside a ledger), and
+            # `sorted(items)` raised TypeError on exactly that, crashing the
+            # snapshot of every target that later gained a mixed-key field.
+            snap[key] = (dict(sorted(value.items(), key=lambda kv: str(kv[0])))
+                         if isinstance(value, dict) else value)
         return snap
 
     @property
