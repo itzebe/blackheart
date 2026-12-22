@@ -230,3 +230,84 @@ def test_a_remapped_vendored_base_resolves_in_the_single_contract_model(tmp_path
     # state merged in (``owner``) rather than Ownable standing as its own target.
     assert target.name == "ingest:Sealed"
     assert "owner" in target.contract.state_vars
+
+
+_REMAPPED_IERC20 = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+interface IERC20 {
+  function totalSupply() external view returns (uint256);
+  function balanceOf(address a) external view returns (uint256);
+}
+"""
+
+_REMAPPED_ERC20 = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {IERC20} from "./IERC20.sol";
+
+contract ERC20 is IERC20 {
+  mapping(address => uint256) internal _balances;
+  uint256 internal _totalSupply;
+
+  function totalSupply() public view returns (uint256) { return _totalSupply; }
+  function balanceOf(address a) public view returns (uint256) { return _balances[a]; }
+
+  function _mint(address to, uint256 a) internal {
+    _totalSupply += a;
+    _balances[to] += a;
+  }
+}
+"""
+
+_REMAPPED_VAULT = """// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import {ERC20} from "@oz/ERC20.sol";
+
+contract Vault is ERC20 {
+  function mint(uint256 a) external { _mint(msg.sender, a); }
+}
+"""
+
+
+def test_a_remapped_erc20_base_does_not_gain_a_phantom_total_supply(tmp_path):
+    """The token-assumption must not compose a duplicate ERC20 beside the real base.
+
+    A phantom ``totalSupply`` state variable beside the real ``_totalSupply`` slot
+    made the conservation invariant read the wrong key and report a break on every
+    mint -- a false positive, which is worse than a gap. Merging the import closure
+    before the assumption makes the real base present, so nothing is composed and
+    ``_mint`` moves balance and supply together.
+    """
+    from blackheart.control import load_source_tree
+    from blackheart.ingest.model_gap import _scan_registry
+    from blackheart.ingest.synthesize import resolve_imports, synthesize
+    from blackheart.ingest.token_interface import assume_referenced_erc20
+    from blackheart.pipeline import _contract_registry, _import_closure_registry
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "lib" / "oz" / "src").mkdir(parents=True)
+    (tmp_path / "remappings.txt").write_text("@oz/=lib/oz/src/\n")
+    (tmp_path / "lib" / "oz" / "src" / "IERC20.sol").write_text(_REMAPPED_IERC20)
+    (tmp_path / "lib" / "oz" / "src" / "ERC20.sol").write_text(_REMAPPED_ERC20)
+    (tmp_path / "src" / "Vault.sol").write_text(_REMAPPED_VAULT)
+
+    files = load_source_tree(str(tmp_path), suffixes=(".sol",))
+    contracts = list(_scan_registry(files).values())
+    contract = next(c for c in contracts if c.name == "Vault")
+    registry = _contract_registry(contracts)
+    for name, surface in _import_closure_registry(str(tmp_path), contract).items():
+        registry.setdefault(name, surface)
+    # The real ERC20/IERC20 is present, so the token-assumption composes nothing.
+    _, _notes, assumed = assume_referenced_erc20(registry)
+    assert not assumed, assumed
+    registry.update(resolve_imports(contract, contracts))
+
+    target, _ = synthesize(contract, registry=registry)
+    state = target.reset()
+    assert "totalSupply" not in state       # no phantom getter slot
+    assert "_totalSupply" in state
+    assert target.step(state, "mint", "attacker", {"a": 100})
+    assert state["_balances"]["attacker"] == 100
+    assert state["_totalSupply"] == 100      # balance and supply move together

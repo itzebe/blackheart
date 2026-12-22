@@ -19,7 +19,7 @@ render a submission package and it never upgrades a lead to a finding.
 
 from __future__ import annotations
 
-import json
+from .jsonio import dumps as _json_dumps
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -155,7 +155,7 @@ def render_markdown(result: PipelineResult,
         lines += [f"- {reason}" for reason in result.reasons]
     if result.economic:
         lines += ["", "## Economic result", "", "```json",
-                  json.dumps(result.economic, indent=2), "```"]
+                  _json_dumps(result.economic, indent=2), "```"]
     attempt = (result.verification or {}).get("review_attempt") or {}
     if attempt:
         lines += ["", "## Independent review", "",
@@ -173,7 +173,7 @@ def render_markdown(result: PipelineResult,
                       "claim, not to submit it."]
     if result.verification:
         lines += ["", "## Independent verification", "", "```json",
-                  json.dumps({k: v for k, v in result.verification.items()
+                  _json_dumps({k: v for k, v in result.verification.items()
                               if k != "review_attempt"}, indent=2), "```"]
     lines += ["", "> A local source model is not a deployment claim. A lead is not a finding."]
     return "\n".join(lines) + "\n"
@@ -901,8 +901,8 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
             # exactly what was gated -- never a rebuilt record.
             candidate_path = root / "candidate.json"
             candidate_path.write_text(
-                json.dumps(payable.record.to_dict(), indent=2), encoding="utf-8")
+                _json_dumps(payable.record.to_dict(), indent=2), encoding="utf-8")
             payload["candidate_path"] = str(candidate_path)
-    json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    json_path.write_text(_json_dumps(payload, indent=2), encoding="utf-8")
     markdown_path.write_text(render_markdown(result, payable), encoding="utf-8")
     return MissionArtifacts(result, root, json_path, markdown_path, payable)

@@ -3546,6 +3546,16 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
     registry = _contract_registry(contracts)
+    # A base the target inherits may live in a vendored dependency under lib/
+    # (OpenZeppelin ``Ownable2Step``, ``ERC20``): merge the target's own import
+    # closure first, so an inherited modifier (``onlyOwner``) and its state resolve,
+    # and so the token-assumption below sees a real ERC20/IERC20 and does not compose
+    # a duplicate -- a phantom ``totalSupply`` beside the real ``_totalSupply``
+    # fabricated a conservation break on every mint. In-tree surfaces win.
+    for _dep_name, _dep_surface in _import_closure_registry(
+            config.source_path, contract, config.project_root).items():
+        registry.setdefault(_dep_name, _dep_surface)
+
     # SafeERC20 moves a token named only in code (``IERC20(underlying)``); when
     # the interface lives in a vendored dependency the hygiene loader skips, the
     # receiver resolved to nothing. Compose the canonical token for a standard
@@ -3560,12 +3570,6 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     # A vendored tree declares one name many times; the import graph says which
     # copy the target inherits, so it overrides the scan-order choice.
     registry.update(resolve_imports(contract, contracts))
-    # A base the target inherits may live in a vendored dependency under lib/: merge the
-    # target's own import closure so an inherited modifier (onlyOwner) and its state
-    # resolve, without composing the dependency as a target. In-tree surfaces win.
-    for _dep_name, _dep_surface in _import_closure_registry(
-            config.source_path, contract, config.project_root).items():
-        registry.setdefault(_dep_name, _dep_surface)
     identity = _source_identity(files, contract, config.source_path)
     result.target = identity.name
     result.identity = identity.to_dict()

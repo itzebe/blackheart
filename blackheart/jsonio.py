@@ -12,6 +12,7 @@ renders as its string form, which is the convention the rest of the CLI uses.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -19,9 +20,11 @@ __all__ = ["json_default", "dumps"]
 
 
 def json_default(value: Any) -> Any:
-    """A JSON fallback: bytes as ``0x``-prefixed hex, everything else as ``str``."""
+    """A JSON fallback: bytes as ``0x``-hex, a dataclass as its fields, else ``str``."""
     if isinstance(value, (bytes, bytearray)):
         return "0x" + bytes(value).hex()
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
     return str(value)
 
 

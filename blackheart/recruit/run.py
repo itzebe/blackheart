@@ -18,13 +18,13 @@ PAYABLE``; the artifacts say so rather than implying more.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ..models import utcnow
+from ..jsonio import dumps as _json_dumps
 from .assess import RecruitDecision, assess, verify_policy
 from .materialize import MaterializedSource, clone_read_only
 
@@ -341,7 +341,7 @@ def recruit_run(candidate: Any, *, out_dir: str | Path, contract: str = "",
 def _write(out: Path, result: RecruitResult) -> None:
     out.mkdir(parents=True, exist_ok=True)
     payload = result.to_dict()
-    (out / "recruit.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    (out / "recruit.json").write_text(_json_dumps(payload, indent=2), encoding="utf-8")
     (out / "RECRUIT.md").write_text(render_recruit(result), encoding="utf-8")
     result.artifacts.setdefault("recruit_json", str(out / "recruit.json"))
     result.artifacts.setdefault("recruit_report", str(out / "RECRUIT.md"))
