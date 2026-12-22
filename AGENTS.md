@@ -643,6 +643,43 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `Comptroller` 44/46, tree 408/419 operations (97.4%), 11 unmodelled statements
   (from 36); Cream 2021 961/1110 (86.6%, 96.9% excluding the three proxy
   delegators). Acceptance bar: `tests/test_nested_loops_and_tuple_calls.py`.
+
+- **A guard is many statements, and a nested loop is unrolled innermost-first.**
+  Five model defects on the live Ethos `ReverseAuction`, each turning a real
+  operation into a gap for a reason unrelated to its code. Measured: the contract
+  goes from **15 of 22 modelled functions and 21 unmodelled statements to 22 of
+  22 and 0**, the tree to **113/113 reachable functions modelled** with 10
+  external-only gaps, and `model-gaps` reports *no unmodelled statement in the
+  reachable surface* for the first time. (1) A **guard-only helper with several
+  checks** is several guards: the rewrite that turns an inlined helper's body
+  into `require`s used one greedy `re.S` pattern, so `_validate`'s three
+  `if (...) revert` statements matched as a single `if` and became one
+  unparsable `require(!(...) revert ...;)`; the pattern is bounded to one
+  statement now, may span lines (OpenZeppelin's `if (!hasRole(...)) { revert
+  X(...); }`) but never an `else`, and `createAuction` carries the 8 guards it
+  actually has. (2) **A guard moves no state**, so it must not close the guard
+  window: `_parse_simple` returned `True` for a `require`, so `require(a);
+  require(b); write();` kept only `a` as a precondition and turned `b` into a
+  conditional abort; a guard returns `False` now. That bool means "moves state",
+  not "parsed", which `_parse_with_hoisted_increments` had been reading as a
+  parse failure -- a hoisted `require(x == nonces[s]++)` is judged by its own
+  `unmodelled` list. (3) **A nested loop is unrolled innermost-first**:
+  `_find_loop` took the first `for` in the text, so an outer iteration's chunk
+  opened the inner brace and its `continue` could not be told from the inner
+  loop's; each `continue` is now rewritten against the loop it belongs to. (4)
+  **An array is not an elementary value**: `_rewrite_identifier_extension` reads
+  a receiver's declared type to rewrite `x.f(y)` to `f(x, y)` for `using Lib for
+  T`, and the predicate split the type on `[`, so `uint256[]` read as `uint256`
+  and `pendingAuctions.push(id)` became `push(pendingAuctions, id)` -- a
+  statement no parser accepts. (5) **An assembly block of pure locals ending in
+  `revert`** (`let size := mload(data) revert(add(data, 32), size)`, the
+  re-revert every low-level call wrapper writes) is an abort, while a block that
+  writes state stays a named gap. Acceptance bars:
+  `tests/test_guard_helper_statements.py`, `tests/test_array_member_calls.py`,
+  `tests/test_nested_loops_and_tuple_calls.py` (the inner-`continue` case is
+  asserted as modelled, not as refused). A planner miss now names its bound
+  ("this is not a proof that no plan exists") on every path, not only the three
+  that ran out of budget.
 - **An array of contract references copied from state is modelled by its element type.**
   `CToken[] memory assets = accountAssets[who]` is how every Compound fork writes
   `exitMarket`/`getAssetsIn`; the local was refused because it is not `new T[](n)`, which

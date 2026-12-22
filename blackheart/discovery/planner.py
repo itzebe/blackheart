@@ -597,6 +597,7 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
                   "plan exists")
     else:
         reason = (f"no plan reached a violation within depth {max_depth}, "
-                  f"{per_level} flipper(s) per level and {attempts_cap} attempts")
+                  f"{per_level} flipper(s) per level and {attempts_cap} attempts; "
+                  "this is not a proof that no plan exists")
     return PlanResult(target=name, attempts=planner.attempts, reason=reason,
                       diagnostics=planner.diagnostics)

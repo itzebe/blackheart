@@ -2714,6 +2714,17 @@ def _asm_block_body(stmt: str) -> Optional[str]:
     return match.group("body") if match else None
 
 
+#: A run of Yul local bindings: ``let x := expr`` / ``x := expr``.
+_ASM_BINDINGS_RE = re.compile(r"^(?:(?:let\s+)?[A-Za-z_]\w*\s*:=\s*[^;]+?\s*)+$", re.S)
+#: Yul control flow: a ``revert`` under any of these is conditional.
+_ASM_CONTROL_RE = re.compile(
+    r"\b(?:if|switch|case|default|for|function|break|continue|leave)\b")
+#: A Yul statement that changes state, calls out, or returns.
+_ASM_WRITE_RE = re.compile(
+    r"\b(?:sstore|mstore|mstore8|call|callcode|delegatecall|staticcall|create2?"
+    r"|log[0-4]|selfdestruct|stop|return|invalid)\b")
+
+
 def _asm_is_pure_revert(body: str) -> bool:
     """A block whose only statements revert, e.g. ``assembly { revert(0, 0) }``.
 
@@ -2722,8 +2733,22 @@ def _asm_is_pure_revert(body: str) -> bool:
     cannot see and hides every write behind it -- ``RPow.rpow`` is assembly with
     a guard revert, and it returns a value.
     """
-    lines = [line.strip() for line in re.split(r"[;\n]", body) if line.strip()]
-    return bool(lines) and all(re.match(r"^revert\s*\(", line) for line in lines)
+    text = body.strip()
+    if not text:
+        return False
+    # Yul statements need no semicolon, and the lexer hands the block over as
+    # one line, so the block is read from its end: a ``revert(...)``, preceded
+    # by nothing but pure local bindings. ``let size := mload(data)`` reads
+    # memory; ``mstore``/``call``/``sstore`` in a binding would not be pure.
+    match = re.search(r"\brevert\s*\(", text)
+    if match is None:
+        return False
+    head, tail = text[:match.start()].strip(), text[match.start():]
+    if _ASM_CONTROL_RE.search(text):
+        return False
+    if _ASM_WRITE_RE.search(head) or _ASM_WRITE_RE.search(tail):
+        return False
+    return not head or bool(_ASM_BINDINGS_RE.match(head))
 
 
 #: The canonical post-call return-data check. A low-level call to a token
@@ -2933,9 +2958,14 @@ def _parse_with_hoisted_increments(
     local_guards: list[tuple] = []
     local_guard_text: list[str] = []
     local_unmodelled: list[str] = []
-    if not _parse_simple(
-            stmt, condition, local_guards, local_guard_text, local_effects,
-            local_calls, local_ordered, local_unmodelled, **kwargs):
+    # ``_parse_simple``'s bool means "this statement moves state", not "it
+    # parsed": a guard returns False because it writes nothing. Success is a
+    # clean ``local_unmodelled``, or a hoisted ``require(x == n++)`` would be
+    # declared a gap for the guard it correctly recorded.
+    _parse_simple(
+        stmt, condition, local_guards, local_guard_text, local_effects,
+        local_calls, local_ordered, local_unmodelled, **kwargs)
+    if local_unmodelled:
         unmodelled.append(original)
         return False
     for path, op in increments:
@@ -3595,10 +3625,10 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             if condition is None and allow_guard:
                 guards.append(cond)
                 guard_text.append(f"require({rewritten})")
-            else:
-                effect = _Effect("require", "", None, cond, condition)
-                effects.append(effect)
-                ordered.append(effect)
+                return False
+            effect = _Effect("require", "", None, cond, condition)
+            effects.append(effect)
+            ordered.append(effect)
             return True
         call = _Call(m.group("receiver"), m.group("op"), args, condition,
                      require_return=True)
@@ -3646,10 +3676,13 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             keyword = "assert" if stmt.startswith("assert") else "require"
             guards.append(cond)
             guard_text.append(f"{keyword}({cond_text.strip()})")
-        else:
-            effect = _Effect("require", "", None, cond, condition)
-            effects.append(effect)
-            ordered.append(effect)
+            # A guard moves no state, so it must not close the guard window:
+            # ``require(a); require(b); write();`` used to keep only the first
+            # precondition and turn every later one into a conditional abort.
+            return False
+        effect = _Effect("require", "", None, cond, condition)
+        effects.append(effect)
+        ordered.append(effect)
         return True
     m = _SAFEMATH_RE.match(stmt)
     if m and re.sub(r"\s+", "", m.group("lhs")) == re.sub(
@@ -5329,7 +5362,7 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
             body = body[:start] + " ".join(iterations) + body[end:]
             changed = True
             continue
-        found = _find_loop(body)
+        found = _find_innermost_loop(body)
         if found is None:
             break
         start, end, header, inner, kind = found
@@ -5468,6 +5501,30 @@ def _find_loop(body: str) -> Optional[tuple[int, int, str, str, str]]:
         return None
     return (match.start(), close_brace + 1,
             body[match.end():close], body[open_at + 1:close_brace], match.group(1))
+
+
+def _find_innermost_loop(body: str) -> Optional[tuple[int, int, str, str, str]]:
+    """The first loop whose own body holds no other loop.
+
+    Unrolling the outer loop first copies the inner loop once per iteration, so
+    a two-level loop spends the whole ``MAX_LOOPS_PER_FUNCTION`` budget on the
+    inner copies and the rest of the function stays unmodelled -- Ethos's
+    ``_ensureNoTimeConflicts`` (occurrences x pending auctions) failed exactly
+    that way. Innermost-first costs one pass per nesting level, produces the
+    same text, and handles a ``continue`` in the inner loop before the outer
+    pass could claim it.
+    """
+    start = 0
+    while True:
+        found = _find_loop(body[start:])
+        if found is None:
+            return None
+        loop_start, loop_end, header, inner, kind = found
+        loop_start += start
+        loop_end += start
+        if _find_loop(inner) is None and _find_do_while(inner) is None:
+            return (loop_start, loop_end, header, inner, kind)
+        start = loop_start + 1
 
 
 def _find_do_while(body: str) -> Optional[tuple[int, int, str, str]]:
@@ -5905,7 +5962,13 @@ def _rewrite_identifier_extension(body: str, libraries: dict,
         if match.start() < cursor:
             continue
         recv = match.group("recv")
-        if not _is_elementary_value(types.get(recv, "")):
+        recv_type = types.get(recv, "")
+        # An array is not an elementary value: it has its own ``push``/``pop``/
+        # ``length`` members, and a library extension on an array is the
+        # array-receiver branch's job. Reading ``uint256[]`` as ``uint256``
+        # rewrote ``pendingAuctions.push(id)`` into ``push(pendingAuctions, id)``,
+        # which no statement parser accepts -- an array write became a gap.
+        if "[" in recv_type or not _is_elementary_value(recv_type):
             continue
         if match.group("name") in _NATIVE_MEMBERS:
             continue
@@ -9774,12 +9837,20 @@ def _guard_only_helpers(contract: ContractSurface
     return candidates
 
 
-_GUARD_IF_REVERT_RE = re.compile(
-    r"^\s*if\s*\((?P<cond>.*)\)\s*\{\s*revert\b[^;]*;\s*\}\s*$", re.S)
+#: One whole guard statement: ``if (COND) { revert ...; }`` or
+#: ``if (COND) revert ...;``. ``COND`` and the revert body may not contain a
+#: ``;`` or a brace, so the match is exactly one statement -- a greedy pattern
+#: spanned a multi-statement body and rewrote ``_validateCreationParams``'s
+#: eight checks into one mangled ``require(!(...) revert ...)``.
+_GUARD_STMT_RE = re.compile(
+    r"(?P<lead>(?:(?<=[;{}])|^)[ \t\r\n]*)"
+    r"if[ \t]*\((?P<cond>[^;{}]*)\)[ \t\r\n]*"
+    r"(?:\{[ \t\r\n]*revert\b[^;{}]*;[ \t\r\n]*\}|revert\b[^;{}]*;)"
+    r"(?![ \t\r\n]*else\b)")
 
 
 def _guard_body_as_require(body: str) -> str:
-    """``if (!x) { revert ...; }`` -> ``require(x);``.
+    """``if (!x) { revert ...; }`` -> ``require(x);``, statement by statement.
 
     A guard-only helper's abort is a precondition, and stating it as a
     ``require`` is what puts it in the caller's guard list (and its guard text)
@@ -9787,16 +9858,19 @@ def _guard_body_as_require(body: str) -> str:
     a candidate's state on any revert, so hoisting the check to the top of the
     operation changes nothing it can observe.
     """
-    m = _GUARD_IF_REVERT_RE.match(body)
-    if m is None:
-        return body
-    cond = m.group("cond").strip()
-    if cond.startswith("!"):
-        inner = cond[1:].strip()
-        if inner.startswith("(") and inner.endswith(")"):
-            inner = inner[1:-1].strip()
-        return f"require({inner});"
-    return f"require(!({cond}));"
+
+    def replace(match: re.Match) -> str:
+        cond = match.group("cond").strip()
+        if cond.startswith("!"):
+            inner = cond[1:].strip()
+            if inner.startswith("(") and inner.endswith(")"):
+                inner = inner[1:-1].strip()
+            statement = f"require({inner});"
+        else:
+            statement = f"require(!({cond}));"
+        return match.group("lead") + statement
+
+    return _GUARD_STMT_RE.sub(replace, body)
 
 
 def _inline_guard_only_calls(body: str,
