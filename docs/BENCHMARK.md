@@ -65,6 +65,17 @@ statement form: an array local bound from a mapping
 loop over it. A construct the model cannot read still blocks the function that
 holds it, and this run says so.
 
+## Re-measured (2026-12-22, early revert as a precondition)
+
+`python3 -m blackheart benchmark run`, with the change and with it stashed:
+**7 of 11 vulnerable (64%), historical 2 of 5, training 5 of 6, 4 of 4 controls
+clean, 0 false positives** in both runs, and every case's status identical. The
+change moves an early `if (cond) revert` from a conditional effect to a recorded
+guard, which is what lets the planner chain the deposit a token-holder guard
+requires (`tests/test_modifier_guard.py`); on this corpus it neither gains nor
+loses a case, and the DAO stays `BUDGET_EXHAUSTED` while its refusal now reads
+`guard 0 refused (if (balanceOf(msg.sender) == 0) revert)`.
+
 ## Re-measured (2026-12-13, storage-alias and frame slice)
 
 `python3 -m blackheart benchmark run`: **7 of 11 vulnerable (64%), historical

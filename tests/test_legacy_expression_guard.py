@@ -43,4 +43,7 @@ def test_a_legacy_hash_comparison_in_a_guard_is_read():
         ("execute", {"id": 1, "to": "attacker", "amount": 6}),
     ])
     assert not other.get("balances")
-    assert "reverts" in (target.last_failure or "")
+    # The hash comparison is a precondition, so the refusal is the guard's --
+    # what matters is that the legacy expression was *read* and refused.
+    failure = target.last_failure or ""
+    assert "refused" in failure and "sha3" in failure

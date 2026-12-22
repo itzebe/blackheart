@@ -4636,6 +4636,26 @@ def _parse_block(text: str, condition: Optional[tuple],
             ordered.append(reverted_call)
             wrote = True
             continue
+        if (allow_guards and not wrote and not otherwise
+                and _REVERTS_ONLY_RE.match(" ".join(then.split()))):
+            # ``if (cond) throw;`` before any effect is a *precondition*: the
+            # operation proceeds only when ``cond`` is false, so it is a guard
+            # and not a branch. Recording it as a branch left ``guards`` empty,
+            # and a guard the planner cannot read is a guard it cannot chain
+            # against -- the DAO's ``onlyTokenholders`` (``balanceOf(msg.sender)
+            # == 0``) came out as a declared input, so ``newProposal`` refused at
+            # step 0 with no way back to the deposit that would satisfy it.
+            try:
+                cond = parse_expression(cond_text)
+            except ValueError:
+                cond = None
+            if cond is not None:
+                negated = _opaque_condition(("not", cond), opaques)
+                combined = (negated if condition is None
+                            else ("bin", "&&", condition, negated))
+                guards.append(combined)
+                guard_text.append(f"if ({cond_text.strip()}) revert")
+                continue
         tested_call = (_call_in_condition(cond_text, condition,
                                           assign_to=_cond_call_key(cond_text),
                                           internal_names=bare_names)

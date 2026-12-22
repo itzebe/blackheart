@@ -263,7 +263,7 @@ def test_a_comparison_against_a_call_is_not_parsed_as_a_call_on_the_left():
     assert "f" in report.modelled_ops
     model = target.op_model("f")
     assert not any(" " in call.receiver for call in model.calls)
-    reverted = [e for e in model.effects if e.kind == "revert"]
-    assert reverted, "the guard must survive as a revert condition"
-    assert reverted[0].condition[0] == "bin"
-    assert reverted[0].condition[1] == "!="
+    assert model.guards, "the guard must survive as a precondition"
+    assert model.guards[0][0] == "not"
+    comparison = model.guards[0][1]
+    assert comparison[0] == "bin" and comparison[1] == "!="

@@ -816,6 +816,22 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   already lowered to a bounded input is untouched, and a call in statement
   position or whose only use is the return value stays modelled. Acceptance bar:
   `tests/test_model_failclosed.py`.
+- **An early `if (cond) revert` is a guard, not a branch.** A modifier written
+  `if (balanceOf(msg.sender) == 0) throw;` executes correctly as a conditional
+  revert, but recording it that way left `OpModel.guards` empty — and a guard the
+  planner cannot read is a guard it cannot chain against. The DAO's
+  `onlyTokenholders` came out as a declared input (`__fork_cond_newProposal_1`),
+  so `newProposal` refused at step 0 with nothing pointing back to the deposit
+  that satisfies it. An `if (cond)` whose body only reverts, before any effect, is
+  now a **precondition** (`guards`, negated, still folded through a view so the
+  read path is the state it names); after a write it stays a branch. Measured:
+  `newProposal`'s failure reads `guard 0 refused (if (balanceOf(msg.sender) == 0)
+  revert)`; the planner's flipper set for `executeProposal` leads with
+  `newProposal`, `vote` and `splitDAO`, each refusing on that same
+  `balanceOf(msg.sender)` read; on `tests/fixtures/holder_guard` the forward certifier
+  cannot reach `withdraw` at depth 1 and `solve --certify-depth 1` certifies
+  `ether:solvency:balances` with `deposit(__value__=1) -> withdraw()` while the
+  guarded twin is not certified. Acceptance bar: `tests/test_modifier_guard.py`.
 - **The model's own backlog is a command.** `blackheart model-gaps <path>`
   (`blackheart/ingest/model_gap.py`) profiles a tree's unmodelled statements into
   named constructs, counts them, and ranks them by the objective categories they

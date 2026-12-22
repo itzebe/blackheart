@@ -1481,10 +1481,14 @@ contract C {
     f = next(o for o in target.op_models() if o.name == "f")
     # No invented guard on a slot the contract does not have.
     assert not any("owner" in text for text in f.guard_text)
-    # The modifier's real condition survives as a revert on the operation.
-    reverts = [e for e in f.ordered
-               if getattr(e, "kind", "") == "revert" and e.condition]
-    assert reverts and "balances" in repr(reverts[0].condition)
+    # The modifier's real condition survives as a **guard**. An early
+    # ``if (cond) throw`` is a precondition, not a branch: recording it as a
+    # conditional revert effect executed correctly but left ``guards`` empty, so
+    # the planner could not read that the guard depends on ``balances`` and could
+    # not chain the deposit that satisfies it.
+    assert f.guards, "the modifier condition must be a recorded guard"
+    assert "balances" in repr(f.guards[0])
+    assert any("revert" in text for text in f.guard_text)
 
 
 def test_a_positive_if_placeholder_modifier_is_a_guard():

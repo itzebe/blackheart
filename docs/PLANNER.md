@@ -13,6 +13,24 @@ paths it reads, and tries the operations that *write* those paths. A flipper
 whose own precondition fails is chained the same way, recursively, so the plan is
 built backwards from the goal instead of enumerated forwards.
 
+The read has to be real, and that is where the planner was blind: a guard
+written `if (balanceOf(msg.sender) == 0) throw;` executes correctly as a
+conditional revert, but if the synthesiser records it that way `guards` is empty
+and the planner has no read path to work back from. An `if (cond)` whose body only
+reverts, *before any effect*, is a **precondition** (`guards`, negated), and its
+view calls are folded so the paths it reads are the state it names — the DAO's
+`onlyTokenholders` is `balances` through `balanceOf`. After a write the same shape
+stays a branch. Measured: `newProposal`'s failure reads `guard 0 refused (if
+(balanceOf(msg.sender) == 0) revert)`, and the planner's flipper list for
+`executeProposal` leads with `newProposal`, `vote` and `splitDAO`, each refusing
+on that same `balanceOf(msg.sender)` read -- so the wall names the token balance
+the actor has to acquire; on `tests/fixtures/holder_guard` the forward certifier
+cannot reach `withdraw` at depth 1 and `solve --certify-depth 1` certifies
+`ether:solvency:balances` with `deposit(__value__=1) -> withdraw()`, the guarded
+twin not certified (`tests/test_modifier_guard.py`). `--budget` defaults to 180 s
+so one command reaches a verdict in bounded time, and a miss prints the goal's
+refused guard and the flippers that refuse in turn.
+
 ```
 blackheart solve --source PATH [--contract NAME] [--goal OP]... \
                  [--depth N] [--attempts N] [--budget SECONDS] [--json]
