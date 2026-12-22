@@ -532,7 +532,12 @@ class _Parser:
 
 
 def parse_expression(text: str) -> tuple:
-    return _Parser(_tokenize(text)).parse()
+    # Legacy spellings live in expressions too, not only in statements: the
+    # DAO's ``executeProposal`` compares the stored hash against
+    # ``sha3(p.recipient, p.amount, _transactionData)`` inside its guard, and a
+    # guard the parser could not read made the whole operation unmodelled --
+    # which is the step that funds the DAO's reward ledger for a split.
+    return _Parser(_tokenize(_lower_legacy(text))).parse()
 
 
 def _div_trunc(left: int, right: int) -> int:

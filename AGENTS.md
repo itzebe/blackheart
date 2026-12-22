@@ -1750,6 +1750,24 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   **CERTIFIED** by the planner in 0.8 s / 13 719 attempts, with the guarded twin
   unproven. Acceptance bar: `tests/test_failure_planning.py`; see
   `docs/PLANNER.md`.
+- **A gate is a relation among the model's own inputs, and a legacy spelling lives
+  in expressions too.** Two measured defects on the canonical DAO case. (1) The
+  planner visited a bounded prefix of each flipper's declared combinations, and
+  its one-axis sweeps from the all-minimum corner held one input at a time, so
+  `createTokenProxy`'s `now < closingTime && msg.value > 0` could never be
+  satisfied and the flipper was reported *refused*; the `__`-prefixed input
+  dimensions (value, clock, deployment values, fork conditions) are now crossed
+  first (2**n sets, bounded by the cap) and the diagnosis asks the same question
+  the search does. (2) `_lower_legacy` ran on statements only, so `sha3(...)`
+  inside a **guard** stayed an unknown function and the DAO's `executeProposal`
+  was unmodelled; `parse_expression` lowers the text before parsing, so a legacy
+  guard is read. Measured on the DAO: `createTokenProxy -> newProposal(split) ->
+  vote` runs, `executeProposal` reaches its guard, and `splitDAO` stops at its
+  reward-token divisor -- `rewardToken[address(this)]` is 0 on a fresh
+  deployment, so the real chain needs a proposal executed paying a third party
+  first, which is the next named wall (depth 7, beyond the default bound).
+  Acceptance bars: `tests/test_planner_input_gate.py`,
+  `tests/test_legacy_expression_guard.py`.
 - **Directed certification** lives in `blackheart/discovery/certify.py`
   (`certify_directed`) and is driven by `blackheart closure certify` and
   `blackheart assure directed`. It spends a bounded budget on value-moving paths:
