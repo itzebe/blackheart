@@ -1758,7 +1758,18 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   satisfied and the flipper was reported *refused*; the `__`-prefixed input
   dimensions (value, clock, deployment values, fork conditions) are now crossed
   first (2**n sets, bounded by the cap) and the diagnosis asks the same question
-  the search does. (2) `_lower_legacy` ran on statements only, so `sha3(...)`
+  the search does. The *same* gate defeated the bounded-exhaustive certifier,
+  whose alphabet pairs parameters diagonally: every `fund` symbol held
+  `__deploy__deadline` at 0 or 1, so no symbol funded the ledger and
+  `pipeline --source` returned `NO_VIOLATION` on a contract that pays ether
+  without debiting its ledger -- a false clean, not a bound.
+  `assurance/certify.py::_input_cross` adds the two clock-vs-deployment corners
+  (value kept positive at the low corner, so `msg.value > 0` stays open) at rank
+  0; measured on `tests/fixtures/input_gate`, the alphabet goes 22 -> 26 symbols
+  (+18%) and the pipeline goes `NO_VIOLATION` -> `REPRODUCED`
+  (`fund(100, t=1, deadline=31536001) x2 -> payout(1)`), while the guarded twin
+  that debits stays `NO_VIOLATION`. (2) `_lower_legacy` ran on statements only,
+  so `sha3(...)`
   inside a **guard** stayed an unknown function and the DAO's `executeProposal`
   was unmodelled; `parse_expression` lowers the text before parsing, so a legacy
   guard is read. Measured on the DAO: `createTokenProxy -> newProposal(split) ->

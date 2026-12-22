@@ -65,3 +65,24 @@ def test_the_diagnosis_does_not_call_a_flipper_refused_when_a_set_opens_it():
     diagnostic = plan.diagnostics[0]
     assert diagnostic["flippers"] == ["fund"]
     assert diagnostic["flippers_refuse"] == []
+
+
+def _pipeline(name: str):
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    return run_source_pipeline(PipelineConfig(
+        source_path=str(HERE / f"{name}.sol"), contract_name=name,
+        max_depth=4, write_finding=False))
+
+
+def test_the_pipeline_alphabet_opens_a_gate_that_is_a_relation_among_inputs():
+    result = _pipeline("InputGate")
+    assert result.status == "REPRODUCED"
+    steps = (result.certificate or {}).get("minimal_sequence") or []
+    assert any(step["action"].endswith("fund") for step in steps), steps
+    assert any(step["params"].get("__deploy__deadline") == 31536001
+               and step["params"].get("__block_timestamp__") == 1
+               and step["params"].get("__value__") for step in steps), steps
+
+    guarded = _pipeline("InputGateGuarded")
+    assert guarded.status != "REPRODUCED"
