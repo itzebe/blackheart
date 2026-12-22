@@ -250,6 +250,15 @@ def plan(profile: ModelGapProfile, *,
         for gap in profile.gaps
     )
     if not constructs:
+        # A clean gap list is only clean if something was read. An empty profile
+        # from a tree the profiler never opened is NOT_PROFILED, never NO_GAP --
+        # "no unmodelled statement" over zero operations is the worst verdict
+        # this repository can print.
+        if not profile.functions_total and not profile.statement_gaps:
+            return EscalationLedger(
+                constructs=(), status="NOT_PROFILED",
+                detail=("nothing was read from this tree, so there is no gap list "
+                        "to escalate -- this is not a clean surface"))
         return EscalationLedger(constructs=(), status="NO_GAP",
                                 detail="the model read every statement in the "
                                        "reachable surface")

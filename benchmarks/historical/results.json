@@ -1,14 +1,14 @@
 {
-  "generated": "2026-12-19",
+  "generated": "2026-12-22",
   "cases": [
     {
       "id": "dao-2016-reentrancy",
       "kind": "historical",
       "expect_safe": false,
-      "outcome": "BUDGET_EXHAUSTED",
+      "outcome": "UNMODELLED",
       "invariant_id": "",
-      "model_complete": true,
-      "reason": "search truncated before the requested depth 4: sequence budget 200000 reached at depth 4. A clean result over an incomplete search is not a clean target"
+      "model_complete": false,
+      "reason": "model coverage incomplete: 1 reachable item(s) are outside the model (a named gap, not a clean result); first at DAO.sol:893 (creation: new DAO(_curator, DAO_Creator(this), _proposalDeposit, _minTokensToCreate, _closingTime, msg.sender)). A clean search is not a clean target"
     },
     {
       "id": "euler-2023-donation",
@@ -26,25 +26,25 @@
       "outcome": "UNMODELLED",
       "invariant_id": "",
       "model_complete": false,
-      "reason": "model coverage incomplete: 12 reachable item(s) are outside the model; first at : (external: initialize). A clean search is not a clean target"
+      "reason": "model coverage incomplete: 16 reachable item(s) are outside the model (a named gap, not a clean result); first at : (external: initialize). A clean search is not a clean target"
     },
     {
       "id": "compound-2021-distribution",
       "kind": "historical",
       "expect_safe": false,
-      "outcome": "UNMODELLED",
-      "invariant_id": "",
+      "outcome": "HIT_ELSEWHERE",
+      "invariant_id": "Comp:conservation:balances-totalSupply",
       "model_complete": false,
-      "reason": "model coverage incomplete: 6 reachable item(s) are outside the model; first at Comptroller.sol:1323 (function: claimComp). A clean search is not a clean target"
+      "reason": "broke 'Comp:conservation:balances-totalSupply', not Comptroller"
     },
     {
       "id": "dvdf-unstoppable",
       "kind": "training",
       "expect_safe": false,
-      "outcome": "HIT",
-      "invariant_id": "UnstoppableVault:erc4626:nonzero-shares",
+      "outcome": "BUDGET_EXHAUSTED",
+      "invariant_id": "",
       "model_complete": true,
-      "reason": ""
+      "reason": "search truncated before the requested depth 4: sequence budget 16000 reached at depth 3. A clean result over an incomplete search is not a clean target"
     },
     {
       "id": "dvdf-erc4626-vulnerable",

@@ -246,3 +246,20 @@ def test_no_construct_plans_without_at_least_one_available_path(construct):
     # no install; an engine is the stronger path where it is present
     assert any(r.kind == "front-end" and r.available for r in remedies) or \
         all(not r.available for r in remedies if r.kind == "engine")
+
+
+def test_an_unread_tree_is_not_profiled_never_no_gap():
+    """Zero operations read is not a clean surface: it is an unread one."""
+    from blackheart.ingest.model_gap import ModelGapProfile
+
+    empty = ModelGapProfile(statement_gaps=0, functions_modelled=0,
+                            functions_total=0, gaps=(),
+                            next_construct="", next_blinds=())
+    ledger = plan(empty)
+    assert ledger.status == "NOT_PROFILED"
+    assert "not a clean surface" in ledger.detail
+    # and a tree that was read and had nothing to model IS a clean gap list
+    read = ModelGapProfile(statement_gaps=0, functions_modelled=3,
+                           functions_total=3, gaps=(),
+                           next_construct="", next_blinds=())
+    assert plan(read).status == "NO_GAP"
