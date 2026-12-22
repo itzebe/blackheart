@@ -1299,6 +1299,45 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `require_return` call (and string literals parse), which is what keeps the call
   in its source position. Acceptance bar: `tests/test_reentrancy_model.py`.
 - **A factory's product is an address of its declared type.** `createNewDAO(_curator)` returns `new DAO(...)`, and the DAO's `splitDAO` writes it to `p.splitData[0].newDAO` and then calls it. An internal call in expression position now executes when the helper's own statements are modelled and its return is computable (`_inline_return`), and a return that is a contract creation becomes the symbolic address `__new__DAO` -- the declared type of the child the factory deploys (`_symbolic_factory_returns`), a bounded assumption named in the synthesis notes, so a call on it runs the child's own code (`_receiver_from_state`). A child the composition does not carry stays unresolved, never guessed, and a creation whose type the tree does not carry keeps the operation a named gap. Measured: the DAO's `splitDAO` models (27/27 operations, 0 gaps, where it was a gap); the case still reports `UNMODELLED` because four reachable items remain outside the model -- `executeProposal`'s `proposals[_id].recipient.call`, an address the actor stores and nothing links -- and the search would then need a deeper bound than the benchmark's. Acceptance bar: `tests/test_child_dao_reentry.py`.
+- **A gate is not a wall: the actor chooses its own arguments.**
+  `_guard_steered` (in `blackheart/discovery/planner.py`) offers, beside every
+  declared parameter sweep, the assignment the operation's own **gates** accept,
+  because the caller picks every argument and an operation that refuses one
+  combination may accept another. Six rules keep it sound and bounded, each one
+  an *evaluation*, never an execution: every gate is read with its **polarity**
+  (a guard proceeds when true, a `revert` step when its condition is false, and
+  the conditions on a body's **effects** too -- `if (c) { ... } else { throw; }`
+  records the gate on the effects and leaves the `else` a bare revert, so a
+  candidate that satisfies only the guards reverts at its first statement), and
+  a gate naming a call (`balanceOf(msg.sender) != 0`) is **unknown**, never
+  false; a **conjunction is crossed** rather than climbed, because a coordinate
+  ascent never moves on `msg.value >= minDeposit && block.timestamp >=
+  unlockTime`; the knobs are what the actor controls (`__deploy__<slot>` seeds a
+  state the gate reads, `__block_timestamp__` is the clock) and a deployment
+  input is **fixed by the first operation that carries it**, so an already
+  chosen slot is not a knob again and `_eval` honours the same rule as the
+  executor; a **constant the code compares against is derived** and appended to
+  the declared values (`newProposal` refuses a period below
+  `minProposalDebatePeriod` = 1209600, and the declared alphabet stops at 100),
+  never substituted for them, because a threshold as the default picked a
+  timestamp large enough to underflow an accrual; the **smallest change wins**
+  (a `minTokensToCreate` chosen above the deposit's supply leaves the DAO
+  unfueled and closes the next gate); and a write is **keyed by the actor**
+  (`balances[holder]` satisfies `balanceOf(msg.sender) != 0` only when `holder`
+  is the actor). A flipper is a sub-goal and gets a share of the budget, because
+  the DAO's `splitDAO` writes `balances` too, ranked first, and spent everything
+  on its own unmet proposal gate. Measured: on `tests/fixtures/steered_args` the
+  gate needs a value at or above the seeded minimum *and* a clock past an unlock
+  beyond every declared clock value, so no one-axis sweep and no diagonal
+  reaches the deposit; the plan is `depositFor(holder=attacker, __value__=100,
+  __block_timestamp__=50 000 000) -> withdraw()` in **3 attempts**, certified
+  `ether:solvency:balances`, the guarded twin **NO PLAN**, and with the steering
+  rendered inert the same search at the same budget is a **miss**. On the DAO it
+  moved the wall: `createTokenProxy(_tokenHolder=attacker) -> newProposal(...)`
+  in 898 attempts, where `newProposal` previously refused on
+  `balanceOf(msg.sender)` at every level. The next wall is named, not hidden:
+  `vote` needs a **second** holder (its creator check) and the **id** the plan
+  created (1, not 0). Acceptance bar: `tests/test_planner_steering.py`.
 - **A deadline-gated operation takes the clock as an input.** `require(block.timestamp >= unlock)` decides whether an operation applies at all, and the model's clock is a constant, so the operation could never run: a contract whose drain sits one step behind a deadline came back as a bounded negative. Waiting is free and needs no privilege, so the block time is an input of exactly the operations whose reachability depends on it -- `_reads_time_gate` walks the guards and branches (through the helpers they call, which is where the DAO's `proposalPassed` keeps its comparison) and adds `__block_timestamp__` with `TIME_DOMAIN` (`1`, `+1s`, `+1 day`, `+30 days`, `+1 year`). A timestamp read inside arithmetic (an accrual) gates nothing and is deliberately not offered, so a rate calculation's alphabet is not multiplied. Measured on `tests/fixtures/timelock`: the drain is reached with the clock (`deposit(100) -> withdraw(100, t=+1y)`) and the same contract with the input removed is not reached at all -- the false negative the rule removes -- while the guarded twin stays clean. Acceptance bar: `tests/test_time_gate.py`.
 - **Value is part of the model.** `msg.value` is a bounded input (`__value__` on a
   payable operation's domain), credited to a `__balance__` slot on entry;

@@ -158,7 +158,7 @@ def test_the_solve_command_reports_the_plan_and_its_bound():
         [sys.executable, "-m", "blackheart", "solve",
          "--source", str(HERE / "VulnerableGated.sol"),
          "--contract", "VulnerableGated",
-         "--goal", "claim", "--attempts", "50"],
+         "--goal", "claim", "--attempts", "2"],
         capture_output=True, text=True, timeout=300, env=_env())
     assert missed.returncode == 2
     assert "NO PLAN" in missed.stdout

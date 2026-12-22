@@ -68,9 +68,12 @@ never "safe".
 3. **Find who writes it.** `_effect_paths` normalises every effect's target,
    member and index path, and a writer whose path overlaps the read (at any
    prefix) is a candidate flipper.
-4. **Try the flippers, in order, with sweeps.** A flipper's parameter sets are
-   one-axis sweeps from the **all-minimum** corner, then the extremes, then the
-   attack corner -- the identifier an earlier step created is `0`, not `1`.
+4. **Try the flippers, in order, with sweeps, then with the arguments the
+   flipper's own gates accept.** A flipper's parameter sets are one-axis sweeps
+   from the **all-minimum** corner, then the extremes, then the attack corner --
+   the identifier an earlier step created is `0`, not `1`. A sweep cannot cross
+   a conjunction, so each set is followed by the assignment the operation's own
+   gates accept (below).
 5. **Recurse on a flipper's own refusal**, one level deeper.
 6. **Re-apply the goal after each successful flipper.** A flipper that leaves the
    goal refused on the *same* condition has not moved the plan forward, so the
@@ -80,11 +83,69 @@ never "safe".
    out without ever moving the goal. A chain that genuinely needs one operation
    twice is a miss here and the exhaustive certifier's job.
 
+## The actor chooses its own arguments
+
+A gate is not a wall: the caller picks every argument, so an operation that
+refuses one combination may accept another. `_guard_steered` offers, beside each
+declared set, the assignment the operation's own gates accept. Six rules make
+that sound and bounded -- each is one *evaluation*, never an execution:
+
+* **Every gate is read, with its polarity.** `guards` (proceed when true),
+  `revert` steps (proceed when the condition is false) and the *conditions on the
+  body's effects* (an `if (cond) { ... } else { throw; }` records the gate on the
+  effects and leaves the `else` a bare revert, so a candidate that satisfies only
+  the guards reverts at the operation's first statement). A gate that names a
+  call (`balanceOf(msg.sender) != 0`) cannot be decided over arguments, so it is
+  **unknown**, never false: the execution decides it.
+* **A conjunction is crossed, not climbed.** `msg.value >= minDeposit &&
+  block.timestamp >= unlockTime` is false with either alone, so a coordinate
+  ascent never moves; the unsatisfied gate's own knobs are crossed (a bounded
+  product over declared values) and the first satisfying combination seeds the
+  next climb. Small-domain knobs (a boolean, an opaque branch flag) are
+  enumerated instead, because flipping one fixes a gate and breaks the next.
+* **The knobs are what the actor controls.** A state slot the gate reads is the
+  declared deployment input that seeds it (`__deploy__closingTime`), and
+  `block.timestamp` is the clock input (`__block_timestamp__`) -- waiting is
+  free. A deployment input is fixed by the first operation that carries it, so a
+  slot already chosen is **not** a knob again: one deployment does not get two
+  closing times, and the evaluator honours the same rule as the executor.
+* **A constant the code compares against is derived, not guessed.** The DAO's
+  `newProposal` refuses a debating period below `minProposalDebatePeriod`
+  (1209600, a seeded state value) while the declared alphabet stops at 100, so
+  the argument that satisfies the gate lay outside the space. The threshold, and
+  its neighbours, are appended to the declared values -- never substituted for
+  them, because a threshold chosen as the *default* picked a timestamp large
+  enough to underflow an accrual the deposit never needed.
+* **The smallest change wins.** Every knob the gates do not need is reset to its
+  declaration: `minTokensToCreate` chosen above the deposit's supply leaves the
+  DAO unfueled, so the proposal the plan exists to reach could never be made.
+* **A write is keyed by the actor.** `balances[holder] += x` satisfies
+  `balanceOf(msg.sender) != 0` only when `holder` is the actor; any other key
+  credits someone else's balance. The parameter that indexes the refused path is
+  set to the actor.
+
+Measured on `tests/fixtures/steered_args` (`SteeredVault`): the gate needs a
+value at or above the seeded minimum *and* a clock past an unlock beyond every
+declared clock value, so no one-axis sweep and no diagonal of the alphabet
+reaches the deposit. With the steering the plan is `depositFor(holder=attacker,
+__value__=100, __block_timestamp__=50 000 000) -> withdraw()` in **3 attempts**,
+certified `ether:solvency:balances`; the guarded twin is **NO PLAN**; and with
+`_guard_steered` rendered inert the same search at the same budget is a **miss**
+-- the measurement behind the rule (`tests/test_planner_steering.py`).
+
+On the DAO this moved the wall. `newProposal` is now reachable
+(`createTokenProxy(_tokenHolder=attacker, __value__...) -> newProposal(...)` in
+898 attempts), where before it refused on `balanceOf(msg.sender)` at every
+level.
+
 ## Budget
 
 The attempt cap is split evenly across the goals, so a goal that cannot break an
 invariant cannot starve the one that can. A wall-clock budget is honoured
-between attempts. A per-goal share that runs out is reported as such.
+between attempts. A per-goal share that runs out is reported as such. A flipper
+is a sub-goal and gets a share of what is left: on the DAO, `splitDAO` writes
+`balances` too, so it ranked first, spent the whole budget on its own unmet
+proposal gate, and the deposit that opens the goal was never tried.
 
 ## Where it is wired
 
@@ -116,12 +177,17 @@ holds, and the planner claims nothing.
   then has nothing to work backwards from (reported, never guessed).
 * One operation per plan, so a lifecycle that must repeat a step (a second
   deposit) is a miss.
-* The DAO's `splitDAO` is still unreachable: the split deploys a child DAO and
-  the child's constructor state (`closingTime`, `balances`, `totalSupply`) is not
-  carried into the model, so the split's payout path reverts inside the child.
-  The plan reaches `newProposal -> vote -> splitDAO` and stops there. The fix is
-  the child-constructor seeding described in `docs/MODEL_GAPS.md`, not a wider
-  search bound.
+* The DAO's `vote` is the current wall, and it is named precisely. The plan
+  reaches `createTokenProxy(_tokenHolder=attacker) -> newProposal(...)` (898
+  attempts) and stops: `vote` refuses on its **creator** check because the only
+  holder is the proposal's own creator, and the proposal it must vote on is id
+  `1` while the steering starts from id `0` (the DAO carries an empty slot 0).
+  Both verified by hand on the model: a second deposit for `victim` plus
+  `vote(victim, _proposalID=1)` succeeds. The two missing capabilities are
+  therefore **two actors in one plan** and **an id the plan itself created** --
+  not a wider bound. `splitDAO` stays further out: the split deploys a child DAO
+  whose constructor state (`closingTime`, `balances`, `totalSupply`) the model
+  does not carry.
 * A write to an element of a dynamic array past its modelled length is accepted
   by the model (Solidity would revert). A fixture that guards its own index
   (`require(id < rounds.length)`) is faithful; a target that does not can produce

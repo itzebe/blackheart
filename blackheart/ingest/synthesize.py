@@ -663,7 +663,16 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         if name in params:
             return params[name]
         if name in state:
+            # A deployment value is fixed by the first operation that carries
+            # it. Until then the search may choose it; afterwards the state's
+            # value is the deployment's, and a later operation's input must not
+            # re-read it -- the executor keeps the first choice, so an
+            # evaluation that took the second one would disagree with the run.
             chosen = params.get("__deploy__" + name)
+            if chosen is not None:
+                fixed = state.get(_DEPLOY_CHOSEN)
+                if isinstance(fixed, tuple) and name in fixed:
+                    chosen = None
             return state[name] if chosen is None else chosen
         prefix = name + "."
         fields = {key[len(prefix):]: value for key, value in state.items()

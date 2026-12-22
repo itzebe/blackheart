@@ -232,6 +232,399 @@ def _param_sets(op: Any, cap: int) -> list[dict[str, Any]]:
     return sets[:cap] if cap else sets
 
 
+def _param_ids(node: Any) -> set[str]:
+    """Every identifier a condition node names."""
+    out: set[str] = set()
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if not isinstance(item, tuple) or not item:
+            continue
+        if item[0] == "id" and len(item) > 1 and isinstance(item[1], str):
+            out.add(item[1])
+        stack.extend(part for part in item[1:] if isinstance(part, tuple))
+    return out
+
+
+def _state_frame(state: Any, op_name: str) -> dict:
+    """The operation's own contract state, for evaluating a guard.
+
+    A composed target keeps one dict per contract; a single target's state *is*
+    the frame. An empty frame made every guard unreadable, which reads as
+    "unknown" and silently skipped the gate.
+    """
+    if not isinstance(state, dict):
+        return {}
+    contract = op_name.split(".", 1)[0] if "." in op_name else ""
+    if contract and isinstance(state.get(contract), dict):
+        return state[contract]
+    return state
+
+
+def _guard_passes(guard: Any, frame: dict, actor: str,
+                  params: dict) -> Optional[bool]:
+    """Whether a gate condition holds, or ``None`` when the model cannot say.
+
+    ``balanceOf(msg.sender) != 0`` names a call, so it cannot be evaluated over
+    arguments alone. ``None`` is "unknown", never "false": an unknown gate must
+    not veto the arguments that satisfy the gates the model *can* read, and the
+    execution that follows is what decides it.
+    """
+    from blackheart.ingest.synthesize import _eval
+
+    try:
+        return bool(_eval(guard, frame, actor, params, {}))
+    except Exception:  # noqa: BLE001 -- an unreadable gate is not a failure
+        return None
+
+
+def _gate_conditions(model: Any) -> list[tuple[Any, bool, bool]]:
+    """The conditions an operation's arguments must satisfy.
+
+    ``if (cond) { ... } else { throw; }`` is not recorded as a guard -- every
+    effect of the body carries the condition and the ``else`` is a bare revert --
+    so a planner that reads only ``guards`` cannot see what the operation
+    requires. Each entry is ``(condition, truth, hard)``:
+
+    * a guard proceeds when the condition is **true** (hard);
+    * a ``revert`` step with condition ``C`` proceeds when ``C`` is **false**
+      (hard);
+    * a conditional effect applies when ``C`` is **true** (soft: it shapes the
+      state the plan needs, but an effect that does not apply is not a refusal).
+    """
+    out: list[tuple[Any, bool, bool]] = []
+    seen: set[tuple[str, bool]] = set()
+
+    def add(cond: Any, truth: bool, hard: bool) -> None:
+        if not isinstance(cond, tuple):
+            return
+        key = (repr(cond), truth)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append((cond, truth, hard))
+
+    for cond in tuple(getattr(model, "guards", ()) or ()):
+        add(cond, True, True)
+    for step in tuple(getattr(model, "ordered", ()) or ()):
+        cond = getattr(step, "condition", None)
+        if getattr(step, "kind", "") == "revert":
+            add(cond, False, True)
+        else:
+            add(cond, True, False)
+    return out
+
+
+def _knobs(condition: Any, params: dict, frame: dict | None = None) -> list[str]:
+    """The parameters a condition reads, deploy inputs included.
+
+    A guard reads the *state* slot (``closingTime``) while the actor chooses the
+    declared deployment input (``__deploy__closingTime``); both are the same
+    knob, and the executor applies the input before the body runs -- **once**,
+    because a deployment value is a fact about the deployment: the first
+    operation that carries one fixes it, and every later operation sees the
+    fixed value. A slot already fixed is not a knob any more, or the plan would
+    choose two closing times for one deployment. The clock is the same shape: a
+    condition names ``block.timestamp`` as a member node, and the actor waiting
+    is the declared ``__block_timestamp__`` input.
+    """
+    fixed = set()
+    if isinstance(frame, dict):
+        chosen = frame.get("__deploy_chosen__")
+        if isinstance(chosen, tuple):
+            fixed = set(chosen)
+    out: list[str] = []
+    for name in sorted(_param_ids(condition)):
+        if name in params:
+            out.append(name)
+        elif "__deploy__" + name in params and name not in fixed:
+            out.append("__deploy__" + name)
+    if "__block_timestamp__" in params and any(
+            item == ("member", ("id", "block"), "timestamp")
+            for item in _nodes(condition)):
+        out.append("__block_timestamp__")
+    return out
+
+
+def _nodes(node: Any) -> list[Any]:
+    out: list[Any] = []
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if not isinstance(item, tuple) or not item:
+            continue
+        out.append(item)
+        stack.extend(part for part in item[1:] if isinstance(part, tuple))
+    return out
+
+
+def _is_knob_node(node: Any, name: str) -> bool:
+    """Whether a node names the knob ``name`` (the clock is a member node)."""
+    if node == ("id", name):
+        return True
+    return (name == "__block_timestamp__"
+            and node == ("member", ("id", "block"), "timestamp"))
+
+
+def _threshold_values(gates: list[tuple[Any, bool, bool]], frame: dict,
+                      actor: str, params: dict, name: str) -> list[int]:
+    """The constants a gate compares ``name`` against, and their neighbours.
+
+    The DAO's ``newProposal`` refuses a debating period below
+    ``minProposalDebatePeriod`` (1209600, a *seeded state value*), and the
+    declared alphabet stops at 100: the argument that satisfies the gate was
+    outside the space, so the operation read as unreachable when it was only
+    unasked. A value the code itself compares against is derived from the
+    code, never guessed.
+    """
+    from blackheart.ingest.synthesize import _eval
+
+    out: set[int] = set()
+    for cond, _truth, _hard in gates:
+        for node in _nodes(cond):
+            if node[0] != "bin" or node[1] not in ("<", "<=", ">", ">=", "==", "!="):
+                continue
+            lhs, rhs = node[2], node[3]
+            if not (isinstance(lhs, tuple) and isinstance(rhs, tuple)):
+                continue
+            if _is_knob_node(lhs, name):
+                other = rhs
+            elif _is_knob_node(rhs, name):
+                other = lhs
+            else:
+                continue
+            try:
+                value = _eval(other, frame, actor, params, {})
+            except Exception:  # noqa: BLE001 -- an unreadable constant is skipped
+                continue
+            if isinstance(value, int) and not isinstance(value, bool):
+                out.update({value - 1, value, value + 1})
+    return sorted(v for v in out if v >= 0)
+
+
+def _satisfy_all(gates: list[tuple[Any, bool, bool]], frame: dict,
+                 actor: str,
+                 params: dict, domain: dict,
+                 want: int = 2) -> list[dict[str, Any]]:
+    """Arguments that satisfy **every** readable gate, by coordinate ascent.
+
+    A cross product over six knobs reaches 4**6 combinations before it reaches
+    the two that matter (``_debatingPeriod`` small *and* ``block.timestamp``
+    past ``closingTime``), so the assignment is searched coordinate-wise: each
+    knob takes the value that satisfies the most gates, repeated to a fixpoint.
+    A gate whose condition names a call is *unknown* rather than false, because
+    ``balanceOf(msg.sender) != 0`` cannot be decided over arguments -- the
+    execution that follows decides it.
+
+    This is evaluation, not execution: every candidate handed back is already
+    gate-consistent, and each one the caller executes costs one attempt.
+    """
+    from .certify import _boundary_values, _priority_values
+
+    knobs = sorted({knob for cond, _truth, _hard in gates
+                    for knob in _knobs(cond, params, frame)})
+    if not knobs:
+        return []
+    values: dict[str, list[Any]] = {}
+    for name in knobs:
+        options = _priority_values(name, _boundary_values(domain.get(name, ())))
+        if not options:
+            continue
+        # The declared values keep their order (a small ``msg.value`` and the
+        # model's own clock first), and a constant the code compares against is
+        # appended: it is the fallback when nothing declared satisfies the gate,
+        # not the default. Preferring the threshold made a deposit choose a
+        # timestamp large enough to underflow the accrual it never needed.
+        options = list(options)
+        if isinstance(options[0], int) and not isinstance(options[0], bool):
+            for value in _threshold_values(gates, frame, actor, params, name):
+                if value not in options:
+                    options.append(value)
+        values[name] = options
+    if len(values) != len(knobs):
+        return []
+
+    def satisfied(assign: dict[str, Any]) -> int:
+        return sum(1 for cond, truth, _hard in gates
+                   if _guard_passes(cond, frame, actor, assign) in (truth, None))
+
+    def complete(assign: dict[str, Any]) -> bool:
+        # Every condition, soft included: ``if (cond) { ... } else { throw; }``
+        # records the gate on the body's *effects* and leaves the ``else`` a bare
+        # revert, so a candidate that satisfies only the guards reaches an
+        # operation that reverts at its own first statement.
+        return all(_guard_passes(cond, frame, actor, assign) in (truth, None)
+                   for cond, truth, _hard in gates)
+
+    # A gate chain is selected by its few small-domain knobs (a boolean, an
+    # opaque flag) and shaped by the numeric ones. Enumerating the switches and
+    # climbing the numbers is what finds "propose without a curator, wait out
+    # the creation window" inside a bounded number of evaluations; a bare climb
+    # stalls, because flipping `_newCurator` fixes one gate and breaks the next.
+    switches = [name for name, options in values.items() if len(options) <= 3]
+    rangey = [name for name in knobs if name not in switches]
+    starts: list[dict[str, Any]] = [dict(params)]
+    top = dict(params)
+    for name, options in values.items():
+        numerics = [v for v in options if isinstance(v, int)
+                    and not isinstance(v, bool)]
+        top[name] = max(numerics) if numerics else options[-1]
+    starts.append(top)
+    combos = 1
+    for name in switches:
+        combos *= len(values[name])
+    if switches and combos <= 24:
+        for combination in itertools.product(*(values[name] for name in switches)):
+            seed = dict(params)
+            seed.update(zip(switches, combination))
+            starts.append(seed)
+
+    def cross(assign: dict[str, Any]) -> dict[str, Any]:
+        """Move every knob of one unsatisfied gate together.
+
+        A conjunction cannot be crossed one coordinate at a time: ``value >=
+        minDeposit && now >= unlockTime`` is false with either alone, so a
+        coordinate ascent never moves. The gate's own knobs are crossed -- a
+        bounded product over values the code already declares -- and the first
+        combination that satisfies that gate is the seed for the next climb.
+        """
+        for cond, truth, _hard in gates:
+            if _guard_passes(cond, frame, actor, assign) in (truth, None):
+                continue
+            own = [name for name in _knobs(cond, assign, frame)
+                   if name in values]
+            if not own or len(own) > 4:
+                continue
+            product = 1
+            for name in own:
+                product *= len(values[name])
+            if product > 96:
+                continue
+            for combo in itertools.product(*(values[name] for name in own)):
+                trial = dict(assign)
+                trial.update(zip(own, combo))
+                if _guard_passes(cond, frame, actor, trial) in (truth, None):
+                    return trial
+        return assign
+
+    out: list[dict[str, Any]] = []
+    for base in starts:
+        current = base
+        for _ in range(4):
+            if complete(current):
+                break
+            moved = False
+            for name in rangey or knobs:
+                if complete(current):
+                    break
+                here = satisfied(current)
+                for value in values[name]:
+                    trial = dict(current)
+                    trial[name] = value
+                    score = satisfied(trial)
+                    if score > here:
+                        current, here, moved = trial, score, True
+            if complete(current):
+                break
+            crossed = cross(current)
+            if crossed != current:
+                current, moved = crossed, True
+            if not moved:
+                break
+        if complete(current):
+            current = _unchanged_where_unneeded(current, params, complete)
+        if complete(current) and current != params and current not in out:
+            out.append(current)
+            if len(out) >= want:
+                break
+    return out
+
+
+def _unchanged_where_unneeded(assign: dict[str, Any], base: dict[str, Any],
+                              complete: Any) -> dict[str, Any]:
+    """Undo every knob the gates do not need changed.
+
+    A deployment input chosen above what the operation itself needs closes a
+    later gate: ``minTokensToCreate`` set past the deposit's supply leaves the
+    DAO unfueled, so the proposal that the plan exists to reach can never be
+    made. Keeping the smallest change is the rule; the base value is the
+    deployment the state already carries.
+    """
+    for name in list(assign):
+        if assign.get(name) == base.get(name):
+            continue
+        trial = dict(assign)
+        trial[name] = base.get(name)
+        if complete(trial):
+            assign = trial
+    return assign
+
+
+def _write_key_params(model: Any, reads: frozenset[str],
+                      params: dict) -> list[str]:
+    """Parameters that key a write to a path the refused guard reads.
+
+    ``balances[_tokenHolder] += x`` is the deposit that satisfies
+    ``balanceOf(msg.sender) != 0`` only when ``_tokenHolder`` is the actor: any
+    other key credits someone else's balance. The actor chooses that argument.
+    """
+    out: list[str] = []
+    for effect in tuple(getattr(model, "effects", ()) or ()):
+        if getattr(effect, "local", False):
+            continue
+        target = getattr(effect, "target", "")
+        if target not in reads:
+            continue
+        index = getattr(effect, "index", None)
+        if (isinstance(index, tuple) and len(index) == 2 and index[0] == "id"
+                and index[1] in params):
+            out.append(index[1])
+    return out
+
+
+def _guard_steered(target: Any, op: Any, params: dict, actor: str,
+                   state: Any, reads: frozenset[str] = frozenset(),
+                   cap: int = 4) -> list[dict[str, Any]]:
+    """The set, then the set the operation's own gates accept.
+
+    Two adjustments the declared sweeps never produce, both sound because the
+    actor chooses its own arguments:
+
+    * a gate can need *two* parameters changed at once (``msg.value > 0`` and
+      ``block.timestamp < closingTime``, where ``closingTime`` is a declared
+      deployment input), and one-axis sweeps from the all-minimum corner never
+      cross them;
+    * a write that satisfies a refused guard must be keyed by the actor
+      (``balances[msg.sender]``, not ``balances[someContract]``).
+
+    Each adjustment costs an evaluation, not an execution.
+    """
+    model = _model_of(target, op.name)
+    if model is None:
+        return [params]
+    frame = _state_frame(state, op.name)
+    domain = getattr(op, "param_domain", {}) or {}
+    gates = _gate_conditions(model)
+    keys = _write_key_params(model, reads, params)
+    out: list[dict[str, Any]] = [params]
+
+    def add(candidate: dict[str, Any]) -> None:
+        if candidate not in out:
+            out.append(candidate)
+
+    for solved in _satisfy_all(gates, frame, actor, params, domain):
+        add(solved)
+        # A write that satisfies a refused guard must be keyed by the actor
+        # (``balances[msg.sender]``, not ``balances[someContract]``), so the
+        # keyed twin is offered right beside the gate-consistent set.
+        if keys:
+            variant = dict(solved)
+            for name in keys:
+                variant[name] = actor
+            add(variant)
+    return out[:cap]
+
+
 def _goal_param_sets(op: Any, cap: int = 64) -> list[dict[str, Any]]:
     """Parameter combinations for the operation the plan ends on, sweeps first.
 
@@ -351,6 +744,13 @@ class _Planner:
         #: starve the one that can.
         self.goal_cap = 0
         self.share_exhausted = False
+        #: A ceiling on the attempts one *flipper* may spend (0 = none). A
+        #: flipper that cannot open the goal must not starve the next one: on
+        #: the DAO, ``splitDAO`` writes ``balances`` too, so it ranked first,
+        #: spent the whole budget on its own unmet proposal gate, and the
+        #: deposit that opens the goal was never tried.
+        self.flipper_cap = 0
+        self.flipper_share_exhausted = False
         self._ops = {op.name: op for op in target.ops()}
         self._writes: dict[str, set[str]] = {}
         self._views: dict[tuple[str, str], set[str]] = {}
@@ -381,9 +781,27 @@ class _Planner:
             self.exhausted = True
         elif self.goal_cap and self.attempts >= self.goal_cap:
             self.share_exhausted = True
+        elif self.flipper_cap and self.attempts >= self.flipper_cap:
+            self.flipper_share_exhausted = True
         elif self.deadline and time.monotonic() > self.deadline:
             self.timed_out = True
-        return self.exhausted or self.timed_out or self.share_exhausted
+        return (self.exhausted or self.timed_out or self.share_exhausted
+                or self.flipper_share_exhausted)
+
+    def refused_paths(self, failure: Optional[tuple],
+                      op_name: str) -> frozenset[str]:
+        """The bare state names a refused condition reads (``balances``).
+
+        The same resolution ``flippers`` uses, kept as its own question because
+        the steering needs the *target* name (``balances``) to match a write
+        against, where the flipper ranking wants the normalised path.
+        """
+        state = _state_names(self.target, op_name)
+        out = set()
+        for path in _paths_in(failure, state,
+                              lambda call: self.view_reads(op_name, call)):
+            out.add(re.split(r"[.\[]", path, maxsplit=1)[0])
+        return frozenset(out)
 
     def view_reads(self, op_name: str, call: str) -> set[str]:
         """The state a view call in ``op_name``'s guard reads.
@@ -465,28 +883,59 @@ class _Planner:
             return None
         failure = _failure_condition(self.target, goal.name)
         refused_on = _failure_text(self.target, goal.name)
-        for flipper in self.flippers(failure, goal.name):
-            if flipper.name in used:
-                continue
-            # A flipper needs the same coverage the goal does: the capped
-            # cross-product prefix of a two-parameter operation never reached
-            # ``id = 0``, which is the only id an earlier step had created.
-            for fparams in _goal_param_sets(flipper, cap=max(self.param_cap, 16)):
-                key = (flipper.name, repr(sorted(fparams.items())), refused_on)
+        reads = self.refused_paths(failure, goal.name)
+        candidates = [f for f in self.flippers(failure, goal.name)
+                      if f.name not in used]
+        # A flipper is a sub-goal, so it gets a share of what is left: the one
+        # that cannot open *this* goal must not spend the budget the next one
+        # needed (the DAO's ``splitDAO`` versus its ``createTokenProxy``).
+        share = 0
+        if len(candidates) > 1:
+            share = max(60, (self.attempts_cap - self.attempts) // len(candidates))
+        for flipper in candidates:
+            restore = (self.flipper_cap, self.flipper_share_exhausted)
+            if share and not self.flipper_cap:
+                self.flipper_cap = self.attempts + share
+            try:
+                found = self._flip(state, goal, actor, params, depth, seen, used,
+                                   flipper, refused_on, reads)
+            finally:
+                self.flipper_cap, self.flipper_share_exhausted = restore
+            if found:
+                return found
+        return None
+
+    def _flip(self, state: dict, goal: Any, actor: str, params: dict, depth: int,
+              seen: frozenset, used: frozenset, flipper: Any, refused_on: str,
+              reads: frozenset) -> Optional[tuple[list[AttackStep], dict]]:
+        """Try one flipper in front of the goal, with the actor's own arguments.
+
+        Both the flipper's and the goal's arguments are chosen against the state
+        in which each step runs: after a deposit the token-holder gate is open,
+        and a deadline a flipper moved is read from the new state, not from the
+        initial one.
+        """
+        flipper_actor = _actor_for(flipper, self.actor)
+        for fparams in _goal_param_sets(flipper, cap=max(self.param_cap, 16)):
+            for candidate in _guard_steered(self.target, flipper, fparams,
+                                            flipper_actor, state, reads):
+                key = (flipper.name, repr(sorted(candidate.items())), refused_on)
                 if key in seen:
                     continue
-                pre = self.chain(state, flipper, fparams, depth - 1,
+                pre = self.chain(state, flipper, candidate, depth - 1,
                                  seen | {key}, used | {flipper.name})
                 if not pre:
                     continue
                 pre_steps, mid = pre
-                trial = copy.deepcopy(mid)
-                if _run(self.target, trial, goal, actor, params):
-                    return (pre_steps + [AttackStep(index=0, actor=actor,
-                                                    action=goal.name,
-                                                    params=dict(params),
-                                                    target_contract=_contract(goal))],
-                            trial)
+                for goal_params in _guard_steered(self.target, goal, params,
+                                                  actor, mid, reads):
+                    trial = copy.deepcopy(mid)
+                    if _run(self.target, trial, goal, actor, goal_params):
+                        return (pre_steps + [AttackStep(
+                                    index=0, actor=actor, action=goal.name,
+                                    params=dict(goal_params),
+                                    target_contract=_contract(goal))],
+                                trial)
                 # A flipper that leaves the goal refused on the *same* condition
                 # has not moved the plan forward: spend the remaining depth on the
                 # next candidate instead of on more of the same.
@@ -562,13 +1011,19 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
         flippers = planner.flippers(cond, goal_name)
 
         def opens(op: Any) -> bool:
-            # The search visits the flipper's declared sets in order, so the
-            # diagnosis must ask the same question: a flipper one of whose
-            # declared combinations applies is a flipper, not a refusal.
-            return any(_run(target, copy.deepcopy(start), op,
-                            _actor_for(op, planner.actor), params)
-                       for params in (_goal_param_sets(op, cap=max(planner.param_cap, 16))
-                                      or [{}]))
+            # The search visits the flipper's declared sets in order, and each
+            # set's guard-adjusted twin, so the diagnosis must ask the same
+            # question: a flipper one of whose combinations applies is a
+            # flipper, not a refusal.
+            op_actor = _actor_for(op, planner.actor)
+            op_reads = planner.refused_paths(cond, op.name)
+            for base in (_goal_param_sets(op, cap=max(planner.param_cap, 16))
+                         or [{}]):
+                for params in _guard_steered(target, op, base, op_actor,
+                                             start, op_reads):
+                    if _run(target, copy.deepcopy(start), op, op_actor, params):
+                        return True
+            return False
 
         planner.diagnostics.append({
             "goal": goal_name,
@@ -581,7 +1036,13 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
                 for f in flippers if not opens(f)
             ],
         })
-        for params in _goal_param_sets(goal):
+        goal_actor = _actor_for(goal, planner.actor)
+        goal_reads = planner.refused_paths(cond, goal_name)
+        goal_sets: list[dict[str, Any]] = []
+        for base in _goal_param_sets(goal):
+            goal_sets.extend(_guard_steered(target, goal, base, goal_actor,
+                                            start, goal_reads))
+        for params in goal_sets:
             planned = planner.chain(start, goal, params, max_depth, frozenset())
             if not planned:
                 continue
