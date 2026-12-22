@@ -16,6 +16,7 @@ or a program. Every request is a GET or a read-only JSON-RPC call.
 
 from __future__ import annotations
 
+import builtins
 import gzip
 import hashlib
 import html as html_mod
@@ -99,8 +100,9 @@ class FetchResult:
     raw_sha256: str = ""
     bytes: int = 0
     # Raw response body, kept for callers that need the exact bytes (JSON source
-    # bundles must not go through the HTML text normaliser).
-    body: bytes = b""
+    # bundles must not go through the HTML text normaliser). `builtins.bytes`
+    # because the `bytes` counter above shadows the type name in this class body.
+    body: builtins.bytes = b""
     etag: str = ""
     last_modified: str = ""
     not_modified: bool = False
