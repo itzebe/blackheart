@@ -179,3 +179,17 @@ def test_the_funnel_measures_the_pair_as_a_property() -> None:
     report = run_funnel(str(ROLES))
     assert "role-authorization" in report.families()
     assert report.blocked() == ""
+
+
+def test_a_per_caller_table_is_not_a_role_authority() -> None:
+    # Every writer keys the table on the caller's own account
+    # (``enabled[msg.sender][module]``: a vault enabling a module on itself). That
+    # is a per-caller config, not a shared authority, so a membership change there
+    # is not an unprivileged escalation and no invariant is derived for it.
+    target, _ = synthesize(_surface(ROLES, "PerCallerConfig"))
+    invs = {i.inv_id for i in target.invariants()}
+    assert "role-authorization:enabled" not in invs
+    # A table that also has a global writer (any role id) can be grown for other
+    # accounts, so it stays a role table -- the exemption is only for wholly
+    # caller-scoped tables, never a blanket one.
+    assert "role-authorization:mixed" in invs
