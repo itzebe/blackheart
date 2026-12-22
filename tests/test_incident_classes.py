@@ -34,7 +34,8 @@ from blackheart.lessons.incident_classes import (
     read_ledger,
 )
 
-FIXTURE = Path(__file__).parent / "fixtures" / "incident_classes" / "techniques.json"
+FIXTURE = Path(__file__).parent.parent / "blackheart" / "taxonomy" / "data" / \
+    "incidents_techniques.json"
 INV = "debt-covered-by-collateral"
 
 
@@ -50,7 +51,7 @@ def test_every_recorded_technique_is_placed():
     records = [{"technique": t, "amount": 0} for t, n in fixture["techniques"].items()
                for _ in range(n)]
     report = ledger(records)
-    assert report.incidents == sum(fixture["techniques"].values())
+    assert report.incidents == len(records)
     assert report.unclassified == (), (
         "a technique nobody can place is a gap: "
         f"{[r.technique for r in report.unclassified]}")

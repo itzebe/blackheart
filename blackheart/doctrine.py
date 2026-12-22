@@ -723,6 +723,22 @@ LEDGER_DESYNC_DOCTRINE = (
     "ask what is bounded -- the rate, the utilisation, the denominator."
 )
 
+#: The class list is a claim about what the engine knows, so it is measured against
+#: reality. Stated once here and rendered in the doctrine, the prompt block and the
+#: bug-class ledger (`blackheart taxonomy --reconcile`).
+CLASS_LEDGER_DOCTRINE = (
+    "The class list is a claim, so it is measured. Every known bug type is placed "
+    "against a live incident corpus -- modelled, led, a named gap, or declared out "
+    "of scope by kind -- and a technique the corpus names and the ledger does not "
+    "place is a MISSING CLASS: a gap with exit 2, never a blank. A declared "
+    "out-of-scope class is counted, not hidden: a stolen key signs a valid "
+    "transaction, so every guard the source has is satisfied, and no source-level "
+    "invariant expresses it -- saying so is honest where silence would be a lie. A "
+    "model is a representative of its class, never proof the class is absent, and a "
+    "class that is modelled but unmodelled in the *shape* the target is written in "
+    "is still a gap the coverage ledger must name."
+)
+
 #: The four questions the class is hunted with, so a mission can ask them by name.
 LEDGER_DESYNC_QUESTIONS: tuple[tuple[str, str], ...] = (
     ("pair", "which quantity is recorded twice -- an aggregate and a per-account ledger?"),
@@ -957,6 +973,7 @@ def doctrine_dict() -> dict:
         "forbidden_operations": list(FORBIDDEN_OPERATIONS),
         "language_aware_policy": LANGUAGE_AWARE_POLICY,
         "financial_model_doctrine": FINANCIAL_MODEL_DOCTRINE,
+        "class_ledger_doctrine": CLASS_LEDGER_DOCTRINE,
         "ledger_desync_doctrine": LEDGER_DESYNC_DOCTRINE,
         "ledger_desync_questions": [
             {"key": k, "question": q} for k, q in LEDGER_DESYNC_QUESTIONS],
@@ -1017,6 +1034,10 @@ def doctrine_prompt_block() -> str:
         "Treat the financial model as part of the attack surface: a protocol that "
         "values one asset two ways, or whose mechanism trades in the pool that "
         "prices it, is exploitable with correct code and no market move. "
+        "Measure the class list against reality: every known bug type is placed "
+        "against a live incident corpus, a class the corpus names and the ledger "
+        "does not place is a gap, and a declared out-of-scope class is counted, "
+        "never hidden. "
         "Where a total is kept beside a per-account ledger, read the failure path: "
         "an aggregate update that clamps, skips or is swallowed instead of "
         "reverting lets the two diverge, and a rate derived from the total then "
@@ -1178,6 +1199,17 @@ def doctrine_document() -> str:
                  "`blackheart/invariants/accounting_targets.py`, and "
                  "`sol-silent-aggregate-update` / `sol-uncapped-utilisation-rate` "
                  "find the shape in source. The skill is `skills/ledger-desync/`.")
+    lines.append("")
+    lines.append("## The class list is measured, never assumed")
+    lines.append("")
+    lines.append(CLASS_LEDGER_DOCTRINE)
+    lines.append("")
+    lines.append("`blackheart taxonomy` is the ledger; `blackheart taxonomy "
+                 "--reconcile` places every technique a live incident corpus names "
+                 "against it and exits 2 on a missing class; `blackheart lessons "
+                 "incidents` shows the same corpus with its dispositions. The "
+                 "shipped snapshot (`blackheart/taxonomy/data/incidents_techniques"
+                 ".json`) is the denominator CI enforces offline.")
     lines.append("")
     lines.append("## The financial model is part of the attack surface")
     lines.append("")

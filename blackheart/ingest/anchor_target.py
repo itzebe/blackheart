@@ -25,28 +25,41 @@ _CPI_CHECK = re.compile(
 # restricts nothing. `multisig.is_member(member.key())` is the membership form,
 # and it authorizes writes to the multisig's own accounts. A rendered guard wraps
 # at the dot (`self.multisig\n    .member_has_permission`), so every dot is
-# whitespace-tolerant.
-_GUARD_SIGNER_LEFT = re.compile(
-    r"\b(\w+)\s*\.\s*key\(\)\s*==\s*(\w+)\s*\.\s*(\w+)")
-_GUARD_SIGNER_RIGHT = re.compile(
-    r"\b(\w+)\s*\.\s*(\w+)\s*==\s*(\w+)\s*\.\s*key\(\)")
+# whitespace-tolerant, and the account may be reached through a path
+# (`ctx.accounts.delegate.key()`).
+_ACCOUNT = r"(?:\w+\s*\.\s*)*(\w+)"
+_KEY_OF = _ACCOUNT + r"\s*\.\s*key\(\)"
+_GUARD_SIGNER_LEFT = re.compile(r"\b" + _KEY_OF + r"\s*==\s*(\w+)\s*\.\s*(\w+)")
+_GUARD_SIGNER_RIGHT = re.compile(r"\b(\w+)\s*\.\s*(\w+)\s*==\s*" + _KEY_OF)
 _GUARD_MEMBER = re.compile(
     r"\b(\w+)\s*\.\s*(?:is_member|member_has_permission)\s*\(\s*"
-    r"(\w+)\s*\.\s*key\(\)")
+    + _KEY_OF + r"\s*\)")
 # `require_keys_eq!(account.field, signer.key(), ...)` is the macro form; it has
 # no `==` for the patterns above to see.
 _GUARD_KEYS_EQ_ACCOUNT_FIRST = re.compile(
     r"require_(?:keys_)?eq!\s*\(\s*(\w+)\s*\.\s*(\w+)\s*,\s*"
-    r"(\w+)\s*\.\s*key\(\)")
+    + _KEY_OF + r"\s*,")
 _GUARD_KEYS_EQ_SIGNER_FIRST = re.compile(
-    r"require_(?:keys_)?eq!\s*\(\s*(\w+)\s*\.\s*key\(\)\s*,\s*"
+    r"require_(?:keys_)?eq!\s*\(\s*" + _KEY_OF + r"\s*,\s*"
     r"(\w+)\s*\.\s*(\w+)")
 # `<acct>.<list>.contains(&<other>.key())`: a signer in the list authorizes the
 # account that owns the list (a spending-limit member); any other account in the
 # list is pinned by it (an allowed destination).
 _GUARD_LIST = re.compile(
-    r"\b(\w+)\s*\.\s*\w+\s*\.\s*contains\s*\(\s*&\s*(\w+)\s*\.\s*key\(\)")
+    r"\b(\w+)\s*\.\s*\w+\s*\.\s*contains\s*\(\s*&\s*" + _KEY_OF + r"\s*\)")
 _SEEDS = re.compile(r"seeds\s*=\s*\[(.*?)\]", re.S)
+# The pre-`constraint` Anchor idiom (Squads V3): derive the PDA in the handler
+# and reject a mismatch by hand. The account is only pinned when the mismatch
+# *reverts* -- an `if` that logs and continues checks nothing.
+_LOCAL_SEEDS = re.compile(r"let\s+(\w+)\s*(?::[^=]+)?=\s*&?\s*\[(.*?)\]\s*;", re.S)
+_FIND_PDA = re.compile(
+    r"let\s*\(?\s*(\w+)\s*(?:,\s*\w+\s*)?\)?\s*=\s*"
+    r"Pubkey::find_program_address\s*\(\s*&?\s*(\w+)\s*,", re.S)
+_PDA_REJECTS_ERR = re.compile(r"\b(?:Err\s*\(|err!|error!)")
+_PDA_REJECTS = (
+    re.compile(r"if\s+(\w+)\s*!=\s*" + _KEY_OF + r"\s*\{([^{}]*)\}", re.S),
+    re.compile(r"if\s+" + _KEY_OF + r"\s*!=\s*(\w+)\s*\{([^{}]*)\}", re.S),
+)
 _EDGE_ATTRS = (re.compile(r"token\s*::\s*(?:authority|mint)\s*=\s*(\w+)"),
                re.compile(r"close\s*=\s*(\w+)"))
 
@@ -125,6 +138,31 @@ def _guard_relations(text: str, signers: set[str]
         else:
             pinned.setdefault(other, set()).add(owner)
     return bound, pinned
+
+
+
+def _inline_pda_pins(text: str, names: set[str]) -> dict[str, set[str]]:
+    """Accounts a hand-written PDA check pins, by the seeds the PDA is made of."""
+    lists = {name: body for name, body in _LOCAL_SEEDS.findall(text)}
+    pdas = {pda: seeds for pda, seeds in _FIND_PDA.findall(text)}
+    out: dict[str, set[str]] = {}
+
+    def pin(pda: str, account: str, body: str) -> None:
+        if not _PDA_REJECTS_ERR.search(body):
+            return
+        if pda not in pdas:
+            return
+        seeds = lists.get(pdas[pda], pdas[pda])
+        parents = {name for name in re.findall(r"\b(\w+)\b", seeds)
+                   if name in names and name != account}
+        if parents:
+            out.setdefault(account, set()).update(parents)
+
+    for pda, account, body in _PDA_REJECTS[0].findall(text):
+        pin(pda, account, body)
+    for account, pda, body in _PDA_REJECTS[1].findall(text):
+        pin(pda, account, body)
+    return out
 
 
 def _seed_parents(accounts: Any) -> dict[str, set[str]]:
@@ -519,6 +557,7 @@ def build_solana_target(report: Any) -> Optional[SolanaTarget]:
         bound = ({field.name for field in accounts.fields if _is_bound(field)}
                  | _singleton_pdas(accounts) | guard_bound)
         parents = _seed_parents(accounts)
+        pinned.update(_inline_pda_pins(text, {f.name for f in accounts.fields}))
         for field, owners in pinned.items():
             parents.setdefault(field, set()).update(owners)
         bound = _with_seed_authority(bound, parents)

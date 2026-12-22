@@ -273,7 +273,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "evaluate", "evmbench", "symbolic-harness", "differential-fuzz", "properties",
         "search", "dedupe", "manipulation", "financial", "metamorphic", "market", "incidents", "falsify", "semantic", "plan", "solve",
         "chain-matrix", "pqc", "logic-review",
-        "web-probe", "web-crawl", "web-scan", "web-congruence", "web-setup",
+        "web-probe", "web-crawl", "web-scan", "web-congruence", "web-setup", "oob",
     ),
     "Ingest & model": (
         "ingest", "model-gaps", "funnel", "blindspot", "synthesis-metric", "scan", "reachability", "siblings", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "delta-audit", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure", "math",
@@ -282,7 +282,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "forge-gen", "lang-repro",
     ),
     "Evidence & findings": (
-        "findings", "baseline", "retest", "audit", "report", "verify", "triage",
+        "findings", "baseline", "retest", "export", "audit", "report", "verify", "triage",
         "impact", "novelty",
         "integrity", "engagement", "engage", "demonstrate", "repro",
     ),

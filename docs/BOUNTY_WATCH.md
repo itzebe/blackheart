@@ -58,30 +58,27 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-61 independent records, in four groups:
+67 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
-| B | 13 | DeFi and Web3 |
-| C | 29 | additional programs |
+| B | 17 | DeFi and Web3 |
+| C | 31 | additional programs |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **74 policy URLs**, **39 repositories**, **59 contracts** across
-7 targets (Lido 17, Ethos 21, Uniswap 7, Curve 6, Safe 4, Across 3, Layer3 1). Nine
-records have a named known-issue exclusion. Eight have **no public program** and
-say so rather than inventing one.
+Recorded sources: **89 policy URLs**, **50 repositories**, **64 contracts** across
+6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Seven records
+have a named known-issue exclusion. Eight have **no public program** and say so
+rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 50 of 60 have an official policy URL; the 10 without one carry only unofficial
-  listings, and the 8 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
+- 53 of 63 have an official policy URL; the 8 without one carry only unofficial
+  listings, and the 7 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
   than inventing a program.
-- 21 of 60 have a verified repository; 39 are named gaps.
-- Blockonomics is recorded as a web-only program (scope is exactly
-  `www.blockonomics.co`, no repository or contract), so `recruit` assesses it
-  `NO_SOURCE` and only the web layer applies.
-- 6 of 60 have a verified contract inventory; 54 are named gaps. A target with no
+- 24 of 63 have a verified repository; 39 are named gaps.
+- 6 of 58 have a verified contract inventory; 52 are named gaps. A target with no
   recorded address is not claimed to be covered.
 
 Every record carries its own `eligibility`, `restrictions`, `known_issues`,
@@ -215,7 +212,7 @@ A target is actionable only when **all** of these are recorded true:
 3. `eligibility.platform_participation_allowed` — the operator participates on
    the platform (HackerOne, Immunefi, HackenProof, Bugcrowd, …).
 
-Current state: **none of the 54 records is permitted**. HackerOne and Immunefi
+Current state: **none of the 65 records is permitted**. HackerOne and Immunefi
 platforms are excluded by the operator's standing preference; Safe is `CLOSED`
 (prior research recorded it closed until 2026-12-01); Ticko is `TESTNET_ONLY`;
 seven records have no public program. A policy sentence that appears to allow AI

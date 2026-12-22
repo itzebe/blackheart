@@ -490,10 +490,17 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   (`require_keys_eq!(dest.key(), limit.destination)`); `seeds`, `token::authority`
   and `close =` are the same pin edge, a PDA seeded only on constants is a
   singleton, and authority propagates parent → child to a fixpoint. An inequality
-  binds nothing and a `/// CHECK:` comment is never a check. Measured on Squads
-  V4: **28 → 1** of 35 instructions; the survivor is the rent collector of a
-  handler the multisig's config authority must sign (a centralization note, not
-  an unprivileged finding). Acceptance bar: `tests/test_anchor_target.py`.
+  binds nothing and a `/// CHECK:` comment is never a check. The pre-`constraint`
+  idiom (Squads V3) is read too: `Pubkey::find_program_address(...)` followed by
+  `if <pda> != <acct>.key() { return err!(..) }` pins the account to the seeds'
+  fields — a mismatch that only logs pins nothing, and an account may be reached
+  through a path (`ctx.accounts.delegate.key()`). Measured on Squads: V4
+  **28 → 1** of 35 instructions (the survivor is the rent collector of a handler
+  the multisig's config authority must sign — a centralization note, not an
+  unprivileged finding); V3 **8 → 5** of 34, the five being `/// CHECK:` accounts
+  passed through to the Squads MPL program, whose checks are not modelled — an
+  inter-program gap, named rather than cleared. Acceptance bar:
+  `tests/test_anchor_target.py`.
   The whole run is priced as one
   campaign (ordering and multiplicity priced, exact sequences collapsed), and a
   Rust pallet witness gets a runnable model-level repro script
@@ -2135,7 +2142,7 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `tests/test_scoreboard.py`.
   See `docs/BOUNTY.md`.
 - **Hourly bounty watchtower** lives in `blackheart/watch/` and is driven by
-  `blackheart watch`. It keeps 61 independent target records (policy URLs,
+  `blackheart watch`. It keeps 67 independent target records (policy URLs,
   repositories, contracts, eligibility, restrictions, known issues) and detects
   official-policy, repository and deployed-contract changes read-only. Every
   participation gate defaults to false; a security-relevant change on a gated
@@ -3156,6 +3163,21 @@ new ways in*, and *digest a whole codebase and try to make it misbehave*.
 `blackheart lessons` composes what exists -- the tactic corpus, the chain matrix,
 the class ledger and the stateful search -- and adds no search engine.
 
+- **The class ledger is reconciled against a live corpus, and a class it cannot
+  place is a gap.** `blackheart taxonomy --reconcile` (`blackheart/taxonomy/feed.py`)
+  maps every technique a public incident feed names onto the ledger's own rows:
+  `PLACED` on a row of any status (a row that says "not opened" is a statement,
+  not a silence), `DECLARED` when a row declares its out-of-scope kind, else
+  `MISSING_CLASS` with exit 2. The snapshot
+  `blackheart/taxonomy/data/incidents_techniques.json` ships in the package and is
+  what `doctor` and CI enforce offline. Measured: 79 techniques, 72 placed, 7
+  declared, 0 missing. It found nine out-of-scope classes the corpus names most but
+  no row declared (private key / hot wallet / deployer / validator / session key
+  compromise, weak key generation, DNS-frontend-CDN-database-supply-chain-malware
+  compromise, phishing, rug/backdoor, a bot's own strategy, compiler
+  miscompilation), four vocabulary gaps, and one technique with no row. The rule is
+  `doctrine.CLASS_LEDGER_DOCTRINE`, rendered into every role prompt; `lessons daily`
+  carries the missing-class half. Acceptance bar: `tests/test_taxonomy_feed.py`.
 - **`lessons daily`** is the one command an operator runs every day: it composes
   `sync` (ingest the feeds, map each lesson to a model) and `backlog` (the
   learned mechanisms with no model, as implementation tasks) and prints what to
@@ -3291,6 +3313,23 @@ stdlib-only module with its own acceptance bar; none adds a search engine.
 - **`frame_untrusted`** (`blackheart/untrusted.py`) — nonce-tagged framing of
   tool output as data, not instructions; the prompt-injection boundary for any
   tool result. Acceptance bar: `tests/test_untrusted.py`.
+
+- **`blackheart export`** (`blackheart/exportverify.py`) — a tamper-evident,
+  stdlib-only export of a findings bundle a recipient verifies **without**
+  BLACKHEART, its stores or the network: every evidence SHA-256 must match the
+  manifest, an optional chained-log head must re-hash from `GENESIS`, and the
+  archive SHA-256 is compared with an independently supplied pin. A pin without
+  an independent hash is **`absent`, never `matched`**; a `PASS` covers the
+  bindings **present**, not the ones left out. Ported from ARTEX's
+  `evidence/exportverify`. Acceptance bar: `tests/test_exportverify.py`; see
+  `docs/EXPORT.md`.
+
+- **`blackheart oob`** (`blackheart/oob.py`) — a task-scoped, HMAC-bound
+  out-of-band callback allocator for blind SSRF/XSS: a token bound to one task
+  proves the target reached it and cannot be read across tasks. The listener is
+  opt-in (no port unless started), bounded (1024 probes, 128/task, 256
+  interactions), and discards the callback body. Ported from ARTEX's `oob`.
+  Acceptance bar: `tests/test_oob.py`; see `docs/OOB.md`.
 
 Copying is not attestation: each module keeps its own limits (the retester runs
 the operator's command, the graph asserts no vulnerability, the governor paces

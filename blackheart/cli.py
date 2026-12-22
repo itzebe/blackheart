@@ -3468,6 +3468,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         + ("" if ledger_ok else f" -- {ledger_detail}"),
     ))
 
+    # The bug-class ledger is measured against a live incident corpus. A technique
+    # the corpus names and the ledger does not place is a class the engine claims
+    # not to know -- the deepest way to miss a bug. Offline, from the shipped
+    # snapshot, so CI enforces it without a network call.
+    from .taxonomy.feed import recorded_report
+
+    feed = recorded_report()
+    checks.append((
+        "incident classes reconciled",
+        not feed.missing,
+        f"{len(feed.rows)} technique(s): {len(feed.by('PLACED'))} placed, "
+        f"{len(feed.by('DECLARED'))} declared out of scope"
+        + (f" (missing: {', '.join(r.technique for r in feed.missing)})"
+           if feed.missing else ""),
+    ))
+
     from .attackdb import verify_all_chains
 
     chain_report = verify_all_chains()
@@ -5050,6 +5066,26 @@ def cmd_taxonomy(args: argparse.Namespace) -> int:
     """Print the bug-class ledger, and refuse an inconsistent one."""
     from . import taxonomy
 
+    if getattr(args, "reconcile", False):
+        from .taxonomy.feed import live_report, recorded_report, render as render_feed
+
+        if getattr(args, "url", "") or getattr(args, "offline", False):
+            report = live_report(url=getattr(args, "url", "") or "",
+                                 offline=getattr(args, "offline", False))
+        else:
+            report = recorded_report()
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True)
+              if getattr(args, "json", False) else render_feed(report))
+        if report.unavailable:
+            print(f"SOURCE_UNAVAILABLE: {report.source}: {report.unavailable}",
+                  file=sys.stderr)
+            return 2
+        if report.missing:
+            print("MISSING_CLASS: the corpus knows "
+                  f"{len(report.missing)} class(es) the ledger does not place",
+                  file=sys.stderr)
+            return 2
+        return 0
     if getattr(args, "check", False):
         try:
             taxonomy.validate()
@@ -8375,6 +8411,64 @@ def cmd_retest(args: argparse.Namespace) -> int:
         RetestVerdict.FIXED.value: 0,
         RetestVerdict.STILL_REPRODUCIBLE.value: 1,
     }.get(rec.verdict.value, 2)
+
+
+def cmd_export_build(args: argparse.Namespace) -> int:
+    """Bundle findings, their evidence and (optionally) the chain into a tamper-evident ZIP."""
+    from .exportverify import build_export
+    from .findings import FindingRepository
+
+    repo = FindingRepository(args.findings, args.name)
+    if args.finding:
+        records = []
+        missing = []
+        for fid in args.finding:
+            rec = repo.get(fid)
+            if rec is None:
+                missing.append(fid)
+            else:
+                records.append(rec)
+        if missing:
+            print(f"export build error: not found: {', '.join(missing)}", file=sys.stderr)
+            return 2
+    else:
+        records = repo.all()
+    out = build_export(records, args.out, evidence_root=args.evidence_root, chain_log_path=args.chain_log)
+    print(f"export written: {out} ({len(records)} finding(s))")
+    return 0
+
+
+def cmd_export_verify(args: argparse.Namespace) -> int:
+    """Verify an export without BLACKHEART, its stores or the network.
+
+    Exit 0 = PASS, 1 = FAIL or NO_EVIDENCE, 2 = REFUSED. Without an independently
+    supplied ``--sha256`` the pin is ABSENT, never MATCHED.
+    """
+    from .exportverify import FAIL, NO_EVIDENCE, PASS, verify_export
+
+    res = verify_export(args.archive, expected_sha256=args.sha256)
+    if args.json:
+        print(json.dumps(res.to_dict(), indent=2))
+    else:
+        chain = "ok" if res.chain_consistent else ("checked" if res.chain_checked else "absent")
+        print(f"{res.outcome}  pin={res.pin}  evidence {res.evidence_consistent}/{res.evidence_checked}  chain={chain}")
+        if res.refusal:
+            print(f"refused: {res.refusal}", file=sys.stderr)
+        for f in res.failures:
+            print(f"  - {f.finding_id} {f.entry} [{f.check}]: {f.reason}", file=sys.stderr)
+    return 0 if res.outcome == PASS else (1 if res.outcome in (FAIL, NO_EVIDENCE) else 2)
+
+
+def cmd_oob_allocate(args: argparse.Namespace) -> int:
+    """Allocate a task-scoped OOB callback token and print its URL."""
+    from .oob import OobStore
+
+    secret = bytes.fromhex(args.secret) if args.secret else None
+    store = OobStore(args.base, secret=secret)
+    probe = store.allocate(args.task, args.label)
+    print(json.dumps({"token": probe.token, "callback_url": probe.callback_url,
+                      "task": probe.task_id, "label": probe.label}, indent=2))
+    return 0
 
 
 def cmd_forge(args: argparse.Namespace) -> int:
@@ -13806,6 +13900,31 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--json", action="store_true")
     rt.set_defaults(func=cmd_retest)
 
+    ex = sub.add_parser("export", help="tamper-evident findings export (build/verify)")
+    exs = ex.add_subparsers(dest="export_command")
+    exb = exs.add_parser("build", help="bundle findings + evidence + chain into a ZIP")
+    exb.add_argument("--out", required=True, help="output ZIP path")
+    exb.add_argument("--finding", action="append", default=[], help="a finding id (repeatable); default all")
+    exb.add_argument("--findings", default="research/private/findings", help="repository directory")
+    exb.add_argument("--name", default="findings", help="repository log name")
+    exb.add_argument("--evidence-root", default=None)
+    exb.add_argument("--chain-log", default=None)
+    exb.set_defaults(func=cmd_export_build)
+    exv = exs.add_parser("verify", help="verify an export offline (no BLACKHEART, stores or network)")
+    exv.add_argument("archive")
+    exv.add_argument("--sha256", default="", help="independently supplied archive SHA-256 (optional sha256: prefix)")
+    exv.add_argument("--json", action="store_true")
+    exv.set_defaults(func=cmd_export_verify)
+
+    oob = sub.add_parser("oob", help="task-scoped out-of-band callback tokens (blind SSRF/XSS)")
+    oobs = oob.add_subparsers(dest="oob_command")
+    oa = oobs.add_parser("allocate", help="allocate a callback token bound to one task")
+    oa.add_argument("--task", required=True)
+    oa.add_argument("--label", default="probe")
+    oa.add_argument("--base", required=True, help="public callback base URL, e.g. https://oob.example")
+    oa.add_argument("--secret", default="", help="hex HMAC secret (shared with the listener); default random")
+    oa.set_defaults(func=cmd_oob_allocate)
+
     fg = sub.add_parser(
         "forge",
         help="compose the frontier security-model strengths locally: "
@@ -14564,6 +14683,12 @@ def build_parser() -> argparse.ArgumentParser:
     tx.add_argument("--out-of-scope", action="store_true",
                     help="list the classes that need a trusted-party adversary, "
                          "with where each belongs")
+    tx.add_argument("--reconcile", action="store_true",
+                    help="place every technique a live incident corpus names against "
+                         "this ledger; a class it does not place is a gap (exit 2)")
+    tx.add_argument("--url", default="",
+                    help="reconcile against this incident JSON feed (default: the "
+                         "shipped snapshot; --offline reads the cache only)")
     tx.set_defaults(func=cmd_taxonomy)
 
     ck = sub.add_parser(

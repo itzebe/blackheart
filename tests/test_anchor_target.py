@@ -769,3 +769,76 @@ pub struct SetFee<'info> {
     target = _target(tmp_path, _program("SetFee", accounts))
     assert target is not None
     assert certify(target, CertifyConfig(max_depth=2)).violations
+
+
+# --------------------------------------------------------------------------- #
+# The pre-`constraint` idiom (Squads V3): derive the PDA in the handler and
+# reject a mismatch by hand.
+# --------------------------------------------------------------------------- #
+
+INLINE_PDA_ACCOUNTS = """
+#[derive(Accounts)]
+pub struct CreateProxy<'info> {
+    pub user: Account<'info, User>,
+    #[account(mut)]
+    pub delegate: AccountInfo<'info>,
+    #[account(mut, constraint = user.origin_key == creator.key())]
+    pub creator: Signer<'info>,
+}
+"""
+
+INLINE_PDA_CHECK = """
+impl CreateProxy<'_> {
+    fn validate(&self) -> Result<()> {
+        let delegate_seeds = &[
+            b"squad",
+            self.user.key().as_ref(),
+            self.creator.key().as_ref(),
+            b"delegate",
+        ];
+        let (delegate_pda, _bump) =
+            Pubkey::find_program_address(delegate_seeds, ctx.program_id);
+        if delegate_pda != self.delegate.key() {
+            return err!(ErrorCode::InvalidAccount);
+        }
+        Ok(())
+    }
+}
+"""
+
+
+def test_an_inline_pda_check_pins_the_account(tmp_path):
+    target = _target(tmp_path, _program("CreateProxy", INLINE_PDA_ACCOUNTS,
+                                        INLINE_PDA_CHECK))
+    assert target is not None
+    assert not certify(target, CertifyConfig(max_depth=2)).violations
+
+
+def test_without_the_inline_check_the_account_is_a_lead(tmp_path):
+    target = _target(tmp_path, _program("CreateProxy", INLINE_PDA_ACCOUNTS))
+    assert target is not None
+    assert certify(target, CertifyConfig(max_depth=2)).violations
+
+
+def test_an_inline_mismatch_that_only_logs_pins_nothing(tmp_path):
+    check = """
+impl CreateProxy<'_> {
+    fn validate(&self) -> Result<()> {
+        let delegate_seeds = &[
+            b"squad",
+            self.user.key().as_ref(),
+            self.creator.key().as_ref(),
+            b"delegate",
+        ];
+        let (delegate_pda, _bump) =
+            Pubkey::find_program_address(delegate_seeds, ctx.program_id);
+        if delegate_pda != self.delegate.key() {
+            msg!("mismatch");
+        }
+        Ok(())
+    }
+}
+"""
+    target = _target(tmp_path, _program("CreateProxy", INLINE_PDA_ACCOUNTS, check))
+    assert target is not None
+    assert certify(target, CertifyConfig(max_depth=2)).violations
