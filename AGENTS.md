@@ -1996,6 +1996,22 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
     normalizes a published policy while preserving scope, class rules, the derived
     severity floor and provenance; anything unparsed is an **uncertainty**, never a
     guess. Eligibility is three-valued: unknown is not excluded.
+  * **A program's own audits are a known-issue corpus, and their findings are a
+    register under a plain-text heading.** `preflight --kind audit` reads
+    `4 Findings`, `03 | Vulnerabilities` and `Detailed Findings` (a PDF reduction
+    leaves no markdown marker, and the markdown-heading matcher saw none of them:
+    four real Squads v4 audits produced **0** known issues before this), takes the
+    id either at the head of the row or from the `Finding ID:` line inside it, and
+    keeps only entries — prose under the same heading ("we recommend remediation")
+    is the report, not an issue. Two precision rules are load-bearing: an entry's
+    identity is its **first line** (a title glued to its own first word,
+    `TransactionMessage Not Validated`, used to reduce to `Transaction`), and a
+    needle of **one token is never a match** (`_score` returns 0.0), because a
+    one-word title excluded every candidate that mentioned it. A lettered heading
+    ends the register; a numbered one does not, because an audit numbers its
+    exploit-scenario steps the same way. The screen is a **wording** overlap, so
+    a restatement in different words lands low — it is a lead, never the
+    determination. Acceptance bar: `tests/test_known_issues.py`.
   * `blackheart/mail_intel/` (`blackheart mail {status,import}`) — read-only Gmail
     (`gmail.readonly` only; no write method exists), an honest restricted-scope
     blocker with sources, an untrusted-data boundary that flags injection and never
