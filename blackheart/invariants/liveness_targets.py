@@ -27,7 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .engine import InvariantSpec, OpSpec, PureState, Target
+from .engine import InvariantSpec, OpSpec, PureState
 
 UNIT = 10 ** 18
 SEED = 1_000 * UNIT
@@ -53,7 +53,7 @@ class _LivenessVault(PureState):
     """Shared operations; the twins differ only in the share formula."""
 
     name = "liveness-vault"
-    actors = ("attacker", "victim")
+    actors = ["attacker", "victim"]
 
     #: ``True`` adds the virtual offset that keeps the ratio away from zero.
     virtual = False
@@ -82,17 +82,17 @@ class _LivenessVault(PureState):
 
     def ops(self) -> list[OpSpec]:
         return [
-            OpSpec("deposit", self.actors, {"amount": (0, 1, 10, UNIT)}),
-            OpSpec("withdraw", self.actors, {"shares": (0, 1, UNIT)}),
-            OpSpec("donate", self.actors, {"amount": (0, 1, UNIT)}),
+            OpSpec("deposit", self.actors, {"amount": [0, 1, 10, UNIT]}),
+            OpSpec("withdraw", self.actors, {"shares": [0, 1, UNIT]}),
+            OpSpec("donate", self.actors, {"amount": [0, 1, UNIT]}),
         ]
 
     def invariants(self) -> list[InvariantSpec]:
         return [
             InvariantSpec("supply-is-held", "conservation",
-                          lambda state, actor="": state.total_shares == sum(state.shares.values())),
+                          lambda state: state.total_shares == sum(state.shares.values())),
             InvariantSpec("no-free-lunch", "solvency",
-                          lambda state, actor="": state.total_assets
+                          lambda state: state.total_assets
                           >= sum(state.wallet[a] - state.initial[a] for a in self.actors)
                           + sum(state.deposited.values()) - sum(state.deposited.values())),
         ]

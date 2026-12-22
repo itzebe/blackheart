@@ -1750,6 +1750,35 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   **CERTIFIED** by the planner in 0.8 s / 13 719 attempts, with the guarded twin
   unproven. Acceptance bar: `tests/test_failure_planning.py`; see
   `docs/PLANNER.md`.
+- **A gate is a relation among the model's own inputs, and a legacy spelling lives
+  in expressions too.** Two measured defects on the canonical DAO case. (1) The
+  planner visited a bounded prefix of each flipper's declared combinations, and
+  its one-axis sweeps from the all-minimum corner held one input at a time, so
+  `createTokenProxy`'s `now < closingTime && msg.value > 0` could never be
+  satisfied and the flipper was reported *refused*; the `__`-prefixed input
+  dimensions (value, clock, deployment values, fork conditions) are now crossed
+  first (2**n sets, bounded by the cap) and the diagnosis asks the same question
+  the search does. The *same* gate defeated the bounded-exhaustive certifier,
+  whose alphabet pairs parameters diagonally: every `fund` symbol held
+  `__deploy__deadline` at 0 or 1, so no symbol funded the ledger and
+  `pipeline --source` returned `NO_VIOLATION` on a contract that pays ether
+  without debiting its ledger -- a false clean, not a bound.
+  `assurance/certify.py::_input_cross` adds the two clock-vs-deployment corners
+  (value kept positive at the low corner, so `msg.value > 0` stays open) at rank
+  0; measured on `tests/fixtures/input_gate`, the alphabet goes 22 -> 26 symbols
+  (+18%) and the pipeline goes `NO_VIOLATION` -> `REPRODUCED`
+  (`fund(100, t=1, deadline=31536001) x2 -> payout(1)`), while the guarded twin
+  that debits stays `NO_VIOLATION`. (2) `_lower_legacy` ran on statements only,
+  so `sha3(...)`
+  inside a **guard** stayed an unknown function and the DAO's `executeProposal`
+  was unmodelled; `parse_expression` lowers the text before parsing, so a legacy
+  guard is read. Measured on the DAO: `createTokenProxy -> newProposal(split) ->
+  vote` runs, `executeProposal` reaches its guard, and `splitDAO` stops at its
+  reward-token divisor -- `rewardToken[address(this)]` is 0 on a fresh
+  deployment, so the real chain needs a proposal executed paying a third party
+  first, which is the next named wall (depth 7, beyond the default bound).
+  Acceptance bars: `tests/test_planner_input_gate.py`,
+  `tests/test_legacy_expression_guard.py`.
 - **Directed certification** lives in `blackheart/discovery/certify.py`
   (`certify_directed`) and is driven by `blackheart closure certify` and
   `blackheart assure directed`. It spends a bounded budget on value-moving paths:

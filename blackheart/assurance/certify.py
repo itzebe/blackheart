@@ -346,6 +346,62 @@ def _cap_assignments(names: list[str], value_lists: list[list[Any]],
     return out
 
 
+_INPUT_DIMENSIONS = ("__value__", "__block_timestamp__", "__deploy__",
+                     "__fork_cond_")
+
+
+def _input_cross(names: list[str], value_lists: list[list[Any]],
+                 actor: str) -> list[dict[str, Any]]:
+    """Open a gate that is a relation among the model's own inputs.
+
+    The diagonal covering set pins every other parameter to its minimum, so a
+    guard like ``require(now < deadline && msg.value > 0)`` -- a value, a clock
+    reading and a deployment value together -- is never satisfiable and the
+    operation reads as unreachable. The input dimensions (``__value__``,
+    ``__block_timestamp__``, ``__deploy__*``, ``__fork_cond_*``) are crossed at
+    their opening corner first: the largest declared value of each, with the
+    actor in every address parameter, and once with the other parameters at
+    their minimum.
+    """
+    dims = {i for i, name in enumerate(names) if name.startswith(_INPUT_DIMENSIONS)}
+    if len(dims) < 2:
+        return []
+
+    def numbers(values: list[Any]) -> list[int]:
+        return [v for v in values if isinstance(v, int) and not isinstance(v, bool)]
+
+    def extreme(name: str, values: list[Any], high: bool) -> Any:
+        pool = numbers(values)
+        if not pool:
+            return values[-1] if high else values[0]
+        if high:
+            return max(pool)
+        positives = [v for v in pool if v > 0]
+        # A value the gate tests against zero (``msg.value > 0``) must stay
+        # positive at the low corner, or the corner closes the gate it opens.
+        return min(positives) if name == "__value__" and positives else min(pool)
+
+    # A guard relates the clock to a deployment value in one direction or the
+    # other, so both corners are offered: the deadline ahead of the clock and the
+    # clock past the deadline. Everything else at its minimum.
+    corners: list[dict[str, Any]] = []
+    for deploy_high in (True, False):
+        combo: dict[str, Any] = {}
+        for i, (name, values) in enumerate(zip(names, value_lists)):
+            if i in dims:
+                high = deploy_high if not name.startswith("__block_timestamp__") \
+                    else not deploy_high
+                if name.startswith("__value__"):
+                    high = True
+                combo[name] = extreme(name, values, high)
+            elif actor in values:
+                combo[name] = actor
+            else:
+                combo[name] = extreme(name, values, False)
+        corners.append(combo)
+    return corners
+
+
 def _self_directed(names: list[str], value_lists: list[list[Any]],
                    actor: str) -> Optional[dict[str, Any]]:
     """One assignment where the actor acts on itself with the smallest amount.
@@ -472,15 +528,18 @@ def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
         for actor in actors:
             directed = _self_directed(names, value_lists, actor)
             actor_min = _actor_min_probe(names, value_lists, actor)
+            cross = _input_cross(names, value_lists, actor)
             probes = _value_directed(names, value_lists, actor, known_actors)
             combos = _cap_assignments(names, value_lists, max_assignments)
             # The probes are the assignments the diagonal cannot produce, so they
             # take the budget first and the diagonal fills what is left. Adding
             # them on top of a full covering set grew the alphabet by a third and
             # the search pays for every symbol at every depth.
-            limit = max_assignments + (1 if directed else 0) + (1 if actor_min else 0)
+            limit = (max_assignments + len(cross) + (1 if directed else 0)
+                     + (1 if actor_min else 0))
             seen: set[tuple] = set()
-            lead = ([actor_min] if actor_min else []) + ([directed] if directed else [])
+            lead = (cross + ([actor_min] if actor_min else [])
+                    + ([directed] if directed else []))
             # Rank 0: the value-directed probes (act on self, smallest amount).
             # Rank 1: the per-contract pointer probes. Rank 2: the diagonal
             # covering filler. A truncated search must spend its budget on the

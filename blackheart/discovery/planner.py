@@ -264,6 +264,18 @@ def _goal_param_sets(op: Any, cap: int = 64) -> list[dict[str, Any]]:
             out.append(params)
 
     add(dict(first))
+    # A gate is a relation among the model's own inputs -- ``now < closingTime &&
+    # msg.value > 0`` beside a threshold, or a fork condition -- and a sweep from
+    # the all-minimum corner holds one of them at a time, so the combination that
+    # opens the gate is never reached inside a cap a five-parameter operation
+    # exhausts. Cross the two most plausible values of the input dimensions first
+    # (2**n sets, bounded by ``cap``); the user's own parameters stay swept.
+    inputs = [key for key in keys if key.startswith("__")]
+    if 1 < len(inputs) <= 4:
+        for combo in itertools.product(*(lists[keys.index(key)][:2] for key in inputs)):
+            params = dict(first)
+            params.update(dict(zip(inputs, combo)))
+            add(params)
     for index, key in enumerate(keys):
         for value in sweeps[index]:
             params = dict(first)
@@ -548,6 +560,16 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
                         first_params)
         cond = None if accepted else _failure_condition(target, goal_name)
         flippers = planner.flippers(cond, goal_name)
+
+        def opens(op: Any) -> bool:
+            # The search visits the flipper's declared sets in order, so the
+            # diagnosis must ask the same question: a flipper one of whose
+            # declared combinations applies is a flipper, not a refusal.
+            return any(_run(target, copy.deepcopy(start), op,
+                            _actor_for(op, planner.actor), params)
+                       for params in (_goal_param_sets(op, cap=max(planner.param_cap, 16))
+                                      or [{}]))
+
         planner.diagnostics.append({
             "goal": goal_name,
             "accepted_first": accepted,
@@ -556,10 +578,7 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
             "flippers_refuse": [
                 {"op": f.name,
                  "refused": _failure_text(target, f.name) or ""}
-                for f in flippers
-                if not _run(target, copy.deepcopy(start), f,
-                            _actor_for(f, planner.actor),
-                            (_goal_param_sets(f) or [{}])[0])
+                for f in flippers if not opens(f)
             ],
         })
         for params in _goal_param_sets(goal):
