@@ -40,7 +40,8 @@ _SECTION_CUES = {
                  "impact"),
     "payout": ("payout", "reward", "bounty", "payouts", "rewards",
                "severity and rewards", "reward tiers"),
-    "restrictions": ("restriction", "rules", "prohibited", "do not", "testing rules",
+    "restrictions": ("restriction", "rules", "prohibited", "do not", "ineligible",
+                     "testing rules",
                      "out of scope activities", "reporting", "disclosure",
                      "safe harbour", "safe harbor", "how a report travels"),
     "known": ("known issue", "known issues", "already known", "duplicate"),
@@ -95,7 +96,8 @@ def _current_section(line: str, current: str) -> tuple[str, str]:
             or base.lower().strip(": ").startswith(cue)
             for cue in _SCOPE_HEADING_CUES):
         stripped = line.strip().strip("#").strip()
-    low = stripped.lower().strip(": ")
+    # "Severity & Rewards" is the heading; the cue table spells it "and".
+    low = stripped.lower().replace("&", "and").strip(": ")
     if not low or len(low) > 160:
         return current, ""
     for section, cues in _SECTION_CUES.items():
@@ -203,11 +205,15 @@ class PolicyNormalizer:
 
     def __init__(self) -> None:
         self.uncertainties: list[str] = []
+        #: The band a rewards table is currently describing, so an amount row and
+        #: the rule bullets under it are attributed to it rather than to nothing.
+        self._band_context: Optional[Band] = None
 
     def normalize(self, text: str, *, program: str, source_url: str,
                   program_id: str = "", version: str = "",
                   retrieved_at: Optional[str] = None) -> NormalizedPolicy:
         self.uncertainties = []
+        self._band_context = None
         policy = NormalizedPolicy(
             program=program, program_id=program_id, source_url=source_url,
             source_text=text, retrieved_at=retrieved_at or utcnow(), version=version,
@@ -226,6 +232,7 @@ class PolicyNormalizer:
             new_section, inline = _current_section(raw, section)
             if new_section != section:
                 section = new_section
+                self._band_context = None
                 heading = raw.strip().lstrip("#").strip().rstrip(":").strip()
                 if heading and heading not in policy.sections:
                     policy.sections.append(heading[:160])
@@ -265,6 +272,18 @@ class PolicyNormalizer:
                 policy.special_conditions.append(line.strip())
                 policy.staged_components.extend(_staged_components(line))
                 return
+            if _is_table_header(line):
+                return
+            row = _scope_row(line)
+            if row is not None:
+                asset, classification, severities = row
+                policy.scope.append(ScopeEntry(
+                    asset=asset, original_text=raw.strip(),
+                    classification=classification, severity_notes=severities,
+                    effective_from=policy.scope_effective_from,
+                    component_status="active",
+                ))
+                return
             if any(c in low for c in _EXCLUDE_CUES) or any(c in low for c in _INCLUDE_CUES):
                 # "Scope notes" is a heading, not an asset. A class-eligibility
                 # statement under it is a class rule, never a scope entry.
@@ -296,7 +315,16 @@ class PolicyNormalizer:
                 self.uncertainties.append(f"unparsed in-scope line: {line[:80]}")
             return
         if section == "out_of_scope":
-            if low in _HEADING_FILLER:
+            if low in _HEADING_FILLER or _is_table_header(line):
+                return
+            row = _scope_row(line)
+            if row is not None:
+                asset, classification, severities = row
+                policy.scope.append(ScopeEntry(
+                    asset=asset, original_text=raw.strip(),
+                    classification=classification, severity_notes=severities,
+                    component_status="out_of_scope",
+                ))
                 return
             if inline and not _looks_like_asset(line):
                 policy.class_rules.append(ClassRule(
@@ -369,6 +397,39 @@ class PolicyNormalizer:
 
     def _absorb_severity(self, policy: NormalizedPolicy, line: str, raw: str) -> None:
         band = coerce_band(line)
+        low = line.lower()
+        if band is Band.UNKNOWN and self._band_context is not None \
+                and ("$" in line or "usd" in low):
+            # "Critical" / "$1,000+ | Direct and immediate risk ...": the band is
+            # the row above, the amount the row below.
+            cells = [c.strip() for c in line.split(" | ") if c.strip()]
+            amount = next((c for c in cells if "$" in c or "usd" in c.lower()), cells[0])
+            key = self._band_context.value
+            policy.payouts[key] = amount
+            prose = " ".join(c for c in cells if c != amount).strip()
+            if prose:
+                policy.severity_definitions[key] = prose
+            self._band_context = None
+            return
+        if band is not Band.UNKNOWN and "$" not in line and "usd" not in low \
+                and not any(ch.isdigit() for ch in line) and len(line.split()) <= 3:
+            # A bare band heading ("Critical") attributes the next amount row. It
+            # does not accumulate the bullets beneath it: a section that follows
+            # without its own heading (an "Ineligible reports" list) would then be
+            # read as part of the band and mark the band unpaid.
+            self._band_context = band
+            return
+        if band is not Band.UNKNOWN and " | " in line:
+            # "Critical | $1,000+ | Direct and immediate risk ...": the amount cell
+            # prices the band, the remaining cells define it.
+            cells = [c.strip() for c in line.split(" | ") if c.strip()]
+            amounts = [c for c in cells[1:] if "$" in c or "usd" in c.lower()]
+            prose = " ".join(c for c in cells[1:] if c not in amounts).strip()
+            if amounts:
+                policy.payouts[band.value] = amounts[0]
+            if prose:
+                policy.severity_definitions[band.value] = prose
+            return
         if band is Band.UNKNOWN:
             if "payout" in raw.lower() or "$" in line or "usd" in line.lower():
                 policy.payouts[line.split(":")[0].strip()] = line
@@ -388,6 +449,10 @@ class PolicyNormalizer:
         elif policy.class_rules:
             # Derive from the lowest eligible class band if any are known.
             policy.minimum_severity = policy.minimum_eligible_band()
+        if not policy.scope:
+            self.uncertainties.append(
+                "the policy named no scope entry the parser could read; which "
+                "assets are eligible is unknown, not empty")
         # If still unknown, leave UNKNOWN: do not assume a universal threshold.
 
 
@@ -413,6 +478,52 @@ def _stated_floor(text: str) -> Band:
             if named:
                 return min(named, key=lambda b: _BAND_ORDER[b])
     return Band.UNKNOWN
+
+
+_ROW_STATUS = re.compile(r"\b(in[\s-]scope|out[\s-]of[\s-]scope|eligible|excluded)\b", re.I)
+_ROW_HEADER = frozenset({"asset", "assets", "target", "targets", "status",
+                         "scope status", "accepted severities", "severity",
+                         "in scope", "out of scope", "type", "program"})
+
+
+def _is_table_header(line: str) -> bool:
+    """``Asset | Status | Accepted Severities`` is a header, never an asset."""
+    if " | " not in line:
+        return False
+    cells = [c.strip().lower() for c in line.split(" | ") if c.strip()]
+    return bool(cells) and cells[0] in _ROW_HEADER
+
+
+def _scope_row(line: str) -> Optional[tuple[str, AssetClass, str]]:
+    """Read a published scope *table row*: ``asset | status | severities``.
+
+    A scope table is the commonest published shape and it carries three facts on
+    one line; reading the whole row as an asset name invents an asset that does
+    not exist (``www.example.comIn scopeCritical High``). The status cell decides
+    the classification, and only a row that names one is a row at all.
+    """
+    if " | " not in line:
+        return None
+    cells = [c.strip() for c in line.split(" | ") if c.strip()]
+    if len(cells) < 2:
+        return None
+    asset = cells[0]
+    status_cell = ""
+    rest: list[str] = []
+    for cell in cells[1:]:
+        if not status_cell and _ROW_STATUS.search(cell):
+            status_cell = cell
+        else:
+            rest.append(cell)
+    if not status_cell:
+        return None
+    if asset.lower().strip(":") in _ROW_HEADER or not asset or asset.lower() in _ROW_HEADER:
+        return None
+    if not _looks_like_asset(asset) and not _is_named_component(asset):
+        return None
+    out = bool(re.search(r"out[\s-]of[\s-]scope|excluded", status_cell, re.I))
+    return (asset, AssetClass.OUT_OF_SCOPE if out else AssetClass.IN_SCOPE,
+            " | ".join(rest).strip())
 
 
 def _class_key_from(line: str) -> str:

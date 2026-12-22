@@ -772,6 +772,12 @@ def cmd_program(args: argparse.Namespace) -> int:
             print("normalize requires --file")
             return 2
         text = Path(args.file).read_text(encoding="utf-8")
+        if getattr(args, "html", False):
+            # A rendered policy page is read as markup: table cells are separated,
+            # so a published scope or rewards table is not one glued token.
+            from .program_intel import html_to_text
+
+            text = html_to_text(text)
         policy = PolicyNormalizer().normalize(
             text, program=args.program or "program",
             source_url=args.source_url or "", version=args.version or "",
@@ -17661,6 +17667,8 @@ def build_parser() -> argparse.ArgumentParser:
     prn.add_argument("--program", default="")
     prn.add_argument("--source-url", default="")
     prn.add_argument("--version", default="")
+    prn.add_argument("--html", action="store_true",
+                     help="the file is raw HTML (a rendered policy page)")
     prn.set_defaults(func=cmd_program)
     prs = progs.add_parser("scope", help="extract and verify a policy's address scope")
     prs.add_argument("--file", required=True)

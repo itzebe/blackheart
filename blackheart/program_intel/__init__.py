@@ -46,6 +46,7 @@ from .preflight import (
     READY_NO_KNOWN_ISSUES,
     PreflightReport,
     corpus_path_for,
+    html_to_text,
     load_corpus,
 )
 from .preflight import preflight as run_preflight
