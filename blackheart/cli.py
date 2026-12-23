@@ -13397,6 +13397,29 @@ def cmd_formulate(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_aede(args: argparse.Namespace) -> int:
+    """Run the whole automatic research loop over one codebase, or the benchmark."""
+    if getattr(args, "bench", False):
+        from .aede.bench import bench_aede
+
+        report = bench_aede(depth=args.depth, budget=args.budget)
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+              if args.json else report.render())
+        clean = report.false_positives == 0 and report.detected == len(report.broken)
+        return 0 if clean else 1
+    from .aede import FALSIFIED, run_aede
+
+    result = run_aede(args.source, contract=args.contract or "", depth=args.depth,
+                      budget=args.budget, refine=not args.no_refine)
+    print(json.dumps(result.to_dict(), indent=2, sort_keys=True, default=str)
+          if args.json else result.render())
+    if result.verdict == FALSIFIED:
+        return 0
+    if result.verdict in ("BLIND", "LEADS_ONLY", "INCOMPLETE"):
+        return 2
+    return 1
+
+
 def cmd_flash(args: argparse.Namespace) -> int:
     """Fund the actor and see what the actor's own bundle can take."""
     from .value.flash import PROFITABLE, INCOMPLETE, UNMODELLED, flash_bundles, render
@@ -15966,6 +15989,21 @@ def build_parser() -> argparse.ArgumentParser:
                            help="capital-bundle bound (default: 4)")
     formulate.add_argument("--json", action="store_true", help="render as JSON")
     formulate.set_defaults(func=cmd_formulate)
+
+    aede = sub.add_parser(
+        "aede",
+        help="run the automatic research loop: intake -> original hypotheses -> "
+             "experiments -> refinement")
+    aede.add_argument("--source", default="", help="a source tree or file")
+    aede.add_argument("--bench", action="store_true",
+                      help="run the cross-language benchmark with negative controls")
+    aede.add_argument("--contract", default="", help="a contract to root the model on")
+    aede.add_argument("--depth", type=int, default=3)
+    aede.add_argument("--budget", type=int, default=200000)
+    aede.add_argument("--no-refine", action="store_true",
+                      help="skip the depth+1 escalation of a stopped target")
+    aede.add_argument("--json", action="store_true", help="render as JSON")
+    aede.set_defaults(func=cmd_aede)
 
     flash = sub.add_parser(
         "flash",
