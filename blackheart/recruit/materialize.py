@@ -54,6 +54,8 @@ class MaterializedSource:
     files: int = 0
     error: str = ""
     command: str = ""
+    submodules: int = 0
+    submodule_error: str = ""
 
     @property
     def ok(self) -> bool:
@@ -62,7 +64,8 @@ class MaterializedSource:
     def to_dict(self) -> dict:
         return {"repo": self.repo, "root": self.root, "commit": self.commit,
                 "digest": self.digest, "files": self.files, "error": self.error,
-                "command": self.command}
+                "command": self.command, "submodules": self.submodules,
+                "submodule_error": self.submodule_error}
 
 
 def normalize_repo(repo: str) -> str:
@@ -113,6 +116,21 @@ def _run_git(args: list[str], *, cwd: Optional[Path] = None,
         text=True, timeout=timeout, check=False)
 
 
+def _count_submodules(root: Path) -> int:
+    """How many declared submodules are present on disk (a path with content)."""
+    gitmodules = root / ".gitmodules"
+    if not gitmodules.is_file():
+        return 0
+    count = 0
+    for line in gitmodules.read_text(encoding="utf-8", errors="replace").splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "path" and value.strip():
+            sub = root / value.strip()
+            if sub.is_dir() and any(sub.iterdir()):
+                count += 1
+    return count
+
+
 def clone_read_only(repo: str, dest: str | Path, *, commit: str = "",
                     timeout: float = 600,
                     runner: Optional[Callable[..., subprocess.CompletedProcess]] = None
@@ -152,5 +170,13 @@ def clone_read_only(repo: str, dest: str | Path, *, commit: str = "",
         return result
     result.root = str(target)
     result.commit = head.stdout.strip()
+    # The tree's vendored dependencies are declared as submodules; a model cannot resolve an
+    # inherited guard (OZ onlyOwner) unless the base is on disk. Fetch them best-effort: a
+    # missing or unreachable submodule stays a DependencyGap the import resolver names, never a
+    # failed read.
+    sub = run(["submodule", "update", "--init", "--recursive"], cwd=target, timeout=timeout)
+    if sub.returncode != 0:
+        result.submodule_error = (sub.stderr or sub.stdout or "submodule update failed").strip()[:300]
+    result.submodules = _count_submodules(target)
     result.digest, result.files = tree_digest(target)
     return result

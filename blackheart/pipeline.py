@@ -2092,6 +2092,33 @@ def _contract_registry(contracts) -> dict[str, Any]:
     return tree_registry(contracts)
 
 
+def _import_closure_registry(source_path: str, contract, project_root: str = "") -> dict[str, Any]:
+    """The target's own import closure: inherited bases under ``lib/``/``node_modules``.
+
+    A base a contract inherits may live in a vendored dependency the hygiene loader
+    skips (OpenZeppelin ``Ownable2Step`` under ``lib/``), so its modifier body
+    (``onlyOwner``) and state are unreadable and every guarded operation stays a gap.
+    Resolve only the target's own import closure -- never the whole tree, and never
+    composed as a target -- so an inherited guard resolves. A dependency not on disk
+    stays a named gap. In-tree surfaces win: the caller merges with ``setdefault``.
+    """
+    from .ingest.import_resolve import resolve_dependencies
+
+    root = _project_root(source_path, project_root)
+    path = Path(contract.path)
+    abs_path = path if path.is_absolute() else (Path(source_path).expanduser() / path)
+    try:
+        rel = str(abs_path.resolve().relative_to(root))
+    except (ValueError, OSError):
+        rel = contract.path
+    try:
+        closure, _gaps = resolve_dependencies(root, [rel])
+    except Exception:
+        return {}
+    return closure
+
+
+
 def _pick_contract(contracts, name: str = ""):
     if name:
         named = [c for c in contracts if c.name == name]
@@ -3519,6 +3546,16 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "model", "UNMODELLED", result.reasons[0])
         return result
     registry = _contract_registry(contracts)
+    # A base the target inherits may live in a vendored dependency under lib/
+    # (OpenZeppelin ``Ownable2Step``, ``ERC20``): merge the target's own import
+    # closure first, so an inherited modifier (``onlyOwner``) and its state resolve,
+    # and so the token-assumption below sees a real ERC20/IERC20 and does not compose
+    # a duplicate -- a phantom ``totalSupply`` beside the real ``_totalSupply``
+    # fabricated a conservation break on every mint. In-tree surfaces win.
+    for _dep_name, _dep_surface in _import_closure_registry(
+            config.source_path, contract, config.project_root).items():
+        registry.setdefault(_dep_name, _dep_surface)
+
     # SafeERC20 moves a token named only in code (``IERC20(underlying)``); when
     # the interface lives in a vendored dependency the hygiene loader skips, the
     # receiver resolved to nothing. Compose the canonical token for a standard
