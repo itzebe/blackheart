@@ -5873,10 +5873,30 @@ def cmd_drive(args: argparse.Namespace) -> int:
                    iterate=args.iterate,
                    findings_root=args.findings, evidence_root=args.evidence,
                    profile=args.profile, actor=args.actor)
+    # After modelling, automatically run the adversarial research campaign with
+    # no class selection. ``--no-research`` skips it; a campaign error never
+    # hides the drive result.
+    campaign = None
+    if not getattr(args, "no_research", False):
+        from .research.campaign import render as _render_campaign
+        from .research.campaign import run_campaign
+        try:
+            campaign = run_campaign(
+                args.path, depth=args.depth,
+                budget=getattr(args, "research_budget", 200_000))
+        except Exception as exc:  # noqa: BLE001 -- a broken campaign never hides the drive
+            if not args.json:
+                print(f"research: campaign unavailable: {exc}", file=sys.stderr)
     if args.json:
-        print(json.dumps(result.as_dict(), indent=2))
+        payload = result.as_dict()
+        if campaign is not None:
+            payload["research"] = campaign.to_dict()
+        print(json.dumps(payload, indent=2))
     else:
         print(result.render())
+        if campaign is not None:
+            print()
+            print(_render_campaign(campaign))
     return 0 if result.status not in ("BLOCKED", "NOT_VERIFIED", "UNMODELLED",
                                       "ERROR") else 1
 
@@ -8651,6 +8671,30 @@ def cmd_graph(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- #
 # Research memory / hypothesis / learning (evolving research engine)
 # --------------------------------------------------------------------------- #
+
+def cmd_research_campaign(args: argparse.Namespace) -> int:
+    """The auto-activated adversarial research campaign (model -> research)."""
+    from .research.campaign import render, run_campaign
+
+    result = run_campaign(
+        args.source,
+        contract=getattr(args, "contract", ""),
+        control=getattr(args, "control", ""),
+        depth=getattr(args, "depth", 4),
+        budget=getattr(args, "budget", 200_000),
+        known_corpus=list(getattr(args, "known_issue", []) or ()) or None,
+        research_root=getattr(args, "memory", "research/private/research"),
+        engagement=getattr(args, "engagement", "research"),
+        persist=not getattr(args, "no_persist", False),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(result.to_dict(), indent=2, default=str))
+    else:
+        print(render(result))
+    # A BLIND target (no executable model) exits 2; a clean run exits 0 and a
+    # reproduced finding also exits 0 (a finding is not an error).
+    return 0 if result.modelled else 2
+
 
 def cmd_research(args: argparse.Namespace) -> int:
     """Persistent, searchable research memory."""
@@ -15509,6 +15553,10 @@ def build_parser() -> argparse.ArgumentParser:
     drv.add_argument("--chain", default="mainnet", help="chain for --tx")
     drv.add_argument("--decompiled", default="",
                      help="a decompiler's text output to surface instead")
+    drv.add_argument("--no-research", action="store_true",
+                     help="skip the automatic adversarial campaign run after modelling")
+    drv.add_argument("--research-budget", type=int, default=200_000,
+                     help="search budget for the automatic adversarial campaign")
     drv.add_argument("--json", action="store_true")
     drv.set_defaults(func=cmd_drive)
 
@@ -17130,6 +17178,26 @@ def build_parser() -> argparse.ArgumentParser:
     rrec = rss.add_parser("record", help="append a research record from JSON")
     rrec.add_argument("--file", required=True)
     rrec.set_defaults(func=cmd_research)
+
+    rcamp = rss.add_parser(
+        "campaign",
+        help="auto-activated adversarial campaign: model a tree and run the "
+             "whole hypothesis -> experiment -> verify -> novelty loop, no "
+             "manual class selection")
+    rcamp.add_argument("--source", required=True, help="a .sol file or source tree")
+    rcamp.add_argument("--contract", default="", help="the contract to model")
+    rcamp.add_argument("--control", default="",
+                       help="a guarded twin modelled the same way for corroboration")
+    rcamp.add_argument("--known-issue", action="append", default=[],
+                       help="a known-issue text (repeatable) for the novelty comparison")
+    rcamp.add_argument("--depth", type=int, default=4, help="certifier depth")
+    rcamp.add_argument("--budget", type=int, default=200_000, help="search budget")
+    rcamp.add_argument("--memory", default="research/private/research",
+                       help="research-memory dir the campaign persists to")
+    rcamp.add_argument("--no-persist", action="store_true",
+                       help="do not write outcomes to the research memory")
+    rcamp.add_argument("--json", action="store_true")
+    rcamp.set_defaults(func=cmd_research_campaign)
 
     rd = rss.add_parser(
         "deployed",
