@@ -147,7 +147,12 @@ def cmd_tools_verify(args: argparse.Namespace) -> int:
 
 def cmd_tools_install(args: argparse.Namespace) -> int:
     """Install a tool (or every missing registry tool) through its recipe."""
+    import os
+
     from .toolchain.ensure import ensure_tool
+
+    if getattr(args, "allow_remote_installer", False):
+        os.environ["BLACKHEART_ALLOW_REMOTE_INSTALLER"] = "1"
 
     wanted = list(args.tools)
     if not wanted:
@@ -14014,6 +14019,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="tool names (default: every missing registry tool)")
     ti.add_argument("--no-auto-install", dest="install", action="store_false",
                     default=True, help="report the recipes without running them")
+    ti.add_argument("--allow-remote-installer", action="store_true",
+                    help="allow the repository's install.sh / a tool's official "
+                         "shell installer (a supply-chain action)")
     ti.set_defaults(func=cmd_tools_install)
 
     tr = tsub.add_parser(

@@ -316,7 +316,7 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
                 "engines bootstrap (pinned)")
     if spec.kind == "install.sh":
         if remote_installer_allowed():
-            return (["bash", "install.sh", "--core"], "install.sh --core")
+            return (["bash", "install.sh"], "install.sh")
         return None, ("only the repository installer provides this tool, and "
                       "BLACKHEART_ALLOW_REMOTE_INSTALLER is not set")
     return None, f"no safe automatic installer for {tool} ({spec.kind}); see {spec.docs}"
@@ -324,8 +324,10 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
 
 def _repo_installer(tool: str) -> tuple[Optional[list[str]], str]:
     if remote_installer_allowed():
-        return (["bash", "install.sh", "--core"],
-                f"install.sh --core (provides {tool})")
+        # The full installer: ``--core`` leaves out the live-protocol layer, so a
+        # web tool requested through ``--core`` would come back "still missing".
+        # install.sh is idempotent and skips what is already present.
+        return (["bash", "install.sh"], f"install.sh (provides {tool})")
     return None, (f"only the repository installer provides {tool}; set "
                   "BLACKHEART_ALLOW_REMOTE_INSTALLER=1 to allow install.sh")
 
