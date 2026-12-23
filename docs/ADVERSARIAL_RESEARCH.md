@@ -55,6 +55,29 @@ blackheart research campaign --source PATH [--contract NAME] [--control TWIN]
    `should_skip` refuses to repeat an exhausted idea unless the new run
    *reproduces* it (new evidence).
 
+**Deriving new bug classes from the target's own arithmetic.** The fixed relation
+families are a catalogue; `relations.algebra` (`derive_algebraic_relations`) searches the
+observed states for the target's **own** maths -- **four** families, all from the model's
+numeric state (so universal across languages), each falsified by the bounded search:
+
+* **linear** -- the most-held sum `a + b == c` per unordered triple (an accounting
+  invariant; the most-held rule rejects zero-state coincidences);
+* **ratio** -- a fixed ratio `n == d * k` over the non-zero states (a rate); a `k == 1`
+  ratio is proposed only when no derived sum already implies it;
+* **product** -- the constant product `a * b == c` (an AMM's `x*y == k`) where both
+  factors are non-zero, proposed once because factors commute;
+* **cross** -- the cross-product `a * b == c * d` (a V2-style `x*y == k*u`), a
+  higher-degree relation no linear/ratio/product expresses.
+
+A relation the observed states already break is not proposed; the minority it breaks on is
+the defect. The campaign reports a broken relation as a `state` hypothesis whose engine is
+`relations.algebraic`, control-corroborated against the guarded twin, novelty-screened and
+persisted. Measured -- each breaks on the vulnerable and holds on the guarded twin:
+`tests/fixtures/algebraic_linear` (`pending + settled == total`),
+`tests/fixtures/algebraic_product` (`reserveA * reserveB == k`),
+`tests/fixtures/algebraic_cross` (`a * b == c * d`). A relation is a lead about the model,
+never a finding.
+
 ## Auto-activation
 
 `blackheart drive <path>` already models and acts; it now **automatically** runs
