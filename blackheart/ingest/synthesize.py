@@ -6017,18 +6017,23 @@ def _rewrite_identifier_extension(body: str, libraries: dict,
             continue
         recv = match.group("recv")
         recv_type = types.get(recv, "")
-        # An array is not an elementary value: it has its own ``push``/``pop``/
-        # ``length`` members, and a library extension on an array is the
-        # array-receiver branch's job. Reading ``uint256[]`` as ``uint256``
-        # rewrote ``pendingAuctions.push(id)`` into ``push(pendingAuctions, id)``,
-        # which no statement parser accepts -- an array write became a gap.
-        if "[" in recv_type or not _is_elementary_value(recv_type):
-            continue
         if match.group("name") in _NATIVE_MEMBERS:
             continue
         owner = _library_owner(libraries, match.group("name"), preferred)
         if recv == getattr(owner, "name", None):
             continue
+        # An array is not an elementary value: it has its own ``push``/``pop``/
+        # ``length`` members, and a library extension on an array is the
+        # array-receiver branch's job. Reading ``uint256[]`` as ``uint256``
+        # rewrote ``pendingAuctions.push(id)`` into ``push(pendingAuctions, id)``,
+        # which no statement parser accepts -- an array write became a gap.
+        # A struct-typed receiver extended by ``using Lib for Lib.Struct`` is a
+        # library call too (``longTermOrders.performLongTermSwap(...)``); only a
+        # struct of the *owning* library qualifies, so a contract method
+        # (``token.transfer(...)``) is never rewritten.
+        if "[" in recv_type or not _is_elementary_value(recv_type):
+            if owner is None or not recv_type.startswith(f"{owner.name}."):
+                continue
         close = _match_paren(body, match.end() - 1)
         if close < 0:
             continue
