@@ -23,7 +23,6 @@ from pathlib import Path
 from blackheart.models import InvestigationStatus, ResearchRecord
 from blackheart.research import ResearchMemory
 from blackheart.research.campaign import (
-    CampaignResult,
     NoveltyClass,
     classify_novelty,
     run_campaign,
@@ -160,11 +159,13 @@ def test_the_campaign_composes_manipulation_ideation_on_a_solidity_tree():
                      persist=False)
     m = r.manipulation
     assert m, "the manipulation phase must always report a status"
-    assert m["status"] in {"LEADS", "NO_LEADS", "UNSUPPORTED", "ERROR"}, m
+    assert m["status"] in {"LEADS", "NO_LEADS", "MODEL_ONLY", "ERROR"}, m
     if m["status"] in {"LEADS", "NO_LEADS"}:
-        # The tally is honest: it equals the sum across the matched surfaces.
-        assert m["leads"] == sum(len(t["leads"]) for t in m["targets"])
+        # surface_leads is the sum across the matched surfaces; the total also
+        # carries the universal model-level ideation.
+        assert m["surface_leads"] == sum(len(t["leads"]) for t in m["targets"])
         assert m["chains"] == sum(len(t["chains"]) for t in m["targets"])
+        assert m["leads"] == m["surface_leads"] + len(m["model_leads"])
 
 
 def test_the_campaign_is_universal_a_typescript_tree_models_and_hypothesises():
@@ -182,7 +183,24 @@ def test_the_campaign_is_universal_a_typescript_tree_models_and_hypothesises():
     # Original hypotheses are derived from the target itself, across levers.
     assert r.hypotheses
     assert len({h.lever for h in r.hypotheses}) >= 2
-    # Manipulation ideation is surface-based; a non-Solidity tree is named, never
-    # silently skipped and never reported clean.
-    assert r.manipulation["status"] == "UNSUPPORTED"
-    assert "surface" in r.manipulation["detail"]
+    # The surface catalog needs names, but the universal model-level ideation
+    # still ran on the target's own invariants -- MODEL_ONLY, never "clean".
+    assert r.manipulation["status"] == "MODEL_ONLY"
+    assert r.manipulation["model_leads"]
+    assert all(lead["source"] == "model" for lead in r.manipulation["model_leads"])
+
+
+def test_screen_known_requires_class_agreement():
+    """A same-wording entry in a different class is not the same issue."""
+    entry = {"id": "K1", "title": "rounding down in a share conversion",
+             "class": "money"}
+    claim = "rounding down in a share conversion"
+    known, _related, matched = screen_known(claim, [entry], lever="money")
+    assert known and matched == "K1"
+    # Same wording, different vulnerability class -> not KNOWN.
+    known2, _r2, _m2 = screen_known(claim, [entry], lever="authority")
+    assert not known2
+    # An entry that declares no class still matches on wording (unchanged).
+    known3, _r3, _m3 = screen_known(claim, [{"id": "K2", "title": claim}],
+                                    lever="authority")
+    assert known3

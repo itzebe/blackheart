@@ -164,11 +164,25 @@ def _corpus_text(entry: Any) -> tuple[str, str]:
     return eid, text
 
 
-def screen_known(claim: str, corpus: Iterable[Any]) -> tuple[bool, bool, str]:
+def _corpus_class(entry: Any) -> str:
+    """The vulnerability class a corpus entry declares, if any (never guessed)."""
+    for key in ("class", "lever", "kind", "category"):
+        if isinstance(entry, dict) and entry.get(key):
+            return str(entry[key]).lower()
+        value = getattr(entry, key, None)
+        if value:
+            return str(value).lower()
+    return ""
+
+
+def screen_known(claim: str, corpus: Iterable[Any], *, lever: str = "") -> tuple[bool, bool, str]:
     """Return ``(known_match, related_match, matched_id)`` by token overlap.
 
     A one-token entry is never a match (the same honesty rule the repo's own
-    known-issue screen uses): a single shared word excludes nothing.
+    known-issue screen uses): a single shared word excludes nothing. When a
+    corpus entry declares its class and it disagrees with ``lever``, a wording
+    overlap is **not** the same issue -- a different vulnerability class is a
+    different bug, so it does not mark this one ``KNOWN``.
     """
     hay = set(_tokens(claim))
     if not hay:
@@ -176,6 +190,9 @@ def screen_known(claim: str, corpus: Iterable[Any]) -> tuple[bool, bool, str]:
     best, best_id = 0.0, ""
     for entry in corpus:
         eid, text = _corpus_text(entry)
+        entry_class = _corpus_class(entry)
+        if lever and entry_class and entry_class != lever.lower():
+            continue
         needle = set(_tokens(text))
         if len(needle) < 2:
             continue
@@ -270,7 +287,7 @@ def run_campaign(
 
     # Manipulation ideation (lead layer). It is surface-based, so a tree with no
     # Solidity/Vyper surface is reported UNSUPPORTED rather than silently skipped.
-    result.manipulation = _manipulation_phase(source, contract)
+    result.manipulation = _manipulation_phase(source, contract, report.target)
 
     control_report = None
     if control:
@@ -305,7 +322,7 @@ def run_campaign(
                 verified = False
 
         known_match, related_match, matched = screen_known(
-            f"{hyp.claim} {hyp.detail} {hyp.subject}", corpus)
+            f"{hyp.claim} {hyp.detail} {hyp.subject}", corpus, lever=hyp.lever.value)
         novelty = classify_novelty(
             reproduced=reproduced and outcome.control != "CONTROL_ALSO_VULNERABLE",
             verified=verified, corpus_available=bool(corpus),
@@ -368,13 +385,23 @@ def should_skip(memory: Any, target: str, lever: str, verdict: str) -> bool:
         return False
 
 
-def _manipulation_phase(source: str, contract: str = "") -> dict:
-    """Match the surface against the manipulation catalog (a lead layer).
+def _manipulation_phase(source: str, contract: str = "", target: Any = None) -> dict:
+    """Manipulation ideation: the surface catalog for Solidity/Vyper, plus the
+    universal model-level ideation every modelled language gets.
 
-    Manipulation ideation is surface-based (Solidity/Vyper), so a tree with no
-    such surface is ``UNSUPPORTED`` -- named, never silently skipped. A lead is a
-    hypothesis, never a finding: the plan carries its own ``honesty`` line.
+    The surface catalog needs names; the model-level ideation reads the model's
+    own invariants, so a tree with no surface is ``MODEL_ONLY`` (leads from the
+    model) -- never ``UNSUPPORTED`` for a modelled target, and never "clean".
     """
+    model_leads: list = []
+    if target is not None:
+        try:
+            from ..manipulation.model_leads import derive_model_leads  # noqa: PLC0415
+            model_leads = derive_model_leads(target)
+        except Exception:  # noqa: BLE001 -- model ideation is best-effort
+            model_leads = []
+
+    surface: Optional[dict] = None
     try:
         from ..manipulation import build_plan, compose_chains, match_contract  # noqa: PLC0415
         from ..manipulation.model import contracts_from_source  # noqa: PLC0415
@@ -383,22 +410,34 @@ def _manipulation_phase(source: str, contract: str = "") -> dict:
         if contract:
             named = [s for s in surfaces if getattr(s, "name", "") == contract]
             surfaces = named or surfaces
-        if not surfaces:
-            return {"status": "UNSUPPORTED",
-                    "detail": ("manipulation ideation is surface-based "
-                               "(Solidity/Vyper); this tree has no such surface")}
-        everything = tuple(surfaces)
-        plans = []
-        for surface in surfaces:
-            report = match_contract(surface, surfaces=everything)
-            plans.append(build_plan(report, compose_chains(report)))
-        leads = sum(len(getattr(plan, "leads", ())) for plan in plans)
-        chains = sum(len(getattr(plan, "chains", ())) for plan in plans)
-        return {"status": "LEADS" if leads else "NO_LEADS",
-                "leads": leads, "chains": chains,
-                "targets": [plan.to_dict() for plan in plans]}
+        if surfaces:
+            everything = tuple(surfaces)
+            plans = []
+            for one in surfaces:
+                report = match_contract(one, surfaces=everything)
+                plans.append(build_plan(report, compose_chains(report)))
+            leads = sum(len(getattr(plan, "leads", ())) for plan in plans)
+            chains = sum(len(getattr(plan, "chains", ())) for plan in plans)
+            surface = {"leads": leads, "chains": chains,
+                       "targets": [plan.to_dict() for plan in plans]}
     except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the campaign
-        return {"status": "ERROR", "detail": f"{type(exc).__name__}: {exc}"}
+        surface = {"leads": 0, "chains": 0, "targets": [],
+                   "error": f"{type(exc).__name__}: {exc}"}
+
+    if surface is not None:
+        total = surface["leads"] + len(model_leads)
+        return {"status": "LEADS" if total else "NO_LEADS", "leads": total,
+                "chains": surface["chains"], "targets": surface["targets"],
+                "model_leads": model_leads, "surface_leads": surface["leads"],
+                "detail": surface.get("error", "")}
+    if model_leads:
+        return {"status": "MODEL_ONLY", "leads": len(model_leads), "chains": 0,
+                "model_leads": model_leads, "surface_leads": 0,
+                "detail": ("the surface catalog needs a Solidity/Vyper surface; "
+                           "model-level ideation ran on the target's invariants")}
+    return {"status": "NO_LEADS", "leads": 0, "chains": 0,
+            "model_leads": [], "surface_leads": 0,
+            "detail": "no surface and no model invariant to ideate on"}
 
 
 def _persist(result: CampaignResult, root: str, engagement: str, persist: bool,
