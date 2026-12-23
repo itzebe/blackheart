@@ -6,6 +6,8 @@ one origin and stay clean on the other. A re-run with no control is
 ``VERIFIED``), and a browser is the only distinct family for a web finding.
 """
 
+from datetime import datetime, timezone
+
 import shutil
 import threading
 from html import escape
@@ -32,11 +34,14 @@ HAS_BROWSER = bool(shutil.which("chromium") or shutil.which("chromium-browser")
                    or shutil.which("google-chrome"))
 
 
+_VERIFIED_NOW = datetime.now(timezone.utc).isoformat()
+
+
 def _record(*urls):
     assets = {u: "AUTHORIZED" for u in urls}
     return AuthorizationRecord(
         program="fixture", platform="local", target_url=urls[0],
-        scope_url=urls[0] + "/", checked_at="2026-12-18T00:00:00+00:00",
+        scope_url=urls[0] + "/", checked_at=_VERIFIED_NOW,
         verified=True, evidence=["fixture"],
         program_active=True, safe_harbor=True, poc_required=True,
         nigerian_eligible=True, payout_feasible=True, zero_cost=True,

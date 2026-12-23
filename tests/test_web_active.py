@@ -7,6 +7,8 @@ twin, and the guarded twin must not produce a lead.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import json
 import threading
 from html import escape
@@ -20,10 +22,13 @@ from blackheart.models import AuthorizationRecord
 from blackheart.web.active import ActiveProbe
 
 
+_VERIFIED_NOW = datetime.now(timezone.utc).isoformat()
+
+
 def _record(base_url):
     return AuthorizationRecord(
         program="fixture", platform="local", target_url=base_url,
-        scope_url=base_url + "/", checked_at="2026-12-16T00:00:00+00:00",
+        scope_url=base_url + "/", checked_at=_VERIFIED_NOW,
         verified=True, evidence=["fixture"],
         program_active=True, safe_harbor=True, poc_required=True,
         nigerian_eligible=True, payout_feasible=True, zero_cost=True,

@@ -11,6 +11,8 @@ the result, and the guarded twin must produce no lead.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import json
 import subprocess
 import sys
@@ -39,12 +41,15 @@ from blackheart.web.congruence import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
+_VERIFIED_NOW = datetime.now(timezone.utc).isoformat()
+
+
 def _record(base_url: str, *urls: str) -> AuthorizationRecord:
     assets = {base_url: "AUTHORIZED"}
     assets.update({u: "AUTHORIZED" for u in urls})
     return AuthorizationRecord(
         program="fixture", platform="local", target_url=base_url,
-        scope_url=base_url + "/", checked_at="2026-12-16T00:00:00+00:00",
+        scope_url=base_url + "/", checked_at=_VERIFIED_NOW,
         verified=True, evidence=["fixture"],
         program_active=True, safe_harbor=True, poc_required=True,
         nigerian_eligible=True, payout_feasible=True, zero_cost=True,
@@ -312,7 +317,7 @@ def test_cli_reports_a_bypass_and_refuses_without_authorization(servers, tmp_pat
     record = tmp_path / "auth.json"
     record.write_text(json.dumps({
         "program": "fixture", "platform": "local", "target_url": base,
-        "scope_url": base + "/", "checked_at": "2026-12-16T00:00:00+00:00",
+        "scope_url": base + "/", "checked_at": _VERIFIED_NOW,
         "verified": True, "evidence": ["fixture"], "program_active": True,
         "safe_harbor": True, "poc_required": True, "nigerian_eligible": True,
         "payout_feasible": True, "zero_cost": True,

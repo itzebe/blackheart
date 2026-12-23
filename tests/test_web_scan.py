@@ -7,6 +7,8 @@ adapter parsers have their own tests.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from blackheart.models import AuthorizationRecord
@@ -15,10 +17,13 @@ from blackheart.web import scan as scan_mod
 from blackheart.web.crawl import CrawlResult
 
 
+_VERIFIED_NOW = datetime.now(timezone.utc).isoformat()
+
+
 def _record(base):
     return AuthorizationRecord(
         program="fixture", platform="local", target_url=base,
-        scope_url=base + "/", checked_at="2026-12-16T00:00:00+00:00",
+        scope_url=base + "/", checked_at=_VERIFIED_NOW,
         verified=True, evidence=["fixture"],
         program_active=True, safe_harbor=True, poc_required=True,
         nigerian_eligible=True, payout_feasible=True, zero_cost=True,
