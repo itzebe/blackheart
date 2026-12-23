@@ -6296,6 +6296,12 @@ def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
                 if stmt == "return":
                     continue
                 if stmt.startswith("return "):
+                    # ``return id++;``: the increment is a write the statement
+                    # walker already applied; the value is the old ``id``. The
+                    # raw ``x++`` is not a value the parser can read, which made
+                    # every postfix-increment return a gap (Frax's TWAMM
+                    # ``return longTermOrders.orderId++;``).
+                    stmt, _ = _hoist_postfix(stmt)
                     try:
                         values = _return_values(stmt[len("return "):])
                     except ValueError:
