@@ -93,3 +93,42 @@ def test_a_second_split_is_a_no_op_because_the_guard_is_now_false() -> None:
     element = state["proposals"][0]["splitData"][0]
     assert element["newDAO"] == "attacker"
     assert element["balance"] == 7
+
+
+SOURCE_INDEXED_PUSH = """
+pragma solidity 0.8.20;
+
+contract Sealed {
+    struct Seal { bytes32 bookRoot; uint64 publishedAt; }
+    mapping(bytes32 => mapping(uint32 => Seal[])) internal _seals;
+
+    function publish(bytes32 tenant, uint32 day, bytes32 bookRoot) external {
+        _seals[tenant][day].push(
+            Seal({ bookRoot: bookRoot, publishedAt: uint64(block.timestamp) }));
+    }
+}
+"""
+
+
+def test_an_indexed_mapping_to_array_push_is_modelled_not_external() -> None:
+    """``_seals[tenant][day].push(Seal({...}))`` is a state array append.
+
+    ``_LVALUE`` forbade indexing, so the push fell to a generic ``_Call`` and the
+    coverage ledger reported it as an *external call* -- the last gap on a real
+    attestation contract. It is now a push effect on the nested array (the model
+    appends the element), never an unresolved receiver.
+    """
+    registry = tree_registry(scan_source(SOURCE_INDEXED_PUSH, "Sealed.sol"))
+    target, report = synthesize(registry["Sealed"], registry=registry)
+    assert "publish" in report.modelled_ops, report.unmodelled_ops
+    model = target._op_models["publish"]
+    pushes = [e for e in model.effects if e.kind == "push"]
+    assert pushes, [e.kind for e in model.effects]
+    assert pushes[0].target == "_seals" and pushes[0].index is not None
+    # No longer a call edge, so the ledger cannot read it as an external call.
+    assert not [c for c in model.calls if c.op == "push"]
+    # The append lands in the nested array the indices name.
+    state = target.reset()
+    assert target.step(state, "publish", "attacker",
+                       {"tenant": "t", "day": 1, "bookRoot": "b"})
+    assert state["_seals"]["t"][1][0]["bookRoot"] == "b"

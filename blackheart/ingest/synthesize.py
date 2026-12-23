@@ -1189,7 +1189,16 @@ _DELETE_RE = re.compile(
     r"(?:\[(?P<index2>[^\]]+)\])?"
     r"(?:\.(?P<member>[A-Za-z_]\w*))?"
     r"(?:\[(?P<index3>[^\]]+)\])?$")
-_PUSH_RE = re.compile(r"^(" + _LVALUE + r")\.push\s*\((.*)\)$", re.S)
+_PUSH_RE = re.compile(
+    r"^(?P<base>[A-Za-z_]\w*)"
+    r"(?:\[(?P<index>[^\]]+)\])?"
+    r"(?:\[(?P<index2>[^\]]+)\])?"
+    r"\.push\s*\((?P<value>.*)\)$", re.S)
+#: A struct-field array (``s.items.push``): a dotted base, no index. Kept apart
+#: so an indexed base (``_seals[a][b].push``) is never read as a flat dotted key.
+_PUSH_MEMBER_RE = re.compile(
+    r"^(?P<base>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)"
+    r"\.push\s*\((?P<value>.*)\)$", re.S)
 #: ``stored.pop()`` / ``accountAssets[msg.sender].pop()``: Solidity's array
 #: length mutation. ``pop`` is a dynamic-array builtin exactly like ``push``, so
 #: it is modelled as an array effect, never as an external call to a contract
@@ -3583,9 +3592,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     stripped_options = _CALL_OPTIONS_RE.sub("", raw)
     struct_value = (_struct_literal_fields(stripped_options)
                     is not None)
-    push_match = _PUSH_RE.match(stmt)
+    push_match = _PUSH_RE.match(stmt) or _PUSH_MEMBER_RE.match(stmt)
     struct_push = bool(push_match and _struct_literal_fields(
-        push_match.group(2)) is not None)
+        push_match.group("value")) is not None)
     assign_match = _ASSIGN_SPLIT_RE.match(stmt)
     struct_assign = bool(assign_match and _struct_literal_fields(
         assign_match.group("value").strip()) is not None)
@@ -4047,9 +4056,10 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         calls.append(call)
         ordered.append(call)
         return True
-    m = _PUSH_RE.match(stmt)
+    m = _PUSH_RE.match(stmt) or _PUSH_MEMBER_RE.match(stmt)
     if m:
-        target, value_text = m.groups()
+        base = m.group("base")
+        value_text = m.group("value")
         struct_value = _struct_value(value_text, structs)
         if struct_value is not None:
             value = struct_value
@@ -4059,7 +4069,17 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             except ValueError:
                 unmodelled.append(stmt)
                 return False
-        effect = _Effect("push", target, None, value, condition)
+        groups = m.groupdict()
+        index = index2 = None
+        try:
+            if groups.get("index"):
+                index = parse_expression(groups["index"])
+            if groups.get("index2"):
+                index2 = parse_expression(groups["index2"])
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        effect = _Effect("push", base, index, value, condition, index2=index2)
         effects.append(effect)
         ordered.append(effect)
         return True
@@ -8115,7 +8135,19 @@ class SynthesizedTarget(Target, PureState):
             return
         if effect.kind == "push":
             container = state.setdefault(effect.target, {})
-            keys = [int(key) for key in container if isinstance(key, int)]
+            if effect.index is not None:
+                # ``_seals[tenant][day].push(x)``: append into the nested array
+                # the indices name, never a flat key that would invent state.
+                key = _eval(effect.index, state, actor, params, ctx)
+                container = container.setdefault(key, {})
+                if not isinstance(container, dict):
+                    raise ValueError("push on a non-array")
+                if effect.index2 is not None:
+                    key2 = _eval(effect.index2, state, actor, params, ctx)
+                    container = container.setdefault(key2, {})
+                    if not isinstance(container, dict):
+                        raise ValueError("push on a non-array")
+            keys = [int(k) for k in container if isinstance(k, int)]
             container[max(keys) + 1 if keys else 0] = value
             if expression_wrapped and self._is_value_target(effect):
                 state["__wrapped__"] = True
