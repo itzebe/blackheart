@@ -115,6 +115,7 @@ class FormulationReport:
     levers: dict[str, int] = field(default_factory=dict)
     blind_spots: list[str] = field(default_factory=list)
     bound: dict[str, Any] = field(default_factory=dict)
+    target: Any = None  # the derived Target (not serialized); kept for composition
     note: str = ""
 
     @property
@@ -468,6 +469,7 @@ def formulate(*, source: str = "", contract: str = "", target: Any = None,
     if target is not None:
         report.tier = EXECUTABLE
         report.model = getattr(target, "name", "model")
+        report.target = target
         report.hypotheses = derive(target, name=report.model)
         falsify(report, target, depth=depth, budget=budget, flash_depth=flash_depth)
     else:
@@ -490,6 +492,7 @@ def formulate(*, source: str = "", contract: str = "", target: Any = None,
         report.tier = EXECUTABLE
         report.model = f"{model.kind}:{model.name}"
         report.language = model.language
+        report.target = model.target
         report.hypotheses = derive(model.target, path=source, name=model.name)
         falsify(report, model.target, depth=depth, budget=budget,
                 flash_depth=flash_depth)

@@ -35,16 +35,21 @@ blackheart research campaign --source PATH [--contract NAME] [--control TWIN]
    `impact`), not a claim.
 4. **Manipulation ideation** -- the contract surface is matched against the
    41-primitive manipulation catalog (`manipulation.match_contract`) and its
-   primed chains are composed (`build_plan`); the leads are reported on the
-   result. Ideation is surface-based (Solidity/Vyper), so a tree with no such
-   surface is `UNSUPPORTED` -- named, never silently skipped.
+   primed chains are composed (`build_plan`). Beside the surface catalog, a
+   **universal model-level** ideation reads the target's own invariants
+   (`manipulation.model_leads.derive_model_leads`), so every modelled language --
+   Rust, Anchor, JS/TS, Python -- gets manipulation-family leads, not just
+   Solidity/Vyper. A tree with no surface is `MODEL_ONLY` (model leads), never
+   silently skipped and never "clean".
 5. **Adversarial self-challenge** -- an optional guarded twin (`--control`) is
    modelled the same way. A finding the twin does **not** reproduce is
    `CONFIRMED_BY_CONTROL`; one it **also** reproduces is `CONTROL_ALSO_VULNERABLE`
    and is **rejected**, not reported.
 6. **Five-class novelty** -- each reproduced finding is `KNOWN` / `VARIANT` /
    `NOVEL_HYPOTHESIS` / `NOVEL_VERIFIED` / `UNRESOLVED` against `--known-issue`
-   texts. Novelty is never claimed without a comparison: no corpus -> `UNRESOLVED`.
+   texts. Matching is by wording **and** class agreement: a same-wording entry in
+   a different vulnerability class is not the same issue. Novelty is never
+   claimed without a comparison: no corpus -> `UNRESOLVED`.
 7. **Persistence** -- every outcome is written to the research memory
    (`ResearchMemory`), so a later run sees the disproven hypotheses and
    `should_skip` refuses to repeat an exhausted idea unless the new run
@@ -75,6 +80,7 @@ one-token screen rule, the skip-disproven rule, and the full end-to-end campaign
 on `tests/fixtures/share_issuance` (modelling, automatic activation, original
 hypotheses across levers, a reproduced witness, control corroboration, novelty,
 persistence), the control rejection, the BLIND target, operation with no provider
-or external tool, **manipulation ideation** on a Solidity tree, and **universality**
+or external tool, **manipulation ideation** on a Solidity tree, **universality**
 -- the same campaign modelling a TypeScript tree and reporting the surface-only
-ideation phase `UNSUPPORTED` rather than clean.
+phase `MODEL_ONLY` with model-level leads rather than clean -- and the novelty
+**class agreement** rule.
