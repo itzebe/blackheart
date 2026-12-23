@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .pipeline import PipelineConfig, PipelineResult, run_source_pipeline
-from .jsonio import dumps as _jsonio_dumps
 
 
 @dataclass
