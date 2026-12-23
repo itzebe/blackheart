@@ -85,7 +85,11 @@ def derive_algebraic_relations(target: Any, *, cap: int = 24,
             rel_id, "linear", (parts[0], parts[1], target_field),
             f"`{parts[0]}` + `{parts[1]}` == `{target_field}`", parts=((1, 1, -1),)))
 
+    # The sums already kept, so a 1:1 ratio they imply is not re-proposed.
+    linear_pairs = {(target_field, frozenset(parts)) for _, parts, target_field in best.values()}
+
     # ratio: n == d * k for a single integer k over every non-zero observed state.
+    ratio_seen: set[frozenset] = set()
     for n, d in itertools.permutations(fields, 2):
         ks: set[int] = set()
         tested = 0
@@ -103,13 +107,20 @@ def derive_algebraic_relations(target: Any, *, cap: int = 24,
         if not ok or tested < 2 or len(ks) != 1:
             continue
         k = next(iter(ks))
-        if k <= 1:  # k==1 coincides with a sum; k==0 is vacuous
+        if k == 0:  # k==0 is vacuous
+            continue
+        if k == 1 and any(t == n and d in parts for t, parts in linear_pairs):
+            # A 1:1 ratio `n == d` is exactly `n == d + 0`, which the sum already
+            # covers when its other term is zero -- proposing it fired on guarded
+            # twins. A real 1:1 rate over fields no sum relates is still proposed.
             continue
         if not any(s.get(n, 0) != 0 and s.get(d, 0) != 0 for s in states):
             continue
+        ratio_key = frozenset((n, d))  # n==d*k and d==n*k are the same rate
         rel_id = f"ratio:{n}=={d}*{k}"
-        if rel_id in seen:
+        if rel_id in seen or ratio_key in ratio_seen:
             continue
+        ratio_seen.add(ratio_key)
         seen.add(rel_id)
         relations.append(Relation(rel_id, "ratio", (n, d),
                                  f"`{n}` == `{d}` * {k}", parts=(k,)))
@@ -141,6 +152,41 @@ def derive_algebraic_relations(target: Any, *, cap: int = 24,
         seen.add(rel_id)
         relations.append(Relation(rel_id, "product", (parts[0], parts[1], c),
                                  f"`{parts[0]}` * `{parts[1]}` == `{c}`"))
+
+    # cross-product (higher degree): a * b == c * d on every state where all four
+    # factors are non-zero -- a V2-style x*y == k*u / reserveA*reserveB == shares*price,
+    # which no linear/ratio/product relation expresses.
+    cross_seen: set[tuple] = set()
+    for a, b, c, d in itertools.permutations(fields, 4):
+        pair1 = frozenset((a, b))
+        pair2 = frozenset((c, d))
+        if len(pair1) < 2 or len(pair2) < 2 or pair1 == pair2 or len(pair1 | pair2) != 4:
+            continue
+        tested = 0
+        holds = 0
+        for s in states:
+            av, bv, cv, dv = s.get(a, 0), s.get(b, 0), s.get(c, 0), s.get(d, 0)
+            if not (av and bv and cv and dv):
+                continue
+            tested += 1
+            if av * bv == cv * dv:
+                holds += 1
+        # Majority, like the sum: the cross holds on most transitions and breaks on
+        # the minority that is the defect.
+        if tested == 0 or holds < MIN_HOLD_FRACTION * tested:
+            continue
+        p1 = tuple(sorted(pair1))
+        p2 = tuple(sorted(pair2))
+        ckey = tuple(sorted((p1, p2)))
+        if ckey in cross_seen:  # a*b == c*d and c*d == a*b are one relation
+            continue
+        cross_seen.add(ckey)
+        rel_id = f"cross:{p1[0]}*{p1[1]}=={p2[0]}*{p2[1]}"
+        if rel_id in seen:
+            continue
+        seen.add(rel_id)
+        relations.append(Relation(rel_id, "cross", (p1[0], p1[1], p2[0], p2[1]),
+                                 f"`{p1[0]}` * `{p1[1]}` == `{p2[0]}` * `{p2[1]}`"))
 
     note = ""
     if len(relations) > cap:

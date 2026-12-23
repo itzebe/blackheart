@@ -242,6 +242,9 @@ def _holds(rel: Relation, before: dict, after: dict, step_actor: str = "") -> bo
     if rel.kind == "product":
         a, b, c = rel.fields
         return after.get(a, 0) * after.get(b, 0) == after.get(c, 0)
+    if rel.kind == "cross":
+        a, b, c, d = rel.fields
+        return after.get(a, 0) * after.get(b, 0) == after.get(c, 0) * after.get(d, 0)
     return True
 
 

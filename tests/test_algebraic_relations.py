@@ -106,3 +106,46 @@ def test_the_campaign_formulates_the_constant_product_class_end_to_end():
     guarded = run_campaign(POOL_GUARD, contract="GuardedPool", control=POOL_GUARD,
                            depth=4, budget=60_000, persist=False)
     assert guarded.algebraic["status"] == "HOLDS"
+
+
+CROSS = "tests/fixtures/algebraic_cross/VulnerableCross.sol"
+CROSS_GUARD = "tests/fixtures/algebraic_cross/GuardedCross.sol"
+
+
+def test_a_one_to_one_ratio_implied_by_a_sum_is_not_proposed():
+    """`total == pending` is `pending + settled == total` with settled zero, so
+    the ratio is not re-proposed; the linear alone is kept (the split fixture)."""
+    model = derive_model_target(VULN, contract="VulnerableSplit")
+    relations, _ = derive_algebraic_relations(model.target)
+    assert not any(r.kind == "ratio" for r in relations), [r.rel_id for r in relations]
+    assert any(r.kind == "linear" for r in relations)
+
+
+def test_the_cross_product_is_derived_from_the_targets_arithmetic():
+    """A cross-product `a*b == c*d` -- a higher-degree class -- is derived."""
+    model = derive_model_target(CROSS, contract="VulnerableCross")
+    relations, _ = derive_algebraic_relations(model.target)
+    assert any(r.kind == "cross" for r in relations), [r.rel_id for r in relations]
+
+
+def test_the_cross_product_breaks_on_the_vulnerable_and_holds_on_the_guarded():
+    mv = derive_model_target(CROSS, contract="VulnerableCross")
+    rels_v, _ = derive_algebraic_relations(mv.target)
+    rv = discover(mv.target, relations=rels_v, max_depth=4, max_states=40_000)
+    assert any(v.status == "CANDIDATE" and v.relation.kind == "cross"
+               for v in rv.verdicts), [(v.status, v.relation.kind) for v in rv.verdicts]
+
+    mg = derive_model_target(CROSS_GUARD, contract="GuardedCross")
+    rels_g, _ = derive_algebraic_relations(mg.target)
+    rg = discover(mg.target, relations=rels_g, max_depth=4, max_states=40_000)
+    assert all(v.status != "CANDIDATE" for v in rg.verdicts), \
+        [v.status for v in rg.verdicts]
+
+
+def test_the_campaign_formulates_the_cross_product_class_end_to_end():
+    result = run_campaign(CROSS, contract="VulnerableCross", control=CROSS_GUARD,
+                          depth=4, budget=60_000, persist=False)
+    assert result.algebraic["status"] == "BROKEN"
+    found = [h for h in result.hypotheses if h.engine == "relations.algebraic"]
+    assert any("cross" in h.component for h in found), [h.component for h in found]
+    assert all(h.control == "CONFIRMED_BY_CONTROL" for h in found)
