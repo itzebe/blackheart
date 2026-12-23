@@ -185,3 +185,41 @@ def test_the_campaign_formulates_the_triple_product_class_end_to_end():
     found = [h for h in result.hypotheses if h.engine == "relations.algebraic"]
     assert any("triple" in h.component for h in found), [h.component for h in found]
     assert all(h.control == "CONFIRMED_BY_CONTROL" for h in found)
+
+
+WEIGHTED = "tests/fixtures/algebraic_weighted/VulnerableWeighted.sol"
+WEIGHTED_GUARD = "tests/fixtures/algebraic_weighted/GuardedWeighted.sol"
+
+
+def test_the_weighted_power_is_derived_and_supersedes_the_product():
+    """A Balancer `x*x*y == k` is derived as exactly one power (not its mirror), and
+    the coincidental `x*y == k` product it would otherwise propose is superseded."""
+    model = derive_model_target(WEIGHTED, contract="VulnerableWeighted")
+    relations, _ = derive_algebraic_relations(model.target)
+    powers = [r for r in relations if r.kind == "power"]
+    assert len(powers) == 1, [r.rel_id for r in relations]
+    assert not any(r.kind in ("product", "cross") for r in relations), \
+        [r.rel_id for r in relations]
+
+
+def test_the_weighted_power_breaks_on_the_vulnerable_and_holds_on_the_guarded():
+    mv = derive_model_target(WEIGHTED, contract="VulnerableWeighted")
+    rels_v, _ = derive_algebraic_relations(mv.target)
+    rv = discover(mv.target, relations=rels_v, max_depth=4, max_states=40_000)
+    assert any(v.status == "CANDIDATE" and v.relation.kind == "power"
+               for v in rv.verdicts), [(v.status, v.relation.kind) for v in rv.verdicts]
+
+    mg = derive_model_target(WEIGHTED_GUARD, contract="GuardedWeighted")
+    rels_g, _ = derive_algebraic_relations(mg.target)
+    rg = discover(mg.target, relations=rels_g, max_depth=4, max_states=40_000)
+    assert all(v.status != "CANDIDATE" for v in rg.verdicts), \
+        [v.status for v in rg.verdicts]
+
+
+def test_the_campaign_formulates_the_weighted_power_class_end_to_end():
+    result = run_campaign(WEIGHTED, contract="VulnerableWeighted",
+                          control=WEIGHTED_GUARD, depth=4, budget=60_000, persist=False)
+    assert result.algebraic["status"] == "BROKEN"
+    found = [h for h in result.hypotheses if h.engine == "relations.algebraic"]
+    assert any("power" in h.component for h in found), [h.component for h in found]
+    assert all(h.control == "CONFIRMED_BY_CONTROL" for h in found)

@@ -57,29 +57,32 @@ blackheart research campaign --source PATH [--contract NAME] [--control TWIN]
 
 **Deriving new bug classes from the target's own arithmetic.** The fixed relation
 families are a catalogue; `relations.algebra` (`derive_algebraic_relations`) searches the
-observed states for the target's **own** maths -- **five** families, all from the model's
+observed states for the target's **own** maths -- **six** families, all from the model's
 numeric state (so universal across languages), each falsified by the bounded search:
 
 * **linear** -- the most-held sum `a + b == c` per unordered triple (accounting);
 * **ratio** -- a fixed ratio `n == d * k` over the non-zero states (a rate);
 * **product** -- the constant product `a * b == c` (an AMM's `x*y == k`);
 * **cross** -- the cross-product `a * b == c * d` (a V2-style `x*y == k*u`);
-* **triple** -- the triple product `a * b * c == d` (a three-token pool's `x*y*z == k`).
+* **triple** -- the triple product `a * b * c == d` (a three-token pool);
+* **power** -- the weighted power `a**p * b**q == c` for small integer exponents (a
+  Balancer 80/20 pool is `x**4 * y == k`), which no lower-degree family expresses.
 
-The affine families use the full probe (a real sum holds on most transitions). The
-product families are derived **strictly on the one-hop neighbourhood plus a diverse
-state** (every operation at its domain maximum): a real relation survives the large
-distinct values, a coincidence on the small `[0,1,2]` grid does not, and the search is
-left to find the deeper break. A **triple supersedes** a product/cross over a subset of
-its fields, so a three-token pool derives `x*y*z == k` and not the coincidental
-`x*y == k*z`. The campaign reports a broken relation as a `state` hypothesis whose engine
-is `relations.algebraic`, control-corroborated, novelty-screened and persisted. Measured
--- each breaks on the vulnerable and holds on the guarded twin:
-`tests/fixtures/algebraic_linear` (`pending + settled == total`),
-`tests/fixtures/algebraic_product` (`reserveA * reserveB == k`),
-`tests/fixtures/algebraic_cross` (`a * b == c * d`),
-`tests/fixtures/algebraic_triple` (`x * y * z == k`). A relation is a lead about the
-model, never a finding.
+The affine families use the full probe. The product families are derived **strictly on
+the one-hop neighbourhood plus diverse states** (each operation with all parameters at
+their domain maximum, and each parameter alone at its maximum with the rest at 1): a real
+relation survives the large distinct values (and the one-hot states separate `x**2*y` from
+its mirror `x*y**2`), a coincidence on the small `[0,1,2]` grid breaks, and the search is
+left to find the deeper break. A **higher-degree relation supersedes a lower one over a
+subset of its fields**, so a three-token pool derives `x*y*z == k` and a weighted pool
+`x**2*y == k`, not the coincidental `x*y == k*z` / `x*y == k`. The campaign reports a
+broken relation as a `state` hypothesis whose engine is `relations.algebraic`,
+control-corroborated, novelty-screened and persisted. Measured -- each breaks on the
+vulnerable and holds on the guarded twin: `tests/fixtures/algebraic_linear`
+(`pending + settled == total`), `algebraic_product` (`reserveA * reserveB == k`),
+`algebraic_cross` (`a * b == c * d`), `algebraic_triple` (`x * y * z == k`),
+`algebraic_weighted` (`x * x * y == k`). A relation is a lead about the model, never a
+finding.
 
 ## Auto-activation
 
