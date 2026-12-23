@@ -243,7 +243,7 @@ def run_campaign(
     to classify novelty. ``verify`` is an optional caller-supplied verifier for a
     finding the control cannot reach.
     """
-    from ..formulate import FALSIFIED, formulate, HELD, UNTESTABLE  # noqa: PLC0415
+    from ..formulate import FALSIFIED, formulate  # noqa: PLC0415
     from ..pursuit import residual_for_status  # noqa: PLC0415
 
     corpus = list(known_corpus or ())

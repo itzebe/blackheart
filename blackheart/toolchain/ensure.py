@@ -35,7 +35,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from .provision import PROVISION_SPECS, plan_provision
 
@@ -202,8 +202,9 @@ def _pinned(tool: str) -> str:
         from ..tools import LANGUAGE_TOOLCHAIN, RUST_TOOLCHAIN
 
         for spec in (*LANGUAGE_TOOLCHAIN, *RUST_TOOLCHAIN):
-            if spec.name == tool and getattr(spec, "pinned", ""):
-                return str(spec.pinned)
+            entry: Any = spec
+            if entry.name == tool and getattr(entry, "pinned", ""):
+                return str(entry.pinned)
     except Exception:  # noqa: BLE001 -- the registry is optional here
         pass
     return ""
@@ -500,7 +501,7 @@ def ensure_stack(source: str | os.PathLike, **kwargs) -> dict:
     tool is ensured. A tool with no recipe stays in ``unavailable`` with its
     reason, and the caller reports it as a named gap rather than a clean run.
     """
-    plan = plan_provision(source)
+    plan = plan_provision(str(source))
     wanted = [step.tool for step in plan.missing if step.tool and step.installed is False]
     report = ensure_tools(wanted, **kwargs)
     report.update(source=str(source), languages=list(plan.languages),
