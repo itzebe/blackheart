@@ -25,18 +25,27 @@ blackheart research campaign --source PATH [--contract NAME] [--control TWIN]
    language). A tree with no executable model is `BLIND` (exit 2), never "clean".
 2. **Original hypotheses** -- `formulate` derives eight levers (money, authority,
    delegation, state, ordering, information, availability, input) from the
-   target's *own* structure, never from a historical signature.
+   target's *own* structure, never from a historical signature. The `state` and
+   `availability` levers come from `relations.investigate`, which derives the
+   target's own state algebra (conservation, supply, ordering, monotone,
+   invariance, nonneg, liveness) and falsifies each -- so a class nobody wrote
+   down is still in the space.
 3. **Real experiments** -- each hypothesis is falsified by a bounded search over
    the executable model; a witness is a reproduced attack (`sequence` + priced
    `impact`), not a claim.
-4. **Adversarial self-challenge** -- an optional guarded twin (`--control`) is
+4. **Manipulation ideation** -- the contract surface is matched against the
+   41-primitive manipulation catalog (`manipulation.match_contract`) and its
+   primed chains are composed (`build_plan`); the leads are reported on the
+   result. Ideation is surface-based (Solidity/Vyper), so a tree with no such
+   surface is `UNSUPPORTED` -- named, never silently skipped.
+5. **Adversarial self-challenge** -- an optional guarded twin (`--control`) is
    modelled the same way. A finding the twin does **not** reproduce is
    `CONFIRMED_BY_CONTROL`; one it **also** reproduces is `CONTROL_ALSO_VULNERABLE`
    and is **rejected**, not reported.
-5. **Five-class novelty** -- each reproduced finding is `KNOWN` / `VARIANT` /
+6. **Five-class novelty** -- each reproduced finding is `KNOWN` / `VARIANT` /
    `NOVEL_HYPOTHESIS` / `NOVEL_VERIFIED` / `UNRESOLVED` against `--known-issue`
    texts. Novelty is never claimed without a comparison: no corpus -> `UNRESOLVED`.
-6. **Persistence** -- every outcome is written to the research memory
+7. **Persistence** -- every outcome is written to the research memory
    (`ResearchMemory`), so a later run sees the disproven hypotheses and
    `should_skip` refuses to repeat an exhausted idea unless the new run
    *reproduces* it (new evidence).
@@ -65,5 +74,7 @@ engine selects the levers itself -- that is the "automatic activation".
 one-token screen rule, the skip-disproven rule, and the full end-to-end campaign
 on `tests/fixtures/share_issuance` (modelling, automatic activation, original
 hypotheses across levers, a reproduced witness, control corroboration, novelty,
-persistence), the control rejection, the BLIND target and operation with no
-provider or external tool.
+persistence), the control rejection, the BLIND target, operation with no provider
+or external tool, **manipulation ideation** on a Solidity tree, and **universality**
+-- the same campaign modelling a TypeScript tree and reporting the surface-only
+ideation phase `UNSUPPORTED` rather than clean.
