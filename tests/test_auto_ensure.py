@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+import blackheart.toolchain.ensure as _ensure
 from blackheart.toolchain.ensure import (
     auto_install_enabled,
     ensure_stack,
@@ -239,3 +240,58 @@ def test_an_external_engine_reports_the_install_failure_not_a_bare_missing(tmp_p
     # No compatibility record is a BLOCKED run before any tool, which is right:
     # the gate comes first. The install path is exercised by the outcome above.
     assert outcome.status in ("BLOCKED", "NOT_INSTALLED")
+
+
+def test_a_pinned_cargo_release_retries_the_version_the_compiler_names():
+    """cargo's own message names the release this rustc supports; use it."""
+    calls = []
+
+    def runner(command):
+        calls.append(command)
+        if "--version" not in command:
+            return 101, ("error: cannot install package `cargo-audit 0.23.0`, it "
+                         "requires rustc 1.88 or newer\n`cargo-audit 0.22.1` supports "
+                         "rustc 1.85")
+        return 0, "installed"
+
+    seen = {"done": False}
+
+    def resolver(name):
+        if seen["done"]:
+            return "/x/cargo-audit"
+        seen["done"] = True
+        return None
+
+    report = _ensure.ensure_tool("cargo-audit", install=True, runner=runner,
+                                 resolver=resolver)
+    assert report["present"]
+    retried = calls[-1]
+    assert retried[retried.index("--version") + 1] == "0.22.1"
+    assert "--locked" in retried, "the older lockfile pins buildable dependencies"
+
+
+def test_a_cargo_failure_with_no_named_release_is_reported_not_guessed():
+    def runner(command):
+        return 101, "error: network unreachable"
+
+    report = _ensure.ensure_tool("cargo-audit", install=True, runner=runner,
+                                 resolver=lambda name: None)
+    assert not report["present"]
+    assert "network unreachable" in report["reason"]
+
+
+def test_the_cli_can_be_told_to_allow_a_remote_installer(monkeypatch):
+    """Consent is an explicit flag, not a hidden default."""
+    import os
+
+    from blackheart import cli
+
+    monkeypatch.delenv("BLACKHEART_ALLOW_REMOTE_INSTALLER", raising=False)
+    args = cli.build_parser().parse_args(
+        ["tools", "install", "ffuf", "--allow-remote-installer"])
+    monkeypatch.setattr(_ensure, "ensure_tool",
+                        lambda name, install=None: {
+                            "present": True, "command": "", "reason": "",
+                            "binary": "/x/ffuf", "installed": False})
+    assert cli.cmd_tools_install(args) == 0
+    assert os.environ.get("BLACKHEART_ALLOW_REMOTE_INSTALLER") == "1"

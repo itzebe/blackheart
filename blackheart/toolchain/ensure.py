@@ -31,6 +31,7 @@ installed automatically and is still reported as needing that input.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -332,6 +333,13 @@ def _repo_installer(tool: str) -> tuple[Optional[list[str]], str]:
                   "BLACKHEART_ALLOW_REMOTE_INSTALLER=1 to allow install.sh")
 
 
+def _rustc_compatible_version(detail: str) -> str:
+    """The release cargo itself says this rustc supports, from its own message."""
+    match = re.search(r"`?([A-Za-z0-9_.-]+) ([0-9]+\.[0-9]+\.[0-9]+)`? "
+                      r"supports rustc ([0-9.]+)", detail)
+    return match.group(2) if match else ""
+
+
 def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str]]] = None,
              resolver: Optional[Callable[[str], Optional[str]]] = None) -> dict:
     """Run the recipe for ``tool`` and report whether the resolver now finds it."""
@@ -380,6 +388,22 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
 
     code, detail = run(command)
     attempts.append({"command": " ".join(command), "exit": code, "detail": detail})
+    if code != 0 and "cargo" in command:
+        # Cargo names the newest release its own compiler supports when the pin
+        # needs a newer rustc ("cargo-audit 0.22.1 supports rustc 1.85"). That is
+        # the installer's statement, not a guess: retry exactly that release.
+        compatible = _rustc_compatible_version(detail)
+        if compatible:
+            # Keep ``--locked``: the older release's own lockfile pins the
+            # dependency versions the older compiler can build.
+            retry = list(command)
+            if "--version" in retry:
+                retry[retry.index("--version") + 1] = compatible
+            else:
+                retry = [*retry, "--version", compatible]
+            code, detail = run(retry)
+            attempts.append({"command": " ".join(retry), "exit": code,
+                             "detail": detail})
     if code != 0 and "Unable to locate package" in detail and "apt-get" in command:
         # A fresh host has no package index, so the package looks absent rather
         # than the install failing. Refresh once and retry the same command.
