@@ -149,3 +149,39 @@ def test_the_campaign_formulates_the_cross_product_class_end_to_end():
     found = [h for h in result.hypotheses if h.engine == "relations.algebraic"]
     assert any("cross" in h.component for h in found), [h.component for h in found]
     assert all(h.control == "CONFIRMED_BY_CONTROL" for h in found)
+
+
+TRIPLE = "tests/fixtures/algebraic_triple/VulnerableTriple.sol"
+TRIPLE_GUARD = "tests/fixtures/algebraic_triple/GuardedTriple.sol"
+
+
+def test_the_triple_product_is_derived_and_supersedes_the_coincidental_cross():
+    """A degree-3 `x*y*z == k` is derived, and the coincidental `x*y == k*z` cross it
+    would otherwise propose is superseded (a three-token pool, not a two-token one)."""
+    model = derive_model_target(TRIPLE, contract="VulnerableTriple")
+    relations, _ = derive_algebraic_relations(model.target)
+    assert any(r.kind == "triple" for r in relations), [r.rel_id for r in relations]
+    assert not any(r.kind == "cross" for r in relations), [r.rel_id for r in relations]
+
+
+def test_the_triple_product_breaks_on_the_vulnerable_and_holds_on_the_guarded():
+    mv = derive_model_target(TRIPLE, contract="VulnerableTriple")
+    rels_v, _ = derive_algebraic_relations(mv.target)
+    rv = discover(mv.target, relations=rels_v, max_depth=4, max_states=40_000)
+    assert any(v.status == "CANDIDATE" and v.relation.kind == "triple"
+               for v in rv.verdicts), [(v.status, v.relation.kind) for v in rv.verdicts]
+
+    mg = derive_model_target(TRIPLE_GUARD, contract="GuardedTriple")
+    rels_g, _ = derive_algebraic_relations(mg.target)
+    rg = discover(mg.target, relations=rels_g, max_depth=4, max_states=40_000)
+    assert all(v.status != "CANDIDATE" for v in rg.verdicts), \
+        [v.status for v in rg.verdicts]
+
+
+def test_the_campaign_formulates_the_triple_product_class_end_to_end():
+    result = run_campaign(TRIPLE, contract="VulnerableTriple", control=TRIPLE_GUARD,
+                          depth=4, budget=60_000, persist=False)
+    assert result.algebraic["status"] == "BROKEN"
+    found = [h for h in result.hypotheses if h.engine == "relations.algebraic"]
+    assert any("triple" in h.component for h in found), [h.component for h in found]
+    assert all(h.control == "CONFIRMED_BY_CONTROL" for h in found)

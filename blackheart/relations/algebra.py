@@ -18,7 +18,7 @@ from __future__ import annotations
 import itertools
 from typing import Any
 
-from .discover import Relation, _probe
+from .discover import Relation, _probe, _probe_states, _flatten
 
 #: How many moving numeric fields a linear candidate may range over. A protocol's
 #: arithmetic is usually over a handful of aggregates; a wider surface is capped so
@@ -37,6 +37,29 @@ _PATTERNS: tuple[tuple[int, int, int], ...] = ((1, 1, -1),)
 
 def _linear_holds(coeffs: tuple[int, ...], fields: tuple[str, ...], state: dict) -> bool:
     return sum(c * int(state.get(f, 0)) for c, f in zip(coeffs, fields)) == 0
+
+
+def _diverse_states(target: Any) -> list[dict]:
+    """Each operation applied from reset with every parameter at its domain maximum.
+
+    A real relation survives the large distinct values; a coincidence on the small
+    [0,1,2] grid does not, so deriving strictly over these states separates them.
+    """
+    out: list[dict] = []
+    for op in target.ops():
+        names = list(op.param_domain)
+        actor = next(iter(op.actors), "")
+        if names:
+            params = {n: list(op.param_domain[n])[-1] for n in names}
+        else:
+            params = {}
+        state = target.reset()
+        try:
+            target.step(state, op.name, actor, dict(params))
+        except Exception:
+            continue
+        out.append(_flatten(state))
+    return out
 
 
 def derive_algebraic_relations(target: Any, *, cap: int = 24,
@@ -58,6 +81,11 @@ def derive_algebraic_relations(target: Any, *, cap: int = 24,
     """
     baseline, _moved, probes = _probe(target)
     states = [baseline] + [after for _before, after, _actor in probes]
+    # The one-hop neighbourhood plus a *diverse* state (every op at its domain's
+    # maximum): a real relation holds there, a coincidence on the small [0,1,2]
+    # values breaks there, and the search is left to find the deeper break.
+    strict_states = [_flatten(s) for s in _probe_states(target)]
+    strict_states.extend(_diverse_states(target))
     numeric = [n for n, v in baseline.items() if isinstance(v, int)]
     fields = numeric[:max_fields]
     total = max(1, len(states))
@@ -187,6 +215,49 @@ def derive_algebraic_relations(target: Any, *, cap: int = 24,
         seen.add(rel_id)
         relations.append(Relation(rel_id, "cross", (p1[0], p1[1], p2[0], p2[1]),
                                  f"`{p1[0]}` * `{p1[1]}` == `{p2[0]}` * `{p2[1]}`"))
+
+    # triple product (degree 3): a * b * c == d on the one-hop + diverse states -- a
+    # three-token pool's x*y*z == k, which no product/cross relation expresses.
+    triple_seen: set[tuple] = set()
+    for a, b, c, d in itertools.permutations(fields, 4):
+        tr = frozenset((a, b, c))
+        if len(tr) < 3 or d in tr:
+            continue
+        tested = 0
+        ok = True
+        for s in strict_states:
+            av, bv, cv = s.get(a, 0), s.get(b, 0), s.get(c, 0)
+            if not (av and bv and cv):
+                continue
+            tested += 1
+            if av * bv * cv != s.get(d, 0):
+                ok = False
+                break
+        if not ok or tested == 0:
+            continue
+        tf = tuple(sorted(tr))
+        tkey = (tf, d)
+        if tkey in triple_seen:
+            continue
+        triple_seen.add(tkey)
+        rel_id = f"triple:{tf[0]}*{tf[1]}*{tf[2]}=={d}"
+        if rel_id in seen:
+            continue
+        seen.add(rel_id)
+        relations.append(Relation(rel_id, "triple", (tf[0], tf[1], tf[2], d),
+                                 f"`{tf[0]}` * `{tf[1]}` * `{tf[2]}` == `{d}`"))
+
+    # A triple product supersedes a product/cross over a subset of its fields: a
+    # three-token pool derives x*y*z==k, not the coincidental x*y==k*z.
+    triples = [r for r in relations if r.kind == "triple"]
+    if triples:
+        kept = []
+        for r in relations:
+            if r.kind in ("product", "cross") and any(
+                    set(r.fields) <= set(t.fields) for t in triples):
+                continue
+            kept.append(r)
+        relations = kept
 
     note = ""
     if len(relations) > cap:
