@@ -114,6 +114,7 @@ class CampaignResult:
     residual: dict = field(default_factory=dict)
     next_actions: list = field(default_factory=list)
     blind_spots: list = field(default_factory=list)
+    manipulation: dict = field(default_factory=dict)
     note: str = ""
 
     @property
@@ -133,7 +134,8 @@ class CampaignResult:
             "control": self.control, "persisted": self.persisted,
             "memory_root": self.memory_root, "residual": dict(self.residual),
             "next_actions": list(self.next_actions),
-            "blind_spots": list(self.blind_spots), "note": self.note,
+            "blind_spots": list(self.blind_spots),
+            "manipulation": dict(self.manipulation), "note": self.note,
         }
 
 
@@ -266,6 +268,10 @@ def run_campaign(
         result.note = result.note or "no executable model: this target is blind, not clean"
         return _persist(result, research_root, engagement, persist, prior_memory)
 
+    # Manipulation ideation (lead layer). It is surface-based, so a tree with no
+    # Solidity/Vyper surface is reported UNSUPPORTED rather than silently skipped.
+    result.manipulation = _manipulation_phase(source, contract)
+
     control_report = None
     if control:
         control_report = formulate(source=control, contract=contract,
@@ -362,6 +368,39 @@ def should_skip(memory: Any, target: str, lever: str, verdict: str) -> bool:
         return False
 
 
+def _manipulation_phase(source: str, contract: str = "") -> dict:
+    """Match the surface against the manipulation catalog (a lead layer).
+
+    Manipulation ideation is surface-based (Solidity/Vyper), so a tree with no
+    such surface is ``UNSUPPORTED`` -- named, never silently skipped. A lead is a
+    hypothesis, never a finding: the plan carries its own ``honesty`` line.
+    """
+    try:
+        from ..manipulation import build_plan, compose_chains, match_contract  # noqa: PLC0415
+        from ..manipulation.model import contracts_from_source  # noqa: PLC0415
+
+        surfaces = list(contracts_from_source(source))
+        if contract:
+            named = [s for s in surfaces if getattr(s, "name", "") == contract]
+            surfaces = named or surfaces
+        if not surfaces:
+            return {"status": "UNSUPPORTED",
+                    "detail": ("manipulation ideation is surface-based "
+                               "(Solidity/Vyper); this tree has no such surface")}
+        everything = tuple(surfaces)
+        plans = []
+        for surface in surfaces:
+            report = match_contract(surface, surfaces=everything)
+            plans.append(build_plan(report, compose_chains(report)))
+        leads = sum(len(getattr(plan, "leads", ())) for plan in plans)
+        chains = sum(len(getattr(plan, "chains", ())) for plan in plans)
+        return {"status": "LEADS" if leads else "NO_LEADS",
+                "leads": leads, "chains": chains,
+                "targets": [plan.to_dict() for plan in plans]}
+    except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the campaign
+        return {"status": "ERROR", "detail": f"{type(exc).__name__}: {exc}"}
+
+
 def _persist(result: CampaignResult, root: str, engagement: str, persist: bool,
              prior_memory: Any) -> CampaignResult:
     """Write one ResearchRecord per hypothesis; never raise on a memory error."""
@@ -428,6 +467,11 @@ def render(result: CampaignResult) -> str:
     if result.novelty:
         lines.append("  novelty: " + ", ".join(
             f"{k}={v}" for k, v in sorted(result.novelty.items())))
+    if result.manipulation:
+        m = result.manipulation
+        extra = f" -- {m['detail']}" if m.get("detail") else ""
+        lines.append(f"  manipulation: {m.get('status', '')}"
+                     f" ({m.get('leads', 0)} lead(s), {m.get('chains', 0)} chain(s)){extra}")
     if result.persisted:
         lines.append(f"  persisted {result.persisted} record(s) to {result.memory_root}")
     if result.next_actions:

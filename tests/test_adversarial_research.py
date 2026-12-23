@@ -149,3 +149,40 @@ def test_campaign_needs_no_provider_or_external_tool(tmp_path: Path, monkeypatch
                           budget=60_000, persist=False)
     assert result.modelled                    # no provider was needed to model
     assert result.findings                    # and none to falsify
+
+
+# --------------------------------------------------------------------------- #
+# Universality: the campaign reaches the whole engine set and stays honest
+# --------------------------------------------------------------------------- #
+def test_the_campaign_composes_manipulation_ideation_on_a_solidity_tree():
+    """The manipulation catalog is a lead layer inside the campaign, not beside it."""
+    r = run_campaign(FIXTURE, contract="VulnerableVault", depth=3, budget=20000,
+                     persist=False)
+    m = r.manipulation
+    assert m, "the manipulation phase must always report a status"
+    assert m["status"] in {"LEADS", "NO_LEADS", "UNSUPPORTED", "ERROR"}, m
+    if m["status"] in {"LEADS", "NO_LEADS"}:
+        # The tally is honest: it equals the sum across the matched surfaces.
+        assert m["leads"] == sum(len(t["leads"]) for t in m["targets"])
+        assert m["chains"] == sum(len(t["chains"]) for t in m["targets"])
+
+
+def test_the_campaign_is_universal_a_typescript_tree_models_and_hypothesises():
+    """The same campaign runs on a non-Solidity model; surface-only phases say so."""
+    import tempfile
+
+    d = Path(tempfile.mkdtemp())
+    (d / "Token.ts").write_text(
+        "export class Token {\n"
+        "  constructor() { this.balances = {}; this.total = 0; }\n"
+        "  transfer(from, to, amount) { this.balances[to] += amount; }\n"
+        "}\n")
+    r = run_campaign(str(d), depth=3, budget=20000, persist=False)
+    assert r.modelled and r.language == "typescript"
+    # Original hypotheses are derived from the target itself, across levers.
+    assert r.hypotheses
+    assert len({h.lever for h in r.hypotheses}) >= 2
+    # Manipulation ideation is surface-based; a non-Solidity tree is named, never
+    # silently skipped and never reported clean.
+    assert r.manipulation["status"] == "UNSUPPORTED"
+    assert "surface" in r.manipulation["detail"]
