@@ -121,3 +121,43 @@ def test_the_vyper_model_reads_production_modules_only(tmp_path: Path) -> None:
     assert derived.language == "vyper"
     assert derived.target.model_coverage["contracts"] == ["Pool"]
     assert sorted(op.name for op in derived.target.ops()) == ["Pool.exchange"]
+
+
+def test_an_echidna_harness_copy_does_not_shadow_the_production_contract(tmp_path: Path) -> None:
+    """A fuzzing harness disables guards so the fuzzer can reach the body.
+
+    Frax's ``src/echidna/FraxswapPairV2.sol`` declares ``contract FraxswapPair``
+    with ``setFee(...) external /*onlyOwnerOrFactory*/`` -- the guard commented
+    out. Reading it as production reported a guarded setter as unguarded (a false
+    positive). The harness dir is excluded, so the production contract is the one
+    the model reads, with its guard intact.
+    """
+    from blackheart.control import load_source_tree
+    from blackheart.ingest.model_gap import _scan_registry
+
+    _write(tmp_path, "src/Pair.sol", """
+pragma solidity ^0.8.19;
+contract Pair {
+    address public factory;
+    uint256 public fee;
+    constructor() { factory = msg.sender; }
+    modifier onlyFactory() { require(msg.sender == factory, "no"); _; }
+    function setFee(uint256 f) external onlyFactory { fee = f; }
+}
+""")
+    _write(tmp_path, "echidna/Pair.sol", """
+pragma solidity ^0.8.19;
+contract Pair {
+    address public factory;
+    uint256 public fee;
+    function setFee(uint256 f) external /*onlyFactory*/ { fee = f; }
+}
+""")
+    assert source_tree.is_production_path("echidna/Pair.sol") is False
+    assert source_tree.is_production_path("src/Pair.sol") is True
+    files = load_source_tree(str(tmp_path), suffixes=(".sol",))
+    contracts = [c for c in _scan_registry(files).values() if c.name == "Pair"]
+    assert len(contracts) == 1
+    assert contracts[0].path == "src/Pair.sol"
+    set_fee = next(f for f in contracts[0].functions if f.name == "setFee")
+    assert "onlyFactory" in set_fee.modifiers
