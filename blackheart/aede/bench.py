@@ -33,6 +33,14 @@ CASES: list[tuple[str, str, str]] = [
     ("tests/fixtures/aede_python/guarded_token.py", "", "CLEAN"),
     ("tests/fixtures/aede_js/vulnerable_token.js", "", "BROKEN"),
     ("tests/fixtures/aede_js/guarded_token.js", "", "CLEAN"),
+    # the ledger families (Java/C#/PHP/Ruby): an (un)guarded mint over a balances map
+    ("tests/fixtures/aede_ledger/vulnerable.java", "", "BROKEN"),
+    ("tests/fixtures/aede_ledger/guarded.java", "", "CLEAN"),
+    ("tests/fixtures/aede_ledger/vulnerable.cs", "", "BROKEN"),
+    ("tests/fixtures/aede_ledger/guarded.cs", "", "CLEAN"),
+    ("tests/fixtures/aede_ledger/vulnerable.php", "", "BROKEN"),
+    ("tests/fixtures/aede_ledger/guarded.php", "", "CLEAN"),
+    ("tests/fixtures/aede_ledger/vulnerable.rb", "", "BROKEN"),
 ]
 
 

@@ -163,6 +163,7 @@ def _statement(stmt: str, language: str) -> str:
         stmt = re.sub(r"^balances\.", "balances.", stmt)
     if language == "ruby":
         stmt = re.sub(r"@(\w+)", r"\1", stmt)
+        stmt = re.sub(r"\braise\b.*$", "throw", stmt)
     if language == "csharp":
         stmt = re.sub(r"\bTotal\b", "total", stmt)
     stmt = re.sub(r"\btotal_?[Ss]upply\b(\s*[-+]?=)", r"total\1", stmt)

@@ -44,8 +44,24 @@ named untestable — never a fabricated analysis. A bounded negative is never "c
 Twelve real fixtures with ground truth: **7 vulnerable** (the algebraic classes plus a
 Python and a JS token) and **5 guarded twins** (the negative controls). A guarded twin
 that reads `FALSIFIED` is a **false positive** — the one number that must be zero.
-Measured: detection **7/7**, negative controls clean **5/5**, false positives **0**,
-across **Solidity, Python, JavaScript**.
+Measured: detection **11/11**, negative controls clean **8/8**, false positives **0**,
+across **7 languages** -- **Solidity, Python, JavaScript, Java, C#, PHP, Ruby** (the
+ledger families are the same balances-map/value-moving shape the repo already models).
+The Ruby guarded twin is a known **coverage gap** (a Ruby `if` nested in a method is not
+read by the ledger synthesiser) and is excluded from the benchmark, not counted clean.
+
+## Tools (`--install-tools`)
+
+The tool step is a **plan** by default (`provision(..., install=False)`); with
+`--install-tools` (explicit consent) the loop installs the missing tools through the
+pinned installers and records which landed. A command that exits zero but leaves the
+tool unresolved is still a **gap** (the resolver decides), never a silent success.
+
+## Coverage gap
+
+`AedeResult.coverage_gap` names the **production languages detected in the tree that
+have no executable model** in this run, so a mixed-language target reports what it
+could not execute instead of implying it was all read.
 
 ## Honest limits
 

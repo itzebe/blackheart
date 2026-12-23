@@ -13410,7 +13410,8 @@ def cmd_aede(args: argparse.Namespace) -> int:
     from .aede import FALSIFIED, run_aede
 
     result = run_aede(args.source, contract=args.contract or "", depth=args.depth,
-                      budget=args.budget, refine=not args.no_refine)
+                      budget=args.budget, refine=not args.no_refine,
+                      install_tools=getattr(args, "install_tools", False))
     print(json.dumps(result.to_dict(), indent=2, sort_keys=True, default=str)
           if args.json else result.render())
     if result.verdict == FALSIFIED:
@@ -15997,6 +15998,9 @@ def build_parser() -> argparse.ArgumentParser:
     aede.add_argument("--source", default="", help="a source tree or file")
     aede.add_argument("--bench", action="store_true",
                       help="run the cross-language benchmark with negative controls")
+    aede.add_argument("--install-tools", action="store_true",
+                      help="install the stack's missing tools through the pinned "
+                           "installers (explicit consent; off by default)")
     aede.add_argument("--contract", default="", help="a contract to root the model on")
     aede.add_argument("--depth", type=int, default=3)
     aede.add_argument("--budget", type=int, default=200000)
