@@ -28,7 +28,26 @@ def json_default(value: Any) -> Any:
     return str(value)
 
 
+def _json_key(key: Any) -> Any:
+    """A model stores symbolic addresses as byte-string dict keys; JSON keys must be
+    str/int/float/bool/None, so a byte key renders as 0x-hex."""
+    if isinstance(key, (bytes, bytearray)):
+        return "0x" + bytes(key).hex()
+    if isinstance(key, (str, int, float, bool)) or key is None:
+        return key
+    return str(key)
+
+
+def _json_keys_ready(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {_json_key(k): _json_keys_ready(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_keys_ready(v) for v in value]
+    return value
+
+
 def dumps(value: Any, **kwargs: Any) -> str:
-    """``json.dumps`` that can render a model value (see :func:`json_default`)."""
+    """``json.dumps`` that can render a model value (see :func:`json_default`), including
+    a byte-string dict key, which ``default`` cannot reach."""
     kwargs.setdefault("default", json_default)
-    return json.dumps(value, **kwargs)
+    return json.dumps(_json_keys_ready(value), **kwargs)

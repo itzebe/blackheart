@@ -10948,6 +10948,53 @@ def _role_members(state: dict, name: str) -> set[tuple]:
     return members
 
 
+def _contains_sender(node) -> bool:
+    """Whether an expression AST reads ``msg.sender`` (it parses as ``("sender",)``)."""
+    if not isinstance(node, tuple) or not node:
+        return False
+    if node[0] == "sender":
+        return True
+    return any(_contains_sender(part) for part in node[1:] if isinstance(part, tuple))
+
+
+def _index_is_caller_scoped(model: "OpModel", index) -> bool:
+    """The table's first key read off the caller: ``msg.sender`` directly, or a local
+    bound to it (``bytes32 key = _activeKey(msg.sender); table[key][x] = ...``)."""
+    if _contains_sender(index):
+        return True
+    if isinstance(index, tuple) and index[:1] == ("id",):
+        name = index[1]
+        for step in model.ordered:
+            if (isinstance(step, _Call) and getattr(step, "assign_to", "") == name
+                    and any(_contains_sender(arg) for arg in step.args)):
+                return True
+    return False
+
+
+def _table_is_self_scoped(models: tuple["OpModel", ...], table: str) -> bool:
+    """Whether every writer keys the table's first index off the caller.
+
+    ``_isModule[_activeKey(msg.sender)][module] = enabled`` is a per-caller
+    config: the caller can only grow *its own* set (a vault enabling a module on
+    its own account), so a membership change there is not an unprivileged
+    escalation. ``hasRole[ROLE][account] = true`` keys on a role constant, so a
+    caller grows a *shared* set -- that stays a role-authorization invariant.
+    Only a table **every** writer keys off the caller is exempt; one writer that
+    can key on a non-caller value keeps the invariant.
+    """
+    def two_level(model: "OpModel"):
+        return [e for e in model.effects
+                if e.kind == "assign" and not e.local and e.target == table
+                and e.index is not None and e.index2 is not None]
+    writers = [m for m in models if two_level(m)]
+    if not writers:
+        return False
+    for model in writers:
+        if not all(_index_is_caller_scoped(model, e.index) for e in two_level(model)):
+            return False
+    return True
+
+
 def _role_authorization_spec(models: tuple["OpModel", ...],
                              state_types: tuple[tuple[str, str], ...],
                              seeded_state: dict
@@ -11031,7 +11078,12 @@ def _role_authorization_spec(models: tuple["OpModel", ...],
     written = {effect.target for model in models for effect in model.effects
                if effect.kind == "assign" and not effect.local
                and effect.index is not None and effect.index2 is not None}
-    candidates = sorted(role_tables & guarded & written)
+    # A per-caller table (every writer keys it off ``msg.sender``) is a vault's
+    # own config, not a shared authority: exempt it. A mixed table (one writer
+    # global) keeps the invariant, so a real unguarded ``grantRole`` still fires.
+    candidates = sorted(
+        table for table in (role_tables & guarded & written)
+        if not _table_is_self_scoped(models, table))
     if not candidates:
         return None, ""
     name = candidates[0]
