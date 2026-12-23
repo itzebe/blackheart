@@ -115,6 +115,7 @@ class CampaignResult:
     next_actions: list = field(default_factory=list)
     blind_spots: list = field(default_factory=list)
     manipulation: dict = field(default_factory=dict)
+    algebraic: dict = field(default_factory=dict)
     note: str = ""
 
     @property
@@ -135,7 +136,8 @@ class CampaignResult:
             "memory_root": self.memory_root, "residual": dict(self.residual),
             "next_actions": list(self.next_actions),
             "blind_spots": list(self.blind_spots),
-            "manipulation": dict(self.manipulation), "note": self.note,
+            "manipulation": dict(self.manipulation),
+            "algebraic": dict(self.algebraic), "note": self.note,
         }
 
 
@@ -288,11 +290,12 @@ def run_campaign(
     # Manipulation ideation (lead layer). It is surface-based, so a tree with no
     # Solidity/Vyper surface is reported UNSUPPORTED rather than silently skipped.
     result.manipulation = _manipulation_phase(source, contract, report.target)
-
     control_report = None
     if control:
         control_report = formulate(source=control, contract=contract,
                                    depth=depth, budget=budget)
+    result.algebraic = _algebraic_phase(report.target)
+    control_algebraic = _algebraic_phase(control_report.target) if control_report else None
 
     tally: dict[str, int] = {}
     for hyp in report.hypotheses:
@@ -336,6 +339,25 @@ def run_campaign(
         if novelty:
             tally[novelty.value] = tally.get(novelty.value, 0) + 1
 
+    for outcome in _algebraic_outcomes(result.algebraic, control_algebraic):
+        known, related, matched = screen_known(
+            f"{outcome.claim} {outcome.component}", corpus, lever=outcome.lever)
+        novelty = classify_novelty(
+            reproduced=outcome.found,
+            verified=outcome.control == "CONFIRMED_BY_CONTROL",
+            corpus_available=bool(corpus), known_match=known, related_match=related)
+        outcome.novelty = novelty.value if novelty else None
+        if matched and novelty:
+            outcome.blind_spot += f" | matched known issue {matched}"
+        outcome.research_status = _research_status(outcome.verdict, outcome.control)
+        result.hypotheses.append(outcome)
+        if novelty:
+            tally[novelty.value] = tally.get(novelty.value, 0) + 1
+
+    if result.findings:
+        # A broken linear relation is a reproduced finding: the campaign's
+        # verdict must say so, not inherit the formulate tier's 'leads only'.
+        result.status = "FALSIFIED"
     result.novelty = tally
     if not result.findings:
         result.note = result.note or (
@@ -440,6 +462,62 @@ def _manipulation_phase(source: str, contract: str = "", target: Any = None) -> 
             "detail": "no surface and no model invariant to ideate on"}
 
 
+def _algebraic_phase(target: Any) -> dict:
+    """Derive the target's own linear invariants and let the search break them.
+
+    A new bug class the fixed families do not name: an arithmetic relation the
+    code relies on (``total == pending + settled``) that a sequence violates.
+    Universal (reads the model's numeric state), so it works for every language.
+    """
+    if target is None:
+        return {"status": "BLIND", "classes": []}
+    try:
+        from ..relations.algebra import derive_algebraic_relations  # noqa: PLC0415
+        from ..relations.discover import discover  # noqa: PLC0415
+
+        relations, note = derive_algebraic_relations(target)
+        if not relations:
+            return {"status": "NO_RELATION", "classes": [], "generated": 0,
+                    "note": note or "no linear invariant holds on the observed states"}
+        report = discover(target, relations=relations, max_depth=3, max_states=20_000)
+        classes = []
+        for verdict in report.verdicts:
+            if verdict.status != "CANDIDATE":
+                continue
+            classes.append({"relation": verdict.relation.rel_id,
+                            "claim": verdict.relation.title,
+                            "sequence": [list(step) for step in verdict.sequence],
+                            "detail": verdict.detail})
+        return {"status": "BROKEN" if classes else "HOLDS",
+                "classes": classes, "generated": len(relations), "note": note}
+    except Exception as exc:  # noqa: BLE001 -- a lead phase must not sink the campaign
+        return {"status": "ERROR", "classes": [], "detail": f"{type(exc).__name__}: {exc}"}
+
+
+def _algebraic_outcomes(algebraic: dict, control: Optional[dict]) -> list[HypothesisOutcome]:
+    """Turn the broken linear relations into hypotheses, control-corroborated."""
+    from ..models import sha256_of  # noqa: PLC0415
+
+    control_ids = {cls["relation"] for cls in (control or {}).get("classes", [])}
+    outcomes: list[HypothesisOutcome] = []
+    for cls in algebraic.get("classes", []):
+        outcome = HypothesisOutcome(
+            hypothesis_id="hyp-alg-" + sha256_of(cls["relation"].encode())[:16],
+            lever="state", component=cls["relation"], claim=cls["claim"],
+            verdict="FALSIFIED", sequence=cls["sequence"],
+            impact="a linear accounting relation the target relies on is broken",
+            engine="relations.algebraic", evidence=[cls["relation"]],
+            blind_spot="a linear invariant over the model's own arithmetic")
+        if control is not None:
+            outcome.control = ("CONTROL_ALSO_VULNERABLE"
+                               if cls["relation"] in control_ids
+                               else "CONFIRMED_BY_CONTROL")
+        else:
+            outcome.control = "NO_CONTROL"
+        outcomes.append(outcome)
+    return outcomes
+
+
 def _persist(result: CampaignResult, root: str, engagement: str, persist: bool,
              prior_memory: Any) -> CampaignResult:
     """Write one ResearchRecord per hypothesis; never raise on a memory error."""
@@ -506,6 +584,11 @@ def render(result: CampaignResult) -> str:
     if result.novelty:
         lines.append("  novelty: " + ", ".join(
             f"{k}={v}" for k, v in sorted(result.novelty.items())))
+    if result.algebraic:
+        alg = result.algebraic
+        lines.append(f"  algebraic: {alg.get('status', '')}"
+                     f" ({len(alg.get('classes', []))} broken linear relation(s))"
+                     + (f" -- {alg['note']}" if alg.get("note") else ""))
     if result.manipulation:
         m = result.manipulation
         extra = f" -- {m['detail']}" if m.get("detail") else ""

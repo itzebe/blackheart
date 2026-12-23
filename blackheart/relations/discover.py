@@ -66,7 +66,7 @@ class Relation:
     sign: int = 1
     #: ``conservation`` only: the two groups of snapshot keys whose sums are
     #: compared, so the relation reads ``sum(parts[0]) + sum(parts[1])``.
-    parts: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
+    parts: tuple[Any, ...] = ()
     #: ``invariance`` only: the actor that must not be able to move ``fields``.
     actor: str = ""
 
@@ -230,6 +230,11 @@ def _holds(rel: Relation, before: dict, after: dict, step_actor: str = "") -> bo
         if rel.actor and step_actor != rel.actor:
             return True
         return after.get(rel.fields[0], 0) == before.get(rel.fields[0], 0)
+    if rel.kind == "linear":
+        # ``parts[0]`` is the coefficient tuple; ``fields`` the three leaves. The
+        # relation holds when the combination is zero on the *after* state.
+        coeffs = rel.parts[0] if rel.parts else ()
+        return sum(c * after.get(f, 0) for c, f in zip(coeffs, rel.fields)) == 0
     return True
 
 
