@@ -119,12 +119,20 @@ historical corpus, `repro/lang|cairo|move`, and the source pipeline, which
 installs what the *detected stack* needs before the run (`ensure_stack`, a
 `toolchain` stage) and names any tool it could not install in a clean verdict —
 with `--auto-install` / `--no-auto-install` on `pipeline` and `solve`, and
-`blackheart tools install [TOOL…]` for the registry. Measured on this host: six
+`blackheart tools install [TOOL…]` for the registry. A recipe that pins a
+release the host's toolchain cannot build is retried at the release **cargo's own
+message names** ("`cargo-audit 0.22.1` supports rustc 1.85"), keeping `--locked`
+so the older lockfile pins buildable dependencies; a failure that names no
+release is reported verbatim, never guessed at. Measured on this host: six
 missing scanners (`bandit`, `pip-audit`, `njsscan`, `retire`, `cppcheck`,
 `clang-tidy`) installed unattended, and `bandit` then produced its HIGH-severity
-`B602` lead through `run_external` in the same call. Installation is not
-execution: `pip-audit`-style tools that need project input are installed and
-still reported as needing it. Acceptance bar: `tests/test_auto_ensure.py`.
+`B602` lead through `run_external` in the same call; `tools install
+--allow-remote-installer` (consent) then brought the live-protocol layer
+(`ffuf`, `nuclei`, `katana`, `subfinder`, …), and `tools verify` went from 18
+functional / 19 missing to **36 functional / 1 missing** — `cargo-fuzz`, which
+needs nightly. Installation is not execution: `pip-audit`-style tools that need
+project input are installed and still reported as needing it. Acceptance bar:
+`tests/test_auto_ensure.py`.
 
 **The gate is enforced at the engine boundary, not only at the CLI**
 (`blackheart/toolchain/enforce.py`). `run_sequence` in both executors, the statespace
