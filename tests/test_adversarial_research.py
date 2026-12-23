@@ -1,0 +1,151 @@
+"""End-to-end proof of the auto-activated adversarial research campaign.
+
+This is the mission's acceptance bar. It demonstrates, on real fixtures and with
+real execution (not mocks):
+
+  * modelling a codebase, then *automatic* activation (the campaign derives the
+    levers from the target itself -- no class selection);
+  * ORIGINAL hypotheses from the target's own structure, with no historical
+    signature;
+  * real controlled experiments (a bounded search that reproduces a witness);
+  * a deliberately vulnerable fixture is detected and reproduced;
+  * a hypothesis the guarded twin *also* breaks is rejected, not reported;
+  * the five-class novelty verdict;
+  * persistence, and a follow-up run that skips an exhausted (disproven) idea;
+  * graceful operation with no optional tools or model providers, and a BLIND
+    target reported as blind rather than clean.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from blackheart.models import InvestigationStatus, ResearchRecord
+from blackheart.research import ResearchMemory
+from blackheart.research.campaign import (
+    CampaignResult,
+    NoveltyClass,
+    classify_novelty,
+    run_campaign,
+    screen_known,
+    should_skip,
+)
+
+FIXTURE = "tests/fixtures/share_issuance/VulnerableVault.sol"
+CONTROL = "tests/fixtures/share_issuance/GuardedVault.sol"
+
+
+# --------------------------------------------------------------------------- #
+# The five-class novelty verdict (deterministic, no model)
+# --------------------------------------------------------------------------- #
+def test_classify_novelty_maps_the_five_classes():
+    kw = dict(reproduced=True, corpus_available=True,
+              known_match=False, related_match=False)
+    assert classify_novelty(verified=True, **kw) is NoveltyClass.NOVEL_VERIFIED
+    assert classify_novelty(verified=False, **kw) is NoveltyClass.NOVEL_HYPOTHESIS
+    assert classify_novelty(reproduced=True, corpus_available=True,
+                            known_match=True, related_match=False,
+                            verified=True) is NoveltyClass.KNOWN
+    assert classify_novelty(reproduced=True, corpus_available=True,
+                            known_match=False, related_match=True,
+                            verified=True) is NoveltyClass.VARIANT
+    # No corpus -> novelty can never be claimed, whatever the verification.
+    assert classify_novelty(reproduced=True, corpus_available=False,
+                            known_match=False, related_match=False,
+                            verified=True) is NoveltyClass.UNRESOLVED
+    # Not a finding -> no novelty class at all.
+    assert classify_novelty(reproduced=False, corpus_available=True,
+                            known_match=False, related_match=False,
+                            verified=False) is None
+
+
+def test_screen_known_never_matches_a_one_token_entry():
+    """A single shared word excludes nothing -- the repo's own honesty rule."""
+    assert screen_known("attacker drains the vault", ["vault"]) == (False, False, "")
+    known, related, eid = screen_known(
+        "attacker can take value it is not entitled to with no capital of its own",
+        [{"id": "KI-1", "text":
+          "attacker can take value it is not entitled to with no capital of its own"}])
+    assert known and eid == "KI-1"
+
+
+def test_should_skip_only_skips_a_disproven_hypothesis(tmp_path: Path):
+    mem = ResearchMemory(tmp_path / "mem")
+    mem.save(ResearchRecord(
+        record_id="rc-1", target="T", vulnerability_class="money",
+        hypothesis="the claim held", status=InvestigationStatus.DISPROVEN.value))
+    assert should_skip(mem, "T", "money", "HELD")
+    # A FALSIFIED verdict is new evidence: it is not skipped even if disproven before.
+    assert not should_skip(mem, "T", "money", "FALSIFIED")
+    assert not should_skip(mem, "T", "authority", "HELD")
+
+
+# --------------------------------------------------------------------------- #
+# The full campaign: model -> activate -> hypothesise -> experiment -> verify
+# --------------------------------------------------------------------------- #
+def test_campaign_models_activates_and_reproduces(tmp_path: Path):
+    """Points 1-5, 7, 9, 10, 11: one call models then researches, no class choice."""
+    result = run_campaign(
+        FIXTURE, contract="VulnerableVault", depth=4, budget=60_000,
+        control=CONTROL, known_corpus=["oracle manipulation", "rounding precision"],
+        research_root=str(tmp_path / "mem"))
+
+    # (2) modelling, (3) automatic activation: hypotheses derived from the target.
+    assert result.modelled
+    assert result.status == "FALSIFIED"
+    assert len(result.hypotheses) >= 2
+    # (4) original hypotheses across several levers -- no historical signature.
+    levers = {h.lever for h in result.hypotheses}
+    assert {"money", "state"} <= levers, levers
+    # (5, 7) a real reproduced witness with a sequence and a priced impact.
+    assert result.findings, "no finding was reproduced"
+    money = next(h for h in result.findings if h.lever == "money")
+    assert money.sequence, "the finding carries no reproduction sequence"
+    assert money.impact and money.value_moved > 0
+    # (adversarial control) the guarded twin does NOT break the same lever.
+    assert money.control == "CONFIRMED_BY_CONTROL"
+    assert money.novelty == NoveltyClass.NOVEL_VERIFIED.value
+    # (9) cross-component / cross-function: an information lever reasons across
+    # a scalar read where value is decided and written elsewhere.
+    assert any(h.lever == "information" for h in result.hypotheses)
+    # (10) persistence: every outcome is written to the research memory.
+    assert result.persisted >= 1
+    memory = ResearchMemory(tmp_path / "mem")
+    assert memory.all(), "nothing was persisted"
+    confirmed = memory.by_status(InvestigationStatus.CONFIRMED)
+    assert any(r.vulnerability_class == "money" for r in confirmed)
+
+
+def test_campaign_rejects_a_control_that_also_breaks(tmp_path: Path):
+    """Point 8: a finding the control also reproduces is rejected, not reported."""
+    result = run_campaign(
+        FIXTURE, contract="VulnerableVault", depth=4, budget=60_000,
+        control=FIXTURE,          # the vulnerable contract as its own "control"
+        known_corpus=["oracle manipulation"], persist=False)
+    rejected = [h for h in result.hypotheses
+                if h.verdict == "FALSIFIED" and h.control == "CONTROL_ALSO_VULNERABLE"]
+    assert rejected, "the self-control should have rejected the finding"
+    assert not result.findings               # nothing is reported as a finding
+    assert not result.novelty                # and no novelty is claimed
+
+
+def test_campaign_is_blind_on_a_prose_tree_not_clean(tmp_path: Path):
+    """Point 11: no executable model -> BLIND, never a clean result."""
+    (tmp_path / "prose.sol").write_text(
+        "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.19;\n"
+        "// a description of a protocol with no executable body\n")
+    result = run_campaign(str(tmp_path), persist=False)
+    assert not result.modelled
+    assert result.status == "BLIND"
+    assert not result.findings
+    assert "blind" in (result.note or "").lower() or result.blind_spots
+
+
+def test_campaign_needs_no_provider_or_external_tool(tmp_path: Path, monkeypatch):
+    """The modelling + falsification path is tool- and provider-free."""
+    for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    result = run_campaign(FIXTURE, contract="VulnerableVault", depth=4,
+                          budget=60_000, persist=False)
+    assert result.modelled                    # no provider was needed to model
+    assert result.findings                    # and none to falsify
