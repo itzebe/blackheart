@@ -1,0 +1,65 @@
+"""The algebraic synthesiser: a new bug class from the target's own arithmetic.
+
+The seven fixed relation families (conservation, supply, ordering, monotone,
+invariance, nonneg, liveness) are a catalogue. This derives a *linear* invariant
+the code relies on -- ``total == pending + settled`` -- a class no family names,
+then the bounded search breaks it on the vulnerable twin while the guarded twin
+holds. A relation is a lead about the model, never a finding.
+"""
+
+from __future__ import annotations
+
+from blackheart.ingest.source_model import derive_model_target
+from blackheart.relations.algebra import derive_algebraic_relations
+from blackheart.relations.discover import discover
+from blackheart.research.campaign import run_campaign
+
+VULN = "tests/fixtures/algebraic_linear/VulnerableSplit.sol"
+GUARD = "tests/fixtures/algebraic_linear/GuardedSplit.sol"
+
+
+def test_the_linear_invariant_is_derived_from_the_targets_own_arithmetic():
+    model = derive_model_target(VULN, contract="VulnerableSplit")
+    relations, _note = derive_algebraic_relations(model.target)
+    # The real sum is derived, and only the real sum: the ranking keeps one
+    # relation per triple, so zero-state coincidences do not flood the result.
+    assert any(r.rel_id == "linear:VulnerableSplit.pending"
+                         "+VulnerableSplit.settled==VulnerableSplit.total"
+               for r in relations), [r.rel_id for r in relations]
+    assert len(relations) == 1
+
+
+def test_the_linear_invariant_breaks_on_the_vulnerable_and_holds_on_the_guarded():
+    mv = derive_model_target(VULN, contract="VulnerableSplit")
+    rels_v, _ = derive_algebraic_relations(mv.target)
+    rv = discover(mv.target, relations=rels_v, max_depth=3, max_states=20_000)
+    assert any(v.status == "CANDIDATE" for v in rv.verdicts), \
+        [v.status for v in rv.verdicts]
+
+    mg = derive_model_target(GUARD, contract="GuardedSplit")
+    rels_g, _ = derive_algebraic_relations(mg.target)
+    rg = discover(mg.target, relations=rels_g, max_depth=3, max_states=20_000)
+    assert all(v.status != "CANDIDATE" for v in rg.verdicts), \
+        [v.status for v in rg.verdicts]
+
+
+def test_the_campaign_formulates_the_new_class_end_to_end():
+    result = run_campaign(VULN, contract="VulnerableSplit", control=GUARD,
+                          depth=3, budget=20_000, persist=False)
+    assert result.status == "FALSIFIED"
+    assert result.algebraic["status"] == "BROKEN"
+    found = [h for h in result.hypotheses if h.engine == "relations.algebraic"]
+    assert len(found) == 1
+    outcome = found[0]
+    assert outcome.verdict == "FALSIFIED"
+    assert outcome.control == "CONFIRMED_BY_CONTROL"
+    assert outcome.novelty == "unresolved"  # no corpus supplied -> never "novel"
+    ops = [op for op, _actor in outcome.sequence]
+    assert any("offer" in op for op in ops) and any("claim" in op for op in ops)
+
+
+def test_the_guarded_twin_is_not_a_finding():
+    result = run_campaign(GUARD, contract="GuardedSplit", control=GUARD,
+                          depth=3, budget=20_000, persist=False)
+    assert result.algebraic["status"] == "HOLDS"
+    assert result.findings == []
