@@ -3297,3 +3297,19 @@ def test_a_source_cast_is_modelled_as_a_truncation_not_an_identity() -> None:
     assert model.effects[0].value == ("id", "amount")
     assert report.unmodelled_statements == ()
     assert "record" in report.modelled_ops
+
+
+def test_a_postfix_increment_in_a_return_is_modelled() -> None:
+    """``return id++;`` returns the old ``id`` and increments it -- a write.
+
+    The return extractor read the raw ``id++`` as a value the parser cannot
+    evaluate, so every postfix-increment return was a gap (Frax's TWAMM
+    ``return longTermOrders.orderId++;``). The increment is a write the
+    statement walker applies; the returned value is the old ``id``.
+    """
+    target, _ = synthesize(_contract(
+        "pragma solidity 0.8.20; contract C { uint256 public id; "
+        "function bump() external returns (uint256) { return id++; } }"))
+    op = target._op_models["bump"]
+    assert op.modelled, op.unmodelled
+    assert any(e.kind == "add" and e.target == "id" for e in op.effects)
