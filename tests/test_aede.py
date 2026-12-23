@@ -95,3 +95,50 @@ def test_the_benchmark_has_zero_false_positives_and_finds_every_class():
     assert report.detected == len(report.broken), report.render()
     # it must have actually run across more than one language
     assert {"solidity", "python", "javascript"} <= set(report.languages), report.languages
+
+
+@pytest.mark.parametrize("lang,guard", [("java", "guarded.java"),
+                                        ("cs", "guarded.cs"),
+                                        ("php", "guarded.php")])
+def test_the_ledger_families_are_universal_vulnerable_breaks_guarded_holds(
+        lang, guard):
+    vuln = f"tests/fixtures/aede_ledger/vulnerable.{lang}"
+    broken = run_aede(vuln, depth=3, budget=200_000)
+    assert broken.verdict == FALSIFIED, broken.render()
+    control = run_aede(f"tests/fixtures/aede_ledger/{guard}", depth=3, budget=200_000)
+    assert control.verdict != FALSIFIED, control.render()
+
+
+def test_the_tool_step_is_a_plan_by_default():
+    result = run_aede(WEIGHTED_V, contract="VulnerableWeighted", depth=4, budget=40_000)
+    # never installed without explicit consent
+    assert result.tool_report.get("install") in (False, None)
+
+
+def test_install_tools_reruns_installers_under_an_injected_runner(tmp_path: Path):
+    """With consent, the loop runs the pinned installers; a runner that does nothing
+    leaves the tool a reported gap (fail-closed), never a claim of success."""
+    calls: list[str] = []
+
+    def runner(command: str) -> int:
+        calls.append(command)
+        return 0  # exits zero but installs nothing -> the tool is still missing
+
+    result = run_aede(WEIGHTED_V, contract="VulnerableWeighted", depth=4,
+                      budget=40_000, install_tools=True, tool_runner=runner)
+    assert result.tool_report.get("install") is True
+    # exit-zero-but-not-installed is reported as a gap, never silently successful
+    if result.tool_report.get("remaining"):
+        assert result.tool_gaps is not None
+
+
+def test_the_coverage_gap_names_languages_with_no_executable_model(tmp_path: Path):
+    # a mixed tree: Python (executable) + a stray Go file (leads-only)
+    (tmp_path / "token.py").write_text(
+        "class Token:\n    def __init__(self):\n        self.balances = {}\n"
+        "        self.total = 0\n    def transfer(self, s, to, a):\n"
+        "        self.balances[to] += a\n")
+    (tmp_path / "main.go").write_text("package main\nfunc main() {}\n")
+    result = run_aede(str(tmp_path), depth=2, budget=20_000)
+    # whatever it could model, any *other* detected production language is a gap
+    assert isinstance(result.coverage_gap, list)

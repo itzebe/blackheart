@@ -52,6 +52,8 @@ class AedeResult:
     experiments: list[dict] = field(default_factory=list)
     refinement: dict[str, Any] = field(default_factory=dict)
     coverage: dict[str, Any] = field(default_factory=dict)
+    tool_report: dict[str, Any] = field(default_factory=dict)
+    coverage_gap: list[str] = field(default_factory=list)
     verdict: str = BLIND
     blind_spots: list[str] = field(default_factory=list)
     note: str = ""
@@ -77,7 +79,8 @@ class AedeResult:
             "tool_gaps": list(self.tool_gaps), "levers": dict(self.levers),
             "algebraic": list(self.algebraic), "broken": list(self.broken),
             "experiments": list(self.experiments), "refinement": dict(self.refinement),
-            "coverage": dict(self.coverage), "verdict": self.verdict,
+            "coverage": dict(self.coverage), "tool_report": dict(self.tool_report),
+            "coverage_gap": list(self.coverage_gap), "verdict": self.verdict,
             "diversity": self.diversity,
             "coverage_fraction": self.coverage_fraction,
             "blind_spots": list(self.blind_spots), "note": self.note,
@@ -100,6 +103,13 @@ class AedeResult:
         if self.tool_gaps:
             lines.append("  tool gaps: " + ", ".join(
                 str(g.get("language", g.get("name", "?"))) for g in self.tool_gaps[:8]))
+        if self.coverage_gap:
+            lines.append("  coverage gap (no executable model): " +
+                         ", ".join(self.coverage_gap))
+        if self.tool_report.get("status"):
+            lines.append(f"  tools: {self.tool_report['status']}"
+                         + (f" (installed {self.tool_report['installed']})"
+                            if self.tool_report.get("installed") else ""))
         if self.refinement:
             lines.append(f"  refinement: {self.refinement.get('status', '')} "
                          f"@depth {self.refinement.get('depth', '')}")
@@ -128,15 +138,22 @@ def _stack_summary(root: str) -> dict:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
-def _tool_gaps(root: str) -> list[dict]:
-    """The tools the detected stack still needs -- a plan, never an install here."""
+def _tool_gaps(root: str, *, install: bool = False,
+               runner: Any = None) -> tuple[list[dict], dict]:
+    """The tools the detected stack still needs.
+
+    A **plan** by default; with ``install`` (explicit consent) the missing tools are
+    installed through the pinned installers and the report says which landed. The
+    resolver still decides, so a command that exited zero but left the tool missing is
+    reported as a gap.
+    """
     try:
         from ..toolchain.autoprovision import provision
 
-        report = provision(root, install=False)
-        return [dict(g) for g in report.get("remaining", [])]
-    except Exception:
-        return []
+        report = provision(root, install=install, runner=runner)
+        return [dict(g) for g in report.get("remaining", [])], dict(report)
+    except Exception as exc:  # noqa: BLE001
+        return [], {"error": f"{type(exc).__name__}: {exc}"}
 
 
 def _coverage(target: Any, report: Any) -> dict:
@@ -148,7 +165,8 @@ def _coverage(target: Any, report: Any) -> dict:
 
 def run_aede(path: str, *, contract: str = "", depth: int = 3,
              budget: int = 200_000, refine: bool = True,
-             memory: Any = None) -> AedeResult:
+             memory: Any = None, install_tools: bool = False,
+             tool_runner: Any = None) -> AedeResult:
     """Run the whole automatic research loop over one codebase.
 
     ``refine`` re-runs a stopped target at ``depth + 1`` -- a miss inside the bound is
@@ -161,7 +179,8 @@ def run_aede(path: str, *, contract: str = "", depth: int = 3,
 
     result = AedeResult(source=path)
     result.stack = _stack_summary(path)
-    result.tool_gaps = _tool_gaps(path)
+    result.tool_gaps, result.tool_report = _tool_gaps(
+        path, install=install_tools, runner=tool_runner)
 
     report = formulate(source=path, contract=contract, depth=depth, budget=budget)
     result.language = getattr(report, "language", "") or result.stack.get("primary", "")
@@ -211,6 +230,13 @@ def run_aede(path: str, *, contract: str = "", depth: int = 3,
                         "kind": "algebraic",
                     })
             result.coverage = _coverage(target, discovery)
+
+    # The coverage gap: production languages the loop could not execute.
+    executable = result.stack.get("languages") or []
+    if result.language:
+        result.coverage_gap = [lang for lang in executable if lang != result.language]
+    elif executable:
+        result.coverage_gap = list(executable)
 
     # 7. Verdict: a reproduced sequence (lever or algebraic) falsifies; else honest.
     if result.broken or any(e["kind"] == "lever" for e in result.experiments):
