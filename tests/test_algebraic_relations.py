@@ -63,3 +63,46 @@ def test_the_guarded_twin_is_not_a_finding():
                           depth=3, budget=20_000, persist=False)
     assert result.algebraic["status"] == "HOLDS"
     assert result.findings == []
+
+
+POOL = "tests/fixtures/algebraic_product/VulnerablePool.sol"
+POOL_GUARD = "tests/fixtures/algebraic_product/GuardedPool.sol"
+
+
+def test_the_constant_product_is_derived_from_the_targets_arithmetic():
+    """An AMM's `x*y == k` -- a non-linear class no fixed family names."""
+    model = derive_model_target(POOL, contract="VulnerablePool")
+    relations, _ = derive_algebraic_relations(model.target)
+    ids = [r.rel_id for r in relations]
+    assert any(r.rel_id.startswith("product:")
+               and "reserveA" in r.rel_id and "reserveB" in r.rel_id
+               for r in relations), ids
+    # factors commute: exactly one product, not the operand-swapped duplicate
+    assert sum(1 for r in relations if r.rel_id.startswith("product:")) == 1, ids
+
+
+def test_the_constant_product_breaks_on_the_vulnerable_and_holds_on_the_guarded():
+    mv = derive_model_target(POOL, contract="VulnerablePool")
+    rels_v, _ = derive_algebraic_relations(mv.target)
+    rv = discover(mv.target, relations=rels_v, max_depth=4, max_states=40_000)
+    assert any(v.status == "CANDIDATE" for v in rv.verdicts), \
+        [v.status for v in rv.verdicts]
+
+    mg = derive_model_target(POOL_GUARD, contract="GuardedPool")
+    rels_g, _ = derive_algebraic_relations(mg.target)
+    rg = discover(mg.target, relations=rels_g, max_depth=4, max_states=40_000)
+    assert all(v.status != "CANDIDATE" for v in rg.verdicts), \
+        [v.status for v in rg.verdicts]
+
+
+def test_the_campaign_formulates_the_constant_product_class_end_to_end():
+    result = run_campaign(POOL, contract="VulnerablePool", control=POOL_GUARD,
+                          depth=4, budget=60_000, persist=False)
+    assert result.algebraic["status"] == "BROKEN"
+    found = [h for h in result.hypotheses if h.engine == "relations.algebraic"]
+    assert found
+    assert all(h.control == "CONFIRMED_BY_CONTROL" for h in found)
+    # the guarded twin is not a finding
+    guarded = run_campaign(POOL_GUARD, contract="GuardedPool", control=POOL_GUARD,
+                           depth=4, budget=60_000, persist=False)
+    assert guarded.algebraic["status"] == "HOLDS"

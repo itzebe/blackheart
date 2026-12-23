@@ -235,6 +235,13 @@ def _holds(rel: Relation, before: dict, after: dict, step_actor: str = "") -> bo
         # relation holds when the combination is zero on the *after* state.
         coeffs = rel.parts[0] if rel.parts else ()
         return sum(c * after.get(f, 0) for c, f in zip(coeffs, rel.fields)) == 0
+    if rel.kind == "ratio":
+        n, d = rel.fields
+        dv = after.get(d, 0)
+        return dv == 0 or after.get(n, 0) == dv * (rel.parts[0] if rel.parts else 0)
+    if rel.kind == "product":
+        a, b, c = rel.fields
+        return after.get(a, 0) * after.get(b, 0) == after.get(c, 0)
     return True
 
 
