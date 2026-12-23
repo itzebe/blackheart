@@ -90,3 +90,35 @@ def test_without_the_declaration_the_edge_keeps_the_wrapper_name():
     edges = {(link.caller, link.caller_op, link.callee, link.callee_op)
              for link in protocol.links}
     assert ("Bank", "deposit", "Token", "safeTransferFrom") in edges, sorted(edges)
+
+
+def test_a_using_extension_on_a_struct_typed_receiver_is_a_library_call():
+    """``using Lib for Lib.Struct`` extends a struct; ``s.f(x)`` is ``Lib.f(s, x)``.
+
+    The receiver's type is a struct (``Lib.Struct``), not an elementary value, so
+    the ``using`` rewrite skipped it and the call was modelled as an *external*
+    call -- the library's effects were silently dropped (a false model, worse
+    than a gap). It is a library call when the receiver's type is the owning
+    library's own struct (``longTermOrders.performLongTermSwap(...)`` in Frax).
+    """
+    from blackheart.ingest.synthesize import synthesize
+
+    src = """
+pragma solidity ^0.8.19;
+library OrdersLib {
+    struct Orders { uint256 total; }
+    function add(Orders storage self, uint256 x) internal { self.total += x; }
+}
+contract Pair {
+    using OrdersLib for OrdersLib.Orders;
+    OrdersLib.Orders internal orders;
+    function addOrder(uint256 x) external { orders.add(x); }
+}
+"""
+    surfaces = {c.name: c for c in scan_source(src, "P.sol")}
+    target, _ = synthesize(surfaces["Pair"], registry=surfaces)
+    op = target._op_models["addOrder"]
+    # ``orders.add(x)`` runs the library body (a state write), not an external call.
+    assert not [c for c in getattr(op, "calls", ())
+                if getattr(c, "receiver", "") == "orders"]
+    assert op.modelled
