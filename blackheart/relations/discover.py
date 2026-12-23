@@ -249,6 +249,10 @@ def _holds(rel: Relation, before: dict, after: dict, step_actor: str = "") -> bo
         a, b, c, d = rel.fields
         return (after.get(a, 0) * after.get(b, 0) * after.get(c, 0)
                 == after.get(d, 0))
+    if rel.kind == "power":
+        a, b, c = rel.fields
+        p, q = rel.parts if rel.parts else (1, 1)
+        return after.get(a, 0) ** p * after.get(b, 0) ** q == after.get(c, 0)
     return True
 
 

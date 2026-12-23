@@ -49,16 +49,23 @@ def _diverse_states(target: Any) -> list[dict]:
     for op in target.ops():
         names = list(op.param_domain)
         actor = next(iter(op.actors), "")
+        combos: list[dict] = []
         if names:
-            params = {n: list(op.param_domain[n])[-1] for n in names}
+            combos.append({n: list(op.param_domain[n])[-1] for n in names})
+            # one-hot: this parameter at its maximum, the rest at 1, so an asymmetric
+            # relation (x**2 * y) is separated from its mirror (x * y**2).
+            for hot in names:
+                combos.append({n: (list(op.param_domain[n])[-1] if n == hot else 1)
+                               for n in names})
         else:
-            params = {}
-        state = target.reset()
-        try:
-            target.step(state, op.name, actor, dict(params))
-        except Exception:
-            continue
-        out.append(_flatten(state))
+            combos.append({})
+        for params in combos:
+            state = target.reset()
+            try:
+                target.step(state, op.name, actor, dict(params))
+            except Exception:
+                continue
+            out.append(_flatten(state))
     return out
 
 
@@ -247,17 +254,57 @@ def derive_algebraic_relations(target: Any, *, cap: int = 24,
         relations.append(Relation(rel_id, "triple", (tf[0], tf[1], tf[2], d),
                                  f"`{tf[0]}` * `{tf[1]}` * `{tf[2]}` == `{d}`"))
 
-    # A triple product supersedes a product/cross over a subset of its fields: a
-    # three-token pool derives x*y*z==k, not the coincidental x*y==k*z.
-    triples = [r for r in relations if r.kind == "triple"]
-    if triples:
-        kept = []
-        for r in relations:
-            if r.kind in ("product", "cross") and any(
-                    set(r.fields) <= set(t.fields) for t in triples):
+    # weighted power (Balancer): a**p * b**q == c for small integer exponents, a class
+    # no product/cross/triple expresses (a 80/20 pool is x**4 * y == k).
+    power_seen: set[tuple] = set()
+    for a, b in itertools.permutations(fields, 2):
+        for c in fields:
+            if c in (a, b):
                 continue
-            kept.append(r)
-        relations = kept
+            for p in (1, 2, 3, 4):
+                for q in (1, 2, 3, 4):
+                    if (p, q) == (1, 1):  # the product already covers x*y == k
+                        continue
+                    tested = 0
+                    ok = True
+                    for s in strict_states:
+                        av, bv = s.get(a, 0), s.get(b, 0)
+                        if not av or not bv:
+                            continue
+                        tested += 1
+                        if av ** p * bv ** q != s.get(c, 0):
+                            ok = False
+                            break
+                    if not ok or tested == 0:
+                        continue
+                    # canonical: x**2*y and y**1*x**2 are one relation
+                    wkey = (tuple(sorted(((a, p), (b, q)))), c)
+                    if wkey in power_seen:
+                        continue
+                    power_seen.add(wkey)
+                    rel_id = f"power:{a}^{p}*{b}^{q}=={c}"
+                    if rel_id in seen:
+                        continue
+                    seen.add(rel_id)
+                    relations.append(Relation(rel_id, "power", (a, b, c),
+                                             f"`{a}`^{p} * `{b}`^{q} == `{c}`",
+                                             parts=(p, q)))
+
+    # A higher-degree relation supersedes a product/cross/triple over a subset of its
+    # fields: a three-token pool derives x*y*z==k, not the coincidental x*y==k*z, and a
+    # weighted pool derives x**2*y==k, not the coincidental x*y==k.
+    def _degree(kind: str) -> int:
+        return {"linear": 1, "ratio": 1, "product": 2, "cross": 2,
+                "triple": 3, "power": 4}.get(kind, 1)
+
+    kept = []
+    for r in relations:
+        rf = set(r.fields)
+        if any(_degree(o.kind) > _degree(r.kind) and rf <= set(o.fields)
+               for o in relations if o is not r):
+            continue
+        kept.append(r)
+    relations = kept
 
     note = ""
     if len(relations) > cap:
