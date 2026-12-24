@@ -13408,12 +13408,34 @@ def cmd_poison(args: argparse.Namespace) -> int:
     """Generate a diverse portfolio of attack artifacts for one target."""
     from .poison import poison
 
+    compatibility = None
+    if getattr(args, "compatibility", ""):
+        from .toolchain.enforce import load_record
+
+        compatibility = load_record(args.compatibility)
+    if getattr(args, "execute", False) and compatibility is None:
+        print("poison --execute needs --compatibility RECORD: an executed "
+              "reproduction is an engine run and must be authorized by a record "
+              "bound to the target", file=sys.stderr)
+        return 2
     result = poison(args.source, contract=args.contract or "",
                     out=getattr(args, "out", "") or "",
                     depth=args.depth, budget=args.budget,
-                    max_failures=getattr(args, "failures", 1))
+                    max_failures=getattr(args, "failures", 1),
+                    execute=getattr(args, "execute", False),
+                    compatibility=compatibility,
+                    repository=getattr(args, "repository", "") or "",
+                    commit=getattr(args, "commit", "") or "")
     print(json.dumps(result.to_dict(), indent=2, sort_keys=True, default=str)
           if args.json else result.render())
+    if result.execution:
+        if result.execution.get("reproduced"):
+            return 0
+        if result.execution.get("status") in ("BLOCKED", "INCOMPLETE", "COMPILE_FAILED"):
+            return 2
+        if result.execution.get("status") in ("FAIL", "CONTROL_ALSO_VULNERABLE",
+                                              "UNSUPPORTED"):
+            return 1
     if result.verdict == "CERTIFIED_LEAD":
         return 0
     if result.tier == "BLIND":
@@ -16041,6 +16063,17 @@ def build_parser() -> argparse.ArgumentParser:
                                help="sequence budget (default: 200000)")
     poison_parser.add_argument("--failures", type=int, default=1,
                                help="witnesses per invariant (default: 1)")
+    poison_parser.add_argument("--execute", action="store_true",
+                               help="run the portfolio end-to-end: the source "
+                                    "pipeline proves the witness, derives a guarded "
+                                    "control, renders a Foundry PoC and runs it "
+                                    "(needs forge and a --compatibility record)")
+    poison_parser.add_argument("--compatibility", default="",
+                               help="a compatibility record authorising --execute")
+    poison_parser.add_argument("--repository", default="",
+                               help="the repository the record is bound to")
+    poison_parser.add_argument("--commit", default="",
+                               help="the commit the record is bound to")
     poison_parser.add_argument("--json", action="store_true", help="render as JSON")
     poison_parser.set_defaults(func=cmd_poison)
 
