@@ -46,6 +46,20 @@ def authorize(record: Optional[AuthorizationRecord], url: str, allow_private: bo
         )
 
 
+# A WAF that blocks urllib's default ``Python-urllib/3.x`` agent answers 403 to
+# every probe, so each family reports "not disclosed" over a request the site
+# never served -- a false negative that reads as a clean result. The default is
+# the same agent a browser sends; a caller-supplied value always wins.
+_DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
 def request(
     url: str,
     *,
@@ -65,7 +79,9 @@ def request(
             return None
 
     opener = urllib.request.build_opener(_NoRedirect)
-    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    merged = dict(_DEFAULT_HEADERS)
+    merged.update(headers or {})
+    req = urllib.request.Request(url, data=data, method=method, headers=merged)
     host = urllib.parse.urlsplit(url).hostname or ""
     with paced(host) as slot:
         try:

@@ -54,6 +54,24 @@ REQUIRED_PROGRAM_CHECKS = (
     "zero_cost",
 )
 
+# A program must establish a reward that can actually be delivered. A cash
+# bounty is the common case; swag, a hall-of-fame entry and platform access are
+# real rewards too, and requiring a cash payout excluded every program whose only
+# reward is recognition. "No reward" stays a blocker, and an unrecognised kind is
+# a typo that fails closed rather than passing.
+NON_CASH_REWARD_KINDS = frozenset({"swag", "hall_of_fame", "access", "recognition"})
+REWARD_KINDS = frozenset({"cash", "none"}) | NON_CASH_REWARD_KINDS
+
+
+def reward_established(record) -> bool:
+    """True when the program pays something deliverable: cash or a named non-cash reward."""
+    kind = (getattr(record, "reward_kind", None) or "").strip().lower()
+    if kind and kind not in REWARD_KINDS:
+        return False
+    if getattr(record, "payout_feasible", None) is True:
+        return True
+    return kind in NON_CASH_REWARD_KINDS
+
 
 @dataclass
 class GateDecision:
@@ -169,9 +187,13 @@ def program_checks_pass(record: AuthorizationRecord) -> tuple[bool, list[str]]:
         blockers.append(
             f"researcher eligibility not established: nigerian_eligible={record.nigerian_eligible!r}"
         )
-    if record.payout_feasible is not True:
+    if not reward_established(record):
         blockers.append(
-            f"payout feasibility not established: payout_feasible={record.payout_feasible!r}"
+            "no deliverable reward established: "
+            f"payout_feasible={record.payout_feasible!r}, "
+            f"reward_kind={getattr(record, 'reward_kind', None)!r} "
+            "(set payout_feasible=True for a cash bounty, or reward_kind to one of "
+            f"{sorted(NON_CASH_REWARD_KINDS)})"
         )
     if not record.verified:
         blockers.append("authorization record is not marked verified")

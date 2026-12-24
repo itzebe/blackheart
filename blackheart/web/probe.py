@@ -24,6 +24,28 @@ _XSS_MARKER = "blk9c1f"
 _XSS_PAYLOAD = f"{_XSS_MARKER}<svg/onload=blk>"
 _REDIRECT_TARGET = "https://evil.example/blk9c1f"
 _CORS_ORIGIN = "https://evil.example"
+
+
+def _is_external_location(location: str, base_url: str) -> bool:
+    """True when a redirect ``Location`` points at a different site.
+
+    A relative Location, or one on the same registrable host (``www.`` aside),
+    is a canonicalisation and never an open redirect -- even when the payload
+    rides along in the query string.
+    """
+    if not location:
+        return False
+    loc = urllib.parse.urlsplit(location)
+    if not loc.hostname:
+        return False
+    base = urllib.parse.urlsplit(base_url).hostname or ""
+
+    def norm(h: str) -> str:
+        return h.lower().removeprefix("www.")
+
+    return bool(base) and norm(loc.hostname) != norm(base)
+
+
 _SSRF_TARGET = "http://169.254.169.254/latest/meta-data/"
 
 _SQL_ERRORS = re.compile(
@@ -126,7 +148,11 @@ class WebProbe:
         self._authorize()
         status, headers, _b = self._get(url)
         location = headers.get("location", "")
-        redirected = 300 <= status < 400 and "evil.example" in location
+        # A redirect that keeps the payload in the query string but lands on the
+        # same site (`https://site` -> `https://www.site/?q=<payload>`) is a
+        # canonicalisation, not an open redirect. Only a Location whose host is a
+        # different site counts.
+        redirected = 300 <= status < 400 and _is_external_location(location, self.base_url)
         return WebProbeResult("open-redirect", url, status > 0, status, redirected,
                               f"redirects to an external host ({location})" if redirected
                               else "no external redirect observed", location[:200])

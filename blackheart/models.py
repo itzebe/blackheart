@@ -224,6 +224,11 @@ class AuthorizationRecord:
     poc_required: Optional[bool] = None
     nigerian_eligible: Optional[bool] = None
     payout_feasible: Optional[bool] = None
+    # What the program pays, when it is not cash. A program that offers only swag,
+    # a hall-of-fame entry or platform access is still worth working, so the gate
+    # accepts it when the kind is named. One of: "cash", "swag", "hall_of_fame",
+    # "access", "recognition", "none". ``None`` means unrecorded.
+    reward_kind: Optional[str] = None
     zero_cost: Optional[bool] = None
     assets: dict[str, str] = field(default_factory=dict)  # asset -> AssetStatus
     # Asset -> AssetStatus classification (AUTHORIZED / PASSIVE_ONLY / UNKNOWN /
