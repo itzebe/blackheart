@@ -687,3 +687,63 @@ def test_another_round_trip_kind_is_refused_rather_than_guessed():
                                   "Vault.sol", STEPS, "round-trip:burn-redeem")
     assert candidate.status == "UNSUPPORTED"
     assert "only share-issuance is rendered" in candidate.reason
+
+
+_FUND_TOKEN = """
+contract Token {
+    mapping(address => uint) public balanceOf;
+    uint public totalSupply;
+    function mint(address to, uint amount) external {
+        balanceOf[to] += amount;
+        totalSupply += amount;
+    }
+}
+"""
+
+_FUND_TOKEN_NO_MINT = """
+contract Token {
+    mapping(address => uint) public balanceOf;
+    uint public totalSupply;
+    function transferFrom(address from, address to, uint amount) external {
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+    }
+}
+"""
+
+
+def test_a_seeded_token_holding_is_funded_with_a_real_mint():
+    """A witness can rely on a model-seeded holding; the PoC must mint it, or
+    the deployed token has no balance and the first transfer reverts."""
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.pocgen import _seed_funding
+
+    surfaces = {s.name: s for s in scan_source(_FUND_TOKEN)}
+    steps = [
+        AttackStep(index=0, actor="attacker", action="Token.approve",
+                   params={"spender": "Bank", "amount": 100},
+                   target_contract="ingest:Bank"),
+        AttackStep(index=1, actor="attacker", action="Bank.deposit",
+                   params={"amount": 10}, target_contract="ingest:Bank"),
+    ]
+    lines, error = _seed_funding(
+        steps, surfaces, {"Token": {"balanceOf": {"attacker": 1}, "totalSupply": 1}})
+    assert error is None
+    text = "\n".join(lines)
+    assert "vm.prank(attacker);" in text
+    assert "token.mint(attacker," in text
+
+
+def test_a_seeded_token_with_no_public_mint_is_refused_not_rendered():
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.pocgen import _seed_funding
+
+    surfaces = {s.name: s for s in scan_source(_FUND_TOKEN_NO_MINT)}
+    steps = [AttackStep(index=0, actor="attacker", action="Token.transferFrom",
+                        params={"from": "attacker", "to": "Bank", "amount": 10},
+                        target_contract="Token")]
+    lines, error = _seed_funding(
+        steps, surfaces, {"Token": {"balanceOf": {"attacker": 1}, "totalSupply": 1}})
+    assert lines == []
+    assert error is not None and "no public mint" in error
+

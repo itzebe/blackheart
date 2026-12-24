@@ -24,10 +24,14 @@ def test_directed_search_finds_the_first_depositor_path():
     assert cert.proven
     assert cert.invariant_id == "VulnerableVault:erc4626:nonzero-shares"
     actions = [step.action for step in cert.witness]
+    # The attacker's own token holding is seeded, so the witness funds the
+    # donation straight to the vault and deposits the seeded unit -- the
+    # first-depositor inflation path without a separate attacker-funding mint.
     assert actions == [
-        "MockERC20.mint", "MockERC20.mint", "MockERC20.approve",
-        "VulnerableVault.deposit",
+        "MockERC20.mint", "MockERC20.approve", "VulnerableVault.deposit",
     ]
+    assert cert.witness[-1].actor == "attacker"
+    assert cert.witness[-1].params.get("assets", 0) >= 1
     assert cert.exhausted is False
     assert cert.bound["exhaustive"] is False
     assert "not a proof" in cert.reason or "reproduced" in cert.reason

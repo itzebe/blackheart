@@ -2967,6 +2967,7 @@ def _run_protocol_source_pipeline(
            "state changed but no tracked value movement", economic)
 
     control_factory = None
+    control_target = None
     control_reason = ""
     # The witness names the vulnerable contract; a composed protocol has no
     # single configured name, and asking for a twin of "" reported
@@ -3051,9 +3052,17 @@ def _run_protocol_source_pipeline(
                     f"control twin {control_name!r} "
                     f"{_control_provenance(result)} and rendered into the PoC; "
                     "the guarded twin must reject it")
+            seeds: dict[str, dict] = {}
+            for _cn, _ct in getattr(target, "targets", {}).items():
+                if getattr(_ct, "seed", None):
+                    seeds[_cn] = dict(_ct.seed)
+            if control_target is not None:
+                for _cn, _ct in getattr(control_target, "targets", {}).items():
+                    if getattr(_ct, "seed", None):
+                        seeds[_cn] = dict(_ct.seed)
             candidate = render_protocol_poc(
                 poc_files, poc_surfaces, steps, invariant_id,
-                control_name=control_name)
+                control_name=control_name, seeds=seeds)
             if not candidate.rendered:
                 result.poc = candidate.to_dict()
                 _stage(result, "poc", candidate.status, candidate.reason,

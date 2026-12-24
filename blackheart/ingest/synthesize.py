@@ -10635,6 +10635,86 @@ def _seed_declared_state(contract: "ContractSurface", scalars: tuple[str, ...]
     return seeded, unseeded
 
 
+_TOKEN_LEDGER_RE = re.compile(r"(?i)^(balanceof|balances)$")
+_SUPPLY_SLOT_RE = re.compile(r"(?i)^(totalsupply|total|supply|totalshares|shares)$")
+_ADDRESS_TO_INT = re.compile(r"mapping\s*\(\s*address\s*=>\s*u?int")
+
+
+def _seed_actor_holding(contract: "ContractSurface", models: tuple,
+                        mappings: tuple[str, ...], scalars: tuple[str, ...],
+                        seed: dict) -> Optional[tuple[str, int]]:
+    """Seed the attacker holding one unit of a token, and conserve the supply.
+
+    A token gate -- ``if (balanceOf(msg.sender) == 0) throw`` -- is a
+    precondition the attacker satisfies by buying the token, not a privilege:
+    the DAO's ``onlyTokenholders`` is why its plan stops before ``splitDAO``.
+    Seeding it on a bank would invent a deposit, so the shape must be a token,
+    and three facts make it one: a ``balanceOf``-shaped ``mapping(address =>
+    uint)``, a supply scalar it is paired with, and an operation that moves
+    units between **two distinct accounts** (a transfer debits one key and
+    credits another; a deposit or a withdrawal writes the caller's key alone).
+
+    The seed conserves: one unit to the attacker, the rest of the supply to a
+    third party, and ``totalSupply`` equal to the sum -- a balance seeded
+    without its supply breaks ``sum(balances) == totalSupply`` and is reported
+    as a conservation violation the deployment never had. One unit is the
+    minimum that clears a gate; a majority is a different capability and would
+    fabricate a vote. A ledger a fixture already fills is left untouched.
+    """
+    declared = dict(contract.state_types)
+    ledger = next((name for name in mappings
+                   if _TOKEN_LEDGER_RE.match(name.split(".")[-1])
+                   and _ADDRESS_TO_INT.match(declared.get(name, "").strip())), None)
+    if ledger is None:
+        return None
+    supply = next((name for name in scalars
+                   if _SUPPLY_SLOT_RE.match(name.split(".")[-1])), None)
+    if supply is None:
+        return None
+    prior = seed.get(ledger)
+    if isinstance(prior, dict) and prior:
+        return None
+    # A *transfer* is one operation that moves units out of one account and into
+    # another; a mint credits only (every write is ``+=``) and a bank credits in
+    # one operation and debits in another, so neither qualifies.
+    moved = False
+    for model in models:
+        if model is None or not getattr(model, "modelled", False):
+            continue
+        out: set[str] = set()
+        into: set[str] = set()
+        for step in model.ordered:
+            if (not isinstance(step, _Effect) or step.local
+                    or step.target != ledger or step.index is None):
+                continue
+            key = repr(step.index)
+            if step.kind == "sub":
+                out.add(key)
+            elif step.kind in ("add", "assign"):
+                into.add(key)
+        if (out - into) and (into - out):
+            moved = True
+            break
+    if not moved:
+        return None
+    # A ledger a *payable* operation credits is a claim on the contract's ether
+    # (the DAO's ``TokenCreation`` fallback does ``balances[msg.sender] +=
+    # msg.value``), so a fabricated holding is a fabricated claim and breaks
+    # ``ether:solvency``. Only a ledger nothing pays ether into is a token the
+    # attacker can simply hold.
+    if any(model.payable and ledger in model.credited_mappings()
+           for model in models if model is not None and getattr(model, "modelled", False)):
+        return None
+    total = seed.get(supply)
+    total = int(total) if isinstance(total, int) and total > 1 else 1
+    held: dict[str, int] = {"attacker": 1}
+    if total > 1:
+        held["victim"] = total - 1
+    seed[ledger] = held
+    seed[supply] = total
+    return ledger, total
+
+
 def _file_constants(declared: dict[str, "ContractSurface"],
                     contract: "ContractSurface") -> dict[str, str]:
     """File-level ``constant`` declarations the tree can read by name.
@@ -12264,6 +12344,11 @@ def synthesize(contract: ContractSurface, *,
     seeded, unseeded = _seed_declared_state(contract, scalars)
     if seeded:
         target.seed.update(seeded)
+    # A token gate is a bought precondition, not a privilege; a claim ledger is
+    # not a token, so ``_seed_actor_holding`` refuses one (no two-account move).
+    # The seed conserves ``sum(balances) == totalSupply`` by construction.
+    holding = _seed_actor_holding(contract, tuple(models), mappings, scalars,
+                                  target.seed)
     # The deployed state is also what the constructor wrote. A slot it creates a
     # contract in holds that contract (the same bounded assumption a factory's
     # return already carries), a literal is exact, and a slot copied from a
@@ -12313,6 +12398,12 @@ def synthesize(contract: ContractSurface, *,
         notes.append(
             f"{len(seeded)} state initialiser(s) seeded from the declaration: "
             + ", ".join(sorted(seeded)))
+    if holding:
+        notes.append(
+            f"the attacker holds 1 unit of {holding[0]} (supply {holding[1]}, the "
+            "rest held by a third party) as a bought precondition; the ledger "
+            "moves units between two accounts, so it is a token, not a claim "
+            "the contract owes")
     if const_values:
         notes.append(
             f"{len(const_values)} file-level constant(s) read by name: "

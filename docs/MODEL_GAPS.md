@@ -150,31 +150,64 @@ actually read.
   resolve it": it is `unmodelled-helper-call` and carries the helper's own gap
   (`calls mulQ128, declared but not modelled: assembly { ... }`).
 
-## Deployment state the model does not carry (named, not yet closed)
+## Deployment state
 
-Two gaps are about *deployed* state rather than statements, and both were found by
-planning the 2016 DAO end to end (`blackheart solve`, `docs/PLANNER.md`):
+Two deployment-state gaps were found by planning the 2016 DAO end to end
+(`blackheart solve`, `docs/PLANNER.md`), and both are **closed**. Measured on
+`slockit/DAO@bb9b301`, instrumenting `synthesize._constructor_state`:
 
-- **A base contract's constructor parameters are deployment inputs.** The DAO's
-  constructor delegates to `TokenCreation(_minTokensToCreate, _closingTime,
-  _privateCreation)`, so `closingTime` and `minTokensToCreate` are set by the
-  deployment, never by an operation. `synthesize._constructor_state` turns a
-  constructor parameter into a `__deploy__<slot>` domain value *when the slot is
-  declared on the surface it is given* -- and a lexed merged surface can carry
-  `state_types` empty (the declarations live in the base contract's own text), so
-  the DAO's constructor contributes nothing. `proposalDeposit`, `closingTime` and
-  `minTokensToCreate` then stay 0 and every guard that reads them is unreachable.
-- **A child deployment's constructor state is not carried.** `DAO.splitDAO`
-  deploys a child DAO (`createNewDAO`) and then calls into it. The composition
-  models the call edge but not the child's constructor effects, so the child's
-  `closingTime`/`balances`/`totalSupply` are zero and the split's payout path
-  reverts inside the child. That -- not the search bound -- is why the DAO plan
-  stops at `newProposal -> vote -> splitDAO`.
+```
+DBG DAO: types=31 ctors=['TokenCreation', 'DAO'] closing=True
+DBG TokenCreation: types=9 ctors=['TokenCreation'] closing=True
+```
 
-A fixture that states its own initial state is unaffected; a real deployment is
-not. Closing them is a model task (read the base's declarations through the
-inheritance chain; apply a deployed contract's constructor effects at the call
-site), not a wider search bound.
+The resolved DAO surface carries 31 state types *including* `closingTime`, and both
+constructors, so a base contract's constructor parameters are deployment inputs and
+a child deployment's constructor effects are applied. `blackheart model-gaps` on
+that tree reports **no unmodelled statement in the reachable surface** (49 of 83
+functions), which is a statement-coverage result, not a deployment-state one.
+
+What the DAO plan hits now is a different gap, **one operation earlier than the
+search**:
+
+- **The actor's balance in the target's own ledger.** `newProposal` is gated by
+  `onlyTokenholders` -- `if (balanceOf(msg.sender) == 0) throw` -- and the model's
+  actor holds nothing in the DAO's own `balanceOf`, so the plan stops with
+  `newProposal: step 0 reverts`. In reality the attacker *bought* DAO tokens; that
+  is the exploit's precondition, not the bug. (It is not `minQuorum`: the sanity
+  check is `if (_amount < minQuorum) throw`, which passes at `_amount = 0`.)
+
+Closing it is `synthesize._seed_actor_holding`, and the distinction is
+load-bearing. A `balanceOf` mapping is a **token ledger** (units the actor holds,
+which a `transfer` moves between actors) or a **claim ledger** (what the contract
+owes the actor, which a `deposit`/`withdraw` moves) -- and the two are the same
+shape. Three facts make it a token, and one more can veto it:
+
+- a `mapping(address => uint)` named `balanceOf`/`balances`, paired with a supply
+  scalar;
+- **one operation that debits one key and credits another** (`-=` out of one
+  account and `+=` into another). A mint credits only; a bank credits in one
+  operation and debits in another. Neither qualifies;
+- a ledger a **payable** operation credits is a *claim on ether* (the DAO's
+  `TokenCreation` fallback does `balances[msg.sender] += msg.value`), so it is
+  vetoed -- a fabricated holding would be a fabricated claim and would break
+  `ether:solvency`.
+
+The seed gives the attacker **one unit** and the rest of the supply to a third
+party, with `totalSupply` equal to the sum, so `sum(balances) == totalSupply`
+holds by construction: a balance seeded without its supply is reported as a
+conservation violation the deployment never had (measured, and the reason the
+first version of the change was refused). One unit is the minimum that clears a
+gate; a majority is a different capability and would fabricate a vote. A ledger a
+fixture already fills is left untouched, and the assumption is named in the report.
+
+Measured: a pure transfer token seeds `{attacker: 1}` and its holder gate becomes
+reachable; a mint, a bank and a payable-raise contract are all refused
+(`tests/test_actor_holding.py`). The DAO itself is **refused** -- its `balances`
+is an ether claim -- so its plan still stops at `newProposal: step 0 reverts`.
+That wall is structural, not a missing feature: an attacker holding DAO tokens
+does so because the contract already holds the ether those tokens were bought
+with, which is a deployment fact the model has no source for.
 
 ## Honesty
 

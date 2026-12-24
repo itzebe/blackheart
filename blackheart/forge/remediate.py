@@ -266,7 +266,7 @@ def remediate(
             _verify_poc(
                 remediation, root, patch_surface, certificate,
                 result.invariant, patched, record, repository, commit,
-                protocol, poc_timeout, poc_runner)
+                protocol, poc_timeout, poc_runner, target=target)
         return remediation
     try:
         source_patch = render_control(
@@ -283,7 +283,7 @@ def remediate(
         _verify_poc(
             remediation, root, patch_surface, certificate,
             result.invariant, source_patch.source, record, repository, commit,
-            protocol, poc_timeout, poc_runner)
+            protocol, poc_timeout, poc_runner, target=target)
     return remediation
 
 
@@ -300,6 +300,7 @@ def _verify_poc(
     protocol: bool,
     timeout: int,
     runner: Any,
+    target: Any = None,
 ) -> None:
     """Run the target and the patched control as real Foundry tests.
 
@@ -348,8 +349,18 @@ def _verify_poc(
                 key = f"control/{item.path}"
                 surfaces.setdefault(
                     item.name, replace(item, path=key) if key in merged else item)
+            seeds: dict[str, dict] = {}
+            for _sn, _st in getattr(target, "targets", {}).items():
+                _seed = getattr(_st, "seed", None)
+                if not _seed or _sn not in surfaces:
+                    continue
+                seeds[_sn] = dict(_seed)
+                _cname = f"{_sn}Control"
+                if _cname in surfaces:
+                    seeds[_cname] = dict(_seed)
             candidate = render_protocol_poc(
-                merged, surfaces, steps, invariant, control_name=control_contract)
+                merged, surfaces, steps, invariant, control_name=control_contract,
+                seeds=seeds)
         else:
             candidate = render_source_poc(
                 merged, patch_surface.name, patch_surface.path, steps, invariant,
