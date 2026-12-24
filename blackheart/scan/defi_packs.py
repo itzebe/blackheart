@@ -160,4 +160,71 @@ SOLIDITY_RULES: tuple[ScanRule, ...] = (
        rationale="Calling an address the caller chooses makes the contract a "
                  "confused deputy for any protocol it can reach.",
        question="Can I point this call at a contract of my choosing?"),
+    _r("sol-fill-status-unguarded", "cross-chain-replay", "high",
+       r"\b[A-Za-z_]\w*(?:[Ss]tatus(?:es)?|[Ff]ills?|[Nn]onces?|[Ee]xecuted"
+       r"|[Pp]rocessed|[Cc]onsumed)\s*\[[^\]\n]{1,80}\]\s*(?:=|\|=)",
+       guard=r"(?:if|require)\s*\(\s*!?\s*[\w$.]*(?:[Nn]onces?|[Ss]tatus(?:es)?"
+             r"|[Ff]ills?|[Ee]xecuted|[Pp]rocessed|[Cc]onsumed)\s*\["
+             r"|[Ss]tatus(?:es)?\s*\[[^\]\n]*\]\s*(?:==|!=)"
+             r"|[Nn]onces?\s*\[[^\]\n]*\]\s*(?:==|!=)"
+             r"|(?:validate|verify|check)\w*(?:Quote|Nonce|Signature|Order|Message|Fill|Relay)\w*\s*\(",
+       guard_lines=8,
+       rationale="A fill/claim status map is written with no read of it in the same "
+                 "window, so the same relay, order or nonce can be processed twice "
+                 "and paid twice.",
+       question="Can I replay this id and have it settled a second time?"),
+    _r("sol-memory-offset-lower-bound-only", "state-inconsistency", "high",
+       r"\b\w*(?:[Oo]ffset|[Pp]tr)\w*\s*>=?\s*(?:0x23|0x24|35|36)\b",
+       guard=r"(?:[Oo]ffset|[Pp]tr)\w*\s*<=?\s*|MAX_\w*[Oo]ffset|withinBound"
+             r"|_checkOffset|type\s*\(\s*uint256\s*\)\s*\.max",
+       guard_lines=2,
+       rationale="A memory offset is checked only against a lower bound, so a huge "
+                 "offset makes base+offset wrap onto the free memory pointer and the "
+                 "next allocation overwrites a call that was already validated.",
+       question="Can I choose an offset that wraps and rewrites memory the contract "
+                "already trusted?"),
+    _r("sol-free-memory-pointer-write", "state-inconsistency", "high",
+       r"mstore\s*\(\s*0x40\s*,",
+       guard=r"mstore\s*\(\s*0x40\s*,\s*add\s*\(\s*mload\s*\(\s*0x40\s*\)"
+             r"|freeMemoryPointer|_setFreeMem",
+       rationale="Solidity keeps its free memory pointer at 0x40; writing it from "
+                 "anything other than the mload(0x40)+n allocator idiom relocates "
+                 "every later allocation to an address the writer chose.",
+       question="Can I make the next allocation land on memory the contract already "
+                "validated?"),
+    _r("sol-multicall-msgvalue", "state-inconsistency", "high",
+       r"function\s+multicall\w*\s*\(",
+       guard=r"msg\.value\s*-|value\s*-=|\bvalueUsed\b|\bremainingValue\b",
+       guard_lines=10,
+       rationale="A multicall that delegatecalls each entry in the caller's context "
+                 "lets every sub-call see the full msg.value, so one payment is "
+                 "credited once per entry.",
+       question="Can I pay once and have several entries each count my full "
+                "msg.value?"),
+    _r("sol-permit-griefing", "denial-of-service", "medium",
+       r"function\s+\w*[Pp]ermit\w*(?:And|Then|With|For)\w*\s*\(",
+       guard=r"\btry\s|\bcatch\s*\(",
+       guard_lines=12,
+       rationale="A single permit-and-act transaction reverts when a front-runner "
+                 "submits the public permit first, so the victim's action never "
+                 "happens.",
+       question="Can I consume the permit nonce and make the victim's transaction "
+                "fail?"),
+    _r("sol-gasleft-unchecked", "denial-of-service", "medium",
+       r"\bgasleft\s*\(\s*\)",
+       guard=r"gasleft\s*\(\s*\)\s*[<>]=?\s*[1-9]|\bgasReserve\b|\bminGas\b",
+       guard_lines=3,
+       rationale="A call that forwards every unit of gas to an untrusted callee "
+                 "leaves the caller 1/64 (EIP-150), so its own cleanup may not run.",
+       question="Can I burn the caller's gas so its post-call bookkeeping never "
+                "executes?"),
+    _r("sol-rate-limit-per-tx", "cross-chain-replay", "high",
+       r"\bamount\s*<=?\s*\w*(?:Max|Limit|Cap|PerTx|MAX)\w*",
+       guard=r"\bwindow\w*|\bWindow\w*|\btotal\w*\s*\+|\bcumulative\b"
+             r"|\bsince\b|\bperiod\b",
+       guard_lines=8,
+       rationale="A per-transaction cap with no cumulative window cap lets one "
+                 "large transfer be split into several that each pass.",
+       question="Can I split one transfer across transactions to stay under the "
+                "per-transaction limit?"),
 )

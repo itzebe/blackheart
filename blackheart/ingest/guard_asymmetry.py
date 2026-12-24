@@ -377,7 +377,14 @@ def iter_solidity_files(root: str | Path) -> Iterable[Path]:
         yield base
         return
     for path in sorted(base.rglob("*.sol")):
-        parts = set(path.parts)
+        # Judge the path relative to the root the operator named: naming a
+        # harness directory directly means it *is* the target, exactly as
+        # control.load_source_tree treats it. Using absolute parts silently
+        # skipped every fixture under tests/.
+        try:
+            parts = set(path.relative_to(base).parts)
+        except ValueError:
+            parts = set(path.parts)
         if parts & _SKIP_DIRS:
             continue
         if path.name.endswith(_SKIP_SUFFIX):
