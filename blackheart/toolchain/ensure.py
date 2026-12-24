@@ -371,10 +371,13 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
 
     run = runner or _run
 
-    # The runtime an installer needs comes first (``go install`` needs Go).
+    # The runtime an installer needs comes first (``go install`` needs Go). This is
+    # a real-host concern: when a ``runner`` is injected the caller is simulating
+    # the environment, so the host's own PATH must not decide the outcome (a host
+    # without cargo would otherwise abort before the retry the caller is testing).
     family = ("go" if lowered in GO_MODULES else
               "cargo" if lowered in CARGO_CRATES else "")
-    if family:
+    if family and runner is None:
         runtime, package = RUNTIME_REQUIREMENTS[family]
         if shutil.which(runtime) is None:
             prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
