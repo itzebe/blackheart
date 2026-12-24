@@ -13535,6 +13535,14 @@ def cmd_unnamed(args: argparse.Namespace) -> int:
                          target=target, control=control,
                          depth=args.depth, budget=args.budget, peers=args.peers,
                          provision=args.provision)
+    if getattr(args, "execute", False):
+        if not args.source:
+            print("--execute needs --source PATH (the real source to replay on)")
+            return 2
+        from .relations.execute import execute_relations
+        report = execute_relations(report, source=args.source,
+                                   control_source=args.control_source,
+                                   contract=args.contract)
     print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
           if args.json else render_unnamed(report))
     if args.record:
@@ -13544,9 +13552,22 @@ def cmd_unnamed(args: argparse.Namespace) -> int:
         for record in to_finding_records(report):
             repo.save(record)
         print(f"recorded {len(to_finding_records(report))} lead(s) in {args.record}")
+    unverified_gap = [v for v in report.unverified if v.execution != "BOUND"]
     if args.fail_on_gap and (not report.model_complete or report.truncated
-                             or report.unverified):
+                             or unverified_gap):
         return 2
+    broken = [v for v in report.verdicts if v.status != "HOLDS"]
+    if getattr(args, "execute", False):
+        if report.verdict in ("BLIND", "INCOMPLETE"):
+            return 2
+        if not broken:
+            return 1
+        if all(v.execution == "BOUND" for v in broken):
+            return 0
+        if any(v.execution in ("UNEXECUTABLE", "UNAVAILABLE", "INCOMPLETE")
+               for v in broken):
+            return 2
+        return 1
     if report.verdict == "UNNAMED_RELATION_BROKEN":
         return 0
     if report.verdict in ("BLIND", "INCOMPLETE"):
@@ -16005,6 +16026,10 @@ def build_parser() -> argparse.ArgumentParser:
                               "target and the control is the oracle")
     unnamed.add_argument("--control-source", default="",
                          help="a guarded twin to use as the oracle")
+    unnamed.add_argument("--execute", action="store_true",
+                         help="replay each broken relation on the real source and the "
+                              "guarded twin; BOUND only when the twin rejects the same "
+                              "sequence (needs --source)")
     unnamed.add_argument("--depth", type=int, default=3,
                          help="max sequence length searched (default: 3)")
     unnamed.add_argument("--budget", type=int, default=20000,

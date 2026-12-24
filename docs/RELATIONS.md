@@ -180,3 +180,49 @@ the model backlog in the author's own vocabulary. A claim that names no field
 (`the sum of all balances is conserved`) is attached to the model's own relation
 of that family rather than discarded; a `conservation`-worded claim may adopt a
 `supply` relation, because the words differ and the property does not.
+
+## `--execute`: lifting a broken relation to BOUND on the real source
+
+A relation the model breaks is a **lead about the model** until it runs on the
+code. `blackheart unnamed --source PATH --control-source TWIN --execute` replays
+the witness on the **actual** JS/TS or Python class through a snapshot harness
+(`ingest/js_ts_repro.run_js_ts_snapshot`, `repro/lang.run_python_snapshot`),
+evaluates the relation with the engine's own predicate
+(`relations.discover._holds`) after every step, and compares the target with the
+guarded twin. The verdict is one of:
+
+| execution | meaning |
+|---|---|
+| `BOUND` | the real target broke the relation **and** the guarded twin rejected the same sequence |
+| `REPRODUCED_UNCONTROLLED` | the real target broke it, but no guarded twin was supplied (or it could not run) |
+| `CONTROL_UNSOUND` | the guarded twin broke the relation too — the "control" is not a control |
+| `NOT_REPRODUCED` | the real source held the relation (the model witness did not transfer) |
+| `UNAVAILABLE` / `UNMODELLED` | no runtime, or the witness could not be replayed |
+| `UNEXECUTABLE` | no snapshot harness for the language yet (Solidity, Vyper, Rust, …) |
+
+`--execute` exits 0 only when **every** broken relation is `BOUND`; 1 when one is
+reproduced-but-uncontrolled or not reproduced; 2 when one is unexecutable,
+unavailable, or the run is `BLIND`/`INCOMPLETE`. A relation with no witness steps
+and a `liveness` relation (a graph property, not a step sequence) are not
+executed, and are never counted as clean.
+
+### The model-fidelity fix that made the class reachable
+
+The JS/Python ledger model used to revert an unguarded subtraction at zero
+(`if value < 0: raise Revert("underflow")`), inventing a guard the source does
+not have. That made an overdraft — `balances[to] -= amount` with no balance
+check — invisible: the model reverted instead of going negative, so no relation
+over the balance ever broke. The model now lets the value go negative (JS/Python
+numbers are signed) and the **source's own parsed `guard`** is what reverts, so
+the overdraft breaks `nonneg` on the vulnerable contract and the guarded twin
+rejects it.
+
+The relation search also retried only when the declared parameter grid broke
+nothing, adding **boundary values read from the target's own state** (`100`,
+`101` for a balance of `100`) so an overdraft the tiny grid could not reach is
+now found without changing any existing result.
+
+Measured (`tests/test_relations_execute.py`): a JS and a Python `Vault` whose
+`withdraw` debits without a check lift to `BOUND` on the real source with the
+guarded twin rejecting; without a twin they are `REPRODUCED_UNCONTROLLED`; a twin
+that also breaks is `CONTROL_UNSOUND`; the guarded vault breaks nothing.

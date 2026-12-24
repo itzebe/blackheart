@@ -833,3 +833,119 @@ public class Repro {
     }
 }
 """
+
+
+_PY_SNAPSHOT = """\
+import importlib.util, json, sys, inspect
+SOURCE = __SOURCE__
+CLASS = __CLASS__
+ACCOUNTS = __ACCOUNTS__
+INITIAL = __INITIAL__
+STEPS = __STEPS__
+spec = importlib.util.spec_from_file_location("target", SOURCE)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+Cls = getattr(mod, CLASS, None)
+if Cls is None:
+    print("ERROR class " + CLASS + " is not exported"); sys.exit(3)
+
+def _construct(cls):
+    try:
+        return cls()
+    except TypeError:
+        args = []
+        for p in list(inspect.signature(cls.__init__).parameters.values())[1:]:
+            if p.default is not inspect._empty or p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
+                continue
+            args.append("" if getattr(p, "annotation", None) is str else 0)
+        return cls(*args)
+
+inst = _construct(Cls)
+bal = getattr(inst, "balances", None)
+if not isinstance(bal, dict):
+    print("ERROR no reachable balances field"); sys.exit(3)
+bal.clear()
+for a in ACCOUNTS:
+    bal[a] = INITIAL
+tot_name = None
+for n in ("total", "total_supply", "totalSupply", "supply"):
+    if hasattr(inst, n) and not callable(getattr(inst, n)):
+        tot_name = n; break
+if tot_name is not None:
+    try:
+        setattr(inst, tot_name, INITIAL * len(ACCOUNTS))
+    except Exception:
+        pass
+
+def snap():
+    return {"balances": dict(getattr(inst, "balances")),
+            "total": (getattr(inst, tot_name) if tot_name else None)}
+
+snaps = [snap()]
+for op in STEPS:
+    fn = getattr(inst, op["action"], None)
+    if fn is None:
+        print("ERROR method " + op["action"] + " is not defined"); sys.exit(3)
+    try:
+        fn(*op["args"])
+    except Exception:
+        pass
+    snaps.append(snap())
+print("SNAPSHOTS " + json.dumps({"snapshots": snaps}))
+"""
+
+
+def run_python_snapshot(spec: LanguageReproSpec, *, timeout: int = 30) -> LangReproOutcome:
+    """Replay a witness on a real Python class and return per-step snapshots.
+
+    The relation engine evaluates its own predicate over these snapshots, so the
+    source is judged by the model's relation rather than a re-implemented
+    assertion. Only Python is implemented; every other language is ``UNMODELLED``
+    (never a silent pass), so a caller knows the lift did not happen.
+    """
+    if spec.language != "python":
+        return LangReproOutcome(
+            "UNMODELLED", f"snapshot replay is not implemented for {spec.language!r}")
+    runtime = _runtime("python")
+    if not runtime:
+        return LangReproOutcome("UNAVAILABLE",
+                                "the python runtime is not installed on this host")
+    source = Path(spec.source).expanduser().resolve()
+    if not source.is_file():
+        return LangReproOutcome("UNMODELLED", f"source file not found: {spec.source!r}")
+    harness = _PY_SNAPSHOT
+    for key, value in {
+        "SOURCE": json.dumps(str(source)),
+        "CLASS": json.dumps(spec.class_name),
+        "ACCOUNTS": json.dumps(list(spec.accounts)),
+        "INITIAL": str(spec.initial),
+        "STEPS": json.dumps([{"action": s["action"], "args": list(s["args"])}
+                             for s in spec.steps]),
+    }.items():
+        harness = harness.replace(f"__{key}__", value)
+
+    from ..ingest.source_model import source_authority
+
+    with source_authority():
+        with tempfile.TemporaryDirectory(prefix="blackheart-py-snap-") as tmp:
+            path = Path(tmp) / "repro.py"
+            path.write_text(harness, encoding="utf-8")
+            try:
+                proc = subprocess.run([runtime, str(path)], capture_output=True,
+                                      text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return LangReproOutcome("INCOMPLETE",
+                                        f"python timed out after {timeout}s")
+            except OSError as exc:
+                return LangReproOutcome("UNAVAILABLE", f"python could not start: {exc}")
+    out = (proc.stdout or "").strip()
+    first = out.splitlines()[0] if out else ""
+    if first.startswith("SNAPSHOTS"):
+        return LangReproOutcome("SNAPSHOTS", "snapshots captured",
+                                _observed(first, "SNAPSHOTS"))
+    if first.startswith("ERROR"):
+        return LangReproOutcome("UNMODELLED", first)
+    return LangReproOutcome(
+        "INCOMPLETE",
+        f"python exited {proc.returncode}: "
+        f"{((proc.stderr or '').strip() or out or 'no output')[:300]}")
