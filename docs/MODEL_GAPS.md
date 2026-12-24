@@ -268,8 +268,13 @@ longer silently reverts: it is `UNMODELLED` with the precise reason
 is the real next construct: the composition must carry the factory link's
 **parameter map** and bind the created child's (`DAO#2`) constructor state
 (`closingTime = now + splitExecutionPeriod`) from the call arguments. Resolving
-`__new__DAO` to the child (`DAO#2`) rather than the parent (`DAO`) is a second,
-smaller step in `_receiver_from_state`.
+`__new__DAO` to the child (`DAO#2`) rather than the parent (`DAO`) is now done
+(`_receiver_from_state` prefers a created instance of the same contract type;
+`tests/test_factory_same_type.py`), which moved `splitDAO` from the spurious link
+to a modelled revert at the child's own `createTokenProxy` — whose body *creates
+another contract* (`new TokenCreation`). The remaining wall is therefore **nested
+creation**: a created child's operation that itself creates a contract must apply
+that grandchild's constructor, or report `UNMODELLED`, never a bare revert.
 
 ## Honesty
 
