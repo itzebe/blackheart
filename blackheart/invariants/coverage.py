@@ -77,7 +77,8 @@ CATEGORY_KIND: dict[str, str] = {
 #: the engine can break a *shape* of the same class. It is additive: the primary
 #: mapping is never replaced, so no existing claim is weakened.
 CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
-    "denial-of-service": ("liveness-dos",),
+    "denial-of-service": ("liveness-dos", "permit-griefing",
+                          "gas-griefing-63-64"),
     "oracle-manipulation-extra": (),
     "oracle-manipulation": ("flash-atomic", "stake-rate-gap", "sequencer-stale-price",
                             "tick-range-manipulation", "mechanism-feedback",
@@ -88,13 +89,14 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
                                 "valuation-inconsistency", "mechanism-feedback",
                                 "wrap", "cast", "v4-lock"),
     "unbacked-debt": ("native-yield-mint", "bridge-remote-credit",
+                      "bridge-fill-replay",
                       "fabricated-collateral", "valuation-inconsistency",
                       "param-unvalidated"),
     "asset-theft": ("native-yield-mint", "bridge-remote-credit",
                     "valuation-inconsistency", "mechanism-feedback", "lst"),
     "cross-chain-replay": ("chain-account",
 "bridge-remote-credit", "bridge-message-spoof",
-                           "pq-verifier-domain", "l2"),
+                           "pq-verifier-domain", "l2", "rate-limit-bypass"),
     "replay-forgery": ("session-replay",
 "aa-paymaster-replay", "pq-rotation", "merkle"),
     "signature-bypass": ("aa-paymaster-replay", "pq-legacy-claim",
@@ -102,9 +104,10 @@ CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
     "auth-bypass": ("eip7702-delegation-drain", "pq-legacy-claim"),
     "access-control": ("session-expiry", "solana-pda", "solana-account",
                        "solana-cpi",
-"eip7702-delegation-drain", "session-key"),
+"eip7702-delegation-drain", "session-key", "selector-clash"),
     "callback-reentrancy": ("transient-guard-reentry",),
-    "state-inconsistency": ("transient-guard-reentry", "v4-pool"),
+    "state-inconsistency": ("transient-guard-reentry", "v4-pool",
+                            "memory-offset-overwrite", "multicall-msgvalue-reuse"),
     # 2026: a reward paid on gross volume with no cost (Drift, "artificial trading").
     "reward-manipulation": ("wash-trade-reward",),
     # Numerics-defined defects: the property is about the arithmetic, not the
@@ -302,6 +305,26 @@ KIND_NOTE: dict[str, str] = {
                           "verifies in another",
     "forced-balance": "a vault that uses address(this).balance as total assets, so a "
                       "selfdestruct send inflates the share price",
+    "gas-griefing-63-64": "a call that forwards all its gas to an untrusted callee "
+                          "and still has cleanup to run, which EIP-150 leaves 1/64 "
+                          "of the gas to",
+    "rate-limit-bypass": "a bridge that caps each transaction but not the "
+                         "cumulative total inside a window",
+    "selector-clash": "a proxy function that shares a 4-byte selector with an "
+                      "implementation function, shadowing it",
+    "multicall-msgvalue-reuse": "a router whose multicall delegatecalls every entry "
+                                "in the caller's context, so each sub-call sees the "
+                                "full msg.value and one payment is credited repeatedly",
+    "permit-griefing": "a permit-and-act transaction that reverts once a front-runner "
+                       "has consumed the public permit nonce, so the victim's action "
+                       "never happens",
+    "memory-offset-overwrite": "a router that writes at a caller-chosen memory "
+                               "offset with only a lower bound, so a wrapping offset "
+                               "rewrites the free memory pointer and the next "
+                               "allocation overwrites the call it already validated",
+    "bridge-fill-replay": "a bridge spoke that pays a relay without marking it filled, "
+                          "so the same relay is paid twice and the second payout is "
+                          "backed by no deposit, leaving other relays unpayable",
     "liability-drain": "a withdraw()/sweep() that pays out the whole balance while a "
                        "distinct party's accrued fees are still owed, draining funds the "
                        "treasury could never sweep",

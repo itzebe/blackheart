@@ -541,6 +541,19 @@ INCIDENTS: tuple[Incident, ...] = (
         "models a borrow priced by a manipulable oracle; the exact feed wiring of a "
         "deployment is not modelled",
     ),
+    Incident(
+        "butter-router-2026", "Butter Network router", 2026, "state-inconsistency",
+        "historical",
+        "swapAndCall writes the swap amount at a caller-chosen memory offset that is "
+        "only lower-bounded, so a wrapping offset rewrites the free memory pointer at "
+        "0x40; the next allocation lands on the already-whitelisted call and the "
+        "router executes transferFrom on real tokens",
+        "memory-offset-overwrite", "memory-offset-overwrite-guarded",
+        "memory-offset-overwrite", "sol-memory-offset-lower-bound-only",
+        "the model proves the write and the executed call diverge; it does not "
+        "reconstruct that router's storage layout, and the date and loss figures are "
+        "as reported by the advisory, not independently verified",
+    ),
 )
 
 _BY_ID = {incident.id: incident for incident in INCIDENTS}

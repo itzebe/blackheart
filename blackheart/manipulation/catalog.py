@@ -1144,6 +1144,61 @@ CATALOG: tuple[ManipulationPrimitive, ...] = (
                     "automatic.",
         references=("intent-based execution", "solver underfill"),
     ),
+    ManipulationPrimitive(
+        id="memory-offset-overwrite",
+        name="Caller-chosen memory offset overwrites the free memory pointer",
+        family="authorization",
+        mechanism="A router writes an amount at base+offset where offset comes from "
+                  "the caller and is only lower-bounded, so an offset that wraps "
+                  "rewrites Solidity's free memory pointer at 0x40; the next "
+                  "allocation then lands on a call the router already validated and "
+                  "the router executes the attacker's call instead.",
+        impact="Execute a call the contract never validated -- e.g. transferFrom on "
+               "real tokens from every approving victim -- and take the balances.",
+        outcome=_RECEIVE,
+        levers=("inputs",),
+        preconditions=("a caller-supplied memory offset",
+                       "a check with no upper bound, or a bound that can wrap"),
+        signals=("offset", "ptr", "mstore", "0x40", "swapAndCall", "callback",
+                 "assembly"),
+        required_any=("offset", "ptr"),
+        context_any=("mstore", "mload", "returndatacopy", "call(", "delegatecall"),
+        absent_any=("MAX_OFFSET", "withinBound", "_checkOffset"),
+        probe="Pass an offset whose base+offset wraps onto 0x40, then have the next "
+              "allocation (an approve or call payload) land on a slot the contract "
+              "already validated; check which call actually executes.",
+        evidence="the validated call, the executed call, and the word at 0x40 before "
+                 "and after the write",
+        limitations="The model proves the write and the executed call diverge; it does "
+                    "not reconstruct a specific router's storage layout or returndata "
+                    "copy, so the real target must be replayed.",
+        references=("Butter Network router exploit (Defimon advisory)",),
+    ),
+    ManipulationPrimitive(
+        id="multicall-msgvalue-reuse",
+        name="Multicall reuses one msg.value across its sub-calls",
+        family="accounting",
+        mechanism="A router delegatecalls each entry of a multicall in the caller's "
+                  "context, so every sub-call observes the full msg.value; a caller "
+                  "who pays once and lists N deposit entries is credited N times.",
+        impact="Receive several times the value paid and drain the contract's "
+               "accounting for the price of one payment.",
+        outcome=_RECEIVE,
+        levers=("inputs",),
+        preconditions=("a multicall that delegatecalls its entries",
+                       "a sub-call that credits msg.value"),
+        signals=("multicall", "delegatecall", "msg.value", "deposit", "payable"),
+        required_any=("multicall", "delegatecall"),
+        context_any=("msg.value", "deposit", "payable"),
+        absent_any=("valueUsed", "remainingValue", "msg.value -"),
+        probe="Call the multicall with one msg.value and two entries that each "
+              "credit msg.value; check the credited total against the value paid.",
+        evidence="the msg.value received, the number of entries, and the credit "
+                 "recorded for each",
+        limitations="The model proves the credit arithmetic; a real router's "
+                    "delegatecall loop and its accounting must be replayed.",
+        references=("multicall msg.value reuse", "router accounting"),
+    ),
 )
 
 BY_ID: dict[str, ManipulationPrimitive] = {p.id: p for p in CATALOG}
