@@ -13404,6 +13404,23 @@ def cmd_formulate(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_poison(args: argparse.Namespace) -> int:
+    """Generate a diverse portfolio of attack artifacts for one target."""
+    from .poison import poison
+
+    result = poison(args.source, contract=args.contract or "",
+                    out=getattr(args, "out", "") or "",
+                    depth=args.depth, budget=args.budget,
+                    max_failures=getattr(args, "failures", 1))
+    print(json.dumps(result.to_dict(), indent=2, sort_keys=True, default=str)
+          if args.json else result.render())
+    if result.verdict == "CERTIFIED_LEAD":
+        return 0
+    if result.tier == "BLIND":
+        return 2
+    return 1
+
+
 def cmd_aede(args: argparse.Namespace) -> int:
     """Run the whole automatic research loop over one codebase, or the benchmark."""
     if getattr(args, "bench", False):
@@ -16005,6 +16022,27 @@ def build_parser() -> argparse.ArgumentParser:
                                 "the model and do not require it)")
     formulate.add_argument("--json", action="store_true", help="render as JSON")
     formulate.set_defaults(func=cmd_formulate)
+
+    poison_parser = sub.add_parser(
+        "poison",
+        help="generate a diverse portfolio of attack artifacts for one target "
+             "(property harnesses, manipulation probes, priced scenarios, model "
+             "witnesses and derived controls -- every attack type an engine can "
+             "produce, labelled honestly, nothing fabricated)")
+    poison_parser.add_argument("source", help="a source tree (or one .sol file)")
+    poison_parser.add_argument("--contract", default="",
+                               help="restrict to one contract")
+    poison_parser.add_argument("--out", default="",
+                               help="write the runnable artifacts to this directory")
+    poison_parser.add_argument("--depth", type=int, default=3,
+                               help="sequence bound for the model witness tier "
+                                    "(default: 3)")
+    poison_parser.add_argument("--budget", type=int, default=200000,
+                               help="sequence budget (default: 200000)")
+    poison_parser.add_argument("--failures", type=int, default=1,
+                               help="witnesses per invariant (default: 1)")
+    poison_parser.add_argument("--json", action="store_true", help="render as JSON")
+    poison_parser.set_defaults(func=cmd_poison)
 
     aede = sub.add_parser(
         "aede",
