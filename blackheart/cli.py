@@ -128,6 +128,28 @@ def cmd_siblings(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_selector_clash(args: argparse.Namespace) -> int:
+    from blackheart.ingest.selector_clash import scan_tree
+
+    if not os.path.exists(args.root):
+        print(f"selector-clash: {args.root} does not exist", file=sys.stderr)
+        return 2
+    report = scan_tree(args.root)
+    if args.json:
+        print(json.dumps({
+            "root": report.root,
+            "functions_read": report.functions_read,
+            "complete": report.complete,
+            "skipped": report.skipped,
+            "clashes": [{"selector": c.hex, "first": c.first, "second": c.second,
+                         "contracts": list(c.contracts)} for c in report.clashes],
+        }, indent=2))
+    else:
+        print(report.render())
+    # Fail closed: a signature whose selector was not computed was not checked.
+    return 0 if report.complete else 2
+
+
 def cmd_tools_verify(args: argparse.Namespace) -> int:
     reg = ToolRegistry(args.out)
     records = reg.verify_all()
@@ -19368,6 +19390,15 @@ def build_parser() -> argparse.ArgumentParser:
                      help="source tree to scan (default: current directory)")
     sib.add_argument("--json", action="store_true", help="render leads as JSON")
     sib.set_defaults(func=cmd_siblings)
+
+    sc = sub.add_parser(
+        "selector-clash",
+        help="derive 4-byte selector clashes from a source tree (computed, not assumed)",
+    )
+    sc.add_argument("root", nargs="?", default=".",
+                    help="source tree to scan (default: current directory)")
+    sc.add_argument("--json", action="store_true", help="render the sweep as JSON")
+    sc.set_defaults(func=cmd_selector_clash)
 
     wp = sub.add_parser("web-probe", help="read-only web probes plus opted-in active probes")
     wp.add_argument("url", help="the authorized base URL to probe")
