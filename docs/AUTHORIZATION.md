@@ -15,7 +15,10 @@ For the program (all required):
 - `safe_harbor` — a safe harbor applies,
 - `zero_cost` — participation needs no spend,
 - `nigerian_eligible` — researcher eligibility established,
-- `payout_feasible` — a practical payout path exists,
+- a deliverable reward: `payout_feasible` is `True` for a cash bounty, **or**
+  `reward_kind` names a non-cash reward (`swag`, `hall_of_fame`, `access`,
+  `recognition`). `reward_kind="none"` and an unrecognised kind block, so
+  "no reward" is never laundered into "recognition",
 - `verified` — the record is marked verified,
 - dated `evidence` attached,
 - an official `scope_url` recorded.

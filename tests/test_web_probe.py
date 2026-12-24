@@ -556,3 +556,82 @@ def test_victim_impact_defaults_to_the_probe_surface():
         assert ev.differential is True and ev.kind.startswith("victim-")
     finally:
         server.shutdown()
+
+
+class _EchoUA(_Base):
+    seen = []
+
+    def do_GET(self):
+        _EchoUA.seen.append(self.headers.get("User-Agent", ""))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+
+def test_the_prober_sends_a_browser_user_agent():
+    """A WAF that 403s ``Python-urllib`` turns every probe into a false negative.
+
+    The prober must look like a browser by default, or "not disclosed" is a
+    statement about the block page rather than about the target.
+    """
+    from blackheart.web.gate import request
+
+    _EchoUA.seen.clear()
+    server, base = _serve(_EchoUA)
+    try:
+        status, _h, _b = request(base + "/")
+        assert status == 200
+        assert _EchoUA.seen and _EchoUA.seen[0].startswith("Mozilla/5.0")
+        assert "Python-urllib" not in _EchoUA.seen[0]
+    finally:
+        server.shutdown()
+
+    # A caller-supplied agent still wins over the default.
+    _EchoUA.seen.clear()
+    server, base = _serve(_EchoUA)
+    try:
+        request(base + "/", headers={"User-Agent": "custom-agent/1"})
+        assert _EchoUA.seen[-1] == "custom-agent/1"
+    finally:
+        server.shutdown()
+
+
+class _WwwRedirect(_Base):
+    """`site` -> `www.site/?q=<payload>`: a canonicalisation, not an open redirect."""
+
+    def do_GET(self):
+        self.send_response(301)
+        host = self.headers.get("Host", "127.0.0.1")
+        q = urlsplit(self.path).query
+        self.send_header("Location", f"http://www.{host}/?{q}")
+        self.end_headers()
+
+
+class _EvilRedirect(_Base):
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header("Location", self._q())
+        self.end_headers()
+
+
+def test_www_canonicalisation_is_not_an_open_redirect():
+    server, base = _serve(_WwwRedirect)
+    try:
+        rec = _record(base)
+        rec.asset_classes = {base: "AUTHORIZED"}
+        res = WebProbe(rec, base, allow_private=True).open_redirect()
+        assert res.status == 301
+        assert res.finding is False, res.detail
+    finally:
+        server.shutdown()
+
+
+def test_a_redirect_to_another_site_is_an_open_redirect():
+    server, base = _serve(_EvilRedirect)
+    try:
+        res = WebProbe(_record(base), base, allow_private=True).open_redirect()
+        assert res.status == 302
+        assert res.finding is True, res.detail
+    finally:
+        server.shutdown()
