@@ -108,3 +108,43 @@ def test_deeper_discovery_walks_to_the_repo_root():
 
     found = _discover_frontend(str(FIXTURES / "web3_dapp" / "sub" / "contracts"))
     assert Path(found).name == "src"
+
+
+def test_cross_file_taint_propagates_an_exported_value():
+    """A value tainted in one module and imported into another is tainted there."""
+    report = analyze_tree(FIXTURES / "web3_crossfile")
+    assert report.by_family().get("tx-construction") == 1
+    assert analyze_tree(FIXTURES / "web3_crossfile_guarded").leads == []
+
+
+def test_dynamic_source_forms_are_recognised():
+    """new URL / decodeURIComponent / document.URL / atob are untrusted sources."""
+    from blackheart.web3 import _tainted_names
+
+    for expr in ("new URL(location.href)", "decodeURIComponent(x)",
+                 "document.URL", "atob(s)", "window.location.search"):
+        assert _tainted_names(f"const v = {expr};") == {"v"}, expr
+
+
+def test_record_writes_unconfirmed_findings(tmp_path):
+    """write_report_findings persists each lead as an UNCONFIRMED record."""
+    from blackheart.findings import FindingRepository
+    from blackheart.web3 import write_report_findings
+
+    report = analyze_tree(FIXTURES / "web3_vuln")
+    repo = FindingRepository(tmp_path)
+    written = write_report_findings(repo, report)
+    assert len(written) == len(report.leads)
+    assert all(r.status == "UNCONFIRMED" for r in written)
+    assert len({r.finding_id for r in written}) == len(written)
+    assert len(repo.all()) == len(written)
+
+
+def test_cli_record_writes_findings(tmp_path):
+    from blackheart.cli import main
+    from blackheart.findings import FindingRepository
+
+    rc = main(["web3", str(FIXTURES / "web3_vuln"), "--record",
+               "--findings", str(tmp_path), "--json"])
+    assert rc == 0
+    assert len(FindingRepository(tmp_path).all()) == len(analyze_tree(FIXTURES / "web3_vuln").leads)

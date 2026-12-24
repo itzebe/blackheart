@@ -3630,8 +3630,9 @@ load-bearing rules are:
   the class where an attacker alters what a connected wallet signs. It reads
   JS/TS/HTML and flags a transaction whose `to`/`data`/`value` is derived from an
   untrusted source (`tx-construction` -- a real data path, traced through the
-  file's assignments; a file that reads untrusted input but has no path to the
-  call is a lower-severity `tx-construction-coarse`), `eth_sign`
+  file's assignments and across modules (a tainted export taints the importer's
+  binding); a file that reads untrusted input but has no path to the call is a
+  lower-severity `tx-construction-coarse`), `eth_sign`
   (`signature-raw-hash`), a `signTypedData`
   domain without `chainId`/`verifyingContract` (`signature-domain`), an unbounded
   approval (`approval-unbounded`), and an approval whose spender is a variable
@@ -3639,7 +3640,9 @@ load-bearing rules are:
   commented-out `eth_sign` is not a lead. A lead is never a finding and
   `NO_LEADS` is "no lead in the read surface", never "safe"; the guarded twin (a
   dApp with literal `to`/`data`, a pinned domain and an exact approval) must stay
-  clean. `blackheart web3 <path> [--json]`, and `blackheart drive <path>
+  clean. `blackheart web3 <path> [--json] [--record]` (a lead, never a finding;
+  `--record` writes each lead as an `UNCONFIRMED` findings record with a
+  content-derived id), and `blackheart drive <path>
   --frontend <frontend-tree>` runs the same analysis as the driver's ideate
   stage, so a run that models a dApp's contracts also surfaces the frontend
   leads in the same operator log (`DriveResult.web3_leads`, rendered under
