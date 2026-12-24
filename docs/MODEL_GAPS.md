@@ -207,7 +207,51 @@ reachable; a mint, a bank and a payable-raise contract are all refused
 is an ether claim -- so its plan still stops at `newProposal: step 0 reverts`.
 That wall is structural, not a missing feature: an attacker holding DAO tokens
 does so because the contract already holds the ether those tokens were bought
-with, which is a deployment fact the model has no source for.
+with, which is a deployment fact the model has no source for. (Re-measured 2026-12-22: the balance is *buyable*
+and the wall is one construct further — see "The DAO chain, re-measured"
+below.)
+
+### The DAO chain, re-measured (2026-12-22): the balance is not the only wall
+
+`blackheart solve --source <dao> --contract DAO --goal splitDAO` reports
+`NO_VIOLATION`, and its diagnostics name `splitDAO: guard 1 refused
+(balanceOf(msg.sender) == 0)`. Driving the model by hand shows the chain is
+reachable one operation at a time, and that the balance is not the binding wall:
+
+1. `createTokenProxy(_tokenHolder=attacker, msg.value=100, now=0,
+   closingTime=31536001)` **COMPLETED** — `balances[attacker] = 100`,
+   `totalSupply = 100`, `isFueled = 1`. The actor *buys* the holding with a real
+   payable operation; the ether claim is backed by the value it sent, so no
+   fabricated claim is needed (and `_seed_actor_holding` correctly still refuses
+   the ledger).
+2. `newProposal(_newCurator=true, _debatingPeriod=604800, now >= closingTime)`
+   **COMPLETED** — proposal 1 created (slot 0 is the constructor's reserved
+   index). The `_debatingPeriod` value comes from `_threshold_values`
+   (`minSplitDebatePeriod = 604800`, a seeded state constant the declared
+   alphabet stops short of).
+3. `vote(_proposalID=1, now < votingDeadline)` **COMPLETED** — `p.yea = 100`,
+   `votedYes[attacker] = 1`.
+4. `splitDAO(_proposalID=1, _newCurator=attacker, now >= votingDeadline)`
+   **REVERTED**.
+
+The wall is `createNewDAO`: `return daoCreator.createDAO(...)`. `daoCreator` is a
+**reference** constructor parameter and is seeded `0` (a reference is not a
+quantity, by design), so `daoCreator.createDAO(...)` calls address 0, the
+returned `newDAO` stays `0`, and `splitDAO` throws at
+`if (address(p.splitData[0].newDAO) == 0) throw`. `DAO_Creator` is in the tree
+and `DAO_Creator.createDAO` models, but the slot is not wired to it. Setting the
+slot to the `DAO_Creator` instance handle by hand does **not** complete either:
+the factory returns a `DAO` **address** that the model does not bind to `DAO#2`,
+and `splitDAO` then makes a `.value(fundsToBeMoved)` call on the stored child — a
+**create → store-the-child-in-a-struct-array-element → call-it-with-value** shape,
+which is the construct to model next, not the balance.
+
+Two consequences. The `source-model` capability's "the actor's balance ... is the
+wall" is **too optimistic** — buying it exposes the factory-return wall. And a
+planner change cannot close this: the refusal is a **model** gap
+(`createNewDAO` does not resolve its return to a child), not a search miss.
+Acceptance for closing it: `splitDAO` completes on `slockit/DAO@bb9b301` after
+`createTokenProxy -> newProposal -> vote`, and the guarded twin stays clean.
 
 ## Honesty
 
