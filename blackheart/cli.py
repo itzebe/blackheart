@@ -13413,11 +13413,6 @@ def cmd_poison(args: argparse.Namespace) -> int:
         from .toolchain.enforce import load_record
 
         compatibility = load_record(args.compatibility)
-    if getattr(args, "execute", False) and compatibility is None:
-        print("poison --execute needs --compatibility RECORD: an executed "
-              "reproduction is an engine run and must be authorized by a record "
-              "bound to the target", file=sys.stderr)
-        return 2
     result = poison(args.source, contract=args.contract or "",
                     out=getattr(args, "out", "") or "",
                     depth=args.depth, budget=args.budget,
@@ -13425,16 +13420,23 @@ def cmd_poison(args: argparse.Namespace) -> int:
                     execute=getattr(args, "execute", False),
                     compatibility=compatibility,
                     repository=getattr(args, "repository", "") or "",
-                    commit=getattr(args, "commit", "") or "")
+                    commit=getattr(args, "commit", "") or "",
+                    control_source=getattr(args, "control_source", "") or "")
     print(json.dumps(result.to_dict(), indent=2, sort_keys=True, default=str)
           if args.json else result.render())
     if result.execution:
         if result.execution.get("reproduced"):
             return 0
-        if result.execution.get("status") in ("BLOCKED", "INCOMPLETE", "COMPILE_FAILED"):
+        status = result.execution.get("status")
+        if status in ("BLOCKED", "UNAVAILABLE", "UNEXECUTABLE", "INCOMPLETE",
+                      "UNMODELLED", "COMPILE_FAILED", "NO_WITNESS", "ERROR",
+                      "SKIPPED"):
             return 2
-        if result.execution.get("status") in ("FAIL", "CONTROL_ALSO_VULNERABLE",
-                                              "UNSUPPORTED"):
+        if status in ("FAIL", "NOT_REPRODUCED", "CONTROL_ALSO_VULNERABLE",
+                      "CONTROL_UNSOUND", "REPRODUCED_UNCONTROLLED", "UNSUPPORTED"):
+            return 1
+        # A target run with no guarded twin (e.g. REPRODUCED without a control).
+        if status in ("REPRODUCED", "PASS"):
             return 1
     if result.verdict == "CERTIFIED_LEAD":
         return 0
@@ -16064,12 +16066,20 @@ def build_parser() -> argparse.ArgumentParser:
     poison_parser.add_argument("--failures", type=int, default=1,
                                help="witnesses per invariant (default: 1)")
     poison_parser.add_argument("--execute", action="store_true",
-                               help="run the portfolio end-to-end: the source "
-                                    "pipeline proves the witness, derives a guarded "
-                                    "control, renders a Foundry PoC and runs it "
-                                    "(needs forge and a --compatibility record)")
+                               help="run the portfolio end-to-end through the "
+                                    "engine for the tree's language: the Solidity "
+                                    "source pipeline runs forge on the local tree, "
+                                    "Node for JS/TS, python3/ruby/php/java/csharp "
+                                    "for the ledger languages, cargo for a Rust "
+                                    "pallet")
+    poison_parser.add_argument("--control-source", default="",
+                               help="the guarded twin that must reject the same "
+                                    "sequence; without it a run is "
+                                    "REPRODUCED_UNCONTROLLED, never a confirmation")
     poison_parser.add_argument("--compatibility", default="",
-                               help="a compatibility record authorising --execute")
+                               help="optional: a compatibility record for an engine "
+                                    "stage that requires one (a local source tree "
+                                    "runs under its own source identity)")
     poison_parser.add_argument("--repository", default="",
                                help="the repository the record is bound to")
     poison_parser.add_argument("--commit", default="",
