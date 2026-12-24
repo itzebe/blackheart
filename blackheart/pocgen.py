@@ -1022,6 +1022,64 @@ def _plan_protocol_deploys(
     return order, rendered_args, ""
 
 
+def _seed_funding(
+    steps: list[AttackStep],
+    concrete: dict[str, Any],
+    seeds: dict[str, dict],
+) -> tuple[list[str], Optional[str]]:
+    """Render a model-side token seed as a real funding step in the PoC.
+
+    A witness can rely on a holding the model *seeded* (``balanceOf[attacker]``)
+    instead of carrying an explicit ``mint`` step. The Foundry test deploys a
+    fresh token, so that holding does not exist on-chain and the first
+    ``transferFrom`` reverts. Mint each seeded holder enough to cover the
+    witness's own amounts, through the token's public ``mint``; a seeded token
+    with no public mint is refused, never rendered into a test that reverts for
+    a reason unrelated to the vulnerability.
+    """
+    if not seeds:
+        return [], None
+    magnitude = 1
+    for step in steps:
+        for value in step.params.values():
+            if (isinstance(value, int) and not isinstance(value, bool)
+                    and value > magnitude):
+                magnitude = value
+    fund = magnitude * (len(steps) + 1)
+    witness_mints: set[str] = set()
+    for step in steps:
+        if step.action.split(".")[-1] == "mint":
+            witness_mints.add(step.action.split(".")[0])
+            witness_mints.add(step.target_contract.split(":")[-1])
+    lines: list[str] = []
+    for name, seed in seeds.items():
+        if name not in concrete or not isinstance(seed, dict) or not seed:
+            continue
+        ledger = next((v for v in seed.values() if isinstance(v, dict) and v), None)
+        if not ledger:
+            continue
+        holders = [h for h in ledger if _actor(h)]
+        if not holders or name in witness_mints:
+            continue
+        surface = concrete[name]
+        has_mint = any(
+            getattr(fn, "name", "") == "mint"
+            and getattr(fn, "visibility", "") in ("external", "public")
+            and len(getattr(fn, "params", ())) == 2
+            for fn in getattr(surface, "functions", ()))
+        if not has_mint:
+            return [], (
+                f"the witness relies on a seeded holding of {name!r}, which has "
+                "no public mint(address,uint256) to fund it in the PoC; supply a "
+                "funding step or a mintable token")
+        var = _protocol_var(name)
+        for holder in holders:
+            actor = _actor(holder)
+            lines.append(f"        vm.prank({actor});")
+            lines.append(f"        {var}.mint({actor}, {fund});")
+    return lines, None
+
+
 def _protocol_body(
     steps: list[AttackStep],
     files: dict[str, str],
@@ -1029,6 +1087,7 @@ def _protocol_body(
     target_name: str,
     invariant_id: str,
     _types: dict[str, dict[str, list[str]]],
+    seeds: Optional[dict[str, dict]] = None,
 ) -> tuple[list[str], str, str, "Optional[PocCandidate]"]:
     """The call sequence, the pre-state snapshot and the violation assertion.
 
@@ -1040,7 +1099,11 @@ def _protocol_body(
     authorization = _AUTHORIZATION.match(invariant_id)
     solvency = _SOLVENCY.match(invariant_id)
     bounded = _BOUNDED.match(invariant_id)
-    body: list[str] = []
+    funding, funding_error = _seed_funding(steps, concrete, seeds or {})
+    if funding_error is not None:
+        return [], "", "", PocCandidate(
+            "UNSUPPORTED", invariant_id=invariant_id, reason=funding_error)
+    body: list[str] = list(funding)
     for step in steps:
         action = step.action
         contract = step.target_contract
@@ -1155,6 +1218,7 @@ def render_protocol_poc(
     *,
     constructor_args: Optional[dict[str, list[Any]]] = None,
     control_name: str = "",
+    seeds: Optional[dict[str, dict]] = None,
 ) -> PocCandidate:
     """Render a multi-contract witness as one Foundry test.
 
@@ -1320,7 +1384,7 @@ def render_protocol_poc(
         )
 
     body, snapshot, assertion, error = _protocol_body(
-        steps, files, concrete, target_name, assertion_id, _types)
+        steps, files, concrete, target_name, assertion_id, _types, seeds=seeds)
     if error is not None:
         return error
 
@@ -1356,7 +1420,8 @@ def render_protocol_poc(
                 index=step.index, actor=step.actor, action=action,
                 params=params, target_contract=contract))
         cbody, csnapshot, cassertion, cerror = _protocol_body(
-            remapped, files, concrete, control_name, assertion_id, _types)
+            remapped, files, concrete, control_name, assertion_id, _types,
+            seeds=seeds)
         if cerror is None:
             control_test_name = "test_control_rejects"
             control_function = f"""
