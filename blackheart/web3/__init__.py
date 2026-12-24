@@ -8,10 +8,13 @@ the shapes where a security-critical field is not a literal and the file also
 reads an untrusted source, or where a signature scheme is used in a replayable
 way.
 
-The "untrusted source in the same file" signal is coarse -- it is not a proof of
-taint -- so every lead states its reason, and the guarded twin (a dApp that
-hardcodes the fields, pins the domain, and approves an exact amount) must
-produce no lead. A clean read is "no lead in the read surface", never "safe".
+A transaction lead requires a data path: the call must reference a variable that is
+(transitively) assigned from an untrusted source, or the untrusted expression must
+appear directly in the call. When a file reads an untrusted source but no path to a
+call is traced, that is a lower-severity ``tx-construction-coarse`` lead, not a
+taint proof. The guarded twin (a dApp that hardcodes the fields, pins the domain,
+and approves an exact amount) must produce no lead. A clean read is "no lead in the
+read surface", never "safe".
 
 Acceptance bar: ``tests/test_web3.py``.
 """
@@ -123,37 +126,133 @@ def _snippet(text: str, idx: int, width: int = 140) -> str:
 
 
 def _blank_comments(text: str) -> str:
-    """Blank comments (positions and newlines preserved) so a commented-out
-    ``eth_sign`` or URL is not a lead, while line numbers stay correct."""
+    """Blank comments (positions/newlines preserved), respecting string literals so a
+    ``//`` inside ``"https://..."`` is not treated as a comment."""
+    out = list(text)
+    i, n = 0, len(text)
+    quote = ""
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            while i < n and text[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            out[i] = out[i + 1] = " "
+            i += 2
+            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
+                if text[i] != "\n":
+                    out[i] = " "
+                i += 1
+            while i < n and text[i] != "/":
+                out[i] = " "
+                i += 1
+            if i < n:
+                out[i] = " "
+                i += 1
+            continue
+        i += 1
+    return "".join(out)
 
-    def _blank(m: "re.Match[str]") -> str:
-        return re.sub(r"[^\n]", " ", m.group(0))
 
-    text = re.sub(r"/\*.*?\*/", _blank, text, flags=re.S)
-    text = re.sub(r"(?<!:)//[^\n]*", _blank, text)
-    return text
+# name = expr / const {a, b} = expr / const [a] = expr / bare reassignment
+_ASSIGN = re.compile(
+    r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)"
+    r"|(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([^;\n]+)"
+    r"|(?:const|let|var)\s*\[([^\]]*)\]\s*=\s*([^;\n]+)"
+    r"|(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*([^;\n=][^;\n]*)"
+)
+
+
+def _tainted_names(scan: str) -> set[str]:
+    """Names whose value is (transitively) derived from an untrusted source.
+
+    A small, bounded def-use pass: an assignment from an untrusted expression, or
+    from a name already known tainted, taints the target; destructuring taints every
+    bound name. Iterated to a fixpoint over the file's assignments.
+    """
+    assigns: list[tuple[list[str], str]] = []
+    for m in _ASSIGN.finditer(scan):
+        if m.group(1):
+            assigns.append(([m.group(1)], m.group(2)))
+        elif m.group(3) is not None:
+            names = [re.sub(r"[^\w$].*", "", part.split(":")[-1].strip())
+                     for part in m.group(3).split(",") if part.strip()]
+            assigns.append(([x for x in names if x], m.group(4)))
+        elif m.group(5) is not None:
+            names = [re.sub(r"[^\w$].*", "", part.strip())
+                     for part in m.group(5).split(",") if part.strip()]
+            assigns.append(([x for x in names if x], m.group(6)))
+        elif m.group(7):
+            assigns.append(([m.group(7)], m.group(8)))
+    tainted: set[str] = set()
+    for _ in range(len(assigns) + 1):
+        changed = False
+        for names, expr in assigns:
+            via = any(re.search(rf"(?<![\w$.]){re.escape(n)}(?![\w$])", expr)
+                      for n in tainted)
+            if via or _UNTRUSTED.search(expr):
+                for name in names:
+                    if name and name not in tainted:
+                        tainted.add(name)
+                        changed = True
+        if not changed:
+            break
+    return tainted
+
+
+def _references(window: str, names: set[str]) -> bool:
+    return any(re.search(rf"(?<![\w$.]){re.escape(n)}(?![\w$])", window) for n in names)
 
 
 def _analyze_file(rel: str, text: str) -> list[Web3Lead]:
     leads: list[Web3Lead] = []
     scan = _blank_comments(text)
     untrusted = bool(_UNTRUSTED.search(scan))
+    tainted = _tainted_names(scan) if untrusted else set()
 
     for m in _TX_CALL.finditer(scan):
-        if untrusted:
+        window = scan[m.start(): m.start() + 400]
+        direct = bool(_UNTRUSTED.search(window))
+        via = _references(window, tainted)
+        if direct or via:
             leads.append(Web3Lead(
                 family="tx-construction",
                 severity="high",
                 file=rel,
                 line=_line_of(text, m.start()),
                 snippet=_snippet(text, m.start()),
-                reason="a transaction is constructed in a file that reads an untrusted "
-                       "source (URL/hash/referrer/postMessage/localStorage/fetch); the "
-                       "to/data/value may be attacker-influenced. Coarse signal, not a "
-                       "proof of taint.",
+                reason="the transaction's to/data/value is derived from an untrusted source "
+                       "(URL/hash/referrer/postMessage/localStorage) -- a data path, not a "
+                       "file-level coincidence.",
                 remediation="build the to/data/value from a validated, typed config (allow-list "
                             "the target and calldata), never from a URL/param/response an "
                             "attacker controls.",
+            ))
+        elif untrusted:
+            leads.append(Web3Lead(
+                family="tx-construction-coarse",
+                severity="medium",
+                file=rel,
+                line=_line_of(text, m.start()),
+                snippet=_snippet(text, m.start()),
+                reason="the file reads an untrusted source but no data path to this call was "
+                       "traced; a coarse lead to check by hand, not a taint proof.",
+                remediation="confirm by hand whether an attacker-influenced value reaches "
+                            "to/data/value; if not, no action.",
             ))
 
     for m in _ETH_SIGN.finditer(scan):

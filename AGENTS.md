@@ -3628,8 +3628,11 @@ load-bearing rules are:
   `tests/test_scan_web_app.py`.
 - **`web3` analyses a dApp frontend's transaction and signature construction** —
   the class where an attacker alters what a connected wallet signs. It reads
-  JS/TS/HTML and flags a transaction built in a file that also reads an untrusted
-  source (`tx-construction`), `eth_sign` (`signature-raw-hash`), a `signTypedData`
+  JS/TS/HTML and flags a transaction whose `to`/`data`/`value` is derived from an
+  untrusted source (`tx-construction` -- a real data path, traced through the
+  file's assignments; a file that reads untrusted input but has no path to the
+  call is a lower-severity `tx-construction-coarse`), `eth_sign`
+  (`signature-raw-hash`), a `signTypedData`
   domain without `chainId`/`verifyingContract` (`signature-domain`), an unbounded
   approval (`approval-unbounded`), and an approval whose spender is a variable
   (`approval-spender-variable`). Comments are blanked before matching, so a
