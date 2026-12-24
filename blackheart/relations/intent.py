@@ -168,15 +168,23 @@ def declared_relations(claims: Iterable[IntentClaim], present: Iterable[str],
                                 detail=claim.detail)
         if not family_relations:
             continue
+        adopted = family_relations[0]
         fields = tuple(f for f in claim.fields if f in present_set)
         needed = 2 if claim.family in ("conservation", "ordering") else 1
-        if len(fields) < needed:
-            adopted = family_relations[0]
-            fields = adopted.fields
-        elif claim.family in ("conservation", "ordering"):
-            fields = fields[:2]
+        if claim.family in ("conservation", "supply") or len(fields) < needed:
+            # The engine's own relation defines the testable shape (the ``parts``
+            # a conservation/supply relation sums over); the author's sentence
+            # carries words, not that split. A claim-shaped supply relation with
+            # no ``parts`` used to crash the search -- a defect, not a verdict.
+            fields = tuple(adopted.fields)
+            parts = getattr(adopted, "parts", ())
+        else:
+            fields = fields[:needed]
+            parts = ()
         rel_id = f"declared:{claim.file}:{claim.line}:{claim.family}"
-        out.append(Relation(rel_id, claim.family, tuple(fields), claim.text))
+        out.append(Relation(rel_id, claim.family, tuple(fields), claim.text,
+                            sign=getattr(adopted, "sign", 0), parts=parts,
+                            actor=getattr(adopted, "actor", "")))
         if len(out) >= cap:
             break
     return out

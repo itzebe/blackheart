@@ -226,3 +226,32 @@ Measured (`tests/test_relations_execute.py`): a JS and a Python `Vault` whose
 `withdraw` debits without a check lift to `BOUND` on the real source with the
 guarded twin rejecting; without a twin they are `REPRODUCED_UNCONTROLLED`; a twin
 that also breaks is `CONTROL_UNSOUND`; the guarded vault breaks nothing.
+
+## In the loop: `pipeline --source --unnamed` and `hunt --source --unnamed`
+
+The relation engine is a stage, not only a command. `pipeline --source --unnamed`
+and `hunt --source --unnamed` run `investigate` on the tree and carry its report
+on the result (`PipelineResult.relations` / `HuntResult.relations`) and in a
+`relations` stage. With `--unnamed-execute` the witness is replayed on the real
+source and the guarded twin exactly as `unnamed --execute` does.
+
+The stage never upgrades the pipeline's or the hunt's own verdict: a relation is a
+lead about the model. The `NO_VIOLATION` line names the bounded relations, so a
+bounded negative is qualified by them.
+
+Replay is implemented for JS/TS and Python. On a Solidity tree the relations are
+still **found** and carried (`UNVERIFIED_LEAD` / `NAMED` / `UNNAMED`), but their
+execution is `UNEXECUTABLE` with the reason named -- Solidity relation replay
+needs a model-recorded getter for each snapshot field (the existing `pocgen` keys
+its getters off the invariant id, which a relation field like `balances.alice`
+does not carry). That is the next step, never a silent clean.
+
+## A claim that loses its shape is a defect, not a verdict
+
+A NatSpec claim mapped to a `supply`/`conservation` family used to be rebuilt as a
+`Relation` with its `fields` but **no `parts`**, and `_holds` then unpacked an
+empty tuple -- a crash on `tests/fixtures/natspec_vault`, not a verdict. The
+claim now adopts the engine's own relation of that family (its `fields`, `parts`,
+`sign` and `actor`), and `_holds` returns "not falsified" for any relation whose
+declared shape does not match its family, so a malformed relation can never take
+the search down. `tests/fixtures/natspec_vault` now reports `DECLARED_BROKEN`.
