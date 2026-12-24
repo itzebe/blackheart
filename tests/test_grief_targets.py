@@ -13,17 +13,20 @@ from __future__ import annotations
 from blackheart.invariants import FuzzConfig, StatefulFuzzer
 from blackheart.invariants.coverage import CATEGORY_EXTRA_KINDS, KIND_NOTE
 from blackheart.invariants.grief_targets import (
+    CAPACITY,
     CLEANUP_COST,
     GAS_BUDGET,
     PER_TX_LIMIT,
+    REFILL_PER_BLOCK,
     UPGRADE_TO,
-    WINDOW_LIMIT,
+    WINDOW_BLOCKS,
     GasGriefing,
     GuardedGasGriefing,
     GuardedRateLimitBypass,
     GuardedSelectorClash,
     RateLimitBypass,
     SelectorClash,
+    _window_sum,
 )
 from blackheart.invariants.registry import (
     DIFFERENTIAL_PAIRS,
@@ -70,16 +73,32 @@ def test_rate_limit_bypass_breaks_and_guarded_holds():
 
 
 def test_splitting_across_transactions_is_the_bypass():
+    """Several per-transaction-legal transfers exceed the sustainable rate."""
+    ceiling = CAPACITY + REFILL_PER_BLOCK * WINDOW_BLOCKS
     v = RateLimitBypass()
     st = v.reset()
-    for _ in range(4):
+    for _ in range(7):
         v.step(st, "bridge", "attacker", {"amount": PER_TX_LIMIT})
-    assert st.window_sent == 4 * PER_TX_LIMIT > WINDOW_LIMIT
+    assert _window_sum(st) > ceiling
     g = GuardedRateLimitBypass()
     sg = g.reset()
-    for _ in range(4):
+    for _ in range(7):
         g.step(sg, "bridge", "attacker", {"amount": PER_TX_LIMIT})
-    assert sg.window_sent <= WINDOW_LIMIT
+    assert _window_sum(sg) <= ceiling
+
+
+def test_the_bucket_refills_and_the_guard_still_caps():
+    """The model has a refill curve, not a fixed window."""
+    g = GuardedRateLimitBypass()
+    st = g.reset()
+    for _ in range(7):
+        g.step(st, "bridge", "attacker", {"amount": PER_TX_LIMIT})
+    assert st.tokens == CAPACITY - 3 * PER_TX_LIMIT  # 3 transfers fit, then the cap
+    g.step(st, "advance", "attacker", {"blocks": WINDOW_BLOCKS})
+    assert st.tokens == CAPACITY  # refilled to capacity after the window
+    # The refilled bucket accepts one more transfer, then refuses again.
+    g.step(st, "bridge", "attacker", {"amount": PER_TX_LIMIT})
+    assert st.tokens == CAPACITY - PER_TX_LIMIT
 
 
 def test_selector_clash_breaks_and_guarded_holds():
