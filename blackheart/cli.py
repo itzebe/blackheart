@@ -5872,7 +5872,8 @@ def cmd_drive(args: argparse.Namespace) -> int:
                    protocol=args.protocol, max_depth=args.depth,
                    iterate=args.iterate,
                    findings_root=args.findings, evidence_root=args.evidence,
-                   profile=args.profile, actor=args.actor)
+                   profile=args.profile, actor=args.actor,
+                   frontend=getattr(args, "frontend", ""))
     # After modelling, automatically run the adversarial research campaign with
     # no class selection. ``--no-research`` skips it; a campaign error never
     # hides the drive result.
@@ -13895,6 +13896,28 @@ def cmd_web_congruence(args: argparse.Namespace) -> int:
 
 
 
+def cmd_web3(args: argparse.Namespace) -> int:
+    """Analyse a dApp frontend for transaction/signature construction risks.
+
+    A lead, never a finding: a transaction or signature built from an untrusted
+    source, an unbounded approval, a caller-chosen spender, or a replayable
+    signature domain. ``NO_LEADS`` means "no lead in the read surface", never
+    "safe"; the guarded twin must stay clean.
+    """
+    from .web3 import analyze_tree, render_text
+
+    try:
+        report = analyze_tree(args.path)
+    except FileNotFoundError as exc:
+        print(f"web3: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(render_text(report))
+    return 0
+
+
 def cmd_web_probe(args: argparse.Namespace) -> int:
     """Read-only web probes, plus the explicitly opted-in active probes.
 
@@ -15629,6 +15652,10 @@ def build_parser() -> argparse.ArgumentParser:
                      help="skip the automatic adversarial campaign run after modelling")
     drv.add_argument("--research-budget", type=int, default=200_000,
                      help="search budget for the automatic adversarial campaign")
+    drv.add_argument("--frontend", default="",
+                     help="a dApp frontend tree (JS/TS/HTML) whose transaction/"
+                          "signature construction is analysed for the "
+                          "'alter transactions' class (default: the target path)")
     drv.add_argument("--json", action="store_true")
     drv.set_defaults(func=cmd_drive)
 
@@ -19432,6 +19459,13 @@ def build_parser() -> argparse.ArgumentParser:
     wsetup.add_argument("--browser", metavar="PATH", help="verify a Chromium binary instead")
     wsetup.add_argument("--json", action="store_true")
     wsetup.set_defaults(func=cmd_web_setup)
+    w3 = sub.add_parser(
+        "web3",
+        help="analyse a dApp frontend for transaction/signature construction risks "
+             "(a lead, never a finding)")
+    w3.add_argument("path", help="the frontend tree (JS/TS/HTML) to analyse")
+    w3.add_argument("--json", action="store_true")
+    w3.set_defaults(func=cmd_web3)
 
     return p
 

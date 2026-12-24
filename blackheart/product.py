@@ -274,7 +274,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "search", "dedupe", "manipulation", "financial", "metamorphic", "market", "incidents", "falsify", "semantic", "plan", "solve",
         "chain-matrix", "pqc", "logic-review", "relations", "unnamed", "flash",
         "formulate", "aede", "poison",
-        "web-probe", "web-crawl", "web-scan", "web-congruence", "web-setup", "oob",
+        "web-probe", "web-crawl", "web-scan", "web-congruence", "web-setup", "web3", "oob",
     ),
     "Ingest & model": (
         "ingest", "model-gaps", "funnel", "blindspot", "synthesis-metric", "scan", "reachability", "siblings", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "delta-audit", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure", "math",

@@ -62,6 +62,9 @@ class DriveResult:
     steps: list[DriveStep] = field(default_factory=list)
     next_action: Optional[Action] = None
     trace: list[str] = field(default_factory=list)
+    #: Frontend (dApp) transaction/signature leads from ``blackheart.web3`` -- the
+    #: "alter transactions from connected wallets" class. A lead, never a finding.
+    web3_leads: list[dict] = field(default_factory=list)
 
     @property
     def findings(self) -> list[dict]:
@@ -160,6 +163,7 @@ class DriveResult:
             "findings": self.findings,
             "probes": self.probes,
             "campaign": self.campaign,
+            "web3": list(self.web3_leads),
             "trace": list(self.trace),
         }
 
@@ -202,6 +206,14 @@ class DriveResult:
                 lines.append(f"            run: {probe.get('command', '')}")
                 if probe.get("detail"):
                     lines.append(f"            {probe['detail']}")
+        if self.web3_leads:
+            lines.append("")
+            lines.append("## frontend leads (a lead is never a finding)")
+            for lead in self.web3_leads:
+                lines.append(f"  [{lead.get('severity', '')}] {lead.get('family', '')} "
+                             f"{lead.get('file', '')}:{lead.get('line', '')}")
+                if lead.get("reason"):
+                    lines.append(f"            {lead['reason']}")
         if self.next_action:
             lines.append("")
             lines.append(f"next: {self.next_action.kind} {self.next_action.target} -- "
@@ -672,12 +684,34 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str,
 # --------------------------------------------------------------------------- #
 # The loop
 # --------------------------------------------------------------------------- #
+def _discover_frontend(path: str) -> str:
+    """When ``--frontend`` is omitted, find the frontend the contracts live beside.
+
+    A dApp repo is usually ``contracts/`` + ``src/`` (or ``app/``, ``web/``...), so
+    ``drive <contracts>`` needs the sibling. Returns ``path`` when the target
+    already carries frontend files or nothing is found -- a 0-file analysis
+    reports no leads, never a clean result.
+    """
+    from ..web3 import analyze_tree
+
+    p = Path(path)
+    if analyze_tree(p).files_read:
+        return str(p)
+    for base in (p.parent, p):
+        for name in ("src", "app", "web", "frontend", "dapp", "client", "ui", "site"):
+            candidate = base / name
+            if candidate.is_dir() and analyze_tree(candidate).files_read:
+                return str(candidate)
+    return str(p)
+
+
 def drive(path: str, *, budget: int = 20, run_poc: bool = False,
           protocol: bool = False, max_depth: int = 4, iterate: int = 1,
           findings_root: str = "research/private/findings",
           evidence_root: str = "research/private/evidence",
           compatibility: Any = None,
-          profile: str = "", actor: str = "") -> DriveResult:
+          profile: str = "", actor: str = "",
+          frontend: str = "") -> DriveResult:
     """Run the self-directed loop over ``path`` and return the operator log."""
     from ..ingest import detect_language
     from ..interrogate import interrogate
@@ -824,6 +858,21 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
             trace.append(f"dataflow: {len(flows)} unprivileged flow(s)")
         except Exception as exc:  # noqa: BLE001
             trace.append(f"dataflow: ERROR {exc}")
+
+    # web3 frontend ideation -- the "alter transactions from connected wallets" class.
+    # A frontend tree (JS/TS/HTML) is analysed for transaction/signature construction
+    # risks; the leads ride the same operator log, never a finding.
+    try:
+        from ..web3 import analyze_tree as _analyze_web3
+
+        web3_report = _analyze_web3(frontend or _discover_frontend(str(path)))
+        result.web3_leads = [lead.to_dict() for lead in web3_report.leads]
+        if web3_report.files_read:
+            fams = ", ".join(f"{k}={v}" for k, v in sorted(web3_report.by_family().items()))
+            trace.append(f"web3: {web3_report.verdict()} on {web3_report.files_read} "
+                         f"frontend file(s)" + (f" -- {fams}" if fams else ""))
+    except Exception as exc:  # noqa: BLE001 -- reported, never hidden
+        trace.append(f"web3: ERROR {exc}")
 
     # witnesses from the certifier, plus any whole-model witnesses (Rust pallet)
     witnesses: list[dict] = []
