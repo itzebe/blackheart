@@ -67,20 +67,28 @@ class UnnamedVerdict:
     relation: Relation
     status: str                 # one of VERDICTS
     sequence: tuple[tuple[str, str], ...] = ()
+    #: The witness with its parameters, replayed on the real source by ``--execute``.
+    steps: tuple[dict, ...] = ()
     before: dict = field(default_factory=dict)
     after: dict = field(default_factory=dict)
     declared_covered: bool = False
     oracle: str = ""            # the reference that holds it, or ""
     category: str = ""          # the modelled objective the kind maps to
     detail: str = ""
+    #: ``--execute``: the real-source rung. BOUND means the target broke the
+    #: relation and the guarded twin rejected the same sequence.
+    execution: str = ""
+    execution_detail: str = ""
 
     def to_dict(self) -> dict:
         return {"relation": self.relation.to_dict(), "status": self.status,
                 "sequence": [list(s) for s in self.sequence],
+                "steps": [dict(s) for s in self.steps],
                 "before": self.before, "after": self.after,
                 "declared_covered": self.declared_covered,
                 "oracle": self.oracle, "category": self.category,
-                "detail": self.detail}
+                "detail": self.detail, "execution": self.execution,
+                "execution_detail": self.execution_detail}
 
 
 @dataclass
@@ -115,6 +123,11 @@ class UnnamedReport:
         return self.by_status("UNVERIFIED")
 
     @property
+    def bounded(self) -> list[UnnamedVerdict]:
+        """Relations the real source broke and the guarded twin rejected."""
+        return [v for v in self.verdicts if v.execution == "BOUND"]
+
+    @property
     def verdict(self) -> str:
         """One word for the whole run, and it is never "clean"."""
         if self.declared:
@@ -144,6 +157,9 @@ class UnnamedReport:
                 "declared": [v.relation.rel_id for v in self.declared],
                 "unnamed": [v.relation.rel_id for v in self.unnamed],
                 "unverified": [v.relation.rel_id for v in self.unverified],
+                "bounded": [v.relation.rel_id for v in self.bounded],
+                "executions": {v.relation.rel_id: v.execution
+                               for v in self.verdicts if v.execution},
                 "note": self.note}
 
 
@@ -379,6 +395,7 @@ def investigate(*, path: str = "", contract: str = "", target: Any = None,
                       "the code breaks it: no catalogue is involved")
             report.verdicts.append(UnnamedVerdict(
                 relation=verdict.relation, status=status, sequence=verdict.sequence,
+                steps=verdict.steps,
                 before=verdict.before, after=verdict.after,
                 declared_covered=verdict.declared_covered,
                 category=verdict.relation.to_dict().get("catalogue", ""),
@@ -397,6 +414,7 @@ def investigate(*, path: str = "", contract: str = "", target: Any = None,
                       "a lead with no oracle")
         report.verdicts.append(UnnamedVerdict(
             relation=verdict.relation, status=status, sequence=verdict.sequence,
+            steps=verdict.steps,
             before=verdict.before, after=verdict.after,
             declared_covered=verdict.declared_covered, oracle=oracle,
             category=verdict.relation.to_dict().get("catalogue", ""),
@@ -421,7 +439,8 @@ def render(report: UnnamedReport) -> str:
         seq = " -> ".join(f"{actor}:{op}" for op, actor in verdict.sequence)
         lines.append(f"  {verdict.status:<11} {rel.kind:<13} {rel.title}"
                      + (f"  [{seq}]" if seq else "")
-                     + (f"  (oracle {verdict.oracle})" if verdict.oracle else ""))
+                     + (f"  (oracle {verdict.oracle})" if verdict.oracle else "")
+                     + (f"  => {verdict.execution}" if verdict.execution else ""))
     if report.gaps:
         lines.append("  gaps: " + "; ".join(report.gaps[:5]))
     if report.note:

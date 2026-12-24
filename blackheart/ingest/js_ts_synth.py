@@ -325,10 +325,12 @@ class TokenTarget(PureState):
         if kind in ("add_balance", "sub_balance"):
             acct = _resolve_acct(action[1], env)
             value = state["balances"].get(acct, 0)
+            # JS/Python numbers are signed: an unguarded subtraction *can* go
+            # negative, and that overdraft is exactly the defect a relation over
+            # the balance must see. The source's own check (a parsed `guard`) is
+            # what reverts; inventing one here would hide the class.
             value = value + _eval(action[2], env, state) if kind == "add_balance" \
                 else value - _eval(action[2], env, state)
-            if value < 0:
-                raise Revert("underflow")
             state["balances"][acct] = value
             return
         if kind == "add_total":

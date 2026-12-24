@@ -20,7 +20,7 @@ import copy
 import itertools
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from ..invariants.engine import Target
 
@@ -83,6 +83,9 @@ class RelationVerdict:
     relation: Relation
     status: str
     sequence: tuple[tuple[str, str], ...] = ()
+    #: The witness with its parameters, so it can be replayed on the real source
+    #: (``sequence`` keeps only ``(op, actor)`` for rendering).
+    steps: tuple[dict, ...] = ()
     before: dict = field(default_factory=dict)
     after: dict = field(default_factory=dict)
     #: True when a *declared* invariant also fails on the violating state, so the
@@ -98,6 +101,7 @@ class RelationVerdict:
     def to_dict(self) -> dict:
         return {"relation": self.relation.to_dict(), "status": self.status,
                 "sequence": [list(step) for step in self.sequence],
+                "steps": [dict(step) for step in self.steps],
                 "before": self.before, "after": self.after,
                 "declared_covered": self.declared_covered,
                 "beyond_declared": self.beyond_declared,
@@ -193,18 +197,51 @@ def _flatten(snapshot: Any, prefix: str = "", depth: int = 0) -> dict[str, int]:
     return out
 
 
-def _param_sets(op: Any, per_param: int = 2) -> list[dict]:
+def _boundary_values(target: Target) -> tuple[int, ...]:
+    """Amounts large enough to reach a boundary the declared grid does not.
+
+    The relation search used only the first two declared values (``1``, ``2``), so
+    an overdraft on a balance of 100 was unreachable. The magnitudes come from the
+    target's own seeded state -- never an invented constant -- and are offered to
+    numeric parameters only, so a call is tried at and just past what the state
+    actually holds.
+    """
+    try:
+        snap = _flatten(target.snapshot(target.reset()))
+    except Exception:
+        return ()
+    magnitudes = sorted({v for v in snap.values() if isinstance(v, int) and v > 0},
+                        reverse=True)
+    if not magnitudes:
+        return ()
+    top = magnitudes[0]
+    return tuple(dict.fromkeys((top, top + 1)))
+
+
+def _param_sets(op: Any, per_param: int = 2,
+                extra_values: Sequence[int] = ()) -> list[dict]:
     """A small, deterministic parameter grid for the probe and the search.
 
-    Two values per parameter is enough to *generate* relations and keeps the
-    search honest: the certifier's fuller alphabet is a different tool, and a
-    relation this search cannot break says nothing about the values it did not
-    try.
+    Two declared values per parameter generate relations and keep the search
+    honest; ``extra_values`` (boundaries derived from the target's own state) are
+    added to numeric parameters so the search can reach a value the declared grid
+    never listed. The certifier's fuller alphabet is a different tool, and a
+    relation this search cannot break says nothing about the values it did not try.
     """
     names = list(op.param_domain)
     if not names:
         return [{}]
-    choices = [list(op.param_domain[name])[:per_param] or [0] for name in names]
+    choices: list[list[Any]] = []
+    for name in names:
+        values = list(op.param_domain[name])
+        if values and isinstance(values[0], int):
+            merged = values[:per_param]
+            for extra in extra_values:
+                if extra not in merged:
+                    merged.append(extra)
+            choices.append(merged or [0])
+        else:
+            choices.append(values[:per_param] or [0])
     return [dict(zip(names, combo)) for combo in itertools.product(*choices)]
 
 
@@ -581,6 +618,52 @@ def _declared_covers(target: Target, state: Any) -> bool:
     return False
 
 
+def _search(target: Target, relations: list[Relation], combos: list[tuple],
+            max_depth: int, max_states: int) -> tuple[dict, list, dict, set, int, bool]:
+    """One breadth-first-style walk over ``combos`` recording the first break each
+    relation sees, with the full parameter-carrying witness (``steps``)."""
+    violations: dict[str, tuple] = {}
+    edges: list[tuple[tuple, tuple, str]] = []
+    paths: dict[tuple, tuple] = {}
+    expanded: set[tuple] = set()
+    root = target.reset()
+    root_snap = _flatten(target.snapshot(root))
+    paths[_key(root_snap)] = ()
+    seen = {_key(root_snap)}
+    frontier: list[tuple[Any, dict, tuple, tuple]] = [(root, root_snap, (), ())]
+    states = 0
+    while frontier and states < max_states:
+        state, snap, path, full = frontier.pop()
+        if len(path) >= max_depth:
+            continue
+        expanded.add(_key(snap))
+        for op_name, actor, params in combos:
+            child = copy.deepcopy(state)
+            try:
+                target.step(child, op_name, actor, dict(params))
+            except Exception:
+                continue
+            after = _flatten(target.snapshot(child))
+            seq = path + ((op_name, actor),)
+            full_seq = full + ({"action": op_name, "actor": actor,
+                                "params": dict(params)},)
+            for rel in relations:
+                if rel.kind == "liveness" or rel.rel_id in violations:
+                    continue
+                if not _holds(rel, snap, after, actor):
+                    violations[rel.rel_id] = (seq, full_seq, snap, after, child)
+            key = _key(after)
+            edges.append((_key(snap), key, op_name))
+            if key in seen:
+                continue
+            paths.setdefault(key, seq)
+            seen.add(key)
+            states += 1
+            frontier.append((child, after, seq, full_seq))
+    truncated = bool(frontier) and states >= max_states
+    return violations, edges, paths, expanded, states, truncated
+
+
 def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
              cap: int = 24, per_param: int = 2,
              relations: Optional[list[Relation]] = None) -> RelationReport:
@@ -588,7 +671,10 @@ def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
 
     ``relations`` supplies a pre-generated set (the peer differential shares one
     union across implementations of the same interface), so every member is
-    judged against the same properties.
+    judged against the same properties. The search runs once over the declared
+    parameter grid; only when that grid breaks nothing does it retry with
+    boundary values read from the target's own state, so an overdraft on a
+    balance of 100 is reachable without changing any existing result.
     """
     name = getattr(target, "name", "target")
     if relations is None:
@@ -602,49 +688,23 @@ def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
             "no relation could be generated from this target's behaviour"
         return report
 
-    violations: dict[str, tuple] = {}
-    edges: list[tuple[tuple, tuple, str]] = []
-    paths: dict[tuple, tuple] = {}
-    expanded: set[tuple] = set()
     ops = target.ops()
     combos = [(op.name, actor, dict(params))
-              for op in ops for actor in op.actors for params in _param_sets(op, per_param)]
-
-    root = target.reset()
-    root_snap = _flatten(target.snapshot(root))
-    paths[_key(root_snap)] = ()
-    seen = {_key(root_snap)}
-    frontier: list[tuple[Any, dict, tuple]] = [(root, root_snap, ())]
-    states = 0
-    while frontier and states < max_states:
-        state, snap, path = frontier.pop()
-        if len(path) >= max_depth:
-            continue
-        expanded.add(_key(snap))
-        for op_name, actor, params in combos:
-            child = copy.deepcopy(state)
-            try:
-                target.step(child, op_name, actor, dict(params))
-            except Exception:
-                continue
-            after = _flatten(target.snapshot(child))
-            seq = path + ((op_name, actor),)
-            for rel in relations:
-                if rel.kind == "liveness" or rel.rel_id in violations:
-                    continue
-                if not _holds(rel, snap, after, actor):
-                    violations[rel.rel_id] = (seq, snap, after, child)
-            key = _key(after)
-            edges.append((_key(snap), key, op_name))
-            if key in seen:
-                continue
-            paths.setdefault(key, seq)
-            seen.add(key)
-            states += 1
-            frontier.append((child, after, seq))
+              for op in ops for actor in op.actors
+              for params in _param_sets(op, per_param)]
+    violations, edges, paths, expanded, states, truncated = _search(
+        target, relations, combos, max_depth, max_states)
+    extra = _boundary_values(target)
+    if not violations and extra:
+        wide = [(op.name, actor, dict(params))
+                for op in ops for actor in op.actors
+                for params in _param_sets(op, per_param, extra)]
+        wide_result = _search(target, relations, wide, max_depth, max_states)
+        if wide_result[0]:
+            violations, edges, paths, expanded, states, truncated = wide_result
 
     report.states_explored = states
-    report.truncated = bool(frontier) and states >= max_states
+    report.truncated = truncated
     dead_ends = {} if report.truncated else _liveness(edges, paths, expanded)
     for rel in relations:
         if rel.kind == "liveness":
@@ -663,9 +723,9 @@ def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
         if found is None:
             report.verdicts.append(RelationVerdict(rel, "HOLDS"))
             continue
-        seq, before, after, state = found
+        seq, full_seq, before, after, state = found
         report.verdicts.append(RelationVerdict(
-            rel, "CANDIDATE", sequence=seq,
+            rel, "CANDIDATE", sequence=seq, steps=full_seq,
             before={k: before.get(k) for k in rel.fields},
             after={k: after.get(k) for k in rel.fields},
             declared_covered=_declared_covers(target, state),
