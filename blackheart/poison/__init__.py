@@ -48,6 +48,16 @@ REPRODUCED = "REPRODUCED"
 NOT_REPRODUCED = "NOT_REPRODUCED"
 CONTROL_UNSOUND = "CONTROL_UNSOUND"
 NOT_EXECUTED = "NOT_EXECUTED"
+#: The target reproduced, but no guarded twin was supplied to reject it. A run,
+#: not a confirmation: ``REPRODUCED`` (the finding-grade word) needs the control.
+REPRODUCED_UNCONTROLLED = "REPRODUCED_UNCONTROLLED"
+#: The tree has no runnable reproduction for its language (e.g. Anchor, Vyper,
+#: or a language whose repro needs an operator spec). Never a clean result.
+UNEXECUTABLE = "UNEXECUTABLE"
+#: A tool/runtime the reproduction needs is not installed on this host.
+UNAVAILABLE = "UNAVAILABLE"
+#: The model produced no witness, so there was nothing to execute.
+NO_WITNESS = "NO_WITNESS"
 
 #: How a source-pipeline PoC status becomes an execution verdict on an artifact.
 _EXECUTION_WORDS = {
@@ -340,7 +350,8 @@ def _scenario_tier(portfolio: PoisonPortfolio, source: str, contract: str) -> No
 
 def _witness_tier(portfolio: PoisonPortfolio, source: str, contract: str,
                   out: Optional[Path], depth: int, budget: int,
-                  max_failures: int, controls: bool) -> None:
+                  max_failures: int, controls: bool,
+                  ) -> tuple[Any, list[dict]]:
     import json
 
     from ..assurance.certify import CertifyConfig, certify
@@ -352,10 +363,10 @@ def _witness_tier(portfolio: PoisonPortfolio, source: str, contract: str,
         model = derive_model_target(source, contract=contract or "")
     except ModelNotDerivable as exc:
         portfolio.notes.append(f"model not derivable: {exc}")
-        return
+        return None, []
     except Exception as exc:  # noqa: BLE001
         portfolio.notes.append(f"derive model: {exc}")
-        return
+        return None, []
     try:
         with self_test_authority("poison"):
             cert = certify(model.target, CertifyConfig(
@@ -363,8 +374,9 @@ def _witness_tier(portfolio: PoisonPortfolio, source: str, contract: str,
                 max_failures_per_invariant=max_failures, price_findings=True))
     except Exception as exc:  # noqa: BLE001
         portfolio.notes.append(f"certify: {exc}")
-        return
-    for violation in cert.violations:
+        return model, []
+    violations = list(cert.violations)
+    for violation in violations:
         invariant = str(violation.get("invariant_id", ""))
         steps = violation.get("minimal_sequence", []) or []
         value = violation.get("economic")
@@ -402,6 +414,7 @@ def _witness_tier(portfolio: PoisonPortfolio, source: str, contract: str,
                 kind=CONTROL, attack_class=invariant, form="guard",
                 component=model.name, verdict=DERIVED, path="",
                 notes=(patch.condition, patch.detail)))
+    return model, violations
 
 
 def _invariant_matches(artifact_class: str, pipeline_invariant: str) -> bool:
@@ -419,28 +432,218 @@ def _invariant_matches(artifact_class: str, pipeline_invariant: str) -> bool:
             or pipeline_invariant.endswith(":" + artifact_class))
 
 
-def _execute_portfolio(portfolio: PoisonPortfolio, source: str, contract: str,
-                       depth: int, budget: int, compatibility: Any,
-                       repository: str, commit: str, poc_runner: Any) -> None:
-    """Run the model witness end-to-end through the proven, existing chain.
+def _set_execution(portfolio: PoisonPortfolio, status: str, detail: str = "",
+                   control: str = "", invariant: str = "",
+                   reproduced: bool = False) -> None:
+    portfolio.execution = {"status": status, "detail": detail, "control": control,
+                           "invariant": invariant, "reproduced": reproduced}
 
-    This composes the source pipeline -- it does not reimplement it: the pipeline
-    proves the witness breaks the target, derives a guarded control from the
-    proven patch (or finds the tree's own twin), renders a Foundry PoC and runs
-    the target *and* the control (`poc PASS` means the target broke and the
-    control rejected the same sequence). We only read its result and attach it to
-    the matching ``WITNESS`` artifact, so a model counterexample becomes an
-    executed reproduction -- never a re-implementation, never a fabricated one.
-    A missing toolchain or gate is reported as ``BLOCKED``/``INCOMPLETE``, never
-    a clean result.
-    """
+
+def _attach_execution(portfolio: PoisonPortfolio, word: str, detail: str,
+                      invariant: str) -> bool:
     import dataclasses as _dc
 
+    matched = False
+    for index, artifact in enumerate(portfolio.artifacts):
+        if artifact.kind != WITNESS:
+            continue
+        if not _invariant_matches(artifact.attack_class, invariant):
+            continue
+        portfolio.artifacts[index] = _dc.replace(
+            artifact, execution=word, execution_detail=detail)
+        matched = True
+    return matched
+
+
+def _execution_word(target_status: str, control_status: Optional[str]) -> tuple[str, bool]:
+    """The artifact word and the finding-grade ``reproduced`` for a run pair.
+
+    ``REPRODUCED`` -- and only it -- means the target broke *and* the guarded twin
+    rejected the same sequence. A target run with no control is a run, not a
+    confirmation, so it is ``REPRODUCED_UNCONTROLLED`` and ``reproduced`` is false.
+    """
+    t = (target_status or "").upper()
+    c = (control_status or "").upper()
+    if t == "REPRODUCED":
+        if c == "FAIL":
+            return REPRODUCED, True
+        if c == "REPRODUCED":
+            return CONTROL_UNSOUND, False
+        return REPRODUCED_UNCONTROLLED, False
+    return {
+        "FAIL": NOT_REPRODUCED, "UNAVAILABLE": UNAVAILABLE,
+        "UNMODELLED": UNMODELLED, "INCOMPLETE": INCOMPLETE, "ERROR": "ERROR",
+    }.get(t, NOT_EXECUTED), False
+
+
+def _execute_portfolio(portfolio: PoisonPortfolio, source: str, contract: str,
+                       depth: int, budget: int, compatibility: Any,
+                       repository: str, commit: str, poc_runner: Any, *,
+                       control_source: str = "", model: Any = None,
+                       violations: Optional[list[dict]] = None) -> None:
+    """Run the model witness end-to-end, dispatching to the engine for the language.
+
+    Composes existing engines only -- the Solidity source pipeline (prove, derive a
+    control, render a Foundry PoC and run target *and* control), the JS/TS Node
+    replay, the declarative language replay (python/ruby/php/java/csharp) and the
+    Rust pallet cargo harness. A language with no runnable reproduction is
+    ``UNEXECUTABLE`` with the reason -- never a clean result. ``REPRODUCED`` is set
+    only when a guarded twin rejects the same sequence; a target run with no control
+    is ``REPRODUCED_UNCONTROLLED``.
+    """
+    if model is None:
+        try:
+            from ..ingest.source_model import derive_model_target
+
+            model = derive_model_target(source, contract=contract or "")
+        except Exception as exc:  # noqa: BLE001
+            _set_execution(portfolio, UNEXECUTABLE,
+                           f"no model to execute: {exc}")
+            return
+    kind = str(getattr(model, "kind", "") or "")
+    violations = list(violations or [])
+    if kind in ("javascript", "typescript"):
+        _execute_js_ts(portfolio, model, violations, control_source, contract)
+    elif kind in ("python", "ruby", "php", "java", "csharp"):
+        _execute_ledger(portfolio, model, violations, control_source, contract)
+    elif kind == "pallet":
+        _execute_pallet(portfolio, model, violations, source)
+    elif kind == "solidity":
+        _execute_solidity(portfolio, source, contract, depth, budget,
+                          compatibility, repository, commit, poc_runner,
+                          control_source)
+    else:
+        _set_execution(
+            portfolio, UNEXECUTABLE,
+            f"no runnable reproduction for a {kind or 'non-Solidity'} tree here: "
+            "the model certifies, but executing the witness needs that language's "
+            "own engine (e.g. `blackheart cargo-repro --witness` for a pallet, "
+            "`blackheart lang-repro --spec` for a declarative spec, or a Solana "
+            "validator for an Anchor program). A model witness is not a finding.")
+
+
+def _execute_js_ts(portfolio: PoisonPortfolio, model: Any, violations: list[dict],
+                   control_source: str, contract: str) -> None:
+    from ..ingest.js_ts_repro import run_js_ts_repro
+
+    if not violations:
+        _set_execution(portfolio, NO_WITNESS,
+                       "the model produced no witness to execute")
+        return
+    witness = violations[0]
+    invariant = str(witness.get("invariant_id", ""))
+    target = run_js_ts_repro(
+        model, witness, source_path=getattr(model.target, "source_path", "") or "")
+    control: Optional[str] = None
+    control_detail = ""
+    if control_source:
+        try:
+            from ..ingest.source_model import derive_model_target
+
+            cmodel = derive_model_target(control_source, contract=contract or "")
+            cout = run_js_ts_repro(
+                cmodel, witness,
+                source_path=getattr(cmodel.target, "source_path", "") or control_source)
+            control, control_detail = cout.status, cout.detail
+        except Exception as exc:  # noqa: BLE001
+            control, control_detail = UNMODELLED, f"control: {exc}"
+    word, confirmed = _execution_word(target.status, control)
+    detail = (f"node {target.status}"
+              + (f": {target.detail}" if target.detail else "")
+              + (f"; control {control}" + (f": {control_detail}" if control_detail else "")
+                 if control else "; no guarded twin supplied"))
+    _set_execution(portfolio, target.status, detail, control or "", invariant, confirmed)
+    if not _attach_execution(portfolio, word, detail, invariant) and portfolio.artifacts:
+        portfolio.notes.append(
+            f"execute: the js/ts run ({target.status}) did not match a WITNESS artifact")
+
+
+def _execute_ledger(portfolio: PoisonPortfolio, model: Any, violations: list[dict],
+                    control_source: str, contract: str) -> None:
+    from ..ingest.js_ts_repro import _ops_payload, _steps
+    from ..repro.lang import LanguageReproSpec, run_language_repro
+
+    if not violations:
+        _set_execution(portfolio, NO_WITNESS,
+                       "the model produced no witness to execute")
+        return
+    witness = violations[0]
+    invariant = str(witness.get("invariant_id", "conservation"))
+    try:
+        ops = _ops_payload(model, _steps(witness))
+        steps = tuple({"action": o["action"], "args": o["args"]} for o in ops)
+    except (ValueError, TypeError) as exc:
+        _set_execution(portfolio, UNMODELLED, f"no replayable step: {exc}")
+        return
+    target = run_language_repro(LanguageReproSpec(
+        language=model.kind,
+        source=getattr(model.target, "source_path", "") or "",
+        class_name=str(model.target.name).split(":")[-1],
+        steps=steps, invariant=invariant))
+    control: Optional[str] = None
+    control_detail = ""
+    if control_source:
+        try:
+            from ..ingest.source_model import derive_model_target
+
+            cmodel = derive_model_target(control_source, contract=contract or "")
+            cout = run_language_repro(LanguageReproSpec(
+                language=cmodel.kind,
+                source=getattr(cmodel.target, "source_path", "") or control_source,
+                class_name=str(cmodel.target.name).split(":")[-1],
+                steps=steps, invariant=invariant))
+            control, control_detail = cout.status, cout.detail
+        except Exception as exc:  # noqa: BLE001
+            control, control_detail = UNMODELLED, f"control: {exc}"
+    word, confirmed = _execution_word(target.status, control)
+    detail = (f"{model.kind} {target.status}"
+              + (f": {target.detail}" if target.detail else "")
+              + (f"; control {control}" + (f": {control_detail}" if control_detail else "")
+                 if control else "; no guarded twin supplied"))
+    _set_execution(portfolio, target.status, detail, control or "", invariant, confirmed)
+    if not _attach_execution(portfolio, word, detail, invariant) and portfolio.artifacts:
+        portfolio.notes.append(
+            f"execute: the {model.kind} run ({target.status}) did not match a "
+            "WITNESS artifact")
+
+
+def _execute_pallet(portfolio: PoisonPortfolio, model: Any, violations: list[dict],
+                    source: str) -> None:
+    from ..repro.cargo_run import run_pallet_cargo
+
+    if not violations:
+        _set_execution(portfolio, NO_WITNESS,
+                       "the model produced no witness to execute")
+        return
+    witness = violations[0]
+    invariant = str(witness.get("invariant_id", ""))
+    sequence = list(witness.get("minimal_sequence", []) or [])
+    path = getattr(model.target, "source_path", "") or source
+    result = run_pallet_cargo(path, sequence, invariant)
+    raw = str(result.get("status", ""))
+    status = "REPRODUCED" if raw == "PASS" else raw
+    # The cargo harness replays the pallet's parsed accounting model and has no
+    # guarded twin, so a PASS is a model reproduction, never a confirmation.
+    word, confirmed = _execution_word(status, None)
+    detail = f"cargo {raw}" + (
+        f": {result.get('reason') or result.get('output', '')}"[:300]
+        if (result.get("reason") or result.get("output")) else "")
+    _set_execution(portfolio, status, detail, "", invariant, confirmed)
+    if not _attach_execution(portfolio, word, detail, invariant) and portfolio.artifacts:
+        portfolio.notes.append(
+            f"execute: the cargo run ({raw}) did not match a WITNESS artifact")
+
+
+def _execute_solidity(portfolio: PoisonPortfolio, source: str, contract: str,
+                      depth: int, budget: int, compatibility: Any,
+                      repository: str, commit: str, poc_runner: Any,
+                      control_source: str) -> None:
     from ..pipeline import PipelineConfig, run_source_pipeline
 
     config = PipelineConfig(
         source_path=str(source), contract_name=contract or "",
         patch=True, derive_control=True, run_poc=True,
+        control_source=control_source or "",
         compatibility=compatibility, repository=repository, commit=commit,
         max_depth=depth, certify_max_sequences=budget,
         # A poison run must not persist a finding or write reports; it only runs
@@ -450,38 +653,21 @@ def _execute_portfolio(portfolio: PoisonPortfolio, source: str, contract: str,
     try:
         result = run_source_pipeline(config)
     except Exception as exc:  # noqa: BLE001 -- a refused/failed run is not a finding
-        portfolio.execution = {"status": "BLOCKED",
-                               "detail": f"{type(exc).__name__}: {exc}",
-                               "reproduced": False}
+        _set_execution(portfolio, "BLOCKED", f"{type(exc).__name__}: {exc}")
         portfolio.notes.append(f"execute: {exc}")
         return
     poc = result.poc or {}
     control = result.poc_control or {}
     status = str(poc.get("status", "") or "") or NOT_EXECUTED
     control_status = str(control.get("status", "") or "")
-    portfolio.execution = {
-        "status": status,
-        "detail": str(poc.get("detail", poc.get("reason", "")) or ""),
-        "control": control_status,
-        "invariant": result.invariant_id,
-        "reproduced": status == "PASS",
-    }
+    _set_execution(portfolio, status,
+                   str(poc.get("detail", poc.get("reason", "")) or ""),
+                   control_status, result.invariant_id, status == "PASS")
     word = _EXECUTION_WORDS.get(status, status)
     detail = "poc " + status + (
         f": {portfolio.execution['detail']}" if portfolio.execution["detail"] else "") + (
         f"; control {control_status}" if control_status else "")
-    matched = False
-    for index, artifact in enumerate(portfolio.artifacts):
-        if artifact.kind != WITNESS:
-            continue
-        if not _invariant_matches(artifact.attack_class, result.invariant_id):
-            continue
-        portfolio.artifacts[index] = _dc.replace(
-            artifact, execution=word, execution_detail=detail)
-        matched = True
-        if result.invariant_id:
-            break
-    if not matched and portfolio.artifacts:
+    if not _attach_execution(portfolio, word, detail, result.invariant_id) and portfolio.artifacts:
         portfolio.notes.append(
             f"execute: the source pipeline ran {result.invariant_id or 'no witness'} "
             f"({status}); it did not match a rendered WITNESS artifact")
@@ -493,14 +679,19 @@ def poison(source: str, *, contract: str = "", out: str = "",
            witnesses: bool = True, controls: bool = True,
            execute: bool = False, compatibility: Any = None,
            repository: str = "", commit: str = "",
-           poc_runner: Any = None) -> PoisonPortfolio:
+           poc_runner: Any = None, control_source: str = "") -> PoisonPortfolio:
     """Compose every applicable engine into a diverse attack-artifact portfolio.
 
     ``source`` is a source tree (or one Solidity file). The portfolio carries one
     artifact per attack type each engine can produce, honestly labelled; nothing is
     fabricated. ``out`` (a directory) writes the runnable artifacts to disk;
-    without it they are only described. This never raises on a target the engines
-    cannot model -- it returns a ``BLIND`` portfolio that says why.
+    without it they are only described. ``execute`` runs the model witness on the
+    real source through the engine for the tree's language (Node, python3/ruby/php/
+    java/csharp, cargo, or the Solidity Foundry pipeline); ``control_source`` is the
+    guarded twin that must reject the same sequence, and without it a run is
+    ``REPRODUCED_UNCONTROLLED``, never a confirmation. This never raises on a
+    target the engines cannot model -- it returns a ``BLIND`` portfolio that says
+    why.
     """
     from ..ingest import detect_language
 
@@ -521,18 +712,17 @@ def poison(source: str, *, contract: str = "", out: str = "",
         _probe_tier(portfolio, surfaces, out_dir)
     if files and scenarios:
         _scenario_tier(portfolio, str(source), contract)
+    model: Any = None
+    violations: list[dict] = []
     if witnesses:
-        _witness_tier(portfolio, str(source), contract, out_dir, depth, budget,
-                      max_failures, controls)
+        model, violations = _witness_tier(portfolio, str(source), contract,
+                                          out_dir, depth, budget, max_failures,
+                                          controls)
     if execute:
-        if files:
-            _execute_portfolio(portfolio, str(source), contract, depth, budget,
-                               compatibility, repository, commit, poc_runner)
-        else:
-            portfolio.notes.append(
-                f"execute: the end-to-end run is the Solidity source pipeline; this "
-                f"{portfolio.language or 'non-Solidity'} tree has no source target "
-                "to run, so its witnesses stay model-level")
+        _execute_portfolio(portfolio, str(source), contract, depth, budget,
+                           compatibility, repository, commit, poc_runner,
+                           control_source=control_source, model=model,
+                           violations=violations)
 
     kinds = set(portfolio.by_kind)
     if WITNESS in kinds or HARNESS in kinds or SCENARIO in kinds:
@@ -560,11 +750,15 @@ __all__ = [
     "LEAD",
     "NOT_EXECUTED",
     "NOT_REPRODUCED",
+    "NO_WITNESS",
     "PROBE",
     "PoisonPortfolio",
     "RENDERED",
     "REPRODUCED",
+    "REPRODUCED_UNCONTROLLED",
     "SCENARIO",
+    "UNAVAILABLE",
+    "UNEXECUTABLE",
     "UNMODELLED",
     "WITNESS",
     "poison",
