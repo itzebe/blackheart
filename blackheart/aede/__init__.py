@@ -182,7 +182,8 @@ def run_aede(path: str, *, contract: str = "", depth: int = 3,
     result.tool_gaps, result.tool_report = _tool_gaps(
         path, install=install_tools, runner=tool_runner)
 
-    report = formulate(source=path, contract=contract, depth=depth, budget=budget)
+    report = formulate(source=path, contract=contract, depth=depth,
+                       budget=budget, widen=2)
     result.language = getattr(report, "language", "") or result.stack.get("primary", "")
     result.tier = getattr(report, "tier", BLIND)
     result.model = getattr(report, "model", "")
@@ -251,7 +252,7 @@ def run_aede(path: str, *, contract: str = "", depth: int = 3,
     # 8. Refinement: a stopped target is escalated once to a deeper bound.
     if refine and result.verdict in (HELD, INCOMPLETE, LEADS_ONLY):
         deeper = formulate(source=path, contract=contract, depth=depth + 1,
-                           budget=budget)
+                           budget=budget, widen=2)
         found_deep = list(getattr(deeper, "found", []))
         result.refinement = {"status": getattr(deeper, "status", ""),
                              "depth": depth + 1, "found": len(found_deep)}

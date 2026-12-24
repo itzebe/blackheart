@@ -13385,9 +13385,16 @@ def cmd_formulate(args: argparse.Namespace) -> int:
     """Derive how a codebase can be exploited, from the codebase itself."""
     from .formulate import FALSIFIED, formulate
 
+    compatibility = None
+    if getattr(args, "compatibility", ""):
+        from .scope import load_record
+
+        compatibility = load_record(args.compatibility)
     report = formulate(source=args.source, contract=args.contract or "",
                        depth=args.depth, budget=args.budget,
-                       flash_depth=args.flash_depth)
+                       flash_depth=args.flash_depth,
+                       widen=getattr(args, "widen", 1),
+                       compatibility=compatibility)
     print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
           if args.json else report.render())
     if report.status == FALSIFIED:
@@ -15988,6 +15995,14 @@ def build_parser() -> argparse.ArgumentParser:
                            help="sequence budget (default: 200000)")
     formulate.add_argument("--flash-depth", type=int, default=4,
                            help="capital-bundle bound (default: 4)")
+    formulate.add_argument("--widen", type=int, default=1,
+                           help="re-run a truncated, witness-free search at a "
+                                "higher bound this many times before concluding "
+                                "(default: 1; 0 disables)")
+    formulate.add_argument("--compatibility", default="",
+                           help="a compatibility record to authorise the "
+                                "metamorphic falsifier (the other engines read "
+                                "the model and do not require it)")
     formulate.add_argument("--json", action="store_true", help="render as JSON")
     formulate.set_defaults(func=cmd_formulate)
 
