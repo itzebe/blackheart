@@ -253,6 +253,24 @@ planner change cannot close this: the refusal is a **model** gap
 Acceptance for closing it: `splitDAO` completes on `slockit/DAO@bb9b301` after
 `createTokenProxy -> newProposal -> vote`, and the guarded twin stays clean.
 
+**Update (same day): the silent reversion was the arithmetic mode.** Step 4's
+reversion masked a defect one layer down. The DAO carries **no pragma** (2016
+code), and `_wrap_from_pragma("")` returned `False`, so the model used 0.8
+arithmetic and `0 / 0` in
+`DAOpaidOut * rewardTokenToBeMoved / rewardToken[this]` **raised** instead of
+Solidity 0.4's `0` — the operation aborted after writing the block. Fixed:
+`_derive_wrap` now judges a no-pragma surface by its pre-0.5-only syntax
+(`throw;`/`var`/`sha3`/`suicide`/`msg.gas`/`.call.value`), so `DAO._wrap is True`
+and `0/0 == 0` (universal — every pre-pragma 0.4 contract had 0.8 arithmetic;
+`tests/test_pre_pragma_wrap.py`). With the arithmetic correct, `splitDAO` no
+longer silently reverts: it is `UNMODELLED` with the precise reason
+`link DAO.splitDAO -> DAO_Creator.createDAO has no complete parameter map`. That
+is the real next construct: the composition must carry the factory link's
+**parameter map** and bind the created child's (`DAO#2`) constructor state
+(`closingTime = now + splitExecutionPeriod`) from the call arguments. Resolving
+`__new__DAO` to the child (`DAO#2`) rather than the parent (`DAO`) is a second,
+smaller step in `_receiver_from_state`.
+
 ## Honesty
 
 A construct is a **lead about the model**, never a finding: a gap is code the

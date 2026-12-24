@@ -43,8 +43,7 @@ from .synthesize import (
     _unique_binding_spec,
     _role_authorization_spec,
     _state_shape,
-    _version_wraps,
-    _wrap_from_pragma,
+    _derive_wrap,
     interpret,
     parse_expression,
 )
@@ -514,8 +513,7 @@ def synthesize_ast_units(
                                     structs=dict(resolved.structs),
                                     bare_call_names=bare_names))
 
-    wrap = (_version_wraps(solc_version) if solc_version
-            else _wrap_from_pragma(resolved.pragma))
+    wrap = _derive_wrap(resolved, solc_version)
     seeded, unseeded = _seed_declared_state(resolved, scalars)
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
     invariants.extend(_authorization_invariants(owner_var, scalars))
