@@ -92,9 +92,12 @@ A bounded search is not a verdict. The front door now does more before it stops:
   and is invisible to it. Metamorphic compares two executions the developer
   assumed equal and flags the actor who ends strictly better, so a target the
   certifier reports `HELD` is still attacked by an engine that asks a different
-  question. It is gated like every engine, so it needs a compatibility authority
-  (the run's ambient record, or `formulate --compatibility RECORD`); without one
-  it is a **named blind spot**, never a silent pass.
+  question. It is gated like every engine, so it runs under an authority:
+  `formulate` establishes the **source-tree authority** the pipeline already uses
+  for a local tree (its identity is the tree itself, read-only), so the second
+  falsifier runs **by default**; an explicit `--compatibility RECORD` is honoured
+  instead, and a caller's installed authority is inherited, never widened. Only a
+  *direct* `falsify()` call with no authority is a named blind spot.
 * **Widening a truncated search.** When the certifier stops only because it ran
   out of budget (truncated, no witness), `formulate --widen N` re-runs it at a
   doubled depth/budget, up to `N` rounds, before the run is allowed to conclude

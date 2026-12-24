@@ -356,7 +356,7 @@ def _bucket(report: FormulationReport, by_lever: dict[Lever, list[Hypothesis]],
 
 def falsify(report: FormulationReport, target: Any, *, depth: int = 3,
             budget: int = 200_000, flash_depth: int = 4,
-            widen: int = 0, compatibility: Any = None) -> None:
+            widen: int = 0) -> None:
     """Try every derived hypothesis with the engine that can express it.
 
     ``widen`` escalates a *truncated, witness-free* certifier run to a higher
@@ -487,15 +487,11 @@ def falsify(report: FormulationReport, target: Any, *, depth: int = 3,
     # attacked by an engine that asks a different question.
     try:
         from ..metamorphic import MetamorphicConfig, run_metamorphic
-        from ..toolchain.enforce import ExecutionTarget, guarded
 
-        name = str(getattr(target, "name", "target"))
-        # Metamorphic is gated like every engine, so it needs an authority: the
-        # caller's record (``compatibility``) or one already installed for this
-        # run. Without either it is a *named* blind spot, never a silent pass.
-        with guarded(compatibility, ExecutionTarget(name=name),
-                     "formulate/metamorphic"):
-            meta = run_metamorphic(target, MetamorphicConfig(max_plans=60))
+        # Runs under the authority ``formulate`` establishes for the block (the
+        # source-tree authority by default), so the second falsifier runs by
+        # default on a local tree -- no record to bind, gate intact.
+        meta = run_metamorphic(target, MetamorphicConfig(max_plans=60))
         report.bound["metamorphic"] = (
             f"{meta.plans_run} relation(s) run of {meta.plans_built}; "
             f"verdict {meta.verdict}")
@@ -529,6 +525,36 @@ def falsify(report: FormulationReport, target: Any, *, depth: int = 3,
             f"metamorphic could not run: {type(exc).__name__}: {exc}")
 
 
+def _formulation_authority(compatibility: Any, target: Any):
+    """Authorise the model-level falsifiers for one formulation run.
+
+    A local tree has no third-party compatibility record to bind, so -- exactly
+    as the source pipeline does -- it runs under the repository's own source
+    authority (its identity is the tree itself, read-only). An explicit
+    ``compatibility`` record is honoured instead when given, and an authority the
+    caller already installed is inherited, never widened.
+    """
+    if compatibility is not None:
+        from contextlib import contextmanager
+
+        from ..toolchain.enforce import ExecutionTarget, guarded
+
+        @contextmanager
+        def _explicit():
+            name = str(getattr(target, "name", "target"))
+            identity = ExecutionTarget(
+                name=name,
+                repository=str(getattr(target, "repository", "") or ""),
+                commit=str(getattr(target, "commit", "") or ""))
+            with guarded(compatibility, identity, "formulate"):
+                yield
+        return _explicit()
+
+    from ..ingest.source_model import source_authority
+
+    return source_authority()
+
+
 def formulate(*, source: str = "", contract: str = "", target: Any = None,
               depth: int = 3, budget: int = 200_000,
               flash_depth: int = 4, widen: int = 0,
@@ -541,9 +567,9 @@ def formulate(*, source: str = "", contract: str = "", target: Any = None,
         report.model = getattr(target, "name", "model")
         report.target = target
         report.hypotheses = derive(target, name=report.model)
-        falsify(report, target, depth=depth, budget=budget,
-                flash_depth=flash_depth, widen=widen,
-                compatibility=compatibility)
+        with _formulation_authority(compatibility, target):
+            falsify(report, target, depth=depth, budget=budget,
+                    flash_depth=flash_depth, widen=widen)
     else:
         try:
             from ..ingest.source_model import derive_model_target
@@ -571,9 +597,9 @@ def formulate(*, source: str = "", contract: str = "", target: Any = None,
         report.language = model.language
         report.target = model.target
         report.hypotheses = derive(model.target, path=source, name=model.name)
-        falsify(report, model.target, depth=depth, budget=budget,
-                flash_depth=flash_depth, widen=widen,
-                compatibility=compatibility)
+        with _formulation_authority(compatibility, model.target):
+            falsify(report, model.target, depth=depth, budget=budget,
+                    flash_depth=flash_depth, widen=widen)
 
     for hypothesis in report.hypotheses:
         key = hypothesis.lever.value

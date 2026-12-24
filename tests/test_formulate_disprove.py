@@ -73,7 +73,7 @@ def test_an_exhaustive_search_is_not_widened(monkeypatch):
     assert "widened_rounds" not in report.bound
 
 
-def test_metamorphic_is_a_named_blind_spot_without_an_authority():
+def test_falsify_without_an_authority_is_a_named_gap():
     report = FormulationReport(source="tiny")
     with no_authority():
         falsify(report, _tiny_target(), depth=2, budget=100, widen=0)
@@ -84,18 +84,11 @@ def test_metamorphic_is_a_named_blind_spot_without_an_authority():
         report.blind_spots
 
 
-def test_a_supplied_but_unbound_record_leaves_metamorphic_a_named_gap():
-    # A record that does not bind to this target identity is refused, and the
-    # refusal is recorded -- never a silent pass. (Under the suite's ambient
-    # authority -- see test_the_metamorphic_falsifier_always_runs -- it runs.)
-    from blackheart.toolchain.enforce import self_test_record
-
-    report = FormulationReport(source="tiny")
+def test_formulate_authorises_the_second_falsifier_by_default():
+    # With no ambient authority, ``formulate`` establishes the source-tree
+    # authority (the pipeline's own local-source mechanism), so the second
+    # falsifier runs by default -- the gate is intact, there is no record to bind.
     with no_authority():
-        falsify(report, _tiny_target(), depth=2, budget=100, widen=0,
-                compatibility=self_test_record())
-    if "metamorphic" in report.bound:
-        # If the record bound, the engine ran; either way it is never silent.
-        assert report.bound["metamorphic"]
-    else:
-        assert any("metamorphic could not run" in b for b in report.blind_spots)
+        report = formulate(source=str(FIXTURES / "proxy_trust"),
+                           depth=2, budget=20_000)
+    assert "metamorphic" in report.bound, (report.bound, report.blind_spots)
