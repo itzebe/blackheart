@@ -1400,6 +1400,13 @@ _KEYWORD_TYPES = frozenset({
 #: base model instead of recursing into the override.
 _SUPER_CALL_RE = re.compile(
     r"^super\s*\.\s*(?P<name>[A-Za-z_]\w*)\s*\((?P<args>.*)\)$", re.S)
+#: ``this.f(x)`` is an external call the contract makes to *itself*: it runs its
+#: own ``f`` with ``msg.sender == address(this)``. It is modelled as a call to the
+#: same callable, but never with the actor as the sender -- crediting
+#: ``balances[msg.sender]`` to the actor would forge a witness. Only a real
+#: function call matches (``address(this).call(...)`` is a different receiver).
+_THIS_CALL_RE = re.compile(
+    r"^this\s*\.\s*(?P<name>[A-Za-z_]\w*)\s*\((?P<args>.*)\)$", re.S)
 _REQUIRE_RE = re.compile(r"^require\s*\((.*)\)$", re.S)
 _REQUIRE_CALL_RE = re.compile(
     r"^require\s*\(\s*(?P<receiver>[A-Za-z_]\w*)(?:\([^()]*\))?\.(?P<op>[A-Za-z_]\w*)"
@@ -4097,6 +4104,20 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                          condition, index2=index2)
         effects.append(effect)
         ordered.append(effect)
+        return True
+    m = _THIS_CALL_RE.match(stmt)
+    if m:
+        # ``this.f(x)`` -- the contract calling its own function externally. The
+        # receiver is kept so the executor runs it with ``msg.sender == this``.
+        try:
+            args = tuple(_parse_arg(arg, opaques, structs=structs)
+                         for arg in _split_args(m.group("args")))
+        except ValueError:
+            unmodelled.append(stmt)
+            return False
+        call = _Call("this", m.group("name"), args, condition)
+        calls.append(call)
+        ordered.append(call)
         return True
     parts = _split_call(stmt)
     if parts and "=" not in parts[0]:
@@ -7605,7 +7626,7 @@ class SynthesizedTarget(Target, PureState):
                 if (isinstance(item, _Call) and item.condition is not None
                         and not item.branch_value
                         and not self._is_conditional_revert(item)
-                        and (item.receiver in ("", "super")
+                        and (self._own_receiver(item)
                              or params.get("__reenter__", "none") == "none")):
                     # A call's condition is the enclosing ``if`` -- a *guard*
                     # deciding whether the call happens, which is not the same
@@ -7622,16 +7643,20 @@ class SynthesizedTarget(Target, PureState):
                     try:
                         passed = branch_passes(item)
                     except (ValueError, TypeError, KeyError, ZeroDivisionError):
-                        if item.receiver in ("", "super"):
+                        if self._own_receiver(item):
                             return fail()
                         passed = True
                     self._record_branch(model.name, index, passed)
                     if not passed:
                         continue
                 if isinstance(item, _Call):
-                    if item.receiver in ("", "super"):
+                    if self._own_receiver(item):
+                        # ``this.f()`` is an external self-call: ``f`` runs with
+                        # ``msg.sender == address(this)``, never the actor.
+                        sender = "this" if item.receiver == "this" else None
                         if not self._apply_internal(candidate, item, actor, params,
-                                                    ctx, on_call, on_view, stack):
+                                                    ctx, on_call, on_view, stack,
+                                                    sender=sender):
                             if self.last_failure is None:
                                 self.last_failure = (
                                     f"{model.name}: step {index} call {item.op} "
@@ -7791,11 +7816,30 @@ class SynthesizedTarget(Target, PureState):
                 candidate[target] = value
         return True
 
+    def _resolves_self(self, op: str) -> bool:
+        return op in self._callables or op in self._hooks
+
+    def _own_receiver(self, item: "_Call") -> bool:
+        """Whether a call runs this contract's own code: ``f()``/``super.f()``/``this.f()``.
+
+        ``this.f()`` is included only for a real function call -- a low-level
+        operation on ``this`` (``address(this).call``) keeps its own path.
+        """
+        if item.receiver in ("", "super"):
+            return True
+        return (item.receiver == "this" and item.op not in _LOW_LEVEL_OPS
+                and self._resolves_self(item.op))
+
     def _apply_internal(self, state: dict, call: _Call, actor: str,
                         params: dict, ctx: dict, on_call: Optional[Any],
-                        on_view: Optional[Any], stack: set[str]) -> bool:
+                        on_view: Optional[Any], stack: set[str],
+                        *, sender: Optional[str] = None) -> bool:
         model = (self._super_helpers.get(call.op)
                  if call.receiver == "super" else self._callables.get(call.op))
+        # ``this.f()`` runs the callee with ``msg.sender == address(this)``; an
+        # internal call keeps the caller's actor. Arguments are still evaluated in
+        # the caller's frame, so ``this.f(msg.sender)`` passes the actor.
+        callee = actor if sender is None else sender
         if model is None or not model.modelled:
             if call.op in self._hooks:
                 return True
@@ -7870,7 +7914,7 @@ class SynthesizedTarget(Target, PureState):
         # what it does: skipping it here dropped the check every caller relied
         # on, and an ordinary caller took the owner slot.
         if model.effects or model.calls or model.guards:
-            if not self.apply_ordered(state, model, actor, bound,
+            if not self.apply_ordered(state, model, callee, bound,
                                       on_call=on_call, on_view=on_view,
                                       _stack=stack, frame_out=frame,
                                       credit_value=False):
@@ -7899,7 +7943,7 @@ class SynthesizedTarget(Target, PureState):
                 # A helper's returns are evaluated in its own frame: the
                 # caller's zero-initialised locals must not shadow them.
                 values = _eval_function_values(
-                    model, state, actor, {**bound, **frame},
+                    model, state, callee, {**bound, **frame},
                     {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 if not call.assign_fallbacks:
@@ -7925,7 +7969,7 @@ class SynthesizedTarget(Target, PureState):
         if call.assign_to:
             try:
                 value = _eval_function(
-                    model, state, actor, {**bound, **frame},
+                    model, state, callee, {**bound, **frame},
                     {**ctx, "locals": {}})
             except (ValueError, TypeError, KeyError, ZeroDivisionError):
                 if call.assign_fallback is None:
@@ -7941,7 +7985,7 @@ class SynthesizedTarget(Target, PureState):
         elif call.assign_lvalue is not None:
             try:
                 value = _eval_function(
-                    model, state, actor, {**bound, **frame},
+                    model, state, callee, {**bound, **frame},
                     {**ctx, "locals": {}})
                 self._write_lvalue(state, call.assign_lvalue, value, actor, bound, ctx)
             except (ValueError, TypeError, KeyError, ZeroDivisionError):

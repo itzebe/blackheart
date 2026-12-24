@@ -43,6 +43,24 @@ DERIVED = "DERIVED"
 INCOMPLETE = "INCOMPLETE"
 UNMODELLED = "UNMODELLED"
 
+#: Execution verdicts for the ``--execute`` tier (a model witness becomes a run).
+REPRODUCED = "REPRODUCED"
+NOT_REPRODUCED = "NOT_REPRODUCED"
+CONTROL_UNSOUND = "CONTROL_UNSOUND"
+NOT_EXECUTED = "NOT_EXECUTED"
+
+#: How a source-pipeline PoC status becomes an execution verdict on an artifact.
+_EXECUTION_WORDS = {
+    "PASS": REPRODUCED,
+    "FAIL": NOT_REPRODUCED,
+    "CONTROL_ALSO_VULNERABLE": CONTROL_UNSOUND,
+    "BLOCKED": "BLOCKED",
+    "INCOMPLETE": INCOMPLETE,
+    "COMPILE_FAILED": "COMPILE_FAILED",
+    "UNSUPPORTED": "UNEXECUTABLE",
+    "SKIPPED": NOT_EXECUTED,
+}
+
 #: Artifact kinds.
 HARNESS = "HARNESS"
 PROBE = "PROBE"
@@ -75,6 +93,9 @@ class AttackArtifact:
     evidence: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     value: Optional[dict] = None
+    #: ``--execute``: the run verdict for this artifact ('' until it is executed).
+    execution: str = ""
+    execution_detail: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -89,6 +110,8 @@ class AttackArtifact:
             "evidence": list(self.evidence),
             "notes": list(self.notes),
             "value": dict(self.value) if self.value else None,
+            "execution": self.execution,
+            "execution_detail": self.execution_detail,
         }
 
 
@@ -102,6 +125,8 @@ class PoisonPortfolio:
     artifacts: list[AttackArtifact] = field(default_factory=list)
     reason: str = ""
     notes: list[str] = field(default_factory=list)
+    #: ``--execute``: what the end-to-end run produced ('' / {} when not asked).
+    execution: dict = field(default_factory=dict)
 
     @property
     def by_kind(self) -> dict[str, int]:
@@ -129,10 +154,12 @@ class PoisonPortfolio:
     def verdict(self) -> str:
         """The strongest honest statement the portfolio supports.
 
-        A witness outranks a rendered harness (the model really broke), which
-        outranks a matched lead, which outranks an empty portfolio -- and an empty
-        portfolio is ``UNMODELLED``, never "clean".
+        An executed reproduction outranks everything (the attack ran against a
+        control), then a witness (the model really broke), a rendered harness, a
+        matched lead -- and an empty portfolio is ``UNMODELLED``, never "clean".
         """
+        if self.execution.get("reproduced"):
+            return REPRODUCED
         kinds = set(self.by_kind)
         if WITNESS in kinds:
             return CERTIFIED_LEAD
@@ -151,6 +178,7 @@ class PoisonPortfolio:
             "reason": self.reason,
             "diversity": self.diversity,
             "honesty": HONESTY,
+            "execution": dict(self.execution),
             "artifacts": [a.to_dict() for a in self.artifacts],
             "notes": list(self.notes),
         }
@@ -172,16 +200,28 @@ class PoisonPortfolio:
             f"{diversity['distinct_attack_classes']} distinct attack class(es) "
             f"in forms {', '.join(diversity['forms']) or '--'}.",
             "by kind: " + ", ".join(f"{k}={v}" for k, v in sorted(self.by_kind.items())),
+        ]
+        if self.execution:
+            lines += [
+                "",
+                f"- execute: {self.execution.get('status') or 'not run'}"
+                f" (reproduced={self.execution.get('reproduced')})"
+                + (f", control {self.execution['control']}"
+                   if self.execution.get("control") else "")
+                + (f", invariant {self.execution['invariant']}"
+                   if self.execution.get("invariant") else ""),
+            ]
+        lines += [
             "",
             "> " + HONESTY,
             "",
-            "| kind | attack class | form | component | verdict |",
-            "|---|---|---|---|---|",
+            "| kind | attack class | form | component | verdict | executed |",
+            "|---|---|---|---|---|---|",
         ]
         for a in self.artifacts:
             lines.append(
                 f"| {a.kind} | {a.attack_class} | {a.form} | {a.component or '--'} "
-                f"| {a.verdict} |")
+                f"| {a.verdict} | {a.execution or '--'} |")
         for note in self.notes:
             lines.append(f"\n- note: {note}")
         return "\n".join(lines) + "\n"
@@ -364,10 +404,96 @@ def _witness_tier(portfolio: PoisonPortfolio, source: str, contract: str,
                 notes=(patch.condition, patch.detail)))
 
 
+def _invariant_matches(artifact_class: str, pipeline_invariant: str) -> bool:
+    """Whether a rendered artifact is the witness the pipeline executed.
+
+    The two carry the same model's invariant id, but the single-contract source
+    pipeline can drop the contract prefix (``Contract:kind:...`` -> ``kind:...``),
+    so exact and suffix matches both count.
+    """
+    if not pipeline_invariant:
+        return True
+    if artifact_class == pipeline_invariant:
+        return True
+    return (artifact_class.endswith(":" + pipeline_invariant)
+            or pipeline_invariant.endswith(":" + artifact_class))
+
+
+def _execute_portfolio(portfolio: PoisonPortfolio, source: str, contract: str,
+                       depth: int, budget: int, compatibility: Any,
+                       repository: str, commit: str, poc_runner: Any) -> None:
+    """Run the model witness end-to-end through the proven, existing chain.
+
+    This composes the source pipeline -- it does not reimplement it: the pipeline
+    proves the witness breaks the target, derives a guarded control from the
+    proven patch (or finds the tree's own twin), renders a Foundry PoC and runs
+    the target *and* the control (`poc PASS` means the target broke and the
+    control rejected the same sequence). We only read its result and attach it to
+    the matching ``WITNESS`` artifact, so a model counterexample becomes an
+    executed reproduction -- never a re-implementation, never a fabricated one.
+    A missing toolchain or gate is reported as ``BLOCKED``/``INCOMPLETE``, never
+    a clean result.
+    """
+    import dataclasses as _dc
+
+    from ..pipeline import PipelineConfig, run_source_pipeline
+
+    config = PipelineConfig(
+        source_path=str(source), contract_name=contract or "",
+        patch=True, derive_control=True, run_poc=True,
+        compatibility=compatibility, repository=repository, commit=commit,
+        max_depth=depth, certify_max_sequences=budget,
+        # A poison run must not persist a finding or write reports; it only runs
+        # the chain to learn whether the witness reproduces.
+        write_finding=False, scan_leads=False, poc_runner=poc_runner,
+    )
+    try:
+        result = run_source_pipeline(config)
+    except Exception as exc:  # noqa: BLE001 -- a refused/failed run is not a finding
+        portfolio.execution = {"status": "BLOCKED",
+                               "detail": f"{type(exc).__name__}: {exc}",
+                               "reproduced": False}
+        portfolio.notes.append(f"execute: {exc}")
+        return
+    poc = result.poc or {}
+    control = result.poc_control or {}
+    status = str(poc.get("status", "") or "") or NOT_EXECUTED
+    control_status = str(control.get("status", "") or "")
+    portfolio.execution = {
+        "status": status,
+        "detail": str(poc.get("detail", poc.get("reason", "")) or ""),
+        "control": control_status,
+        "invariant": result.invariant_id,
+        "reproduced": status == "PASS",
+    }
+    word = _EXECUTION_WORDS.get(status, status)
+    detail = "poc " + status + (
+        f": {portfolio.execution['detail']}" if portfolio.execution["detail"] else "") + (
+        f"; control {control_status}" if control_status else "")
+    matched = False
+    for index, artifact in enumerate(portfolio.artifacts):
+        if artifact.kind != WITNESS:
+            continue
+        if not _invariant_matches(artifact.attack_class, result.invariant_id):
+            continue
+        portfolio.artifacts[index] = _dc.replace(
+            artifact, execution=word, execution_detail=detail)
+        matched = True
+        if result.invariant_id:
+            break
+    if not matched and portfolio.artifacts:
+        portfolio.notes.append(
+            f"execute: the source pipeline ran {result.invariant_id or 'no witness'} "
+            f"({status}); it did not match a rendered WITNESS artifact")
+
+
 def poison(source: str, *, contract: str = "", out: str = "",
            depth: int = 3, budget: int = 200_000, max_failures: int = 1,
            harnesses: bool = True, probes: bool = True, scenarios: bool = True,
-           witnesses: bool = True, controls: bool = True) -> PoisonPortfolio:
+           witnesses: bool = True, controls: bool = True,
+           execute: bool = False, compatibility: Any = None,
+           repository: str = "", commit: str = "",
+           poc_runner: Any = None) -> PoisonPortfolio:
     """Compose every applicable engine into a diverse attack-artifact portfolio.
 
     ``source`` is a source tree (or one Solidity file). The portfolio carries one
@@ -398,6 +524,15 @@ def poison(source: str, *, contract: str = "", out: str = "",
     if witnesses:
         _witness_tier(portfolio, str(source), contract, out_dir, depth, budget,
                       max_failures, controls)
+    if execute:
+        if files:
+            _execute_portfolio(portfolio, str(source), contract, depth, budget,
+                               compatibility, repository, commit, poc_runner)
+        else:
+            portfolio.notes.append(
+                f"execute: the end-to-end run is the Solidity source pipeline; this "
+                f"{portfolio.language or 'non-Solidity'} tree has no source target "
+                "to run, so its witnesses stay model-level")
 
     kinds = set(portfolio.by_kind)
     if WITNESS in kinds or HARNESS in kinds or SCENARIO in kinds:
@@ -417,14 +552,18 @@ __all__ = [
     "AttackArtifact",
     "CERTIFIED_LEAD",
     "CONTROL",
+    "CONTROL_UNSOUND",
     "DERIVED",
     "HARNESS",
     "HONESTY",
     "INCOMPLETE",
     "LEAD",
+    "NOT_EXECUTED",
+    "NOT_REPRODUCED",
     "PROBE",
     "PoisonPortfolio",
     "RENDERED",
+    "REPRODUCED",
     "SCENARIO",
     "UNMODELLED",
     "WITNESS",
