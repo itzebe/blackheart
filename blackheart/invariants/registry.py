@@ -31,6 +31,18 @@ from .attack_targets import (
 )
 from .pq_targets import PQ_MIGRATION_TARGETS, PQ_TARGETS
 from .liability_targets import GuardedTreasuryVault, TreasuryVault
+from .bridge_targets import BridgeSpoke, GuardedBridgeSpoke
+from .memory_targets import ButterRouter, GuardedButterRouter
+from .grief_targets import (
+    GasGriefing,
+    GuardedGasGriefing,
+    GuardedRateLimitBypass,
+    GuardedSelectorClash,
+    RateLimitBypass,
+    SelectorClash,
+)
+from .multicall_targets import GuardedMulticallRouter, MulticallRouter
+from .permit_targets import GuardedPermitFlow, PermitFlow
 from .param_targets import CollateralMarket, GuardedCollateralMarket
 from .math_targets import (
     GuardedIterationSolver,
@@ -1308,6 +1320,63 @@ TARGET_SPECS.extend([
     TargetSpec("liability-drain-guarded", "liability-drain", GuardedTreasuryVault,
                guarded=True),
 ])
+
+# Bridge fill replay: a spoke pays a relay without recording that it was filled, so
+# the same relay is paid twice and the second payout is backed by no deposit of
+# its own, leaving other users' relays unpayable.
+TARGET_SPECS.extend([
+    TargetSpec("bridge-fill-replay", "bridge-fill-replay", BridgeSpoke),
+    TargetSpec("bridge-fill-replay-guarded", "bridge-fill-replay", GuardedBridgeSpoke,
+               guarded=True),
+])
+
+# Caller-chosen memory offset: a router writes at base+offset with only a lower
+# bound, so a wrapping offset rewrites the free memory pointer and the next
+# allocation overwrites the call it already whitelisted.
+TARGET_SPECS.extend([
+    TargetSpec("memory-offset-overwrite", "memory-offset-overwrite", ButterRouter),
+    TargetSpec("memory-offset-overwrite-guarded", "memory-offset-overwrite",
+               GuardedButterRouter, guarded=True),
+])
+
+# Multicall msg.value reuse: every delegatecall sub-call sees the full msg.value,
+# so one payment is credited once per entry.
+TARGET_SPECS.extend([
+    TargetSpec("multicall-msgvalue-reuse", "multicall-msgvalue-reuse",
+               MulticallRouter),
+    TargetSpec("multicall-msgvalue-reuse-guarded", "multicall-msgvalue-reuse",
+               GuardedMulticallRouter, guarded=True),
+])
+
+# Permit front-run: a public permit nonce is consumed by a front-runner, so the
+# victim's permit-and-act transaction reverts and the action never happens.
+TARGET_SPECS.extend([
+    TargetSpec("permit-griefing", "permit-griefing", PermitFlow),
+    TargetSpec("permit-griefing-guarded", "permit-griefing", GuardedPermitFlow,
+               guarded=True),
+])
+
+# Gas griefing: a call that forwards all its gas leaves the caller 1/64 and no
+# room to run its own cleanup (EIP-150).
+TARGET_SPECS.extend([
+    TargetSpec("gas-griefing-63-64", "gas-griefing-63-64", GasGriefing),
+    TargetSpec("gas-griefing-63-64-guarded", "gas-griefing-63-64",
+               GuardedGasGriefing, guarded=True),
+])
+
+# Rate-limit bypass: a per-transaction cap with no cumulative window cap.
+TARGET_SPECS.extend([
+    TargetSpec("rate-limit-bypass", "rate-limit-bypass", RateLimitBypass),
+    TargetSpec("rate-limit-bypass-guarded", "rate-limit-bypass",
+               GuardedRateLimitBypass, guarded=True),
+])
+
+# Selector clash: a proxy function shadows an implementation function.
+TARGET_SPECS.extend([
+    TargetSpec("selector-clash", "selector-clash", SelectorClash),
+    TargetSpec("selector-clash-guarded", "selector-clash", GuardedSelectorClash,
+               guarded=True),
+])
 # Unvalidated parameter: a risk parameter accepted with no bound, consumed by an
 # operation that assumes it, so an ordinary borrower opens a position the
 # collateral cannot repay. The largest shape in the live incident corpus
@@ -1327,6 +1396,33 @@ DIFFERENTIAL_PAIRS.extend([
     ("liability-drain", "liability-drain-guarded",
      "the withdraw() entry point pays out the whole balance, including fees owed to a "
      "distinct treasury, so the treasury's sweep can no longer pay (balance < owed)"),
+    ("bridge-fill-replay", "bridge-fill-replay-guarded",
+     "a bridge spoke pays a relay's recorded amount without marking the relay "
+     "filled, so the same relay is filled again and the second payout is backed "
+     "by no deposit of its own, draining the reserve other users' relays rely on"),
+    ("memory-offset-overwrite", "memory-offset-overwrite-guarded",
+     "a router writes a swap amount at base+offset where the offset is caller "
+     "chosen and only lower-bounded, so a wrapping offset rewrites the free "
+     "memory pointer and the next allocation overwrites the already-whitelisted "
+     "call, making the router execute transferFrom on real tokens"),
+    ("multicall-msgvalue-reuse", "multicall-msgvalue-reuse-guarded",
+     "a router delegatecalls each entry of a multicall in the caller's context, "
+     "so every sub-call sees the full msg.value and one payment is credited "
+     "once per entry"),
+    ("permit-griefing", "permit-griefing-guarded",
+     "a single permit-and-act transaction reverts when a front-runner submits "
+     "the public permit first and consumes its nonce, so the victim's action "
+     "never happens"),
+    ("gas-griefing-63-64", "gas-griefing-63-64-guarded",
+     "a contract forwards all its remaining gas to an untrusted callee and "
+     "still has cleanup to run, so EIP-150 leaves it 1/64 and the cleanup "
+     "cannot run"),
+    ("rate-limit-bypass", "rate-limit-bypass-guarded",
+     "a bridge enforces a per-transaction cap but no cumulative window cap, "
+     "so one large transfer is split into several that each pass"),
+    ("selector-clash", "selector-clash-guarded",
+     "a proxy function shares a selector with an implementation function, so "
+     "the implementation function is shadowed and unreachable"),
 ])
 
 # Two 2026 exploit shapes: collateral credited without the asset arriving (Drift,

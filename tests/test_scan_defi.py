@@ -67,6 +67,33 @@ CASES: tuple[tuple[str, str, str], ...] = (
     ("sol-narrowing-cast-limit",
      "require(uint128(amount) <= cap);",
      "require(amount <= type(uint128).max);\n    require(uint128(amount) <= cap);"),
+    ("sol-fill-status-unguarded",
+     "fillStatuses[relayHash] = uint256(FillStatus.Filled);",
+     "if (fillStatuses[relayHash] == uint256(FillStatus.Filled)) revert RelayFilled();\n"
+     "        fillStatuses[relayHash] = uint256(FillStatus.Filled);"),
+    ("sol-memory-offset-lower-bound-only",
+     "require(offset > 35);",
+     "require(offset > 35 && offset < MAX_OFFSET);"),
+    ("sol-free-memory-pointer-write",
+     "mstore(0x40, attackerPtr);",
+     "mstore(0x40, add(mload(0x40), size));"),
+    ("sol-multicall-msgvalue",
+     "function multicall(bytes[] calldata calls) external payable {\n"
+     "    for (uint i; i < calls.length; i++) { (bool ok,) = address(this).delegatecall(calls[i]); }\n}",
+     "function multicall(bytes[] calldata calls) external payable {\n"
+     "    uint256 value = msg.value;\n    for (uint i; i < calls.length; i++) { value -= 0; }\n}"),
+    ("sol-permit-griefing",
+     "function permitAndDeposit(uint256 amount) external {\n"
+     "    token.permit(msg.sender, address(this), amount, deadline, v, r, s);\n    deposit(amount);\n}",
+     "function permitAndDeposit(uint256 amount) external {\n"
+     "    try token.permit(msg.sender, address(this), amount, deadline, v, r, s) {} catch {}\n"
+     "    deposit(amount);\n}"),
+    ("sol-gasleft-unchecked",
+     "(bool ok,) = target.call{value: v}(\"\");\nrequire(gasleft() > 0);",
+     "require(gasleft() > 5000, \"reserve\");\n(bool ok,) = target.call{value: v}(\"\");"),
+    ("sol-rate-limit-per-tx",
+     "require(amount <= maxPerTx, \"cap\");\n_transfer(amount);",
+     "require(amount <= maxPerTx && windowSent + amount <= windowLimit);\n_transfer(amount);"),
 )
 
 
@@ -102,3 +129,33 @@ def test_a_propagated_transfer_result_is_not_an_unchecked_transfer():
              "    return super.transfer(to, a);\n}"
     fired = {flag.rule for flag in scan_text(source, "Token.sol", "Solidity")}
     assert "sol-unchecked-transfer" not in fired
+
+
+def test_a_nonce_write_guarded_by_a_truthiness_check_is_not_a_lead():
+    """`if ($.usedNonces[n]) revert` is a guard; only `==`/`!=` would miss it."""
+    src = ("if ($.usedNonces[nonce]) revert InvalidNonce();\n"
+           "        $.usedNonces[nonce] = true;")
+    fired = {flag.rule for flag in scan_text(src, "Fixture.sol", "Solidity")}
+    assert "sol-fill-status-unguarded" not in fired
+
+
+def test_a_nonce_write_guarded_several_lines_earlier_is_not_a_lead():
+    """A braced guard several statements above still protects the write."""
+    src = ("if ($.usedNonces[quote.nonce]) {\n"
+           "            revert InvalidNonce();\n"
+           "        }\n"
+           "        if (quote.deadline + $.quoteDeadlineBuffer < block.timestamp) {\n"
+           "            revert InvalidDeadline();\n"
+           "        }\n"
+           "\n"
+           "        $.usedNonces[quote.nonce] = true;")
+    fired = {flag.rule for flag in scan_text(src, "Fixture.sol", "Solidity")}
+    assert "sol-fill-status-unguarded" not in fired
+
+
+def test_a_validation_helper_that_consumes_the_nonce_is_a_guard():
+    """`_validateQuote(...)` that reverts on a used nonce protects the write below it."""
+    src = ("_validateQuote(quote, signature);\n"
+           "        _getMainStorage().quoteNonces[quote.signedParams.nonce] = true;")
+    fired = {flag.rule for flag in scan_text(src, "Fixture.sol", "Solidity")}
+    assert "sol-fill-status-unguarded" not in fired

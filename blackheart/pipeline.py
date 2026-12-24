@@ -3508,16 +3508,24 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             return result
         surface_source = "ast"
     elif config.compiler_ast:
-        from .ingest.solc import compile_sources
+        from .ingest.solc import compile_sources, discover_compile_settings
 
         target_surface = _pick_contract(scanned_contracts, config.contract_name)
         entry = (target_surface.path,) if target_surface is not None else ()
         project_root = _project_root(config.source_path, config.project_root)
+        # Compile with the settings the project itself declares: a contract built
+        # with ``via_ir`` or a specific optimizer does not compile without them
+        # ("Stack too deep"), and a build failure is not a clean build.
+        settings = discover_compile_settings(project_root) if project_root else {}
         compiled = compile_sources(
             files, compiler=config.compiler, entry_files=entry,
             include_paths=_include_paths_with_vendored(config),
             remappings=config.remappings,
-            project_root=project_root)
+            project_root=project_root,
+            optimizer=settings.get("optimizer"),
+            optimizer_runs=settings.get("optimizer_runs"),
+            via_ir=settings.get("via_ir"),
+            evm_version=str(settings.get("evm_version") or ""))
         if compiled.ok:
             contracts = _with_declaration_surfaces(
                 _ast_contracts_from_artifacts(compiled.artifacts, files), files)

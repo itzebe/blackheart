@@ -638,6 +638,36 @@ _TABLE: tuple[BugClass, ...] = (
        note="a pinned compiler and a bytecode recompile bind what actually "
             "deployed (`deployment bind`), which detects drift but not a "
             "miscompile"),
+    _m("evm.memory-offset-overwrite", "H",
+       "Router: caller-chosen memory offset overwrites the free pointer",
+       "memory-offset-overwrite", "state-inconsistency",
+       "the model proves the write and the executed call diverge; a real router's "
+       "storage layout and returndata copy must be replayed on the target"),
+    _m("evm.multicall-msgvalue-reuse", "A",
+       "Router: multicall reuses one msg.value across every sub-call",
+       "multicall-msgvalue-reuse", "state-inconsistency",
+       "the model proves one payment is credited per entry; a real router's "
+       "delegatecall loop and its accounting must be replayed"),
+    _m("sig.permit-griefing", "C",
+       "Permit front-run: a public nonce is consumed, the victim's tx reverts",
+       "permit-griefing", "denial-of-service",
+       "the model is a griefing liveness property; it does not price the victim's "
+       "re-signing cost and assumes the permit signature is visible in the mempool"),
+    _m("evm.gas-griefing", "A",
+       "Gas griefing: a full-gas forward leaves no room for the caller's cleanup",
+       "gas-griefing-63-64", "denial-of-service",
+       "the model encodes EIP-150's 63/64 rule; a real contract's gas schedule and "
+       "its post-call work must be replayed to price the effect"),
+    _m("bridge.rate-limit-bypass", "E",
+       "Bridge rate limit enforced per transaction, not per window",
+       "rate-limit-bypass", "cross-chain-replay",
+       "the model assumes a fixed window; a real limiter's refill curve and its "
+       "cross-chain accounting must be replayed"),
+    _m("evm.selector-clash", "A",
+       "Proxy selector clash shadows an implementation function",
+       "selector-clash", "access-control",
+       "the model proves the shadowing; the concrete selector pair and the proxy's "
+       "dispatch order must be read from the target"),
 )
 
 REGISTRY: dict[str, BugClass] = {bug.key: bug for bug in _TABLE}
