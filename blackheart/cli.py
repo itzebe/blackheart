@@ -13915,6 +13915,15 @@ def cmd_web3(args: argparse.Namespace) -> int:
         print(json.dumps(report.to_dict(), indent=2))
     else:
         print(render_text(report))
+    if getattr(args, "record", False):
+        from .findings import FindingRepository
+        from .store_paths import findings_root
+        from .web3 import write_report_findings
+
+        repo = FindingRepository(args.findings or findings_root())
+        written = write_report_findings(repo, report)
+        if not args.json:
+            print(f"  recorded: {len(written)} UNCONFIRMED lead record(s) under {repo.root}")
     return 0
 
 
@@ -19464,6 +19473,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="analyse a dApp frontend for transaction/signature construction risks "
              "(a lead, never a finding)")
     w3.add_argument("path", help="the frontend tree (JS/TS/HTML) to analyse")
+    w3.add_argument("--record", action="store_true",
+                    help="write each lead as an UNCONFIRMED findings-repository record")
+    w3.add_argument("--findings", default="", help="findings repository directory")
     w3.add_argument("--json", action="store_true")
     w3.set_defaults(func=cmd_web3)
 

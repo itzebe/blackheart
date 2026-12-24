@@ -22,6 +22,8 @@ Acceptance bar: ``tests/test_web3.py``.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import posixpath
 import re
 from pathlib import Path
 
@@ -36,8 +38,9 @@ SKIP_DIRS = {
 # A source of attacker-influenced input in a browser dApp.
 _UNTRUSTED = re.compile(
     r"location\.(?:search|hash|href)\b|URLSearchParams|document\.referrer\b|"
-    r"window\.name\b|postMessage\b|localStorage|sessionStorage|useSearchParams|"
-    r"useParams|searchParams\.get"
+    r"document\.URL\b|document\.cookie\b|window\.location\b|window\.name\b|"
+    r"postMessage\b|localStorage|sessionStorage|useSearchParams|"
+    r"useParams|searchParams\.get|decodeURIComponent\s*\(|atob\s*\(|new\s+URL\s*\("
 )
 # A transaction-construction call (viem/ethers/web3/wagmi/metamask).
 _TX_CALL = re.compile(
@@ -218,11 +221,14 @@ def _references(window: str, names: set[str]) -> bool:
     return any(re.search(rf"(?<![\w$.]){re.escape(n)}(?![\w$])", window) for n in names)
 
 
-def _analyze_file(rel: str, text: str) -> list[Web3Lead]:
+def _analyze_file(rel: str, text: str,
+                  extra_tainted: set[str] | None = None) -> list[Web3Lead]:
     leads: list[Web3Lead] = []
     scan = _blank_comments(text)
-    untrusted = bool(_UNTRUSTED.search(scan))
-    tainted = _tainted_names(scan) if untrusted else set()
+    untrusted = bool(_UNTRUSTED.search(scan)) or bool(extra_tainted)
+    tainted = set(_tainted_names(scan)) if untrusted else set()
+    if extra_tainted:
+        tainted |= extra_tainted
 
     for m in _TX_CALL.finditer(scan):
         window = scan[m.start(): m.start() + 400]
@@ -327,21 +333,159 @@ def _analyze_file(rel: str, text: str) -> list[Web3Lead]:
     return leads
 
 
+_EXPORT_DECL = re.compile(
+    r"export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)")
+_EXPORT_LIST = re.compile(r"export\s*\{([^}]*)\}")
+_IMPORT = re.compile(
+    r"import\s+(?:\{([^}]*)\}|([A-Za-z_$][\w$]*))\s+from\s+['\"]([^'\"]+)['\"]")
+_IMPORT_NS = re.compile(
+    r"import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+['\"]([^'\"]+)['\"]")
+
+
+def _resolve_module(importer_rel: str, spec: str, files: dict[str, str]) -> str | None:
+    if not spec.startswith("."):
+        return None
+    base = posixpath.normpath(posixpath.join(posixpath.dirname(importer_rel), spec))
+    for cand in (base, base + ".js", base + ".ts", base + ".jsx", base + ".tsx",
+                 base + "/index.js", base + "/index.ts"):
+        if cand in files:
+            return cand
+    return None
+
+
+def _file_exports(rel: str, text: str) -> tuple[set[str], set[str]]:
+    """(tainted locals, tainted exported names) for one file."""
+    scan = _blank_comments(text)
+    tainted = _tainted_names(scan)
+    exports: set[str] = set()
+    for m in _EXPORT_DECL.finditer(scan):
+        name, expr = m.group(1), m.group(2)
+        if _UNTRUSTED.search(expr) or _references(expr, tainted):
+            exports.add(name)
+    for m in _EXPORT_LIST.finditer(scan):
+        for part in m.group(1).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            local = part.split(" as ")[-1].strip()
+            src = part.split(" as ")[0].strip()
+            if src in tainted:
+                exports.add(local)
+    return tainted, exports
+
+
+def _tree_taint(files: dict[str, str]) -> dict[str, set[str]]:
+    """Cross-file taint: a file's tainted set includes names imported from a module
+    that exports a tainted value (resolved relative to the importer)."""
+    per = {rel: _file_exports(rel, text) for rel, text in files.items()}
+    imports: dict[str, dict[str, tuple[str, str]]] = {}
+    for rel, text in files.items():
+        scan = _blank_comments(text)
+        for m in _IMPORT.finditer(scan):
+            named, default, spec = m.group(1), m.group(2), m.group(3)
+            mod = _resolve_module(rel, spec, files)
+            if mod is None:
+                continue
+            if named:
+                for part in named.split(","):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    if " as " in part:
+                        src, local = part.split(" as ")
+                    else:
+                        src = local = part
+                    imports.setdefault(rel, {})[local.strip()] = (mod, src.strip())
+            elif default:
+                imports.setdefault(rel, {})[default] = (mod, "default")
+        for m in _IMPORT_NS.finditer(scan):
+            ns, spec = m.group(1), m.group(2)
+            mod = _resolve_module(rel, spec, files)
+            if mod is not None:
+                imports.setdefault(rel, {})[ns] = (mod, "*")
+    result: dict[str, set[str]] = {rel: set(per[rel][0]) for rel in files}
+    for _ in range(len(files) + 1):
+        changed = False
+        for rel, imps in imports.items():
+            for local, (mod, name) in imps.items():
+                mod_exports = per.get(mod, (set(), set()))[1]
+                hit = (name == "*" and bool(mod_exports)) or name in mod_exports
+                if hit and local not in result[rel]:
+                    result[rel].add(local)
+                    changed = True
+        if not changed:
+            break
+    return result
+
+
 def analyze_tree(root: str | Path) -> Web3Report:
     rootp = Path(root)
     if not rootp.exists():
         raise FileNotFoundError(f"web3: no such path: {root}")
     files, skipped = _walk(rootp)
-    leads: list[Web3Lead] = []
-    read = 0
+    texts: dict[str, str] = {}
     for f in files:
         try:
-            text = f.read_text(encoding="utf-8", errors="replace")
+            texts[str(f.relative_to(rootp))] = f.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        read += 1
-        leads.extend(_analyze_file(str(f.relative_to(rootp)), text))
-    return Web3Report(root=str(rootp), files_read=read, files_skipped=skipped, leads=leads)
+    tree_taint = _tree_taint(texts)
+    leads: list[Web3Lead] = []
+    for rel, text in texts.items():
+        leads.extend(_analyze_file(rel, text, tree_taint.get(rel)))
+    return Web3Report(root=str(rootp), files_read=len(texts), files_skipped=skipped, leads=leads)
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").upper()[:32] or "LEAD"
+
+
+def _lead_id(lead: Web3Lead) -> str:
+    digest = hashlib.sha256(
+        f"{lead.file}|{lead.family}|{lead.line}|{lead.snippet}".encode()
+    ).hexdigest()[:10].upper()
+    return f"WEB3-{_slug(lead.family)}-{_slug(lead.file)}-{digest}"
+
+
+def report_to_finding_records(report: Web3Report, *, repository: str = "") -> list:
+    """One ``UNCONFIRMED`` findings-repository record per lead.
+
+    A lead is a hypothesis, so every record is ``UNCONFIRMED`` -- it can never read
+    back as a confirmed vulnerability. The id is content-derived, so re-recording the
+    same lead appends a new state rather than creating a second identity.
+    """
+    from ..findings import FindingRecord, FindingVerdict
+
+    records = []
+    for lead in report.leads:
+        records.append(FindingRecord(
+            finding_id=_lead_id(lead),
+            title=f"Web3 lead: {lead.family} at {lead.file}:{lead.line}",
+            target=report.root,
+            component=lead.family,
+            status=FindingVerdict.UNCONFIRMED.value,
+            category="web3-dapp",
+            severity=lead.severity,
+            security_boundary="unprivileged",
+            hypothesis=lead.reason,
+            attack_sequence=[lead.snippet],
+            source_refs=[f"{lead.file}:{lead.line}"],
+            root_cause_file=lead.file,
+            root_cause_location=f"{lead.file}:{lead.line}",
+            recommended_fix=lead.remediation,
+            remaining_uncertainty="a lead is not a finding; confirm by hand against a "
+                                  "live dApp before reporting.",
+            authorizations=[repository] if repository else [],
+        ))
+    return records
+
+
+def write_report_findings(repo, report: Web3Report, *, repository: str = "") -> list:
+    """Persist each lead record; returns the records written."""
+    records = report_to_finding_records(report, repository=repository)
+    for record in records:
+        repo.add(record)
+    return records
 
 
 def render_text(report: Web3Report) -> str:
@@ -364,4 +508,5 @@ def render_text(report: Web3Report) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["Web3Lead", "Web3Report", "analyze_tree", "render_text"]
+__all__ = ["Web3Lead", "Web3Report", "analyze_tree", "render_text",
+           "report_to_finding_records", "write_report_findings"]
