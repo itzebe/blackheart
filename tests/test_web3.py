@@ -67,3 +67,44 @@ def test_drive_discovers_a_sibling_frontend_when_omitted():
     found = _discover_frontend(str(FIXTURES / "web3_dapp" / "contracts"))
     assert Path(found).name == "src"
     assert analyze_tree(found).by_family()
+
+
+def test_taint_requires_a_data_path():
+    """tx-construction fires only when the call references a value derived from an
+    untrusted source -- a real data path, not a file-level coincidence."""
+    from blackheart.web3 import _tainted_names
+
+    chain = _tainted_names(
+        "const params = new URLSearchParams(location.search);"
+        " const target = params.get(\"to\"); const y = target;")
+    assert {"params", "target", "y"} <= chain
+    assert _tainted_names('const target = "0xabc";') == set()
+    report = analyze_tree(FIXTURES / "web3_vuln")
+    tx = [l for l in report.leads if l.family == "tx-construction"]
+    assert tx and "data path" in tx[0].reason
+
+
+def test_coarse_lead_when_no_path_is_traced():
+    """A file that reads untrusted input but builds the tx from literals is a
+    lower-severity coarse lead, never the high taint lead."""
+    report = analyze_tree(FIXTURES / "web3_coarse")
+    fam = report.by_family()
+    assert fam.get("tx-construction-coarse") == 1
+    assert "tx-construction" not in fam
+    assert report.verdict() == "LEADS"
+
+
+def test_a_url_in_a_string_is_not_a_comment():
+    from blackheart.web3 import _blank_comments
+
+    scan = _blank_comments('const u = "https://x"; // gone\n')
+    assert "https://x" in scan
+    assert "gone" not in scan
+
+
+def test_deeper_discovery_walks_to_the_repo_root():
+    """A contracts dir nested under a repo root still finds the root's src/."""
+    from blackheart.drive import _discover_frontend
+
+    found = _discover_frontend(str(FIXTURES / "web3_dapp" / "sub" / "contracts"))
+    assert Path(found).name == "src"

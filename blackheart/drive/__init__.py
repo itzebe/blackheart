@@ -684,21 +684,35 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str,
 # --------------------------------------------------------------------------- #
 # The loop
 # --------------------------------------------------------------------------- #
-def _discover_frontend(path: str) -> str:
-    """When ``--frontend`` is omitted, find the frontend the contracts live beside.
+_FRONTEND_NAMES = ("src", "app", "web", "frontend", "dapp", "client", "ui", "site")
+_REPO_MARKERS = (".git", "package.json", "foundry.toml", "hardhat.config.js",
+                 "hardhat.config.ts", "pnpm-workspace.yaml", "yarn.lock", "brownie-config.yaml")
 
-    A dApp repo is usually ``contracts/`` + ``src/`` (or ``app/``, ``web/``...), so
-    ``drive <contracts>`` needs the sibling. Returns ``path`` when the target
-    already carries frontend files or nothing is found -- a 0-file analysis
-    reports no leads, never a clean result.
+
+def _discover_frontend(path: str) -> str:
+    """Find the frontend tree the contracts live beside.
+
+    The ``drive <path>`` target is usually the contracts; the frontend is a sibling
+    (``src/``, ``app/``...). Search the target itself, then each ancestor up to the
+    repository root (a dir carrying ``.git``/``package.json``/``foundry.toml``), for a
+    directory that actually holds frontend files. Returns ``path`` when nothing is
+    found -- a 0-file analysis reports no leads, never a clean result.
     """
     from ..web3 import analyze_tree
 
     p = Path(path)
     if analyze_tree(p).files_read:
         return str(p)
-    for base in (p.parent, p):
-        for name in ("src", "app", "web", "frontend", "dapp", "client", "ui", "site"):
+    root = p
+    while root.parent != root and not any((root / m).exists() for m in _REPO_MARKERS):
+        root = root.parent
+    bases: list[Path] = []
+    for base in (p.parent, *p.parent.parents):
+        bases.append(base)
+        if base == root or base == base.parent or len(bases) >= 5:
+            break
+    for base in bases:
+        for name in _FRONTEND_NAMES:
             candidate = base / name
             if candidate.is_dir() and analyze_tree(candidate).files_read:
                 return str(candidate)
