@@ -80,3 +80,33 @@ untestable instead of a clean result.
   model cannot resolve is a `blind_spot`, not a silent pass.
 * The certifier is bounded. `HELD` inside the bound is not a proof of safety, and
   the report says so every time.
+
+## Do more to disprove: two engines, and widening before a verdict
+
+A bounded search is not a verdict. The front door now does more before it stops:
+
+* **A second, independent falsifier.** After the bounded-exhaustive certifier,
+  `formulate` runs **metamorphic equivalence** (`blackheart/metamorphic`). The
+  certifier only breaks a *declared* invariant; a relative bug -- a rounding
+  direction, a per-call payout, a first-mover bonus -- satisfies every invariant
+  and is invisible to it. Metamorphic compares two executions the developer
+  assumed equal and flags the actor who ends strictly better, so a target the
+  certifier reports `HELD` is still attacked by an engine that asks a different
+  question. It is gated like every engine, so it runs under an authority:
+  `formulate` establishes the **source-tree authority** the pipeline already uses
+  for a local tree (its identity is the tree itself, read-only), so the second
+  falsifier runs **by default**; an explicit `--compatibility RECORD` is honoured
+  instead, and a caller's installed authority is inherited, never widened. Only a
+  *direct* `falsify()` call with no authority is a named blind spot.
+* **Widening a truncated search.** When the certifier stops only because it ran
+  out of budget (truncated, no witness), `formulate --widen N` re-runs it at a
+  doubled depth/budget, up to `N` rounds, before the run is allowed to conclude
+  `HELD`. An exhaustive search is *not* widened -- it is already complete inside
+  its bound. `aede` (the whole loop) widens twice.
+* The `BLIND` case is a **hand-off**, not a dead end: every language front end is
+  tried first, and the note names `blackheart model-gaps --escalate` (Slither /
+  Wake / Halmos / Echidna / Medusa or the solc AST) as the next engine.
+
+Acceptance bar: `tests/test_formulate_disprove.py` (the metamorphic falsifier
+always runs under an authority and is a named gap without one; a truncated,
+witness-free search is widened and an exhaustive one is not).

@@ -985,6 +985,19 @@ class ProtocolTarget(Target, PureState):
                 # says which code a call on it runs. A child the composition
                 # does not carry stays unresolved rather than guessed.
                 typ = created.group(1)
+                # A factory child of the *same* contract type must run the
+                # child, not the parent: ``__new__DAO`` names the DAO the
+                # factory deployed (``DAO#2``), and running the parent's code
+                # would double its ledger. Prefer a created instance (``T#n``)
+                # whose contract is ``typ``; fall back to the declared type / a
+                # base only when the composition carries no such instance.
+                instances = tuple(
+                    name for name, candidate in self.targets.items()
+                    if name != typ and self._concrete(candidate)
+                    and getattr(candidate.contract, "name", None) == typ
+                )
+                if instances:
+                    return instances
                 matches = tuple(
                     name for name, candidate in self.targets.items()
                     if self._concrete(candidate)

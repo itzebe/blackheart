@@ -11484,6 +11484,43 @@ def _wrap_from_pragma(pragma: str) -> bool:
     return bool(re.search(r"(?:<=|<)\s*0\.8", text))
 
 
+#: Strong, pre-0.5-only spellings. Deliberately narrow: ``now`` is omitted
+#: because modern code still uses it, so a no-pragma 0.8 snippet keeps 0.8
+#: semantics. ``throw``/``var``/``sha3``/``suicide``/``msg.gas``/``.call.value``
+#: are 0.4-only and were removed by 0.5.
+_PRE_05_SURFACE = re.compile(
+    r"\bthrow\s*;|\bvar\s+[A-Za-z_]|\bsha3\s*\(|\bsuicide\s*\(|"
+    r"\bmsg\.gas\b|\.call\.value\s*\(")
+
+
+def _surface_pre_05(contract: ContractSurface) -> bool:
+    """A no-pragma surface that uses pre-0.5-only syntax is 0.4 code.
+
+    Pre-0.4 code predates the pragma convention (the 2016 DAO has none), so
+    there is no pragma to read; treating it as 0.8 made ``x / 0`` raise instead
+    of yielding Solidity 0.4's 0, which silently aborted every operation that
+    divides by a not-yet-funded accumulator. Only the strong 0.4-only spellings
+    flip the default, so a modern no-pragma snippet keeps 0.8 semantics.
+    """
+    text = "\n".join(f.body or "" for f in getattr(contract, "functions", ()))
+    return bool(_PRE_05_SURFACE.search(text))
+
+
+def _derive_wrap(contract: ContractSurface, solc_version: str) -> bool:
+    """The arithmetic mode the contract's own declarations admit.
+
+    An explicit ``solc_version`` wins; else the pragma decides; else a
+    no-pragma surface is judged by its pre-0.5-only syntax (the DAO), never
+    assumed to be 0.8.
+    """
+    if solc_version:
+        return _version_wraps(solc_version)
+    pragma = (getattr(contract, "pragma", "") or "").strip()
+    if pragma:
+        return _wrap_from_pragma(pragma)
+    return _surface_pre_05(contract)
+
+
 #: Bounded, content-addressed cache of synthesised models. A hit is deep-copied
 #: so one caller's target cannot leak state into another's, and the key includes
 #: the contract, the registry it resolves against and the arithmetic mode, so a
@@ -11884,8 +11921,7 @@ def synthesize(contract: ContractSurface, *,
     if cached is not None:
         return copy.deepcopy(cached[0]), copy.deepcopy(cached[1])
     if wrap is None:
-        wrap = _version_wraps(solc_version) if solc_version else _wrap_from_pragma(
-            contract.pragma)
+        wrap = _derive_wrap(contract, solc_version)
     contract = _resolve_inheritance(contract, registry or {})
     # Inherited overloads are disambiguated before anything else reads the
     # functions: a name-keyed model would otherwise run one overload's body for

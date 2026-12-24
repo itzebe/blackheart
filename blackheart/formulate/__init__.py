@@ -355,8 +355,16 @@ def _bucket(report: FormulationReport, by_lever: dict[Lever, list[Hypothesis]],
 
 
 def falsify(report: FormulationReport, target: Any, *, depth: int = 3,
-            budget: int = 200_000, flash_depth: int = 4) -> None:
-    """Try every derived hypothesis with the engine that can express it."""
+            budget: int = 200_000, flash_depth: int = 4,
+            widen: int = 0) -> None:
+    """Try every derived hypothesis with the engine that can express it.
+
+    ``widen`` escalates a *truncated, witness-free* certifier run to a higher
+    bound (geometrically, up to ``widen`` rounds) before the run is allowed to
+    conclude. A bounded miss is not a negative: when the search stopped only
+    because it ran out of budget, spending more budget is the honest next step,
+    not a ``HELD`` verdict.
+    """
     by_lever: dict[Lever, list[Hypothesis]] = {}
     for hypothesis in report.hypotheses:
         by_lever.setdefault(hypothesis.lever, []).append(hypothesis)
@@ -365,6 +373,17 @@ def falsify(report: FormulationReport, target: Any, *, depth: int = 3,
     try:
         certificate = certify(target, CertifyConfig(
             max_depth=depth, max_sequences=budget, price_findings=True))
+        rounds = 0
+        while (rounds < widen and certificate is not None
+               and not getattr(certificate, "exhaustive", True)
+               and not getattr(certificate, "violations", None)):
+            rounds += 1
+            depth *= 2
+            budget *= 2
+            certificate = certify(target, CertifyConfig(
+                max_depth=depth, max_sequences=budget, price_findings=True))
+            report.bound["widened_rounds"] = rounds
+            report.bound["final_depth"] = depth
     except Exception as exc:  # noqa: BLE001 -- a failed engine is a named gap
         report.blind_spots.append(f"certifier could not run: {type(exc).__name__}: {exc}")
 
@@ -459,10 +478,87 @@ def falsify(report: FormulationReport, target: Any, *, depth: int = 3,
     except Exception as exc:  # noqa: BLE001
         report.blind_spots.append(f"relations could not run: {type(exc).__name__}: {exc}")
 
+    # A second, *independent* falsifier: metamorphic equivalence needs no oracle
+    # and reaches the class no invariant expresses -- a rounding direction, a
+    # per-call payout, a first-mover bonus. The certifier cannot see a relative
+    # bug (both sides satisfy every declared invariant); metamorphic compares two
+    # executions the developer assumed equal and flags the actor who ends strictly
+    # better. Adding it here means a target the certifier reports HELD is still
+    # attacked by an engine that asks a different question.
+    try:
+        from ..metamorphic import MetamorphicConfig, run_metamorphic
+
+        # Runs under the authority ``formulate`` establishes for the block (the
+        # source-tree authority by default), so the second falsifier runs by
+        # default on a local tree -- no record to bind, gate intact.
+        meta = run_metamorphic(target, MetamorphicConfig(max_plans=60))
+        report.bound["metamorphic"] = (
+            f"{meta.plans_run} relation(s) run of {meta.plans_built}; "
+            f"verdict {meta.verdict}")
+        for lead in meta.leads:
+            lever = Lever.MONEY if (lead.favored_gain or lead.economic) else Lever.STATE
+            hypothesis = _bucket(
+                report, by_lever, lever, "metamorphic",
+                [f"relation {lead.relation}",
+                 f"actor {lead.actor} ends better in "
+                 f"{lead.primary_field or 'a field'}"])
+            if hypothesis.found:
+                continue
+            hypothesis.verdict = FALSIFIED
+            hypothesis.engine = "metamorphic"
+            hypothesis.sequence = tuple(
+                (str(step.get("action", "")), str(step.get("actor", "")))
+                for step in lead.attack_sequence)
+            if lead.favored_gain:
+                hypothesis.value_moved = int(lead.favored_gain)
+                hypothesis.impact = (
+                    f"{lead.actor} gains {lead.favored_gain} in "
+                    f"{lead.primary_field}; victim loses {lead.victim_loss}")
+            hypothesis.detail = f"{lead.relation}: {lead.description}"
+            hypothesis.evidence.append(f"relation {lead.relation}")
+        if meta.unevaluable:
+            report.blind_spots.append(
+                f"metamorphic: {len(meta.unevaluable)} relation(s) were not "
+                "evaluated; a relation that cannot run is not a negative")
+    except Exception as exc:  # noqa: BLE001 -- a failed engine is a named gap
+        report.blind_spots.append(
+            f"metamorphic could not run: {type(exc).__name__}: {exc}")
+
+
+def _formulation_authority(compatibility: Any, target: Any):
+    """Authorise the model-level falsifiers for one formulation run.
+
+    A local tree has no third-party compatibility record to bind, so -- exactly
+    as the source pipeline does -- it runs under the repository's own source
+    authority (its identity is the tree itself, read-only). An explicit
+    ``compatibility`` record is honoured instead when given, and an authority the
+    caller already installed is inherited, never widened.
+    """
+    if compatibility is not None:
+        from contextlib import contextmanager
+
+        from ..toolchain.enforce import ExecutionTarget, guarded
+
+        @contextmanager
+        def _explicit():
+            name = str(getattr(target, "name", "target"))
+            identity = ExecutionTarget(
+                name=name,
+                repository=str(getattr(target, "repository", "") or ""),
+                commit=str(getattr(target, "commit", "") or ""))
+            with guarded(compatibility, identity, "formulate"):
+                yield
+        return _explicit()
+
+    from ..ingest.source_model import source_authority
+
+    return source_authority()
+
 
 def formulate(*, source: str = "", contract: str = "", target: Any = None,
               depth: int = 3, budget: int = 200_000,
-              flash_depth: int = 4) -> FormulationReport:
+              flash_depth: int = 4, widen: int = 0,
+              compatibility: Any = None) -> FormulationReport:
     """Model a codebase and formulate how it can be exploited, end to end."""
     report = FormulationReport(source=source or getattr(target, "name", "target"),
                                bound={"depth": depth, "budget": budget})
@@ -471,7 +567,9 @@ def formulate(*, source: str = "", contract: str = "", target: Any = None,
         report.model = getattr(target, "name", "model")
         report.target = target
         report.hypotheses = derive(target, name=report.model)
-        falsify(report, target, depth=depth, budget=budget, flash_depth=flash_depth)
+        with _formulation_authority(compatibility, target):
+            falsify(report, target, depth=depth, budget=budget,
+                    flash_depth=flash_depth, widen=widen)
     else:
         try:
             from ..ingest.source_model import derive_model_target
@@ -483,8 +581,13 @@ def formulate(*, source: str = "", contract: str = "", target: Any = None,
             report.hypotheses = _lead_hypotheses(source)
             report.blind_spots.append(
                 f"no model could be derived: {type(exc).__name__}: {exc}")
-            report.note = ("the scanner can still read this tree; no engine can "
-                           "execute it, so nothing here is falsifiable")
+            report.note = ("the scanner can still read this tree, but no model "
+                           "here can execute it: every language front end was "
+                           "tried. The next step is `blackheart model-gaps "
+                           "--escalate`, which hands each unmodelled construct to "
+                           "Slither/Wake/Halmos/Echidna/Medusa or the solc AST "
+                           "front end -- a hand-off, not a footnote; nothing here "
+                           "is called clean")
             for hypothesis in report.hypotheses:
                 key = hypothesis.lever.value
                 report.levers[key] = report.levers.get(key, 0) + 1
@@ -494,8 +597,9 @@ def formulate(*, source: str = "", contract: str = "", target: Any = None,
         report.language = model.language
         report.target = model.target
         report.hypotheses = derive(model.target, path=source, name=model.name)
-        falsify(report, model.target, depth=depth, budget=budget,
-                flash_depth=flash_depth)
+        with _formulation_authority(compatibility, model.target):
+            falsify(report, model.target, depth=depth, budget=budget,
+                    flash_depth=flash_depth, widen=widen)
 
     for hypothesis in report.hypotheses:
         key = hypothesis.lever.value
