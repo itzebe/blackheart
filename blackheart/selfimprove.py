@@ -189,7 +189,7 @@ def _scaffold_acceptance(chain: depth.ChainDepth, directory: Path) -> Path:
 
 def _record_backlog(directory: Path, entry: dict) -> Path:
     path = directory / "backlog.json"
-    data = {"entries": []}
+    data: dict[str, list] = {"entries": []}
     if path.is_file():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -252,7 +252,7 @@ def apply(
     authorized_by: str,
     allow_remote_installer: bool = False,
     ledger_path: str | Path | None = None,
-    runner: Optional[Callable[..., object]] = None,
+    runner: Optional[Callable[[list[str]], tuple[int, str]]] = None,
 ) -> Report:
     """Install what is missing, scaffold what has no model, and record both."""
 
@@ -297,7 +297,8 @@ def apply(
         depth_report = depth.scan(source)
         needed: dict[str, list[str]] = {}
         for chain in depth_report.chains:
-            for tool in (languages.get(chain.language).tools if languages.get(chain.language) else ()):
+            declared = languages.get(chain.language)
+            for tool in declared.tools if declared is not None else ():
                 needed.setdefault(tool, []).append(chain.language)
         handled: set[str] = set()
         for chain in depth_report.chains:
