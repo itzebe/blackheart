@@ -836,7 +836,8 @@ def is_abi_type(text: str) -> bool:
     return bool(_ELEMENTARY_TYPE.match(base))
 
 
-def _canonical_param(text: str, enums: dict, structs: dict, depth: int = 0) -> str:
+def _canonical_param(text: str, enums: dict, structs: dict, depth: int = 0,
+                     contracts: frozenset = frozenset()) -> str:
     """The ABI spelling of one parameter, or ``""`` when it cannot be spelled.
 
     An enum is ``uint8`` and a struct is its member tuple; a contract or
@@ -854,35 +855,64 @@ def _canonical_param(text: str, enums: dict, structs: dict, depth: int = 0) -> s
     if not base or base.startswith(("mapping", "function")):
         return ""
     base = _ABI_ALIASES.get(base, base)
+    # A qualified type (``IPermit2.PermitTransferFrom``) is looked up by its own
+    # name; the scan keys declarations by simple name.
+    if "." in base and base not in enums and base not in structs:
+        base = base.rsplit(".", 1)[1]
     if base in enums:
+        if enums[base] is None:
+            return ""  # two different declarations of this name: refuse to guess
         base = "uint8"
     elif base in structs:
         if depth > 8:
             return ""
         members = structs[base]
-        inner = ",".join(_canonical_param(t, enums, structs, depth + 1)
+        if members is None:
+            return ""
+        inner = ",".join(_canonical_param(t, enums, structs, depth + 1, contracts)
                          for _, t in members)
         if not members or "()" in inner or inner.endswith(","):
             return ""
         base = f"({inner})"
+    elif base in contracts:
+        # A contract, interface or library reference is an address in the ABI.
+        # This is derivation, not a guess: the name was declared as a type.
+        base = "address"
     elif not _ELEMENTARY_TYPE.match(base):
         return ""
     return base + suffix
 
 
-def canonicalise_signatures(surfaces) -> tuple[ContractSurface, ...]:
+def canonicalise_signatures(surfaces, contracts=None) -> tuple[ContractSurface, ...]:
     """Fill ``FunctionSurface.canonical_signature`` from the declarations.
 
     ``scan_source`` applies this per file. A caller that read several files
     should apply it again to the union, so a struct declared in another file
     resolves instead of leaving the signature unresolved.
     """
+    # Every contract/interface/library the scan knows is a valid parameter type
+    # and spells as ``address``. A caller may pass names read from a wider index
+    # (e.g. a vendored dependency's declarations) so a type imported from lib/
+    # resolves instead of leaving the signature unresolved.
+    type_names = frozenset(contracts or ()) | frozenset(s.name for s in surfaces)
+    # A name declared twice with different shapes is ambiguous: a selector built
+    # from the wrong declaration is a wrong selector, so it is refused (stored as
+    # ``None``) rather than resolved to whichever file was read last.
     enums: dict = {}
     structs: dict = {}
     for surface in surfaces:
-        enums.update(dict(surface.enums))
-        structs.update({name: tuple(members) for name, members in surface.structs})
-        structs.update({name: tuple(members) for name, members in surface.file_structs})
+        for name, members in surface.enums:
+            key, value = name, tuple(members)
+            if key in enums and enums[key] != value:
+                enums[key] = None
+            else:
+                enums.setdefault(key, value)
+        for name, members in tuple(surface.structs) + tuple(surface.file_structs):
+            key, value = name, tuple(members)
+            if key in structs and structs[key] != value:
+                structs[key] = None
+            else:
+                structs.setdefault(key, value)
     out = []
     for surface in surfaces:
         functions = []
@@ -891,7 +921,7 @@ def canonicalise_signatures(surfaces) -> tuple[ContractSurface, ...]:
             if fn.canonical_signature:
                 functions.append(fn)
                 continue
-            parts = [_canonical_param(_param_type(p), enums, structs)
+            parts = [_canonical_param(_param_type(p), enums, structs, 0, type_names)
                      for p in fn.params]
             if not all(parts):
                 functions.append(fn)

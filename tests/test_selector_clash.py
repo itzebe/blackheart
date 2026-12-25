@@ -90,3 +90,65 @@ def test_the_cli_json_carries_the_derived_selector(capsys):
     assert payload["functions_read"] >= 2
     assert payload["clashes"][0]["selector"] == "0x42966c68"
     assert payload["clashes"][0]["first"] != payload["clashes"][0]["second"]
+
+
+def test_a_contract_type_from_another_file_canonicalises_to_address(tmp_path):
+    """A type declared in a sibling file must resolve, not leave the function unchecked.
+
+    On Across v6.1.2 the canonicaliser ran per file, so every parameter typed by
+    an interface declared elsewhere was skipped: 58 of 433 functions went
+    unchecked and the sweep could not be called complete.
+    """
+    (tmp_path / "types.sol").write_text(
+        "pragma solidity 0.8.20;\ncontract Target {}\n", encoding="utf-8"
+    )
+    (tmp_path / "user.sol").write_text(
+        "pragma solidity 0.8.20;\n"
+        "interface IThing { function withdraw(Target t, uint256 n) external; }\n"
+        "contract User { function take(Target t) external {} }\n",
+        encoding="utf-8",
+    )
+    report = scan_tree(tmp_path)
+    assert report.skipped == []
+    # Only the deployed contract is counted; the interface is not a runtime.
+    assert report.functions_read == 1
+    assert report.complete
+
+
+def test_a_qualified_struct_type_resolves(tmp_path):
+    """``IPermit2.PermitTransferFrom`` is looked up by its own name."""
+    (tmp_path / "a.sol").write_text(
+        "pragma solidity 0.8.20;\n"
+        "interface IPermit2 {\n"
+        "    struct PermitTransferFrom { uint256 nonce; uint256 deadline; }\n"
+        "    function permitTransferFrom(PermitTransferFrom memory p) external;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    report = scan_tree(tmp_path)
+    assert report.skipped == []
+    assert report.complete
+
+
+def test_a_name_declared_twice_with_different_shapes_is_refused(tmp_path):
+    """A selector built from the wrong declaration is a wrong selector.
+
+    Two contracts declaring ``struct Data`` differently make the simple name
+    ambiguous; the function is reported unchecked rather than given a selector
+    that may belong to the other declaration.
+    """
+    (tmp_path / "a.sol").write_text(
+        "pragma solidity 0.8.20;\n"
+        "contract A {\n"
+        "    struct Data { uint256 x; }\n"
+        "    function take(Data memory d) external {}\n"
+        "}\n"
+        "contract B {\n"
+        "    struct Data { address a; uint256 b; }\n"
+        "    function take(Data memory d) external {}\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    report = scan_tree(tmp_path)
+    assert not report.complete
+    assert len(report.skipped) == 2
