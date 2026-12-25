@@ -2893,7 +2893,15 @@ close. Register: `docs/ROAD_TO_9.md`.
   `MISSING`, never `HOLDS`. `--fail-on-gap` exits 2 on a truncated search, an
   incomplete model, or a lead with no oracle; `--record DIR` writes the leads
   `UNCONFIRMED`, with a content-derived id, as the manipulation leads are
-  recorded. Measured: 201 corpus pairs -> 10 validated relations, 1 beyond the
+  recorded. `--execute` lifts a broken relation from the model to the real
+  source: JS/TS and Python replay the class directly, and a **single-contract
+  Solidity** target replays through a Foundry harness (`relations/solidity.py`)
+  that seeds the model's `reset()` with `vm.store`, runs each step with
+  `vm.prank` under a `try/catch`, and reads each field through its getter or
+  `vm.load` at a provable slot. `BOUND` requires the real target to break the
+  relation **and** the guarded twin to reject it; a composed Solidity target or
+  a field whose slot is not provable is `UNEXECUTABLE` with the variable named.
+  Measured: 201 corpus pairs -> 10 validated relations, 1 beyond the
   declared invariant set at depth 2; 76 kinds -> 49 divergent relations, 30 with
   exactly one odd implementation; the ERC-4626 donation class
   (`donation_assets` never decreases, witness `attacker:donate ->
@@ -2902,7 +2910,8 @@ close. Register: `docs/ROAD_TO_9.md`.
   `liveness-dos-guarded` pair (witness `victim:donate -> attacker:deposit`,
   beyond the declared invariants, guarded twin clean); the ledger/total class
   firing on `tests/fixtures/natspec_vault` with two NatSpec claims mapped. A
-  relation is a lead, never a finding. Acceptance bar: `tests/test_relations.py`;
+  relation is a lead, never a finding. Acceptance bar: `tests/test_relations.py`,
+  `tests/test_relations_execute.py`, `tests/test_relations_solidity.py`;
   see `docs/RELATIONS.md`.
 - **Falsification-first belief gate** (`blackheart/belief/`, `blackheart belief`) — BLACKHEART
   does not believe what code says about itself until it has tried to break each claim.

@@ -10,7 +10,8 @@ harness and evaluates the relation with the engine's own predicate
 guarded twin rejects the same sequence. Every other outcome names its reason:
 ``NOT_REPRODUCED``, ``REPRODUCED_UNCONTROLLED``, ``CONTROL_UNSOUND``,
 ``UNAVAILABLE`` (no runtime) and ``UNEXECUTABLE`` (no snapshot harness for the
-language yet). A relation stays a lead about the model until it is ``BOUND``.
+language, or a Solidity target whose shape the harness cannot read). A relation
+stays a lead about the model until it is ``BOUND``.
 """
 
 from __future__ import annotations
@@ -21,10 +22,16 @@ from .discover import _flatten, _holds
 from .unnamed import UnnamedReport
 
 #: A language whose snapshot harness exists. Others are ``UNEXECUTABLE``.
-_SNAPSHOT_LANGUAGES = ("javascript", "typescript", "python")
+_SNAPSHOT_LANGUAGES = ("javascript", "typescript", "python", "solidity")
 
 
-def _snapshots(model: Any, steps: tuple[dict, ...], source: str, language: str):
+def _snapshots(model: Any, steps: tuple[dict, ...], source: str, language: str,
+               fields: tuple[str, ...]):
+    if language == "solidity":
+        from .solidity import run_solidity_snapshot
+
+        return run_solidity_snapshot(model, steps, source, fields)
+
     from ..ingest.js_ts_repro import _ops_payload, run_js_ts_snapshot
 
     if language in ("javascript", "typescript"):
@@ -91,7 +98,8 @@ def execute_relations(report: UnnamedReport, *, source: str = "",
                 f"no relation snapshot replay for language {language!r}; "
                 "the model-level oracle stands")
             continue
-        target_run = _snapshots(model, verdict.steps, source, language)
+        target_run = _snapshots(model, verdict.steps, source, language,
+                                verdict.relation.fields)
         if target_run.status != "SNAPSHOTS":
             verdict.execution = target_run.status
             verdict.execution_detail = target_run.detail
@@ -107,7 +115,8 @@ def execute_relations(report: UnnamedReport, *, source: str = "",
             verdict.execution_detail = (
                 "the real target broke the relation; no guarded twin was supplied")
             continue
-        control_run = _snapshots(control, verdict.steps, control_source, language)
+        control_run = _snapshots(control, verdict.steps, control_source, language,
+                                 verdict.relation.fields)
         if control_run.status != "SNAPSHOTS":
             verdict.execution = "REPRODUCED_UNCONTROLLED"
             verdict.execution_detail = (
