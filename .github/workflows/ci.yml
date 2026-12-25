@@ -87,6 +87,8 @@ jobs:
         run: forge --version
       - name: Source witness runs as a real Foundry PoC
         run: python -m pytest tests/test_poc_live.py -m live -q
+      - name: A relation lifts to BOUND on real Solidity
+        run: python -m pytest tests/test_relations_solidity.py -m live -q
       - name: A numeric witness is bound to a real local deployment
         run: python -m pytest tests/test_mathref_binding.py -m live -q
 

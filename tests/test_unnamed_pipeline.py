@@ -3,8 +3,9 @@
 A relation is a lead about the model, never a finding: the stage is carried
 beside the certifier's verdict and never upgrades it. ``--unnamed-execute``
 replays the witness on the real source; ``BOUND`` requires the guarded twin to
-reject the same sequence. JS/Python replay is implemented; Solidity relation
-replay is named ``UNEXECUTABLE``, never a silent clean.
+reject the same sequence. JS/Python and single-contract Solidity replay are
+implemented; a composed Solidity target, or a field whose slot is not provable,
+is named ``UNEXECUTABLE``, never a silent clean.
 """
 
 from __future__ import annotations
@@ -72,7 +73,9 @@ def test_hunt_source_lifts_a_relation_to_bound(tmp_path):
 
 
 @pytest.mark.slow
-def test_pipeline_source_relations_are_unexecutable_on_solidity():
+def test_pipeline_source_relations_are_unexecutable_on_a_composed_solidity_target():
+    # The solvency tree composes three contracts; relation replay is one contract
+    # per harness, so every execution is named UNEXECUTABLE -- never a silent clean.
     result = run_source_pipeline(PipelineConfig(
         source_path="tests/fixtures/solvency", unnamed=True,
         unnamed_execute=True, write_finding=False))

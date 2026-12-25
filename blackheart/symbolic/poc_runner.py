@@ -69,13 +69,27 @@ class PocRunOutcome:
         }
 
 
+def _with_extra(toml: str, extra: str) -> str:
+    """Insert ``extra`` profile settings before the ``[invariant]`` section."""
+    extra = extra.strip()
+    if not extra:
+        return toml
+    marker = "\n[invariant]"
+    if marker in toml:
+        return toml.replace(marker, "\n" + extra + marker, 1)
+    return toml + "\n" + extra + "\n"
+
+
 def write_poc_project(solidity: str, root: str | Path, *,
                       filename: str = "Poc.t.sol",
-                      sources: Optional[dict[str, str]] = None) -> Path:
+                      sources: Optional[dict[str, str]] = None,
+                      foundry_extra: str = "") -> Path:
     """Write a standalone Foundry project; the PoC needs no forge-std import.
 
     ``sources`` writes the target's verified files under ``src/`` so a
     source-level PoC can import the real contract instead of an etched blob.
+    ``foundry_extra`` adds profile settings (a harness that writes its snapshot
+    file needs ``fs_permissions``; a plain PoC does not).
     """
     project = Path(root)
     (project / "test").mkdir(parents=True, exist_ok=True)
@@ -91,7 +105,8 @@ def write_poc_project(solidity: str, root: str | Path, *,
         target = src / clean
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
-    (project / "foundry.toml").write_text(FOUNDRY_TOML, encoding="utf-8")
+    (project / "foundry.toml").write_text(_with_extra(FOUNDRY_TOML, foundry_extra),
+                                          encoding="utf-8")
     path = project / "test" / filename
     path.write_text(solidity, encoding="utf-8")
     return path

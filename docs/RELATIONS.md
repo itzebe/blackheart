@@ -185,8 +185,9 @@ of that family rather than discarded; a `conservation`-worded claim may adopt a
 
 A relation the model breaks is a **lead about the model** until it runs on the
 code. `blackheart unnamed --source PATH --control-source TWIN --execute` replays
-the witness on the **actual** JS/TS or Python class through a snapshot harness
-(`ingest/js_ts_repro.run_js_ts_snapshot`, `repro/lang.run_python_snapshot`),
+the witness on the **actual** JS/TS or Python class, or a single-contract Solidity
+target, through a snapshot harness (`ingest/js_ts_repro.run_js_ts_snapshot`,
+`repro/lang.run_python_snapshot`, `relations/solidity.run_solidity_snapshot`),
 evaluates the relation with the engine's own predicate
 (`relations.discover._holds`) after every step, and compares the target with the
 guarded twin. The verdict is one of:
@@ -198,7 +199,7 @@ guarded twin. The verdict is one of:
 | `CONTROL_UNSOUND` | the guarded twin broke the relation too — the "control" is not a control |
 | `NOT_REPRODUCED` | the real source held the relation (the model witness did not transfer) |
 | `UNAVAILABLE` / `UNMODELLED` | no runtime, or the witness could not be replayed |
-| `UNEXECUTABLE` | no snapshot harness for the language yet (Solidity, Vyper, Rust, …) |
+| `UNEXECUTABLE` | no snapshot harness for the language (Vyper, Rust, …), or a Solidity target this harness cannot read (a composition, a packed/struct field, a constructor with arguments) |
 
 `--execute` exits 0 only when **every** broken relation is `BOUND`; 1 when one is
 reproduced-but-uncontrolled or not reproduced; 2 when one is unexecutable,
@@ -239,12 +240,26 @@ The stage never upgrades the pipeline's or the hunt's own verdict: a relation is
 lead about the model. The `NO_VIOLATION` line names the bounded relations, so a
 bounded negative is qualified by them.
 
-Replay is implemented for JS/TS and Python. On a Solidity tree the relations are
-still **found** and carried (`UNVERIFIED_LEAD` / `NAMED` / `UNNAMED`), but their
-execution is `UNEXECUTABLE` with the reason named -- Solidity relation replay
-needs a model-recorded getter for each snapshot field (the existing `pocgen` keys
-its getters off the invariant id, which a relation field like `balances.alice`
-does not carry). That is the next step, never a silent clean.
+Replay is implemented for JS/TS, Python and **single-contract Solidity**. The
+Solidity harness (`relations/solidity.py`) renders a Foundry test that deploys the
+contract, writes the model's `reset()` seed into storage with `vm.store`, runs
+each witness step with `vm.prank` under a `try/catch` (a reverted step stops the
+sequence, as in the model), and writes the relation's fields to a snapshot file.
+It reads a field through the contract's own getter (`target.totalSupply()`,
+`target.balances(actor)`) or `vm.load` at a slot it computes only when every
+earlier variable is a full-slot scalar or a mapping. A packing type, a struct or
+an array would move the slot, so such a field is `UNEXECUTABLE` with the variable
+named, never read from the wrong storage word; a composed target, a constructor
+with arguments and a witness argument the harness cannot render are named too.
+`BOUND` still requires the guarded twin to reject the sequence.
+
+Measured (`tests/test_relations_solidity.py`, `-m live`): the `natspec_vault`
+`LedgerVault`, whose `withdraw` debits a balance but not `totalSupply`, lifts its
+`supply` relation to `BOUND` at step 1 against the `LedgerVaultGuard` twin; the
+twin as its own control is `CONTROL_UNSOUND`; without a twin it is
+`REPRODUCED_UNCONTROLLED`. The renderer (getters, `vm.store` seeding, packed-field
+refusal) is tested without forge. A composed Solidity target stays
+`UNEXECUTABLE` with the composition named.
 
 ## A claim that loses its shape is a defect, not a verdict
 
