@@ -3294,6 +3294,21 @@ load-bearing because it replaces a *sample* with a *statement*:
   PoC (`BLACKHEART_REQUIRE_FORGE=1`, so a tool that installs but cannot run fails
   there), not only `engines doctor`.
 
+- **A deep witness is solved, not enumerated** (`blackheart/assurance/bmc.py`,
+  `assure bmc --spec FILE --depth N`). The certifier's cost is
+  `branching ** depth`, so a twelve-step bug is out of reach at depth six however
+  large the budget. `assure bmc` runs the existing symbolic executor
+  (`symbolic/executor.execute`, Z3 when installed) at a deeper bound over a
+  declarative JSON spec and returns one verdict: `SAT` with a witness (a
+  re-evaluated concrete assignment), `TRUNCATED` (the path budget stopped it -- a
+  next action, never a negative), `UNKNOWN` (an undecided guard, never safe) or
+  `UNSAT` with the bound printed ("no counterexample within depth N", a bounded
+  claim). Measured: a 13-step gated drain is found at depth 13 in 26 paths and is
+  `UNSAT` at depth 6; the guarded twin has no witness. Acceptance bar:
+  `tests/test_bmc.py`. The honest limit: the spec is declarative, so mapping an
+  arbitrary source target's Python invariant predicates to `Expr` is the bridge
+  this engine will drive next -- it is not claimed here.
+
 **Delivery** (`docs/DELIVERY.md`): `adversary prove` states the negative as a
 bounded theorem with its alphabet and actor capability, and only an exhaustive
 certificate with an empty reproducible witness set may say `NO ATTACK`; the next
