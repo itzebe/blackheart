@@ -162,7 +162,10 @@ SOLIDITY_RULES: tuple[ScanRule, ...] = (
        question="Can I point this call at a contract of my choosing?"),
     _r("sol-fill-status-unguarded", "cross-chain-replay", "high",
        r"\b[A-Za-z_]\w*(?:[Ss]tatus(?:es)?|[Ff]ills?|[Nn]onces?|[Ee]xecuted"
-       r"|[Pp]rocessed|[Cc]onsumed)\s*\[[^\]\n]{1,80}\]\s*(?:=|\|=)",
+       # ``=(?!=)`` matters: a bare ``=`` also matched the first ``=`` of ``==``,
+       # so reading a fill status (``if (fillStatuses[h] == Filled) revert``) was
+       # reported as writing it.
+       r"|[Pp]rocessed|[Cc]onsumed)\s*\[[^\]\n]{1,80}\]\s*(?:=(?!=)|\|=(?!=))",
        guard=r"(?:if|require)\s*\(\s*!?\s*[\w$.]*(?:[Nn]onces?|[Ss]tatus(?:es)?"
              r"|[Ff]ills?|[Ee]xecuted|[Pp]rocessed|[Cc]onsumed)\s*\["
              r"|[Ss]tatus(?:es)?\s*\[[^\]\n]*\]\s*(?:==|!=)"
