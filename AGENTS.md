@@ -3305,9 +3305,19 @@ load-bearing because it replaces a *sample* with a *statement*:
   `UNSAT` with the bound printed ("no counterexample within depth N", a bounded
   claim). Measured: a 13-step gated drain is found at depth 13 in 26 paths and is
   `UNSAT` at depth 6; the guarded twin has no witness. Acceptance bar:
-  `tests/test_bmc.py`. The honest limit: the spec is declarative, so mapping an
-  arbitrary source target's Python invariant predicates to `Expr` is the bridge
-  this engine will drive next -- it is not claimed here.
+  `tests/test_bmc.py`.
+  **`assure bmc --source PATH [--contract C] --depth N`** bridges a source
+  target's derived **conservation** invariant (`sum(<ledger>) == <total>`) to the
+  same `Expr` over the actors' concrete ledger keys, runs the solver deeper, and
+  **replays** every symbolic witness on the concrete `SynthesizedTarget`; a
+  witness is accepted only when the concrete predicate breaks on the replayed
+  sequence, so an approximate relation can only miss (never a false positive).
+  Measured on a source fixture: a 13-step break is found and replayed at depth 13
+  and not at depth 6, and the guarded twin (which also raises the total) does not
+  replay. Acceptance bar: `tests/test_source_bmc.py`. The honest limit:
+  only the sum family is bridged (any other invariant is `UNSUPPORTED`, never
+  guessed), and the in-`pipeline` auto-escalation on truncation is a follow-up --
+  the bridge itself is this command.
 
 **Delivery** (`docs/DELIVERY.md`): `adversary prove` states the negative as a
 bounded theorem with its alphabet and actor capability, and only an exhaustive
