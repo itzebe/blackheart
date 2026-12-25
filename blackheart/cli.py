@@ -178,12 +178,21 @@ def cmd_tools_install(args: argparse.Namespace) -> int:
 
     wanted = list(args.tools)
     if not wanted:
-        from .tools import ISOLATED_TOOLS, LANGUAGE_TOOLCHAIN, RUST_TOOLCHAIN
+        from .tools import ToolRegistry
         from .engines.solidity.base import resolve_tool
 
-        wanted = [spec.name for spec in (*LANGUAGE_TOOLCHAIN, *RUST_TOOLCHAIN,
-                                         *ISOLATED_TOOLS)
-                  if resolve_tool(spec.name) is None]
+        # Every registered tool -- the engines, the recon/web/API layer and the
+        # source scanners alike -- so one command self-provisions the whole
+        # toolchain through official package managers (go/pip/npm/cargo/apt) and
+        # the pinned engine manifest. A tool with no safe recipe is reported with
+        # its reason, never silently reported as installed.
+        #
+        # clippy/rustfmt are rustup *components* (`cargo clippy`, `cargo fmt`),
+        # not standalone binaries resolve_tool can find by bare name; the tool
+        # chain brings them and `tools verify` checks them via `cargo ...`.
+        _components = {"clippy", "rustfmt"}
+        wanted = [spec.name for spec in ToolRegistry.specs()
+                  if spec.name not in _components and resolve_tool(spec.name) is None]
     if not wanted:
         print("every registered tool is already installed")
         return 0

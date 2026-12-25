@@ -107,10 +107,11 @@ def test_a_remote_installer_is_never_implied_by_auto_install(monkeypatch):
     monkeypatch.setenv("BLACKHEART_AUTO_INSTALL", "on")
     monkeypatch.delenv("BLACKHEART_ALLOW_REMOTE_INSTALLER", raising=False)
     assert remote_installer_allowed() is False
-    for tool in ("scarb", "aptos", "trivy"):
-        report = ensure_tool(tool, resolver=lambda name: None)
-        assert report["present"] is False
-        assert "BLACKHEART_ALLOW_REMOTE_INSTALLER" in report["reason"], report
+    # A tool only a curl|bash installer provides stays gated without consent.
+    monkeypatch.setitem(_ensure.REMOTE_RECIPES, "fake-remote", "curl x | sh")
+    report = ensure_tool("fake-remote", resolver=lambda name: None)
+    assert report["present"] is False
+    assert "BLACKHEART_ALLOW_REMOTE_INSTALLER" in report["reason"], report
 
 
 def test_a_tool_with_no_recipe_is_named_with_its_reason(monkeypatch):
@@ -319,3 +320,114 @@ def test_a_pinned_engine_recipe_is_a_command_the_cli_accepts():
         args = build_parser().parse_args(command[3:])
         assert args.cmd == "engines"
         assert args.engine == engine
+
+
+# --------------------------------------------------------------------------- #
+# Universality: every registered tool self-provisions through an OFFICIAL
+# package manager (no remote-installer consent needed), and one command --
+# `blackheart tools install` -- targets the whole registry.
+# --------------------------------------------------------------------------- #
+def test_the_recon_and_web_layer_installs_via_go_install_not_the_remote_installer():
+    """nuclei/httpx/... are go modules: official `go install`, no consent gate.
+
+    They used to be REPO_INSTALLED, so without BLACKHEART_ALLOW_REMOTE_INSTALLER a
+    live-protocol run reported them unavailable and stopped. `go` is an official
+    package manager the auto-installer already runs, so the layer self-provisions.
+    """
+    from blackheart.toolchain.ensure import _command_for
+
+    for tool in ("nuclei", "httpx", "subfinder", "katana", "dnsx", "naabu",
+                 "ffuf", "gobuster", "dalfox", "gau", "waybackurls",
+                 "gitleaks", "trivy", "syft", "grype", "gosec",
+                 "govulncheck", "staticcheck", "osv-scanner"):
+        command, description = _command_for(tool)
+        assert command is not None, tool
+        assert command[:2] == ["go", "install"], (tool, command)
+        assert description.startswith("go install "), (tool, description)
+
+
+def test_the_go_recipes_are_pinned_never_latest():
+    """A pinned go recipe keeps `tools verify`'s version honest and reproducible."""
+    from blackheart.toolchain.ensure import GO_MODULES
+
+    for tool, module in GO_MODULES.items():
+        assert "@latest" not in module, f"{tool} installs @latest"
+        assert "@v" in module, f"{tool} has no pinned version: {module}"
+
+
+def test_python_recon_tools_install_via_pip_with_the_registry_pin():
+    from blackheart.toolchain.ensure import _command_for
+
+    for tool, pin in (("sqlmap", "1.10.12"), ("wafw00f", "2.4.2"),
+                      ("arjun", "2.2.7")):
+        command, _description = _command_for(tool)
+        assert command is not None, tool
+        assert f"{tool}=={pin}" in command, (tool, command)
+        assert any(part == "pip" for part in command), command
+
+
+def test_nmap_installs_via_apt():
+    from blackheart.toolchain.ensure import _command_for
+
+    command, _description = _command_for("nmap")
+    assert command is not None
+    assert "apt-get" in command and "nmap" in command, command
+
+
+def test_every_registry_tool_is_auto_installable_without_a_remote_installer(monkeypatch):
+    """The universality bar.
+
+    With remote-installer consent OFF, every registered tool still has an
+    automatic official-manager recipe -- the only exception is a rustup
+    *component* when rustup itself is absent (documented; bootstrapping rustup is
+    the remote installer, not the component).
+    """
+    from blackheart.tools import ToolRegistry
+    from blackheart.toolchain.ensure import _command_for
+
+    monkeypatch.delenv("BLACKHEART_ALLOW_REMOTE_INSTALLER", raising=False)
+    monkeypatch.setattr("blackheart.toolchain.ensure.shutil.which",
+                        lambda _name: None)
+    no_command = set()
+    for spec in ToolRegistry.specs():
+        command, _reason = _command_for(spec.name)
+        if command is None:
+            no_command.add(spec.name)
+    assert no_command <= {"clippy", "rustfmt"}, sorted(no_command)
+
+
+def test_clippy_uses_the_local_rustup_without_a_remote_installer(monkeypatch):
+    """`rustup component add` is a local command on an installed rustup."""
+    from blackheart.toolchain.ensure import _command_for
+
+    monkeypatch.delenv("BLACKHEART_ALLOW_REMOTE_INSTALLER", raising=False)
+    monkeypatch.setattr("blackheart.toolchain.ensure.shutil.which",
+                        lambda name: "/usr/bin/rustup" if name == "rustup" else None)
+    command, _description = _command_for("clippy")
+    assert command == ["rustup", "component", "add", "clippy"], command
+
+
+def test_tools_install_defaults_to_every_registered_tool(monkeypatch):
+    """`blackheart tools install` (no args) targets the whole registry."""
+    from blackheart import cli
+    from blackheart.tools import ToolRegistry
+    import blackheart.toolchain.ensure as ensure_mod
+
+    names = [spec.name for spec in ToolRegistry.specs()]
+    seen: list[str] = []
+
+    def fake_ensure(tool, install=None):
+        seen.append(tool)
+        return {"tool": tool, "present": True, "binary": "/x", "installed": True,
+                "command": "", "reason": "", "attempts": []}
+
+    monkeypatch.setattr("blackheart.engines.solidity.base.resolve_tool",
+                        lambda _name: None)
+    monkeypatch.setattr(ensure_mod, "ensure_tool", fake_ensure)
+    args = cli.build_parser().parse_args(["tools", "install"])
+    assert cli.cmd_tools_install(args) == 0
+    # clippy/rustfmt are cargo subcommands, not bare binaries; the no-arg install
+    # targets the rest of the registry.
+    expected = set(names) - {"clippy", "rustfmt"}
+    assert set(seen) == expected, (sorted(expected - set(seen)),
+                                   sorted(set(seen) - expected))
