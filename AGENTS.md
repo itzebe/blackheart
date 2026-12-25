@@ -934,6 +934,18 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   guard is `PROVEN`. Acceptance bar: `tests/test_unique_binding.py`; see
   `docs/UNIQUE_BINDING.md`.
 
+- **An infinite mint is a cap break, and it is executable** (`cap:<supply>-<cap>`
+  in `ingest/synthesize.py`, shared by `ast_synth`). The taxonomy listed "Token
+  mint without cap / infinite mint" as a lead only; `synthesize` now derives the
+  property when the shape is unambiguous -- exactly one supply scalar
+  (`totalSupply`/`totalShares`/`supply`/`totalTokens`) and one cap scalar
+  (`cap`/`maxSupply`/`supplyCap`/...) the deployment seeded above zero -- and some
+  operation raises the supply. A mint that ignores the cap is `CERTIFIED` against
+  it (severity critical); a capped mint reverts and holds. Precision is pinned: a
+  `feeCap` is not a supply cap (narrow names only) and an unseeded cap
+  (`cap = 0`) derives nothing, because `supply <= 0` would flag every mint.
+  Acceptance bar: `tests/test_token_cap.py`.
+
 - **A role table is a trust root** (`role-authorization`). An AccessControl-shaped
   contract gates operations on `mapping(K => mapping(address => bool)) hasRole`,
   which is neither a balance nor an owner slot, so an unguarded `grantRole` let

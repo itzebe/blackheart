@@ -370,6 +370,8 @@ landed, and what remains.
 
 | A deep witness needs more ordered steps than enumeration can afford | **Narrowed (engine).** `assure bmc --spec FILE --depth N` runs the symbolic executor at a deeper bound and returns `SAT` / `TRUNCATED` / `UNKNOWN` / `UNSAT` with the bound printed; measured 13 steps found at depth 13 (26 paths) and `UNSAT` at depth 6, guarded twin clean. **Bridge shipped:** `assure bmc --source` maps the conservation family to `Expr` and replays on the concrete target (a witness is accepted only if the concrete predicate breaks); other families are `UNSUPPORTED`. In-pipeline auto-escalation is the follow-up. | `tests/test_bmc.py`, `tests/test_source_bmc.py` |
 
+| Infinite mint / unbounded supply | **Modelled (source derivation).** `cap:<supply>-<cap>` is derived from the shape and the certifier searches it: an unbounded mint is a critical witness, a capped mint holds; a `feeCap` and an unseeded cap derive nothing. The taxonomy row stays `LEAD` until a registered pair backs it. | `tests/test_token_cap.py` |
+
 Honest bottom line: the pass improves **finding recall, execution fidelity,
 symbolic depth, debugging traceability and CI usability**. It does not change the
 headline answer: `can_find_payable_bug_unaided` remains **false**, because the
