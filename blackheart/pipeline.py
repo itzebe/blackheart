@@ -237,6 +237,12 @@ class PipelineConfig:
     #: moves the price it settles at) to the source run, each naming the numbers
     #: a ``financial stress`` run needs. A lead stage, never a finding.
     financial: bool = False
+    #: Add relation leads (a property the target's own state algebra breaks
+    #: that no declared invariant covers) to the source run. With
+    #: ``unnamed_execute`` the witness is replayed on the real source and
+    #: ``BOUND`` requires the guarded twin to reject it. A lead, never a finding.
+    unnamed: bool = False
+    unnamed_execute: bool = False
     #: Constructor arguments and a proxy deployment for the source PoC.
     constructor_args: list = field(default_factory=list)
     proxy: bool = False
@@ -298,6 +304,8 @@ class PipelineConfig:
             "manipulation": self.manipulation,
             "flash": self.flash,
             "financial": self.financial,
+            "unnamed": self.unnamed,
+            "unnamed_execute": self.unnamed_execute,
             "constructor_args": list(self.constructor_args),
             "proxy": self.proxy,
             "fork_repro_spec": self.fork_repro_spec,
@@ -334,6 +342,9 @@ class PipelineResult:
     manipulation: dict = field(default_factory=dict)
     flash: dict = field(default_factory=dict)
     financial: dict = field(default_factory=dict)
+    #: The relation engine's report (``relations.unnamed``) when ``unnamed``
+    #: was set. A relation is a lead about the model, never a finding.
+    relations: dict = field(default_factory=dict)
     #: Scanner leads (``CandidateFlag.as_dict()``) the model search did not certify.
     leads: list[dict] = field(default_factory=list)
     #: The exact-rational differential (``blackheart math``) over the tree's
@@ -456,6 +467,11 @@ class PipelineResult:
                 line += (f" {math_witnesses} numeric witness(es) from the "
                          "exact-rational differential remain uncertified by the "
                          "state model.")
+            bounded = (self.relations or {}).get("bounded") or []
+            if bounded:
+                line += (f" {len(bounded)} relation(s) broke on the real source "
+                         "with a rejecting control (BOUND); a relation is a lead, "
+                         "not a finding.")
             return line
         if self.status == "BLOCKED":
             return "BLOCKED: " + "; ".join(self.reasons or ["the compatibility gate refused"])
@@ -505,6 +521,7 @@ class PipelineResult:
             "manipulation": self.manipulation,
             "flash": self.flash,
             "financial": self.financial,
+            "relations": self.relations,
             "poc": self.poc,
             "poc_control": self.poc_control,
             "mutation": self.mutation,
@@ -3384,6 +3401,38 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
             result.status = "UNFALSIFIED"
             result.reasons = [str(exc)]
             return result
+
+    if config.unnamed:
+        try:
+            from .ingest.source_model import derive_model_target
+            from .relations import investigate
+            from .relations.execute import execute_relations
+
+            control_target = None
+            if config.control_source:
+                try:
+                    control_target = derive_model_target(
+                        config.control_source,
+                        contract=config.control_contract or "").target
+                except Exception:  # noqa: BLE001 -- a missing twin is not fatal
+                    control_target = None
+            report = investigate(path=config.source_path,
+                                 contract=config.contract_name,
+                                 control=control_target)
+            if config.unnamed_execute:
+                report = execute_relations(
+                    report, source=config.source_path,
+                    control_source=config.control_source,
+                    contract=config.contract_name)
+            result.relations = report.to_dict()
+            _stage(result, "relations",
+                   "BOUND" if result.relations.get("bounded") else report.verdict,
+                   f"{len(result.relations.get('bounded', []))} bounded, "
+                   f"{report.generated} generated", result.relations)
+        except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+            result.relations = {"status": "ERROR",
+                                "detail": f"{type(exc).__name__}: {exc}"}
+            _stage(result, "relations", "ERROR", result.relations["detail"])
 
     if config.scan_leads:
         # ``ingest`` reports the scanner's leads; the pipeline must not drop them.

@@ -1320,6 +1320,21 @@ def cmd_hunt(args: argparse.Namespace) -> int:
             ))
         except (ValueError, TypeError):
             repro = None
+    if source and getattr(args, "unnamed", False):
+        try:
+            from .relations import investigate
+            from .relations.execute import execute_relations
+            report = investigate(
+                path=source, contract=contract,
+                control=(derived_control.target if derived_control else None))
+            if getattr(args, "unnamed_execute", False):
+                report = execute_relations(report, source=source,
+                                           control_source=control_source,
+                                           contract=contract)
+            result.relations = report.to_dict()
+        except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the hunt
+            result.relations = {"status": "ERROR",
+                                "detail": f"{type(exc).__name__}: {exc}"}
     from . import jsonio as _jsonio
 
     payload = result.to_dict()
@@ -1346,6 +1361,12 @@ def cmd_hunt(args: argparse.Namespace) -> int:
           f"verified={len(result.verified)} reproduced={len(result.reproduced)} "
           f"recalled_seeds={result.recalled_seeds} remembered={result.remembered}")
     print(result.verdict_line())
+    rel = result.relations or {}
+    if rel:
+        print(f"  relations: {rel.get('verdict')} "
+              f"bounded={len(rel.get('bounded', []))} "
+              f"generated={rel.get('generated', 0)}"
+              + ("" if rel.get("bounded") else " (a relation is a lead)"))
     if repro is not None:
         print(f"  reproduction: {repro.status}"
               + (f" -- {repro.detail}" if repro.detail else ""))
@@ -12121,6 +12142,8 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         manipulation=getattr(args, "manipulation", False),
         flash=getattr(args, "flash", False),
         financial=getattr(args, "financial", False),
+        unnamed=getattr(args, "unnamed", False),
+        unnamed_execute=getattr(args, "unnamed_execute", False),
         constructor_args=constructor_args,
         proxy=getattr(args, "proxy", False),
         fork_repro_spec=getattr(args, "fork_repro", "") or "",
@@ -16410,6 +16433,15 @@ def build_parser() -> argparse.ArgumentParser:
     hn.add_argument("--repro", action="store_true",
                     help="with --source on a JavaScript/TypeScript tree, replay the "
                          "found witness on the real source through Node")
+    hn.add_argument("--unnamed", action="store_true",
+                    help="with --source, add relation leads (a property the "
+                         "target's own state algebra breaks that no declared "
+                         "invariant covers); a lead, never a finding")
+    hn.add_argument("--unnamed-execute", dest="unnamed_execute",
+                    action="store_true",
+                    help="with --source --unnamed, replay each broken relation "
+                         "on the real source and the --control-source twin; "
+                         "BOUND only when the twin rejects the same sequence")
     hn.add_argument("--stages", default="",
                     help="comma-separated subset of "
                          "recall,search,certify,verify,order,remember (default: all)")
@@ -18640,6 +18672,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --source, add financial-model leads (an asset valued "
                          "two ways, a mechanism that moves the price it settles at) "
                          "and name the numbers `financial stress` needs")
+    pl.add_argument("--unnamed", action="store_true",
+                    help="with --source, add relation leads (a property the "
+                         "target's own state algebra breaks that no declared "
+                         "invariant covers); a lead, never a finding")
+    pl.add_argument("--unnamed-execute", dest="unnamed_execute",
+                    action="store_true",
+                    help="with --source --unnamed, replay each broken relation "
+                         "on the real source and the --control-source twin; "
+                         "BOUND only when the twin rejects the same sequence")
     pl.add_argument("--scan-leads", dest="scan_leads", action="store_true", default=True,
                     help="with --source, run the scanner's lead rules and carry them "
                          "into the result (default)")

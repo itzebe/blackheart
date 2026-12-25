@@ -152,6 +152,10 @@ class HuntResult:
     unevaluable: list[str] = field(default_factory=list)
     #: The model-coverage ledger for the hunted target.
     model_coverage: dict = field(default_factory=dict)
+    #: The relation engine's report when ``--unnamed`` was set: a property
+    #: the target's own state algebra breaks that no declared invariant
+    #: covers. A relation is a lead, never a finding.
+    relations: dict = field(default_factory=dict)
 
     # -- derived verdicts ------------------------------------------------ #
 
@@ -346,6 +350,7 @@ class HuntResult:
             "oracle_audit": self.oracle_audit,
             "unevaluable": list(self.unevaluable),
             "model_coverage": dict(self.model_coverage),
+            "relations": self.relations,
             "blind_spots": self.blind_spots().to_dict(),
             "completeness": self.completeness,
             "verdict": self.verdict_line(),
