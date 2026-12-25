@@ -432,8 +432,33 @@ def _anchor_init_if_needed(m: RustModule, f: RustFunction) -> Optional[str]:
     return None
 
 
-def _anchor_pda_unchecked(m: RustModule, f: RustFunction) -> Optional[str]:
-    """A PDA-shaped account written with no seeds/bump derivation."""
+#: A typed account the program itself owns. `AccountLoader` is only ever used for
+#: the program's own zero-copy state; `Account<'info, T>` is the program's struct
+#: unless `T` is an SPL type. Both are owner-checked and discriminator-checked by
+#: Anchor, so the caller cannot substitute attacker-controlled *data* -- the only
+#: question left is whether choosing a different one of the program's accounts matters.
+_LOADER_TYPED = re.compile(r"\bAccountLoader\s*<")
+_ACCOUNT_TYPED = re.compile(r"\b(?:Box\s*<\s*)?(?:Interface)?Account\s*<")
+_SPL_TYPED = re.compile(r"\b(?:Mint|TokenAccount|Mint2022|Token2022|TokenInterface)\b")
+_RAW_ACCOUNT = re.compile(r"\b(?:UncheckedAccount|AccountInfo)\b")
+
+
+def _program_owned_type(type_name: str) -> bool:
+    """Whether ``type_name`` is an owner-checked account the program itself owns."""
+    if _LOADER_TYPED.search(type_name):
+        return True
+    return bool(_ACCOUNT_TYPED.search(type_name)) and not _SPL_TYPED.search(type_name)
+
+
+def _anchor_pda_unchecked(m: RustModule, f: RustFunction):
+    """A PDA-shaped account written with no seeds/bump derivation.
+
+    Returns ``evidence`` for a raw account and ``(evidence, overrides)`` for a
+    typed one, because the two claims are not the same: an attacker cannot forge a
+    program-owned ``AccountLoader<PoolState>`` (owner + discriminator), so the
+    honest finding is "the caller chooses which existing pool", not "substitute an
+    account they control" -- and the second claim at `high` buried the raw leads.
+    """
     for field in _anchor_fields_of(m, f):
         if not re.search(r"vault|pool|state|pda|config|escrow|treasury", field.name,
                          re.I):
@@ -442,9 +467,59 @@ def _anchor_pda_unchecked(m: RustModule, f: RustFunction) -> Optional[str]:
             continue
         if "mut" not in field.attrs:
             continue
-        return (f"`{field.name}` is written but carries no `seeds`/`bump` or "
-                f"`address` constraint, so the caller may substitute an account "
-                f"they control")
+        # A `Signer` is the caller's own account by construction: there is nothing
+        # to substitute, and saying otherwise was a false lead on Raydium's
+        # `pool_creator`.
+        if re.search(r"\b(?:Signer|SystemAccount)\b", field.type):
+            continue
+        if _program_owned_type(field.type):
+            return (
+                f"`{field.name}: {field.type}` is written and carries no `seeds`/"
+                f"`address` constraint: the caller chooses which of the program's "
+                f"own accounts the instruction acts on. Anchor's owner and "
+                f"discriminator checks rule out attacker-controlled data, but not "
+                f"selecting another existing account",
+                {
+                    "severity": "medium",
+                    "rationale": (
+                        "A typed account the program owns cannot be forged, but "
+                        "nothing binds it to the pool, position or vault the rest of "
+                        "the instruction requires. That is a defect only when the "
+                        "instruction's own state names one particular account."
+                    ),
+                    "question": (
+                        "Can choosing a different one of the program's accounts here "
+                        "make the instruction act on state it was not meant to?"
+                    ),
+                },
+            )
+        if _ACCOUNT_TYPED.search(field.type):
+            # A typed SPL account (`Account<'info, TokenAccount>`): the owner check
+            # is against the token program, so the caller may pass any account of
+            # that program -- what binds it is the mint and the authority, and
+            # neither is constrained here. Returning None here was a blind spot.
+            return (
+                f"`{field.name}: {field.type}` is written and typed over an external "
+                f"program, not this one: its mint and authority are what bind it, and "
+                f"neither is constrained on this account",
+                {
+                    "severity": "medium",
+                    "rationale": (
+                        "Anchor's owner check for an SPL account is against the token "
+                        "program, so any token account of that program passes. Only a "
+                        "`token::mint`/`token::authority` constraint (or a body check) "
+                        "ties it to the pool the instruction acts on."
+                    ),
+                    "question": (
+                        "Is this token account's mint and authority bound to the "
+                        "pool's, or can I pass another account of the same mint?"
+                    ),
+                },
+            )
+        if _RAW_ACCOUNT.search(field.type):
+            return (f"`{field.name}` is written but carries no `seeds`/`bump` or "
+                    f"`address` constraint, so the caller may substitute an account "
+                    f"they control")
     return None
 
 
@@ -663,21 +738,28 @@ def evaluate_rust(report: RustSurfaceReport) -> tuple[CandidateFlag, ...]:
     for module in report.modules:
         for func in module.dispatchables:
             for rule in RUST_RULES:
-                evidence = rule.test(module, func)
-                if evidence is None:
+                outcome = rule.test(module, func)
+                if outcome is None:
                     continue
+                # A rule may return `(evidence, overrides)` when the precise claim
+                # (and so its severity and wording) depends on the shape it found.
+                overrides: dict[str, str] = {}
+                if isinstance(outcome, tuple):
+                    evidence, overrides = outcome
+                else:
+                    evidence = outcome
                 flags.append(
                     CandidateFlag(
                         rule=rule.name,
                         category=rule.category,
-                        severity_hint=rule.severity,
+                        severity_hint=overrides.get("severity", rule.severity),
                         contract=module.name,
                         function=func.name,
                         path=module.path,
                         line=func.line,
                         evidence=evidence,
-                        rationale=rule.rationale,
-                        question=rule.question,
+                        rationale=overrides.get("rationale", rule.rationale),
+                        question=overrides.get("question", rule.question),
                     )
                 )
     order = {s: i for i, s in enumerate(("critical", "high", "medium", "low", "info"))}
