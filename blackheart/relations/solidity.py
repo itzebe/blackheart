@@ -372,7 +372,7 @@ def render_snapshot_test(files: dict[str, str], contract: str, steps: tuple[dict
                               "harness cannot pick an overload from the witness alone")
             return None, f"step {index} calls {action!r}, which {contract} does not declare"
         params = _params(fn)
-        if not params and getattr(fn, "params", ()):
+        if not params and getattr(fn, "params", None):
             return None, f"step {index} calls {name!r} with a parameter list this reader cannot spell"
         values = step.get("params", {}) or {}
         args: list[str] = []
