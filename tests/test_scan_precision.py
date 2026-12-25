@@ -106,3 +106,38 @@ library Lib {
     flags = [f for f in _scan(source) if f.rule == "sol-encodepacked-collision"]
     assert flags
     assert all(f.function == "" for f in flags)
+
+
+def test_reading_a_fill_status_is_not_writing_it():
+    """``==`` must not be read as an assignment.
+
+    ``if (fillStatuses[h] == Filled) revert RelayFilled();`` is the *guard* that
+    stops a replay; a pattern that matched the first ``=`` of ``==`` reported it
+    as an unguarded write on SpokePool, which is the opposite of the truth.
+    """
+    guarded = """
+pragma solidity 0.8.20;
+contract Spoke {
+    mapping(bytes32 => uint256) public fillStatuses;
+    function fill(bytes32 h) external {
+        if (fillStatuses[h] == uint256(1)) revert();
+        fillStatuses[h] = uint256(1);
+    }
+}
+"""
+    assert [f for f in _scan(guarded) if f.rule == "sol-fill-status-unguarded"] == []
+
+
+def test_an_unguarded_fill_write_is_still_a_lead():
+    source = """
+pragma solidity 0.8.20;
+contract Spoke {
+    mapping(bytes32 => uint256) public fillStatuses;
+    function fill(bytes32 h) external {
+        fillStatuses[h] = uint256(1);
+        payable(msg.sender).transfer(1);
+    }
+}
+"""
+    flags = [f for f in _scan(source) if f.rule == "sol-fill-status-unguarded"]
+    assert flags and flags[0].function == "fill"
