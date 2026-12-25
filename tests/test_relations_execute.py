@@ -158,7 +158,9 @@ def test_a_solidity_field_this_harness_cannot_read_is_unexecutable(tmp_path):
     report = UnnamedReport(target="X", language="solidity", verdicts=[verdict])
     execute_relations(report, source=sol)
     assert verdict.execution == "UNEXECUTABLE"
-    assert "cannot be placed" in verdict.execution_detail
+    # The compiler path says "cannot be placed"; the no-compiler fallback says
+    # the slot "is not provable". Both name the field and refuse, never read it.
+    assert "label" in verdict.execution_detail
     assert not report.bounded
 
 
