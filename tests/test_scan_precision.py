@@ -141,3 +141,43 @@ contract Spoke {
 """
     flags = [f for f in _scan(source) if f.rule == "sol-fill-status-unguarded"]
     assert flags and flags[0].function == "fill"
+
+
+def test_a_non_payable_multicall_cannot_reuse_msg_value():
+    """Solidity reverts on ``msg.value != 0`` for a non-payable function.
+
+    Across's ``MultiCaller.multicall`` is the Uniswap V3 shape and is not
+    payable, so "one payment counted once per entry" is impossible there; the
+    rule reported it anyway.
+    """
+    source = """
+pragma solidity 0.8.20;
+contract MultiCaller {
+    function multicall(bytes[] calldata data) external returns (bytes[] memory) {
+        bytes[] memory results = new bytes[](data.length);
+        for (uint256 i = 0; i < data.length; i++) {
+            (bool ok, bytes memory result) = address(this).delegatecall(data[i]);
+            require(ok);
+            results[i] = result;
+        }
+        return results;
+    }
+}
+"""
+    assert [f for f in _scan(source) if f.rule == "sol-multicall-msgvalue"] == []
+
+
+def test_a_payable_multicall_is_still_a_lead():
+    source = """
+pragma solidity 0.8.20;
+contract Router {
+    function multicall(bytes[] calldata data) external payable {
+        for (uint256 i = 0; i < data.length; i++) {
+            (bool ok, ) = address(this).delegatecall(data[i]);
+            require(ok);
+        }
+    }
+}
+"""
+    flags = [f for f in _scan(source) if f.rule == "sol-multicall-msgvalue"]
+    assert flags and flags[0].function == "multicall"
