@@ -1065,16 +1065,52 @@ def cmd_assure(args: argparse.Namespace) -> int:
     action = getattr(args, "assure_action", "")
 
     if action == "bmc":
-        from .assurance.bmc import bmc, load_spec
         from .symbolic.smt import smt_available, use_smt
 
+        depth = int(args.depth)
+        max_paths = int(getattr(args, "max_paths", 200_000) or 200_000)
+        if getattr(args, "source", None):
+            from .assurance.source_bmc import escalate
+            from .control import load_source_tree
+            from .ingest.solidity import scan_source
+            from .ingest.synthesize import synthesize
+
+            surfaces = [surface for rel, text in
+                        load_source_tree(args.source).items()
+                        for surface in scan_source(text, rel)]
+            named = [s for s in surfaces
+                     if getattr(args, "contract", None) in (None, s.name)]
+            if args.contract:
+                named = [s for s in surfaces if s.name == args.contract]
+            if not named:
+                print(f"assure bmc: no contract "
+                      f"{getattr(args, 'contract', '')!r} under {args.source}",
+                      file=sys.stderr)
+                return 2
+            try:
+                target, _report = synthesize(named[0])
+            except Exception as exc:  # noqa: BLE001 -- an unreadable tree is a gap
+                print(f"assure bmc: cannot model {named[0].name}: {exc}",
+                      file=sys.stderr)
+                return 2
+            if smt_available():
+                with use_smt():
+                    result = escalate(target, depth=depth, max_paths=max_paths)
+            else:
+                result = escalate(target, depth=depth, max_paths=max_paths)
+            print(json.dumps(result.to_dict(), indent=2) if args.json else result.line())
+            return 0 if result.found else 2
+
+        from .assurance.bmc import bmc, load_spec
+
+        if not getattr(args, "spec", None):
+            print("assure bmc: give --spec FILE or --source PATH", file=sys.stderr)
+            return 2
         try:
             ops, invariant, domains, initial = load_spec(args.spec)
         except Exception as exc:  # noqa: BLE001 -- an unreadable spec is a gap
             print(f"assure bmc: cannot read {args.spec}: {exc}", file=sys.stderr)
             return 2
-        depth = int(args.depth)
-        max_paths = int(getattr(args, "max_paths", 200_000) or 200_000)
         if smt_available():
             with use_smt():
                 result = bmc(ops, invariant, domains=domains, initial=initial,
@@ -16380,8 +16416,11 @@ def build_parser() -> argparse.ArgumentParser:
         "bmc",
         help="solve a deep witness from a JSON spec (SMT escalation past the depth bound)",
     )
-    ab.add_argument("--spec", required=True,
+    ab.add_argument("--spec",
                     help="a JSON spec (initial, domains, ops, invariant)")
+    ab.add_argument("--source",
+                    help="a Solidity tree; derive the model and its conservation invariants")
+    ab.add_argument("--contract", help="the contract to model under --source")
     ab.add_argument("--depth", type=int, default=12)
     ab.add_argument("--max-paths", type=int, default=200000)
     ab.add_argument("--json", action="store_true")
