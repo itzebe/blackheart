@@ -6611,6 +6611,58 @@ def cmd_funnel(args: argparse.Namespace) -> int:
     return 2 if report.blocked() else 0
 
 
+def cmd_depth_scan(args: argparse.Namespace) -> int:
+    """Measure, per chain, the deepest layer BLACKHEART can run on a tree.
+
+    Fail-closed by construction: a chain whose deepest layer is a rule pack or a
+    spec replay is SHALLOW whatever its file count, and the command exits 2. A
+    clean scan over a chain with no executable model is not a secure program.
+    """
+    from . import depth
+
+    try:
+        report = depth.scan(args.source)
+    except NotADirectoryError as exc:
+        print(f"depth-scan: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(depth.as_dict(report), indent=2))
+    else:
+        print(depth.render(report))
+    return 0 if report.verdict == depth.DEEP else 2
+
+
+def cmd_selfimprove(args: argparse.Namespace) -> int:
+    """Install a chain's missing tools and scaffold its missing model.
+
+    The operator's word is the only gate: with ``--authorized-by`` it acts
+    unattended, recording every action in a hash-chained ledger. A scaffold is a
+    plan, never a tier: the depth stays what ``depth-scan`` measured.
+    """
+    from . import selfimprove
+
+    try:
+        if args.apply:
+            report = selfimprove.apply(
+                args.source,
+                root=args.root or ".",
+                authorized_by=args.authorized_by,
+                allow_remote_installer=args.allow_remote_installer,
+            )
+            print(selfimprove.render(report))
+            return 2 if report.failed else 0
+        actions = selfimprove.plan(args.source, root=args.root or ".")
+    except selfimprove.SelfImproveNotAuthorized as exc:
+        print(f"selfimprove: {exc}", file=sys.stderr)
+        return 2
+    for action in actions:
+        print(f"{action.status:<9} {action.kind:<9} {action.target}")
+        if action.detail:
+            print(f"          {action.detail}")
+    print("\nplan only: pass --apply --authorized-by NAME to act")
+    return 0
+
+
 def cmd_model_gaps(args: argparse.Namespace) -> int:
     """Rank a tree's unmodelled constructs by the bug classes they blind.
 
@@ -15435,6 +15487,25 @@ def build_parser() -> argparse.ArgumentParser:
     mg.add_argument("--commit", default="",
                     help="with --escalate: the commit the record was verified at")
     mg.set_defaults(func=cmd_model_gaps)
+    ds = sub.add_parser(
+        "depth-scan",
+        help="measure the deepest layer BLACKHEART can run on each chain in a tree",
+    )
+    ds.add_argument("source", help="a source tree to measure")
+    ds.add_argument("--json", action="store_true")
+    ds.set_defaults(func=cmd_depth_scan)
+    si = sub.add_parser(
+        "selfimprove",
+        help="install a chain's missing tools and scaffold its missing model, unattended",
+    )
+    si.add_argument("source", help="a source tree the engagement is working on")
+    si.add_argument("--apply", action="store_true", help="act, not just plan")
+    si.add_argument("--authorized-by", default="",
+                    help="the operator's name; required with --apply (the only gate)")
+    si.add_argument("--allow-remote-installer", action="store_true",
+                    help="also permit a remote installer pipe (recorded as its own consent)")
+    si.add_argument("--root", default="", help="checkout to scaffold into (default: .)")
+    si.set_defaults(func=cmd_selfimprove)
     fn = sub.add_parser(
         "funnel",
         help="measure what a tree's model read and what it derived from it",

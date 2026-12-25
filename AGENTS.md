@@ -3774,6 +3774,26 @@ only the requests routed through it).
 
 Acceptance bar: `tests/test_research_wiring.py`.
 
+- **Depth is measured per chain, and a gap closes itself under the operator's word.**
+  `blackheart depth-scan <tree>` (`blackheart/depth.py`) reports, for every chain
+  the tree carries production code in, the deepest layer BLACKHEART can actually
+  run on it -- `DEEP` (an executable model), `REPRO_ONLY` (a spec replay), or
+  `LEADS_ONLY` (a rule pack) -- and exits 2 when any chain is shallow, because a
+  clean scan over a chain with no model is not a secure program. A tier is
+  capability, not coverage: `funnel` and `model-gaps` still measure how much of a
+  given tree the model read. `blackheart selfimprove <tree> [--apply
+  --authorized-by NAME]` (`blackheart/selfimprove.py`) closes what the scan finds:
+  it installs each detected chain's missing tools through the repository's own
+  pinned recipes (success is re-resolution, never an exit code), scaffolds
+  `skills/<lang>-review/SKILL.md` and a skipped acceptance bar for every shallow
+  chain, appends the gap to a backlog, and records every action in a hash-chained
+  ledger. The operator's word is the only gate -- and the one class the toolchain
+  otherwise holds back (a remote installer pipe) needs the same word plus
+  `--allow-remote-installer`, recorded as its own consent event. It never runs
+  git, never touches a target, and never raises a tier: a scaffold is a plan.
+  Docs: `docs/DEPTH_SCAN.md`, `docs/SELFIMPROVE.md`; acceptance bars:
+  `tests/test_depth_scan.py`, `tests/test_selfimprove.py`.
+
 ## When you add anything
 
 - New attack classes, objectives, and hypotheses **must answer the question**: an
