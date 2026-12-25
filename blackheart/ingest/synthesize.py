@@ -10302,6 +10302,43 @@ def _no_wrap_invariant(state: dict) -> bool:
     return not state.get("__wrapped__")
 
 
+def _cap_invariant(scalars: Any, seeded_preview: dict, models: Any):
+    """``cap:<supply>-<cap>`` when a capped supply can be minted past its cap.
+
+    A cap the deployment set (a declaration initialiser or a constructor literal)
+    is the value ``seeded_preview`` carries; an unseeded cap is skipped, because
+    ``supply <= 0`` would flag every mint. Derived only when some operation raises
+    the supply, so a named ``cap`` nothing mints against is not a claim. Narrow
+    names only and exactly one of each: a ``feeCap`` or an ambiguous pair derives
+    nothing rather than a guess.
+    """
+    cap_slots = {"cap", "maxsupply", "max_supply", "supplycap", "supply_cap",
+                 "maxtokens", "max_tokens", "tokencap", "token_cap"}
+    supply_slots = {"totalsupply", "totalshares", "supply", "totaltokens",
+                    "total_shares"}
+    supplies = [s for s in scalars if s.lower() in supply_slots]
+    caps = [s for s in scalars if s.lower() in cap_slots]
+    if len(supplies) != 1 or len(caps) != 1:
+        return None
+    supply, cap = supplies[0], caps[0]
+    cap_value = seeded_preview.get(cap, 0)
+    if not isinstance(cap_value, int) or isinstance(cap_value, bool) or cap_value <= 0:
+        return None
+    if not any(effect.kind in ("add", "push") and effect.target == supply
+               for model in models for effect in model.effects):
+        return None
+
+    def predicate(state: dict) -> bool:
+        return state.get(supply, 0) <= state.get(cap, 0)
+
+    return InvariantSpec(
+        f"cap:{supply}-{cap}",
+        f"{supply} never exceeds {cap}",
+        predicate,
+        severity_if_broken="critical",
+    )
+
+
 def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> list[InvariantSpec]:
     specs: list[InvariantSpec] = []
     totals = [v for v in target_vars if v.lower() in (
@@ -12324,6 +12361,9 @@ def synthesize(contract: ContractSurface, *,
         if _ctor_slot in scalars:
             seeded_preview[_ctor_slot] = _ctor_value
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    cap_spec = _cap_invariant(scalars, seeded_preview, models)
+    if cap_spec is not None:
+        invariants.append(cap_spec)
     # Only a slot some operation can write can break, and only a slot the
     # contract *delegates to* is a trust root: a plugin registry that anyone may
     # extend writes a slot it never delegates through, and is not accused.

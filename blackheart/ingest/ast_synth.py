@@ -28,6 +28,7 @@ from .synthesize import (
     SynthesizedTarget,
     _audit_refs,
     _authorization_invariants,
+    _cap_invariant,
     _conservation_invariants,
     _owner_var,
     _opaque_condition,
@@ -516,6 +517,9 @@ def synthesize_ast_units(
     wrap = _derive_wrap(resolved, solc_version)
     seeded, unseeded = _seed_declared_state(resolved, scalars)
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    cap_spec = _cap_invariant(scalars, seeded, models)
+    if cap_spec is not None:
+        invariants.append(cap_spec)
     invariants.extend(_authorization_invariants(owner_var, scalars))
     stale_spec, stale, stale_note = _stale_rate_spec(
         tuple(models), (), scalars)
