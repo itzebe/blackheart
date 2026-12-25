@@ -1064,6 +1064,27 @@ def cmd_assure(args: argparse.Namespace) -> int:
     sub = getattr(args, "sub", "")
     action = getattr(args, "assure_action", "")
 
+    if action == "bmc":
+        from .assurance.bmc import bmc, load_spec
+        from .symbolic.smt import smt_available, use_smt
+
+        try:
+            ops, invariant, domains, initial = load_spec(args.spec)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable spec is a gap
+            print(f"assure bmc: cannot read {args.spec}: {exc}", file=sys.stderr)
+            return 2
+        depth = int(args.depth)
+        max_paths = int(getattr(args, "max_paths", 200_000) or 200_000)
+        if smt_available():
+            with use_smt():
+                result = bmc(ops, invariant, domains=domains, initial=initial,
+                             depth=depth, max_paths=max_paths)
+        else:
+            result = bmc(ops, invariant, domains=domains, initial=initial,
+                         depth=depth, max_paths=max_paths)
+        print(json.dumps(result.to_dict(), indent=2) if args.json else result.line())
+        return 0 if result.found else 2
+
     if action in ("induct", "infer", "live"):
         from .assurance.induction import induct
         from .assurance.liveness import liveness
@@ -16355,6 +16376,16 @@ def build_parser() -> argparse.ArgumentParser:
                            "proved subset (a survivor is consistent, not proved)")
     ainf.add_argument("--json", action="store_true")
     ainf.set_defaults(func=cmd_assure, assure_action="infer")
+    ab = asub.add_parser(
+        "bmc",
+        help="solve a deep witness from a JSON spec (SMT escalation past the depth bound)",
+    )
+    ab.add_argument("--spec", required=True,
+                    help="a JSON spec (initial, domains, ops, invariant)")
+    ab.add_argument("--depth", type=int, default=12)
+    ab.add_argument("--max-paths", type=int, default=200000)
+    ab.add_argument("--json", action="store_true")
+    ab.set_defaults(func=cmd_assure, assure_action="bmc")
     al = asub.add_parser(
         "live",
         help="find a reachable state from which a goal operation can never be called",
