@@ -2894,13 +2894,20 @@ close. Register: `docs/ROAD_TO_9.md`.
   incomplete model, or a lead with no oracle; `--record DIR` writes the leads
   `UNCONFIRMED`, with a content-derived id, as the manipulation leads are
   recorded. `--execute` lifts a broken relation from the model to the real
-  source: JS/TS and Python replay the class directly, and a **single-contract
-  Solidity** target replays through a Foundry harness (`relations/solidity.py`)
-  that seeds the model's `reset()` with `vm.store`, runs each step with
-  `vm.prank` under a `try/catch`, and reads each field through its getter or
-  `vm.load` at a provable slot. `BOUND` requires the real target to break the
-  relation **and** the guarded twin to reject it; a composed Solidity target or
-  a field whose slot is not provable is `UNEXECUTABLE` with the variable named.
+  source: JS/TS and Python replay the class directly; a Solidity target compiles
+  once with `solc` and replays from the compiler's own `storageLayout` and `abi`
+  (`relations/solidity_compile.py`, `relations/solidity_layout.py`), so packing,
+  struct member offsets, array and mapping encodings, inherited slots and OZ 5
+  namespaced storage are exact -- a guessed slot is never read. The harness
+  deploys every contract in a composition (a contract-typed constructor parameter
+  gets its sibling's deployed address), seeds the model's `reset()` with
+  `vm.store` at the compiler's slots (packed scalars combined into one word,
+  array lengths set, mapping entries through `keccak256`), routes each step to
+  its owning contract and picks the overload whose ABI input names match, and
+  reads each field with `vm.load` at the compiler's slot/offset. Without a
+  compiler it falls back to the declaration reader for a full-slot scalar or a
+  mapping and refuses the rest by name. `BOUND` requires the real target to break
+  the relation **and** the guarded twin to reject it.
   Measured: 201 corpus pairs -> 10 validated relations, 1 beyond the
   declared invariant set at depth 2; 76 kinds -> 49 divergent relations, 30 with
   exactly one odd implementation; the ERC-4626 donation class
@@ -2911,8 +2918,8 @@ close. Register: `docs/ROAD_TO_9.md`.
   beyond the declared invariants, guarded twin clean); the ledger/total class
   firing on `tests/fixtures/natspec_vault` with two NatSpec claims mapped. A
   relation is a lead, never a finding. Acceptance bar: `tests/test_relations.py`,
-  `tests/test_relations_execute.py`, `tests/test_relations_solidity.py`;
-  see `docs/RELATIONS.md`.
+  `tests/test_relations_execute.py`, `tests/test_relations_solidity.py`,
+  `tests/test_relations_layout.py`; see `docs/RELATIONS.md`.
 - **Falsification-first belief gate** (`blackheart/belief/`, `blackheart belief`) — BLACKHEART
   does not believe what code says about itself until it has tried to break each claim.
   `believe()` derives the claims (`interrogate`) and records three outcomes: `believed` (an

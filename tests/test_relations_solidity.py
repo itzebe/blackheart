@@ -66,12 +66,35 @@ def test_a_field_of_another_contract_is_refused():
     assert "Other" in error
 
 
-def test_a_composed_target_is_unexecutable():
+@pytest.mark.slow
+@pytest.mark.live
+def test_a_composition_deploys_every_contract_and_reads_its_owner():
+    _require_forge()
     derived = derive_model_target("tests/fixtures/solvency")
     run = run_solidity_snapshot(derived, (), "tests/fixtures/solvency",
                                 ("SolvencyToken.balanceOf.attacker",))
-    assert run.status == "UNEXECUTABLE"
-    assert "composes" in run.detail
+    assert run.status == "SNAPSHOTS", run.detail
+    assert run.observed["snapshots"][0]["SolvencyToken.balanceOf.attacker"] == 1
+
+
+@pytest.mark.slow
+@pytest.mark.live
+def test_packed_and_inherited_state_are_read_from_the_compiler_layout(tmp_path):
+    _require_forge()
+    (tmp_path / "P.sol").write_text(
+        "pragma solidity ^0.8.0;\n"
+        "contract Base { uint8 public baseSmall = 3; }\n"
+        "contract P is Base { uint8 public a = 7; uint8 public b = 9;"
+        " uint256 public big = 1000; function f() public {} }\n", encoding="utf-8")
+    derived = derive_model_target(str(tmp_path))
+    reset = _flatten(derived.target.snapshot(derived.target.reset()))
+    run = run_solidity_snapshot(
+        derived, ({"action": "P.f", "actor": "attacker", "params": {}},), str(tmp_path),
+        ("P.a", "P.b", "P.big", "P.baseSmall"))
+    assert run.status == "SNAPSHOTS", run.detail
+    first = run.observed["snapshots"][0]
+    for field in ("P.a", "P.b", "P.big", "P.baseSmall"):
+        assert first[field] == reset[field], (field, first, reset)
 
 
 def test_a_using_directive_is_not_mistaken_for_state():

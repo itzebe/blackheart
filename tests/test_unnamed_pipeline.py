@@ -73,9 +73,16 @@ def test_hunt_source_lifts_a_relation_to_bound(tmp_path):
 
 
 @pytest.mark.slow
-def test_pipeline_source_relations_are_unexecutable_on_a_composed_solidity_target():
-    # The solvency tree composes three contracts; relation replay is one contract
-    # per harness, so every execution is named UNEXECUTABLE -- never a silent clean.
+def test_pipeline_source_relations_are_unexecutable_without_a_compiler():
+    # Without a compiler the composition cannot be resolved, so every execution is
+    # named UNEXECUTABLE -- never a silent clean. With a compiler the composition
+    # is attempted (see the live composition test in test_relations_solidity.py).
+    from blackheart.control import load_source_tree
+    from blackheart.relations.solidity_compile import compile_layout
+
+    if compile_layout(load_source_tree("tests/fixtures/solvency"),
+                      "tests/fixtures/solvency").ok:
+        pytest.skip("a compiler resolves the composition; the fallback refusal is not reached")
     result = run_source_pipeline(PipelineConfig(
         source_path="tests/fixtures/solvency", unnamed=True,
         unnamed_execute=True, write_finding=False))
