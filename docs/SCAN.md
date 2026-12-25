@@ -117,6 +117,16 @@ few lines around it) suppresses the lead. `yaml.load(..., Loader=SafeLoader)`,
 twin per language, so a rule that starts firing on the safe form fails the
 suite.
 
+**A rule matches code, never prose.** Comments are blanked before matching (with
+string literals left intact, so a secrets rule still reads them), and a rule that
+genuinely wants comment text opts in with `match_comments`. The generic pack
+always reads the raw text, because a key in a comment is still a leak. Without
+this, `sol-call-out-no-guard` fired on every NatSpec line reading *"Public
+functions calling external contracts ..."*: **32 of 213 leads on Across v6.1.2
+were documentation**. Every lead also names its enclosing function -- the nearest
+declaration whose brace block contains the match -- so a lead can be opened
+rather than searched for.
+
 A rule may also carry **`body_requires`**: the construct's own function body must
 match it, or the lead is suppressed. `vy-missing-nonreentrant` uses it because a
 decorator says nothing about whether a function can hand control to a callee --

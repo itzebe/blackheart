@@ -14,6 +14,8 @@ checked.
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
@@ -102,14 +104,35 @@ def find_clashes(entries: Iterable[tuple[str, str]]) -> list[SelectorClash]:
     return clashes
 
 
+_TYPE_DECL = re.compile(
+    r"\b(?:contract|interface|library)\s+([A-Za-z_$][\w$]*)", re.MULTILINE)
+
+
+def _type_name_index(root: Path) -> frozenset[str]:
+    """Every contract/interface/library name the tree declares, vendored or not.
+
+    A name is a declaration, never a composed target: indexing lib/ lets an
+    interface type imported from a dependency spell as ``address`` instead of
+    leaving the signature unchecked.
+    """
+    names: set[str] = set()
+    for path in root.rglob("*.sol"):
+        try:
+            names.update(_TYPE_DECL.findall(path.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+    return frozenset(names)
+
+
 def scan_tree(root: str | Path) -> SelectorClashReport:
     """Compute every function's selector in a Solidity tree and report clashes."""
     from .guard_asymmetry import iter_solidity_files
-    from .solidity import scan_source
+    from .solidity import canonicalise_signatures, scan_source
 
     base = Path(root)
     report = SelectorClashReport(root=str(base))
-    entries: list[tuple[str, str]] = []
+    surfaces: list = []
+    rels: dict[int, str] = {}
     for path in iter_solidity_files(base):
         rel = str(path.relative_to(base)) if base.is_dir() else path.name
         try:
@@ -118,19 +141,29 @@ def scan_tree(root: str | Path) -> SelectorClashReport:
             report.skipped.append(f"{rel}: unreadable")
             continue
         for contract in scan_source(text, rel):
-            if contract.kind != "contract":
+            surfaces.append(contract)
+            rels[id(contract)] = rel
+    # Canonicalise over the union, not per file: a struct or contract type
+    # declared in another file (or in a vendored dependency) resolves here.
+    contracts = _type_name_index(base) if base.is_dir() else frozenset()
+    surfaces = list(canonicalise_signatures(surfaces, contracts=contracts))
+
+    entries: list[tuple[str, str]] = []
+    for contract in surfaces:
+        if contract.kind != "contract":
+            continue
+        rel = rels.get(id(contract), getattr(contract, "source_path", "?"))
+        for fn in contract.functions:
+            # A constructor, receive and fallback have no selector at all, so
+            # they are not an unchecked function -- counting them would make
+            # every tree with a constructor read as an incomplete sweep.
+            if fn.is_constructor or fn.name in ("receive", "fallback"):
                 continue
-            for fn in contract.functions:
-                # A constructor, receive and fallback have no selector at all, so
-                # they are not an unchecked function -- counting them would make
-                # every tree with a constructor read as an incomplete sweep.
-                if fn.is_constructor or fn.name in ("receive", "fallback"):
-                    continue
-                canonical = (fn.canonical_signature or "").strip()
-                if not canonical:
-                    report.skipped.append(f"{rel}:{fn.line} {contract.name}.{fn.signature}")
-                    continue
-                entries.append((canonical, contract.name))
+            canonical = (fn.canonical_signature or "").strip()
+            if not canonical:
+                report.skipped.append(f"{rel}:{fn.line} {contract.name}.{fn.signature}")
+                continue
+            entries.append((canonical, contract.name))
     report.functions_read = len(entries)
     report.clashes = find_clashes(entries)
     return report

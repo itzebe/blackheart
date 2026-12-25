@@ -201,6 +201,71 @@ def _line_bounds(text: str, start: int, end: int) -> tuple[int, int, int]:
     return line_no, line_start, line_end
 
 
+_C_STYLE = ("Solidity", "Rust", "Go", "JavaScript", "TypeScript", "Java", "C",
+            "C++", "C#", "Kotlin", "Swift", "Scala", "Dart", "PHP", "Zig",
+            "Objective-C", "Move", "Cairo")
+#: Vyper is C-like in syntax but comments with ``#``, so it belongs here.
+_HASH_STYLE = ("Vyper", "Python", "Ruby", "Perl", "Elixir", "Lua", "TON", "FunC")
+
+
+def blank_comments(text: str, language: str) -> str:
+    """Replace comment bodies with spaces, preserving length and line breaks.
+
+    A rule must never match prose: ``* @dev Public functions calling external
+    contracts ...`` is documentation, and matching it made one rule fire on
+    every doc comment in a tree. Length and newlines are preserved, so a match
+    offset and a reported line still point at the real source. String literals
+    are left untouched -- a secrets rule reads them on purpose.
+    """
+    if language in _HASH_STYLE:
+        hash_comments = True
+    elif language in _C_STYLE:
+        hash_comments = False
+    else:
+        return text
+    out = list(text)
+    i, n = 0, len(text)
+    quote = ""
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if text.startswith("//", i) and not hash_comments:
+            j = text.find("\n", i)
+            j = n if j == -1 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+            continue
+        if text.startswith("/*", i) and not hash_comments:
+            j = text.find("*/", i + 2)
+            j = n if j == -1 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+            continue
+        if ch == "#" and hash_comments:
+            j = text.find("\n", i)
+            j = n if j == -1 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+            continue
+        i += 1
+    return "".join(out)
+
+
 def _context(text: str, line_start: int, line_end: int, guard_lines: int) -> str:
     """The matched line plus ``guard_lines`` lines before and after it."""
     ctx_start = line_start
@@ -420,15 +485,36 @@ _DECLARATION_RE = re.compile(
     r"\b(?:function|def|fn|fun|func|sub|method|void)\s+([A-Za-z_]\w*)")
 
 
-def _declared_name(
-    text: str, pos: int, look_back: int = 20, look_ahead: int = 8
-) -> str:
+def _body_contains(text: str, decl_start: int, pos: int) -> bool:
+    """True when ``pos`` sits inside the brace block that opens after ``decl_start``."""
+    open_brace = text.find("{", decl_start)
+    if open_brace < 0:
+        return False
+    if pos < open_brace:
+        return True  # the match is in the declaration header, not the body
+    depth = 0
+    for i in range(open_brace, len(text)):
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return pos < i
+    return True
+
+
+def _declared_name(text: str, pos: int, look_ahead: int = 8) -> str:
     """The name of the function whose header (or decorator) contains ``pos``.
 
     A decorator names the function below it (Vyper's ``@external``), while a
     wrapped header names it above the visibility keyword (Solidity). The
     forward scan stops at the first line that is neither blank nor a decorator,
     so it can never reach the *next* function.
+
+    Walking backwards to a ``}`` is wrong: an inner ``if`` block closes with one
+    too, and a body-level match then reported no function at all. The enclosing
+    declaration is the nearest one whose brace block actually contains ``pos``.
     """
     line_start = text.rfind("\n", 0, pos) + 1
     cursor = line_start
@@ -445,17 +531,12 @@ def _declared_name(
         cursor = line_end + 1
         if cursor >= len(text):
             break
-    window_start = line_start
-    for _ in range(look_back):
-        previous = text.rfind("\n", 0, max(0, window_start - 1))
-        if previous < 0:
-            window_start = 0
+    for match in reversed(list(_DECLARATION_RE.finditer(text, 0, pos))):
+        if _body_contains(text, match.start(), pos):
+            return match.group(1)
+        if len(text) - match.start() > 400_000:
             break
-        window_start = previous + 1
-        if _DECLARATION_RE.search(text[window_start:line_start]):
-            break
-    match = _DECLARATION_RE.search(text[window_start:line_start])
-    return match.group(1) if match else ""
+    return ""
 
 
 def _scan_with_rules(
@@ -465,8 +546,11 @@ def _scan_with_rules(
     flags: list[CandidateFlag] = []
     suppressed: list[SuppressedLead] = []
     name = Path(path).stem
+    code = (text if language == GENERIC
+            else blank_comments(text, language))
     for rule in rules:
-        for match in re.finditer(rule.pattern, text, re.M):
+        haystack = text if (rule.match_comments or language == GENERIC) else code
+        for match in re.finditer(rule.pattern, haystack, re.M):
             line_no, line_start, line_end = _line_bounds(text, match.start(), match.end())
             evidence = " ".join(text[line_start:line_end].split())[:240]
             if rule.guard:
@@ -485,7 +569,9 @@ def _scan_with_rules(
                         )
                     )
                     continue
-            function = ""
+            # The name is reported for every lead, not only for a rule that
+            # inspects the body: a lead an operator cannot locate is not a lead.
+            function = _declared_name(text, match.start())
             if rule.body_requires:
                 body = _body_span(text, match.start(), language)
                 if body is not None and not re.search(
@@ -502,7 +588,6 @@ def _scan_with_rules(
                         )
                     )
                     continue
-                function = _declared_name(text, match.start())
             flags.append(
                 CandidateFlag(
                     rule=rule.name,
@@ -525,15 +610,16 @@ def scan_text_with_suppressed(
 ) -> tuple[list[CandidateFlag], list[SuppressedLead]]:
     """Like :func:`scan_text`, but also return the leads a guard suppressed.
 
-    Full-line comments are stripped for the language pack so a documented
-    ``// tx.origin`` example is not a lead. The generic pack still sees the raw
-    text, because a key in a comment is still a leak.
+    Comments are blanked for a language pack so a documented ``// tx.origin``
+    example is not a lead. The generic pack still sees the raw text, because a
+    key in a comment is still a leak. Blanking runs on the *raw* text: stripping
+    only the ``/**`` opener line left the ``*`` body lines looking like code, so
+    a doc comment could still fire a rule about declarations.
     """
     if language == GENERIC:
         return _scan_with_rules(text, path, RULES[GENERIC])
-    stripped = _strip_full_line_comments(text, language)
     lang_flags, lang_suppressed = _scan_with_rules(
-        stripped, path, RULES.get(language, ()), language
+        text, path, RULES.get(language, ()), language
     )
     gen_flags, gen_suppressed = _scan_with_rules(text, path, RULES[GENERIC])
     return lang_flags + gen_flags, lang_suppressed + gen_suppressed

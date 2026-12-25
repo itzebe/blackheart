@@ -50,6 +50,10 @@ class ScanRule:
     body_requires: str = ""
     rationale: str = ""
     question: str = ""
+    #: A rule matches *code*, never prose. Comments are blanked before matching
+    #: so ``@dev Public functions ...`` cannot fire a rule about declarations; a
+    #: rule that genuinely wants comment text (a TODO/debug marker) opts in here.
+    match_comments: bool = False
 
     def __post_init__(self) -> None:
         if self.category not in _OBJECTIVE_CATALOG:
