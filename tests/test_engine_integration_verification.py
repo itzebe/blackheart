@@ -196,7 +196,8 @@ def test_missing_engines_are_reported_not_faked(tmp_path, monkeypatch):
 
 def test_every_engine_is_registered():
     assert set(list_engines()) == {"strix", "shannon", "pentagi",
-                                   "slither", "wake", "halmos", "echidna", "medusa"}
+                                   "slither", "wake", "halmos", "echidna", "medusa",
+                                   "semgrep"}
 
 
 # --------------------------------------------------------------------------- #

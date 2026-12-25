@@ -214,7 +214,7 @@ def test_cli_engines_list_json(tmp_path):
     rows = json.loads(proc.stdout)
     assert {r["name"] for r in rows} == {"strix", "shannon", "pentagi",
                                         "slither", "wake", "halmos",
-                                        "echidna", "medusa"}
+                                        "echidna", "medusa", "semgrep"}
     assert all("license" in r for r in rows)
 
 

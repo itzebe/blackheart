@@ -279,6 +279,43 @@ class OrchestrationResult:
         }
 
 
+@dataclass
+class _OneRun:
+    """One engine's outcome, kept free of shared mutable state for the pool."""
+
+    summary: EngineRunSummary
+    findings: list[NormalizedFinding] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    missing: bool = False
+
+
+@dataclass(frozen=True)
+class SkippedEngine:
+    """An engine that routing deliberately did not run, and why."""
+
+    engine: str
+    reason: str
+
+    def to_dict(self) -> dict:
+        return {"engine": self.engine, "reason": self.reason}
+
+
+@dataclass
+class EngineSelection:
+    """The engines a target's shape admits, plus the ones it does not and why."""
+
+    selected: list[EngineAdapter] = field(default_factory=list)
+    skipped: list[SkippedEngine] = field(default_factory=list)
+
+    @property
+    def names(self) -> list[str]:
+        return [a.name for a in self.selected]
+
+    def to_dict(self) -> dict:
+        return {"selected": [a.name for a in self.selected],
+                "skipped": [s.to_dict() for s in self.skipped]}
+
+
 class EngineOrchestrator:
     """Drive a set of engine adapters and coordinate their findings.
 
@@ -309,6 +346,115 @@ class EngineOrchestrator:
             return self._run(target, engine_options=engine_options,
                              cancel_event=cancel_event)
 
+    def run_parallel(self, target: str, *, workers: int = 4,
+                     engine_options: Optional[dict] = None,
+                     cancel_event: Any = None,
+                     compatibility: object = None) -> OrchestrationResult:
+        """Run the adapters concurrently, then coordinate identically to ``run``.
+
+        Concurrency changes only *when* engines run, never *what* a result means:
+        each adapter's outcome is computed in isolation (``_execute_one`` is free
+        of shared state), then applied in adapter order, so the clusters, chains
+        and notes are identical to the sequential run. The worker count is
+        clamped by :func:`blackheart.parallel.map_parallel`, and the target is
+        gated once here and again inside every adapter.
+        """
+        with guarded(compatibility, ExecutionTarget(name=str(target)),
+                     "Orchestrator.run_parallel"):
+            return self._run_parallel(target, workers=workers,
+                                      engine_options=engine_options,
+                                      cancel_event=cancel_event)
+
+    def _run_parallel(self, target: str, *, workers: int,
+                      engine_options: Optional[dict] = None,
+                      cancel_event: Any = None) -> OrchestrationResult:
+        from ..parallel import map_parallel
+
+        engine_options = engine_options or {}
+        result = OrchestrationResult(target=target)
+
+        def _task(adapter: EngineAdapter) -> _OneRun:
+            options = dict(engine_options.get(adapter.name, {}))
+            if cancel_event is not None:
+                options.setdefault("cancel_event", cancel_event)
+            return self._execute_one(adapter, target, options)
+
+        outcomes = map_parallel(list(self.adapters), _task, workers=workers)
+        for adapter, outcome in zip(self.adapters, outcomes):
+            if not outcome.ok:
+                result.notes.append(f"{adapter.name}: parallel run raised {outcome.error}")
+                result.engines.append(EngineRunSummary(
+                    adapter.name, EngineState.FAILED.value,
+                    detail=f"parallel run raised {outcome.error}"))
+                continue
+            one: _OneRun = outcome.value
+            if one.missing:
+                result.missing_engines.append(adapter.name)
+            result.notes.extend(one.notes)
+            result.engines.append(one.summary)
+            result.candidates.extend(one.findings)
+        result.finished_at = utcnow()
+        self._coordinate(result)
+        return result
+
+    # -- routing / health -------------------------------------------------- #
+    @staticmethod
+    def select(adapters: list[EngineAdapter], *,
+               target_types: Optional[tuple[str, ...]] = None,
+               require_capability: Optional[str] = None) -> EngineSelection:
+        """Choose the adapters a target's shape admits, naming the rest.
+
+        Routing is a *selection*, never a verdict, and it is honest about what it
+        skips: an adapter is dropped only when the caller states the target type
+        and the adapter declares it cannot read that type, or when a required
+        capability is declared unavailable. An adapter that raises while being
+        inspected is kept (it may still run) with the failure recorded, so a probe
+        bug cannot silently narrow the surface. A skipped engine is reported with
+        its reason -- an empty selection is never a clean result.
+        """
+        selection = EngineSelection()
+        wanted = tuple(target_types) if target_types else ()
+        for adapter in adapters:
+            name = getattr(adapter, "name", repr(adapter))
+            try:
+                types = tuple(adapter.target_types())
+            except Exception:  # noqa: BLE001 -- a probe bug must not drop an engine
+                types = ()
+            if wanted and types and not set(wanted) & set(types):
+                selection.skipped.append(SkippedEngine(
+                    name, f"declares target types {sorted(types)}, not "
+                          f"{sorted(wanted)}"))
+                continue
+            if require_capability:
+                try:
+                    caps = {c.key: c.available for c in adapter.inspect_capabilities()}
+                except Exception:  # noqa: BLE001
+                    caps = {}
+                if caps and require_capability not in caps:
+                    selection.skipped.append(SkippedEngine(
+                        name, f"does not declare capability {require_capability!r}"))
+                    continue
+                if caps.get(require_capability) is False:
+                    selection.skipped.append(SkippedEngine(
+                        name, f"capability {require_capability!r} is unavailable"))
+                    continue
+            selection.selected.append(adapter)
+        return selection
+
+    @staticmethod
+    def health_report(adapters: list[EngineAdapter]) -> list[dict]:
+        """One health probe per adapter, captured even when a probe raises."""
+        rows: list[dict] = []
+        for adapter in adapters:
+            name = getattr(adapter, "name", repr(adapter))
+            try:
+                health = adapter.verify_health()
+                rows.append({"engine": name, **health.to_dict()})
+            except Exception as e:  # noqa: BLE001 -- health is a report, not a throw
+                rows.append({"engine": name, "state": EngineState.FAILED.value,
+                             "detail": f"health probe raised {type(e).__name__}: {e}"})
+        return rows
+
     def _run(self, target: str, *, engine_options: Optional[dict] = None,
              cancel_event: Any = None) -> OrchestrationResult:
         engine_options = engine_options or {}
@@ -326,28 +472,46 @@ class EngineOrchestrator:
 
     def _run_one(self, adapter: EngineAdapter, target: str, options: dict,
                  result: OrchestrationResult) -> tuple[EngineRunSummary, list[NormalizedFinding]]:
+        one = self._execute_one(adapter, target, options)
+        if one.missing:
+            result.missing_engines.append(adapter.name)
+        result.notes.extend(one.notes)
+        return one.summary, one.findings
+
+    def _execute_one(self, adapter: EngineAdapter, target: str, options: dict) -> "_OneRun":
+        """Run one adapter and return its outcome *without* mutating shared state.
+
+        Pure with respect to ``OrchestrationResult`` so it is safe to call from a
+        thread pool: the parallel and sequential paths observe exactly the same
+        per-engine outcome, and the caller applies notes/missing in adapter order.
+        """
         try:
             health = adapter.verify_health()
         except Exception as e:  # noqa: BLE001 - an adapter bug must not crash the run
-            return EngineRunSummary(adapter.name, EngineState.FAILED.value,
-                                    detail=f"health check raised {type(e).__name__}"), []
+            return _OneRun(EngineRunSummary(adapter.name, EngineState.FAILED.value,
+                                            detail=f"health check raised {type(e).__name__}"))
         if health.state in (EngineState.MISSING, EngineState.UNSUPPORTED):
-            result.missing_engines.append(adapter.name)
-            return EngineRunSummary(adapter.name, health.state.value, health.version,
-                                    detail=health.detail), []
+            return _OneRun(
+                EngineRunSummary(adapter.name, health.state.value, health.version,
+                                 detail=health.detail),
+                missing=True)
         if health.state == EngineState.CONFIGURATION_ERROR:
-            result.notes.append(f"{adapter.name}: {health.detail}")
-            return EngineRunSummary(adapter.name, health.state.value, health.version,
-                                    detail=health.detail), []
+            return _OneRun(
+                EngineRunSummary(adapter.name, health.state.value, health.version,
+                                 detail=health.detail),
+                notes=[f"{adapter.name}: {health.detail}"])
         try:
             execution: ExecutionResult = adapter.execute_scan(target, **options)
         except Exception as e:  # noqa: BLE001
-            return EngineRunSummary(adapter.name, EngineState.FAILED.value, health.version,
-                                    detail=f"execution raised {type(e).__name__}: {e}"), []
+            detail = f"execution raised {type(e).__name__}: {e}"
+            return _OneRun(EngineRunSummary(adapter.name, EngineState.FAILED.value,
+                                            health.version, detail=detail),
+                           notes=[f"{adapter.name}: {detail}"])
+        notes: list[str] = []
         try:
             findings = adapter.normalize_findings(execution)
         except Exception as e:  # noqa: BLE001
-            result.notes.append(f"{adapter.name}: normalization raised {type(e).__name__}")
+            notes.append(f"{adapter.name}: normalization raised {type(e).__name__}")
             findings = []
         # Re-stamp the target id so a finding is always bound to the requested target.
         for f in findings:
@@ -359,8 +523,8 @@ class EngineOrchestrator:
             metadata=execution.to_dict()["metadata"],
         )
         if execution.state in (EngineState.FAILED, EngineState.PARTIAL, EngineState.CANCELLED):
-            result.notes.append(f"{adapter.name}: {execution.state.value} ({execution.metadata.note})")
-        return summary, findings
+            notes.append(f"{adapter.name}: {execution.state.value} ({execution.metadata.note})")
+        return _OneRun(summary, findings, notes)
 
     # -- coordination ------------------------------------------------------ #
     def _coordinate(self, result: OrchestrationResult) -> None:

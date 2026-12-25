@@ -1,0 +1,125 @@
+# MISSION 03 — IMPLEMENTATION
+
+Date: 2026-12-25 · HEAD `673c994` · Python 3.13.15
+
+Four changes, all additive, all tested. No existing engine was re-implemented.
+
+---
+
+## 1. Semgrep adapter — `blackheart/engines/semgrep.py` (new, 262 lines)
+
+`SemgrepAdapter(SolidityEngineAdapter)` registered as `"semgrep"` in
+`blackheart/engines/__init__.py` (`ENGINE_ADAPTERS`).
+
+Why it subclasses `SolidityEngineAdapter`: that base already owns the fail-closed
+machinery every adapter must use — binary resolution through `resolve_tool`, an
+isolated venv, per-run scratch, bounded execution, exit-code classification,
+secret redaction. The adapter overrides only the identity, the argv, the
+collection and the SARIF normalisation.
+
+Load-bearing details:
+
+- `CLEAN_EXIT_CODES = {0}`, `FINDING_EXIT_CODES = {1}`, `DEFAULT_TIMEOUT_S = 900`.
+  Anything ≥ 2 is a config/target/parse failure, never a clean scan.
+- `--sarif --quiet --error --metrics=off --disable-version-check --config <cfg>
+  --output <scratch>/semgrep.sarif`; the report is deleted before the run so a
+  stale file cannot be read as this run's result.
+- `config` defaults to `p/default`; the operator overrides it
+  (`config={"config": "p/smart-contracts"}`) or points it at a local rule file.
+- `target_types()` = `any-source-tree` + solidity/javascript/python/rust/go/cpp
+  projects, so capability-aware routing never sends it at a tree it cannot parse.
+- `analysis_methods()` = `static-analysis`, `rule-matching` (not symbolic).
+- **SARIF parsing**: rule metadata is indexed from `runs[].tool.driver.rules[]`
+  so severity falls back to the rule's `defaultConfiguration.level` when a
+  result omits `level`, and CWE is read from `properties.cwe`/`tags`
+  (`CWE-<n>`), never invented.
+- **Category** is a keyword match over the rule id (`_RULE_CATEGORIES`:
+  reentrancy, delegatecall/tx-origin/suicidal/missing-zero-check/arbitrary-send →
+  access-control, command-injection, sql-injection, xss, ssrf, open-redirect,
+  path-traversal, …) with `static-analysis` as the honest fallback. A rule that
+  does not name a class is not guessed into one.
+- **Honesty**: `attack_vector`, `exploit_steps`, `reproduction`, `impact` and
+  `remediation` are left empty — a rule match executes nothing, and filling them
+  would invent evidence. `reproduction_status` stays `not_attempted`, and the
+  orchestrator resets every disposition to `NEEDS_MORE_EVIDENCE`.
+
+Tests: `tests/test_semgrep_adapter.py` (168 lines) — 6 fixture tests
+(SARIF → `NormalizedFinding`: severity, CWE, category, location, no fabricated
+fields; empty/clean report; malformed report; rule-metadata fallback) + 1 live
+test (`@pytest.mark.live`, skipped when `resolve_tool("semgrep") is None`) that
+runs the real binary on a temp Python file and asserts a `command-injection`
+finding at the call line.
+
+## 2. Orchestrator routing, parallelism, health — `blackheart/engines/orchestrator.py`
+
+The existing orchestrator gained three additive capabilities; its coordination
+logic (dedup/corroboration/contradiction/prior-art/chains) is unchanged.
+
+- `_execute_one(adapter, target, options) -> _OneRun` — the former `_run_one`
+  body, refactored to be **free of shared state** (it returns summary, findings,
+  notes and a `missing` flag). `_run_one` is now a thin wrapper that applies the
+  outcome to the `OrchestrationResult`, so the sequential path is unchanged.
+- `run_parallel(target, workers=4, ...)` — runs `_execute_one` through
+  `blackheart.parallel.map_parallel`, then applies outcomes in adapter order and
+  calls the same `_coordinate`. The compatibility gate wraps the whole parallel
+  run; each adapter is gated again inside `execute_scan`. A task that raises is
+  recorded as `FAILED` with a note, and the surviving engines are still
+  coordinated.
+- `select(adapters, *, target_types=None, require_capability=None) ->
+  EngineSelection` — capability-aware selection returning
+  `SkippedEngine(name, reason)` for each adapter it drops. It drops an adapter
+  only when the caller states the target type and the adapter declares it cannot
+  read it, or when a required capability is declared absent; a probe that
+  **raises** keeps the adapter (a probe bug must not narrow the surface).
+- `health_report(adapters)` — one row per adapter, capturing a raising probe as
+  `FAILED` with its message.
+
+Tests: `tests/test_orchestrator_routing.py` (144 lines) — parallel equals
+sequential (engines, missing, candidate count, cluster fingerprints, sources,
+corroboration, confirmed empty); one adapter raising does not hide the other;
+routing skips with a reason; capability requirement; a raising probe is kept;
+health captures a raising adapter.
+
+## 3. CodeQL — documented manual, not faked
+
+`blackheart/engines/external.py` gained a `codeql` `ExternalTool` with **no
+command line** (manual), licence note ("CodeQL CLI licence (free for open-source
+code only)") and install pointer. `blackheart external --list` shows it as
+`manual`. Rationale: the CLI licence forbids proprietary targets without GitHub
+Advanced Security, and a scan needs a database built by the target's own
+compiler — a fidelity this adapter cannot verify. A guessed argv would be a fake
+integration.
+
+## 4. Specialist agents — `agents/` (4 new)
+
+Each maps to an existing engine and carries the four mandatory doctrine bars
+(language, coverage, oracle, model), enforced by
+`tests/test_assurance.py`, `tests/test_logic_classes.py`,
+`tests/test_tool_compatibility.py`:
+
+| Agent | Engine it drives |
+|---|---|
+| `semantic-analysis-agent` | `ingest`, `dataflow`, `model-gaps`, `closure coverage` |
+| `symbolic-execution-agent` | `symbolic-evm`, `assure bmc`, `math --prove`, `assure induct/infer` |
+| `bytecode-reverse-agent` | `reverse`, `debug trace`, `evm-diff`, `evm-fuzz`, `deployment bind` |
+| `cross-protocol-agent` | `pipeline --protocol`, `unnamed`, `manipulation model`, `metamorphic` |
+
+## 5. Registry expectations updated (not weakened)
+
+Registering an engine is meant to be a visible change: three tests assert the
+exact adapter set. They were updated to include `semgrep` — the invariant (a new
+engine cannot appear silently) is preserved:
+
+- `tests/test_engines.py` (`EXPECTED_ENGINES`)
+- `tests/test_engine_integration_verification.py`
+- `tests/test_engines_cli.py`
+
+`SOLIDITY_ENGINES` and `engines/toolchain.json` are **unchanged**; Semgrep is not
+compiler-backed, so `tests/test_engine_toolchain.py`'s manifest-equality
+constraint still holds.
+
+## 6. Docs
+
+`docs/ENGINES.md`: registry count 8 → 9, a "Multi-language engines" section
+(Semgrep + CodeQL manual), a "Routing, parallelism and health" subsection, and
+the 2026-12-25 measured results.
