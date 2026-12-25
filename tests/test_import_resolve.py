@@ -87,3 +87,43 @@ def test_a_vendored_tree_keeps_its_own_remappings(tmp_path):
 
     assert "@aave/" in remappings, remappings
     assert remappings["@aave/"].rstrip("/") == str((vendor / "lib" / "aave").resolve())
+
+
+def test_a_project_root_remapping_applies_to_a_subdirectory_scan(tmp_path):
+    """Solidity in ``contracts/`` with ``remappings.txt`` at the project root.
+
+    Pointing the resolver at the subdirectory read no remappings at all, so every
+    remapped dependency stayed unresolved even with the package on disk (measured
+    on ``across-protocol/contracts``, where the manifest is one level up).
+    """
+    from blackheart.ingest.import_resolve import resolve_dependencies
+
+    (tmp_path / "remappings.txt").write_text("oz/=deps/oz/\n", encoding="utf-8")
+    _write(tmp_path, "contracts/TransferProxy.sol",
+           'pragma solidity ^0.8.24;\nimport "oz/token/IERC20.sol";\ncontract TransferProxy {}\n')
+    _write(tmp_path, "deps/oz/token/IERC20.sol", "pragma solidity ^0.8.24;\ninterface IERC20 {}\n")
+
+    registry, gaps = resolve_dependencies(tmp_path / "contracts", ["TransferProxy.sol"])
+
+    assert gaps == (), [gap.to_dict() for gap in gaps]
+    assert "IERC20" in registry
+
+
+def test_a_path_shaped_import_resolves_from_the_project_root(tmp_path):
+    """``import "contracts/external/.../X.sol"`` is written relative to the root.
+
+    Joining it to the scan path produced ``contracts/contracts/external/...`` and a
+    named gap for a file that is on disk.
+    """
+    from blackheart.ingest.import_resolve import resolve_dependencies
+
+    (tmp_path / "foundry.toml").write_text('[profile.default]\nsrc = "contracts"\n', encoding="utf-8")
+    _write(tmp_path, "contracts/A.sol",
+           'pragma solidity ^0.8.24;\nimport "contracts/external/lib/B.sol";\ncontract A {}\n')
+    _write(tmp_path, "contracts/external/lib/B.sol",
+           "pragma solidity ^0.8.24;\ncontract B {}\n")
+
+    registry, gaps = resolve_dependencies(tmp_path / "contracts", ["A.sol"])
+
+    assert gaps == (), [gap.to_dict() for gap in gaps]
+    assert "B" in registry

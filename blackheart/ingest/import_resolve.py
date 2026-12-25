@@ -93,6 +93,24 @@ def _abs_remap_target(nroot: Path, target: str) -> str:
     return resolved + ("/" if trailing and not resolved.endswith("/") else "")
 
 
+def _project_anchor(root: Path) -> Path:
+    """The directory that holds the project's remappings (``foundry.toml``).
+
+    Solidity frequently lives one level down (``contracts/``) while the project
+    manifest sits at the repository root. Reading only the scan path found no
+    remappings at all there, so every remapped dependency stayed unresolved even
+    with the package on disk -- and a path-shaped import (``contracts/...``) was
+    joined to the scan path twice. The anchor is the nearest ancestor that
+    carries a manifest, bounded so a stray parent directory cannot capture the
+    tree.
+    """
+    current = root.resolve()
+    for candidate in (current, *list(current.parents)[:3]):
+        if (candidate / "remappings.txt").is_file() or (candidate / "foundry.toml").is_file():
+            return candidate
+    return current
+
+
 def _collect_vendored_remaps(nroot: Path, pairs: list[tuple[str, str]]) -> None:
     """Append a vendored root's own remappings with absolute, resolvable targets."""
     remap_txt = nroot / "remappings.txt"
@@ -113,34 +131,39 @@ def _collect_vendored_remaps(nroot: Path, pairs: list[tuple[str, str]]) -> None:
 
 
 def read_remappings(root: Path) -> tuple[tuple[str, str], ...]:
-    """``(prefix, target)`` pairs from ``remappings.txt`` and ``foundry.toml``."""
+    """``(prefix, target)`` pairs from the project's ``remappings.txt``/``foundry.toml``.
+
+    Targets are absolute, so a caller resolving them does not re-join them to the
+    scan path (which may be a subdirectory of the project root).
+    """
+    anchor = _project_anchor(root)
     pairs: list[tuple[str, str]] = []
-    remap_txt = root / "remappings.txt"
+    remap_txt = anchor / "remappings.txt"
     if remap_txt.is_file():
         for line in remap_txt.read_text(errors="ignore").splitlines():
             line = line.strip().strip('"')
             if "=" in line and not line.startswith("#"):
                 prefix, target = line.split("=", 1)
-                pairs.append((prefix.strip(), target.strip()))
-    toml = root / "foundry.toml"
+                pairs.append((prefix.strip(), _abs_remap_target(anchor, target.strip())))
+    toml = anchor / "foundry.toml"
     toml_text = toml.read_text(errors="ignore") if toml.is_file() else ""
     if toml_text:
         for block in re.findall(r"remappings\s*=\s*\[(.*?)\]", toml_text, re.S):
             for entry in re.findall(r'"([^"]+)"', block):
                 if "=" in entry:
                     prefix, target = entry.split("=", 1)
-                    pairs.append((prefix.strip(), target.strip()))
+                    pairs.append((prefix.strip(), _abs_remap_target(anchor, target.strip())))
     # A vendored Foundry tree (``src = "vendor/src"``, ``libs = ["vendor/lib"]``)
     # keeps its remappings inside the vendored root, not beside the outer
     # foundry.toml. Reading only the root missed them, so every ``@scope/pkg/...``
     # import in the vendored source stayed unresolved and the tree fell back to
     # the lexer. Targets are made absolute so ``_candidates`` resolves them
     # against the vendored tree, not the outer root.
-    for nroot in _vendored_roots(root, toml_text):
+    for nroot in _vendored_roots(anchor, toml_text):
         _collect_vendored_remaps(nroot, pairs)
     known = {prefix for prefix, _ in pairs}
     for prefix, target in _INFERRED_REMAPPINGS:
-        if prefix not in known and (root / target).is_dir():
+        if prefix not in known and (anchor / target).is_dir():
             pairs.append((prefix, target))
     # Longest prefix first, so a specific remapping wins over a general one.
     pairs.sort(key=lambda pair: -len(pair[0]))
@@ -149,17 +172,29 @@ def read_remappings(root: Path) -> tuple[tuple[str, str], ...]:
 
 def _candidates(import_path: str, importing_file: Path, root: Path,
                 remappings: tuple[tuple[str, str], ...],
-                libs: tuple[str, ...]) -> list[Path]:
+                libs: tuple[str, ...],
+                anchor: Path | None = None) -> list[Path]:
     if import_path.startswith(("./", "../")):
         return [(importing_file.parent / import_path).resolve()]
     out: list[Path] = []
     for prefix, target in remappings:
         if import_path.startswith(prefix):
-            out.append((root / (target + import_path[len(prefix):])).resolve())
+            # An absolute target (read from the project anchor or a vendored root)
+            # already names its base; a relative one is joined to the scan path.
+            base = Path(target)
+            rest = import_path[len(prefix):]
+            out.append((base / rest if base.is_absolute() else root / (target + rest)).resolve())
     for lib in libs:
         out.append((root / lib / import_path).resolve())
     out.append((root / import_path).resolve())
     out.append((root / "src" / import_path).resolve())
+    if anchor is not None and anchor != root:
+        # A path-shaped import (``contracts/external/.../X.sol``) is written
+        # relative to the project root, not to the including file's directory.
+        for lib in libs:
+            out.append((anchor / lib / import_path).resolve())
+        out.append((anchor / import_path).resolve())
+        out.append((anchor / "src" / import_path).resolve())
     return out
 
 
@@ -184,6 +219,7 @@ def resolve_dependencies(
     guessed contract.
     """
     root_path = Path(root).resolve()
+    anchor = _project_anchor(root_path)
     remappings = read_remappings(root_path)
     registry: dict[str, ContractSurface] = {}
     gaps: list[DependencyGap] = []
@@ -209,7 +245,7 @@ def resolve_dependencies(
             registry.setdefault(surface.name, surface)
         for import_path in _IMPORT_RE.findall(text):
             candidates = _candidates(import_path, resolved, root_path,
-                                     remappings, libs)
+                                     remappings, libs, anchor)
             found = next((c for c in candidates if c.is_file()), None)
             if found is None:
                 gaps.append(DependencyGap(

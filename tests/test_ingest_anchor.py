@@ -646,3 +646,109 @@ def test_anchor_has_no_frame_weight_claim(tmp_path):
     (tmp_path / "lib.rs").write_text(VULNERABLE, encoding="utf-8")
     verdicts, _, _ = interrogate(str(tmp_path), "rust")
     assert not [v for v in verdicts if v.claim.key.startswith("weighted:")]
+
+
+TYPED_STATE = """
+use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+    pub fn open(ctx: Context<Open>) -> Result<()> { Ok(()) }
+}
+
+#[derive(Accounts)]
+pub struct Open<'info> {
+    #[account(mut)]
+    pub pool_state: AccountLoader<'info, PoolState>,
+}
+"""
+
+RAW_STATE = """
+use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+    pub fn open(ctx: Context<Open>) -> Result<()> { Ok(()) }
+}
+
+#[derive(Accounts)]
+pub struct Open<'info> {
+    /// CHECK:
+    #[account(mut)]
+    pub vault: UncheckedAccount<'info>,
+}
+"""
+
+
+def test_a_typed_program_account_is_not_called_forgeable(tmp_path):
+    """``AccountLoader<PoolState>`` is owner- and discriminator-checked by Anchor.
+
+    Saying "the caller may substitute an account they control" about it is false,
+    and at `high` it buried the raw leads: on Raydium CLMM 24 of 33 leads were this
+    shape. The honest claim is that nothing binds the account to the pool the
+    instruction requires, at `medium`.
+    """
+    flags = [f for f in evaluate_rust(_scan(tmp_path, TYPED_STATE))
+             if f.rule == "anchor-pda-unchecked"]
+    assert flags, "a written typed state account with no seeds is still a lead"
+    assert all(f.severity_hint == "medium" for f in flags)
+    assert all("substitute an account they control" not in f.evidence for f in flags)
+    assert any("AccountLoader" in f.evidence for f in flags)
+
+
+def test_a_raw_account_keeps_the_substitution_claim(tmp_path):
+    flags = [f for f in evaluate_rust(_scan(tmp_path, RAW_STATE))
+             if f.rule == "anchor-pda-unchecked"]
+    assert flags and flags[0].severity_hint == "high"
+    assert "substitute an account they control" in flags[0].evidence
+
+
+def test_a_typed_spl_account_is_a_lead_about_its_mint_and_authority(tmp_path):
+    """The owner check for an SPL account is the token program's, so any account of
+    that program passes; dropping this shape silently was a blind spot."""
+    src = """
+use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+    pub fn open(ctx: Context<Open>) -> Result<()> { Ok(()) }
+}
+
+#[derive(Accounts)]
+pub struct Open<'info> {
+    #[account(mut)]
+    pub vault: Account<'info, TokenAccount>,
+}
+"""
+    flags = [f for f in evaluate_rust(_scan(tmp_path, src))
+             if f.rule == "anchor-pda-unchecked"]
+    assert flags, "a written, unbound SPL vault must still be a lead"
+    assert flags[0].severity_hint == "medium"
+    assert "mint and authority" in flags[0].evidence
+
+
+def test_a_signer_is_never_reported_as_substitutable(tmp_path):
+    """A `Signer` is the caller's own account; there is nothing to substitute.
+
+    Raydium's `pool_creator: Signer` was reported this way before the rule split.
+    """
+    src = """
+use anchor_lang::prelude::*;
+
+#[program]
+pub mod demo {
+    use super::*;
+    pub fn create(ctx: Context<Create>) -> Result<()> { Ok(()) }
+}
+
+#[derive(Accounts)]
+pub struct Create<'info> {
+    #[account(mut)]
+    pub pool_creator: Signer<'info>,
+}
+"""
+    assert not [f for f in evaluate_rust(_scan(tmp_path, src))
+                if f.rule == "anchor-pda-unchecked"]
