@@ -17,8 +17,24 @@ from .detect import detect_language
 DEFAULT_SKIP_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", "target", "dist", "build",
     "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache",
+    ".yarn", ".pnpm-store",
 })
 DEFAULT_MAX_FILE_BYTES = 2_000_000
+
+
+def _is_test_file(name: str) -> bool:
+    """A test/spec file is not production source (a vendored tool is not either).
+
+    Matches ``*.test.*`` / ``*.spec.*`` / ``test_*`` / ``*_test.py`` -- the same
+    harness exclusion the source-tree hygiene applies to directories, at the file
+    level, so a ``*.test.js`` fixture cannot read as a production gap.
+    """
+    lowered = name.casefold()
+    if lowered.startswith(("test_", "test-", "spec_", "spec-")):
+        return True
+    if lowered.endswith(("_test.py", "_test.go", "_test.rs", "_test.ts")):
+        return True
+    return any(part in ("test", "spec") for part in lowered.split(".")[:-1])
 
 
 @dataclass(frozen=True)
@@ -106,6 +122,8 @@ def walk_tree(root: str | Path, *, max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
                 keep.append(name)
         dirnames[:] = keep
         for name in sorted(filenames):
+            if _is_test_file(name):
+                continue
             path = Path(dirpath) / name
             record = _classify_file(path, _relative(path, root_path), max_file_bytes)
             if record.kind == "skipped" and record.reason == "not a regular file":

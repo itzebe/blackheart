@@ -163,8 +163,17 @@ def program_checks_pass(record: AuthorizationRecord) -> tuple[bool, list[str]]:
     blockers: list[str] = []
     for name in REQUIRED_PROGRAM_CHECKS:
         value = getattr(record, name, None)
-        if value is not True:
-            blockers.append(f"program check failed: {name}={value!r} (must be True)")
+        if value is True:
+            continue
+        # safe_harbor may be satisfied by an EXPLICIT operator risk acceptance,
+        # recorded with a non-empty declaration, when the program publishes no
+        # safe-harbor clause. This is the operator's decision, not a program fact,
+        # and the record's notes must say so; without the declaration it fails closed.
+        if (name == "safe_harbor"
+                and getattr(record, "operator_risk_accepted", None) is True
+                and str(getattr(record, "operator_declaration", "")).strip()):
+            continue
+        blockers.append(f"program check failed: {name}={value!r} (must be True)")
     if record.nigerian_eligible is not True:
         blockers.append(
             f"researcher eligibility not established: nigerian_eligible={record.nigerian_eligible!r}"

@@ -289,6 +289,14 @@ _TABLE: tuple[Language, ...] = (
                          "a value escaped in another layer are not modelled, so a "
                          "clean template is not a secure page.")),
 
+    # -- deployment scripts, database queries and message schemas ---------- #
+    Language("Shell", aliases=("shell", "sh", "bash", "zsh"),
+             extensions=(".sh", ".bash", ".zsh"), limitation=_LEADS_LIMIT),
+    Language("SQL", aliases=("sql", "ddl", "dml"), extensions=(".sql",),
+             limitation=_LEADS_LIMIT),
+    Language("Protobuf", kind=INFRA, aliases=("protobuf", "proto", "protobuf3"),
+             extensions=(".proto",), limitation=_INFRA_LIMIT),
+
     # -- infrastructure: a manifest, never executed ------------------------ #
     Language("Dockerfile", kind=INFRA, aliases=("docker",), extensions=("Dockerfile",),
              limitation=_INFRA_LIMIT),
