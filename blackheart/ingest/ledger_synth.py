@@ -30,7 +30,19 @@ from .js_ts_synth import (
 _SKIP_DIRS = {"test", "tests", "__pycache__", ".git", "vendor", "node_modules",
               "build", "dist", "target", "out", "bin", "obj"}
 
-_SUFFIX = {"java": ".java", "csharp": ".cs", "php": ".php", "ruby": ".rb"}
+_SUFFIX = {"java": ".java", "csharp": ".cs", "php": ".php", "ruby": ".rb",
+           "move": ".move", "cairo": ".cairo"}
+
+#: Move and Cairo are module-shaped, not class-shaped (a Starknet contract is a
+#: ``mod``, an Aptos package a ``module``).
+_MODULE = re.compile(r"\b(?:module|mod)\s+(?P<name>[\w:]+)")
+_MOVE_METHOD = re.compile(
+    r"(?:public(?:\s*\(\s*script\s*\))?\s+)?(?:entry\s+)?(?:native\s+)?"
+    r"fun\s+(?P<name>\w+)\s*(?:<[^>{}]*>)?\s*\((?P<params>[^)]*)\)"
+    r"[^{;]*\{")
+_CAIRO_METHOD = re.compile(
+    r"(?:#\[[^\]]*\]\s*)*(?:pub\s+)?fn\s+(?P<name>\w+)\s*"
+    r"(?:<[^>{}]*>)?\s*\((?P<params>[^)]*)\)[^{;]*\{")
 
 _CLASS = re.compile(r"\bclass\s+(\w+)")
 _METHOD_BRACE = re.compile(
@@ -74,7 +86,7 @@ def _strip_comments(text: str, language: str) -> str:
 
 
 def _class_body(text: str, language: str = "") -> Optional[tuple[str, str]]:
-    match = _CLASS.search(text)
+    match = _MODULE.search(text) if language in ("move", "cairo") else _CLASS.search(text)
     if not match:
         return None
     if language == "ruby":
@@ -91,7 +103,12 @@ def _class_body(text: str, language: str = "") -> Optional[tuple[str, str]]:
 
 
 def _brace_methods(body: str, language: str) -> Iterator[tuple[str, str, str]]:
-    pattern = _PHP_METHOD if language == "php" else _METHOD_BRACE
+    if language == "move":
+        pattern = _MOVE_METHOD
+    elif language == "cairo":
+        pattern = _CAIRO_METHOD
+    else:
+        pattern = _PHP_METHOD if language == "php" else _METHOD_BRACE
     position = 0
     while position < len(body):
         match = pattern.search(body, position)
@@ -140,6 +157,8 @@ def _params(raw: str, language: str) -> list[str]:
         if not part:
             continue
         part = re.sub(r"@\w+(?:\([^)]*\))?", "", part)
+        if language in ("move", "cairo"):
+            part = re.sub(r"\b(?:&\s*mut|&|mut|ref)\b", " ", part)
         part = part.replace("$", "").replace("...", "").strip()
         if "=" in part:
             part = part.split("=", 1)[0].strip()
@@ -181,7 +200,89 @@ def _statement(stmt: str, language: str) -> str:
     return stmt
 
 
-def _body_to_js(body: str, language: str) -> str:
+_SIGNER_ADDR = re.compile(r"signer::address_of\(\s*&?\s*(\w+)\s*\)")
+_RECEIVER = re.compile(r"\b(?!balances\b)[A-Za-z_]\w*\.(balances|total)\b")
+_ALIAS = re.compile(r"^(?:let|var|const|final)\s+(\w+)\s*=\s*(.+)$")
+
+
+def _dialect_expr(part: str, language: str, first_signer: str) -> str:
+    """Rewrite one Move/Cairo statement into the shared JS statement grammar."""
+
+    if language == "move":
+        part = _SIGNER_ADDR.sub(
+            lambda m: "who" if m.group(1) == first_signer else f"{m.group(1)}_addr",
+            part)
+        # `assert!(cond, CODE)` is `require(cond, CODE)`, which the grammar accepts.
+        part = re.sub(r"\bassert!\s*\(", "require(", part)
+    else:
+        part = re.sub(r"\bget_caller_address\(\s*\)", "who", part)
+        part = re.sub(r"\bassert\s*\(", "require(", part)
+        part = re.sub(r"\bself\.", "", part)
+        # `total.write(total.read() + v)` is `total = total + v`.
+        part = re.sub(r"\b(\w+)\.write\(\s*\1\.read\(\)\s*([+-])\s*(.+?)\)\s*$",
+                      r"\1 = \1 \2 \3", part)
+        # `balances.write(k, v)` / `balances.read(k)` are `balances[k] = v` / `balances[k]`.
+        part = re.sub(r"\bbalances\.write\(\s*([^,]+?)\s*,\s*(.+?)\)\s*$",
+                      r"balances[\1] = \2", part)
+        part = re.sub(r"\bbalances\.read\(\s*([^)]+?)\s*\)", r"balances[\1]", part)
+    part = _RECEIVER.sub(r"\1", part)
+    return part
+
+
+def _substitute(part: str, aliases: dict[str, str]) -> str:
+    for name, value in sorted(aliases.items(), key=lambda kv: -len(kv[0])):
+        if value.startswith("balances["):
+            # `*bal` and a bare `bal` both mean the balance cell; inside a key
+            # position only the account name is wanted.
+            part = re.sub(rf"\*\s*\b{name}\b", value, part)
+            inner = value[len("balances["):-1]
+            part = re.sub(rf"(?<=\[)\s*\b{name}\b(?=\])", inner, part)
+            part = re.sub(rf"(?<![.\w\[])\b{name}\b", value, part)
+        else:
+            part = re.sub(rf"(?<=\[)\s*\b{name}\b(?=\])", value, part)
+            part = re.sub(rf"(?<![.\w\[])\b{name}\b", value, part)
+    return part
+
+
+def _first_signer(raw_params: str) -> str:
+    for part in _split_top(raw_params, ","):
+        if "signer" in part:
+            names = re.findall(r"[A-Za-z_]\w*", part.split(":", 1)[0])
+            if names:
+                return names[-1]
+    return ""
+
+
+def _dialect_body(body: str, language: str, raw_params: str) -> str:
+    """Normalise a Move/Cairo body, resolving borrow aliases and locals."""
+
+    signer = _first_signer(raw_params)
+    raw = [part.strip() for part in
+           body.replace("{", " ; ").replace("}", " ; ").split(";") if part.strip()]
+    aliases: dict[str, str] = {}
+    statements: list[str] = []
+    for part in raw:
+        part = _dialect_expr(part, language, signer)
+        declaration = _ALIAS.match(part)
+        if declaration:
+            name, rhs = declaration.group(1), declaration.group(2).strip()
+            if "table::borrow_mut" in rhs:
+                key = rhs.split(",")[-1].rstrip(")")
+                key = re.sub(r"[^A-Za-z0-9_\[\]]", "", key)
+                aliases[name] = _substitute(f"balances[{key}]", aliases)
+            else:
+                aliases[name] = _substitute(rhs, aliases)
+            continue
+        part = _substitute(part, aliases)
+        if not part:
+            continue
+        statements.append(part)
+    return "; ".join(statements)
+
+
+def _body_to_js(body: str, language: str, raw_params: str = "") -> str:
+    if language in ("move", "cairo"):
+        return _dialect_body(body, language, raw_params)
     if language == "ruby":
         raw = [line.strip() for line in body.splitlines() if line.strip()]
     else:
@@ -241,10 +342,23 @@ def synthesize_ledger(root: str | Path, language: str) -> LedgerSynthesis:
         modelled: list[str] = []
         unmodelled: list[tuple[str, str]] = []
         for name, raw_params, method_body in methods:
-            body_js = _body_to_js(method_body, language)
+            body_js = _body_to_js(method_body, language, raw_params)
             if not re.search(r"balances\s*[\[.]|total\s*[-+]?=", body_js):
+                if language in ("move", "cairo") and re.search(
+                        r"mint|issue|deposit|withdraw|transfer|burn|join|split",
+                        name, re.I):
+                    unmodelled.append((
+                        name,
+                        "no modelled accounting statement: value may move through a "
+                        "framework call the model does not read"))
                 continue
             params = _params(raw_params, language)
+            if language == "move":
+                signers = [part.split(":", 1)[0].strip().split()[-1]
+                           for part in _split_top(raw_params, ",")
+                           if "signer" in part and part.strip()]
+                signers = [n for n in signers if n and n != "self"]
+                params = params + [f"{n}_addr" for n in signers[1:]]
             try:
                 program = _parse_method(name, params, body_js)
             except ValueError as exc:
@@ -262,7 +376,8 @@ def synthesize_ledger(root: str | Path, language: str) -> LedgerSynthesis:
             modelled.append(name)
         if not ops:
             continue
-        synthesis.target = TokenTarget(f"{language}:{class_name}", programs, tuple(ops))
+        synthesis.target = TokenTarget(f"{language}:{class_name}", programs,
+                                       tuple(ops), unsigned=language in ("move", "cairo"))
         synthesis.target.source_path = str(path)
         synthesis.modelled = tuple(modelled)
         synthesis.unmodelled = tuple(unmodelled)

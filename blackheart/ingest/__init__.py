@@ -130,7 +130,7 @@ def detect_language(path: str) -> str:
                 "js": "javascript", "mjs": "javascript", "cjs": "javascript",
                 "jsx": "javascript", "ts": "typescript", "tsx": "typescript",
                 "py": "python", "java": "java", "cs": "csharp", "php": "php",
-                "rb": "ruby",
+                "rb": "ruby", "move": "move", "cairo": "cairo",
                 }.get(root.suffix.lstrip("."), "unknown")
     if not root.is_dir():
         return "unknown"
@@ -138,7 +138,8 @@ def detect_language(path: str) -> str:
     skip = {"target", "vendor", "node_modules", ".git", "lib", "out", "cache"}
     counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0,
               "javascript": 0, "typescript": 0, "python": 0,
-              "java": 0, "csharp": 0, "php": 0, "ruby": 0}
+              "java": 0, "csharp": 0, "php": 0, "ruby": 0,
+              "move": 0, "cairo": 0}
     if (root / "Cargo.toml").is_file():
         counts["rust"] += 100
     if (root / "go.mod").is_file():
@@ -152,7 +153,7 @@ def detect_language(path: str) -> str:
         ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
         ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
         ".py": "python", ".java": "java", ".cs": "csharp", ".php": "php",
-        ".rb": "ruby",
+        ".rb": "ruby", ".move": "move", ".cairo": "cairo",
     }
     production: dict[str, int] = {}
     every_file: dict[str, int] = {}

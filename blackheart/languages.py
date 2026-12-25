@@ -247,20 +247,31 @@ _TABLE: tuple[Language, ...] = (
     ),
     # -- repro only: no model, but a spec can be executed ------------------ #
     Language(
-        "Cairo", extensions=(".cairo",),
+        "Cairo", aliases=("cairo",), extensions=(".cairo",),
+        models=("ledger",), model_module="blackheart.ingest.ledger_synth",
         repro="cairo", repro_module="blackheart.repro.cairo",
-        command="blackheart lang-repro --spec <file>",
+        command="blackheart hunt --source <tree>",
         limitation=(
-            "No in-engine model. A Scarb package with a #[test] can be compiled and run "
+            "The ledger model reads a Starknet contract's `total` and LegacyMap "
+            "`balances` and its external functions, and asserts conservation and "
+            "supply-authorization; a `self.total.write(self.total.read() + v)` and a "
+            "`self.balances.read/write` are understood. Anything else (a felt-only "
+            "arithmetic, `#[external]` dispatch through a component, events) is named "
+            "UNMODELLED. A Scarb package with a #[test] can also be compiled and run "
             "(`scarb cairo-test`); a missing scarb is UNAVAILABLE, never a pass."),
     ),
     Language(
-        "Move", extensions=(".move",),
+        "Move", aliases=("move",), extensions=(".move",),
+        models=("ledger",), model_module="blackheart.ingest.ledger_synth",
         repro="move", repro_module="blackheart.repro.move",
-        command="blackheart lang-repro --spec <file>",
+        command="blackheart hunt --source <tree>",
         limitation=(
-            "No in-engine model. A Move.toml package is run with `aptos move test`; a "
-            "missing aptos is UNAVAILABLE, never a pass."),
+            "The ledger model reads a module's `total` and `Table` `balances` and its "
+            "`public entry fun`s, resolving `table::borrow_mut` aliases and "
+            "`signer::address_of`, and asserts conservation and supply-authorization. "
+            "Framework calls (`coin::mint_to`, `balance::join`) are named UNMODELLED "
+            "rather than guessed. A Move.toml package can also be run with "
+            "`aptos move test`; a missing aptos is UNAVAILABLE, never a pass."),
     ),
     # -- leads only: a rule pack ------------------------------------------- #
     Language("C/C++", aliases=("cpp", "c++", "c"), extensions=(".c", ".cc", ".cpp", ".h", ".hpp"),
