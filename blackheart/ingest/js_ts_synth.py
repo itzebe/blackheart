@@ -242,8 +242,12 @@ class TokenTarget(PureState):
     name = "js-ts-token"
 
     def __init__(self, name: str, programs: dict[str, _Program],
-                 ops: tuple[OpSpec, ...]) -> None:
+                 ops: tuple[OpSpec, ...], *, unsigned: bool = False) -> None:
         self.name = name
+        # Move and Cairo amounts are u64/u256: a subtraction below zero aborts the
+        # transaction. JS/Python numbers are signed, and an overdraft there is the
+        # defect a relation must see -- so this is per-language, not global.
+        self._unsigned = unsigned
         self._programs = programs
         self._ops = ops
         self.source_path = ""
@@ -329,15 +333,23 @@ class TokenTarget(PureState):
             # negative, and that overdraft is exactly the defect a relation over
             # the balance must see. The source's own check (a parsed `guard`) is
             # what reverts; inventing one here would hide the class.
-            value = value + _eval(action[2], env, state) if kind == "add_balance" \
-                else value - _eval(action[2], env, state)
+            delta = _eval(action[2], env, state)
+            value = value + delta if kind == "add_balance" else value - delta
+            if self._unsigned and value < 0:
+                raise Revert("underflow")
             state["balances"][acct] = value
             return
         if kind == "add_total":
-            state["total"] += _eval(action[1], env, state)
+            value = state["total"] + _eval(action[1], env, state)
+            if self._unsigned and value < 0:
+                raise Revert("underflow")
+            state["total"] = value
             return
         if kind == "sub_total":
-            state["total"] -= _eval(action[1], env, state)
+            value = state["total"] - _eval(action[1], env, state)
+            if self._unsigned and value < 0:
+                raise Revert("underflow")
+            state["total"] = value
             return
         raise ValueError(f"unsupported action: {kind}")
 

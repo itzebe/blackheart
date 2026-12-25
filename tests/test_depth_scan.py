@@ -12,8 +12,11 @@ from blackheart import depth
 def _tree(root: Path) -> Path:
     (root / "src").mkdir(parents=True)
     (root / "src" / "Vault.sol").write_text("contract Vault {}\n", encoding="utf-8")
-    (root / "src" / "vault.move").write_text("module v {}\n", encoding="utf-8")
-    (root / "src" / "vault.cairo").write_text("fn f() {}\n", encoding="utf-8")
+    (root / "src" / "Wallet.kt").write_text("class Wallet\n", encoding="utf-8")
+    (root / "src" / "vault.move").write_text(
+        "module v {\n  struct S has key { total: u64, balances: Table<address, u64> }\n"
+        "  public entry fun mint(account: &signer, amount: u64) { }\n}\n",
+        encoding="utf-8")
     (root / "vendor").mkdir()
     (root / "vendor" / "Dep.sol").write_text("contract Dep {}\n", encoding="utf-8")
     (root / "test").mkdir()
@@ -27,16 +30,17 @@ def test_each_chain_reports_the_deepest_layer_it_has(tmp_path: Path):
     by_language = {c.language: c for c in report.chains}
     assert by_language["Solidity"].status == depth.DEEP
     assert by_language["Solidity"].tier == "EXECUTABLE"
-    assert by_language["Move"].status == depth.REPRO_ONLY
-    assert by_language["Cairo"].status == depth.REPRO_ONLY
+    # Move now carries the ledger model, so it is deep; Kotlin is a rule pack.
+    assert by_language["Move"].status == depth.DEEP
+    assert by_language["Kotlin"].status == depth.LEADS_ONLY
 
 
 def test_a_chain_with_no_model_is_a_gap_whatever_its_file_count(tmp_path: Path):
     report = depth.scan(_tree(tmp_path / "t"))
 
     assert report.verdict == "SHALLOW"
-    assert {c.language for c in report.gaps} == {"Move", "Cairo"}
-    # one Solidity file, one Move file: the count never changes the verdict
+    assert {c.language for c in report.gaps} == {"Kotlin"}
+    # one Solidity file, one Kotlin file: the count never changes the verdict
     for gap in report.gaps:
         assert gap.next_action
         assert "model" in gap.next_action or "rule pack" in gap.next_action

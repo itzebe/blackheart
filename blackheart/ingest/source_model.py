@@ -333,7 +333,7 @@ def _ledger_model_for(path: str, contract: str = "", detected: str = "") -> Deri
     language = _ledger_language(path)
     if not language:
         raise ModelNotDerivable(
-            "no model: no Java, C#, PHP or Ruby source found at "
+            "no model: no Java, C#, PHP, Ruby, Move or Cairo source found at "
             f"{path!r}")
     return _ledger_model(language)(path, contract)
 
@@ -360,4 +360,5 @@ DERIVERS: dict[str, Deriver] = {
 }
 
 #: Suffix -> ledger language (the same four :mod:`ingest.ledger_synth` reads).
-_LEDGER_SUFFIX = {".java": "java", ".cs": "csharp", ".php": "php", ".rb": "ruby"}
+_LEDGER_SUFFIX = {".java": "java", ".cs": "csharp", ".php": "php", ".rb": "ruby",
+                  ".move": "move", ".cairo": "cairo"}

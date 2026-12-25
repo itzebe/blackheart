@@ -211,11 +211,15 @@ def test_a_leads_only_language_is_recorded_as_leads_only(tmp_path: Path):
     assert run.verdict != engage_targets.MODELLED
 
 
-def test_a_repro_only_language_is_recorded_as_repro_only(tmp_path: Path):
-    run = _model(tmp_path, {"a.cairo": "fn f() {}\n"})
-    step = run.step("surface")
-    assert step.status == engage_targets.REPRO_ONLY
-    assert "lang-repro" in step.detail
+def test_a_language_whose_only_layer_is_a_replay_is_repro_only():
+    """Cairo and Move were the last two ``REPRO_ONLY`` chains; both now carry
+    the ledger model, so the tier rule is pinned at the registry level rather
+    than through a tree. The engage-targets branch stays for a future language."""
+
+    entry = languages.Language("ReplayOnly", repro="lang")
+    assert entry.tier == languages.TIER_REPRO_ONLY
+    assert languages.with_tier(languages.TIER_REPRO_ONLY) == ()
+    assert hasattr(engage_targets, "REPRO_ONLY")
 
 
 def test_infrastructure_alone_is_recorded_as_infra(tmp_path: Path):

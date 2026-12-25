@@ -3794,6 +3794,24 @@ Acceptance bar: `tests/test_research_wiring.py`.
   Docs: `docs/DEPTH_SCAN.md`, `docs/SELFIMPROVE.md`; acceptance bars:
   `tests/test_depth_scan.py`, `tests/test_selfimprove.py`.
 
+- **Cairo and Move carry the shared ledger model, so no code language is
+  repro-only.** `ingest/ledger_synth.py` gained two dialects: a Move
+  `module`/`public entry fun` and a Cairo `#[starknet::contract] mod`/`fn` are
+  normalised into the same statement grammar the JS/Python token models use
+  (`signer::address_of` and `get_caller_address()` become the actor,
+  `table::borrow_mut` aliases and `self.balances.read/write` become
+  `balances[k]`, `assert!`/`assert` becomes a guard), and the same
+  `TokenTarget` asserts `conservation` and `supply-authorization`. Two rules are
+  per-chain and load-bearing: amounts are **unsigned** (a subtraction below zero
+  aborts, so a plain `withdraw` is not a `non-negative` violation -- the JS/Python
+  models are signed on purpose and stay that way), and a value-named function
+  whose body moves value only through a framework call (`coin::mint_to`) is a
+  **named** `UNMODELLED` gap, never a silent drop. Measured:
+  `hunt --source tests/fixtures/move_ledger/vulnerable` reproduces
+  `supply-authorization` (3 certified witnesses, refused as a finding without a
+  control/scope), both guarded twins hold, and `depth-scan` answers `DEEP` for
+  both chains. Acceptance bar: `tests/test_move_cairo_model.py`.
+
 ## When you add anything
 
 - New attack classes, objectives, and hypotheses **must answer the question**: an

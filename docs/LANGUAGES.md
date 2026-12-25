@@ -34,14 +34,18 @@ called executable without naming the module that makes it so.
 | `LEADS_ONLY` | a rule pack yields statically triaged leads | a pack, present in `scan.packs.RULES` |
 | `INFRA` | a manifest is scanned, never executed | a pack, `kind="infra"` |
 
-Current counts (verified 2026-12-18): **31 languages** (24 code + 7
-infrastructure) — **11 executable**, **2 repro-only**, **10 leads only**, **7
+Current counts (verified 2026-12-25): **31 languages** (24 code + 7
+infrastructure) — **13 executable**, **0 repro-only**, **11 leads only**, **7
 infrastructure**.
 
 - **Executable:** Solidity, Vyper, Rust/Substrate (pallet *and* Anchor), Go
   (Cosmos SDK), JavaScript/TypeScript, Python, Java, C#, PHP, Ruby, TON
-  FunC/Tact.
-- **Repro-only:** Cairo (`scarb cairo-test`), Move (`aptos move test`).
+  FunC/Tact, **Cairo**, **Move**.
+- **Repro-only:** none. Cairo and Move were the last two; both now derive the
+  shared ledger model (`ingest/ledger_synth.py`) from their own source, so a
+  witness can be produced from the tree rather than only replayed from a spec.
+  Their `repro` adapters remain as a second layer (`scarb cairo-test`,
+  `aptos move test`).
 - **Leads only:** C/C++, Kotlin, Scala, Dart, Swift, Elixir, Perl, Lua, Zig,
   Objective-C.
 - **Infrastructure:** Dockerfile, Docker Compose, Kubernetes, Terraform,
@@ -85,7 +89,7 @@ Language(
 | `ingest.source_model` | every model family is either in `DERIVERS` or names the command that derives it |
 | CLI | every `command` starts with a real subcommand |
 | `capability` | the verdict's count comes from the registry |
-| `engage.targets` | a lead-only language is recorded `LEADS_ONLY`, a repro-only one `REPRO_ONLY`, an infra-only tree `INFRA`, and never `MODELLED` |
+| `engage.targets` | a lead-only language is recorded `LEADS_ONLY`, an infra-only tree `INFRA`, and never `MODELLED`; the repro-only branch stays for a future language (none is repro-only today) |
 
 ## What changed when the boundary was closed
 

@@ -23,11 +23,12 @@ from blackheart import depth, selfimprove
 from blackheart.chainedlog import ChainedLog
 
 
-def _tree(root: Path, *, rust: bool = False, move: bool = True) -> Path:
+def _tree(root: Path, *, rust: bool = False, shallow: bool = True) -> Path:
     (root / "src").mkdir(parents=True)
     (root / "src" / "a.sol").write_text("contract A {}\n", encoding="utf-8")
-    if move:
-        (root / "src" / "m.move").write_text("module m {}\n", encoding="utf-8")
+    if shallow:
+        # Kotlin is a rule pack: still a shallow chain with no model.
+        (root / "src" / "Legacy.kt").write_text("class Legacy\n", encoding="utf-8")
     if rust:
         (root / "src" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
     return root
@@ -68,7 +69,7 @@ def test_apply_without_the_operators_word_is_refused(tmp_path: Path):
 
 
 def test_a_tool_that_does_not_re_resolve_is_could_not_not_done(tmp_path: Path, monkeypatch):
-    tree = _tree(tmp_path / "tree", rust=True, move=False)
+    tree = _tree(tmp_path / "tree", rust=True, shallow=False)
     rust_tools = list(selfimprove.languages.get("Rust/Substrate").tools)
     assert rust_tools, "the Rust registry entry must name at least one tool"
     _install_nothing(monkeypatch, resolves=rust_tools[:1])
@@ -94,18 +95,18 @@ def test_a_shallow_chain_gets_a_skill_and_an_acceptance_bar(tmp_path: Path, monk
 
     selfimprove.apply(tree, root=root, authorized_by="operator")
 
-    skill = root / "skills" / "move-review" / "SKILL.md"
+    skill = root / "skills" / "kotlin-review" / "SKILL.md"
     assert skill.is_file()
     text = skill.read_text(encoding="utf-8")
-    assert "REPRO_ONLY" in text
+    assert "LEADS_ONLY" in text
     assert "Do not describe a lead from this chain as a finding" in text
 
-    stub = root / "research" / "private" / "selfimprove" / "scaffold" / "test_move_depth.py"
+    stub = root / "research" / "private" / "selfimprove" / "scaffold" / "test_kotlin_depth.py"
     assert stub.is_file()
-    assert "no executable model for Move" in stub.read_text(encoding="utf-8")
+    assert "no executable model for Kotlin" in stub.read_text(encoding="utf-8")
 
     backlog = (root / "research" / "private" / "selfimprove" / "backlog.json").read_text("utf-8")
-    assert '"language": "Move"' in backlog
+    assert '"language": "Kotlin"' in backlog
 
 
 def test_a_scaffold_never_raises_the_measured_tier(tmp_path: Path, monkeypatch):
@@ -137,7 +138,7 @@ def test_the_ledger_records_the_authorization_and_verifies(tmp_path: Path, monke
 def test_the_remote_installer_class_is_off_unless_granted(tmp_path: Path, monkeypatch):
     import os
 
-    tree = _tree(tmp_path / "tree", rust=True, move=False)
+    tree = _tree(tmp_path / "tree", rust=True, shallow=False)
     prior = os.environ.get(selfimprove.REMOTE_ENV)
 
     # Without the grant the module must not change the ambient value, whatever the
