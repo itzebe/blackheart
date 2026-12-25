@@ -1,0 +1,51 @@
+{
+  "name": "move-aptos",
+  "label": "Aptos Move",
+  "kind": "non-evm",
+  "vm": "Move VM (Aptos)",
+  "languages": [
+    "Move"
+  ],
+  "extensions": [
+    ".move"
+  ],
+  "manifests": [
+    "Move.toml"
+  ],
+  "content_signals": [
+    "module\\s+\\w+::\\w+",
+    "public\\s+entry\\s+fun",
+    "aptos_framework",
+    "signer::address_of"
+  ],
+  "storage_model": "global storage keyed by (address, struct type); resources move, they are not copied",
+  "account_model": "accounts are 32-byte addresses; a signer capability authorises writes",
+  "crypto": [
+    "ed25519",
+    "multi-ed25519",
+    "secp256k1 ECDSA"
+  ],
+  "cross_chain": [
+    "LayerZero Aptos endpoint",
+    "Wormhole"
+  ],
+  "proxy": [
+    "package upgrade policy (compatible / immutable)"
+  ],
+  "local_env": [
+    "aptos"
+  ],
+  "tools": [
+    "aptos",
+    "movement",
+    "move-cli"
+  ],
+  "docs": [
+    "https://aptos.dev/en/build/smart-contracts",
+    "https://move-language.github.io/move/"
+  ],
+  "limitations": [
+    "The shared ledger model covers balance/supply movement and signer authorization; framework calls such as coin::mint_to are a named gap."
+  ],
+  "verified_at": "2026-12-25"
+}

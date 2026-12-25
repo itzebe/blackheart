@@ -1,0 +1,11 @@
+{
+  "program": "Synthetic Solvency Program",
+  "platform": "local-fixture",
+  "policy_urls": [],
+  "policy_text": "# Synthetic Solvency Program\n\n## Scope\nIn scope:\n- VulnerableBank (0x0000000000000000000000000000000000000001)\n- SolvencyToken\nOut of scope:\n- ThirdPartyToken\n\n## Rewards\nCritical: 50000 USD\nHigh: 10000 USD\n\n## Testing\nNo denial of service testing. Automated source analysis is permitted.\n",
+  "repositories": ["https://github.com/example/solvency-fixture"],
+  "addresses": [{"address": "0x0000000000000000000000000000000000000001", "chain_id": 1, "name": "VulnerableBank"}],
+  "rewards": {"critical": "50000 USD", "high": "10000 USD"},
+  "submission": {"email": "security@example.test"},
+  "notes": "Synthetic fixture used by the acceptance tests; not a real program."
+}

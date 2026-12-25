@@ -50,17 +50,17 @@ module {addr}::blackheart_repro {{
 
 
 def _aptos() -> str | None:
-    found = shutil.which("aptos")
-    if found:
-        return found
-    local = Path.home() / ".local" / "bin" / "aptos"
-    if local.is_file():
-        return str(local)
+    # The resolver, not PATH: ``tools install`` puts aptos in ~/.blackheart/bin,
+    # which a shell that never sourced it does not see.
+    from ..engines.solidity.base import resolve_tool
     from ..toolchain.ensure import ensure_tool
 
-    if ensure_tool("aptos")["present"]:
-        return shutil.which("aptos") or (str(local) if local.is_file() else None)
-    return None
+    found = resolve_tool("aptos")
+    if found is not None:
+        return str(found)
+    ensure_tool("aptos")
+    found = resolve_tool("aptos")
+    return str(found) if found is not None else None
 
 
 def render_package(spec: LanguageReproSpec, source_text: str) -> tuple[str, str]:

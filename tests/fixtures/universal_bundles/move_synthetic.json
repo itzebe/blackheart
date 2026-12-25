@@ -1,0 +1,7 @@
+{
+  "program": "Synthetic Move Treasury",
+  "platform": "local-fixture",
+  "policy_text": "# Synthetic Move Treasury\n\n## Scope\nIn scope:\n- treasury::vault\nOut of scope:\n- unrelated::module\n\n## Rewards\nHigh: 5000 USD\n\nAutomated source analysis is permitted.\n",
+  "repositories": ["https://github.com/example/move-treasury"],
+  "notes": "Synthetic Move fixture; the ledger model is the target."
+}

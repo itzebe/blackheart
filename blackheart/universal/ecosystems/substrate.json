@@ -1,0 +1,54 @@
+{
+  "name": "substrate",
+  "label": "Substrate / Polkadot SDK",
+  "kind": "non-evm",
+  "vm": "FRAME runtime (Wasm)",
+  "languages": [
+    "Rust/Substrate"
+  ],
+  "extensions": [
+    ".rs"
+  ],
+  "manifests": [
+    "Cargo.toml"
+  ],
+  "content_signals": [
+    "#\\[pallet::pallet\\]",
+    "#\\[pallet::call\\]",
+    "#\\[frame_support",
+    "decl_storage!"
+  ],
+  "storage_model": "typed storage items (StorageMap, StorageValue) in a Merkle trie",
+  "account_model": "32-byte AccountId; dispatch origin (signed/root/none) is explicit per call",
+  "crypto": [
+    "sr25519",
+    "ed25519",
+    "ecdsa"
+  ],
+  "cross_chain": [
+    "XCM",
+    "bridges"
+  ],
+  "proxy": [
+    "runtime upgrade (set_code)",
+    "proxy pallet"
+  ],
+  "local_env": [
+    "cargo"
+  ],
+  "tools": [
+    "cargo",
+    "substrate-contracts-node",
+    "polkadot-launch",
+    "clippy",
+    "cargo-audit"
+  ],
+  "docs": [
+    "https://docs.polkadot.com/",
+    "https://paritytech.github.io/polkadot-sdk/"
+  ],
+  "limitations": [
+    "Weights are read from annotations; the actual proof size and block weight are not simulated."
+  ],
+  "verified_at": "2026-12-25"
+}

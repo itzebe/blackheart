@@ -14349,6 +14349,133 @@ def cmd_web_setup(args: argparse.Namespace) -> int:
     return 0 if available else 2
 
 
+def cmd_universal(args: argparse.Namespace) -> int:
+    from .universal import (
+        AdapterFactory,
+        IngestBundle,
+        UniversalRunner,
+        analyse_gaps,
+        discover_technology,
+        ingest_bundle,
+        load_bundle,
+        load_descriptors,
+        render_decision,
+        render_gaps,
+    )
+    sub = args.universal_command
+
+    if sub == "ingest":
+        bundle = load_bundle(args.bundle)
+        record, decision = ingest_bundle(bundle)
+        if args.out:
+            Path(args.out).mkdir(parents=True, exist_ok=True)
+            (Path(args.out) / "engagement.json").write_text(
+                json.dumps(record.to_dict(), indent=2, sort_keys=True), encoding="utf-8")
+        if args.json:
+            print(json.dumps({"record": record.to_dict(), "decision": decision.to_dict()},
+                             indent=2, sort_keys=True))
+        else:
+            print(f"program: {record.program} ({record.platform or 'platform unknown'})")
+            print(f"record: v{record.version} digest={record.digest[:16]} "
+                  f"verified={record.verify()}")
+            print(f"scope: {', '.join(record.in_scope_assets) or 'none established'}")
+            print(f"authorized: {', '.join(record.authorized_assets) or 'none'}")
+            for note in record.uncertainties:
+                print(f"  uncertainty: {note}")
+            print(render_decision(decision))
+        return 0 if decision.ready else 2
+
+    if sub == "discover":
+        report = discover_technology(args.path)
+        if args.json:
+            print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+        else:
+            print(report.render())
+        return 0 if report.known else 2
+
+    if sub == "plan":
+        source = args.source or args.path
+        if not source:
+            print("universal plan: --source or --path is required", file=sys.stderr)
+            return 2
+        report = discover_technology(source)
+        gaps = analyse_gaps(report)
+        payload = {"technology": report.to_dict(), "gaps": gaps.to_dict()}
+        if args.out:
+            Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.out).write_text(json.dumps(payload, indent=2, sort_keys=True),
+                                      encoding="utf-8")
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(report.render())
+            print()
+            print(render_gaps(gaps))
+        return 0 if gaps.status == "READY" else (2 if gaps.status == "BLOCKED" else 1)
+
+    if sub == "adapters":
+        factory = AdapterFactory(store_root=args.store or None)
+        descriptors = load_descriptors(args.dir)
+        if not descriptors:
+            print(f"universal adapters: no descriptor in {args.dir}", file=sys.stderr)
+            return 2
+        from .environments.registry import EnvironmentRegistry
+
+        env_registry = EnvironmentRegistry()
+        built = [factory.build(d, workdir=args.workdir,
+                               registry=env_registry,
+                               write_tests=not args.no_tests,
+                               run_tests=args.run_tests)
+                 for d in descriptors]
+        for result in built:
+            factory.remember(result)
+        results = [r.to_dict() for r in built]
+        if args.json:
+            print(json.dumps(results, indent=2, sort_keys=True))
+        else:
+            for result in results:
+                print(f"adapter {result['descriptor']['name']}: {result['status']}"
+                      f"{' (registered)' if result['registered'] else ''}")
+                for check in result["checks"]:
+                    print(f"  [{'PASS' if check['passed'] else 'FAIL'}] {check['name']}")
+        return 0 if all(r["validated"] for r in results) else 1
+
+    if sub == "run":
+        runner = UniversalRunner(base_root=args.base or None,
+                                 store_root=args.store or None)
+        result = runner.run(
+            args.bundle, source=args.source, install_tools=args.install_tools,
+            allow_repo_installer=args.allow_repo_installer,
+            adapter_dirs=tuple(args.adapter_dir or ()),
+            time_budget=args.time_budget, max_depth=args.depth,
+            protocol=not args.no_protocol, contract=args.contract or "",
+            control_source=args.control_source or "",
+            resume=not args.no_resume)
+        if args.json:
+            print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+        else:
+            print(result.render())
+        return {"FINDING": 0, "LEAD": 0, "READY": 0, "INCOMPLETE": 1, "BLOCKED": 2}.get(
+            result.status, 1)
+
+    if sub == "status":
+        run_json = Path(args.base) / args.engagement / "run.json"
+        if not run_json.is_file():
+            print(f"universal status: no run at {run_json}", file=sys.stderr)
+            return 2
+        payload = json.loads(run_json.read_text(encoding="utf-8"))
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(f"engagement {payload['engagement_id']}: {payload['status']}")
+            for phase in payload.get("phases", []):
+                print(f"  {phase['phase']:12} {phase['status']:10} {phase['summary'][:100]}")
+        return 0
+
+    print(f"universal: unknown subcommand {sub!r}", file=sys.stderr)
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blackheart", description="Adversarial exploit engine")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -15001,6 +15128,67 @@ def build_parser() -> argparse.ArgumentParser:
                          "INCOMPLETE rather than a clean result)")
     rr.add_argument("--json", action="store_true")
     rr.set_defaults(func=cmd_recruit_run)
+
+    uni = sub.add_parser(
+        "universal",
+        help="any programme in -> technology, toolchain, adapters, research, verification",
+    )
+    usub = uni.add_subparsers(dest="universal_command", required=True)
+
+    ui = usub.add_parser("ingest", help="normalize a programme bundle into an engagement record")
+    ui.add_argument("--bundle", required=True, help="JSON bundle of programme details")
+    ui.add_argument("--out", help="directory to write engagement.json")
+    ui.add_argument("--json", action="store_true")
+    ui.set_defaults(func=cmd_universal)
+
+    ud = usub.add_parser("discover", help="detect the technology of a tree")
+    ud.add_argument("--path", required=True)
+    ud.add_argument("--json", action="store_true")
+    ud.set_defaults(func=cmd_universal)
+
+    up = usub.add_parser("plan", help="technology + capability gaps for a tree")
+    up.add_argument("--path", default="")
+    up.add_argument("--source", default="")
+    up.add_argument("--out", help="write the plan JSON here")
+    up.add_argument("--json", action="store_true")
+    up.set_defaults(func=cmd_universal)
+
+    ua = usub.add_parser("adapters", help="build and validate adapter descriptors")
+    ua.add_argument("--dir", required=True, help="directory of adapter descriptor JSON")
+    ua.add_argument("--workdir", default=None)
+    ua.add_argument("--store", default="")
+    ua.add_argument("--no-tests", action="store_true", help="do not write adapter tests")
+    ua.add_argument("--run-tests", action="store_true", help="run the generated tests")
+    ua.add_argument("--json", action="store_true")
+    ua.set_defaults(func=cmd_universal)
+
+    ur = usub.add_parser("run", help="run a whole engagement, resumably")
+    ur.add_argument("--bundle", required=True, help="JSON bundle of programme details")
+    ur.add_argument("--source", default="", help="a local source tree instead of cloning")
+    ur.add_argument("--contract", default="")
+    ur.add_argument("--no-protocol", action="store_true")
+    ur.add_argument("--control-source", default="",
+                    help="the guarded twin's source, for the discriminating control")
+    ur.add_argument("--install-tools", action="store_true",
+                    help="install missing tools through the pinned recipes")
+    ur.add_argument("--allow-repo-installer", action="store_true",
+                    help="consent to the repository's install.sh (runs remote installers)")
+    ur.add_argument("--adapter-dir", action="append", default=[],
+                    help="directory of adapter descriptors to build and validate")
+    ur.add_argument("--depth", type=int, default=4)
+    ur.add_argument("--time-budget", type=float, default=300.0)
+    ur.add_argument("--base", default="", help="engagements root")
+    ur.add_argument("--store", default="", help="capability store root")
+    ur.add_argument("--no-resume", action="store_true")
+    ur.add_argument("--json", action="store_true")
+    ur.set_defaults(func=cmd_universal)
+
+    ust = usub.add_parser("status", help="show a saved engagement run")
+    ust.add_argument("--engagement", required=True)
+    ust.add_argument("--base", default=str(Path.home() / ".blackheart" / "universal"
+                                           / "engagements"))
+    ust.add_argument("--json", action="store_true")
+    ust.set_defaults(func=cmd_universal)
 
     w = sub.add_parser(
         "watch",

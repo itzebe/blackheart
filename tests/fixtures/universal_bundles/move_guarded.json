@@ -1,0 +1,7 @@
+{
+  "program": "Synthetic Move Treasury (guarded)",
+  "policy_urls": ["https://example.org/move-treasury-guarded/security"],
+  "policy_text": "# Synthetic Move Treasury (guarded)\n\n## Scope\n\n- treasury::vault\n- https://github.com/example/move-treasury\n\n## Out of scope\n\n- Third-party modules\n\n## Rewards\n\n| Severity | Reward |\n|---|---|\n| Critical | 4000 |\n| High | 1500 |\n\n## Submission\n\nReport privately to security@example.org with a proof of concept.\n",
+  "repositories": ["https://github.com/example/move-treasury"],
+  "authorization": {"treasury::vault": "authorized"}
+}
