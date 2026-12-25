@@ -315,3 +315,22 @@ def test_an_exhausted_heap_is_a_truncation_not_a_crash():
         _Heavy(), [], [("op", "attacker", {})], 2, 10)
     assert truncated
     assert violations == {}
+
+
+def test_the_relation_cap_is_selectable_and_reported():
+    """A capped relation set says how many candidates it left unsearched.
+
+    The search is only as wide as the relations it was given: on Across's
+    SpokePool the default 24 left 111 of 135 unsearched, and the report said so
+    instead of reading as a clean sweep.
+    """
+    from blackheart.invariants.registry import make_target
+    from blackheart.relations.discover import discover
+
+    target = make_target("vulnerable")
+    narrow = discover(target, max_depth=1, max_states=5, cap=2)
+    assert narrow.generated <= 2
+    assert "capped" in narrow.note
+    wide = discover(target, max_depth=1, max_states=5, cap=400)
+    assert wide.generated >= narrow.generated
+    assert "capped" not in wide.note
