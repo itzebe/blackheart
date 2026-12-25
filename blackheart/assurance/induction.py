@@ -138,16 +138,24 @@ def induct(target: Target, invariant: Any, *, depth: int = 3,
            max_states: int = 20_000,
            actor_filter: tuple[str, ...] = ()) -> InductionResult:
     """Prove ``invariant`` over the reachable set, or return a counterexample."""
-    inv_id = getattr(invariant, "inv_id", str(invariant))
     graph = explore(target, depth=depth, max_states=max_states,
                     actor_filter=actor_filter)
+    return induct_over(graph, invariant, depth=depth, max_states=max_states,
+                       target_name=getattr(target, "name", "target"))
+
+
+def induct_over(graph: Graph, invariant: Any, *, depth: int = 3,
+                max_states: int = 20_000,
+                target_name: str = "target") -> InductionResult:
+    """The induction check over an already-explored graph, without re-exploring."""
+    inv_id = getattr(invariant, "inv_id", str(invariant))
     unevaluable = 0
     for key, state in graph.states.items():
         outcome = invariant.evaluate(state)
         if outcome is False:
             sequence = _path_to(graph, key)
             return InductionResult(
-                target=getattr(target, "name", "target"), invariant=inv_id,
+                target=target_name, invariant=inv_id,
                 verdict=VIOLATED, states=len(graph.states),
                 edges=len(graph.edges), symbols=graph.symbols, depth=depth,
                 closed=graph.closed, sequence=sequence,
@@ -157,28 +165,28 @@ def induct(target: Target, invariant: Any, *, depth: int = 3,
             unevaluable += 1
     if unevaluable:
         return InductionResult(
-            target=getattr(target, "name", "target"), invariant=inv_id,
+            target=target_name, invariant=inv_id,
             verdict=UNKNOWN, states=len(graph.states), edges=len(graph.edges),
             symbols=graph.symbols, depth=depth, closed=graph.closed,
             reason=(f"the invariant could not be evaluated on {unevaluable} "
                     f"state(s); an unevaluable predicate is not a proof"))
     if graph.truncated:
         return InductionResult(
-            target=getattr(target, "name", "target"), invariant=inv_id,
+            target=target_name, invariant=inv_id,
             verdict=UNKNOWN, states=len(graph.states), edges=len(graph.edges),
             symbols=graph.symbols, depth=depth, closed=False,
             reason=(f"the state bound ({max_states}) stopped the exploration; "
                     f"the reachable set did not close"))
     if not graph.closed:
         return InductionResult(
-            target=getattr(target, "name", "target"), invariant=inv_id,
+            target=target_name, invariant=inv_id,
             verdict=UNKNOWN, states=len(graph.states), edges=len(graph.edges),
             symbols=graph.symbols, depth=depth, closed=False,
             reason=(f"the reachable set did not close within depth {depth} "
                     f"({len(graph.frontier)} state(s) at the frontier); a deeper "
                     f"bound is a next action, not a negative"))
     return InductionResult(
-        target=getattr(target, "name", "target"), invariant=inv_id,
+        target=target_name, invariant=inv_id,
         verdict=INDUCTIVE, states=len(graph.states), edges=len(graph.edges),
         symbols=graph.symbols, depth=depth, closed=True,
         reason="closed under every operation and every state satisfies it")

@@ -170,6 +170,11 @@ def infer(target: Any, *, depth: int = 3, max_states: int = 20_000,
     """Houdini elimination over the reachable states: drop what a state falsifies."""
     pool = candidate_set if candidate_set is not None else candidates(target)
     graph = explore(target, depth=depth, max_states=max_states)
+    return infer_over(graph, target, pool)
+
+
+def infer_over(graph: Any, target: Any, pool: list[Candidate]) -> InferenceResult:
+    """The elimination over an already-explored graph (no re-exploration)."""
     survivors: list[str] = []
     falsified: list[Falsification] = []
     unevaluable: list[str] = []
@@ -205,3 +210,84 @@ def as_specs(target: Any, result: InferenceResult) -> list[InvariantSpec]:
     pool = {candidate.inv_id: candidate for candidate in candidates(target)}
     return [InvariantSpec(inv_id, pool[inv_id].title, pool[inv_id].predicate)
             for inv_id in result.survivors if inv_id in pool]
+
+
+@dataclass(frozen=True)
+class InferredProof:
+    """The survivors of ``infer``, split into proved / violated / unproved.
+
+    A survivor is only *consistent* with the explored states. Handing it to
+    induction turns it into a proof when the reachable set closes and every
+    state satisfies it -- and leaves it ``UNKNOWN`` (never clean) otherwise.
+    """
+
+    target: str
+    candidates: int
+    survivors: tuple[str, ...]
+    proved: tuple[str, ...]
+    violated: tuple[str, ...]
+    unknown: tuple[tuple[str, str], ...]
+    states: int
+    closed: bool
+
+    def line(self) -> str:
+        parts = [
+            f"inferred {len(self.survivors)} survivor(s) of {self.candidates}; "
+            f"proved {len(self.proved)}: {', '.join(self.proved) or '(none)'}"
+        ]
+        if self.violated:
+            parts.append("violated: " + ", ".join(self.violated))
+        if self.unknown:
+            parts.append("unproved, not a proof: " + ", ".join(
+                f"{inv} ({reason})" for inv, reason in self.unknown))
+        parts.append("a survivor is consistent with the explored states; only an "
+                     "INDUCTIVE verdict is a proof, and it is over the declared "
+                     "alphabet and depth")
+        return "; ".join(parts)
+
+    def to_dict(self) -> dict:
+        return {
+            "target": self.target, "candidates": self.candidates,
+            "survivors": list(self.survivors), "proved": list(self.proved),
+            "violated": list(self.violated),
+            "unknown": [{"invariant": inv, "reason": reason}
+                        for inv, reason in self.unknown],
+            "states": self.states, "closed": self.closed,
+        }
+
+
+def prove_inferred(target: Any, *, depth: int = 3,
+                   max_states: int = 20_000) -> InferredProof:
+    """Infer the invariants a target obeys, then prove each survivor by induction.
+
+    One exploration serves both steps, so a survivor is proved over exactly the
+    reachable set it was inferred over. ``infer`` drops a candidate only when a
+    reachable state falsifies it, so a survivor is consistent, not proved; this
+    feeds every survivor to the induction check and reports the subset whose
+    reachable set closes under every operation and satisfies it -- the honest
+    upgrade from "candidate" to "proved", still bounded by the alphabet and depth.
+    """
+    from ..assurance.induction import (
+        INDUCTIVE, VIOLATED, explore, induct_over,
+    )
+
+    pool = candidates(target)
+    graph = explore(target, depth=depth, max_states=max_states)
+    result = infer_over(graph, target, pool)
+    proved: list[str] = []
+    violated: list[str] = []
+    unknown: list[tuple[str, str]] = []
+    for spec in as_specs(target, result):
+        outcome = induct_over(graph, spec, depth=depth, max_states=max_states,
+                              target_name=result.target)
+        if outcome.verdict == INDUCTIVE:
+            proved.append(spec.inv_id)
+        elif outcome.verdict == VIOLATED:
+            violated.append(spec.inv_id)
+        else:
+            unknown.append((spec.inv_id, outcome.reason))
+    return InferredProof(
+        target=getattr(target, "name", "target"),
+        candidates=result.candidates, survivors=result.survivors,
+        proved=tuple(proved), violated=tuple(violated), unknown=tuple(unknown),
+        states=result.states, closed=result.closed)

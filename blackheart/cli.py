@@ -1071,6 +1071,14 @@ def cmd_assure(args: argparse.Namespace) -> int:
 
         target = _make_target(args.target)
         if action == "infer":
+            if getattr(args, "prove", False):
+                from .invariants.infer import prove_inferred
+                proof = prove_inferred(target, depth=args.depth,
+                                       max_states=args.max_states)
+                print(json.dumps(proof.to_dict(), indent=2) if args.json
+                      else proof.line())
+                decided = bool(proof.proved or proof.violated)
+                return 0 if decided and not proof.unknown else 2
             result = infer(target, depth=args.depth, max_states=args.max_states)
             print(json.dumps(result.to_dict(), indent=2) if args.json
                   else result.line())
@@ -16339,6 +16347,9 @@ def build_parser() -> argparse.ArgumentParser:
     ainf.add_argument("--target", choices=_target_choices(), default="vulnerable")
     ainf.add_argument("--depth", type=int, default=3)
     ainf.add_argument("--max-states", type=int, default=20000)
+    ainf.add_argument("--prove", action="store_true",
+                      help="feed every survivor to induction and report the "
+                           "proved subset (a survivor is consistent, not proved)")
     ainf.add_argument("--json", action="store_true")
     ainf.set_defaults(func=cmd_assure, assure_action="infer")
     al = asub.add_parser(

@@ -365,6 +365,9 @@ landed, and what remains.
 | A truncated exhaustive search was reported as NO_VIOLATION | **Closed.** The pipeline carries the certifier's own bound into the verdict; a truncated search is INCOMPLETE, and a bounded portfolio (adaptive/guided/corpus/random) gets one chance to find a witness the enumeration could not reach. | `tests/test_pipeline_source.py::test_pipeline_never_calls_a_truncated_search_clean` |
 | Three MCP categories are authorization-logic only | **Closed for a local live flow.** `blackheart mcp fixture` runs a loopback server and drives the real OAuth exchange and `tools/call`; the vulnerable server trips all three boundaries, the guarded one trips none. A third-party deployment is still only reachable through `mcp study`. | `blackheart mcp fixture`, `tests/test_mcp_live.py` |
 
+| A survivor of inference was never handed to the certifier | **Closed.** `assure infer --prove` proves every Houdini survivor by induction over the same exploration and reports the proved subset, or names the bound; a survivor without a closed reachable set is `UNKNOWN`, exit 2. | `tests/test_inferred_proof.py` |
+| The clean-host job proved install, not run | **Closed.** `toolchain-install` now runs a smoke scan **and** a smoke Foundry PoC with `BLACKHEART_REQUIRE_FORGE=1`, so a tool that installs but cannot run fails there. | `.github/workflows/ci.yml` (`toolchain-install`), `tests/test_poc_live.py` |
+
 Honest bottom line: the pass improves **finding recall, execution fidelity,
 symbolic depth, debugging traceability and CI usability**. It does not change the
 headline answer: `can_find_payable_bug_unaided` remains **false**, because the

@@ -226,3 +226,7 @@ jobs:
           python -m blackheart scan harnesses/historical-corpus/src --sarif scan.sarif
           python -c "import json; d=json.load(open('scan.sarif')); assert d['version']=='2.1.0'"
           echo "engine boundary refused an unauthorised run; scan produced SARIF"
+      - name: Smoke test a real Foundry PoC (installing a tool is not running it)
+        env:
+          BLACKHEART_REQUIRE_FORGE: "1"
+        run: python -m pytest tests/test_poc_live.py -m live -q
