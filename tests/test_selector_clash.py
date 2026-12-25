@@ -152,3 +152,32 @@ def test_a_name_declared_twice_with_different_shapes_is_refused(tmp_path):
     report = scan_tree(tmp_path)
     assert not report.complete
     assert len(report.skipped) == 2
+
+
+def test_a_type_imported_from_a_dependency_is_a_declaration(tmp_path):
+    """A type from ``lib/``/``node_modules`` is readable, never a target.
+
+    Across's only unchecked function was ``retrieve(IERC20Upgradeable)``: the
+    type lives in an npm package, so the name index -- which walked the scan
+    root only -- could not see it. The remappings are read from the tree *and*
+    its ancestors, because a project is scanned at ``contracts/`` while
+    ``remappings.txt`` sits one level up.
+    """
+    project = tmp_path / "proj"
+    (project / "deps" / "oz").mkdir(parents=True)
+    (project / "src").mkdir()
+    (project / "remappings.txt").write_text("oz/=deps/oz/\n", encoding="utf-8")
+    (project / "deps" / "oz" / "IToken.sol").write_text(
+        "pragma solidity 0.8.20;\ninterface IToken { function transfer(address,uint256) external; }\n",
+        encoding="utf-8",
+    )
+    (project / "src" / "A.sol").write_text(
+        "pragma solidity 0.8.20;\n"
+        'import "oz/IToken.sol";\n'
+        "contract A { function take(IToken t) external {} }\n",
+        encoding="utf-8",
+    )
+    report = scan_tree(project / "src")
+    assert report.skipped == []
+    assert report.functions_read == 1
+    assert report.complete

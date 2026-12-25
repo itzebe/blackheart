@@ -108,19 +108,46 @@ _TYPE_DECL = re.compile(
     r"\b(?:contract|interface|library)\s+([A-Za-z_$][\w$]*)", re.MULTILINE)
 
 
-def _type_name_index(root: Path) -> frozenset[str]:
-    """Every contract/interface/library name the tree declares, vendored or not.
+def _declaration_dirs(root: Path) -> list[Path]:
+    """The directories a declaration may live in: the tree, plus what it imports.
 
-    A name is a declaration, never a composed target: indexing lib/ lets an
-    interface type imported from a dependency spell as ``address`` instead of
-    leaving the signature unchecked.
+    A type imported from ``lib/`` or ``node_modules/`` is a *declaration*, never
+    a composed target, so its name has to be readable or every function it types
+    stays unchecked. The remappings are read from the tree and its ancestors,
+    because a project is often scanned at ``contracts/`` while ``remappings.txt``
+    sits one level up (Across).
     """
+    from ..ingest.import_resolve import read_remappings
+
+    dirs: list[Path] = [root]
+    for base in [root, *root.parents][:4]:
+        for _prefix, target in read_remappings(base):
+            path = (base / target).resolve()
+            if path.is_dir():
+                dirs.append(path)
+        for name in ("lib", "node_modules"):
+            path = base / name
+            if path.is_dir():
+                dirs.append(path)
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for path in dirs:
+        if path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique
+
+
+def _type_name_index(root: Path) -> frozenset[str]:
+    """Every contract/interface/library name the tree and its imports declare."""
     names: set[str] = set()
-    for path in root.rglob("*.sol"):
-        try:
-            names.update(_TYPE_DECL.findall(path.read_text(encoding="utf-8", errors="replace")))
-        except OSError:
-            continue
+    for base in _declaration_dirs(root):
+        for path in base.rglob("*.sol"):
+            try:
+                names.update(_TYPE_DECL.findall(
+                    path.read_text(encoding="utf-8", errors="replace")))
+            except OSError:
+                continue
     return frozenset(names)
 
 
