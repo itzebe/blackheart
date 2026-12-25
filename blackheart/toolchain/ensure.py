@@ -63,17 +63,42 @@ PIP_PACKAGES: dict[str, str] = {
     "crytic-compile": "crytic-compile",
     "solc-select": "solc-select",
     "evmole": "evmole",
+    "sqlmap": "sqlmap",
+    "wafw00f": "wafw00f",
+    "arjun": "arjun",
 }
 
 #: npm package for a tool installed through npm.
 NPM_PACKAGES: dict[str, str] = {"retire": "retire"}
 
-#: go module path for a tool installed through ``go install``.
+#: go module path (pinned) for a tool installed through ``go install``. ``go`` is
+#: an official package manager, so these run automatically without the
+#: remote-installer consent that ``install.sh`` needs -- which is what makes the
+#: whole recon / web / supply layer self-provision instead of reporting
+#: NOT_INSTALLED until a human installs a binary by hand.
 GO_MODULES: dict[str, str] = {
-    "gosec": "github.com/securego/gosec/v2/cmd/gosec@latest",
-    "govulncheck": "golang.org/x/vuln/cmd/govulncheck@latest",
-    "staticcheck": "honnef.co/go/tools/cmd/staticcheck@latest",
-    "osv-scanner": "github.com/google/osv-scanner/cmd/osv-scanner@latest",
+    # recon / web
+    "nuclei": "github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.3.7",
+    "httpx": "github.com/projectdiscovery/httpx/cmd/httpx@v1.6.10",
+    "subfinder": "github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.6.7",
+    "katana": "github.com/projectdiscovery/katana/cmd/katana@v1.1.2",
+    "dnsx": "github.com/projectdiscovery/dnsx/cmd/dnsx@v1.2.1",
+    "naabu": "github.com/projectdiscovery/naabu/v2/cmd/naabu@v2.3.1",
+    "ffuf": "github.com/ffuf/ffuf/v2@v2.1.0",
+    "gobuster": "github.com/OJ/gobuster/v3@v3.6.0",
+    "dalfox": "github.com/hahwul/dalfox/v2@v2.9.2",
+    "gau": "github.com/lc/gau/v2/cmd/gau@v2.2.3",
+    "waybackurls": "github.com/tomnomnom/waybackurls@v0.1.0",
+    # secrets / dependency / SBOM
+    "gitleaks": "github.com/gitleaks/gitleaks/v8/cmd/gitleaks@v8.30.1",
+    "trivy": "github.com/aquasecurity/trivy/cmd/trivy@v0.76.2",
+    "syft": "github.com/anchore/syft/cmd/syft@v1.57.2",
+    "grype": "github.com/anchore/grype/cmd/grype@v0.122.1",
+    # go static analysis
+    "gosec": "github.com/securego/gosec/v2/cmd/gosec@v2.30.0",
+    "govulncheck": "golang.org/x/vuln/cmd/govulncheck@v1.11.0",
+    "staticcheck": "honnef.co/go/tools/cmd/staticcheck@v0.8.2",
+    "osv-scanner": "github.com/google/osv-scanner/cmd/osv-scanner@v1.9.2",
 }
 
 #: cargo crate for a tool installed through ``cargo install``.
@@ -113,6 +138,14 @@ APT_RUNTIMES: dict[str, str] = {
     "gcc": "gcc",
     "make": "make",
     "cmake": "cmake",
+}
+
+#: Tools an apt package provides that are not language *runtimes* (the scanner /
+#: solver layer). Installed like any other prerequisite, via apt -- so they
+#: self-provision instead of needing the consent-gated ``install.sh``.
+APT_TOOLS: dict[str, str] = {
+    "nmap": "nmap",
+    "z3": "z3",
 }
 
 #: Official upstream installers for the tools no package manager provides. They
@@ -186,7 +219,7 @@ def _run(command: list[str], *, timeout: int = 1800) -> tuple[int, str]:
 #: Tool-registry names that are bundles rather than one manifest entry.
 #: ``foundry`` provisions forge+cast+anvil (see ``provision.py``); ``bootstrap``
 #: knows the bundle only through its engine entry, ``forge``.
-_ENGINE_ALIASES = {"foundry": "forge"}
+_ENGINE_ALIASES = {"foundry": "forge", "cast": "forge", "anvil": "forge"}
 
 
 def _engine_names() -> set[str]:
@@ -205,9 +238,11 @@ def _engine_names() -> set[str]:
 def _pinned(tool: str) -> str:
     """The registry's pinned version for ``tool``, when it records one."""
     try:
-        from ..tools import LANGUAGE_TOOLCHAIN, RUST_TOOLCHAIN
+        from ..tools import (DEFAULT_TOOLCHAIN, ISOLATED_TOOLS, LANGUAGE_TOOLCHAIN,
+                             LIVE_TOOLCHAIN, RUST_TOOLCHAIN)
 
-        for spec in (*LANGUAGE_TOOLCHAIN, *RUST_TOOLCHAIN):
+        for spec in (*DEFAULT_TOOLCHAIN, *LIVE_TOOLCHAIN, *RUST_TOOLCHAIN,
+                     *LANGUAGE_TOOLCHAIN, *ISOLATED_TOOLS):
             entry: Any = spec
             if entry.name == tool and getattr(entry, "pinned", ""):
                 return str(entry.pinned)
@@ -241,6 +276,17 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
     documented upstream installer only when the operator allowed one.
     """
     lowered = tool.casefold()
+    from .release import RELEASE_ALIASES, RELEASE_DOWNLOADS, platform_key
+
+    _rkey = RELEASE_ALIASES.get(lowered, lowered)
+    if _rkey in RELEASE_DOWNLOADS:
+        spec = RELEASE_DOWNLOADS[_rkey]
+        plat = platform_key()
+        if plat in spec.assets:
+            filename, sha = spec.assets[plat]
+            return (["<release>", filename],
+                    f"verified release {filename} (sha256 {sha[:12]}...)")
+        return None, (f"{lowered} publishes no verified release for {plat}")
     if lowered in APT_RUNTIMES:
         package = APT_RUNTIMES[lowered]
         if os.geteuid() == 0:
@@ -248,9 +294,25 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
                     f"apt-get install -y {package}")
         return (["sudo", "-n", "apt-get", "install", "-y", package],
                 f"sudo -n apt-get install -y {package}")
+    if lowered in APT_TOOLS:
+        package = APT_TOOLS[lowered]
+        prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+        return ([*prefix, "apt-get", "install", "-y", package],
+                f"apt-get install -y {package}")
     if lowered in {"clippy", "rustfmt"}:
-        # A rustup *component*, not a package: no distro archive provides it, and
-        # the installer is the rustup shell script, which needs consent.
+        # ``rustup component add`` on an installed rustup is a local command (it
+        # fetches from Rust's static servers like any package manager), not the
+        # remote shell installer -- so it needs no remote consent when rustup is
+        # present. Only bootstrapping rustup itself is a remote installer.
+        if shutil.which("rustup") is not None:
+            return (["rustup", "component", "add", lowered],
+                    f"rustup component add {lowered}")
+        # No rustup: Debian/Ubuntu ship clippy as the ``rust-clippy`` apt package,
+        # so a host with a distro rustc but no rustup still gets clippy.
+        if lowered == "clippy":
+            prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
+            return ([*prefix, "apt-get", "install", "-y", "rust-clippy"],
+                    "apt-get install -y rust-clippy")
         if remote_installer_allowed():
             return (["bash", "-c", f"rustup component add {lowered}"],
                     f"rustup component add {lowered}")
@@ -263,13 +325,14 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
                     f"official installer for {lowered}")
         return None, (f"only an official remote installer provides {lowered}; set "
                       "BLACKHEART_ALLOW_REMOTE_INSTALLER=1 to allow it")
-    if tool in _engine_names() or tool in {"solc", "foundry"}:
+    if tool in _engine_names() or tool in {"solc", "foundry", "forge", "cast", "anvil"}:
         import sys
 
-        # ``bootstrap`` takes ``--engine`` and knows the engine/toolchain names
-        # (``forge``, ``solc``), not the bundle name ``foundry`` the tool
-        # registry uses. Passing ``--only`` made every pinned-engine install
-        # die in argparse, and ``--engine foundry`` raised KeyError.
+        # ``bootstrap`` selects with ``--engine`` and knows engine/toolchain names
+        # (``forge``, ``solc``), not the bundle name ``foundry`` the registry uses.
+        # Passing ``--only`` made every pinned-engine install die in argparse and
+        # ``--engine foundry`` raised KeyError; cast/anvil ship in the foundry
+        # bundle, so both alias to ``forge``.
         engine = _ENGINE_ALIASES.get(tool.casefold(), tool)
         return ([sys.executable, "-m", "blackheart", "engines", "bootstrap",
                  "--engine", engine],
@@ -356,6 +419,15 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
              resolver: Optional[Callable[[str], Optional[str]]] = None) -> dict:
     """Run the recipe for ``tool`` and report whether the resolver now finds it."""
     attempts: list[dict] = []
+    from .release import RELEASE_ALIASES, RELEASE_DOWNLOADS, install_release
+
+    _key = tool.casefold()
+    if _key in RELEASE_DOWNLOADS or _key in RELEASE_ALIASES:
+        # A verified release download, not a shell pipe -- so no remote consent.
+        outcome = install_release(tool, resolver=resolver)
+        return {"installed": outcome["installed"], "command": outcome["command"],
+                "binary": outcome.get("binary", ""), "reason": outcome["reason"],
+                "attempts": outcome["attempts"]}
     command, description = _command_for(tool)
     if command is None:
         return {"installed": False, "command": "", "reason": description,
@@ -524,7 +596,8 @@ def ensure_stack(source: str | os.PathLike, **kwargs) -> dict:
 
 
 __all__ = [
-    "APT_PACKAGES", "CARGO_CRATES", "GO_MODULES", "NPM_PACKAGES", "PIP_PACKAGES",
+    "APT_PACKAGES", "APT_TOOLS", "CARGO_CRATES", "GO_MODULES", "NPM_PACKAGES",
+    "PIP_PACKAGES",
     "auto_install_enabled", "ensure_stack", "ensure_tool", "ensure_tools",
     "remote_installer_allowed",
 ]
