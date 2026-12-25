@@ -660,7 +660,7 @@ def _declared_covers(target: Target, state: Any) -> bool:
 
 
 def _search(target: Target, relations: list[Relation], combos: list[tuple],
-            max_depth: int, max_states: int) -> tuple[dict, list, dict, set, int, bool]:
+            max_depth: int, max_states: int) -> tuple[dict, set, dict, set, int, bool]:
     """One breadth-first-style walk over ``combos`` recording the first break each
     relation sees, with the full parameter-carrying witness (``steps``)."""
     violations: dict[str, tuple] = {}

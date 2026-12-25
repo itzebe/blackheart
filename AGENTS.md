@@ -3284,7 +3284,15 @@ load-bearing because it replaces a *sample* with a *statement*:
   path to the goal operation is a `DEAD END`); and do the old model's invariants
   survive an upgrade (`PRESERVED` / `BROKEN` with the sequence). Concrete-state
   induction closes only a finite state space -- a value-bearing target is
-  `UNKNOWN` with its bound, never `INDUCTIVE`.
+  `UNKNOWN` with its bound, never `INDUCTIVE`. **A survivor is proved, not
+  assumed:** `assure infer --prove` shares one exploration between inference and
+  the induction check (`infer_over`/`induct_over`, no re-exploration) and
+  reports the proved subset, the violated subset and every survivor left
+  `UNKNOWN` with the bound that stopped it; exit 0 only when nothing is
+  `UNKNOWN`. Acceptance bar: `tests/test_inferred_proof.py`. The clean-host
+  `toolchain-install` CI job now runs **both** a smoke scan and a smoke Foundry
+  PoC (`BLACKHEART_REQUIRE_FORGE=1`, so a tool that installs but cannot run fails
+  there), not only `engines doctor`.
 
 **Delivery** (`docs/DELIVERY.md`): `adversary prove` states the negative as a
 bounded theorem with its alphabet and actor capability, and only an exhaustive
