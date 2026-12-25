@@ -1,0 +1,46 @@
+# BLACKHEART CI template — copy to `.github/workflows/blackheart-scan.yml`.
+#
+# Installs BLACKHEART, writes a SARIF 2.1.0 report for GitHub code scanning, and
+# fails the job on any HIGH or CRITICAL lead. A lead is never a finding, so this
+# is a *recall* gate you triage — pair it with the findings baseline (below) for
+# a release gate that only fails on genuinely new, evidenced findings.
+#
+# `blackheart scan .` is fail-closed: a production language with no rule pack is
+# BLOCKED (exit 2), never "clean". Pass `--allow-unscanned LANG` for a language
+# you consciously exclude, so the exclusion is recorded rather than hidden.
+name: blackheart-scan
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # required to upload SARIF
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install BLACKHEART
+        run: python -m pip install -e .
+
+      - name: Health check
+        run: python -m blackheart doctor --json
+
+      - name: Produce SARIF (leads, never findings)
+        run: python -m blackheart scan . --sarif blackheart.sarif
+
+      - name: Upload SARIF to the Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: blackheart.sarif
+
+      - name: Fail on HIGH or CRITICAL leads
+        run: python -m blackheart scan . --fail-on-severity high

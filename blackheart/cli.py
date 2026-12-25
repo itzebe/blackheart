@@ -5698,6 +5698,12 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print("scan: nothing to scan -- no source file for a rule pack "
               "(this is not a clean result)", file=sys.stderr)
         return 2
+    fail_level = getattr(args, "fail_on_severity", None)
+    severity_rank = {level: i for i, level in enumerate(
+        ("info", "low", "medium", "high", "critical"))}
+    severity_fail = bool(fail_level) and any(
+        severity_rank.get(flag.severity_hint, -1) >= severity_rank[fail_level]
+        for flag in report.flags)
     if args.sarif:
         from .scan.sarif import to_sarif
 
@@ -5711,7 +5717,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
             print(f"wrote {args.sarif} ({len(report.flags)} lead(s))")
         if report.blocked:
             return 2
-        if args.fail_on_lead and report.flags:
+        if (args.fail_on_lead and report.flags) or severity_fail:
             return 1
         return 0
     if args.json:
@@ -5723,7 +5729,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                   f"({report.reused_files} unchanged file(s) reused)")
     if report.blocked:
         return 2
-    if args.fail_on_lead and report.flags:
+    if (args.fail_on_lead and report.flags) or severity_fail:
         return 1
     return 0
 
@@ -15705,6 +15711,10 @@ def build_parser() -> argparse.ArgumentParser:
     scn.add_argument("--json", action="store_true")
     scn.add_argument("--fail-on-lead", action="store_true",
                      help="exit 1 when any lead is found (for CI)")
+    scn.add_argument("--fail-on-severity",
+                     choices=("info", "low", "medium", "high", "critical"),
+                     metavar="LEVEL",
+                     help="exit 1 when any lead is at or above LEVEL (for CI)")
     scn.add_argument("--allow-unscanned", action="append", default=[],
                      metavar="LANG",
                      help="record an explicit partial exception for LANG (repeatable)")
