@@ -37,7 +37,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
-from .provision import PROVISION_SPECS, plan_provision
+from .provision import PROVISION_SPECS, ProvisionSpec, plan_provision
 
 #: Where a run's installed binaries live. ``resolve_tool`` searches both roots.
 HOME_ROOT = Path.home() / ".blackheart"
@@ -280,10 +280,10 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
 
     _rkey = RELEASE_ALIASES.get(lowered, lowered)
     if _rkey in RELEASE_DOWNLOADS:
-        spec = RELEASE_DOWNLOADS[_rkey]
+        release = RELEASE_DOWNLOADS[_rkey]
         plat = platform_key()
-        if plat in spec.assets:
-            filename, sha = spec.assets[plat]
+        if plat in release.assets:
+            filename, sha = release.assets[plat]
             return (["<release>", filename],
                     f"verified release {filename} (sha256 {sha[:12]}...)")
         return None, (f"{lowered} publishes no verified release for {plat}")
@@ -360,7 +360,11 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
                  CARGO_CRATES[lowered]],
                 f"cargo install --root {CARGO_ROOT} {CARGO_CRATES[lowered]}")
 
-    spec = PROVISION_SPECS.get(lowered)
+    # A *different* type from the release spec above: mypy pins a variable to the
+    # type of its first assignment, so reusing the name made every `spec.kind`
+    # below an attr-defined error on ReleaseSpec (11 of them, gate-red on main).
+    provision: Optional[ProvisionSpec] = PROVISION_SPECS.get(lowered)
+    spec = provision
     if spec is None:
         if lowered in REPO_INSTALLED:
             return _repo_installer(lowered)
