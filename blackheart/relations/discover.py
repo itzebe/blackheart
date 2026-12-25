@@ -20,7 +20,7 @@ import copy
 import itertools
 
 from dataclasses import dataclass, field
-from typing import Any, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 from ..invariants.engine import Target
 
@@ -218,6 +218,11 @@ def _boundary_values(target: Target) -> tuple[int, ...]:
     return tuple(dict.fromkeys((top, top + 1)))
 
 
+#: A composed operation can declare twenty parameters; the full product
+#: is materialised never, and the grid is capped here instead.
+MAX_PARAM_SETS = 64
+
+
 def _param_sets(op: Any, per_param: int = 2,
                 extra_values: Sequence[int] = ()) -> list[dict]:
     """A small, deterministic parameter grid for the probe and the search.
@@ -228,9 +233,16 @@ def _param_sets(op: Any, per_param: int = 2,
     never listed. The certifier's fuller alphabet is a different tool, and a
     relation this search cannot break says nothing about the values it did not try.
     """
-    names = list(op.param_domain)
+    names, choices = _choices(op, per_param, extra_values)
     if not names:
         return [{}]
+    return [dict(zip(names, combo))
+            for combo in itertools.islice(itertools.product(*choices), MAX_PARAM_SETS)]
+
+
+def _choices(op: Any, per_param: int = 2,
+             extra_values: Sequence[int] = ()) -> tuple[list[str], list[list[Any]]]:
+    names = list(op.param_domain)
     choices: list[list[Any]] = []
     for name in names:
         values = list(op.param_domain[name])
@@ -242,7 +254,26 @@ def _param_sets(op: Any, per_param: int = 2,
             choices.append(merged or [0])
         else:
             choices.append(values[:per_param] or [0])
-    return [dict(zip(names, combo)) for combo in itertools.product(*choices)]
+    return names, choices
+
+
+def _grid_capped(op: Any, per_param: int = 2,
+                 extra_values: Sequence[int] = ()) -> bool:
+    """True when the declared grid is larger than the search takes.
+
+    A composed target can carry twenty parameters on one operation, and the full
+    product then runs to thousands of sets -- on Across's MulticallHandler the
+    materialised list raised ``MemoryError`` before the search began. The grid is
+    capped deterministically, and a capped grid means the search is incomplete,
+    which is reported rather than read as "no relation breaks".
+    """
+    _names, choices = _choices(op, per_param, extra_values)
+    total = 1
+    for values in choices:
+        total *= max(1, len(values))
+        if total > MAX_PARAM_SETS:
+            return True
+    return False
 
 
 def _holds(rel: Relation, before: dict, after: dict, step_actor: str = "") -> bool:
@@ -564,7 +595,7 @@ def _key(snapshot: dict) -> tuple:
     return tuple(sorted(snapshot.items()))
 
 
-def _liveness(edges: list[tuple[tuple, tuple, str]],
+def _liveness(edges: Iterable[tuple[tuple, tuple, str]],
               paths: dict[tuple, tuple],
               expanded: set[tuple]) -> dict[str, tuple]:
     """Operations that were available and became permanently unavailable.
@@ -633,7 +664,7 @@ def _search(target: Target, relations: list[Relation], combos: list[tuple],
     """One breadth-first-style walk over ``combos`` recording the first break each
     relation sees, with the full parameter-carrying witness (``steps``)."""
     violations: dict[str, tuple] = {}
-    edges: list[tuple[tuple, tuple, str]] = []
+    edges: set[tuple[tuple, tuple, str]] = set()
     paths: dict[tuple, tuple] = {}
     expanded: set[tuple] = set()
     root = target.reset()
@@ -648,9 +679,14 @@ def _search(target: Target, relations: list[Relation], combos: list[tuple],
             continue
         expanded.add(_key(snap))
         for op_name, actor, params in combos:
-            child = copy.deepcopy(state)
             try:
+                child = copy.deepcopy(state)
                 target.step(child, op_name, actor, dict(params))
+            except MemoryError:
+                # An exhausted heap is a bound the search hit, not a verdict:
+                # a composed target's state is large and the frontier holds one
+                # per explored state.
+                return violations, edges, paths, expanded, states, True
             except Exception:
                 continue
             after = _flatten(target.snapshot(child))
@@ -663,7 +699,7 @@ def _search(target: Target, relations: list[Relation], combos: list[tuple],
                 if not _holds(rel, snap, after, actor):
                     violations[rel.rel_id] = (seq, full_seq, snap, after, child)
             key = _key(after)
-            edges.append((_key(snap), key, op_name))
+            edges.add((_key(snap), key, op_name))
             if key in seen:
                 continue
             paths.setdefault(key, seq)
@@ -699,6 +735,7 @@ def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
         return report
 
     ops = target.ops()
+    grid_capped = any(_grid_capped(op, per_param) for op in ops)
     combos = [(op.name, actor, dict(params))
               for op in ops for actor in op.actors
               for params in _param_sets(op, per_param)]
@@ -714,7 +751,9 @@ def discover(target: Target, *, max_depth: int = 3, max_states: int = 20_000,
             violations, edges, paths, expanded, states, truncated = wide_result
 
     report.states_explored = states
-    report.truncated = truncated
+    # A capped parameter grid is a truncation of the search, not a clean sweep:
+    # the liveness graph would be read from a grid the run never finished.
+    report.truncated = truncated or grid_capped
     dead_ends = {} if report.truncated else _liveness(edges, paths, expanded)
     for rel in relations:
         if rel.kind == "liveness":

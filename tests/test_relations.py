@@ -289,3 +289,29 @@ def test_natspec_vault_investigates_without_crashing():
 
     report = investigate(path="tests/fixtures/natspec_vault")
     assert report.verdict, "a fixture must yield a verdict, never an exception"
+
+
+def test_an_exhausted_heap_is_a_truncation_not_a_crash():
+    """A composed target's state is large; the frontier keeps one per state.
+
+    The search must report the bound it hit, not raise out of ``discover`` --
+    a crash is read as a gap, and a gap is never a clean result.
+    """
+    from blackheart.relations.discover import _search
+
+    class _Heavy:
+        name = "heavy"
+
+        def reset(self):
+            return {}
+
+        def snapshot(self, state):
+            return {}
+
+        def step(self, state, op, actor, params):
+            raise MemoryError("heap exhausted")
+
+    violations, _edges, _paths, _expanded, _states, truncated = _search(
+        _Heavy(), [], [("op", "attacker", {})], 2, 10)
+    assert truncated
+    assert violations == {}
