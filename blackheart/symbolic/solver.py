@@ -51,6 +51,15 @@ def _truth_interval(value: tuple[float, float]) -> tuple[float, float]:
     return (0.0, 1.0)
 
 
+def _is_exact_int(v: float) -> bool:
+    """True when ``v`` is an integer exactly representable as a float.
+
+    A tightened bound can empty a domain (an UNSAT claim), so any value used to
+    shrink a range must be exact -- never a float-rounded integer > 2**53.
+    """
+    return -INF < v < INF and float(v).is_integer() and abs(v) <= 2.0 ** 53
+
+
 def interval(expr: Expr, bounds: dict[str, tuple[float, float]]) -> tuple[float, float]:
     """A sound over-approximation of ``expr``'s value over ``bounds``."""
     if isinstance(expr, Const):
@@ -107,6 +116,24 @@ def interval(expr: Expr, bounds: dict[str, tuple[float, float]]) -> tuple[float,
             if op == "/" and -INF < a[0] and a[1] < INF and -INF < b[0] and b[1] < INF:
                 qs = (a[0] / b[0], a[0] / b[1], a[1] / b[0], a[1] / b[1])
                 return (min(qs), max(qs))
+            if (op == "%" and b[0] == b[1] and _is_exact_int(b[0])
+                    and b[0] > 0 and a[0] >= 0):
+                # x % k for a non-negative x and a concrete positive k lies in
+                # [0, k-1] -- a sound tightening, it can only strengthen an
+                # UNSAT proof and never invents a witness.
+                return (0.0, float(b[0]) - 1.0)
+            return (-INF, INF)
+        if op == "**":
+            # Tighten only a provably exact case: a small constant exponent over
+            # a non-negative, integral base whose result fits the exact float
+            # range (a tighter bound here can empty a domain, so it must be
+            # sound -- never a rounded value).
+            if (b[0] == b[1] and _is_exact_int(b[0]) and 0 <= b[0] <= 128
+                    and a[0] >= 0 and a[0] <= a[1]
+                    and _is_exact_int(a[0]) and _is_exact_int(a[1])
+                    and a[1] ** int(b[0]) <= 2.0 ** 53):
+                n = int(b[0])
+                return (float(a[0] ** n), float(a[1] ** n))
             return (-INF, INF)
         if op in ("<<", ">>", ">>>"):
             # A shift is bounded only when the shift amount is concrete. A
