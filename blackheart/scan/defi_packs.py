@@ -196,7 +196,10 @@ SOLIDITY_RULES: tuple[ScanRule, ...] = (
        question="Can I make the next allocation land on memory the contract already "
                 "validated?"),
     _r("sol-multicall-msgvalue", "state-inconsistency", "high",
-       r"function\s+multicall\w*\s*\(",
+       # A non-payable function cannot receive value at all (Solidity reverts on
+       # msg.value != 0), so the class is impossible there: Across's MultiCaller
+       # is exactly that shape and was reported as a lead.
+       r"function\s+multicall\w*\s*\([^;{]*\bpayable\b",
        guard=r"msg\.value\s*-|value\s*-=|\bvalueUsed\b|\bremainingValue\b",
        guard_lines=10,
        rationale="A multicall that delegatecalls each entry in the caller's context "
