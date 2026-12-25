@@ -876,3 +876,44 @@ def test_a_declared_value_must_be_a_non_negative_integer():
         except ValueError:
             continue
         raise AssertionError(f"{bad!r} was accepted")
+
+
+ACROSS_SHAPE = """
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract Spoke {
+    mapping(bytes32 => uint256) public fillStatuses;
+    uint256 public numberOfDeposits;
+    function depositV3(bytes32 id) external payable { numberOfDeposits++; }
+    function fillV3Relay(bytes32 relayHash) external {
+        require(fillStatuses[relayHash] == 0);
+        fillStatuses[relayHash] = 1;
+    }
+}
+"""
+
+
+def test_a_versioned_bridge_is_recognised_by_whole_segments():
+    """``depositV3`` / ``fillV3Relay`` / ``fillStatuses`` are the Across spelling.
+
+    An exact-name match missed the whole shape and `funnel` reported "no venue
+    class matched" on a real bridge; the role table is matched on whole name
+    segments, so a version suffix rides along and a substring still does not
+    match.
+    """
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.manipulation.model import (
+        BRIDGE,
+        _has_whole_segments,
+        classify,
+    )
+
+    surface = tuple(c for c in scan_source(ACROSS_SHAPE, "Spoke.sol")
+                    if c.kind == "contract")
+    assert classify(surface)[0] == BRIDGE
+    # A substring is never a match: neither a prefix nor an infix.
+    assert not _has_whole_segments("deposit", "redeposit")
+    assert not _has_whole_segments("allow", "pricingAllowed")
+    # A multi-word synonym still matches itself, and a one-word one rides along.
+    assert _has_whole_segments("dailyLimit", "dailyLimit")
+    assert _has_whole_segments("deposit", "depositV3")

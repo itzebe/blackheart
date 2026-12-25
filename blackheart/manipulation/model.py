@@ -107,9 +107,10 @@ SYNONYMS: dict[str, dict[str, tuple[str, ...]]] = {
                  "sendTokens", "transferTokens", "sendCrossChain", "send"),
         "receive": ("relay", "execute", "receive", "mint", "release",
                     "processMessage", "receiveTokens", "releaseTokens",
-                    "mintTokens", "finalize"),
+                    "mintTokens", "finalize", "fill", "fulfill"),
         "nonce": ("processed", "nonce", "consumed", "used", "processedMessages",
-                  "usedHashes", "dailyLimits", "mapId", "dailyLimit"),
+                  "usedHashes", "dailyLimits", "mapId", "dailyLimit", "status",
+                  "statuses", "depositid", "depositcount"),
         "source_locked": ("totalLocked", "locked", "reserve", "collateral",
                           "lockedAmount", "sourceLocked", "totalLiquidity"),
         "dest_supply": ("destSupply", "remoteSupply", "minted", "bridgedSupply",
@@ -250,6 +251,54 @@ def _has_role(names: set[str], venue: str, role: str) -> bool:
     return any(name in names for name in SYNONYMS[venue].get(role, ()))
 
 
+_SEGMENT_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+
+
+def _segments(name: str) -> frozenset[str]:
+    """camelCase / snake_case segments, lowercased.
+
+    ``depositV3`` -> {deposit, v, 3}; ``fillStatuses`` -> {fill, statuses}.
+    """
+    return frozenset(part.lower() for part in _SEGMENT_RE.findall(name))
+
+
+def _has_whole_segments(needle: str, haystack: str) -> bool:
+    """``needle``'s segments appear contiguously in ``haystack``'s.
+
+    ``deposit`` in ``depositV3``, ``relay`` in ``fillV3Relay``, ``statuses`` in
+    ``fillStatuses`` -- and ``dailyLimit`` in ``dailyLimit``, because a synonym
+    may be several words itself. A substring is never a match: ``deposit`` does
+    not appear in ``redeposit`` (one segment) and ``allow`` does not appear in
+    ``pricingAllowed``.
+    """
+    want = _SEGMENT_RE.findall(needle)
+    have = _SEGMENT_RE.findall(haystack)
+    if not want or len(want) > len(have):
+        return False
+    width = len(want)
+    return any(
+        [part.lower() for part in have[i:i + width]] == [part.lower() for part in want]
+        for i in range(len(have) - width + 1)
+    )
+
+
+def _has_role_segment(names: set[str], venue: str, role: str) -> bool:
+    """A role matches whole name segments, not only an exact spelling.
+
+    A bridge names its functions the way its authors spoke -- ``depositV3``,
+    ``fillV3Relay``, ``fillStatuses`` -- and an exact-name match is tied to the
+    first codebase the table was written against, which is what the synonym
+    table exists to avoid.
+    """
+    return any(_has_whole_segments(synonym, name)
+               for name in names
+               for synonym in SYNONYMS[venue].get(role, ()))
+
+
+def _state_role_segment(state: set[str], venue: str, role: str) -> bool:
+    return _has_role_segment(set(state), venue, role)
+
+
 def _state_role(state: set[str], venue: str, role: str) -> bool:
     return any(key in state for key in SYNONYMS[venue].get(role, ()))
 
@@ -332,9 +381,9 @@ def _is_bridge(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
     state = set(surface.state_vars)
     return (
-        _has_role(names, BRIDGE, "send")
-        and _has_role(names, BRIDGE, "receive")
-        and _state_role(state, BRIDGE, "nonce")
+        _has_role_segment(names, BRIDGE, "send")
+        and _has_role_segment(names, BRIDGE, "receive")
+        and _state_role_segment(state, BRIDGE, "nonce")
     )
 
 
@@ -349,13 +398,13 @@ def _is_mapper_bridge(surface: ContractSurface) -> bool:
     names = {f.name for f in surface.functions}
     state = set(surface.state_vars)
     has_guard = (
-        _state_role(state, BRIDGE, "nonce")
+        _state_role_segment(state, BRIDGE, "nonce")
         or any(name in names for name in (
             "setDailyLimit", "_checkAndUpdateDailyLimit", "_validateECDSA"))
     )
     return (
-        _has_role(names, BRIDGE, "send")
-        and _has_role(names, BRIDGE, "receive")
+        _has_role_segment(names, BRIDGE, "send")
+        and _has_role_segment(names, BRIDGE, "receive")
         and has_guard
     )
 
