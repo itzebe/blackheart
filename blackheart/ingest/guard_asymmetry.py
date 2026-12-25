@@ -122,6 +122,39 @@ _NEGATED_COMPARE_RE = re.compile(
 _REVERT_AFTER = re.compile(r"\b(?:revert|throw|raise)\b|\b\w*Error\s*\(")
 
 
+#: A sender expression: ``msg.sender``, or a value the code derives from one --
+#: Across's ``_requireAdminSender`` checks
+#: ``crossChainSender(MESSENGER) != crossDomainAdmin``, the L2-messenger spelling
+#: of the same guard, and reading only ``msg.sender`` reported every
+#: ``onlyAdmin`` writer as unguarded.
+_SENDER_EXPR = r"(?:msg\.sender|[A-Za-z_][\w.]*[Ss]ender(?:\s*\([^()]*\))?)"
+
+_SENDER_COMPARE_RE = re.compile(
+    rf"(?:require|assert)\s*\(\s*(?:{_SENDER_EXPR}\s*==\s*([A-Za-z_]\w*)"
+    rf"|([A-Za-z_]\w*)\s*==\s*{_SENDER_EXPR})")
+_SENDER_NEGATED_RE = re.compile(
+    rf"(?:{_SENDER_EXPR}\s*!=\s*([A-Za-z_]\w*)"
+    rf"|([A-Za-z_]\w*)\s*!=\s*{_SENDER_EXPR})")
+
+
+def _sender_slot(text: str, state_vars: set[str]) -> "str | None":
+    """A *derived* sender compared against an authority slot.
+
+    Narrower than ``_owner_slot`` on purpose: the compared slot must look like an
+    authority, because a derived sender compared against a recipient is a
+    self-only restriction, not access control.
+    """
+    for pattern in (_SENDER_COMPARE_RE, _SENDER_NEGATED_RE):
+        for m in pattern.finditer(text):
+            if pattern is _SENDER_NEGATED_RE and not _REVERT_AFTER.search(
+                    text[m.end():m.end() + 240]):
+                continue
+            name = m.group(1) or m.group(2)
+            if name in state_vars and AUTHORITY_SLOT_RE.search(name):
+                return name
+    return None
+
+
 def _owner_slot(text: str, state_vars: set[str]) -> "str | None":
     """The state slot a sender comparison guards, if any.
 
@@ -153,7 +186,7 @@ def _owner_slot(text: str, state_vars: set[str]) -> "str | None":
         bound = aliases.get(name)
         if bound and bound[1] < m.start():
             return bound[0]
-    return None
+    return _sender_slot(text, state_vars)
 
 
 #: ``require(roles[ADMIN_ROLE][msg.sender])`` -- a role table indexed by a role
@@ -265,11 +298,39 @@ def guard_kind(func: FunctionSurface, contract: ContractSurface) -> "str | None"
     for mod in func.modifiers:
         if _ONE_SHOT_RE.fullmatch(mod or ""):
             return "one-shot"
-        kind = _guard_kind(_helper_text(contract, _modifier_body(contract, mod)),
-                           state_vars)
+        body = _modifier_body(contract, mod)
+        kind = (_guard_kind(_helper_text(contract, body), state_vars)
+                or _helper_modifier_guard(contract, body, state_vars))
         if kind:
             return kind
-    return _guard_kind(_helper_text(contract, func.body or ""), state_vars)
+    body = func.body or ""
+    return (_guard_kind(_helper_text(contract, body), state_vars)
+            or _helper_modifier_guard(contract, body, state_vars))
+
+
+def _helper_modifier_guard(contract: ContractSurface, text: str,
+                           state_vars: set[str], depth: int = 0) -> "str | None":
+    """A helper declared ``internal override onlyOwner {}`` carries its guard in a
+    modifier, so the body alone reads as unguarded.
+
+    Across's ``Ethereum_SpokePool._requireAdminSender() internal override
+    onlyOwner {}`` is exactly that shape.
+    """
+    if depth >= _MAX_GUARD_HOPS:
+        return None
+    for name in set(_INTERNAL_CALL_RE.findall(text)):
+        for helper in contract.functions:
+            if helper.name != name:
+                continue
+            for mod in helper.modifiers:
+                if _ONE_SHOT_RE.fullmatch(mod or ""):
+                    return "one-shot"
+                body = _modifier_body(contract, mod)
+                kind = (_guard_kind(_helper_text(contract, body), state_vars)
+                        or _helper_modifier_guard(contract, body, state_vars, depth + 1))
+                if kind:
+                    return kind
+    return None
 
 
 def written_slots(func: FunctionSurface, contract: ContractSurface) -> set[str]:

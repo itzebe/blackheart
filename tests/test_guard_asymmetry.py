@@ -476,3 +476,64 @@ def test_an_initialiser_is_not_an_unguarded_sibling(tmp_path):
                            "address public admin;\n    function setAdmin(address a) external onlyRole(ADMIN_ROLE) { admin = a; }")
     leads = scan_tree(_tree(tmp_path, child))
     assert all("initialize" not in lead.unguarded for lead in leads)
+
+
+_MESSENGER_GUARD = """
+pragma solidity ^0.8.19;
+library LibMessenger {
+    function crossChainSender(address m) internal view returns (address) { return m; }
+}
+contract Spoke {
+    address public crossDomainAdmin;
+    uint32 public l1Gas;
+    address constant MESSENGER = address(1);
+
+    modifier onlyAdmin() { _requireAdminSender(); _; }
+
+    function _requireAdminSender() internal view {
+        if (LibMessenger.crossChainSender(MESSENGER) != crossDomainAdmin) revert();
+    }
+
+    function setL1GasLimit(uint32 g) external onlyAdmin { l1Gas = g; }
+    function setL1GasLimitUnsafe(uint32 g) external { l1Gas = g; }
+}
+"""
+
+
+def test_a_derived_sender_compared_to_an_authority_is_a_guard():
+    """``crossChainSender(MESSENGER) != crossDomainAdmin`` is the L2 spelling.
+
+    Across's ``onlyAdmin`` resolves to exactly this; reading only ``msg.sender``
+    reported every ``setL1GasLimit`` in the tree as an unguarded sibling.
+    """
+    contract = _contract(_MESSENGER_GUARD)
+    guarded = next(f for f in contract.functions if f.name == "setL1GasLimit")
+    assert guard_kind(guarded, contract) == "owner"
+    # The genuinely unguarded sibling is still a lead.
+    leads = _leads(_MESSENGER_GUARD)
+    assert [name for lead in leads for name in lead.unguarded] == ["setL1GasLimitUnsafe"]
+
+
+def test_a_helper_guarded_by_a_modifier_is_guarded():
+    """``function _requireAdminSender() internal override onlyOwner {}``.
+
+    The body is empty, so reading it alone says "no guard"; the guard is the
+    modifier on the helper. Across's ``Ethereum_SpokePool`` is this shape.
+    """
+    src = """
+pragma solidity ^0.8.19;
+contract S {
+    address public owner;
+    uint32 public l1Gas;
+    modifier onlyOwner() { require(msg.sender == owner); _; }
+    modifier onlyAdmin() { _requireAdminSender(); _; }
+    function _requireAdminSender() internal view onlyOwner {}
+    function setL1GasLimit(uint32 g) external onlyAdmin { l1Gas = g; }
+    function setL1GasLimitUnsafe(uint32 g) external { l1Gas = g; }
+}
+"""
+    contract = _contract(src)
+    guarded = next(f for f in contract.functions if f.name == "setL1GasLimit")
+    assert guard_kind(guarded, contract) == "owner"
+    leads = _leads(src)
+    assert [name for lead in leads for name in lead.unguarded] == ["setL1GasLimitUnsafe"]
