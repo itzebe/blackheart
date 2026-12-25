@@ -13580,7 +13580,7 @@ def cmd_unnamed(args: argparse.Namespace) -> int:
     report = investigate(path=args.source, contract=args.contract,
                          target=target, control=control,
                          depth=args.depth, budget=args.budget, peers=args.peers,
-                         provision=args.provision)
+                         provision=args.provision, cap=args.max_relations)
     if getattr(args, "execute", False):
         if not args.source:
             print("--execute needs --source PATH (the real source to replay on)")
@@ -16117,6 +16117,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="state budget (default: 20000)")
     unnamed.add_argument("--peers", type=int, default=3,
                          help="max references to provision (default: 3)")
+    unnamed.add_argument("--max-relations", type=int, default=24, dest="max_relations",
+                         help="how many derived relations to search (default: 24; "
+                              "the rest are reported as not searched, never as clean)")
     unnamed.add_argument("--no-provision", dest="provision", action="store_false",
                          help="do not derive or match a reference")
     unnamed.add_argument("--record", default="",
