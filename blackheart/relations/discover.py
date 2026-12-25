@@ -246,6 +246,16 @@ def _param_sets(op: Any, per_param: int = 2,
 
 
 def _holds(rel: Relation, before: dict, after: dict, step_actor: str = "") -> bool:
+    # A relation whose declared shape does not match its family cannot be
+    # falsified here; the shape defect is the gap, never a silent "clean" and
+    # never a crash (a supply relation rebuilt from a NatSpec claim once lost
+    # its ``parts`` and took the whole search down).
+    _arity = {"nonneg": 1, "monotone": 1, "invariance": 1, "ordering": 2,
+              "product": 3, "power": 3, "cross": 4, "triple": 4}
+    if len(rel.fields) < _arity.get(rel.kind, 0):
+        return True
+    if rel.kind in ("conservation", "supply") and len(rel.parts) != 2:
+        return True
     if rel.kind == "nonneg":
         return after.get(rel.fields[0], 0) >= 0
     if rel.kind == "conservation":

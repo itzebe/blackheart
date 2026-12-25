@@ -155,7 +155,7 @@ def test_intent_reads_a_natspec_claim_and_its_fields():
 
 
 def test_an_unmapped_sentence_is_reported_never_dropped():
-    from blackheart.relations.intent import IntentClaim, _claims_from
+    from blackheart.relations.intent import _claims_from
 
     claims = _claims_from("The keeper must be paid on Tuesdays.", "x.sol", 7)
     assert claims and claims[0].family == ""      # UNMAPPED, with its text
@@ -268,3 +268,24 @@ def test_the_unnamed_cli_records_unconfirmed_leads(tmp_path):
     records = FindingRepository(tmp_path).all()
     assert records and all(r.status == FindingVerdict.UNCONFIRMED.value
                            for r in records)
+
+
+def test_a_supply_claim_carries_the_relations_parts():
+    # A supply/conservation relation needs its ``parts`` to be evaluable; a claim
+    # rebuilt with only ``fields`` used to crash the search (empty ``parts``).
+    from blackheart.relations.discover import Relation
+    from blackheart.relations.intent import IntentClaim, declared_relations
+
+    relation = Relation("supply:x", "supply", ("a", "b"), "x",
+                        parts=(("a",), ("b",)))
+    claim = IntentClaim("The sum of all balances is conserved.", "v.sol", 3,
+                        family="conservation")
+    declared = declared_relations([claim], ["a", "b"], [relation])
+    assert declared and declared[0].parts == (("a",), ("b",))
+
+
+def test_natspec_vault_investigates_without_crashing():
+    from blackheart.relations import investigate
+
+    report = investigate(path="tests/fixtures/natspec_vault")
+    assert report.verdict, "a fixture must yield a verdict, never an exception"

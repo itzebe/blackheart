@@ -1,7 +1,8 @@
 """A broken relation is a lead until it runs on the real source.
 
-``unnamed --execute`` replays the witness on the actual JS/TS or Python class and
-evaluates the relation with the engine's own predicate against the guarded twin.
+``unnamed --execute`` replays the witness on the actual JS/TS or Python class, or
+a single-contract Solidity target, and evaluates the relation with the engine's
+own predicate against the guarded twin.
 ``BOUND`` is claimed only when the real target broke the relation **and** the
 guarded twin rejected the same sequence; every other outcome names its reason.
 
@@ -144,16 +145,20 @@ def test_a_guarded_target_breaks_nothing(tmp_path):
     assert not report.bounded
 
 
-def test_a_language_without_a_snapshot_harness_is_unexecutable(tmp_path):
+def test_a_solidity_field_this_harness_cannot_read_is_unexecutable(tmp_path):
+    # A packed (uint8) state variable's slot is not provable, so the Solidity
+    # harness refuses before it runs rather than read the wrong storage word.
     sol = _write(tmp_path, "X.sol", "pragma solidity ^0.8.0;\n"
-                 "contract X { function f() public {} }\n")
-    relation = Relation("nonneg:x", "nonneg", ("x",), "`x` never goes negative")
+                 "contract X { uint8 public small; function f() public {} }\n")
+    relation = Relation("nonneg:X.small", "nonneg", ("X.small",),
+                        "`small` never goes negative")
     verdict = UnnamedVerdict(relation=relation, status="UNNAMED",
-                             steps=({"action": "f", "actor": "attacker",
+                             steps=({"action": "X.f", "actor": "attacker",
                                      "params": {}},))
     report = UnnamedReport(target="X", language="solidity", verdicts=[verdict])
     execute_relations(report, source=sol)
     assert verdict.execution == "UNEXECUTABLE"
+    assert "uint8" in verdict.execution_detail
     assert not report.bounded
 
 
