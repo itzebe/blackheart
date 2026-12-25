@@ -146,19 +146,19 @@ def test_a_guarded_target_breaks_nothing(tmp_path):
 
 
 def test_a_solidity_field_this_harness_cannot_read_is_unexecutable(tmp_path):
-    # A packed (uint8) state variable's slot is not provable, so the Solidity
-    # harness refuses before it runs rather than read the wrong storage word.
+    # A string field is not a number, so the compiler layout does not place it
+    # and the harness refuses before it runs rather than read a storage word.
     sol = _write(tmp_path, "X.sol", "pragma solidity ^0.8.0;\n"
-                 "contract X { uint8 public small; function f() public {} }\n")
-    relation = Relation("nonneg:X.small", "nonneg", ("X.small",),
-                        "`small` never goes negative")
+                 "contract X { string public label; function f() public {} }\n")
+    relation = Relation("nonneg:X.label", "nonneg", ("X.label",),
+                        "`label` never goes negative")
     verdict = UnnamedVerdict(relation=relation, status="UNNAMED",
                              steps=({"action": "X.f", "actor": "attacker",
                                      "params": {}},))
     report = UnnamedReport(target="X", language="solidity", verdicts=[verdict])
     execute_relations(report, source=sol)
     assert verdict.execution == "UNEXECUTABLE"
-    assert "uint8" in verdict.execution_detail
+    assert "cannot be placed" in verdict.execution_detail
     assert not report.bounded
 
 

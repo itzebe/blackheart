@@ -199,7 +199,7 @@ guarded twin. The verdict is one of:
 | `CONTROL_UNSOUND` | the guarded twin broke the relation too — the "control" is not a control |
 | `NOT_REPRODUCED` | the real source held the relation (the model witness did not transfer) |
 | `UNAVAILABLE` / `UNMODELLED` | no runtime, or the witness could not be replayed |
-| `UNEXECUTABLE` | no snapshot harness for the language (Vyper, Rust, …), or a Solidity target this harness cannot read (a composition, a packed/struct field, a constructor with arguments) |
+| `UNEXECUTABLE` | no snapshot harness for the language (Vyper, Rust, …), a Solidity field that is not a scalar the compiler places (a `string`/`bytes` blob), or a target with no compiler to resolve its storage |
 
 `--execute` exits 0 only when **every** broken relation is `BOUND`; 1 when one is
 reproduced-but-uncontrolled or not reproduced; 2 when one is unexecutable,
@@ -240,26 +240,47 @@ The stage never upgrades the pipeline's or the hunt's own verdict: a relation is
 lead about the model. The `NO_VIOLATION` line names the bounded relations, so a
 bounded negative is qualified by them.
 
-Replay is implemented for JS/TS, Python and **single-contract Solidity**. The
-Solidity harness (`relations/solidity.py`) renders a Foundry test that deploys the
-contract, writes the model's `reset()` seed into storage with `vm.store`, runs
-each witness step with `vm.prank` under a `try/catch` (a reverted step stops the
-sequence, as in the model), and writes the relation's fields to a snapshot file.
-It reads a field through the contract's own getter (`target.totalSupply()`,
-`target.balances(actor)`) or `vm.load` at a slot it computes only when every
-earlier variable is a full-slot scalar or a mapping. A packing type, a struct or
-an array would move the slot, so such a field is `UNEXECUTABLE` with the variable
-named, never read from the wrong storage word; a composed target, a constructor
-with arguments and a witness argument the harness cannot render are named too.
+Replay is implemented for JS/TS, Python and **Solidity** (`relations/solidity.py`,
+`solidity_compile.py`, `solidity_layout.py`). The Solidity harness compiles the
+tree **once** with `solc` and reads the compiler's own `storageLayout` and `abi`,
+because the compiler is the authority on storage: it reports every variable's
+slot and byte offset (packing), every struct member's position, the encoding of
+every mapping and array, the inherited slots under the derived contract and OZ 5
+namespaced storage. A hand-written slot computation would mis-read a packed word
+— the one defect worse than a gap — so a field the layout cannot place is
+`UNEXECUTABLE` with the reason, never read from a guessed slot. The harness then
+renders one Foundry test that:
+
+- **deploys every contract in the composition**, ordering a constructor that
+  takes a sibling contract after that contract and passing its deployed address
+  (a contract-typed parameter, or a slot the model seeds with a contract name);
+  a value parameter comes from the model's `_constructor_state`, an authority is
+  a neutral third party, never the actor;
+- **seeds the model's `reset()`** with `vm.store` at the compiler's slots and
+  offsets, combining packed scalars into one word, setting dynamic-array lengths,
+  writing mapping entries through `keccak256`, and funding a contract's ether
+  with `vm.deal`;
+- **routes each step to its owning contract**, picks the overload whose ABI input
+  names match the witness parameters, and renders scalars, arrays, `bytes`,
+  `string` and struct arguments from their ABI types;
+- **reads each field with `vm.load`** at the compiler's slot/offset, so a packed
+  `uint112`, a struct member, an array element, a nested mapping and an inherited
+  slot all read correctly.
+
+Without a compiler the harness falls back to the declaration reader for the
+simple shapes (a full-slot scalar or a mapping) and refuses the rest by name.
 `BOUND` still requires the guarded twin to reject the sequence.
 
 Measured (`tests/test_relations_solidity.py`, `-m live`): the `natspec_vault`
 `LedgerVault`, whose `withdraw` debits a balance but not `totalSupply`, lifts its
 `supply` relation to `BOUND` at step 1 against the `LedgerVaultGuard` twin; the
 twin as its own control is `CONTROL_UNSOUND`; without a twin it is
-`REPRODUCED_UNCONTROLLED`. The renderer (getters, `vm.store` seeding, packed-field
-refusal) is tested without forge. A composed Solidity target stays
-`UNEXECUTABLE` with the composition named.
+`REPRODUCED_UNCONTROLLED`. The `solvency` composition deploys its token and both
+banks (the banks' constructors take the token) and reads
+`SolvencyToken.balanceOf.attacker`; a `Base`/`P` pair reads inherited and packed
+`uint8` state (`a`, `b`, `baseSmall`) at the compiler's offsets. The layout
+resolver, ABI overload/argument renderer and packed-word seeding are tested
+without a compiler (`tests/test_relations_layout.py`).
 
 ## A claim that loses its shape is a defect, not a verdict
 
