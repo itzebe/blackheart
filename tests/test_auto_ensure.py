@@ -135,7 +135,7 @@ def test_engines_use_the_pinned_bootstrap():
 
     command, description = _command_for("forge")
     assert command is not None
-    assert "bootstrap" in command and "--only" in command and "forge" in command
+    assert "bootstrap" in command and "--engine" in command and "forge" in command
     assert "pinned" in description
 
 
@@ -295,3 +295,27 @@ def test_the_cli_can_be_told_to_allow_a_remote_installer(monkeypatch):
                             "binary": "/x/ffuf", "installed": False})
     assert cli.cmd_tools_install(args) == 0
     assert os.environ.get("BLACKHEART_ALLOW_REMOTE_INSTALLER") == "1"
+
+
+def test_a_pinned_engine_recipe_is_a_command_the_cli_accepts():
+    """``bootstrap`` takes ``--engine``, and the bundle is named ``forge``.
+
+    The recipe used to build ``engines bootstrap --only foundry``: ``--only`` is not
+    an option (argparse rejected it), and ``foundry`` is the tool registry's bundle
+    name while the manifest's entry is ``forge`` (``--engine foundry`` raised
+    ``KeyError: unknown engine(s): foundry``). So ``blackheart tools install foundry``
+    could never install anything. The argv is checked against the real parser, not
+    against a string, so the two cannot drift again.
+    """
+    from blackheart.cli import build_parser
+
+    for tool, engine in (("foundry", "forge"), ("slither", "slither")):
+        command, description = _ensure._command_for(tool)
+        assert command is not None, description
+        assert "--only" not in command, command
+        assert command[command.index("--engine") + 1] == engine, command
+
+        # The produced argv must be the one the real CLI parses.
+        args = build_parser().parse_args(command[3:])
+        assert args.cmd == "engines"
+        assert args.engine == engine

@@ -11,7 +11,7 @@ re-resolves, and reports what actually landed.
 The safety rules are the ones the rest of the toolchain obeys, and they are not
 negotiable:
 
-* a **pinned** recipe wins (``engines bootstrap --only <name>`` installs the
+* a **pinned** recipe wins (``engines bootstrap --engine <name>`` installs the
   manifest's exact version; a pip/npm entry uses the registry's pin);
 * only official package managers are run automatically (pip into an isolated
   venv, npm, cargo, go, apt) -- a raw ``curl | bash`` never is;
@@ -183,6 +183,12 @@ def _run(command: list[str], *, timeout: int = 1800) -> tuple[int, str]:
     return proc.returncode, " | ".join(tail[-3:])
 
 
+#: Tool-registry names that are bundles rather than one manifest entry.
+#: ``foundry`` provisions forge+cast+anvil (see ``provision.py``); ``bootstrap``
+#: knows the bundle only through its engine entry, ``forge``.
+_ENGINE_ALIASES = {"foundry": "forge"}
+
+
 def _engine_names() -> set[str]:
     try:
         from ..engines.toolchain import load_manifest
@@ -260,9 +266,14 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
     if tool in _engine_names() or tool in {"solc", "foundry"}:
         import sys
 
+        # ``bootstrap`` takes ``--engine`` and knows the engine/toolchain names
+        # (``forge``, ``solc``), not the bundle name ``foundry`` the tool
+        # registry uses. Passing ``--only`` made every pinned-engine install
+        # die in argparse, and ``--engine foundry`` raised KeyError.
+        engine = _ENGINE_ALIASES.get(tool.casefold(), tool)
         return ([sys.executable, "-m", "blackheart", "engines", "bootstrap",
-                 "--only", tool],
-                f"engines bootstrap --only {tool} (pinned)")
+                 "--engine", engine],
+                f"engines bootstrap --engine {engine} (pinned)")
     if lowered in PIP_PACKAGES:
         package = PIP_PACKAGES[lowered]
         pin = _pinned(lowered)
