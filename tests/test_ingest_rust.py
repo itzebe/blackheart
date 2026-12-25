@@ -446,3 +446,60 @@ def test_the_report_names_what_it_did_not_read_and_the_library_surface(tmp_path)
     text = render_rust_markdown(report, flags)
     assert "`ts/spl/lib.rs`" in text
     assert "library surface, not a clean target" in text
+
+
+def _anchor_crate(root: Path, lib: str) -> Path:
+    crate = root / "programs" / "amm" / "src"
+    crate.mkdir(parents=True)
+    (crate / "lib.rs").write_text(lib)
+    (root / "Cargo.toml").write_text('[workspace]\nmembers = ["programs/amm"]\n')
+    (root / "programs" / "amm" / "Cargo.toml").write_text(
+        '[package]\nname = "amm"\nversion = "0.1.0"\n')
+    return root
+
+
+_ANCHOR_BODY = '''
+#[program]
+pub mod amm {
+    use super::*;
+    pub fn open(ctx: Context<Open>) -> Result<()> { Ok(()) }
+}
+
+#[derive(Accounts)]
+pub struct Open<'info> {
+    /// CHECK:
+    pub vault: UncheckedAccount<'info>,
+}
+'''
+
+
+def test_the_production_program_id_wins_over_a_devnet_gated_one(tmp_path):
+    """Raydium's CLMM declares devnet first and mainnet under ``not(devnet)``.
+
+    Reading the first ``declare_id!`` named the devnet program, so the surface
+    reported an id the funds are not on. The production branch must win.
+    """
+    root = _anchor_crate(tmp_path, '''
+#[cfg(feature = "devnet")]
+declare_id!("DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH");
+#[cfg(not(feature = "devnet"))]
+declare_id!("CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK");
+''' + _ANCHOR_BODY)
+    ids = [m.program_id for m in ingest_rust(root).modules if m.program_id]
+    assert ids == ["CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK"], ids
+
+
+def test_a_single_ungated_program_id_is_read_as_before(tmp_path):
+    root = _anchor_crate(tmp_path, 'declare_id!("CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK");\n'
+                         + _ANCHOR_BODY)
+    ids = [m.program_id for m in ingest_rust(root).modules if m.program_id]
+    assert ids == ["CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK"], ids
+
+
+def test_a_devnet_only_crate_still_names_its_id(tmp_path):
+    """With no production branch the gated id is the only one there is; name it."""
+    root = _anchor_crate(tmp_path, '#[cfg(feature = "devnet")]\n'
+                         'declare_id!("DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH");\n'
+                         + _ANCHOR_BODY)
+    ids = [m.program_id for m in ingest_rust(root).modules if m.program_id]
+    assert ids == ["DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH"], ids

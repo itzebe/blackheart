@@ -599,10 +599,17 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
     # text at the macro's offset (offsets are preserved). A commented-out
     # `declare_id!` is blanked in `src` and so cannot name a program.
     declared = None
-    macro = _DECLARE_ID.search(src)
-    if macro:
+    for macro in _DECLARE_ID.finditer(src):
         key = _BASE58_KEY.match(raw, macro.end())
-        declared = key.group(1) if key else None
+        if key is None:
+            continue
+        if declared is None:
+            declared = key.group(1)
+        # The attribute is read from `raw`: `strip_rust_noise` blanks string
+        # literals, so `feature = "devnet"` would read as an empty string.
+        if _declares_production_id(raw[max(0, macro.start() - 160):macro.start()]):
+            declared = key.group(1)
+            break
     if not functions and not storage and not accounts:
         return None
     return RustModule(
@@ -659,6 +666,28 @@ def _workspace_members(root: Path) -> Optional[tuple[tuple[str, ...], bool]]:
 
 _DECLARE_ID = re.compile(r'declare_id!\s*\(')
 _BASE58_KEY = re.compile(r'\s*"([1-9A-HJ-NP-Za-km-z]{32,44})"')
+
+#: A feature whose name marks a non-production build. Raydium's CLMM declares the
+#: devnet id first under ``#[cfg(feature = "devnet")]`` and mainnet second under
+#: ``#[cfg(not(feature = "devnet"))]``; reading only the first ``declare_id!``
+#: named the wrong program, and scope and funds live on mainnet.
+_NON_PRODUCTION_FEATURE = re.compile(
+    r"(devnet|localnet|testnet|staging|local|test)", re.IGNORECASE)
+
+
+def _declares_production_id(prefix: str) -> bool:
+    """Whether the ``#[cfg(...)]`` immediately before a ``declare_id!`` is production.
+
+    ``#[cfg(not(feature = "devnet"))]`` is the production branch; a positive gate
+    on a devnet-like feature is not. No attribute at all is production.
+    """
+    match = re.search(r"#\[cfg\(([^\]]*)\]\s*$", prefix.rstrip())
+    if match is None:
+        return True
+    condition = match.group(1).replace(" ", "")
+    if "not(" in condition.casefold():
+        return True
+    return _NON_PRODUCTION_FEATURE.search(condition) is None
 
 
 def _crate_dir(root: Path, file: Path) -> Path:
