@@ -14125,6 +14125,32 @@ def cmd_web3(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_guard_trace(args: argparse.Namespace) -> int:
+    """Trace the authorization guard around a service's handlers.
+
+    The missing half of reachability triage: a handler that exists is not an
+    endpoint that is reachable. A ``GUARDED`` tree means an auth
+    middleware/allowlist/role wraps the service, so an "exposed endpoint" lead
+    is suppressed; ``UNGUARDED`` means no guard was found and the lead stands
+    (still not a finding); ``UNKNOWN`` means the tree could not be read. Exit 2
+    on ``UNKNOWN`` so a failed read is never a clean answer.
+    """
+    from .guard_trace import evaluate_exposure
+
+    result = evaluate_exposure(args.path)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(
+            f"guard_status: {result['guard_status']}  verdict: {result['verdict']}  "
+            f"({result['guard_count']} guard(s))"
+        )
+        print(result["reason"])
+        for g in result["guards"][:25]:
+            print(f"  {g['file']}:{g['line']}  {g['text'][:100]}")
+    return 2 if result["guard_status"] == "UNKNOWN" else 0
+
+
 def cmd_web_probe(args: argparse.Namespace) -> int:
     """Read-only web probes, plus the explicitly opted-in active probes.
 
@@ -19749,6 +19775,14 @@ def build_parser() -> argparse.ArgumentParser:
     w3.add_argument("--findings", default="", help="findings repository directory")
     w3.add_argument("--json", action="store_true")
     w3.set_defaults(func=cmd_web3)
+
+    gt = sub.add_parser(
+        "guard-trace",
+        help="trace the auth/guard around a service's handlers "
+             "(a GUARDED tree suppresses an 'exposed endpoint' lead)")
+    gt.add_argument("path", help="the service tree to trace")
+    gt.add_argument("--json", action="store_true")
+    gt.set_defaults(func=cmd_guard_trace)
 
     return p
 
