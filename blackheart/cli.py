@@ -14413,6 +14413,218 @@ def cmd_universal(args: argparse.Namespace) -> int:
             print(render_gaps(gaps))
         return 0 if gaps.status == "READY" else (2 if gaps.status == "BLOCKED" else 1)
 
+    if sub == "tools":
+        from .universal.toolsearch import (OverlayRegistry, ToolSearch,
+                                           install_candidate, search_tools)
+
+        store_root = args.store or str(Path.home() / ".blackheart" / "universal")
+        overlay = OverlayRegistry(store_root)
+        proposals_path = Path(store_root).expanduser() / "tools" / "proposals.json"
+        command = args.tools_command
+
+        if command == "search":
+            result = search_tools(args.capability, limit=args.limit,
+                                  search=ToolSearch()) if not args.no_verify else (
+                ToolSearch()).search(args.capability, limit=args.limit, verify=False)
+            proposals_path.parent.mkdir(parents=True, exist_ok=True)
+            proposals_path.write_text(json.dumps(result.to_dict(), indent=2,
+                                                 sort_keys=True), encoding="utf-8")
+            if args.json:
+                print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+            else:
+                print(result.render())
+                print()
+                print(f"proposals: {proposals_path}")
+                print("accept one with: blackheart universal tools accept --name NAME")
+            # A search that reached no provider is a gap, not "no tool".
+            return 0 if result.status == "OK" else (1 if result.status == "NO_MATCH" else 2)
+
+        if command in ("accept", "install"):
+            from .universal.toolsearch import Candidate
+
+            proposals: list[dict] = []
+            if proposals_path.is_file():
+                proposals = json.loads(proposals_path.read_text(encoding="utf-8")).get(
+                    "candidates", [])
+            candidate = None
+            for entry in proposals:
+                if entry.get("name", "").casefold() == args.name.casefold():
+                    candidate = Candidate.from_dict(entry)
+                    break
+            if candidate is None:
+                print(f"universal tools: no proposal named {args.name!r}; run "
+                      f"`universal tools search --capability ...` first",
+                      file=sys.stderr)
+                return 2
+            if command == "accept":
+                problems = ToolSearch().judge_accept(
+                    candidate, allow_unpinned=args.allow_unpinned)
+                if problems:
+                    print(f"universal tools accept {candidate.name}: REFUSED -- "
+                          + "; ".join(problems), file=sys.stderr)
+                    return 2
+                candidate.status = "ACCEPTED"
+                entry = overlay.put(candidate, status="ACCEPTED",
+                                    extra={"provenance": {
+                                        "source": candidate.source,
+                                        "provider": candidate.provider,
+                                        "fetched_at": candidate.fetched_at}})
+                if args.json:
+                    print(json.dumps(entry, indent=2, sort_keys=True))
+                else:
+                    print(candidate.render())
+                    print(f"accepted {candidate.name} into {overlay.path}")
+                return 0
+            entry = overlay.get(candidate.name)
+            if entry is None:
+                print(f"universal tools install {candidate.name}: it is not accepted; "
+                      f"run `universal tools accept --name {candidate.name}` first",
+                      file=sys.stderr)
+                return 2
+            accepted = Candidate.from_dict(entry)
+            record = install_candidate(accepted, allow_unpinned=args.allow_unpinned,
+                                       overlay=overlay)
+            if args.json:
+                print(json.dumps(record, indent=2, sort_keys=True))
+            else:
+                if record["installed"]:
+                    print(f"installed {record['tool']} {record.get('version', '')} "
+                          f"-> {record['binary']}")
+                    print(f"  command: {record['command']}")
+                else:
+                    print(f"universal tools install {record['tool']}: FAILED -- "
+                          f"{record['reason']}", file=sys.stderr)
+            return 0 if record["installed"] else 1
+
+        if command == "list":
+            entries = overlay.entries()
+            if args.json:
+                print(json.dumps(entries, indent=2, sort_keys=True))
+            else:
+                if not entries:
+                    print("no accepted tool in the overlay")
+                for entry in entries:
+                    print(f"{entry.get('name')} {entry.get('version', '')}  "
+                          f"[{entry.get('status')}/{entry.get('fit', 'UNKNOWN')}]  "
+                          f"{entry.get('installed_at') or entry.get('accepted_at', '')}")
+            return 0
+
+    if sub == "verify":
+        from .universal.transfer import verify_store
+
+        store_root = args.store or str(Path.home() / ".blackheart" / "universal")
+        report = verify_store(store_root, base_root=args.base or None)
+        if args.json:
+            print(json.dumps(report, indent=2, sort_keys=True))
+        else:
+            print(f"store {report['root']}: "
+                  + ("VERIFIED" if report["ok"] else "FAILED"))
+            for engagement in report["engagements"]:
+                print(f"  engagement {engagement['engagement']}: v{engagement['version']} "
+                      f"digest {str(engagement['digest'])[:12]}... "
+                      f"({engagement['logged_versions']} logged version(s))")
+            for problem in report["problems"]:
+                print(f"  problem: {problem}")
+        return 0 if report["ok"] else 2
+
+    if sub in ("export-store", "import-store"):
+        from .universal.transfer import export_store, import_store
+
+        store_root = args.store or str(Path.home() / ".blackheart" / "universal")
+        if sub == "export-store":
+            record = export_store(store_root, args.out)
+            if args.json:
+                print(json.dumps(record, indent=2, sort_keys=True))
+            else:
+                print(f"exported {record['files']} file(s) -> {record['archive']}")
+                print(f"  sha256: {record['sha256']}")
+                print(f"  verified store: {record['manifest']['verified']}")
+            return 0
+        record = import_store(args.archive, store_root,
+                              expected_sha256=args.sha256,
+                              overwrite=args.overwrite)
+        if args.json:
+            print(json.dumps(record, indent=2, sort_keys=True))
+        else:
+            state = "IMPORTED" if record["imported"] else "REFUSED"
+            print(f"{state}: {record.get('reason', '')}")
+            for tool in record.get("tools", []):
+                mark = "ok" if tool["resolved"] else "MISSING"
+                print(f"  tool {tool['tool']}: {mark}")
+        return 0 if record["imported"] else 2
+
+    if sub == "runtimes":
+        from .universal.runtimes import install_runtime, replay_support, runtime_status
+
+        if args.runtimes_command == "status":
+            statuses = runtime_status(args.chain)
+            if args.json:
+                print(json.dumps([s.to_dict() for s in statuses], indent=2,
+                                 sort_keys=True))
+            else:
+                for status in statuses:
+                    print(status.render())
+                print()
+                print("replay: " + ", ".join(f"{k}={v}" for k, v in
+                                              replay_support().items()))
+            return 0 if all(s.ready for s in statuses) else 1
+        record = install_runtime(args.chain, install=not args.no_install)
+        if args.json:
+            print(json.dumps(record, indent=2, sort_keys=True))
+        else:
+            state = "installed" if record.get("installed") else "not installed"
+            print(f"{args.chain} {record.get('tool', '')}: {state}")
+            if record.get("command"):
+                print(f"  command: {record['command']}")
+            if record.get("reason"):
+                print(f"  reason: {record['reason']}")
+        return 0 if record.get("installed") else 2
+
+    if sub == "propose":
+        from .universal.propose import propose_descriptor, read_docs, render_draft
+
+        try:
+            text, ref = read_docs(args.docs)
+            descriptor = propose_descriptor(text, name=args.name,
+                                            ecosystem=args.ecosystem, docs_ref=ref)
+        except ValueError as exc:
+            print(f"universal propose: {exc}", file=sys.stderr)
+            return 2
+        payload: dict = {"descriptor": descriptor}
+        if args.out:
+            out = Path(args.out)
+            out.mkdir(parents=True, exist_ok=True)
+            path = out / f"{descriptor['name']}.json"
+            path.write_text(json.dumps(descriptor, indent=2, sort_keys=True),
+                            encoding="utf-8")
+            payload["path"] = str(path)
+        if args.probe:
+            from .universal.adapters import AdapterFactory
+
+            build = AdapterFactory().build(descriptor, write_tests=False,
+                                          allow_probe_only=True)
+            payload["probe_result"] = {"status": build.status,
+                                       "validated": build.validated,
+                                       "registered": build.registered,
+                                       "probe": build.probe,
+                                       "failed_check": build.failed_check}
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(render_draft(descriptor))
+            if payload.get("path"):
+                print(f"  draft: {payload['path']}")
+            probe = payload.get("probe_result")
+            if probe:
+                print(f"  probe: {probe['status']} (validated={probe['validated']}, "
+                      f"registered={probe['registered']})")
+                if probe.get("failed_check"):
+                    print(f"  failed: {probe['failed_check']}")
+        if payload.get("probe_result"):
+            return 0 if payload["probe_result"]["status"] in (
+                "PROBE_ONLY", "VALIDATED", "REUSED") else 1
+        return 0
+
     if sub == "adapters":
         factory = AdapterFactory(store_root=args.store or None)
         descriptors = load_descriptors(args.dir)
@@ -14445,6 +14657,7 @@ def cmd_universal(args: argparse.Namespace) -> int:
                                  store_root=args.store or None)
         result = runner.run(
             args.bundle, source=args.source, install_tools=args.install_tools,
+            search_tools=args.search_tools,
             allow_repo_installer=args.allow_repo_installer,
             adapter_dirs=tuple(args.adapter_dir or ()),
             time_budget=args.time_budget, max_depth=args.depth,
@@ -15162,6 +15375,50 @@ def build_parser() -> argparse.ArgumentParser:
     ua.add_argument("--json", action="store_true")
     ua.set_defaults(func=cmd_universal)
 
+    # -- tool discovery (the registry's own gap, filled by searching) --- #
+    ut = usub.add_parser(
+        "tools",
+        help="search the web for a tool the registry does not know, accept it, install it")
+    utsub = ut.add_subparsers(dest="tools_command", required=True)
+    uts = utsub.add_parser("search", help="search for a capability's tool (no install)")
+    uts.add_argument("--capability", required=True,
+                     help="ton-runtime, solana-runtime, ... or free words")
+    uts.add_argument("--limit", type=int, default=5)
+    uts.add_argument("--store", default="", help="proposal/overlay store root")
+    uts.add_argument("--no-verify", action="store_true",
+                     help="do not look up package metadata (recipes stay manual)")
+    uts.add_argument("--json", action="store_true")
+    uts.set_defaults(func=cmd_universal)
+    uta = utsub.add_parser("accept", help="accept a searched candidate into the overlay")
+    uta.add_argument("--name", required=True)
+    uta.add_argument("--store", default="")
+    uta.add_argument("--allow-unpinned", action="store_true",
+                     help="accept a recipe that cannot pin a version (apt)")
+    uta.add_argument("--json", action="store_true")
+    uta.set_defaults(func=cmd_universal)
+    uti = utsub.add_parser("install", help="install an accepted tool and re-resolve it")
+    uti.add_argument("--name", required=True)
+    uti.add_argument("--store", default="")
+    uti.add_argument("--allow-unpinned", action="store_true")
+    uti.add_argument("--json", action="store_true")
+    uti.set_defaults(func=cmd_universal)
+    utl = utsub.add_parser("list", help="accepted/installed tools in the overlay")
+    utl.add_argument("--store", default="")
+    utl.add_argument("--json", action="store_true")
+    utl.set_defaults(func=cmd_universal)
+
+    uap = usub.add_parser(
+        "propose", help="derive an adapter descriptor draft from documentation")
+    uap.add_argument("--docs", required=True,
+                     help="a markdown/text file, file:PATH or https URL")
+    uap.add_argument("--name", required=True, help="descriptor name")
+    uap.add_argument("--ecosystem", default="unknown")
+    uap.add_argument("--out", help="directory to write the draft descriptor JSON")
+    uap.add_argument("--probe", action="store_true",
+                     help="run the derived probe for real (PROBE_ONLY at best)")
+    uap.add_argument("--json", action="store_true")
+    uap.set_defaults(func=cmd_universal)
+
     ur = usub.add_parser("run", help="run a whole engagement, resumably")
     ur.add_argument("--bundle", required=True, help="JSON bundle of programme details")
     ur.add_argument("--source", default="", help="a local source tree instead of cloning")
@@ -15171,6 +15428,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the guarded twin's source, for the discriminating control")
     ur.add_argument("--install-tools", action="store_true",
                     help="install missing tools through the pinned recipes")
+    ur.add_argument("--search-tools", action="store_true",
+                    help="search the web for a tool no registry recipe covers "
+                         "(proposals only; nothing is installed)")
     ur.add_argument("--allow-repo-installer", action="store_true",
                     help="consent to the repository's install.sh (runs remote installers)")
     ur.add_argument("--adapter-dir", action="append", default=[],
@@ -15189,6 +15449,39 @@ def build_parser() -> argparse.ArgumentParser:
                                            / "engagements"))
     ust.add_argument("--json", action="store_true")
     ust.set_defaults(func=cmd_universal)
+
+    uv = usub.add_parser("verify", help="verify the engagement and capability chains")
+    uv.add_argument("--store", default="", help="capability store root")
+    uv.add_argument("--base", default="", help="engagements root (default: <store>/engagements)")
+    uv.add_argument("--json", action="store_true")
+    uv.set_defaults(func=cmd_universal)
+
+    ux = usub.add_parser("export-store", help="export the store with a SHA-256 manifest")
+    ux.add_argument("--store", default="", help="store root to export")
+    ux.add_argument("--out", required=True, help="archive path to write")
+    ux.add_argument("--json", action="store_true")
+    ux.set_defaults(func=cmd_universal)
+
+    uim = usub.add_parser("import-store", help="verify and restore an exported store")
+    uim.add_argument("--archive", required=True)
+    uim.add_argument("--store", default="", help="store root to restore into")
+    uim.add_argument("--sha256", default="", help="an independently supplied pin")
+    uim.add_argument("--overwrite", action="store_true")
+    uim.add_argument("--json", action="store_true")
+    uim.set_defaults(func=cmd_universal)
+
+    ura = usub.add_parser("runtimes", help="which chain runtimes this host can execute")
+    urasub = ura.add_subparsers(dest="runtimes_command", required=True)
+    urss = urasub.add_parser("status", help="probe every runtime")
+    urss.add_argument("--chain", default="")
+    urss.add_argument("--json", action="store_true")
+    urss.set_defaults(func=cmd_universal)
+    ursi = urasub.add_parser("install", help="install a chain runtime (pinned recipe)")
+    ursi.add_argument("--chain", required=True)
+    ursi.add_argument("--no-install", action="store_true",
+                      help="report the command without running it")
+    ursi.add_argument("--json", action="store_true")
+    ursi.set_defaults(func=cmd_universal)
 
     w = sub.add_parser(
         "watch",

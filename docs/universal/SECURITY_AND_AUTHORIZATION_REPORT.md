@@ -56,7 +56,27 @@ and `test_a_policy_exclusion_wins_over_an_in_scope_line` pin the policy reading.
   read-only work that is the intended model; for a future write-capable step it
   would need a per-engagement scope.
 
+## Record integrity and per-function scope — implemented (2026-12-26)
+
+* **The engagement record is content-addressed and now actually verifies.**
+  `EngagementRecord.verify()` had hashed the record *body* while `seal()` hashed
+  its *content* (which excludes the observation timestamps), so no sealed record
+  could ever verify and `evolve()` refused every change. It now hashes the
+  content, and the digest is computed over a **canonical** serialisation (sorted
+  keys, compact separators) because the store writes with `sort_keys=True`:
+  without that, a written record failed its own verification on re-read.
+  `tests/test_universal_persist.py` pins both the round trip and the sorted round
+  trip, and `universal verify` reports `VERIFIED`/`FAILED` per record.
+* **A per-function exclusion is honoured.** An exclusion that names
+  `Contract.function` (or `Module::function`) refuses only a witness that calls
+  that function; a contract-level exclusion refuses every witness there. The
+  rule is `UniversalRunner._excluded_asset`, and a witness that would land on an
+  excluded function is reported as a lead with the blocker, never a finding.
+* **A vacuous verification is refused.** `universal verify` on an empty store is
+  `FAILED — no chain to verify`, not `VERIFIED`.
+
 ## Not implemented
 
 - **A signed engagement record.** The record is content-addressed and timestamped,
-  but not signed; `blackheart artifact sign` (ML-DSA) exists and could sign it.
+  but not signed; `blackheart artifact sign` (ML-DSA) exists and is not applied
+  here. An imported store is therefore integrity-checked, not authenticated.

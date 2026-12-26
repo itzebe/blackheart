@@ -33,6 +33,15 @@ python3 -m blackheart universal run      --bundle PROGRAMME.json --source PATH \
         [--control-source PATH] [--contract NAME] [--protocol] \
         [--depth N] [--time-budget S] [--install-tools] [--resume]
 python3 -m blackheart universal status   --engagement ID
+python3 -m blackheart universal verify   [--store DIR] [--base DIR]       # re-walk the chains
+python3 -m blackheart universal export-store --out STORE.tar.gz          # portable capability store
+python3 -m blackheart universal import-store --archive STORE.tar.gz --store DIR
+python3 -m blackheart universal runtimes status [--chain NAME]           # what can execute here
+python3 -m blackheart universal runtimes install --chain NAME            # pinned recipe, verified
+python3 -m blackheart universal tools search --capability NAME           # web discovery (proposals)
+python3 -m blackheart universal tools accept --capability NAME --name T  # the operator decides
+python3 -m blackheart universal tools install --capability NAME          # isolated + verified
+python3 -m blackheart universal adapters propose --docs FILE_OR_URL --name N [--probe]
 ```
 
 `run` is the one command the mission asks for: ingest → materialize → discover →
@@ -50,7 +59,11 @@ recorded research artefact when the inputs are unchanged.
 | `discovery.py` | `TechnologyReport` from a tree |
 | `gaps.py` | requirement → `PRESENT`/`INSTALLABLE`/`MANUAL`/… |
 | `toolchain.py` | plan, install, re-resolve, roll back, manifest |
-| `adapters.py` | descriptor → validated `ExecutionAdapter` |
+| `adapters.py` | descriptor → validated `ExecutionAdapter` (`PROBE_ONLY` never registers) |
+| `propose.py` | a draft descriptor read from an environment's documentation |
+| `toolsearch.py` | keyless GitHub/PyPI/crates/npm discovery, pinned recipes, proposals |
+| `runtimes.py` | per-chain runtime specs: `READY` / `UNUSABLE` / `ABSENT`, replay support |
+| `transfer.py` | store verify, export with a manifest, import with re-resolution |
 | `harnesses/` | the local reference environment |
 | `semantics.py` | the chain-neutral `SemanticGraph` |
 | `control.py` | differential replay on the real runtime |

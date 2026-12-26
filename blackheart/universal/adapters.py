@@ -139,11 +139,20 @@ def _argv(value: Any, field_name: str) -> tuple[str, ...]:
 
 
 def descriptor_from_dict(data: dict) -> AdapterDescriptor:
-    required = ("name", "ecosystem", "target_type", "operations",
-                "evidence_tier", "probe", "execute")
+    draft = data.get("status") == "DRAFT"
+    required = ("name", "ecosystem", "target_type", "evidence_tier", "probe")
+    if not draft:
+        required = (*required, "operations")
     missing = [k for k in required if not data.get(k)]
     if missing:
         raise ValueError(f"adapter descriptor missing {', '.join(missing)}")
+    # A DRAFT derived from documentation carries a real probe and no execute
+    # mapping -- the page does not state an argparse contract, and inventing one
+    # is what the factory exists to prevent. Any other descriptor without an
+    # execute mapping is refused, because it would be an adapter that can never
+    # observe anything.
+    if not data.get("execute") and not draft:
+        raise ValueError("adapter descriptor missing execute")
     name = str(data["name"])
     if not _SAFE_NAME.match(name):
         raise ValueError(f"adapter name '{name}' must match {_SAFE_NAME.pattern}")
@@ -298,7 +307,7 @@ def _try_json(text: str) -> Optional[Any]:
 @dataclass
 class AdapterBuildResult:
     descriptor: AdapterDescriptor
-    status: str = "REJECTED"       # VALIDATED | REJECTED | UNVALIDATED
+    status: str = "REJECTED"       # VALIDATED | REUSED | PROBE_ONLY | REJECTED | UNVALIDATED
     adapter: Optional[GeneratedAdapter] = None
     probe: dict = field(default_factory=dict)
     checks: list[dict] = field(default_factory=list)
@@ -391,7 +400,8 @@ class AdapterFactory:
               registry: Optional[EnvironmentRegistry] = None,
               write_tests: bool = True,
               run_tests: bool = False,
-              reuse: bool = True) -> AdapterBuildResult:
+              reuse: bool = True,
+              allow_probe_only: bool = False) -> AdapterBuildResult:
         if isinstance(descriptor, dict):
             descriptor = descriptor_from_dict(descriptor)
         result = AdapterBuildResult(descriptor=descriptor)
@@ -442,10 +452,12 @@ class AdapterFactory:
                 return result
 
         if not descriptor.reference:
-            # A descriptor with no behavioural check is not validated. It is
-            # registered only if the caller explicitly accepts an unvalidated
-            # backend, and it says so.
-            result.status = "UNVALIDATED"
+            # A descriptor with no behavioural check is not validated. A draft
+            # derived from documentation reaches PROBE_ONLY -- "the runtime
+            # exists and answers" -- which is a weaker claim than VALIDATED and
+            # is never registered, so a generated adapter cannot become trusted
+            # by existing.
+            result.status = "PROBE_ONLY" if allow_probe_only else "UNVALIDATED"
             return result
 
         result.status = "VALIDATED"

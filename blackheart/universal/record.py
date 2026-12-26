@@ -30,6 +30,7 @@ behaviour:
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 
@@ -123,8 +124,18 @@ class ScopeItem:
         }
 
 
+def _canonical(body: dict) -> str:
+    """A byte-stable serialisation: sorted keys, no incidental whitespace.
+
+    The digest must survive a JSON round trip, and the store writes records with
+    ``sort_keys=True``. Hashing an order-dependent serialisation made every
+    persisted record fail its own verification the moment it was re-read.
+    """
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), default=str)
+
+
 def _digest(body: dict) -> str:
-    return hashlib.sha256(_json_dumps(body).encode("utf-8")).hexdigest()
+    return hashlib.sha256(_canonical(body).encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -217,8 +228,15 @@ class EngagementRecord:
         return replace(self, digest=_digest(self.content()))
 
     def verify(self) -> bool:
-        """True when the stored digest matches the body it claims to cover."""
-        return bool(self.digest) and self.digest == _digest(self.body())
+        """True when the stored digest matches the content it claims to cover.
+
+        ``seal`` hashes :meth:`content` -- the body without the observation
+        times -- so verification must hash the same thing. Hashing the body here
+        made ``verify()`` **false for every sealed record**, which in turn made
+        ``evolve()`` refuse every change: the digest is content-addressed on
+        purpose, and the check has to agree with it.
+        """
+        return bool(self.digest) and self.digest == _digest(self.content())
 
     # ------------------------------------------------------------------ #
     # Versioning

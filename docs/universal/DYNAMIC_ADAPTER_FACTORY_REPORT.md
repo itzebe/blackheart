@@ -74,15 +74,45 @@ is tested without mocks.
   documented operator step (`blackheart/universal/ecosystems/*.json` and
   `tests/fixtures/universal_adapters/ledger.json` are the templates).
 
+## Documentation-derived drafts — fixed, implemented (2026-12-26)
+
+`blackheart/universal/propose.py`, driven by `universal adapters propose`.
+
+The fixed part is the *observation*: the engine reads an environment's
+documentation (`--docs FILE_OR_HRRP`, or `--url` through the network seam), keeps
+only fenced code blocks (a fenced block is what a page shows as a command), drops
+pipes, redirects and sudo, groups the lines by program name, and picks the
+dominant program. Its `--version`/`version` line becomes the probe; failing that,
+`--help`. A page with no command raises `no runnable command in <doc>`, so a
+prose page cannot produce a "tool" called `This`.
+
+The result is a **DRAFT** descriptor with an explicit, named shape:
+
+* `operations: []` and `execute: {}` — no operation is claimed to be executable;
+* `unimplemented: ["inspect", "execute", "reproduce"]` and a `limitations` entry
+  that says so in words;
+* `status: "DRAFT"`, `evidence_tier: "static-only"`.
+
+A draft is validated as far as its own claims allow: `AdapterFactory.build(...,
+allow_probe_only=True)` runs the probe for real and returns
+
+* `REJECTED` (with `failed_check == "probe"`) when the runtime does not answer —
+  the TON CLI's first-run prompt is exactly this;
+* `PROBE_ONLY` when it answers: "the runtime exists on this host", deliberately
+  weaker than `VALIDATED`, and **never registered**;
+* `UNVALIDATED` when probe-only is not allowed.
+
+Registration still requires the reference-behaviour checks, so a draft cannot
+become a trusted capability by existing.
+
 ## Not implemented
 
-- **Automatic descriptor synthesis from official documentation.** The mission
-  asks the engine to research a new environment's documentation and generate the
-  adapter. The repository's honest position (see `AGENTS.md`, "language-aware
-  tool selection is mandatory") is that a tool is added to the registry *with*
-  its official documentation and a verification date, never guessed. The factory
-  therefore *validates* an adapter against reference behaviour and refuses to
-  register one that does not pass; it does not invent the argv from prose.
+- **An `execute` argv contract generated from prose.** A documentation page
+  states commands, not a schema for driving a target and reading its result.
+  Inventing one is the failure this factory exists to prevent; the draft names
+  the missing operations (`unimplemented`) instead, and the probe-only status is
+  the honest ceiling until a human (or a reference implementation) supplies the
+  contract.
 - **A second real-chain adapter** beyond EVM (forge/anvil, via the existing
   pipeline) and Move (`aptos move test`, via `repro/move.py`). Those two are
   first-class engines already; the factory is exercised with the local harness.

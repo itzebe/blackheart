@@ -73,7 +73,11 @@ def render_package(spec: LanguageReproSpec, source_text: str) -> tuple[str, str]
     calls = []
     for step in spec.steps:
         args = ", ".join(str(a) for a in step.get("args", ()))
-        calls.append(f"        {mod}::{step.get('action', '')}(&mut token, {args});")
+        # A model's step names the operation as ``Module::function`` (or
+        # ``Module.function``); the generated test already qualifies the call with
+        # the module, so only the function name belongs in it.
+        action = str(step.get("action", "")).replace("::", ".").rsplit(".", 1)[-1]
+        calls.append(f"        {mod}::{action}(&mut token, {args});")
     test = _TEST.format(addr=addr, mod=mod, calls="\n".join(calls))
     return _TOML.format(addr=addr, value=value), test
 

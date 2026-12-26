@@ -196,7 +196,9 @@ def render_decision(decision: EngagementDecision) -> str:
 
 def ingest_bundle(bundle: IngestBundle | dict, *,
                   read: Optional[Callable[..., str]] = None,
-                  engagement_id: str = "") -> tuple[EngagementRecord, EngagementDecision]:
+                  engagement_id: str = "",
+                  previous: Optional[EngagementRecord] = None
+                  ) -> tuple[EngagementRecord, EngagementDecision]:
     """Turn a bundle into a sealed record and a fail-closed decision."""
     if isinstance(bundle, dict):
         bundle = IngestBundle.from_dict(bundle)
@@ -368,14 +370,22 @@ def ingest_bundle(bundle: IngestBundle | dict, *,
     }
 
     eid = engagement_id or bundle.engagement_id or _slug(bundle.program)
-    record = EngagementRecord(
+    fields = dict(
         engagement_id=eid, program=bundle.program, platform=bundle.platform,
         sources=tuple(sources), scope=scope,
         exclusions=exclusions,
         restrictions=tuple(restrictions), rewards=rewards, submission=submission,
         authorization=authorization, facts=facts,
         uncertainties=tuple(dict.fromkeys(uncertainties)),
-    ).seal()
+    )
+    record = EngagementRecord(**fields).seal()
+    if previous is not None and previous.engagement_id == eid:
+        # A re-ingest of the same programme is a *new version* of the same
+        # immutable record, chained to the one it supersedes, with the fields that
+        # moved named. An unchanged policy stays at the same digest, so "nothing
+        # changed" is an answer rather than a new id.
+        if previous.verify() and record.digest != previous.digest:
+            record = previous.evolve(**fields)
 
     decision = _decide(record)
     return record, decision

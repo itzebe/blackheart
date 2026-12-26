@@ -24,7 +24,8 @@ from typing import Optional
 from ..toolchain.provision import PROVISION_SPECS, plan_provision
 from .discovery import TechnologyReport
 
-__all__ = ["CapabilityGap", "GapReport", "analyse_gaps", "render_gaps"]
+__all__ = ["CapabilityGap", "GapReport", "analyse_gaps", "needs_search",
+           "render_gaps"]
 
 _SAFE_KINDS = frozenset({"pip", "cargo", "go", "npm", "engines", "solc"})
 _MANUAL_KINDS = frozenset({"manual", "library", "install.sh", "apt"})
@@ -41,6 +42,8 @@ class CapabilityGap:
     docs: str = ""
     note: str = ""
     required: bool = True
+    #: Proposals from a web search for this capability (never an install).
+    proposals: list = field(default_factory=list)
 
     @property
     def blocking(self) -> bool:
@@ -56,6 +59,7 @@ class CapabilityGap:
     def to_dict(self) -> dict:
         return {"capability": self.capability, "required_for": self.required_for,
                 "status": self.status, "tool": self.tool, "kind": self.kind,
+                "proposals": list(self.proposals),
                 "command": self.command, "docs": self.docs, "note": self.note,
                 "required": self.required, "blocking": self.blocking}
 
@@ -80,6 +84,16 @@ class GapReport:
         return [g for g in self.gaps if g.status in ("MANUAL", "UNREGISTERED")]
 
     @property
+    def searchable(self) -> list[CapabilityGap]:
+        """Manual gaps a search filled with at least one installable proposal."""
+        return [g for g in self.manual
+                if any(p.get("installable") for p in g.proposals if isinstance(p, dict))]
+
+    @property
+    def searched(self) -> bool:
+        return any(g.proposals for g in self.gaps)
+
+    @property
     def blocking(self) -> list[CapabilityGap]:
         return [g for g in self.gaps if g.blocking]
 
@@ -100,12 +114,42 @@ class GapReport:
             "installable": [g.to_dict() for g in self.installable],
             "manual": [g.to_dict() for g in self.manual],
             "blocking": [g.capability for g in self.blocking],
+            "searchable": [g.capability for g in self.searchable],
             "compile": list(self.compile), "notes": list(self.notes),
         }
 
 
+def needs_search(gap: "CapabilityGap") -> bool:
+    """Whether a gap is one the web could fill.
+
+    A *required* capability the registry cannot supply is the case: MANUAL and
+    UNREGISTERED mean "a recipe is missing", which is exactly what a search can
+    propose. A present or installed tool is not searched, and neither is an
+    optional one -- installing an optional analyser is an operator's choice, not
+    a gap in the engagement.
+    """
+    return gap.required and gap.status in ("MANUAL", "UNREGISTERED")
+
+
+def _search_for_gap(gap: "CapabilityGap", search, *, limit: int) -> list[dict]:
+    """Ask the web for the tool a gap names, and keep the proposals as evidence.
+
+    Never installs: a search is how the layer fills the registry's own blind spot,
+    and the operator's acceptance is what changes the host.
+    """
+    if search is None:
+        return []
+    capability = (gap.tool or gap.capability).replace(" for ", " ")
+    try:
+        result = search.search(capability, limit=limit)
+    except Exception as exc:  # noqa: BLE001 -- a failed search is a gap
+        return [{"error": f"{type(exc).__name__}: {exc}"}]
+    return [c.to_dict() for c in result.candidates]
+
+
 def analyse_gaps(report: TechnologyReport, *,
-                 resolver: Optional[callable] = None) -> GapReport:
+                 resolver: Optional[callable] = None,
+                 search=None, search_limit: int = 3) -> GapReport:
     """Compute the gap report for a discovered technology report."""
     gaps: list[CapabilityGap] = []
     seen: set[str] = set()
@@ -182,6 +226,15 @@ def analyse_gaps(report: TechnologyReport, *,
     if report.ecosystem == "unknown":
         notes.append("the ecosystem is unknown; only the generic scanner and the "
                      "language readers can act until a descriptor exists")
+    # 3. For every capability still missing, search the web for a tool the
+    #    registry does not know. This is the registry's own blind spot made
+    #    visible: an installable proposal is named, and nothing is installed.
+    if search is not None:
+        for gap in gaps:
+            if not needs_search(gap):
+                continue
+            gap.proposals = _search_for_gap(gap, search, limit=search_limit)
+
     return GapReport(source=report.root, gaps=gaps, compile=list(plan.compile),
                      notes=notes)
 

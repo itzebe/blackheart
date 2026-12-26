@@ -260,6 +260,7 @@ class UniversalRunner:
 
     def run(self, bundle: IngestBundle | dict | str | os.PathLike[str], *,
             source: str = "", install_tools: bool = False,
+            search_tools: bool = False, search_tool_limit: int = 3,
             allow_repo_installer: bool = False,
             adapter_dirs: tuple[str, ...] = (),
             time_budget: float = 300.0, max_depth: int = 4,
@@ -274,7 +275,20 @@ class UniversalRunner:
         if isinstance(bundle, dict):
             bundle = IngestBundle.from_dict(bundle)
 
-        record, decision = ingest_bundle(bundle, read=read)
+        from .ingest import _slug
+
+        previous = None
+        pending_id = getattr(bundle, "engagement_id", "") or _slug(bundle.program)
+        existing = self.engagement_dir(pending_id) / "engagement.json"
+        if existing.is_file():
+            from .record import EngagementRecord
+
+            try:
+                previous = EngagementRecord.from_dict(
+                    json.loads(existing.read_text(encoding="utf-8")))
+            except (OSError, json.JSONDecodeError, KeyError):
+                previous = None
+        record, decision = ingest_bundle(bundle, read=read, previous=previous)
         eid = record.engagement_id
         root = self.engagement_dir(eid)
         root.mkdir(parents=True, exist_ok=True)
@@ -340,11 +354,26 @@ class UniversalRunner:
         result.artifacts["technology"] = str(root / "technology.json")
 
         # -- gaps ---------------------------------------------------- #
-        gaps = analyse_gaps(tech)
+        # `--search-tools` makes the layer fill the registry's blind spot: a
+        # capability no recipe covers is searched for on the web, and the
+        # proposals are recorded with their provenance. Nothing is installed --
+        # the operator accepts one and the next run sees it as PRESENT.
+        searcher = None
+        if search_tools:
+            from .toolsearch import ToolSearch
+
+            searcher = ToolSearch()
+        gaps = analyse_gaps(tech, search=searcher,
+                            search_limit=search_tool_limit)
         result.gaps = gaps
         fp = _fingerprint(gaps.to_dict())
         self._write(root, "gaps.json", gaps.to_dict())
-        phase("gaps", "COMPLETED", gaps.status, str(root / "gaps.json"), fp)
+        detail = gaps.status
+        if gaps.searchable:
+            names = ", ".join(g.tool or g.capability for g in gaps.searchable)
+            detail += (f"; searched: installable proposal for {names} "
+                       f"(accept with `blackheart universal tools accept --name ...`)")
+        phase("gaps", "COMPLETED", detail, str(root / "gaps.json"), fp)
         result.artifacts["gaps"] = str(root / "gaps.json")
 
         # -- provision ----------------------------------------------- #
@@ -437,7 +466,7 @@ class UniversalRunner:
         result.artifacts["verification"] = str(vpath)
 
         result.findings = list(research.get("findings", []))
-        excluded = self._excluded_contract(research, record)
+        excluded, why = self._excluded_asset(research, record)
         if excluded:
             demoted = self._demote_findings(root, excluded)
             if demoted:
@@ -445,9 +474,8 @@ class UniversalRunner:
                     f"{len(demoted)} engagement finding(s) demoted to "
                     f"STRONGLY_SUPPORTED: {excluded} is out of scope")
             result.blockers.append(
-                f"BLOCKED -- TARGET OUT OF SCOPE: {excluded} is excluded by the "
-                f"programme's own policy, so its witness is a lead and must not "
-                f"be reported as a finding")
+                f"BLOCKED -- TARGET OUT OF SCOPE: {why}, so its witness is a lead "
+                f"and must not be reported as a finding")
         if (str(verification.get("disposition", "")).upper() == "INDEPENDENTLY_VERIFIED"
                 and not (record.authorized_assets)):
             result.blockers.append(
@@ -747,20 +775,60 @@ class UniversalRunner:
             return False
 
     @staticmethod
-    def _excluded_contract(research: dict, record: EngagementRecord) -> str:
-        """The contract the witness is about, when the policy excludes it.
+    @staticmethod
+    def _witness_actions(research: dict) -> set[str]:
+        """The ``Contract.function`` steps the witness actually runs."""
+        pipeline = research.get("pipeline") or {}
+        certificate = pipeline.get("certificate") or {}
+        actions = set()
+        for step in certificate.get("minimal_sequence") or ():
+            action = str(step.get("action") or "")
+            if action:
+                actions.add(action.split(":", 1)[-1] if action.startswith(
+                    ("ingest", "protocol")) else action)
+        for finding in research.get("findings") or ():
+            if isinstance(finding, dict):
+                for step in finding.get("steps") or ():
+                    action = str(step.get("action") or "")
+                    if action:
+                        actions.add(action)
+        return {a.casefold() for a in actions}
+
+    def _excluded_asset(self, research: dict, record: EngagementRecord) -> tuple[str, str]:
+        """The asset the policy excludes, and why -- contract or function.
 
         The pipeline's scope flag is per-engagement; the universal layer is the
         one place that knows an *asset-level* exclusion, so it is the one that
-        must refuse a finding on an excluded contract.
+        must refuse a finding on an excluded contract -- and, when the policy
+        names one function (``Vault.claim``), only when the witness calls it. An
+        exclusion that named a function never removed the contract, and reading it
+        as a whole-contract exclusion would hide every other witness there.
         """
         violated = str(research.get("violated") or "")
         contract = violated.split(":", 1)[0].strip()
         if not contract:
-            return ""
-        excluded = {a.casefold() for a in record.exclusions}
-        excluded |= {i.asset.casefold() for i in record.scope if not i.in_scope}
-        return contract if contract.casefold() in excluded else ""
+            return "", ""
+        excluded = {a.casefold(): a for a in record.exclusions}
+        for item in record.scope:
+            if not item.in_scope:
+                excluded.setdefault(item.asset.casefold(), item.asset)
+        if contract.casefold() in excluded:
+            return excluded[contract.casefold()], (
+                f"{excluded[contract.casefold()]} is excluded by the programme's "
+                f"own policy")
+
+        actions = self._witness_actions(research)
+        for key, original in excluded.items():
+            for separator in (".", "::"):
+                if separator not in key:
+                    continue
+                head, _, tail = key.partition(separator)
+                if head != contract.casefold():
+                    continue
+                if f"{head}{separator}{tail}" in actions:
+                    return original, (
+                        f"the policy excludes {original} and the witness calls it")
+        return "", ""
 
     def _final_status(self, result: UniversalResult) -> str:
         research = result.research
@@ -773,7 +841,7 @@ class UniversalRunner:
         # verified by a distinct engine, and the asset inside the programme's
         # authorized scope. A verified witness on an asset nobody authorized is
         # a lead, and the blocker says so.
-        if self._excluded_contract(research, result.record) if result.record else "":
+        if result.record and self._excluded_asset(research, result.record)[0]:
             return "LEAD"
         if research.get("confirmed") or (independent and authorized):
             return "FINDING"
