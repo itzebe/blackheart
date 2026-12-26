@@ -2483,6 +2483,153 @@ def cmd_engines(args: argparse.Namespace) -> int:
             print(f"  reports: {written}")
         return 0
 
+    if sub == "health":
+        from .engines import health as eng_health
+
+        names = [args.engine] if getattr(args, "engine", "") else list_engines()
+        adapters = [get_adapter(n, args.workdir) for n in names]
+        if getattr(args, "history", 0) or getattr(args, "regressions", False):
+            samples = eng_health.history(path=args.store,
+                                         limit=getattr(args, "history", 0) or 0)
+            if not samples:
+                print(f"no health samples recorded in {eng_health.store_path(args.store)}",
+                      file=sys.stderr)
+                return 2
+            payload = {"store": str(eng_health.store_path(args.store)),
+                       "samples": [s.to_dict() for s in samples],
+                       "transitions": eng_health.regressions(samples)}
+            if args.json:
+                print(json.dumps(payload, indent=2, default=str))
+            else:
+                for s in samples:
+                    states = ", ".join(f"{e}={v.get('state', '?')}"
+                                       for e, v in sorted(s.engines.items()))
+                    print(f"{s.at}  {s.host}  {states}")
+                moves = payload["transitions"]
+                print(f"\nregressions: {len(moves)}")
+                for m in moves:
+                    print(f"  {m['at']}  {m['engine']}  {m['from']} -> {m['to']}"
+                          f"  {m.get('detail', '')}")
+            return 2 if payload["transitions"] else 0
+
+        sample = eng_health.probe(adapters)
+        previous = eng_health.history(path=args.store, limit=1)
+        moves = eng_health.transitions(previous[0], sample) if previous else []
+        if getattr(args, "record", False):
+            path = eng_health.record(sample, path=args.store)
+        else:
+            path = eng_health.store_path(args.store)
+        payload = {"sample": sample.to_dict(), "store": str(path),
+                   "recorded": bool(getattr(args, "record", False)),
+                   "transitions": moves}
+        if args.json:
+            print(json.dumps(payload, indent=2, default=str))
+        else:
+            for name, row in sorted(sample.engines.items()):
+                print(f"{name:10} {row.get('state', ''):20} "
+                      f"v{row.get('version') or '-':12} {row.get('detail', '')}")
+            if moves:
+                print("\nchanges since the last sample:")
+                for m in moves:
+                    print(f"  {m['engine']:10} {m['kind']:9} {m['from']} -> {m['to']}")
+            elif previous:
+                print("\nno change since the last sample")
+            if not getattr(args, "record", False):
+                print(f"\n(pass --record to append to {path})")
+        regressed = [m for m in moves if m["kind"] == "REGRESSED"]
+        return 2 if regressed else 0
+
+    if sub == "bench":
+        from .engines import bench as eng_bench
+        from .toolchain.enforce import load_record, self_test_record
+
+        record_obj = None
+        if getattr(args, "compatibility", ""):
+            try:
+                record_obj = load_record(args.compatibility)
+            except (OSError, ValueError, TypeError) as exc:
+                print(f"could not load compatibility record: {exc}", file=sys.stderr)
+                return 2
+        elif getattr(args, "self_test", False):
+            record_obj = self_test_record()
+        else:
+            print("engines bench runs a target through the compatibility gate: "
+                  "pass --compatibility RECORD, or --self-test for the in-repo corpus",
+                  file=sys.stderr)
+            return 2
+        try:
+            corpus_name, cases = eng_bench.load_corpus(args.corpus)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"could not load corpus {args.corpus}: {exc}", file=sys.stderr)
+            return 2
+        names = ([n.strip() for n in args.engines.split(",") if n.strip()]
+                 if getattr(args, "engines", "") else
+                 [n for n in ("slither", "semgrep", "codeql") if n in list_engines()])
+        adapters = [get_adapter(n, args.workdir) for n in names]
+        options: dict = {}
+        for n in names:
+            options[n] = {"repository": args.repository or ""}
+        if "codeql" in names and getattr(args, "codeql_license", ""):
+            options["codeql"].update(license=args.codeql_license,
+                                     repository=args.repository or "")
+        budget = None
+        if getattr(args, "budget_seconds", 0) or getattr(args, "engine_timeout", 0):
+            from .engines.orchestrator import EngineBudget
+
+            budget = EngineBudget(
+                max_seconds=args.budget_seconds or None,
+                per_engine_seconds=args.engine_timeout or None,
+                max_workers=max(1, args.workers or 1))
+        result = eng_bench.run_bench(
+            cases, adapters, root=args.corpus, corpus=corpus_name,
+            compatibility=record_obj, engine_options=options, budget=budget,
+            workers=max(1, args.workers or 1), repository=args.repository or "",
+            commit=getattr(args, "commit", "") or "")
+        if args.out:
+            eng_bench.store(result, args.out)
+        if args.json:
+            print(json.dumps(result.to_dict(), indent=2, default=str))
+        else:
+            print(result.render())
+            if args.out:
+                print(f"\nwritten to {args.out}")
+        missed = sum(s.misses for s in result.scores)
+        return 2 if (missed and getattr(args, "fail_on_miss", False)) else 0
+
+    if sub == "routing":
+        from .engines import bench as eng_bench
+        from .engines.routing import route
+
+        names = ([n.strip() for n in args.engines.split(",") if n.strip()]
+                 if getattr(args, "engines", "") else list_engines())
+        adapters = [get_adapter(n, args.workdir) for n in names]
+        gaps = tuple(g.strip() for g in (getattr(args, "model_gaps", "") or "").split(",")
+                     if g.strip())
+        measured = eng_bench.measured_from(args.bench) if getattr(args, "bench", "") else {}
+        decision = route(adapters, attack_class=args.attack_class,
+                         target_types=(tuple(x.strip() for x in
+                                             (getattr(args, "target_types", "") or "").split(",")
+                                             if x.strip()) or None),
+                         model_gaps=gaps, measured=measured or None)
+        if args.json:
+            print(json.dumps(decision.to_dict(), indent=2, default=str))
+        else:
+            req = decision.requirement
+            if req:
+                print(f"class {req.attack_class!r}: modelled={req.modelled} kind={req.kind or '-'}")
+                print(f"  needs: {', '.join(sorted(req.required)) or 'nothing (no engine can exercise it)'}")
+                print(f"  why:   {req.why}")
+            print("\nselected (in run order):")
+            for name in decision.names:
+                print(f"  {name:10} {decision.roles.get(name, ''):9}")
+            if decision.skipped:
+                print("\nskipped, with the reason:")
+                for s in decision.skipped:
+                    print(f"  {s.engine:10} {s.reason}")
+            for note in decision.notes:
+                print(f"\nnote: {note}")
+        return 0
+
     if sub == "status":
         print(json.dumps(eng_session.engine_status(args.workdir), indent=2))
         return 0
@@ -5708,6 +5855,50 @@ def cmd_reachability(args: argparse.Namespace) -> int:
         tag = r["reachability"] or "UNKNOWN"
         suffix = f"  [{r['rule']}]" if r["rule"] else ""
         print(f"  {tag:<12} {r['path']}:{r['line']}  {r['function']}{suffix}")
+    return 0
+
+
+def cmd_code_query(args: argparse.Namespace) -> int:
+    """Typed semantic queries over a tree's own model (no new parse)."""
+    from .ingest.semantic import build
+
+    index = build(args.source, limit=args.limit)
+    payload: dict = {"summary": index.summary()}
+    if args.query:
+        try:
+            payload["answer"] = index.query(args.query, args.name or "")
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        payload["query"] = {"kind": args.query, "name": args.name or ""}
+    else:
+        payload["operations"] = [op.to_dict() for op in index.operations]
+        payload["state_types"] = {c: index.types_of(c) for c in index.contracts}
+    if args.json:
+        print(json.dumps(payload, indent=2, default=str))
+        return 0
+    summary = payload["summary"]
+    print(f"semantic index {summary['root']}: {summary['files']} file(s), "
+          f"{summary['contracts']} contract(s), {summary['modelled']}/"
+          f"{summary['operations']} operations modelled")
+    for row in summary["unreadable"]:
+        print(f"  unreadable: {row}")
+    answer = payload.get("answer")
+    if answer is None:
+        for op in payload["operations"]:
+            mark = "m" if op["modelled"] else " "
+            print(f"  [{mark}] {op['contract']}.{op['function']:24} {op['file']}:{op['line']}")
+        for contract, types in sorted(payload["state_types"].items()):
+            for name, type_ in sorted(types.items()):
+                print(f"  {contract}.{name:24} {type_}")
+        return 0
+    if isinstance(answer, dict):
+        for name, type_ in sorted(answer.items()):
+            print(f"  {name:24} {type_}")
+        return 0
+    for row in answer:
+        where = f"{row['file']}:{row['line']}" if row["file"] else "-"
+        print(f"  {row['value']:44} {where:24} [{row['basis']}] {row['detail']}")
     return 0
 
 
@@ -16271,6 +16462,20 @@ def build_parser() -> argparse.ArgumentParser:
                      help="reuse unchanged files from --checkpoint")
     scn.set_defaults(func=cmd_scan)
 
+    sem = sub.add_parser(
+        "code-query",
+        help="typed semantic queries over a tree's model (writers/readers/callers/"
+             "callees/guards/types)")
+    sem.add_argument("source", help="source tree or one file")
+    sem.add_argument("--query", choices=("writers", "readers", "callers", "callees",
+                                         "guards", "types", "unmodelled"),
+                     help="ask one question (omit to dump the index)")
+    sem.add_argument("--name", help="state variable, function or contract the query names")
+    sem.add_argument("--limit", type=int, default=200,
+                     help="cap on files read (default 200; the summary prints the count)")
+    sem.add_argument("--json", action="store_true")
+    sem.set_defaults(func=cmd_code_query)
+
     rch = sub.add_parser(
         "reachability",
         help="triage a tree's flagged code by remote reachability (any supported language)")
@@ -17969,6 +18174,58 @@ def build_parser() -> argparse.ArgumentParser:
     enr.add_argument("--compatibility", metavar="RECORD",
                      help="language-aware compatibility record (JSON) for this target")
     enr.set_defaults(func=cmd_engines)
+
+    enh = ensub.add_parser("health", parents=[en_common],
+                           help="probe engines and record the series (--record/--history)")
+    enh.add_argument("--engine", help="one engine (default: all)")
+    enh.add_argument("--record", action="store_true",
+                     help="append this probe to the health series")
+    enh.add_argument("--history", type=int, default=0, metavar="N",
+                     help="print the newest N recorded samples and their regressions")
+    enh.add_argument("--regressions", action="store_true",
+                     help="exit 2 if any stored transition is a regression")
+    enh.add_argument("--store", help="health series path (default $BLACKHEART_ENGINE_HEALTH "
+                                     "or ~/.blackheart/engine-health.jsonl)")
+    enh.add_argument("--json", action="store_true")
+    enh.set_defaults(func=cmd_engines)
+
+    enbn = ensub.add_parser("bench", parents=[en_common],
+                            help="per-engine recall/precision on a labelled corpus")
+    enbn.add_argument("--corpus", default="benchmarks/engines",
+                      help="corpus directory holding manifest.json")
+    enbn.add_argument("--engines", help="comma-separated (default: slither,semgrep,codeql)")
+    enbn.add_argument("--compatibility", metavar="RECORD",
+                      help="compatibility record bound to the corpus")
+    enbn.add_argument("--self-test", action="store_true",
+                      help="use the repository's own self-test authority (in-repo corpus)")
+    enbn.add_argument("--repository", default="",
+                      help="repository identity the corpus declares (self-test needs it)")
+    enbn.add_argument("--commit", default="")
+    enbn.add_argument("--codeql-license", default="",
+                      help="the declared licence for a CodeQL run (e.g. open-source)")
+    enbn.add_argument("--workers", type=int, default=1)
+    enbn.add_argument("--budget-seconds", type=float, default=0.0,
+                      help="wall-clock budget for each case")
+    enbn.add_argument("--engine-timeout", type=float, default=0.0,
+                      help="per-engine timeout inside a case")
+    enbn.add_argument("--out", help="store the result JSON (routing can consult it)")
+    enbn.add_argument("--fail-on-miss", action="store_true",
+                      help="exit 2 when a declared engine misses a labelled case")
+    enbn.add_argument("--json", action="store_true")
+    enbn.set_defaults(func=cmd_engines)
+
+    enrt = ensub.add_parser("routing", parents=[en_common],
+                            help="which engines can exercise an attack class, and why not")
+    enrt.add_argument("--class", dest="attack_class", default="",
+                      help="objective category from the class ledger (e.g. callback-reentrancy)")
+    enrt.add_argument("--engines", help="comma-separated (default: all known)")
+    enrt.add_argument("--target-types", default="",
+                      help="comma-separated target types the tree provides")
+    enrt.add_argument("--model-gaps", default="",
+                      help="comma-separated constructs from `blackheart model-gaps`")
+    enrt.add_argument("--bench", help="a stored `engines bench` result to rank by")
+    enrt.add_argument("--json", action="store_true")
+    enrt.set_defaults(func=cmd_engines)
 
     ens = ensub.add_parser("status", parents=[en_common],
                            help="run state + per-engine health snapshot")

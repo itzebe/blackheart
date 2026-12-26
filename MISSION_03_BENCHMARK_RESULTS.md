@@ -204,3 +204,62 @@ No benchmark case was tuned to make these numbers appear, and none of the
 CodeQL runs is used as a recall figure for the *pipeline*: `blackheart benchmark`
 over `benchmarks/historical/manifest.json` remains the recall instrument, and its
 numbers are unchanged by this round (no pipeline path changed).
+
+---
+
+## Round 3 — per-engine measurement (`engines bench`, 2026-12-26)
+
+`blackheart benchmark` measures the pipeline against historical incidents. This
+measures the **individual adapters**, which is a different and smaller question,
+over a labelled corpus with patched controls:
+
+```
+blackheart engines bench --self-test --repository blackheart \
+  --engines slither,semgrep,codeql --codeql-license open-source \
+  --out /tmp/bench-final.json
+```
+
+| Metric | Value |
+|---|---|
+| cases | 4 (2 vulnerable + 2 patched controls) |
+| engines | slither 0.11.3, semgrep 1.189.0, codeql 2.27.7 |
+| raw findings / clusters | 10 / 6 |
+| duplicate rate | 0.400 |
+| safe-control accuracy | 1.000 (no engine reported the labelled class on either twin) |
+| recall | slither 1/1, semgrep 1/1, codeql 1/1 |
+| false positives | 0 for all three |
+| wrong-class reports (`noise`) | slither 4 (`solc-version`, `low-level-calls`), semgrep 0, codeql 0 |
+| unique clusters per engine | slither 3 (its informational reports), semgrep 0, codeql 0 |
+| seconds executed | slither 3.69, semgrep 26.56, codeql 45.17 |
+| time to first valid finding | recorded per engine in the JSON (`first_hit_seconds`) |
+
+### Case detail (measured, not assumed)
+
+| Case | Class | slither | semgrep | codeql |
+|---|---|---|---|---|
+| `python-command-injection` | command-injection | not applicable (no Python) | 3 raw → 1 cluster, `command-injection` high | 1, `py/command-line-injection` high |
+| `python-command-injection-control` | — | n/a | 0 | 0 |
+| `solidity-reentrancy` | reentrancy | `reentrancy-eth` high + `reentrancy-benign` low | 0 of that class | not applicable (no Solidity) |
+| `solidity-reentrancy-control` | — | 0 of that class (2 informational) | 0 of that class | n/a |
+
+Two facts worth naming rather than smoothing over:
+
+* **semgrep's `p/smart-contracts` pack does not detect the reentrancy.** Measured
+  directly earlier in the mission: 3 `static-analysis` low findings on the
+  vulnerable bank, none of them reentrancy, and the same on the patched twin. The
+  manifest therefore declares slither — not semgrep — as the engine expected on
+  that case; semgrep's Solidity silence is a measured capability limit, recorded
+  here rather than hidden by an expectation the engine cannot meet.
+* **`unique 3` is not independent discovery.** Those clusters are slither's own
+  informational findings on the two Solidity trees. The metric measures what an
+  engine adds to the cluster set, and here what it adds is noise — which is why
+  `noise` is reported beside `unique` and neither is ever promoted.
+
+### What this is not
+
+Four cases written in this repository, chosen to make each adapter's contribution
+visible. It cannot estimate recall on unseen third-party code; the historical
+benchmark (`blackheart benchmark`, `benchmarks/historical`) is the population
+measure and it measures the pipeline. Configurations, versions and the stored
+result (`/tmp/bench-final.json`, shape documented in `engines/bench.py`) are the
+raw data for this table.

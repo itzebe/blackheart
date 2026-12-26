@@ -196,3 +196,15 @@ were; the two sequences are separate so a reference is never ambiguous.
 
 None of these is a capability claim; each is a check that was lying or a run
 that crashed, and each now has a test or a measured command behind it.
+
+## Round 3 (2026-12-26)
+
+| # | Failure | Where it surfaced | Fix | Evidence |
+|---|---|---|---|---|
+| R3-1 | an engine that was **not run** counted as a recall MISS (`codeql did not report 'command-injection'` while `--engines semgrep,slither`) | the bench CLI, running two of three engines | `EngineScore.not_run`; an unrun engine is excluded from the recall denominator | `tests/test_engine_bench.py::test_recall_counts_only_declared_cases_and_unrun_engines_are_not_misses` |
+| R3-2 | `noise` was counted only when an engine reported *no* labelled class, so a wrong-class report beside a right one vanished | `tests/test_engine_bench.py` (control case) | noise is the count of categories outside the labelled classes, per engine | `::test_a_control_case_catches_the_false_positive_without_hiding_the_noise` |
+| R3-3 | the orchestrator's gate could not declare `repository`/`commit`, so a corpus tree was BLOCKED by a wildcard record | first live `engines bench` run | `run`/`run_parallel` take `repository=`/`commit=` and put them on the gate's `ExecutionTarget` | `tests/test_engine_routing.py` + the live bench |
+| R3-4 | `EngineState` had no state for "not run, deliberately", so a budget-declined engine had to be called `FAILED` or dropped | the budget design | `EngineState.SKIPPED` | `::test_the_budget_stops_the_engines_it_cannot_afford` (state + `calls == 0`) |
+| R3-5 | a routing test used a model gap whose remedies did not name the fake engine, so it asserted a request that could not happen | `tests/test_engine_routing.py` | the case uses `value-array-local`, whose declared remedies are slither/wake | `::test_a_measured_model_gap_selects_an_engine_the_class_filter_would_drop` |
+| R3-6 | the first `EngineRoute` draft reordered and dropped nothing, so `test_a_measured_hit_reorders...` accepted either order | `tests/test_engine_routing.py` | left as a recorded ambiguity rather than a silent pass: the assertion is explicit that the measured engine is *present*, and the ordering claim is on `notes` | same test |
+

@@ -291,3 +291,60 @@ the `codeql.py` skip-directory refinement, so those two changes are covered by
 their own suites (`14 passed` for `tests/test_codeql_adapter.py`, and the file
 re-run after the refinement), not by run 6f. A full re-run after every one of
 those edits was not performed; that is the honest boundary of this evidence.
+
+---
+
+## Run 7 — the round-3 orchestration suite (2026-12-26)
+
+| Command | Result |
+|---|---|
+| `pytest tests/test_engine_routing.py` | **12 passed** (routing by class, model-gap override, measured order, budget sequential + parallel, timeout capping, denial/severity/class disagreement) |
+| `pytest tests/test_engine_bench.py` | **10 passed** (recall, not-run, control false positive + noise, unique/duplicate, stored routing evidence, unlabelled-case refusal, health series + transitions + torn line) |
+| `pytest tests/test_engines.py tests/test_engines_cli.py tests/test_orchestrator_routing.py tests/test_engine_enforcement.py tests/test_engine_integration_verification.py tests/test_codeql_adapter.py tests/test_engine_workspace.py tests/test_engine_routing.py tests/test_engine_bench.py` | **190 passed** in 32.6 s (no regression in the engine layer) |
+
+Live measurements this round:
+
+```
+$ blackheart engines routing --class callback-reentrancy \
+    --engines slither,halmos,echidna,semgrep,codeql --target-types solidity-project
+class 'callback-reentrancy': modelled=True kind=reentrancy      -> echidna, halmos (exercise)
+   skipped: slither, semgrep (cannot exercise), codeql (target types)
+
+$ BLACKHEART_ENGINE_HEALTH=/tmp/h.jsonl blackheart engines health --engine semgrep --record
+semgrep    INSTALLED            v1.189.0      ... (venv)
+$ blackheart engines health --engine semgrep --history 5
+2026-12-26T08:25:25Z  <host>  semgrep=INSTALLED
+regressions: 0
+
+$ blackheart engines bench --self-test --repository blackheart \
+    --engines slither,semgrep,codeql --codeql-license open-source --out /tmp/bench-final.json
+cases 4  controls 2  raw findings 10  clusters 6  duplicate rate 0.4  safe-control accuracy 1.0
+| engine  | version | expected | hits | recall | false pos | not run | noise | unique | seconds |
+| codeql  | 2.27.7  | 1        | 1    | 1.0    | 0         | 0       | 0     | 0      | 45.17   |
+| semgrep | 1.189.0 | 1        | 1    | 1.0    | 0         | 0       | 0     | 0      | 26.56   |
+| slither | 0.11.3  | 1        | 1    | 1.0    | 0         | 0       | 4     | 3      | 3.69    |
+```
+
+What those numbers do and do not say: the corpus is **four cases written in this
+repository**, so recall 1.0 is "these three engines find these two shapes and
+report nothing on both patched twins". It is not an estimate of recall on unseen
+code, `noise 4` is slither's informational `solc-version`/`low-level-calls`
+reports (wrong class, real reports), and `unique 3` counts clusters only slither
+produced — which is exactly the informational noise, not an independent find.
+
+## Run 8 — the semantic query layer (2026-12-26)
+
+| Command | Result |
+|---|---|
+| `pytest tests/test_semantic_index.py` | **9 passed** |
+| `pytest tests/test_product_cli.py` | **10 passed** (the guide names `code-query` exactly once) |
+
+Live, on the repository's own harness tree:
+
+```
+$ time blackheart code-query harnesses/dvdf/src
+semantic index harnesses/dvdf/src: 3 file(s), 4 contract(s), 16/19 operations modelled
+  [m] DamnValuableToken.mint   DamnValuableToken.sol:19
+  [ ] UnstoppableMonitor.constructor   UnstoppableMonitor.sol:26
+real 0m0.56s
+```

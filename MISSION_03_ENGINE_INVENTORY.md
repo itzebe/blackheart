@@ -167,3 +167,19 @@ routable, healthy engine.
   `BLACKHEART_LIVE_ENGINES=1 pytest tests/test_engines_live.py -m "slow and live"`
   -> 5 passed (slither 2.07 s, wake 1.99 s, halmos 1.38 s, medusa 3.48 s,
   echidna 12.28 s), each asserting its engine's own output on a real target.
+
+---
+
+## Round 3 — the commands that answer "which engine, how much, and is it healthy"
+
+| Question | Command |
+|---|---|
+| Which engines can *exercise* this attack class, and why not the others? | `blackheart engines routing --class <category> [--target-types ...] [--model-gaps ...] [--bench FILE] [--json]` |
+| What did each engine find, miss and cost on the labelled corpus? | `blackheart engines bench [--corpus benchmarks/engines] [--engines ...] [--self-test --repository blackheart] [--out FILE] [--fail-on-miss] [--json]` |
+| Is this engine still the one that worked yesterday? | `blackheart engines health [--engine NAME] [--record] [--history N] [--regressions] [--store PATH] [--json]` |
+| Has anything regressed? (exit 2) | `blackheart engines health --history 10 --regressions` |
+
+The health series defaults to `~/.blackheart/engine-health.jsonl`
+(`$BLACKHEART_ENGINE_HEALTH` overrides); the bench result is whatever `--out`
+names, and `engines routing --bench FILE` reads the recall it measured.
+| What writes/reads/calls this, and what are its declared types? | `blackheart code-query <tree> [--query writers|readers|callers|callees|guards|types|unmodelled --name X] [--json]` |
