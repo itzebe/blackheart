@@ -123,3 +123,23 @@ constraint still holds.
 `docs/ENGINES.md`: registry count 8 → 9, a "Multi-language engines" section
 (Semgrep + CodeQL manual), a "Routing, parallelism and health" subsection, and
 the 2026-12-25 measured results.
+
+## 7. What end-to-end verification changed (F11–F14)
+
+Running the mission's own work through the CLI — not only through unit tests —
+found four defects that the unit layer could not see. Each is fixed, each has a
+failing-first regression test, and each is recorded in
+`MISSION_03_ENGINE_FAILURES.md`.
+
+| Defect | File | Fix | Test |
+|---|---|---|---|
+| per-engine options reached adapters as a bare string, crashing Semgrep | `blackheart/engines/session.py` | pass the engine's whole options dict | `test_run_session_passes_each_engine_its_own_options_dict` |
+| SARIF `uri` carried `file:line`, so no consumer could read it | `blackheart/engines/report.py` | split into URI + `region.startLine/startColumn` | `test_sarif_splits_a_file_line_location_into_a_region` |
+| the four new agents lacked `## The operator's word`, so `doctor` failed | `agents/*-agent.md` | canonical section copied verbatim | `tests/test_cli_tools.py` (doctor exits 0) |
+| an explicitly supplied control twin could never discriminate | `blackheart/pipeline.py` | identify the twin by interface overlap, then rename | `test_a_supplied_control_file_names_its_twin_by_interface` |
+| `hunt` refused a renamed guarded twin as its control | `blackheart/cli.py` | `--control-contract NAME` | `test_hunt_takes_a_renamed_control_contract` |
+
+The last one is the most important for the mission's own goal: without it,
+`pipeline --source ... --control-source` could never reach the control-integrity
+check unless the operator also typed `--control-contract`, so a real independent
+verification step was silently unavailable on the ordinary CLI path.

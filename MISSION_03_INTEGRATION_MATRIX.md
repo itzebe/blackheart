@@ -76,3 +76,13 @@ reported MISSING and contributes nothing, never a pass.
 | symbolic-execution-agent | symbolic-evm, assure bmc, math --prove, assure induct/infer | same |
 | bytecode-reverse-agent | reverse, debug trace, evm-diff, evm-fuzz, deployment bind | same |
 | cross-protocol-agent | pipeline --protocol, unnamed, manipulation model, metamorphic | same |
+
+## Added by end-to-end verification
+
+| Integration seam | Before | After | Evidence |
+|---|---|---|---|
+| CLI `--options` → adapter config | string, crashed Semgrep | dict, per engine | F11, `engines run` Semgrep `COMPLETED` |
+| engine finding → SARIF | `uri: "file:line"` | URI + region | F12, both Semgrep and Slither reports |
+| agent doc → `doctor` gate | 16/20 agents | 20/20 agents | F13, `doctor` exit 0 |
+| supplied control file → control-integrity check | unreachable without `--control-contract` | identified by interface overlap | F14, `poc-control FAIL` on the twin |
+| `hunt --control-source` → a renamed twin | refused the file | `--control-contract NAME` | F16, `reproduced=3` on the twin |

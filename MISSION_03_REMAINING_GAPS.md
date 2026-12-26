@@ -28,9 +28,11 @@ the next action that would close it. Nothing here is presented as covered.
 - **Symbolic/formal**: `assure bmc --source` bridges only the **conservation
   (sum) family**; any other invariant is `UNSUPPORTED` by design. Halmos is not
   installed. The in-`pipeline` auto-escalation on truncation is a follow-up.
-- **Bytecode/runtime**: `reverse` and `debug trace` work; `forge` is not
-  installed here, so PoC execution and `deployment bind` recompilation were not
-  exercised. `hevm` is manual.
+- **Bytecode/runtime**: `reverse` and `debug trace` work. Foundry **is**
+  installed here (`forge`/`anvil`/`cast` at `~/.blackheart/bin`), and a source
+  PoC ran for real (`poc PASS`, `poc-control FAIL`); `deployment bind`'s
+  recompilation path was still not exercised this session (it needs a verified
+  deployment and an RPC). `hevm` is manual.
 - **Protocol composition**: the far side of a bridge is not modelled (a
   source-only witness never proves the destination paid).
 - **Economic**: several venues require declared parameters (rate, quorum,
@@ -82,8 +84,9 @@ the next action that would close it. Nothing here is presented as covered.
 - Large/expensive targets, cross-contract attack cases, complex state machines,
   bytecode-only targets and economic scenarios were **not** run in this session.
 - Time-to-first-exploit and resource consumption were not instrumented.
-- The full test suite was started and stopped at ~3 %; only the 30-file
-  mission-scope suite is reported (728 passed).
+- The full suite **was** run to completion after the last code change:
+  7543 passed, 105 skipped, 80 deselected, 0 failed (42:09). The live/slow layer
+  (`-m live`, fork tests, `test_poc_live.py`) was not part of that count.
 
 ## G. Acceptance (Phase 7)
 
@@ -95,3 +98,13 @@ no engine can silently promote (disposition reset tested), existing workflows
 Not re-verified here: resume-after-interruption (scheduler), the full
 authorization matrix against every entry point, and the agentic engines' live
 path.
+
+## H. Found by end-to-end verification (new, named)
+
+| Gap | Why it remains | Next action |
+|---|---|---|
+| auto-install is not single-flight | one `pipeline` run overlapping `engines bootstrap`/`tools install` reported four installed tools as unresolvable (F15); the cause is unproven and not reproducible in isolation | a lock file around `ensure_tools`, plus the plan's per-step reason in the `toolchain` stage detail |
+| `engines run --options` takes a **file** path, not inline JSON | the CLI's argparse `type=json.loads` was tried and rejected as a usability choice; the mission left the file form | accept both: a path that exists, else parse as JSON |
+| `pipeline` infers the twin by interface overlap + a guarded-name hint; `hunt` requires `--control-contract` | an unlabelled sibling is reported `AMBIGUOUS` rather than guessed, and the hunt path was left explicit (F16) | give `hunt` the same inference after `derive_model_target` exposes surfaces |
+| `--control-address` (verified-deployment control) still requires a matching invariant prefix | only the source path gained interface-based identification | apply the same rule after `_build_control` |
+| SARIF has no `codeFlows`/`relatedLocations` | the normalised finding is a single location | add when a multi-location engine (CodeQL) is integrated |

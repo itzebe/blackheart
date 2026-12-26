@@ -197,6 +197,44 @@ def test_engine_output_is_redacted_in_the_persisted_state(tmp_path):
     assert "sk-abcdefghijklmnopqrstuvwxyz" not in state
 
 
+def test_run_session_passes_each_engine_its_own_options_dict(tmp_path):
+    """`--options '{"semgrep": {"config": "p/python"}}'` must reach the adapter
+    as a dict, not as the bare `config` string (which crashed the constructor)."""
+    captured: dict[str, object] = {}
+    import blackheart.engines.session as s
+
+    def fake(name, ws, config=None):
+        captured[name] = config
+        return FakeAdapter(name, [], workspace=ws)
+
+    orig = s.get_adapter
+    s.get_adapter = fake
+    try:
+        s.run_session(tmp_path, "http://localhost", engines=["semgrep"],
+                      allow_local=True,
+                      engine_options={"semgrep": {"config": "p/python"}})
+    finally:
+        s.get_adapter = orig
+    assert captured["semgrep"] == {"config": "p/python"}
+
+
+def test_run_session_with_no_options_gives_the_adapter_an_empty_dict(tmp_path):
+    captured: dict[str, object] = {}
+    import blackheart.engines.session as s
+
+    def fake(name, ws, config=None):
+        captured[name] = config
+        return FakeAdapter(name, [], workspace=ws)
+
+    orig = s.get_adapter
+    s.get_adapter = fake
+    try:
+        s.run_session(tmp_path, "http://localhost", engines=["semgrep"], allow_local=True)
+    finally:
+        s.get_adapter = orig
+    assert captured["semgrep"] == {}
+
+
 # --------------------------------------------------------------------------- #
 # CLI end-to-end + reports
 # --------------------------------------------------------------------------- #
@@ -293,6 +331,32 @@ def test_sarif_is_valid_210(tmp_path):
     assert run["tool"]["driver"]["name"] == "BLACKHEART"
     assert run["results"][0]["ruleId"] == "CWE-287"
     assert run["results"][0]["properties"]["disposition"] == Classification.NEEDS_MORE_EVIDENCE.value
+
+
+def test_sarif_splits_a_file_line_location_into_a_region(tmp_path):
+    """Engines report `file:line`; the line belongs in region.startLine, not the URI."""
+    from blackheart.engines.schema import NormalizedFinding
+    f = NormalizedFinding(source_engine="semgrep", target_id="https://t.example",
+                          component="auth", description="x", title="Shell injection",
+                          severity="high", cwe="CWE-78",
+                          source_location="src/auth.py:42").finalize()
+    result = _result_with(tmp_path, {"semgrep": [f]})
+    sarif = json.loads(eng_report.render_sarif(result))
+    loc = sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+    assert loc["artifactLocation"]["uri"] == "src/auth.py"
+    assert loc["region"]["startLine"] == 42
+
+
+def test_sarif_keeps_a_column_when_one_is_reported(tmp_path):
+    from blackheart.engines.schema import NormalizedFinding
+    f = NormalizedFinding(source_engine="slither", target_id="https://t.example",
+                          component="auth", description="x", title="Reentrancy",
+                          severity="critical", source_location="contracts/Bank.sol:7:5").finalize()
+    result = _result_with(tmp_path, {"slither": [f]})
+    sarif = json.loads(eng_report.render_sarif(result))
+    loc = sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+    assert loc["artifactLocation"]["uri"] == "contracts/Bank.sol"
+    assert loc["region"] == {"startLine": 7, "startColumn": 5}
 
 
 def test_json_report_never_labels_candidate_confirmed(tmp_path):

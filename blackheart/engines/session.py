@@ -112,7 +112,7 @@ def run_session(
     if unknown:
         raise EngineSessionError(f"unknown engine(s): {', '.join(unknown)}")
 
-    adapters = [get_adapter(n, ws, config=(engine_options or {}).get(n, {}).get("config"))
+    adapters = [get_adapter(n, ws, config=dict((engine_options or {}).get(n) or {}))
                 for n in names]
     cancel = FileCancelEvent(ws / CANCEL_FILENAME)
     for opts in (engine_options or {}).values():

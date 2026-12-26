@@ -53,7 +53,7 @@ A failed execution carried its reason only in the summary detail. **Fix:**
 `_execute_one` now returns the failure as a note as well, so sequential and
 parallel runs both record it.
 
-## 2. Environment/tool failures (real, and informative)
+## 2. Tool, environment and end-to-end failures (fixed or named)
 
 ### F8. Host `solc 0.9.0` cannot compile a `^0.8.0` tree
 `resolve_tool("solc")` returns the newest installed (`~/.solc-select/artifacts/
@@ -72,6 +72,81 @@ Corrected to `--engine slither`. Recorded so the next operator does not repeat i
 The adapter classifies 255-with-findings as `COMPLETED` (findings reported), not
 `FAILED`. Verified in B3. A run with no parseable artifact is still `FAILED`
 with the tool's own error line.
+
+### F11. Per-engine options crashed the adapter contract (end-to-end, fixed)
+`engines run --options FILE` reached the adapters as `config='p/python'` (a bare
+string) instead of a dict, so `SemgrepAdapter.execute_scan` raised
+`AttributeError: 'str' object has no attribute 'get'` and the run reported
+`FAILED`. **Cause:** `run_session` extracted `options.get(name, {}).get("config")`
+and passed only that value. **Fix:** `blackheart/engines/session.py` passes the
+engine's whole options dict (`dict((engine_options or {}).get(n) or {})`), which
+is what every adapter's `__init__`/`execute_scan` already expects.
+**Regression test:** `tests/test_engines_cli.py::test_run_session_passes_each_engine_its_own_options_dict`.
+Measured after the fix: `semgrep COMPLETED findings=1 exit 1 (findings reported)`.
+
+### F12. SARIF locations were not machine-readable (fixed)
+Every result carried `"uri": "vuln.py:3"` — a path with a line glued to it — so
+no SARIF consumer could open the file or highlight the line. **Cause:**
+`_sarif_location` copied the normalised `file:line[:col]` string straight into
+`artifactLocation.uri`. **Fix:** `blackheart/engines/report.py::_sarif_location`
+splits `path`, `path:line` and `path:line:col` into a URI plus
+`region.startLine`/`startColumn`. **Regression test:**
+`tests/test_engines_cli.py::test_sarif_splits_a_file_line_location_into_a_region`.
+Measured after the fix (Semgrep): `{"artifactLocation":{"uri":"vuln.py"},"region":{"startLine":3}}`;
+measured on the live Slither run: `UnstoppableVault.sol` / `startLine 103`.
+
+### F13. Four new agents broke the operator's-word gate (fixed)
+`blackheart doctor` reported `operator's word universal 16/20 agents`, and the
+two `doctor` acceptance tests failed (`test_doctor_reports_healthy`,
+`test_doctor_never_claims_healthy_with_pending_setup`) because `doctor` exited 1.
+**Cause:** the mission's four new agent docs carried the four canonical bars but
+not `## The operator's word`. **Fix:** the section was copied verbatim from
+`agents/stateful-fuzzing-agent.md` into the four new agents. Measured:
+`[ok] operator's word universal 20/20 agents, 31/31 skills`, `doctor` exit 0.
+
+### F14. An explicitly supplied control could never discriminate (fixed)
+`pipeline --source ... --control-source CONTROL.sol` reported *"control does not
+declare `<invariant>`; it cannot discriminate this violation"* whenever the twin
+was named something else (`SafeBank` beside `VulnerableBank`) and
+`--control-contract` was not given. **Cause:** the rename path requires a control
+contract *name*; a supplied file has none, so the twin kept its own invariant
+prefix. **Fix:** when a control file is supplied without a name and does not
+contain the target's contract, `assurance.control.find_guarded_twin` identifies
+the twin **by interface overlap** (never by guessing), and the existing rename
+path replays the witness on the patched body. **Regression test:**
+`tests/test_pipeline_source.py::test_a_supplied_control_file_names_its_twin_by_interface`
+(verified failing before the fix, passing after). Measured after the fix:
+`poc PASS ... the guarded twin rejected it`, `poc-control FAIL`, and the only
+remaining reasons are scope/authorization — the status stays `REPRODUCED`, never
+`CONFIRMED`.
+
+### F15. A transient "tool missing" report during concurrent auto-install (not reproduced)
+While several BLACKHEART commands ran at once (a `pipeline` run overlapping
+`engines bootstrap`/`tools install`), one pipeline reported
+`toolchain MISSING ... installer exited 0 but <tool> still does not resolve` for
+Foundry/Echidna/Medusa/Halmos even though all four were installed. The same
+command, run alone, reports `toolchain READY all stack tools present`, and
+`ensure_stack("tests/fixtures/solvency")` returns `READY` with `forge` resolved
+at `~/.blackheart/bin/forge`. **Cause: unproven.** Ruled out: the registry file
+(`plan_provision` resolves live, it does not read `research/private/tools/registry.json`)
+and a resolver cache (`resolve_tool` has none). Named next action in
+`MISSION_03_REMAINING_GAPS.md`: a single-flight lock around auto-install and the
+plan's per-step reason in the stage detail.
+
+### F16. `hunt` could not use a renamed guarded twin as its control (fixed)
+`hunt --source TREE --contract Vault --control-source TWIN.sol` refused the file
+outright — *"contract 'Vault' is not in 'TWIN.sol'; found: SafeVault, Token"* —
+because the control model was derived with the **target's** contract name and the
+CLI had no way to name the twin. `pipeline` already supported
+`--control-contract`; `hunt` did not, so the independent-verification stage could
+not be pointed at an ordinary renamed twin on the hunt path. **Fix:**
+`blackheart/cli.py` adds `hunt --control-contract NAME` and derives both the
+one-shot and the deferred control model with it. **Regression test:**
+`tests/test_hunt_source.py::test_hunt_takes_a_renamed_control_contract` (verified
+failing before the change: `unrecognized arguments: --control-contract`).
+Measured after: `reproduced=3`, verdict `REPRODUCED, NOT YET CONTROLLED` with the
+remaining gaps named; with the *same tree* as control the run stays
+`REJECTED=3` / `CERTIFIED LEAD`, which is the correct fail-closed answer.
 
 ## 3. Accepted limits (not fixed — named)
 

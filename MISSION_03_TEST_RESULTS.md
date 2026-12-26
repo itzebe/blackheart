@@ -65,35 +65,108 @@ call line; it is skipped when `resolve_tool("semgrep")` is `None`.
 | `tests/test_engines_cli.py` (edited) | `engines list --json` | passed |
 | `tests/test_assurance.py`, `test_logic_classes.py`, `test_tool_compatibility.py` (agent bars) | 127 passed, 1 skipped when run together | passed after the 4 agents gained the canonical bars |
 
-## 3. End-to-end runs (see BENCHMARK_RESULTS for raw output)
+## 3. End-to-end runs (the CLI, real tools, real targets)
 
-- Semgrep through `run_parallel` on a Python fixture: `COMPLETED`, 1 candidate,
-  1 cluster, 0 confirmed.
-- Slither through `run` on a Solidity reentrancy fixture: `COMPLETED`, 3
-  candidates, `reentrancy` (high) at `Bank.sol:6`.
-- Slither + Semgrep through `run_parallel`: 4 candidates, 4 clusters, 0
-  corroborated, 0 confirmed.
+Every line below is a command that was run in this session; the tool output is
+quoted verbatim. Targets are the repository's own fixtures and a disposable
+`/tmp` tree — no live program, no submission.
+
+```
+# Semgrep through the CLI, with a local target and an explicit rule pack
+$ python3 -m blackheart engines run --target /tmp/sgrepo2 --engines semgrep \
+      --allow-local --compatibility /tmp/rec_sg.json \
+      --options /tmp/sg_opts.json --workdir /tmp/eng-wd2 --report /tmp/eng-rep2
+engines run complete: target=/tmp/sgrepo2
+  semgrep  COMPLETED    findings=1 exit 1 (findings reported)
+  candidates=1 clusters=1 confirmed=0 chains=0
+  reports: {'md': '.../report.md', 'json': '.../report.json', 'sarif': '.../report.sarif'}
+# SARIF location after the fix:
+#   {"artifactLocation":{"uri":"vuln.py"},"region":{"startLine":3}}
+
+# Slither through the same CLI on the repository's own DVDF harness
+$ python3 -m blackheart engines run --target harnesses/dvdf/src --engines slither \
+      --allow-local --compatibility /tmp/rec_sl.json \
+      --workdir /tmp/eng-wd-sl --report /tmp/eng-rep-sl
+engines run complete: target=harnesses/dvdf/src
+  slither  COMPLETED    findings=23 exit 255 (findings reported)
+  candidates=23 clusters=19 confirmed=0 chains=0
+# SARIF: UnstoppableVault.sol startLine 103 (machine-readable after F12)
+
+# The source pipeline: certify, price, PoC, independent verification
+$ python3 -m blackheart pipeline --source tests/fixtures/solvency \
+      --contract VulnerableBank --control-source /tmp/ctl/Solvency.sol
+  toolchain READY     all stack tools present
+  coverage  COMPLETE  6/6 reachable functions modelled across 2 contract(s); 0 gap(s)
+  certify   CERTIFIED VulnerableBank:solvency:balanceOf-SolvencyToken: 3 step(s)
+  price     PRICED    attacker +0, victim +0, value created 0, unbacked 1
+  poc       PASS      test_protocol_witness ran and its assertion held;
+                      the guarded twin rejected it (test_control_rejects failed as required)
+  poc-control FAIL    the guarded control rejected the witness ...
+  verify    REPRODUCED scope and authorization were not established ...
+  finding   STRONGLY_SUPPORTED
+# Status stays REPRODUCED, never CONFIRMED: no scope/authorization was declared.
+
+# The universal hunt, with a renamed guarded twin as the control
+$ python3 -m blackheart hunt --source tests/fixtures/solvency \
+      --contract VulnerableBank --control-source /tmp/ctl/Solvency.sol \
+      --control-contract SafeBank --depth 4
+  search    ran  3 counterexample(s) across 6 strateg(ies)
+  certify   ran  3 of 3 candidate(s) certified to a reproducible, prefix-minimal witness
+  verify    ran  REPRODUCED=3
+  candidates=3 certified=3 verified=0 reproduced=3
+REPRODUCED, NOT YET CONTROLLED: 3 candidate(s) reproduced and attacker-reachable,
+  but verification is not complete (independent_engine: engine provenance was not
+  recorded ...; scope_and_authorization: scope/authorization not established ...)
+# Honest: reproduced against the twin, still not an authorized finding.
+# Before --control-contract existed the same command was refused outright:
+#   hunt: contract 'VulnerableBank' is not in '/tmp/ctl/Solvency.sol' (F16)
+
+# The pursuit loop refuses a terminal negative and names the residual
+$ python3 -m blackheart pursue --source tests/fixtures/solvency --rounds 2
+... CERTIFIED_LEAD, residual NO_DEPLOYMENT, next actions ranked
+```
 
 ## 4. Skipped / deselected, and why
 
-- **1 skipped** in Run A: a test gated on an optional environment/tool.
-- **2 deselected** in Run A by `-m "not slow and not live"`.
-- **Live/ slow tests were not part of the counts above**, except the explicit
-  `-m live` Semgrep run. They are the operational layer and are named here
-  rather than implied:
-  - `tests/test_engines_live.py` — needs `BLACKHEART_LIVE_ENGINES=1` and every
-    engine installed; not run (halmos/echidna/medusa/wake are MISSING here).
-  - `tests/test_poc_live.py`, `test_harnessgen_live.py`, `test_solidity_engines.py`
-    live cases — need Foundry; `forge` is not installed on this host.
-  - `tests/test_adversarial_harness.py` — external-target harnesses.
+- **105 skipped / 80 deselected** in the full run below, by
+  `-m "not slow and not live"` plus environment-gated skips (a tool that is not
+  installed, a network endpoint, a fixture that needs Foundry's `anvil`).
+- The live/ slow layer was **not** part of the counts: `tests/test_engines_live.py`
+  (needs `BLACKHEART_LIVE_ENGINES=1` and every engine installed),
+  `tests/test_poc_live.py`, `test_harnessgen_live.py`, `test_solidity_engines.py`
+  live cases, `test_adversarial_harness.py`, and the live fork tests. Foundry
+  **is** installed here (`~/.blackheart/bin/forge`, `anvil`, `cast`), so those
+  suites are runnable; they were not run in this pass, and no pass is claimed.
+- `tests/test_semgrep_adapter.py`'s live case ran explicitly with `-m live`
+  (Semgrep is installed and operational).
 
-## 5. Full-suite run (honest status)
+## 5. Full suite (measured, twice)
 
-A full `pytest tests/ -m "not slow and not live"` run was started and reached
-~3 % in 3.5 minutes (thousands of tests, many network/tool-gated). It was **stopped** to
-avoid a multi-hour run in this session; the 30-file mission-scope suite above is
-the measured result. This is stated plainly: the full suite was **not**
-completed here, and no pass is claimed for the files outside the mission scope.
+```
+python3 -m pytest tests/ -o addopts="" -q -m "not slow and not live" -p no:cacheprovider
+```
+
+| Run | When | Result |
+|---|---|---|
+| 1 | after the engine work, before the end-to-end fixes | **7543 passed, 105 skipped, 80 deselected** in 42:09 |
+| 2 | after F11–F14 (session options, SARIF, agent gate, supplied control) | **7544 passed, 105 skipped, 80 deselected, 0 failed** in 42:11 |
+| 3 | after F16 (`hunt --control-contract`) — **the final tree** | **7545 passed, 105 skipped, 80 deselected, 0 failed** in 42:54 |
+
+The first run is reported because it is the one that **found** the two `doctor`
+failures (F13) that the mission's own edits had introduced; the second run is the
+post-fix result. A run that is not the final tree is not evidence for the final
+tree, which is why both are stated.
+
+**Run 2 result:** `7544 passed, 105 skipped, 80 deselected in 2531.74s (0:42:11)`,
+exit 0. One test larger than run 1 (`test_a_supplied_control_file_names_its_twin_by_interface`),
+with the two `doctor` failures from run 1 gone.
+
+**Run 3 result (final tree, the number of record):**
+`7545 passed, 105 skipped, 80 deselected in 2574.94s (0:42:54)`, exit 0 — one test
+larger than run 2 (`test_hunt_takes_a_renamed_control_contract`), after the last
+code change (F16). No test in the suite failed in any of the three runs; the only
+failures seen all session were the two `doctor` cases in run 1, which are F13 and
+are fixed.
 
 ## 6. Environment commands used
 

@@ -1295,9 +1295,11 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         from .ingest.source_model import ModelNotDerivable, derive_model_target
 
         try:
+            control_contract = getattr(args, "control_contract", "") or contract
             derived = derive_model_target(source, contract=contract)
-            derived_control = (derive_model_target(control_source, contract=contract)
-                               if control_source else None)
+            derived_control = (
+                derive_model_target(control_source, contract=control_contract)
+                if control_source else None)
         except ModelNotDerivable as exc:
             print(f"hunt: {exc}", file=sys.stderr)
             return 2
@@ -1308,7 +1310,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         target: object = derived.target
         cfg_target = lambda: derive_model_target(source, contract=contract).target  # noqa: E731
         cfg_control = (
-            (lambda: derive_model_target(control_source, contract=contract).target)
+            (lambda: derive_model_target(control_source, contract=control_contract).target)
             if derived_control else None)
         control_name = derived_control.name if derived_control else ""
         # A local tree is authorised by its own identity (path + content digest)
@@ -16630,6 +16632,9 @@ def build_parser() -> argparse.ArgumentParser:
     hn.add_argument("--contract", default="",
                     help="with --source on a Solidity tree, compose this contract "
                          "(default: every contract in the tree)")
+    hn.add_argument("--control-contract", default="",
+                    help="with --control-source, the twin's contract name when it "
+                         "differs from --contract (a renamed guarded twin)")
     hn.add_argument("--repro", action="store_true",
                     help="with --source on a JavaScript/TypeScript tree, replay the "
                          "found witness on the real source through Node")

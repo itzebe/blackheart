@@ -127,3 +127,21 @@ Interpretation (honest):
   unseen validation. The repository's own benchmark is
   `blackheart benchmark` over `benchmarks/historical/manifest.json`; it was not
   re-run in this mission.
+
+## B7. End-to-end runs on repository fixtures (not a recall estimate)
+
+These are execution proofs, not precision/recall measurements: they show the
+whole chain runs on real tools and real code, with the honest verdict attached.
+
+| Command | Result |
+|---|---|
+| `engines run --target /tmp/sgrepo2 --engines semgrep --options {"semgrep":{"config":"p/python"}}` | `COMPLETED`, `findings=1`, `candidates=1 clusters=1 confirmed=0` |
+| `engines run --target harnesses/dvdf/src --engines slither` | `COMPLETED`, `findings=23`, `candidates=23 clusters=19 confirmed=0` |
+| `pipeline --source tests/fixtures/solvency --contract VulnerableBank --control-source CONTROL.sol` | `CERTIFIED` → `poc PASS` + `poc-control FAIL` → `REPRODUCED` (scope/authorization undeclared, so **not** CONFIRMED) |
+| `hunt --source tests/fixtures/solvency --control-source TWIN.sol --control-contract SafeBank --depth 4` | `candidates=3 certified=3 verified=0 reproduced=3` → `REPRODUCED, NOT YET CONTROLLED` (independent-engine provenance and scope/authorization named as the gaps) |
+| `pursue --source tests/fixtures/solvency --rounds 2` | `CERTIFIED_LEAD`, residual `NO_DEPLOYMENT`, ranked next actions |
+
+What this does **not** say: nothing here was scored against a held-out set, and
+no number in this document is presented as unseen validation. The repository's
+recall instrument remains `blackheart benchmark` over
+`benchmarks/historical/manifest.json`.

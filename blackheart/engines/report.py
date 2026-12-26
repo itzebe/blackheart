@@ -17,6 +17,7 @@ and is honest by construction:
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from .orchestrator import FindingCluster, OrchestrationResult
 from .schema import SEVERITY_ORDER
@@ -249,11 +250,29 @@ def render_sarif(result: OrchestrationResult) -> str:
 
 
 def _sarif_location(source_location: str, component: str) -> dict:
-    if source_location and "/" in source_location or (source_location and "." in source_location):
-        uri = source_location.replace("\\", "/").lstrip("/")
-        if ".." not in uri.split("/"):
-            return {"physicalLocation": {"artifactLocation": {"uri": uri}}}
-    return {"logicalLocations": [{"fullyQualifiedName": component or source_location or "target"}]}
+    """A `path`, `path:line` or `path:line:col` becomes a SARIF physical location.
+
+    Engines report `file:line` (and sometimes `file:line:col`); the line must land
+    in `region.startLine`, not inside the URI, or a consumer reads `a.sol:6` as a
+    file name and loses the line.
+    """
+    text = (source_location or "").replace("\\", "/").strip()
+    uri, line, column = text, None, None
+    if text:
+        parts = text.rsplit(":", 2)
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            uri, line, column = parts[0], int(parts[1]), int(parts[2])
+        elif len(parts) >= 2 and parts[-1].isdigit():
+            uri, line = text.rsplit(":", 1)[0], int(parts[-1])
+    if uri and ("/" in uri or "." in uri) and ".." not in uri.split("/"):
+        physical: dict[str, Any] = {"artifactLocation": {"uri": uri.lstrip("/")}}
+        if line:
+            region: dict[str, Any] = {"startLine": line}
+            if column:
+                region["startColumn"] = column
+            physical["region"] = region
+        return {"physicalLocation": physical}
+    return {"logicalLocations": [{"fullyQualifiedName": component or text or "target"}]}
 
 
 def _slug(text: str) -> str:
