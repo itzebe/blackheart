@@ -286,3 +286,13 @@ Measured after: `python -m mypy blackheart` -> *Success: no issues found in 712
 source files*; `ruff check blackheart` clean. The lesson is this mission's own, and
 it held twice in two rounds: a green test suite is not a green CI, and "green on
 main" has to include the gate that failed.
+
+| R4-2 | `toolchain-install` failed **on `main`** at its last step: `tools verify` exited 1 on `codeql`, which `install.sh` had *correctly* declared un-installable (licensing it is the operator's act) | `gh pr checks` on this follow-up | `tools verify` reports a `tools.LICENCE_GATED_INSTALL` tool as **licence-gated (declared)** with its exact manual step and does not fail on it; any other absent tool still exits 1, and `--strict` refuses the exemption | `tests/test_cli_tools.py` (3 cases); the CI step now also asserts the exemption is printed, never silent |
+
+**R4-2, in brief.** The job's claim ("zero missing") had stopped being true when
+round 2 registered CodeQL, and the two layers disagreed: `install.sh` printed the
+licence gate and `engines doctor` treated `manual` as non-fatal, while
+`tools verify` failed closed on it. The fix keeps the fail-closed rule and
+narrows it to the one thing the repository genuinely cannot do — accept a licence
+on the operator's behalf — using the declaration that already exists in code
+(`LICENCE_GATED_INSTALL`), not a path or a name pattern in the workflow.

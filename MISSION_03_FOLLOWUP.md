@@ -96,6 +96,21 @@ CodeQL also landed upstream, which changes the SARIF row's premise (below).
 - The external-engine rows unchanged by this branch (`cargo-fuzz` needs nightly;
   `strix`/`pentagi`/`shannon` need a provider key) remain report-as-MISSING.
 
+## R4-2 — `toolchain-install` was red on `main`, and the two layers disagreed
+
+The job's final step asserts "`tools verify` reports zero missing" and it had
+stopped being true when round 2 registered CodeQL: `install.sh` printed the
+licence gate and `engines doctor` treated the tool as non-fatal, while
+`tools verify` failed closed on it, so a **correctly configured** host failed CI.
+
+`tools verify` now reports a tool named in `tools.LICENCE_GATED_INSTALL` as
+**licence-gated (declared)** with the exact manual step, and does not fail on it;
+every other absent tool still exits 1, and `tools verify --strict` refuses the
+exemption. The CI step keeps its fail-closed assertion (and now also prints the
+exemption, so it can never be silent). Acceptance bar:
+`tests/test_cli_tools.py` (three cases: declared passes, `--strict` fails, an
+ordinary absent tool beside it still fails and is the only one named).
+
 ## Verification
 
 On the rebased branch (upstream round 2 included):

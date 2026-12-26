@@ -187,7 +187,21 @@ def cmd_tools_verify(args: argparse.Namespace) -> int:
     # Fail closed: a tool that is missing or unusable is not "clean". The exit
     # code is what CI and install.sh read, so a warning alone let a host with
     # half its scanners absent report success.
+    from .tools import LICENCE_GATED_INSTALL
+
     bad = [r.name for r in records if r.status in ("missing", "unsupported")]
+    # A licence-gated tool (`tools.LICENCE_GATED_INSTALL`) cannot be installed by
+    # this repository at all, because no script here may accept a licence on the
+    # operator's behalf. Its absence is *declared* -- with the exact manual step
+    # printed -- rather than a broken install, so it does not fail the command
+    # unless `--strict` is asked for. Nothing else is ever exempt: an ordinary
+    # scanner that is absent still exits 1.
+    gated = [name for name in bad if name in LICENCE_GATED_INSTALL]
+    for name in gated:
+        print(f"\nlicence-gated (declared, not a broken install): {name}\n"
+              f"  {LICENCE_GATED_INSTALL[name]}", file=sys.stderr)
+    if not getattr(args, "strict", False):
+        bad = [name for name in bad if name not in LICENCE_GATED_INSTALL]
     if bad:
         print(f"\nWARNING: tools not usable: {', '.join(bad)}", file=sys.stderr)
         return 1
@@ -14642,6 +14656,9 @@ def build_parser() -> argparse.ArgumentParser:
     tsub = t.add_subparsers(dest="sub", required=True)
     tv = tsub.add_parser("verify", help="verify toolchain")
     tv.add_argument("--out", default="research/private/tools/registry.json")
+    tv.add_argument("--strict", action="store_true",
+                    help="also fail when a licence-gated tool (codeql) is absent; "
+                         "by default its absence is declared, with the manual step printed")
     tv.set_defaults(func=cmd_tools_verify)
     ti = tsub.add_parser("install",
                          help="install tools through the toolchain recipes")
