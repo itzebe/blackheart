@@ -71,11 +71,16 @@ invariant directly; JS/TS's returns state snapshots.
 **What would close it:** an invariant evaluator over the JS/TS snapshots, reusing
 `relations.execute._holds`.
 
-## 5. The whole test suite did not complete in this session
+## 5. The live suites were not run in this session
 
-**Today:** 579 targeted tests pass with 0 failures; `test_forge.py` 18/18; the
-full `pytest tests/ -m "not slow"` run reached 12% with no failure and was
-stopped by the session's time limit. It is not reported as a completed run.
+**Today:** the full `pytest tests/ -m "not slow"` suite passes — 7704 tests, 0
+failures, 102 skipped (42.5 min) — and the first run of it caught one real
+regression (`blackheart guide` did not name `universal`), which is fixed.
+
+`-m "not slow"` excludes the live suites (`-m slow`, `-m live`, `-m network`):
+the real-engine scans, the live Foundry PoC job and the fork suites. The EVM
+end-to-end path in this report *did* run forge for real, but the live engine
+suite was not re-run after the change.
 
 ## 6. Scope granularity is per asset, not per function
 

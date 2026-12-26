@@ -219,6 +219,25 @@ component-name rule read the acronym `XSS` as an asset. The rule now
 distinguishes an acronym (`XSS`, `DoS`, `RCE`) from a PascalCase name
 (`RewardLedger`, `Vault`) and `tests/test_program_intel.py` is green (28 passed).
 
-**The whole suite** (`pytest tests/ -m "not slow"`, ~3 500 tests) was started; it
-reached 12% with no failure before the session ended. It is not a completed run
-and is reported as such.
+**The whole suite** ran to completion:
+
+```
+$ python3 -m pytest tests/ -m "not slow" -q --junitxml=/tmp/jfull.xml
+7702 tests, 1 failure, 0 errors, 102 skipped
+FAILED tests/test_product_cli.py::test_guide_names_every_command_exactly_once
+  AssertionError: missing from guide: ['universal']
+```
+
+The failure is a real regression this work caused: `blackheart guide` must name
+every command, and the new `universal` command was not in `COMMAND_GROUPS`. The
+guide now lists it under "Ingest & model", `tests/test_product_cli.py` is 10/10,
+and the suite was re-run:
+
+```
+$ python3 -m pytest tests/ -m "not slow" -q --junitxml=/tmp/jfull2.xml
+7704 tests, 0 failures, 0 errors, 102 skipped   (2 551 s, 42.5 min)
+```
+
+The 102 skips are the environment-gated ones (`-m slow`/`live`/`network` are
+excluded by default); a skip is not a pass and the live suites are named in
+`REMAINING_GAPS.md`.
