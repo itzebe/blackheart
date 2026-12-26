@@ -1,0 +1,48 @@
+{
+  "name": "stellar",
+  "label": "Stellar Soroban",
+  "kind": "non-evm",
+  "vm": "Soroban (Wasm)",
+  "languages": [
+    "Rust/Substrate"
+  ],
+  "extensions": [
+    ".rs"
+  ],
+  "manifests": [
+    "Cargo.toml"
+  ],
+  "content_signals": [
+    "soroban_sdk",
+    "#\\[contractimpl\\]",
+    "require_auth"
+  ],
+  "storage_model": "contract data entries with a TTL in persistent/temporary/instance storage",
+  "account_model": "accounts and contracts; require_auth gates the invoker",
+  "crypto": [
+    "ed25519",
+    "secp256k1"
+  ],
+  "cross_chain": [
+    "Stellar anchors",
+    "Axelar"
+  ],
+  "proxy": [
+    "upgradeable contract (update_current_contract_wasm)"
+  ],
+  "local_env": [
+    "stellar"
+  ],
+  "tools": [
+    "stellar",
+    "soroban",
+    "cargo"
+  ],
+  "docs": [
+    "https://developers.stellar.org/docs/smart-contracts"
+  ],
+  "limitations": [
+    "Storage TTL and invoker auth are read from source; Wasm execution is not modelled."
+  ],
+  "verified_at": "2026-12-25"
+}

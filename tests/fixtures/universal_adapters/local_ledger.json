@@ -1,0 +1,43 @@
+{
+  "name": "local-ledger",
+  "ecosystem": "unknown",
+  "target_type": "test-environment",
+  "operations": ["inspect", "execute", "reproduce"],
+  "evidence_tier": "real-execution",
+  "network": false,
+  "state_control": true,
+  "snapshot_rollback": false,
+  "limitations": [
+    "A local reference ledger, not a blockchain: it validates the adapter factory, not chain support."
+  ],
+  "docs": ["file:blackheart/universal/harnesses/ledger_harness.py"],
+  "probe": ["python3", "-m", "blackheart.universal.harnesses.ledger_harness", "inspect", "--state", "{\"a\": 1}"],
+  "execute": {
+    "inspect": ["python3", "-m", "blackheart.universal.harnesses.ledger_harness", "inspect", "--state", "{params_json}"],
+    "execute": ["python3", "-m", "blackheart.universal.harnesses.ledger_harness", "run", "--program", "{target}", "--ops", "{params_json}"],
+    "reproduce": ["python3", "-m", "blackheart.universal.harnesses.ledger_harness", "run", "--program", "{target}", "--ops", "{sequence}"]
+  },
+  "reference": [
+    {
+      "name": "guarded-transfer-debits-the-sender",
+      "command": ["python3", "-m", "blackheart.universal.harnesses.ledger_harness", "run", "--program", "guarded", "--state", "{\"a\": 100, \"b\": 0}", "--ops", "[{\"op\": \"transfer\", \"frm\": \"a\", \"to\": \"b\", \"amt\": 10}]"],
+      "expect_exit": 0,
+      "expect_stdout": "\"a\": 90",
+      "note": "the documented guarded behaviour"
+    },
+    {
+      "name": "guarded-transfer-rejects-an-overdraft",
+      "command": ["python3", "-m", "blackheart.universal.harnesses.ledger_harness", "run", "--program", "guarded", "--state", "{\"a\": 100, \"b\": 0}", "--ops", "[{\"op\": \"transfer\", \"frm\": \"a\", \"to\": \"b\", \"amt\": 1000}]"],
+      "expect_exit": 1,
+      "expect_stdout": "\"ok\": false",
+      "note": "a guarded transfer reverts on insufficient balance"
+    },
+    {
+      "name": "vulnerable-transfer-breaks-conservation",
+      "command": ["python3", "-m", "blackheart.universal.harnesses.ledger_harness", "run", "--program", "vulnerable", "--state", "{\"a\": 100, \"b\": 0}", "--ops", "[{\"op\": \"transfer\", \"frm\": \"a\", \"to\": \"b\", \"amt\": 1000}]"],
+      "expect_exit": 0,
+      "expect_stdout": "\"conservation_held\": false",
+      "note": "the vulnerable twin credits without debiting"
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "solana",
+  "label": "Solana (SVM)",
+  "kind": "non-evm",
+  "vm": "SVM (Sealevel)",
+  "languages": ["Rust/Substrate"],
+  "extensions": [".rs"],
+  "manifests": ["Anchor.toml"],
+  "content_signals": ["anchor_lang", "#\\[program\\]", "#\\[derive\\(Accounts\\)\\]", "solana_program", "declare_id!"],
+  "storage_model": "per-account byte arrays with a program-owned data region; no global storage",
+  "account_model": "accounts are first-class inputs; signers, writable flags and owners are explicit per instruction",
+  "crypto": ["ed25519", "secp256k1 (precompile)", "sha256", "keccak256"],
+  "cross_chain": ["Wormhole", "LayerZero", "deBridge"],
+  "proxy": ["program upgrade authority", "BPF loader upgradeable program"],
+  "local_env": ["solana-test-validator", "anchor", "cargo"],
+  "tools": ["cargo", "cargo-audit", "clippy"],
+  "docs": ["https://solana.com/docs", "https://www.anchor-lang.com/docs"],
+  "limitations": ["The in-engine model reads Anchor account authorization and unchecked CPI; lamport arithmetic and CPI callee behaviour are not modelled."],
+  "verified_at": "2026-12-25"
+}

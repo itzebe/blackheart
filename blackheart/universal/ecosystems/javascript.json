@@ -1,0 +1,20 @@
+{
+  "name": "javascript",
+  "label": "JavaScript/TypeScript runtime (ledger or library)",
+  "kind": "non-evm",
+  "vm": "JavaScript runtime (V8/Node)",
+  "languages": ["JavaScript/TypeScript"],
+  "extensions": [".js", ".mjs", ".cjs", ".ts"],
+  "manifests": ["package.json"],
+  "content_signals": ["class\\s+\\w+", "this\\.balances", "this\\.total", "export\\s+class"],
+  "storage_model": "in-memory objects and application state",
+  "account_model": "class instances; actors are method arguments",
+  "crypto": ["WebCrypto", "ethers keccak/signing when present"],
+  "cross_chain": ["RPC clients"],
+  "proxy": [],
+  "local_env": ["node", "npm"],
+  "tools": ["njsscan", "retire"],
+  "docs": ["https://nodejs.org/en/docs", "https://developer.mozilla.org/en-US/docs/Web/JavaScript"],
+  "limitations": ["The shared ledger model covers balance/supply movement and unauthenticated minting; other JavaScript logic is read as source, not executed."],
+  "verified_at": "2026-12-25"
+}
