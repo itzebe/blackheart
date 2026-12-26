@@ -14,9 +14,12 @@ authorization gate  ->  adapters  ->  normalize  ->  orchestrate  ->  report
 
 ## Engines and their boundaries
 
-Eight engines share one registry. Three are external agentic
-offensive engines used as subordinate evidence sources; five are local Solidity
-analysis engines that run on the target's own source.
+Ten engines share one registry. Three are external agentic offensive engines
+used as subordinate evidence sources; five are local Solidity analysis engines
+that run on the target's own source; and two are multi-language static engines --
+Semgrep (rule packs) and CodeQL (semantic queries over a database, open-source
+targets only). Each executes through its own adapter; none is a command-line
+guess.
 
 ### Agentic engines
 
@@ -40,6 +43,74 @@ verified by `blackheart engines doctor`. See [`TOOLCHAIN.md`](TOOLCHAIN.md).
 | **Halmos** | a16z/halmos | AGPL-3.0 | symbolic execution | Foundry, a solver |
 | **Echidna** | crytic/echidna | AGPL-3.0 | property fuzzing | crytic-compile, solc |
 | **Medusa** | crytic/medusa | AGPL-3.0 | sequence fuzzing | crytic-compile, solc |
+
+### Multi-language engines
+
+These run on any supported source tree, not only Solidity. They are not part of
+`toolchain.json` (which pins compiler-backed Solidity tools), and they install
+through the same isolated-venv recipe (`blackheart tools install semgrep`).
+
+| Engine | Upstream | License | Method | Notes |
+|---|---|---|---|---|
+| **Semgrep** | semgrep/semgrep | LGPL-2.1 | rule-based static analysis (SARIF) | language chosen from the target's own file types; a `--config` is required (registry pack or local rule file) |
+| **CodeQL** | github/codeql-cli-binaries | CodeQL CLI licence (open-source code only) | semantic queries over a CodeQL database (SARIF) | three phases: `database create` -> `database analyze` -> normalise; refuses without a declared open-source licence |
+
+**Semgrep** is registered as a first-class adapter (`blackheart/engines/semgrep.py`).
+Its `target_types()` is every production language BLACKHEART reads, so it is
+never routed at a tree it cannot parse; its `inspect_capabilities()` reports
+`static-analysis` (not `symbolic-execution`), so capability-aware selection can
+tell it apart from Halmos. The default config is `p/default`; override it with
+`--config` (e.g. `p/smart-contracts`, `p/python`, or a local rule file). Output is
+parsed from SARIF: `error`/`warning`/`note` map to the unified severity,
+`CWE-<n>` is read from the rule's tags, and the category is a keyword match over
+the rule id and message with a `static-analysis` fallback -- never a guess at a
+class the rule does not name. A run with no findings is `COMPLETED`; a refused
+config or missing target is `FAILED`/`UNAVAILABLE`, never a silent pass.
+
+**CodeQL** is a first-class adapter (`blackheart/engines/codeql.py`). It is the
+first engine whose execution is more than one process, so the adapter performs
+all three phases and records both command lines on the run
+(`ExecutionMetadata.commands`):
+
+1. `codeql database create <db> --language=<lang> --source-root=<tree>`
+   (interpreted languages need no build; a compiled language is extracted with
+   `--build-mode=none`, which is a **declared** under-approximation, so the run
+   is `PARTIAL`, never `COMPLETED`),
+2. `codeql database analyze <db> codeql/<lang>-queries:codeql-suites/<suite>.qls
+   --format=sarif-latest --output=<file>` -- and when CodeQL itself reports the
+   query pack is missing (a fresh host has the CLI and no packs), the adapter
+   runs CodeQL's own remedy, `codeql pack download`, once and retries, recording
+   the attempt,
+3. SARIF results become `NormalizedFinding` leads through the shared
+   `engines/sarif_rules.py` map that Semgrep also uses.
+
+Two boundaries are load-bearing and are enforced in code, not in prose:
+
+- **The CLI licence is a gate.** The CLI is free for code that is itself open
+  source and needs a paid GitHub Advanced Security licence otherwise. The
+  adapter returns `UNSUPPORTED` with that reason unless the caller declares
+  `license="open-source"` for the target, *before* any database is created.
+  It cannot verify a licence claim; it records who made it.
+- **The bundle is never auto-installed.** Downloading it *is* the licence
+  acceptance, so `install.sh` prints the manual step,
+  `LICENCE_GATED_INSTALL` in `blackheart/tools/__init__.py` names it, and
+  `tests/test_toolchain.py` fails if the installer stops telling the operator.
+  `verify_health()` reports `MISSING` with that remedy, never a generic
+  "run engines bootstrap".
+
+`target_types()` covers python, javascript/typescript, java, go, c/c++, c#, ruby
+and swift projects, so routing never hands it a Solidity tree; `tools verify`
+proves it is *operational* (`codeql resolve languages`, not only `codeql
+version`), which is the difference between an installed binary and a working
+extractor set.
+
+Measured on this host (2026-12-26): CodeQL CLI **2.27.7**, `codeql/python-queries`
+**1.9.2**, 172 queries evaluated over a two-line fixture in ~25 s, and the
+deterministic `py/file-not-closed` result normalised with its rule id, `high`
+severity, `app.py:6` and `CWE-772`. Through the CLI end to end:
+`blackheart engines run --target ... --engines codeql --compatibility record.json
+--options '{"codeql": {"license": "open-source"}}'` reports
+`codeql COMPLETED findings=2 ... confirmed=0` -- findings, never a confirmation.
 
 ### Bytecode tools
 
@@ -140,6 +211,28 @@ records into one judgement:
 
 Only BLACKHEART's own verification gate (`blackheart.verify`) plus a named
 reviewer can move a cluster to `CONFIRMED` — exactly as for a native finding.
+
+### Routing, parallelism and health
+
+- **Capability-aware selection.** `EngineOrchestrator.select(adapters,
+  target_types=..., require_capability=...)` returns the adapters a target's
+  shape admits and a `SkippedEngine(name, reason)` for each it does not. An
+  engine is skipped only when the caller states the target type and the adapter
+  declares it cannot read that type, or when a required capability is declared
+  absent; an adapter whose probe *raises* is kept (a probe bug must not narrow
+  the surface). A skipped engine always carries its reason — an empty selection is
+  never a clean result.
+- **Parallel execution with identical semantics.** `run_parallel(target,
+  workers=N)` runs each adapter through `_execute_one`, which touches no shared
+  state, then applies the per-engine outcomes in adapter order. Concurrency
+  changes *when* engines run, never *what* a result means: clusters, sources,
+  corroboration, chains and notes are identical to the sequential `run`
+  (`tests/test_orchestrator_routing.py` asserts the equivalence). The worker
+  count is clamped by `blackheart.parallel.map_parallel`, and the compatibility
+  gate wraps the whole parallel run exactly as it wraps `run`.
+- **Health as a report, not an exception.** `EngineOrchestrator.health_report(
+  adapters)` returns one row per adapter and captures a raising probe as
+  `FAILED` with its message, so one sick engine cannot hide the others.
 
 ## Security properties (enforced, and tested)
 
@@ -259,3 +352,16 @@ defect.
   an authorized target, so they are an operational step rather than a test-suite
   step. The adapters are written against the engines' documented CLIs and output
   formats. This limitation is stated plainly rather than hidden.
+- **Measured on this host (2026-12-25)**: Semgrep 1.189.0 (installed by
+  `blackheart tools install semgrep` into its own venv) ran through the adapter on
+  a Python fixture and produced one `high` `command-injection` finding at
+  `vuln.py:3`; a two-engine orchestrated run (`slither` 0.11.3 + `semgrep`
+  `p/smart-contracts`) on a reentrancy fixture produced **4 candidates in 4
+  clusters** — Slither's `reentrancy` (high) plus two informational notes, and
+  Semgrep's low-severity rule at a different line — with **0 corroborated and 0
+  confirmed**, which is the honest outcome: the engines found *distinct* defects,
+  and the orchestrator neither merged them nor promoted either. Slither ran with
+  the repo's own `solc 0.8.26` (installed via `toolchain.solc_install`, SHA-256
+  verified) after the host's `solc 0.9.0` correctly failed the `^0.8.0` pragma.
+  The adapter tests are `tests/test_semgrep_adapter.py` (6 fixture tests + 1 live
+  test gated on the resolver, `@pytest.mark.live`).

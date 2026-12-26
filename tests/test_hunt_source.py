@@ -231,3 +231,22 @@ def test_the_solidity_model_reads_only_the_targets_own_source():
     assert "VulnerableVault" in names
     for vendored in ("Test", "console", "safeconsole", "StdAssertions", "MockERC20"):
         assert vendored not in names, f"{vendored} is not the target's own code"
+
+
+def test_hunt_takes_a_renamed_control_contract(tmp_path, capsys):
+    """`--control-contract` names the twin when it is called something else.
+
+    Without it, `--control-source` demanded the twin carry `--contract`'s name,
+    so a renamed guarded twin (the ordinary case: `Token` beside `SafeToken`)
+    could not be used as the control at all -- the CLI refused the file.
+    """
+    control = tmp_path / "Control.sol"
+    control.write_text(SOLIDITY_GUARDED.replace("contract Token", "contract SafeToken"),
+                       encoding="utf-8")
+    assert main(["hunt", "--source", _sol(tmp_path, "v", SOLIDITY_VULNERABLE),
+                 "--contract", "Token", "--control-source", str(control),
+                 "--control-contract", "SafeToken", "--stages", "search,certify",
+                 "--depth", "2", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["target"] == "Token"
+    assert payload["certified"]

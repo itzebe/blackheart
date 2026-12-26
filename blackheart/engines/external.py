@@ -198,6 +198,23 @@ EXTERNAL_TOOLS: dict[str, ExternalTool] = {
         "certora", "formal", "commercial", "https://docs.certora.com/",
         "CVL formal verification (SaaS; optional, never a hard dependency)",
         install="pip install certora-cli (needs an API key)"),
+    # CodeQL runs through a first-class adapter (``blackheart.engines.codeql``)
+    # that performs all three phases -- database create, database analyze,
+    # SARIF normalisation -- rather than guessing an argv. Two boundaries stay
+    # explicit: the CLI licence covers open-source code only, so the adapter
+    # refuses unless the target declares ``license="open-source"``; and the
+    # bundle is never auto-installed, because downloading it *is* the licence
+    # acceptance only a human can make.
+    "codeql": ExternalTool(
+        "codeql", "scanner", "CodeQL CLI licence (free for open-source code only)",
+        "https://github.com/github/codeql-cli-binaries",
+        "deep semantic queries over a compiled database: interprocedural data flow "
+        "across functions and modules (python, javascript, java, go, cpp, csharp, "
+        "ruby, swift)",
+        install="download the official bundle from github.com/github/codeql-cli-binaries "
+                "(accepting its licence) and put `codeql` on PATH or set "
+                "$BLACKHEART_CODEQL; query packs are fetched by the adapter with "
+                "`codeql pack download`"),
     "propertygpt": ExternalTool(
         "propertygpt", "llm", "research", "https://github.com/SphereEx/PropertyGPT",
         "LLM-assisted invariant generation (hypothesis seeds, noisy)",

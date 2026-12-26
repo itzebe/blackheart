@@ -137,9 +137,13 @@ class ExecutionMetadata:
     cancelled: bool = False
     target: str = ""
     note: str = ""
+    #: Every command the run performed, for an engine whose execution is more
+    #: than one process (CodeQL extracts a database and then analyses it). Empty
+    #: for a single-argv engine, so ``to_dict`` is unchanged for those.
+    commands: list[list[str]] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {
+        payload = {
             "engine": self.engine,
             "version": self.version,
             "argv": list(self.argv),
@@ -154,6 +158,9 @@ class ExecutionMetadata:
             "target": self.target,
             "note": self.note,
         }
+        if self.commands:
+            payload["commands"] = [list(cmd) for cmd in self.commands]
+        return payload
 
 
 @dataclass

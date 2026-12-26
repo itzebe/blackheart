@@ -244,6 +244,14 @@ class AuthorizationRecord:
     retrieved_scope: dict[str, Any] = field(default_factory=dict)
     evidence: list[str] = field(default_factory=list)
     notes: str = ""
+    # An EXPLICIT operator decision to accept a program's *stated* legal risk
+    # when the program publishes no safe-harbor clause (e.g. it warns of "legal
+    # risks" for PoC-rule violations). This is the operator's declaration, never
+    # a claim about the program. It satisfies the safe-harbor gate only when
+    # ``safe_harbor`` is not set AND ``operator_declaration`` is non-empty, and
+    # the record's notes must say so. Defaults to None, so the gate stays closed.
+    operator_risk_accepted: Optional[bool] = None
+    operator_declaration: str = ""
     verified: bool = False
 
     def to_dict(self) -> dict:

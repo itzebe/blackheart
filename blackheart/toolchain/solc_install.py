@@ -132,11 +132,49 @@ def resolve_release(version: str, manifest: dict) -> dict:
         f"{manifest.get('platform', platform_key())}")
 
 
+def svm_root() -> Path:
+    """Where Foundry's solc manager keeps its releases (``$SVM_HOME`` or ~/.svm)."""
+    raw = os.environ.get("SVM_HOME")
+    return Path(raw).expanduser() if raw else Path.home() / ".svm"
+
+
+def link_into_svm(binary: Path, version: str, *,
+                  root: Optional[Path] = None) -> Optional[Path]:
+    """Expose a verified compiler at ``<svm>/<version>/solc-<version>``.
+
+    ``forge`` resolves a pinned compiler through ``svm``, never through ``PATH``,
+    so a project whose ``foundry.toml`` pins ``0.8.26`` failed with *"can't
+    install missing solc 0.8.26 in offline mode"* on a host where that compiler
+    was installed and SHA-256 verified. A symlink (a copy when symlinks are not
+    permitted) makes the pinned compiler visible to every Foundry run. Returns
+    the materialised path, or ``None`` when it could not be written -- a caller
+    reports that and never claims the compiler is available to forge.
+    """
+    target_dir = Path(root) if root is not None else svm_root() / str(version)
+    if root is not None:
+        target_dir = Path(root) / str(version)
+    final = target_dir / f"solc-{version}"
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if final.is_symlink() or final.exists():
+            final.unlink()
+        try:
+            final.symlink_to(binary)
+        except OSError:
+            import shutil as _shutil
+
+            _shutil.copy2(binary, final)
+    except OSError:
+        return None
+    return final
+
+
 def install_solc(version: str, *, dest_dir: Optional[Path] = None,
                  timeout: int = 120,
                  downloader: Optional[Callable[[str, int], bytes]] = None,
                  manifest: Optional[dict] = None,
-                 verify_binary: bool = True) -> Path:
+                 verify_binary: bool = True,
+                 link_svm: bool = True) -> Path:
     """Fetch, verify and install one solc release; return the binary path."""
     plat = platform_key()
     data = manifest if manifest is not None else fetch_manifest(plat, timeout=timeout,
@@ -187,6 +225,8 @@ def install_solc(version: str, *, dest_dir: Optional[Path] = None,
             raise SolcInstallError(
                 f"{final} reports {reported.strip()[:120]!r}, not "
                 f"{build.get('version')}")
+    if link_svm:
+        link_into_svm(final, str(build.get("version") or version))
     return final
 
 

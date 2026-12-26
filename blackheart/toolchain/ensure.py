@@ -37,6 +37,8 @@ import subprocess
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from .lockfile import (InstallLockTimeout, apt_lock_path, install_lock_path,
+                       single_flight)
 from .provision import PROVISION_SPECS, ProvisionSpec, plan_provision
 
 #: Where a run's installed binaries live. ``resolve_tool`` searches both roots.
@@ -214,6 +216,25 @@ def _run(command: list[str], *, timeout: int = 1800) -> tuple[int, str]:
         return 127, f"{command[0]}: {exc}"
     tail = ((proc.stdout or "") + (proc.stderr or "")).strip().splitlines()
     return proc.returncode, " | ".join(tail[-3:])
+
+
+def _apt_serialised(run: Callable[[list[str]], tuple[int, str]]
+                    ) -> Callable[[list[str]], tuple[int, str]]:
+    """Serialise ``apt``/``dpkg`` across processes.
+
+    ``apt-get`` takes a global database lock of its own and fails loudly when
+    another run holds it, so two runs installing a runtime at once produced a
+    spurious "could not provide it". The global lock makes the second run wait
+    instead of failing, and an installer that does not touch apt is unaffected.
+    """
+
+    def wrapped(command: list[str]) -> tuple[int, str]:
+        if not any("apt-get" in part for part in command[:3]):
+            return run(command)
+        with single_flight(apt_lock_path(HOME_ROOT)):
+            return run(command)
+
+    return wrapped
 
 
 #: Tool-registry names that are bundles rather than one manifest entry.
@@ -456,7 +477,7 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
                         "reason": f"could not create the venv: {detail}",
                         "attempts": attempts}
 
-    run = runner or _run
+    run = _apt_serialised(runner or _run)
 
     # The runtime an installer needs comes first (``go install`` needs Go). This is
     # a real-host concern: when a ``runner`` is injected the caller is simulating
@@ -552,7 +573,23 @@ def ensure_tool(tool: str, *, install: Optional[bool] = None,
                             "(BLACKHEART_AUTO_INSTALL=off or install=False); "
                             f"install manually: {spec.command if spec else tool}")
         return report
-    outcome = _install(tool, runner=runner, resolver=resolve)
+    # One installer per tool at a time, across processes: a second run that
+    # needs the same binary waits, then finds it, instead of replacing the file
+    # under the first one (which read as "installed but the resolver cannot
+    # find it" on a healthy toolchain).
+    try:
+        with single_flight(install_lock_path(HOME_ROOT, tool)) as lock:
+            report["lock"] = lock
+            binary = resolve(tool)
+            if binary is not None:
+                report.update(present=True, binary=binary, installed=False,
+                              reason="installed by another process while this run "
+                                     "waited for the install lock")
+                return report
+            outcome = _install(tool, runner=runner, resolver=resolve)
+    except InstallLockTimeout as exc:
+        report["reason"] = f"could not take the install lock: {exc}"
+        return report
     report.update(outcome)
     if report.get("installed"):
         report["present"] = True

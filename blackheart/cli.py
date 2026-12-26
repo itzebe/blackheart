@@ -55,6 +55,33 @@ def _load_profile(path: str) -> TargetProfile:
     return TargetProfile(**data)
 
 
+def _engine_options(raw: str) -> dict:
+    """``--options`` as a JSON file path **or** inline JSON.
+
+    Inline JSON is what an operator types for one extra knob, and reading it as a
+    path failed with a bare FileNotFoundError naming the JSON. A missing file is
+    still an error, but a clear one.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"--options is not valid JSON: {exc}") from None
+        if not isinstance(parsed, dict):
+            raise SystemExit("--options must be a JSON object")
+        return parsed
+    path = Path(text)
+    if not path.is_file():
+        raise SystemExit(f"--options file not found: {path}")
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict):
+        raise SystemExit(f"--options file must contain a JSON object: {path}")
+    return parsed
+
+
 def _load_authz(path: str) -> AuthorizationRecord:
     return AuthorizationRecord.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
@@ -1295,9 +1322,11 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         from .ingest.source_model import ModelNotDerivable, derive_model_target
 
         try:
+            control_contract = getattr(args, "control_contract", "") or contract
             derived = derive_model_target(source, contract=contract)
-            derived_control = (derive_model_target(control_source, contract=contract)
-                               if control_source else None)
+            derived_control = (
+                derive_model_target(control_source, contract=control_contract)
+                if control_source else None)
         except ModelNotDerivable as exc:
             print(f"hunt: {exc}", file=sys.stderr)
             return 2
@@ -1308,7 +1337,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         target: object = derived.target
         cfg_target = lambda: derive_model_target(source, contract=contract).target  # noqa: E731
         cfg_control = (
-            (lambda: derive_model_target(control_source, contract=contract).target)
+            (lambda: derive_model_target(control_source, contract=control_contract).target)
             if derived_control else None)
         control_name = derived_control.name if derived_control else ""
         # A local tree is authorised by its own identity (path + content digest)
@@ -2416,7 +2445,7 @@ def cmd_engines(args: argparse.Namespace) -> int:
     if sub == "run":
         engines = [e.strip() for e in (args.engines or "").split(",") if e.strip()] or None
         authz = _load_authz(args.authz) if args.authz else None
-        opts = json.loads(Path(args.options).read_text(encoding="utf-8")) if args.options else {}
+        opts = _engine_options(args.options)
         from .toolchain.enforce import CompatibilityError
 
         try:
@@ -14125,6 +14154,32 @@ def cmd_web3(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_guard_trace(args: argparse.Namespace) -> int:
+    """Trace the authorization guard around a service's handlers.
+
+    The missing half of reachability triage: a handler that exists is not an
+    endpoint that is reachable. A ``GUARDED`` tree means an auth
+    middleware/allowlist/role wraps the service, so an "exposed endpoint" lead
+    is suppressed; ``UNGUARDED`` means no guard was found and the lead stands
+    (still not a finding); ``UNKNOWN`` means the tree could not be read. Exit 2
+    on ``UNKNOWN`` so a failed read is never a clean answer.
+    """
+    from .guard_trace import evaluate_exposure
+
+    result = evaluate_exposure(args.path)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(
+            f"guard_status: {result['guard_status']}  verdict: {result['verdict']}  "
+            f"({result['guard_count']} guard(s))"
+        )
+        print(result["reason"])
+        for g in result["guards"][:25]:
+            print(f"  {g['file']}:{g['line']}  {g['text'][:100]}")
+    return 2 if result["guard_status"] == "UNKNOWN" else 0
+
+
 def cmd_web_probe(args: argparse.Namespace) -> int:
     """Read-only web probes, plus the explicitly opted-in active probes.
 
@@ -17084,6 +17139,9 @@ def build_parser() -> argparse.ArgumentParser:
     hn.add_argument("--contract", default="",
                     help="with --source on a Solidity tree, compose this contract "
                          "(default: every contract in the tree)")
+    hn.add_argument("--control-contract", default="",
+                    help="with --control-source, the twin's contract name when it "
+                         "differs from --contract (a renamed guarded twin)")
     hn.add_argument("--repro", action="store_true",
                     help="with --source on a JavaScript/TypeScript tree, replay the "
                          "found witness on the real source through Node")
@@ -20229,6 +20287,14 @@ def build_parser() -> argparse.ArgumentParser:
     w3.add_argument("--findings", default="", help="findings repository directory")
     w3.add_argument("--json", action="store_true")
     w3.set_defaults(func=cmd_web3)
+
+    gt = sub.add_parser(
+        "guard-trace",
+        help="trace the auth/guard around a service's handlers "
+             "(a GUARDED tree suppresses an 'exposed endpoint' lead)")
+    gt.add_argument("path", help="the service tree to trace")
+    gt.add_argument("--json", action="store_true")
+    gt.set_defaults(func=cmd_guard_trace)
 
     return p
 

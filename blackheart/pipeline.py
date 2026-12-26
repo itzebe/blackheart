@@ -3004,6 +3004,19 @@ def _run_protocol_source_pipeline(
             control_reason = "the control source has no contract surface"
         else:
             control_roots: tuple[str, ...] = ()
+            if (not control_contract_name and config.contract_name
+                    and config.contract_name not in control_surfaces):
+                # A supplied control file usually holds only the patched twin,
+                # under its own name. Identify it by interface overlap with the
+                # target rather than guessing, then rename it below so the
+                # witness and the invariant id replay on the patched body.
+                from .assurance.control import find_guarded_twin
+                combined = dict(surfaces)
+                for _name, _surface in control_surfaces.items():
+                    combined.setdefault(_name, _surface)
+                _auto = find_guarded_twin(combined, config.contract_name)
+                if _auto.found:
+                    control_contract_name = _auto.contract
             if (control_contract_name and config.contract_name
                     and control_contract_name != config.contract_name
                     and control_contract_name in control_surfaces):

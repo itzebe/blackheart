@@ -42,11 +42,13 @@ from blackheart.models import Classification
 # Contract + state vocabulary
 # --------------------------------------------------------------------------- #
 
-#: The three subordinate agentic engines plus the five Solidity analysers form
-#: one registry. Keeping the expected set explicit means a new engine cannot be
-#: registered silently, and a removed one cannot vanish unnoticed.
+#: The three subordinate agentic engines plus the Solidity analysers and the
+#: multi-language Semgrep adapter form one registry. Keeping the expected set
+#: explicit means a new engine cannot be registered silently, and a removed one
+#: cannot vanish unnoticed.
 EXPECTED_ENGINES = {"strix", "shannon", "pentagi",
-                    "slither", "wake", "halmos", "echidna", "medusa"}
+                    "slither", "wake", "halmos", "echidna", "medusa", "semgrep",
+                    "codeql"}
 
 
 def test_every_engine_is_registered():
