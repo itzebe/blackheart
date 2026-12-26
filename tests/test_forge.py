@@ -275,10 +275,19 @@ def test_remediate_rejects_a_patch_the_control_also_reproduces(
     assert "did not survive execution" in result.render()
 
 
-@pytest.mark.skipif(resolve_tool("forge") is not None,
-                    reason="forge is installed; the live path covers execution")
 def test_remediate_reports_poc_unavailable_without_forge(
         tmp_path: Path) -> None:
+    """The no-forge path, decided when the test runs rather than at collection.
+
+    A collection-time ``skipif`` decides once, and this repository installs a
+    missing tool *during* a run (``ensure_tool`` in the pipeline, hunt and ingest
+    paths). A full suite that started without forge therefore skipped the live
+    tests and still ran this one after forge had appeared, so it asserted the
+    no-forge outcome on a host that had forge and failed with
+    ``VERIFIED_PATCH != POC_UNAVAILABLE`` for a reason unrelated to its code.
+    """
+    if resolve_tool("forge") is not None:
+        pytest.skip("forge is installed; the live path covers execution")
     result = remediate(
         str(_access_tree(tmp_path)), contract="Access", depth=2,
         max_sequences=10_000, compatibility=self_test_record(),
