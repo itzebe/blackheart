@@ -96,8 +96,23 @@ leads) and names the rest, or blocks when none does.
   remaining languages are served by their own front ends (scanner packs, repro
   adapters) and are named as such, not by a descriptor.
 
+## Documentation-derived descriptors — implemented as drafts (2026-12-26)
+
+`universal adapters propose --docs FILE_OR_URL --name NAME [--probe]` reads an
+environment's documentation (fenced command blocks only), derives the dominant
+program and its version command, and writes a **DRAFT** descriptor under
+`~/.blackheart/universal/descriptors/`. The draft declares `operations: []`, an
+empty `execute` mapping and `unimplemented: ["inspect","execute","reproduce"]`,
+so it cannot claim a capability it does not have.
+
+With `--probe` the draft is built for real: the probe is executed and the outcome
+is `PROBE_ONLY` (the runtime exists and answers — never registered), `REJECTED`
+(the probe failed, with the tool's own words) or `UNVALIDATED`. Registration
+still requires the reference-behaviour checks, so a discovered environment enters
+the layer as *evidence*, not as a trusted adapter. See
+`DYNAMIC_ADAPTER_FACTORY_REPORT.md` and `tests/test_universal_runtime.py`.
+
 ## Not implemented
 
-- Reading a *new* environment's documentation to write a descriptor is operator
-  work (`$BLACKHEART_ECOSYSTEMS`); the layer does not fetch docs and synthesise a
-  descriptor.
+- An `execute` contract synthesised from prose (a page states commands, not a
+  schema for driving a target and reading its result).

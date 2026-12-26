@@ -30,6 +30,7 @@ to send transactions.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import urllib.error
 import urllib.request
@@ -37,7 +38,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from ..models import utcnow
 from ..program_intel.normalize import PolicyNormalizer
 from ..program_intel.policy import AssetClass
 from ..recruit.assess import automation_restriction
@@ -128,7 +128,7 @@ class IngestBundle:
         )
 
 
-def load_bundle(path: str | Path) -> IngestBundle:
+def load_bundle(path: str | os.PathLike[str] | Path) -> IngestBundle:
     import json
     return IngestBundle.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
@@ -329,22 +329,22 @@ def ingest_bundle(bundle: IngestBundle | dict, *,
             continue
         authorization[asset] = status
         basis.append(f"{asset}: {status} (operator)")
-    for item in scope:
-        if not item.in_scope or item.asset in authorization:
+    for scope_item in scope:
+        if not scope_item.in_scope or scope_item.asset in authorization:
             continue
-        if item.kind in ("repository", "archive"):
+        if scope_item.kind in ("repository", "archive"):
             if automation_scope == "SOURCE":
-                authorization[item.asset] = "PASSIVE_ONLY"
-                basis.append(f"{item.asset}: PASSIVE_ONLY (policy forbids automated "
-                             f"source analysis: {automation_evidence})")
+                authorization[scope_item.asset] = "PASSIVE_ONLY"
+                basis.append(f"{scope_item.asset}: PASSIVE_ONLY (policy forbids "
+                             f"automated source analysis: {automation_evidence})")
             else:
-                authorization[item.asset] = "AUTHORIZED"
-                basis.append(f"{item.asset}: AUTHORIZED for read-only source review "
-                             f"(in scope; no source-analysis ban found)")
-        elif item.kind == "address":
-            authorization[item.asset] = "PASSIVE_ONLY"
-            basis.append(f"{item.asset}: PASSIVE_ONLY (in scope; active testing needs "
-                         f"explicit operator authorization)")
+                authorization[scope_item.asset] = "AUTHORIZED"
+                basis.append(f"{scope_item.asset}: AUTHORIZED for read-only source "
+                             f"review (in scope; no source-analysis ban found)")
+        elif scope_item.kind == "address":
+            authorization[scope_item.asset] = "PASSIVE_ONLY"
+            basis.append(f"{scope_item.asset}: PASSIVE_ONLY (in scope; active testing "
+                         f"needs explicit operator authorization)")
 
     # -- rewards / submission / known issues ----------------------------- #
     rewards = dict(bundle.rewards)
@@ -370,22 +370,25 @@ def ingest_bundle(bundle: IngestBundle | dict, *,
     }
 
     eid = engagement_id or bundle.engagement_id or _slug(bundle.program)
-    fields = dict(
+    record = EngagementRecord(
         engagement_id=eid, program=bundle.program, platform=bundle.platform,
-        sources=tuple(sources), scope=scope,
-        exclusions=exclusions,
-        restrictions=tuple(restrictions), rewards=rewards, submission=submission,
-        authorization=authorization, facts=facts,
+        sources=tuple(sources), scope=scope, exclusions=exclusions,
+        restrictions=tuple(restrictions), rewards=rewards,
+        submission=submission, authorization=authorization, facts=facts,
         uncertainties=tuple(dict.fromkeys(uncertainties)),
-    )
-    record = EngagementRecord(**fields).seal()
+    ).seal()
     if previous is not None and previous.engagement_id == eid:
         # A re-ingest of the same programme is a *new version* of the same
         # immutable record, chained to the one it supersedes, with the fields that
         # moved named. An unchanged policy stays at the same digest, so "nothing
         # changed" is an answer rather than a new id.
         if previous.verify() and record.digest != previous.digest:
-            record = previous.evolve(**fields)
+            record = previous.evolve(
+                program=bundle.program, platform=bundle.platform,
+                sources=tuple(sources), scope=scope, exclusions=exclusions,
+                restrictions=tuple(restrictions), rewards=rewards,
+                submission=submission, authorization=authorization, facts=facts,
+                uncertainties=tuple(dict.fromkeys(uncertainties)))
 
     decision = _decide(record)
     return record, decision

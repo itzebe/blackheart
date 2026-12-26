@@ -11,7 +11,6 @@ import tarfile
 from dataclasses import replace
 from pathlib import Path
 
-import pytest
 
 from blackheart.universal import IngestBundle, ingest_bundle
 from blackheart.universal.record import EngagementRecord, ScopeItem
@@ -246,3 +245,63 @@ def test_import_refuses_an_archive_member_that_escapes_the_root(tmp_path):
     refused = import_store(archive, tmp_path / "restored")
     assert not refused["imported"]
     assert "unsafe member" in refused["reason"]
+
+
+def _store_confirmed(repo, record):
+    """Write the state event a confirmed finding leaves in the store.
+
+    ``repo.save`` re-applies the evidence gate, and a local fixture tree has no
+    live deployment truth, so the event is written with the store's own hashes.
+    The demotion path is what this test is about, not the confirmation gate.
+    """
+    from blackheart.integrity import chain_hash, content_hash
+
+    payload = record.to_dict()
+    payload["status"] = "CONFIRMED"
+    seq, prev = repo._head()
+    ch = content_hash(payload)
+    repo._append({"type": "state", "id": record.finding_id, "content": payload,
+                  "seq": seq, "prev": prev, "content_sha256": ch,
+                  "chain_sha256": chain_hash(seq, prev, ch)})
+
+
+def test_an_excluded_contract_demotes_the_finding_it_recorded(tmp_path):
+    """A finding recorded before the scope decision must not stay CONFIRMED.
+
+    The demotion used to write ``record.notes`` and read ``record.id``, neither of
+    which a ``FindingRecord`` carries: on a real exclusion the loop raised instead
+    of downgrading, leaving a permanent CONFIRMED record for an out-of-scope
+    contract. The reason is now recorded in a field the record actually has.
+    """
+    from blackheart.findings import FindingRecord, FindingRepository, FindingVerdict
+    from blackheart.universal.run import UniversalRunner
+
+    repo = FindingRepository(tmp_path / "evidence" / "findings")
+    _store_confirmed(repo, FindingRecord(
+        finding_id="x", title="unbacked payout", target="local",
+        component="Bank:conservation", status=FindingVerdict.CONFIRMED.value,
+        evidence_ids=["ev-1"], verification_result="INDEPENDENTLY_VERIFIED",
+        reviewer="reviewer-model"))
+    assert repo.get("x").status == FindingVerdict.CONFIRMED.value
+
+    demoted = UniversalRunner._demote_findings(tmp_path, "Bank")
+
+    assert demoted == ["x"]
+    saved = repo.get("x")
+    assert saved.status == FindingVerdict.STRONGLY_SUPPORTED.value
+    assert "Bank" in saved.remaining_uncertainty
+    assert "excluded" in saved.remaining_uncertainty
+
+
+def test_a_finding_outside_the_exclusion_is_left_alone(tmp_path):
+    from blackheart.findings import FindingRecord, FindingRepository, FindingVerdict
+    from blackheart.universal.run import UniversalRunner
+
+    repo = FindingRepository(tmp_path / "evidence" / "findings")
+    _store_confirmed(repo, FindingRecord(
+        finding_id="y", title="other", target="local", component="Vault:solvency",
+        status=FindingVerdict.CONFIRMED.value, evidence_ids=["ev-2"],
+        verification_result="INDEPENDENTLY_VERIFIED", reviewer="reviewer-model"))
+
+    assert UniversalRunner._demote_findings(tmp_path, "Bank") == []
+    assert repo.get("y").status == FindingVerdict.CONFIRMED.value

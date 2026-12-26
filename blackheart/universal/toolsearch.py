@@ -34,7 +34,6 @@ engagement instead of being searched for again (``is_installed``).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re

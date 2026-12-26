@@ -514,10 +514,11 @@ class UniversalRunner:
             if record.status != FindingVerdict.CONFIRMED.value:
                 continue
             record.status = FindingVerdict.STRONGLY_SUPPORTED.value
-            record.notes = (f"{record.notes}; demoted: {contract} is excluded by "
-                            f"the programme's own policy").strip("; ")
+            reason = f"demoted: {contract} is excluded by the programme's policy"
+            record.remaining_uncertainty = "; ".join(
+                filter(None, [record.remaining_uncertainty, reason]))
             repo.save(record)
-            demoted.append(record.id)
+            demoted.append(record.finding_id)
         return demoted
 
     # ------------------------------------------------------------------ #
@@ -617,7 +618,7 @@ class UniversalRunner:
         reproduced = payload.get("reproduced") or []
         verified = payload.get("verified") or []
         certified = payload.get("certified") or []
-        verification = {
+        verification: dict[str, Any] = {
             "disposition": ("INDEPENDENTLY_VERIFIED" if verified
                             else ("REPRODUCED" if reproduced else "")),
             "verified": len(verified), "reproduced": len(reproduced),
@@ -717,7 +718,8 @@ class UniversalRunner:
                     "verdict": "PIPELINE ERROR", "error": f"{type(exc).__name__}: {exc}",
                     "findings": [], "verification": {}}
 
-        payload = result.to_dict() if hasattr(result, "to_dict") else dict(result)
+        raw: Any = result
+        payload = raw.to_dict() if hasattr(raw, "to_dict") else dict(raw)
         status = str(getattr(result, "status", "") or payload.get("status", ""))
         verdict = str(getattr(result, "verdict", "") or payload.get("verdict", ""))
         finding_status = str(getattr(result, "finding_status", "")

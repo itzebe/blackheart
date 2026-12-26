@@ -140,7 +140,8 @@ def _argv(value: Any, field_name: str) -> tuple[str, ...]:
 
 def descriptor_from_dict(data: dict) -> AdapterDescriptor:
     draft = data.get("status") == "DRAFT"
-    required = ("name", "ecosystem", "target_type", "evidence_tier", "probe")
+    required: tuple[str, ...] = ("name", "ecosystem", "target_type",
+                                 "evidence_tier", "probe")
     if not draft:
         required = (*required, "operations")
     missing = [k for k in required if not data.get(k)]

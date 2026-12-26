@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import subprocess
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from ..models import utcnow
 
@@ -118,7 +118,7 @@ class RuntimeStatus:
 
 
 def _probe(argv: tuple[str, ...], *, timeout: int = 20,
-           runner: Optional[callable] = None) -> tuple[int, str, bool]:
+           runner: Optional[Callable[..., Any]] = None) -> tuple[int, str, bool]:
     if runner is not None:
         code, out = runner(list(argv))
         return code, out, False
@@ -133,8 +133,8 @@ def _probe(argv: tuple[str, ...], *, timeout: int = 20,
 
 
 def runtime_status(chain: str = "", *, timeout: int = 20,
-                   resolver: Optional[callable] = None,
-                   runner: Optional[callable] = None) -> list[RuntimeStatus]:
+                   resolver: Optional[Callable[..., Any]] = None,
+                   runner: Optional[Callable[..., Any]] = None) -> list[RuntimeStatus]:
     """Probe every runtime (or one chain's), and say what each one really is."""
     from ..engines.solidity.base import resolve_tool
 
@@ -147,7 +147,8 @@ def runtime_status(chain: str = "", *, timeout: int = 20,
             out.append(RuntimeStatus(chain=key, tool="", status="ABSENT",
                                      reason=f"no runtime is registered for {key}"))
             continue
-        binary = resolve(spec.tool)
+        resolved = resolve(spec.tool)
+        binary = str(resolved) if resolved else ""
         status = RuntimeStatus(chain=spec.chain, tool=spec.tool, status="ABSENT",
                                replay=spec.replay, docs=spec.docs,
                                reason=f"{spec.tool} is not installed")
@@ -155,7 +156,7 @@ def runtime_status(chain: str = "", *, timeout: int = 20,
             # Probe the *resolved* binary: a tool found only through
             # ``~/.blackheart/bin`` is not on a bare PATH, and running the bare
             # name would report an installed tool as missing.
-            probe = (binary, *spec.probe[1:])
+            probe = (str(binary), *spec.probe[1:])
             code, output, timed_out = _probe(probe, timeout=timeout, runner=runner)
             first = next((line.strip() for line in output.splitlines() if line.strip()), "")
             status.binary = binary

@@ -9,7 +9,6 @@ action qualification all run for real.
 
 from __future__ import annotations
 
-import subprocess
 import sys
 from pathlib import Path
 
@@ -169,16 +168,19 @@ def test_a_runtime_that_prompts_is_unusable_not_ready(monkeypatch):
 
 
 def test_a_runtime_that_times_out_says_so(tmp_path):
+    """A probe that never answers is UNUSABLE with the timeout named, not READY."""
     spec = rt.RuntimeSpec(chain="slow", tool="sleep-forever",
-                          probe=("sleep-forever",), docs="")
+                          probe=(sys.executable, "-c",
+                                 "import time; time.sleep(30)"), docs="")
     rt.RUNTIMES["slow"] = spec
     try:
-        status = rt.runtime_status(
-            "slow", resolver=lambda name: sys.executable,
-            runner=None)[0] if False else None
+        status = rt.runtime_status("slow", timeout=1,
+                                   resolver=lambda name: sys.executable)[0]
     finally:
         rt.RUNTIMES.pop("slow", None)
-    # A real timeout is measured through the module's own subprocess path.
+    assert status.status == "UNUSABLE"
+    assert "interactive prompt" in status.reason
+
     code, output, timed_out = rt._probe(
         (sys.executable, "-c", "import time; time.sleep(5)"), timeout=1)
     assert timed_out and code == 124 and "interactive prompt" in output

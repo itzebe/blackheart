@@ -22,10 +22,9 @@ import hashlib
 import io
 import json
 import os
-import shutil
 import tarfile
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from ..models import utcnow
 from .store import CapabilityStore
@@ -146,7 +145,7 @@ def export_store(root: str | os.PathLike, out: str | os.PathLike) -> dict:
 
 def import_store(archive: str | os.PathLike, root: str | os.PathLike, *,
                  expected_sha256: str = "", overwrite: bool = False,
-                 resolver: Optional[callable] = None) -> dict:
+                 resolver: Optional[Callable[..., Any]] = None) -> dict:
     """Verify an exported store, then restore it and re-resolve its tools."""
     from ..engines.solidity.base import resolve_tool
 
@@ -163,19 +162,19 @@ def import_store(archive: str | os.PathLike, root: str | os.PathLike, *,
         return result
 
     try:
-        with tarfile.open(archive_path, mode="r:gz") as archive:
-            names = archive.getnames()
+        with tarfile.open(archive_path, mode="r:gz") as tar:
+            names = tar.getnames()
             for name in names:
                 if name.startswith("/") or ".." in Path(name).parts:
                     return {**result, "reason": f"unsafe member in archive: {name}"}
-            manifest_raw = archive.extractfile(MANIFEST)
+            manifest_raw = tar.extractfile(MANIFEST)
             if manifest_raw is None:
                 return {**result, "reason": "archive carries no manifest"}
             manifest = json.loads(manifest_raw.read().decode("utf-8"))
             declared = manifest.get("files") or {}
             bad = []
             for name, digest in declared.items():
-                member = archive.extractfile(name)
+                member = tar.extractfile(name)
                 if member is None:
                     bad.append(f"{name}: missing")
                     continue
@@ -194,7 +193,7 @@ def import_store(archive: str | os.PathLike, root: str | os.PathLike, *,
             for name, digest in declared.items():
                 if name == MANIFEST:
                     continue
-                member = archive.extractfile(name)
+                member = tar.extractfile(name)
                 assert member is not None
                 destination = target / name
                 destination.parent.mkdir(parents=True, exist_ok=True)

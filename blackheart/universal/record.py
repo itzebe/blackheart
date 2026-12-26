@@ -34,7 +34,6 @@ import json
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 
-from ..jsonio import dumps as _json_dumps
 from ..models import utcnow
 
 __all__ = [

@@ -99,7 +99,9 @@ def replay_control(*, source: str, control: str, steps: list[dict],
             detail=f"no language-replay control for model kind {kind!r}; the "
                    f"witness stays uncontrolled")
     try:
-        control_model = derive_model_target(control, contract=contract)
+        # The twin must derive a model at all; a tree that does not is a gap,
+        # never evidence that the control rejected the attack.
+        derive_model_target(control, contract=contract)
     except Exception as exc:  # noqa: BLE001 -- a twin that does not model is a gap
         return ControlReplay(language=kind,
                              detail=f"the control model could not be derived: "

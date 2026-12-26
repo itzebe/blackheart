@@ -90,8 +90,11 @@ blockers: ["BLOCKED -- TARGET OUT OF SCOPE: RewardLedger is excluded by the
 ## 4. Partial
 
 - **Scope granularity.** The record knows per-asset scope and exclusions, and the
-  research phase refuses a finding on an excluded *contract* (see §2). A finer
-  exclusion ("this function of that contract") is not modelled.
+  research phase refuses a finding on an excluded *contract* (see §2). A
+  function-level exclusion (`Contract.function`, `Module::function`) is honoured
+  for the witness step that calls it, and a contract-level exclusion still covers
+  every witness there; a function reached only through an inlined internal call
+  is covered by the contract rule.
 - **Policy formats.** HTML policy pages are read as text; a policy behind a login
   or a JavaScript app is `BLOCKED_POLICY` rather than guessed.
 

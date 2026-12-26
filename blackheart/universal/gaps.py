@@ -19,7 +19,7 @@ local runtimes and analysers that the language registry does not carry.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from ..toolchain.provision import PROVISION_SPECS, plan_provision
 from .discovery import TechnologyReport
@@ -148,7 +148,7 @@ def _search_for_gap(gap: "CapabilityGap", search, *, limit: int) -> list[dict]:
 
 
 def analyse_gaps(report: TechnologyReport, *,
-                 resolver: Optional[callable] = None,
+                 resolver: Optional[Callable[..., Any]] = None,
                  search=None, search_limit: int = 3) -> GapReport:
     """Compute the gap report for a discovered technology report."""
     gaps: list[CapabilityGap] = []

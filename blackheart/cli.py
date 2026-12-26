@@ -14352,7 +14352,6 @@ def cmd_web_setup(args: argparse.Namespace) -> int:
 def cmd_universal(args: argparse.Namespace) -> int:
     from .universal import (
         AdapterFactory,
-        IngestBundle,
         UniversalRunner,
         analyse_gaps,
         discover_technology,

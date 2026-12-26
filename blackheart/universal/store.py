@@ -27,7 +27,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
 
 from ..chainedlog import ChainedLog
 from ..models import utcnow
@@ -94,9 +94,11 @@ class CapabilityStore:
         }
         self._log.append(f"{kind}:{name}", body)
         return CapabilityRecord(kind=kind, name=name, version=version,
-                                ecosystem=ecosystem, created_at=body["created_at"],
+                                ecosystem=ecosystem,
+                                created_at=str(body["created_at"]),
                                 digest=digest, content=payload,
-                                supersedes=body["supersedes"], status=status)
+                                supersedes=str(body["supersedes"]),
+                                status=status)
 
     # ------------------------------------------------------------------ #
 

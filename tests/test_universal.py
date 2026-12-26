@@ -9,7 +9,6 @@ unit that still runs real code paths, never a mock.
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 import pytest
