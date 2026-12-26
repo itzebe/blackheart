@@ -186,3 +186,42 @@ above. This branch answers two of its rows and one row every round has carried.
 | `--control-address` "requires a matching invariant prefix" (round-1 list) | **NOT A DEFECT (measured)** — a contract synthesised from one address carries no contract prefix (`conservation`, not `Bank:conservation`), so a differently-named implementation replays the witness and is compared on the same id | pinned by `tests/test_pipeline.py` (Solidity) and `tests/test_derived.py` (JS model) |
 | SARIF has no `codeFlows`/`relatedLocations` | **STILL OPEN** — unchanged in kind, but no longer because nothing could produce it: CodeQL landed in round 2, so the producer exists and the normalised finding is still one location. Implement the fields **with** the CodeQL adapter, not as an unused shape | — |
 | `main`'s CI was red at `mypy` after rounds 2 and 3 | **CLOSED** — rounds 2 and 3 each left the type gate red while the test suite was green (4 errors after round 2, 5 after round 3). One class: an annotation that is not the shape the code and its callers use (`normalize_findings` returning `NormalizedFinding` over a `list[dict]` base), plus `codeql._collect`, `lockfile.py`'s deadline and `semantic.py`'s union | `mypy blackheart` → *Success, 712 files*; `tests/test_engines.py::test_the_adapter_contract_speaks_the_schema_every_adapter_returns` |
+## Round 5 status (2026-12-26)
+
+### Closed this round — the three engine gaps the round-3 list ended with
+
+| Gap (round-3 list) | How it closed | Acceptance bar |
+|---|---|---|
+| **agent-to-agent debate** (Phase 4) | `crew/debate.py`: a `CHALLENGE` unit, `Hypothesis` with a named producer, `CONFIRM`/`REJECT`/`UNDECIDED` adjudication (structural tests + a distinct-semantics reproduction for CONFIRM), and `report` refusing a rejected fingerprint | `tests/test_crew_debate.py` (14) |
+| **benchmark breadth** (Phase 6) | `benchmarks/engines` v2: **13 cases / 6 controls** over source, cross-contract, symbolic, bytecode-only differential, bytecode-only recovery and economic dimensions; `runner` cases are scored like engines and an unknown runner is an error | `tests/test_engine_bench.py` (12) |
+| **`hunt` control inference** — the half the published round 4 did *not* cover | published round 4 closed the **declared** `--control-source` path (infer + rename). It still required the operator to *name a control tree at all*; `hunt --source` now infers one from the target's own tree when none is declared (`assurance/control.discover_in_tree`, `HuntResult.auto_control`, `--no-auto-control` opts out, `NOT_APPLICABLE` on a non-Solidity model). Measured false-pass probe: a **renamed copy of the vulnerable body** in the same tree is refused at discovery (`NOT_FOUND`, same-body rule) so `control_integrity` stays `None`, and the declared renamed-vulnerable twin is `passed: False` — both directions checked, not assumed | `tests/test_hunt_control_inference.py` (9) |
+| **SARIF `codeFlows`/`relatedLocations`** (round-1 gap H, last item) | the normalised finding carries the engine's own flow and related locations; CodeQL parses them; `render_sarif` emits them and a single-location finding emits neither | `tests/test_sarif_code_flows.py` (5) |
+
+One round-1 item was found **already closed and only documented as open**:
+"auto-install is not single-flight" — `toolchain/ensure.py` has taken a per-tool
+cross-process lock (`lockfile.single_flight`) since the auto-ensure work, and
+`tests/test_auto_ensure.py` covers it. The doc was stale; the code was not. It is
+recorded here because a gap list that is wrong in the *safe* direction is still
+wrong.
+
+### Still open, and why (unchanged, with the reason each cannot be closed here)
+
+| Gap | Why it remains | Next action (an operator step) |
+|---|---|---|
+| **cargo-fuzz** | `cargo install` refuses on this host's rustc 1.85.1 (`cargo-platform@0.3.3 requires rustc 1.91`), and libFuzzer wants nightly | install a nightly toolchain with consent (`BLACKHEART_ALLOW_REMOTE_INSTALLER=1`), then `tools install cargo-fuzz` |
+| **strix / pentagi / shannon live runs** | each needs a model-provider key; shannon additionally needs Docker | run under an `AuthorizationRecord` with a key against an authorised target |
+| **CodeQL licence *verification*** | the adapter cannot verify a licence claim; it records the declaring operator (`license='open-source'`) and never infers permission. Its remaining honest limit is also that a compiled language without a build command is extracted with `--build-mode=none` and reported `PARTIAL` | keep the declaration with the engagement record |
+| **the cross-protocol far side** | a source-only witness never proves the destination chain paid | needs a live second chain under authorisation |
+| **`assurance bmc --source` proves only the conservation (sum) family** | bridging another invariant family to the symbolic executor is unstarted work, and guessing a translation would be worse than `UNSUPPORTED` | add one family at a time, each with a replay check on the concrete target |
+
+### What this round did **not** claim
+
+The debate layer adjudicates *a hypothesis against a target's own declared
+invariants and operations*, plus an independent reproduction. It is not a natural-
+language argument and it does not search: a hypothesis whose invariant and
+operations both exist but whose witness is wrong is `UNDECIDED`, not `REJECT`ed —
+that is the verifier's job, and saying otherwise would be the exact overclaim this
+list exists to prevent. Likewise the benchmark is **in-repo data**: 13 cases
+measure that each engine and check executes and discriminates its control. It is
+not a recall estimate on unseen third-party code, and `MISSION_03_BENCHMARK_RESULTS.md`
+says so in its first line.

@@ -1,0 +1,836 @@
+{
+  "corpus": "blackheart-in-repo-engine-bench-v2",
+  "generated_at": "2026-12-26T08:50:08.655557+00:00",
+  "cases": [
+    {
+      "name": "python-command-injection",
+      "target": "python-command-injection/vulnerable",
+      "language": "python",
+      "classes": [
+        "command-injection"
+      ],
+      "engines_expected": [
+        "semgrep",
+        "codeql"
+      ],
+      "control": false,
+      "control_of": "",
+      "note": "subprocess.check_output(..., shell=True) over a request parameter"
+    },
+    {
+      "name": "python-command-injection-control",
+      "target": "python-command-injection/patched",
+      "language": "python",
+      "classes": [
+        "command-injection"
+      ],
+      "engines_expected": [],
+      "control": true,
+      "control_of": "python-command-injection",
+      "note": "same endpoint: ipaddress allow-list, argv list, no shell"
+    },
+    {
+      "name": "solidity-reentrancy",
+      "target": "solidity-reentrancy/vulnerable",
+      "language": "solidity",
+      "classes": [
+        "reentrancy"
+      ],
+      "engines_expected": [
+        "slither"
+      ],
+      "control": false,
+      "control_of": "",
+      "note": "withdraw sends ether before it zeroes the balance"
+    },
+    {
+      "name": "solidity-reentrancy-control",
+      "target": "solidity-reentrancy/patched",
+      "language": "solidity",
+      "classes": [
+        "reentrancy"
+      ],
+      "engines_expected": [],
+      "control": true,
+      "control_of": "solidity-reentrancy",
+      "note": "the same withdraw, zeroed before the call"
+    },
+    {
+      "name": "solidity-cross-contract-delegatecall",
+      "target": "solidity-cross-contract/vulnerable",
+      "language": "solidity",
+      "classes": [
+        "access-control"
+      ],
+      "engines_expected": [
+        "slither"
+      ],
+      "control": false,
+      "control_of": "",
+      "note": "anyone may replace the strategy, so any caller makes the vault delegatecall code that writes its own storage"
+    },
+    {
+      "name": "solidity-cross-contract-delegatecall-control",
+      "target": "solidity-cross-contract/patched",
+      "language": "solidity",
+      "classes": [
+        "access-control"
+      ],
+      "engines_expected": [],
+      "control": true,
+      "control_of": "solidity-cross-contract-delegatecall",
+      "note": "the strategy is immutable at deployment and called through its own interface, so there is no foreign delegatecall"
+    },
+    {
+      "name": "solidity-symbolic-limit-off-by-one",
+      "target": "solidity-symbolic/vulnerable",
+      "language": "solidity",
+      "classes": [
+        "assertion-violation"
+      ],
+      "engines_expected": [
+        "halmos"
+      ],
+      "control": false,
+      "control_of": "",
+      "note": "the published cap is 100 and the code allows 101; the property and the code live on one contract because Halmos does not model forge-std's deployCode"
+    },
+    {
+      "name": "solidity-symbolic-limit-off-by-one-control",
+      "target": "solidity-symbolic/patched",
+      "language": "solidity",
+      "classes": [
+        "assertion-violation"
+      ],
+      "engines_expected": [],
+      "control": true,
+      "control_of": "solidity-symbolic-limit-off-by-one",
+      "note": "the same property against the bound the property states"
+    },
+    {
+      "name": "evm-bytecode-divergence",
+      "target": "evm-bytecode-divergence/vulnerable",
+      "language": "bytecode",
+      "classes": [
+        "divergence"
+      ],
+      "engines_expected": [],
+      "control": false,
+      "control_of": "",
+      "note": "withdraw(101) against the off-by-one limiter and the fixed one: no source, no compiler, just runtime code",
+      "runner": "evm-fuzz",
+      "files": {
+        "vulnerable": "vulnerable.hex",
+        "guarded": "guarded.hex"
+      },
+      "calldatas": [
+        "0x2e1a7d4d0000000000000000000000000000000000000000000000000000000000000065"
+      ],
+      "expect": {}
+    },
+    {
+      "name": "evm-bytecode-divergence-control",
+      "target": "evm-bytecode-divergence/control",
+      "language": "bytecode",
+      "classes": [
+        "divergence"
+      ],
+      "engines_expected": [],
+      "control": true,
+      "control_of": "evm-bytecode-divergence",
+      "note": "the same runtime code on both sides: a differential that reports a divergence here has invented one",
+      "runner": "evm-fuzz",
+      "files": {
+        "vulnerable": "vulnerable.hex",
+        "guarded": "guarded.hex"
+      },
+      "calldatas": [
+        "0x2e1a7d4d0000000000000000000000000000000000000000000000000000000000000065"
+      ],
+      "expect": {}
+    },
+    {
+      "name": "reverse-bytecode-only",
+      "target": "reverse-bytecode-only/vulnerable",
+      "language": "bytecode",
+      "classes": [
+        "recovered-surface"
+      ],
+      "engines_expected": [],
+      "control": false,
+      "control_of": "",
+      "note": "no source and no RPC: the dispatch surface is recovered from code alone (CAP, withdraw, withdrawn)",
+      "runner": "reverse",
+      "files": {
+        "code": "code.hex"
+      },
+      "calldatas": [],
+      "expect": {
+        "functions": 3
+      }
+    },
+    {
+      "name": "market-erc4626-first-depositor-donation",
+      "target": "market-erc4626-donation/vulnerable",
+      "language": "economics",
+      "classes": [
+        "profitable-deviation"
+      ],
+      "engines_expected": [],
+      "control": false,
+      "control_of": "",
+      "note": "an empty vault: donate, let the victim deposit for 0 shares, redeem",
+      "runner": "market",
+      "files": {
+        "scenario": "scenario.json"
+      },
+      "calldatas": [],
+      "expect": {}
+    },
+    {
+      "name": "market-erc4626-first-depositor-donation-control",
+      "target": "market-erc4626-donation/patched",
+      "language": "economics",
+      "classes": [
+        "profitable-deviation"
+      ],
+      "engines_expected": [],
+      "control": true,
+      "control_of": "market-erc4626-first-depositor-donation",
+      "note": "the same sequence against a vault that already holds 1e18: the control is the venue's starting supply, not a second implementation, and it is named as such",
+      "runner": "market",
+      "files": {
+        "scenario": "scenario.json"
+      },
+      "calldatas": [],
+      "expect": {}
+    }
+  ],
+  "engines": [
+    {
+      "engine": "codeql",
+      "version": "2.27.7",
+      "cases_expected": 1,
+      "hits": 1,
+      "misses": 0,
+      "recall": 1.0,
+      "false_positives": 0,
+      "not_run": 0,
+      "noise": 0,
+      "seconds": 48.2,
+      "first_hit_seconds": 30.96,
+      "classes_reported": [
+        "command-injection"
+      ],
+      "states": {
+        "COMPLETED": 2,
+        "UNSUPPORTED": 6
+      }
+    },
+    {
+      "engine": "evm-fuzz",
+      "version": "",
+      "cases_expected": 1,
+      "hits": 1,
+      "misses": 0,
+      "recall": 1.0,
+      "false_positives": 0,
+      "not_run": 0,
+      "noise": 0,
+      "seconds": 0.01,
+      "first_hit_seconds": 0.01,
+      "classes_reported": [
+        "divergence"
+      ],
+      "states": {
+        "COMPLETED": 2
+      }
+    },
+    {
+      "engine": "halmos",
+      "version": "0.3.3",
+      "cases_expected": 1,
+      "hits": 1,
+      "misses": 0,
+      "recall": 1.0,
+      "false_positives": 0,
+      "not_run": 0,
+      "noise": 0,
+      "seconds": 3.84,
+      "first_hit_seconds": 11.86,
+      "classes_reported": [
+        "assertion-violation"
+      ],
+      "states": {
+        "CONFIGURATION_ERROR": 6,
+        "COMPLETED": 2
+      }
+    },
+    {
+      "engine": "market-sandbox",
+      "version": "",
+      "cases_expected": 1,
+      "hits": 1,
+      "misses": 0,
+      "recall": 1.0,
+      "false_positives": 0,
+      "not_run": 0,
+      "noise": 0,
+      "seconds": 0.03,
+      "first_hit_seconds": 0.03,
+      "classes_reported": [
+        "profitable-deviation"
+      ],
+      "states": {
+        "COMPLETED": 2
+      }
+    },
+    {
+      "engine": "reverse",
+      "version": "",
+      "cases_expected": 1,
+      "hits": 1,
+      "misses": 0,
+      "recall": 1.0,
+      "false_positives": 0,
+      "not_run": 0,
+      "noise": 0,
+      "seconds": 0.07,
+      "first_hit_seconds": 0.07,
+      "classes_reported": [
+        "recovered-surface"
+      ],
+      "states": {
+        "COMPLETED": 1
+      }
+    },
+    {
+      "engine": "semgrep",
+      "version": "1.189.0",
+      "cases_expected": 1,
+      "hits": 1,
+      "misses": 0,
+      "recall": 1.0,
+      "false_positives": 0,
+      "not_run": 0,
+      "noise": 0,
+      "seconds": 51.1,
+      "first_hit_seconds": 30.96,
+      "classes_reported": [
+        "command-injection"
+      ],
+      "states": {
+        "COMPLETED": 8
+      }
+    },
+    {
+      "engine": "slither",
+      "version": "0.11.3",
+      "cases_expected": 2,
+      "hits": 2,
+      "misses": 0,
+      "recall": 1.0,
+      "false_positives": 0,
+      "not_run": 0,
+      "noise": 12,
+      "seconds": 7.4,
+      "first_hit_seconds": 11.14,
+      "classes_reported": [
+        "access-control",
+        "reentrancy"
+      ],
+      "states": {
+        "PARTIAL": 2,
+        "COMPLETED": 6
+      }
+    }
+  ],
+  "unique_discoveries": {
+    "slither": 9,
+    "halmos": 1,
+    "evm-fuzz": 1,
+    "reverse": 1,
+    "market-sandbox": 1
+  },
+  "raw_findings": 20,
+  "clusters": 16,
+  "duplicate_rate": 0.2,
+  "controls": 6,
+  "controls_clean": 6,
+  "safe_control_accuracy": 1.0,
+  "per_case": [
+    {
+      "case": "python-command-injection",
+      "control": false,
+      "classes": [
+        "command-injection"
+      ],
+      "seconds": 30.96,
+      "engines": [
+        {
+          "engine": "slither",
+          "state": "PARTIAL",
+          "findings": 0,
+          "seconds": 0.864
+        },
+        {
+          "engine": "semgrep",
+          "state": "COMPLETED",
+          "findings": 3,
+          "seconds": 6.643
+        },
+        {
+          "engine": "codeql",
+          "state": "COMPLETED",
+          "findings": 1,
+          "seconds": 20.692
+        },
+        {
+          "engine": "halmos",
+          "state": "CONFIGURATION_ERROR",
+          "findings": 0,
+          "seconds": 0.292
+        }
+      ],
+      "clusters": 1
+    },
+    {
+      "case": "python-command-injection-control",
+      "control": true,
+      "classes": [
+        "command-injection"
+      ],
+      "seconds": 31.19,
+      "engines": [
+        {
+          "engine": "slither",
+          "state": "PARTIAL",
+          "findings": 0,
+          "seconds": 0.859
+        },
+        {
+          "engine": "semgrep",
+          "state": "COMPLETED",
+          "findings": 0,
+          "seconds": 6.555
+        },
+        {
+          "engine": "codeql",
+          "state": "COMPLETED",
+          "findings": 0,
+          "seconds": 21.103
+        },
+        {
+          "engine": "halmos",
+          "state": "CONFIGURATION_ERROR",
+          "findings": 0,
+          "seconds": 0.281
+        }
+      ],
+      "clusters": 0
+    },
+    {
+      "case": "solidity-reentrancy",
+      "control": false,
+      "classes": [
+        "reentrancy"
+      ],
+      "seconds": 11.14,
+      "engines": [
+        {
+          "engine": "slither",
+          "state": "COMPLETED",
+          "findings": 4,
+          "seconds": 0.915
+        },
+        {
+          "engine": "semgrep",
+          "state": "COMPLETED",
+          "findings": 0,
+          "seconds": 6.5
+        },
+        {
+          "engine": "codeql",
+          "state": "UNSUPPORTED",
+          "findings": 0,
+          "seconds": 1.056
+        },
+        {
+          "engine": "halmos",
+          "state": "CONFIGURATION_ERROR",
+          "findings": 0,
+          "seconds": 0.288
+        }
+      ],
+      "clusters": 3
+    },
+    {
+      "case": "solidity-reentrancy-control",
+      "control": true,
+      "classes": [
+        "reentrancy"
+      ],
+      "seconds": 10.88,
+      "engines": [
+        {
+          "engine": "slither",
+          "state": "COMPLETED",
+          "findings": 2,
+          "seconds": 0.899
+        },
+        {
+          "engine": "semgrep",
+          "state": "COMPLETED",
+          "findings": 0,
+          "seconds": 6.343
+        },
+        {
+          "engine": "codeql",
+          "state": "UNSUPPORTED",
+          "findings": 0,
+          "seconds": 1.028
+        },
+        {
+          "engine": "halmos",
+          "state": "CONFIGURATION_ERROR",
+          "findings": 0,
+          "seconds": 0.279
+        }
+      ],
+      "clusters": 2
+    },
+    {
+      "case": "solidity-cross-contract-delegatecall",
+      "control": false,
+      "classes": [
+        "access-control"
+      ],
+      "seconds": 11.01,
+      "engines": [
+        {
+          "engine": "slither",
+          "state": "COMPLETED",
+          "findings": 4,
+          "seconds": 0.916
+        },
+        {
+          "engine": "semgrep",
+          "state": "COMPLETED",
+          "findings": 0,
+          "seconds": 6.382
+        },
+        {
+          "engine": "codeql",
+          "state": "UNSUPPORTED",
+          "findings": 0,
+          "seconds": 1.044
+        },
+        {
+          "engine": "halmos",
+          "state": "CONFIGURATION_ERROR",
+          "findings": 0,
+          "seconds": 0.285
+        }
+      ],
+      "clusters": 4
+    },
+    {
+      "case": "solidity-cross-contract-delegatecall-control",
+      "control": true,
+      "classes": [
+        "access-control"
+      ],
+      "seconds": 10.93,
+      "engines": [
+        {
+          "engine": "slither",
+          "state": "COMPLETED",
+          "findings": 1,
+          "seconds": 0.888
+        },
+        {
+          "engine": "semgrep",
+          "state": "COMPLETED",
+          "findings": 0,
+          "seconds": 6.317
+        },
+        {
+          "engine": "codeql",
+          "state": "UNSUPPORTED",
+          "findings": 0,
+          "seconds": 1.084
+        },
+        {
+          "engine": "halmos",
+          "state": "CONFIGURATION_ERROR",
+          "findings": 0,
+          "seconds": 0.276
+        }
+      ],
+      "clusters": 1
+    },
+    {
+      "case": "solidity-symbolic-limit-off-by-one",
+      "control": false,
+      "classes": [
+        "assertion-violation"
+      ],
+      "seconds": 11.86,
+      "engines": [
+        {
+          "engine": "slither",
+          "state": "COMPLETED",
+          "findings": 2,
+          "seconds": 1.031
+        },
+        {
+          "engine": "semgrep",
+          "state": "COMPLETED",
+          "findings": 0,
+          "seconds": 6.178
+        },
+        {
+          "engine": "codeql",
+          "state": "UNSUPPORTED",
+          "findings": 0,
+          "seconds": 1.057
+        },
+        {
+          "engine": "halmos",
+          "state": "COMPLETED",
+          "findings": 1,
+          "seconds": 1.14
+        }
+      ],
+      "clusters": 3
+    },
+    {
+      "case": "solidity-symbolic-limit-off-by-one-control",
+      "control": true,
+      "classes": [
+        "assertion-violation"
+      ],
+      "seconds": 11.85,
+      "engines": [
+        {
+          "engine": "slither",
+          "state": "COMPLETED",
+          "findings": 2,
+          "seconds": 1.029
+        },
+        {
+          "engine": "semgrep",
+          "state": "COMPLETED",
+          "findings": 0,
+          "seconds": 6.177
+        },
+        {
+          "engine": "codeql",
+          "state": "UNSUPPORTED",
+          "findings": 0,
+          "seconds": 1.14
+        },
+        {
+          "engine": "halmos",
+          "state": "COMPLETED",
+          "findings": 0,
+          "seconds": 0.994
+        }
+      ],
+      "clusters": 2
+    },
+    {
+      "case": "evm-bytecode-divergence",
+      "control": false,
+      "runner": "evm-fuzz",
+      "classes": [
+        "divergence"
+      ],
+      "seconds": 0.01,
+      "hit": true,
+      "detail": {
+        "checked": 1,
+        "identical": 0,
+        "divergences": [
+          {
+            "calldata": "0x2e1a7d4d0000000000000000000000000000000000000000000000000000000000000065",
+            "kind": "outcome",
+            "vulnerable": {
+              "succeeded": true,
+              "halt": "STOP",
+              "return_data": "0x",
+              "state_diff": [
+                {
+                  "address": "0x000000000000000000000000000000000000c0de",
+                  "storage": [
+                    {
+                      "slot": "71876167386050487898146830022186005123451842624267182249246330889465086355852",
+                      "from": 0,
+                      "to": 101
+                    }
+                  ],
+                  "balance_from": 0,
+                  "balance_to": 0
+                }
+              ]
+            },
+            "guarded": {
+              "succeeded": false,
+              "halt": "REVERT",
+              "return_data": "0x08c379a0000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000086f76657220636170000000000000000000000000000000000000000000000000",
+              "state_diff": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "case": "evm-bytecode-divergence-control",
+      "control": true,
+      "runner": "evm-fuzz",
+      "classes": [
+        "divergence"
+      ],
+      "seconds": 0.0,
+      "hit": false,
+      "detail": {
+        "checked": 1,
+        "identical": 1,
+        "divergences": []
+      }
+    },
+    {
+      "case": "reverse-bytecode-only",
+      "control": false,
+      "runner": "reverse",
+      "classes": [
+        "recovered-surface"
+      ],
+      "seconds": 0.07,
+      "hit": true,
+      "detail": {
+        "code_size": 424,
+        "functions": [
+          "2e1a7d4d",
+          "6ef61092",
+          "ec81b483"
+        ],
+        "proxy": {
+          "kind": "NONE",
+          "is_proxy": false,
+          "slots": [],
+          "embedded_implementation": "",
+          "delegatecall": false,
+          "evidence": [
+            "no proxy prefix, slot constant or DELEGATECALL"
+          ],
+          "limit": ""
+        },
+        "verdict": "INCOMPLETE",
+        "incomplete": [
+          "a constant jump target is not a block start at 0x89"
+        ]
+      }
+    },
+    {
+      "case": "market-erc4626-first-depositor-donation",
+      "control": false,
+      "runner": "market",
+      "classes": [
+        "profitable-deviation"
+      ],
+      "seconds": 0.03,
+      "hit": true,
+      "detail": {
+        "venue": "erc4626",
+        "verdict": "PROFITABLE",
+        "profitable": true,
+        "steps": [
+          {
+            "kind": "deposit",
+            "detail": "1 asset -> 1 shares",
+            "delta": 0,
+            "note": "zero shares for a non-zero deposit is the donation attack's precondition, not a profit on its own"
+          },
+          {
+            "kind": "donate",
+            "detail": "donated 10000000000000000000 asset to the vault",
+            "delta": 0,
+            "note": "the donation raises the share price for whoever holds shares"
+          },
+          {
+            "kind": "victim_deposit",
+            "detail": "victim deposited 10000000000000000000 asset for 0 shares",
+            "delta": 0,
+            "note": "the victim's deposit is the value a donation attack redistributes"
+          },
+          {
+            "kind": "redeem",
+            "detail": "1 shares -> 20000000000000000001 asset",
+            "delta": 0,
+            "note": ""
+          }
+        ],
+        "gross": 10000000000000000000,
+        "gas": 0,
+        "bribe": 0,
+        "net": 10000000000000000000,
+        "start_value": 10000000000000000001,
+        "end_value": 20000000000000000001,
+        "notes": [],
+        "unit": "wei"
+      }
+    },
+    {
+      "case": "market-erc4626-first-depositor-donation-control",
+      "control": true,
+      "runner": "market",
+      "classes": [
+        "profitable-deviation"
+      ],
+      "seconds": 0.0,
+      "hit": false,
+      "detail": {
+        "venue": "erc4626",
+        "verdict": "UNPROFITABLE",
+        "profitable": false,
+        "steps": [
+          {
+            "kind": "deposit",
+            "detail": "1 asset -> 1 shares",
+            "delta": 0,
+            "note": "zero shares for a non-zero deposit is the donation attack's precondition, not a profit on its own"
+          },
+          {
+            "kind": "donate",
+            "detail": "donated 10000000000000000000 asset to the vault",
+            "delta": 0,
+            "note": "the donation raises the share price for whoever holds shares"
+          },
+          {
+            "kind": "victim_deposit",
+            "detail": "victim deposited 10000000000000000000 asset for 909090909090909091 shares",
+            "delta": 0,
+            "note": "the victim's deposit is the value a donation attack redistributes"
+          },
+          {
+            "kind": "redeem",
+            "detail": "1 shares -> 10 asset",
+            "delta": 0,
+            "note": ""
+          }
+        ],
+        "gross": -9999999999999999991,
+        "gas": 0,
+        "bribe": 0,
+        "net": -9999999999999999991,
+        "start_value": 10000000000000000001,
+        "end_value": 10,
+        "notes": [],
+        "unit": "wei"
+      }
+    }
+  ],
+  "seconds": 129.93,
+  "notes": []
+}

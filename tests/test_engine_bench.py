@@ -156,12 +156,59 @@ def test_an_unlabelled_case_is_refused(tmp_path):
 
 def test_the_repository_corpus_is_labelled_and_has_controls():
     corpus, cases = load_corpus("benchmarks/engines")
-    assert corpus == "blackheart-in-repo-engine-bench-v1"
+    assert corpus == "blackheart-in-repo-engine-bench-v2"
     assert sum(1 for c in cases if c.control) >= 2
     assert all(c.classes for c in cases)
     for case in cases:
         if case.control:
             assert case.control_of, f"control {case.name} names what it guards"
+    # The corpus covers source, symbolic, bytecode-only and economic cases: a
+    # benchmark that only reads source trees cannot measure the engines that run
+    # on what a source tree does not have.
+    runners = {c.runner for c in cases if c.runner}
+    assert {"evm-fuzz", "reverse", "market"} <= runners
+
+
+def test_a_check_case_is_scored_like_an_engine(tmp_path):
+    """A runner case reports an engine row: hit, miss and control are the same."""
+    import json as _json
+
+    (tmp_path / "cases" / "good").mkdir(parents=True)
+    (tmp_path / "cases" / "same").mkdir(parents=True)
+    left = "600060005260206000f3"
+    right = "600060005260206000f4"
+    (tmp_path / "cases" / "good" / "vulnerable.hex").write_text(left)
+    (tmp_path / "cases" / "good" / "guarded.hex").write_text(right)
+    (tmp_path / "cases" / "same" / "vulnerable.hex").write_text(left)
+    (tmp_path / "cases" / "same" / "guarded.hex").write_text(left)
+    (tmp_path / "manifest.json").write_text(_json.dumps({"corpus": "t", "cases": [
+        {"name": "good", "target": "cases/good", "classes": ["divergence"],
+         "runner": "evm-fuzz",
+         "files": {"vulnerable": "vulnerable.hex", "guarded": "guarded.hex"}},
+        {"name": "same", "target": "cases/same", "classes": ["divergence"],
+         "runner": "evm-fuzz", "control": True, "control_of": "good",
+         "files": {"vulnerable": "vulnerable.hex", "guarded": "guarded.hex"}},
+    ]}))
+    corpus, cases = load_corpus(tmp_path)
+    result = run_bench(cases, [], root=tmp_path, corpus=corpus)
+    rows = {s.engine: s for s in result.scores}
+    assert rows["evm-fuzz"].hits == 1 and rows["evm-fuzz"].misses == 0
+    assert rows["evm-fuzz"].false_positives == 0
+    assert result.controls == 1 and result.controls_clean == 1
+
+
+def test_an_unknown_runner_is_an_error_not_a_silent_skip(tmp_path):
+    import json as _json
+
+    (tmp_path / "x").mkdir()
+    (tmp_path / "manifest.json").write_text(_json.dumps({"cases": [
+        {"name": "x", "target": "x", "classes": ["c"], "runner": "imaginary"}]}))
+    corpus, cases = load_corpus(tmp_path)
+    result = run_bench(cases, [], root=tmp_path, corpus=corpus)
+    # The case is recorded as an error and names the missing runner -- it is not
+    # counted as a pass, a miss or a clean case.
+    assert result.per_case and result.per_case[0].get("error")
+    assert "imaginary" in result.notes[0]
 
 
 # -- health series -------------------------------------------------------- #

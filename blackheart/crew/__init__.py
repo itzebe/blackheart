@@ -9,7 +9,12 @@ stronger than the weakest unit allows.
 
 Registry targets fan out one search unit per strategy (they run at the same
 time); source trees run intake and scan in parallel, model the surface, search
-every modelled contract, verify, and report.
+every modelled contract, **challenge** the hypotheses, verify, and report.
+
+The challenge unit (`crew/debate.py`) is the adversarial exchange: it attacks
+each producer's hypothesis and may reject it outright, but it can never confirm
+one -- corroboration requires a *recorded* reproduction in a distinct semantics
+family, which is the verifier's job.
 """
 
 from __future__ import annotations
@@ -19,11 +24,13 @@ from .model import (
     CrewError,
     CrewPlan,
     CrewResult,
+    Hypothesis,
     UnitOutcome,
     UnitRole,
     UnitSpec,
     UnitStatus,
 )
+from .units import UnitContext
 from .plan import plan_mission
 from .supervisor import run_crew
 
@@ -32,6 +39,8 @@ __all__ = [
     "CrewError",
     "CrewPlan",
     "CrewResult",
+    "Hypothesis",
+    "UnitContext",
     "UnitOutcome",
     "UnitRole",
     "UnitSpec",

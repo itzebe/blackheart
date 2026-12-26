@@ -220,7 +220,7 @@ def render_sarif(result: OrchestrationResult) -> str:
                 },
             }
         location = _sarif_location(r.source_location, r.component)
-        results.append({
+        entry: dict[str, Any] = {
             "ruleId": rule_id,
             "level": _SARIF_LEVEL.get(cluster.severity, "note"),
             "message": {"text": (r.description or r.title)[:1000]},
@@ -233,7 +233,18 @@ def render_sarif(result: OrchestrationResult) -> str:
                 "corroborated": cluster.corroborated,
                 "contradiction": cluster.contradiction,
             },
-        })
+        }
+        # A data-flow engine (CodeQL) reports the source-to-sink path; carrying it
+        # is the difference between "a location" and "why the engine believed it
+        # was reachable". A single-location finding emits neither key.
+        if r.code_flows:
+            entry["codeFlows"] = _sarif_code_flows(r.code_flows)
+        if r.related_locations:
+            entry["relatedLocations"] = [
+                dict(_sarif_location(text, r.component), id=index,
+                     message={"text": f"related location {index}"})
+                for index, text in enumerate(r.related_locations, start=1)]
+        results.append(entry)
     sarif = {
         "version": "2.1.0",
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -247,6 +258,17 @@ def render_sarif(result: OrchestrationResult) -> str:
         }],
     }
     return json.dumps(sarif, indent=2)
+
+
+def _sarif_code_flows(flows: list[list[str]]) -> list[dict]:
+    """Engine data-flow steps -> SARIF ``codeFlows`` (one thread per flow)."""
+    out: list[dict] = []
+    for flow in flows:
+        locations = [{"location": _sarif_location(step, ""),
+                      "module": step} for step in flow if step]
+        if locations:
+            out.append({"threadFlows": [{"locations": locations}]})
+    return out
 
 
 def _sarif_location(source_location: str, component: str) -> dict:

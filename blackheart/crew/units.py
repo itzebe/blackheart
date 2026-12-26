@@ -12,7 +12,13 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ..parallel import map_parallel
-from .model import CrewConfig, UnitOutcome, UnitRole, UnitSpec
+from .model import CrewConfig, Hypothesis, UnitOutcome, UnitRole, UnitSpec
+
+#: What a search unit never claims, stated on every hypothesis it raises. A
+#: sequence that breaks an invariant is a model-level result: it says nothing
+#: about deployment truth and nothing about an independent engine.
+_SEARCH_NOT_PROVED = ("deployment truth (the source is not bound to a deployment)",
+                      "independent semantics (the producer cannot verify itself)")
 
 
 @dataclass
@@ -31,6 +37,7 @@ def run_unit(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
         UnitRole.SCAN: _scan,
         UnitRole.MODEL: _model,
         UnitRole.SEARCH: _search,
+        UnitRole.CHALLENGE: _challenge,
         UnitRole.VERIFY: _verify,
         UnitRole.REPORT: _report,
     }.get(spec.role)
@@ -178,6 +185,18 @@ def _search_registry(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
         authorization_gate_passed=ctx.config.authorization_gate_passed,
     )
     result = hunt(lookup, config, compatibility=ctx.config.compatibility)
+    hypotheses = tuple(
+        Hypothesis(
+            claim=(f"{certified['invariant_id']} is violated by this sequence "
+                   f"({len(certified['witness'])} step(s))"),
+            invariant=str(certified["invariant_id"]),
+            witness=tuple(dict(step) for step in certified["witness"]),
+            actor=ctx.config.actor,
+            engine=f"hunt:{strategy}",
+            not_proved=_SEARCH_NOT_PROVED,
+        )
+        for certified in result.certified
+    )
     return UnitOutcome(
         unit=spec.name, role=spec.role.value, engine=spec.engine,
         summary=result.verdict_line(),
@@ -188,6 +207,8 @@ def _search_registry(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
         },
         verdict=("CERTIFIED" if result.certified
                  else "LEADS_ONLY" if result.candidates else "NO_FINDINGS"),
+        hypothesis=hypotheses[0] if hypotheses else None,
+        hypotheses=hypotheses,
         payload=result.certified,
         depends_on=spec.depends_on,
     )
@@ -226,6 +247,17 @@ def _search_source(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
         else:
             errors.append({"contract": item[0], "error": outcome.error})
     violations = sum(len(r["certificate"].violations) for r in searched)
+    hypotheses = tuple(
+        Hypothesis(
+            claim=(f"{item['contract']}: {violation['invariant_id']} is violated by "
+                   f"this sequence"),
+            invariant=str(violation["invariant_id"]),
+            witness=tuple(dict(step) for step in violation["minimal_sequence"]),
+            actor=actor, engine="assurance.certify",
+            not_proved=_SEARCH_NOT_PROVED,
+        )
+        for item in searched for violation in item["certificate"].violations
+    )
     return UnitOutcome(
         unit=spec.name, role=spec.role.value, engine=spec.engine,
         summary=(f"{violations} violation(s) across {len(searched)} contract(s)"
@@ -233,8 +265,36 @@ def _search_source(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
         detail={"contracts": [r["contract"] for r in searched],
                 "violations": violations, "errors": errors},
         verdict="CERTIFIED" if violations else "NO_FINDINGS",
+        hypothesis=hypotheses[0] if hypotheses else None,
+        hypotheses=hypotheses,
         payload=searched, depends_on=spec.depends_on,
     )
+
+
+# --------------------------------------------------------------------------- #
+# Challenge (a unit whose job is to falsify another unit's hypothesis)
+# --------------------------------------------------------------------------- #
+
+def _challenge(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
+    from .debate import run_challenge
+
+    return run_challenge(spec, ctx)
+
+
+def _rejected_fingerprints(ctx: UnitContext) -> set[str]:
+    """Every hypothesis a challenge unit rejected, by fingerprint."""
+    rejected: set[str] = set()
+    for outcome in ctx.outcomes.values():
+        if outcome.role != UnitRole.CHALLENGE.value:
+            continue
+        for row in outcome.detail.get("adjudications", []) or []:
+            if row.get("verdict") == "REJECT":
+                rejected.add(str(row.get("fingerprint", "")))
+    return rejected
+
+
+def _survives(fingerprint: str, rejected: set[str]) -> bool:
+    return not rejected or fingerprint not in rejected
 
 
 # --------------------------------------------------------------------------- #
@@ -250,6 +310,7 @@ def _verify(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
     from ..toolchain.enforce import ExecutionTarget, guarded
 
     config = ctx.config
+    rejected = _rejected_fingerprints(ctx)
     findings: list[dict] = []
     for outcome in ctx.outcomes.values():
         if outcome.role != UnitRole.SEARCH.value or not outcome.ok or not outcome.payload:
@@ -257,11 +318,11 @@ def _verify(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
         if config.kind == "registry":
             findings.extend(_verify_registry(spec, ctx, outcome, AttackStep, Violation,
                                              IndependentSequenceVerifier, VerifyConfig,
-                                             ExecutionTarget, guarded))
+                                             ExecutionTarget, guarded, rejected))
         else:
             findings.extend(_verify_source(spec, ctx, outcome, AttackStep, Violation,
                                            IndependentSequenceVerifier, VerifyConfig,
-                                           ExecutionTarget, guarded))
+                                           ExecutionTarget, guarded, rejected))
     verified = sum(1 for f in findings if f["disposition"] == "INDEPENDENTLY_VERIFIED")
     reproduced = sum(1 for f in findings if f["disposition"] == "REPRODUCED")
     return UnitOutcome(
@@ -275,9 +336,15 @@ def _verify(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
     )
 
 
+def _hypothesis_fingerprint(invariant: str, witness: Any) -> str:
+    return Hypothesis(claim="", invariant=invariant,
+                      witness=tuple(dict(step) for step in witness)).fingerprint
+
+
 def _verify_registry(spec: UnitSpec, ctx: UnitContext, outcome: UnitOutcome,
                      AttackStep: Any, Violation: Any, Verifier: Any, VerifyConfig: Any,
-                     ExecutionTarget: Any, guarded: Any) -> list[dict]:
+                     ExecutionTarget: Any, guarded: Any,
+                     rejected: set[str] | None = None) -> list[dict]:
     from ..invariants.engine import attacker_reachable
     from ..invariants.registry import make_target
 
@@ -290,6 +357,10 @@ def _verify_registry(spec: UnitSpec, ctx: UnitContext, outcome: UnitOutcome,
     control_factory = _control_factory(config)
     findings: list[dict] = []
     for certified in outcome.payload or []:
+        fingerprint = _hypothesis_fingerprint(str(certified["invariant_id"]),
+                                              certified["witness"])
+        if not _survives(fingerprint, rejected or set()):
+            continue
         steps = [AttackStep(**step) for step in certified["witness"]]
         violation = Violation(
             invariant_id=certified["invariant_id"],
@@ -326,7 +397,8 @@ def _verify_registry(spec: UnitSpec, ctx: UnitContext, outcome: UnitOutcome,
 
 def _verify_source(spec: UnitSpec, ctx: UnitContext, outcome: UnitOutcome,
                    AttackStep: Any, Violation: Any, Verifier: Any, VerifyConfig: Any,
-                   ExecutionTarget: Any, guarded: Any) -> list[dict]:
+                   ExecutionTarget: Any, guarded: Any,
+                   rejected: set[str] | None = None) -> list[dict]:
     from ..invariants.engine import attacker_reachable
 
     config = ctx.config
@@ -335,6 +407,10 @@ def _verify_source(spec: UnitSpec, ctx: UnitContext, outcome: UnitOutcome,
     for item in outcome.payload or []:
         target = item["target"]
         for violation_dict in item["certificate"].violations:
+            fingerprint = _hypothesis_fingerprint(
+                str(violation_dict["invariant_id"]), violation_dict["minimal_sequence"])
+            if not _survives(fingerprint, rejected or set()):
+                continue
             steps = [AttackStep(**step) for step in violation_dict["minimal_sequence"]]
             violation = Violation(
                 invariant_id=violation_dict["invariant_id"],

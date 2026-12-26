@@ -120,6 +120,12 @@ class NormalizedFinding:
     # -- location / vector --
     component: str = ""
     source_location: str = ""
+    #: The engine's own data-flow path, one location per step (``path:line``).
+    #: Empty when the engine reported a single location: a fabricated flow would
+    #: be evidence nobody produced.
+    code_flows: list[list[str]] = field(default_factory=list)
+    #: Locations the engine marked related to (a sink, a source, a sibling site).
+    related_locations: list[str] = field(default_factory=list)
     attack_vector: str = ""
     preconditions: list[str] = field(default_factory=list)
     attacker_capabilities: list[str] = field(default_factory=list)
@@ -202,6 +208,8 @@ class NormalizedFinding:
             "confidence": self.confidence,
             "component": self.component,
             "source_location": self.source_location,
+            "code_flows": [list(flow) for flow in self.code_flows],
+            "related_locations": list(self.related_locations),
             "attack_vector": self.attack_vector,
             "preconditions": list(self.preconditions),
             "attacker_capabilities": list(self.attacker_capabilities),

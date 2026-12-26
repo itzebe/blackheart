@@ -388,3 +388,132 @@ semantic index harnesses/dvdf/src: 3 file(s), 4 contract(s), 16/19 operations mo
   [ ] UnstoppableMonitor.constructor   UnstoppableMonitor.sol:26
 real 0m0.56s
 ```
+
+---
+
+## Run 9 — the debate layer, the widened corpus and the code-flow export (round 5, 2026-12-26)
+
+### New acceptance bars, run individually
+
+| Test file | Tests | Result |
+|---|---|---|
+| `tests/test_crew_debate.py` | 14 | **14 passed** |
+| `tests/test_hunt_control_inference.py` | 8 | **8 passed** |
+| `tests/test_sarif_code_flows.py` | 5 | **5 passed** |
+| `tests/test_engine_bench.py` (3 new tests: runner scoring, unknown runner, the v2 dimension set) | 12 | **12 passed** |
+
+Together, with the suites they touch most:
+
+```
+python3 -m pytest tests/test_crew.py tests/test_crew_debate.py tests/test_semantics.py \
+  tests/test_hunt_control_inference.py tests/test_sarif_code_flows.py \
+  tests/test_engine_bench.py -o addopts="" -q -p no:cacheprovider
+..........................................................  [100%]
+58 passed in 13.37s
+```
+
+### Live runs behind the round-5 claims
+
+1. **The engine bench, all four dimensions** —
+   `python3 -m blackheart engines bench --self-test --repository blackheart --engines slither,semgrep,codeql,halmos --codeql-license open-source --workdir /tmp/bench-workdir --out research/private/engines/bench-v2.json`
+   → exit 0, `cases 13  controls 6  raw findings 20  clusters 16  duplicate rate 0.2  safe-control accuracy 1.0`, 129.93 s. Full table in `MISSION_03_BENCHMARK_RESULTS.md`.
+
+2. **Halmos on the symbolic case, both directions** — vulnerable
+   `[FAIL] check_never_over_cap`, counterexample `0x65` (101); patched
+   `[PASS]`, 2 paths. The adapter reports `EngineState.COMPLETED`.
+   Two defects preceded this (R5-1 stale `out/`, R5-2 `deployCode` unsupported),
+   both recorded in `MISSION_03_ENGINE_FAILURES.md`.
+
+3. **CodeQL's own data-flow path reached the normalised finding** —
+   ```
+   py/command-line-injection [app.py]
+     flows: [['app.py:10', 'app.py:10', 'app.py:17', 'app.py:17', 'app.py:17', 'app.py:17', 'app.py:18']]
+     related: ['app.py:10', 'app.py:10']
+   ```
+   (a 7-step source → sink path on `benchmarks/engines/python-command-injection/vulnerable`).
+
+4. **The crew's challenge stage on a real fixture** —
+   `python3 -m blackheart crew run --source tests/fixtures/privileged_config --depth 3`:
+   ```
+   search      CERTIFIED   3 violation(s) across 2 contract(s)
+   challenge   UNDECIDED   3 hypothesis(es): 0 rejected, 0 confirmed by a distinct semantics, 3 undecided
+   ```
+   Three hypotheses, none promoted, each kept `UNDECIDED` because that run had no
+   distinct-semantics reproduction. `verify` then refused for a missing
+   compatibility record — the gate, not a bug — and the verdict stayed
+   `INCOMPLETE` with the reason printed.
+
+5. **The crew with nothing to challenge says so** —
+   `python3 -m blackheart crew run --source tests/fixtures/solvency` →
+   `challenge RAN NOTHING_TO_CHALLENGE`, `verify RAN UNVERIFIED`,
+   `report RAN NO_FINDINGS`, with the standard "not found within budget, not a
+   proof of absence" note.
+
+### Engine and tool versions exercised this round
+
+| tool | version | how it was verified |
+|---|---|---|
+| slither | 0.11.3 | bench case hit + control clean |
+| semgrep | 1.189.0 | bench case hit + control clean |
+| codeql | 2.27.7 | bench case hit + the live flow capture above |
+| halmos | 0.3.3 | `[FAIL]`/`[PASS]` pair on the symbolic case |
+| solc | 0.8.26+commit.8a97fa7a | compiled both bytecode fixtures |
+| forge / anvil | installed (`~/.blackheart/bin`) | not used this round |
+
+### Full regression suite
+
+The full run is at the end of this file: **7793 tests, 7704 passed, 89 skipped,
+0 failed, 0 errors, 44:45** (`-m "not slow"`, JUnit XML). The first attempt of
+that run failed two tests and the fix is recorded as R5-9.
+
+### The rebase onto the published round 4
+
+The published follow-up (`ad48640`, "a renamed control is renamed to the target")
+landed on `main` while this branch was in review, and it touched the same two
+places: `cmd_hunt`'s control selection and `MISSION_03_*`. The rebase resolved
+them and the merged tree was re-measured rather than assumed:
+
+* `cmd_hunt` keeps the published rename rule and my discovery runs on top of it,
+  deriving the discovered twin **as** the target (`rename_to`) and naming it on
+  `args.control_contract` so the deferred factory renames it too (R5-12);
+* `tests/test_hunt_control_inference.py` grew a ninth case: a discovered twin that
+  is still vulnerable must never yield `control_integrity.passed is True`;
+* the suites the merge touches — `test_hunt_control_inference.py`,
+  `test_hunt_source.py`, `test_py_model.py`, `test_derived.py` — **42 passed** on
+  the merged tree;
+* the full suite below was re-run on the merged tree, not carried over.
+
+### Run 9 full suite
+
+```
+python3 -m pytest tests/ -m "not slow" -q -p no:cacheprovider \
+  --junit-xml=/tmp/suite-round5.xml
+exit 0
+```
+
+Counts read from the JUnit XML (not from the console, so nothing is rounded):
+
+| metric | value |
+|---|---|
+| tests | **7793** |
+| failures | **0** |
+| errors | **0** |
+| skipped | **89** |
+| passed | **7704** |
+| duration | **2684.57 s (44:45)** |
+
+The first full run of this round was **not** clean, and that is the point of
+running it: 2 failed (`tests/test_hunt_source.py::test_hunt_composes_one_contract_on_request`,
+`tests/test_py_model.py::test_hunt_source_repro_python`), both because the new
+control-discovery line went to **stdout** and corrupted a `--json` payload, and
+because discovery also ran on a Python tree. Fixed (progress to stderr; a
+non-Solidity model is `NOT_APPLICABLE`), a test was added for the second half, and
+the re-run above is the result. Recorded as R5-9 in
+`MISSION_03_ENGINE_FAILURES.md`.
+
+Not in this count, by design (`-m "not slow"`): the live/slow layer — real engine
+scans (`pytest tests/test_engines_live.py -m live`), fork reproduction
+(`tests/test_repro.py`, `tests/test_metamorphic_fork.py`), and the Foundry PoC job
+(`tests/test_poc_live.py`). The live runs this round were executed by hand and are
+listed in "Live runs behind the round-4 claims" above; they are **not** part of the
+7704 and are not presented as if they were.

@@ -1383,6 +1383,44 @@ def cmd_hunt(args: argparse.Namespace) -> int:
             print(f"hunt: --contract applies to a Solidity tree; this source is a "
                   f"{derived.kind} model", file=sys.stderr)
             return 2
+        # A guarded control is inferred from the target's own tree when one is not
+        # declared: a witness with no control is UNKNOWN, and an operator who has to
+        # name a twin by hand is the round trip this removes. Discovery never
+        # invents one (a same-body sibling is refused), and --no-auto-control keeps
+        # the old behaviour for a caller who wants it.
+        auto_control: dict = {}
+        if not control_source and not getattr(args, "no_auto_control", False):
+            from .assurance.control import AutoControl, discover_in_tree
+
+            # The twin rule reads a Solidity tree. On any other model it does not
+            # apply, and saying so is better than scanning for a contract that
+            # cannot be there.
+            auto = (discover_in_tree(source, contract or derived.name)
+                    if derived.kind == "solidity" else
+                    AutoControl("NOT_APPLICABLE",
+                                reason=("control inference reads a Solidity tree; "
+                                        f"this source is a {derived.kind} model")))
+            auto_control = auto.to_dict()
+            if auto.found:
+                control_source = source
+                # The twin must be derived *as* the target, for the same reason a
+                # renamed control is: a composed model namespaces its invariant ids
+                # by contract name, so a `SafeBank`-namespaced control declares no
+                # `VulnerableBank:...` invariant and the verifier reads the absent
+                # invariant as a pass. Naming it on the args is what makes the
+                # deferred factory below rename it too.
+                args.control_contract = auto.contract
+                derived_control = derive_model_target(
+                    control_source, contract=auto.contract,
+                    rename_to=(contract if auto.contract != contract else ""))
+                # Progress goes to stderr: stdout carries the result, and a
+                # `--json` payload must stay one document.
+                print(f"hunt: control DISCOVERED {auto.contract} "
+                      f"({auto.interface_overlap:.0%} API overlap) -- {auto.reason}",
+                      file=sys.stderr)
+            elif auto.status != "NOT_APPLICABLE":
+                print(f"hunt: control {auto.status.lower().replace('_', ' ')} "
+                      f"-- {auto.reason}", file=sys.stderr)
         target: object = derived.target
         cfg_target = lambda: derive_model_target(source, contract=contract).target  # noqa: E731
         control_contract = (getattr(args, "control_contract", "") or contract)
@@ -1398,6 +1436,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     else:
         target = args.target
         cfg_target = None
+        auto_control = {}
 
         def control_factory() -> object:
             return _make_target(args.control)
@@ -1425,6 +1464,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         target_factory=cfg_target,
         control_factory=cfg_control,
         control_name=control_name,
+        auto_control=auto_control,
         in_scope=(True if args.in_scope else None),
         scope_reference=args.scope_reference or "",
         authorization_gate_passed=(True if args.authorized else None),
@@ -1505,8 +1545,9 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     print(f"hunt target={result.target} stages={len(result.stages)}")
     if getattr(args, "source", ""):
         kind = derived.kind if derived else "source"
-        print(f"  source-derived {kind} model: {args.source} "
-              f"({'control: ' + args.control_source if args.control_source else 'no control'})"
+        control_line = (f"control: {control_source}" if control_source
+                        else "no control")
+        print(f"  source-derived {kind} model: {args.source} ({control_line})"
               " -- a model claim, not a deployed-program confirmation")
     for s in result.stages:
         mark = "ran " if s.ran else "skip"
@@ -16922,6 +16963,9 @@ def build_parser() -> argparse.ArgumentParser:
     hn.add_argument("--control-contract", default="",
                     help="with --control-source, the twin's contract name when it "
                          "differs from --contract (a renamed guarded twin)")
+    hn.add_argument("--no-auto-control", action="store_true",
+                    help="do not infer a guarded twin from the target's own tree "
+                         "(the control is then UNKNOWN, never assumed-pass)")
     hn.add_argument("--repro", action="store_true",
                     help="with --source on a JavaScript/TypeScript tree, replay the "
                          "found witness on the real source through Node")

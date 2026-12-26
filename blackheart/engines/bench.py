@@ -51,13 +51,28 @@ class BenchCase:
     control: bool = False             # a guarded twin: reporting `classes` is wrong
     control_of: str = ""
     note: str = ""
+    #: A check that is not a source engine: ``evm-fuzz`` (a bytecode-only
+    #: differential), ``reverse`` (bytecode-only recovery) or ``market`` (a priced
+    #: economic scenario). Empty means "run the orchestrator's engines".
+    runner: str = ""
+    #: The runner's own inputs, relative to the case directory.
+    files: dict = field(default_factory=dict)
+    #: Extra calldata (hex) for ``evm-fuzz``.
+    calldatas: tuple[str, ...] = ()
+    #: The runner's declared expectation, e.g. ``{"functions": 2}``.
+    expect: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return {"name": self.name, "target": self.target, "language": self.language,
-                "classes": list(self.classes),
-                "engines_expected": list(self.engines_expected),
-                "control": self.control, "control_of": self.control_of,
-                "note": self.note}
+        out = {"name": self.name, "target": self.target, "language": self.language,
+               "classes": list(self.classes),
+               "engines_expected": list(self.engines_expected),
+               "control": self.control, "control_of": self.control_of,
+               "note": self.note}
+        if self.runner:
+            out.update({"runner": self.runner, "files": dict(self.files),
+                        "calldatas": list(self.calldatas),
+                        "expect": dict(self.expect)})
+        return out
 
 
 @dataclass
@@ -177,6 +192,10 @@ def load_corpus(root: str | Path, manifest: str = "manifest.json") -> tuple[str,
             engines_expected=tuple(raw.get("engines_expected", ())),
             control=bool(raw.get("control", False)),
             control_of=raw.get("control_of", ""), note=raw.get("note", ""),
+            runner=str(raw.get("runner", "")),
+            files=dict(raw.get("files", {})),
+            calldatas=tuple(raw.get("calldatas", ())),
+            expect=dict(raw.get("expect", {})),
         )
         if not case.classes:
             raise ValueError(
@@ -184,6 +203,69 @@ def load_corpus(root: str | Path, manifest: str = "manifest.json") -> tuple[str,
                 "measure recall, and guessing what it contains is not a measure")
         cases.append(case)
     return data.get("corpus", root.name), cases
+
+
+#: A check that reads a case's own inputs instead of a source tree. Each returns
+#: ``(engine_name, hit, detail)``; ``hit`` means "the labelled class was
+#: observed", so a control case where it is observed is a false positive, exactly
+#: as it is for a source engine.
+def _run_check(case: BenchCase, root: Path, compatibility: object = None,
+               repository: str = "") -> tuple[str, bool, dict]:
+    """Run a declared non-orchestrator check. An unknown runner is an error."""
+    if case.runner == "evm-fuzz":
+        return _run_evm_fuzz(case, root)
+    if case.runner == "reverse":
+        return _run_reverse(case, root)
+    if case.runner == "market":
+        return _run_market(case, root)
+    raise ValueError(
+        f"case {case.name!r} names runner {case.runner!r}, which this bench does "
+        "not implement: an unmeasured check is not a measured one")
+
+
+def _read_hex(path: Path) -> bytes:
+    text = path.read_text(encoding="utf-8").strip()
+    return bytes.fromhex(text[2:] if text.startswith("0x") else text)
+
+
+def _run_evm_fuzz(case: BenchCase, root: Path) -> tuple[str, bool, dict]:
+    """A bytecode-only differential: no source, no compiler, just runtime code."""
+    from ..evm_fuzz import differential_fuzz
+
+    base = root / case.target
+    left = _read_hex(base / case.files.get("vulnerable", "vulnerable.hex"))
+    right = _read_hex(base / case.files.get("guarded", "guarded.hex"))
+    calldatas = [bytes.fromhex(c[2:] if c.startswith("0x") else c)
+                 for c in case.calldatas] or [b""]
+    diff = differential_fuzz(left, right, calldatas)
+    detail = diff.to_dict()
+    # The declared class is the divergence itself: the two revisions disagree on
+    # the same calldata, so the labelled behaviour was observed.
+    return "evm-fuzz", diff.found, detail
+
+
+def _run_reverse(case: BenchCase, root: Path) -> tuple[str, bool, dict]:
+    """A bytecode-only target: recovery of the dispatch surface from code alone."""
+    from ..reverse.findings import reverse_report
+
+    code = _read_hex(root / case.target / case.files.get("code", "code.hex"))
+    report = reverse_report(code)
+    want = int(case.expect.get("functions", 1))
+    detail = {"code_size": report.code_size,
+              "functions": [f.selector for f in report.functions],
+              "proxy": report.proxy, "verdict": report.verdict,
+              "incomplete": list(report.incomplete)}
+    return "reverse", len(report.functions) >= want, detail
+
+
+def _run_market(case: BenchCase, root: Path) -> tuple[str, bool, dict]:
+    """A priced economic scenario: the attacker's net value decides."""
+    from ..manipulation.sandbox import Scenario, run_scenario
+
+    spec = json.loads((root / case.target / case.files.get("scenario",
+                                                           "scenario.json")).read_text())
+    result = run_scenario(Scenario.from_dict(spec))
+    return "market-sandbox", result.verdict == "PROFITABLE", result.to_dict()
 
 
 def run_bench(cases: Iterable[BenchCase], adapters: list[EngineAdapter], *,
@@ -206,6 +288,48 @@ def run_bench(cases: Iterable[BenchCase], adapters: list[EngineAdapter], *,
 
     for case in cases:
         target = str(root / case.target)
+        if case.runner:
+            started = time.monotonic()
+            try:
+                engine, hit, detail = _run_check(case, root, compatibility=compatibility,
+                                                 repository=repository)
+            except Exception as exc:  # noqa: BLE001 -- a broken check is a result
+                result.notes.append(f"{case.name}: runner {case.runner} raised "
+                                    f"{type(exc).__name__}: {exc}")
+                result.per_case.append({"case": case.name, "control": case.control,
+                                        "runner": case.runner, "error": str(exc)})
+                continue
+            elapsed = time.monotonic() - started
+            score = scores.setdefault(engine, EngineScore(engine=engine))
+            score.seconds += elapsed
+            score.states["COMPLETED"] = score.states.get("COMPLETED", 0) + 1
+            if hit:
+                score.classes_reported.add(case.classes[0])
+            if case.control:
+                result.controls += 1
+                if not hit:
+                    result.controls_clean += 1
+                if hit:
+                    score.false_positives += 1
+            else:
+                score.cases_expected += 1
+                if hit:
+                    score.hits += 1
+                    if score.first_hit_seconds is None:
+                        score.first_hit_seconds = round(elapsed, 2)
+                else:
+                    score.misses += 1
+                    result.notes.append(
+                        f"MISS: {engine} did not observe {case.classes[0]!r} on case "
+                        f"{case.name} (a recall failure, not a clean case)")
+                if hit:
+                    unique[engine] = unique.get(engine, 0) + 1
+            result.per_case.append({
+                "case": case.name, "control": case.control, "runner": case.runner,
+                "classes": list(case.classes), "seconds": round(elapsed, 2),
+                "hit": hit, "detail": detail,
+            })
+            continue
         orchestrator = EngineOrchestrator(root / ".bench-workspace", adapters=adapters)
         started = time.monotonic()
         if workers > 1:

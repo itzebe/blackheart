@@ -908,7 +908,6 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   Acceptance bars: `tests/test_model_gap.py`, `tests/test_import_resolve.py`; see
   `docs/MODEL_GAPS.md`.
 
-<<<<<<< ours
 - **Reading a tree is not deriving a property from it.** `blackheart funnel --source
   PATH` (`blackheart/funnel.py`) measures, per production contract, the entry
   points the model read and the properties it derived — on the contract alone and
@@ -984,7 +983,6 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   the guarded twin `NO_VIOLATION` at depth 4, the derived guard `PROVEN`.
   Acceptance bar: `tests/test_role_authorization.py`; see
   `docs/ROLE_AUTHORIZATION.md`.
-=======
 - **A tree's imports are a declaration source, never a target.** Three defects
   were one mistake in different clothes. `ingest/source_model._source_files` used
   a raw `rglob`, so a Foundry project's `dependencies/` and `lib/` were composed
@@ -1013,7 +1011,6 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   finished. `blackheart/jsonio.py` renders a byte string as `0x`-hex (and
   anything else as `str`); `hunt` uses it. Acceptance bar:
   `tests/test_json_output.py`.
->>>>>>> theirs
 
 - **A profile that read nothing is not clean, and a truncated profile is not the
   tree's.** `blackheart model-gaps` defaulted to `--limit 20`, and
@@ -3451,12 +3448,8 @@ on withdrawal and a rate ceiling. The pair is `ledger-desync` /
 `evaa-2026-ledger-desync` catalogue entry and by two source rules
 (`sol-silent-aggregate-update`, `sol-uncapped-utilisation-rate`), carried by
 `doctrine.LEDGER_DESYNC_DOCTRINE`/`LEDGER_DESYNC_QUESTIONS` (rendered in the
-<<<<<<< ours
 doctrine, the document and every role prompt) and by `skills/ledger-desync/`;
 doc: `docs/LEDGER_DESYNC.md`.
-=======
-doctrine, the document and every role prompt) and by `skills/ledger-desync/`.
->>>>>>> theirs
 `differential --target NAME` runs one pair, so a catalogue entry's replay hint is
 a runnable command. Acceptance bar: `tests/test_ledger_desync.py`.
 
