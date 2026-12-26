@@ -321,6 +321,58 @@ def _venue_class(surface) -> tuple[str, str]:
     return venue, ""
 
 
+def _model_rows(source: str) -> Optional[FunnelReport]:
+    """The denominator for a tree whose model is not a Solidity/Vyper surface.
+
+    The funnel asks whether the model *derives a property*, not only whether it
+    reads code. A Rust tree's executable model is the Anchor account-authorization
+    target (or a Substrate pallet target), which ``hunt --source`` runs -- but this
+    command answered ``BLOCKED`` for every one of them, which reads as "no
+    property" over a model that asserts two. The denominator travels with the
+    verdict, so a language whose model exists here must be measured here.
+    """
+    from .control import load_source_tree
+
+    if not load_source_tree(source, suffixes=(".rs",)):
+        return None
+    from .ingest.source_model import (ModelNotDerivable, derive_model_target,
+                                      source_authority)
+
+    try:
+        with source_authority():
+            derived = derive_model_target(source)
+    except ModelNotDerivable as exc:
+        return FunnelReport(source=source, notes=(str(exc),))
+    if derived.kind not in ("anchor", "pallet"):
+        return None
+    target = derived.target
+    specs = tuple(target.invariants())
+    properties = tuple(spec.inv_id for spec in specs)
+    ops = tuple(target.ops())
+    # An instruction counts as modelled only when its own one-step model breaks
+    # no invariant -- i.e. every writable account it touches is bound. The
+    # handler *body* (lamport arithmetic) is not modelled at all, so this is an
+    # account-level count, not the statement-level one a Solidity row reports.
+    modelled = 0
+    for op in ops:
+        state = target.reset()
+        target.step(state, op.name, "attacker", {})
+        if all(spec.evaluate(state) is not False for spec in specs):
+            modelled += 1
+    reason = ("account-level model: an instruction counts as modelled when every "
+              "writable account it touches is bound; handler bodies and lamport "
+              "arithmetic are not modelled, so a value bug there needs the "
+              "manual read")
+    row = ContractRow(
+        name=derived.name, path=str(source), kind=derived.kind,
+        entry_points=len(ops), modelled=modelled, unmodelled=len(ops) - modelled,
+        single=properties, complete=modelled == len(ops), reason=reason,
+    )
+    return FunnelReport(source=source, rows=(row,), total_contracts=1,
+                        notes=(f"{derived.kind} model: {len(ops)} operation(s), "
+                               f"{len(properties)} propert(ies)",))
+
+
 def run_funnel(source: str, *, contract: str = "", max_contracts: int = 0,
                deep: bool = False, compose: bool = True) -> FunnelReport:
     """Measure a tree: what the model read, and what it derived.
@@ -333,6 +385,10 @@ def run_funnel(source: str, *, contract: str = "", max_contracts: int = 0,
     from .ingest.model_gap import _scan_registry
 
     files = load_source_tree(source, suffixes=(".sol", ".vy"))
+    if not files:
+        model_report = _model_rows(source)
+        if model_report is not None:
+            return model_report
     registry = _scan_registry(files)
     names = sorted(registry)
     if contract:
