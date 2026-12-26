@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 #: Operators that mention a state variable without depending on its value.
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -88,7 +88,7 @@ class SemanticIndex:
     @classmethod
     def build(cls, root: str | Path, *, limit: int = 200) -> "SemanticIndex":
         from . import solidity
-        from .synthesize import synthesize
+        from .synthesize import _Call, _Effect, synthesize
 
         root = Path(root)
         index = cls(root=str(root))
@@ -139,10 +139,10 @@ class SemanticIndex:
                     writes: list[str] = []
                     calls: list[tuple[str, str]] = []
                     for step in model.ordered:
-                        if hasattr(step, "target") and not getattr(step, "local", False):
-                            if step.target and step.target not in writes:
+                        if isinstance(step, _Effect):
+                            if step.target and not step.local and step.target not in writes:
                                 writes.append(step.target)
-                        elif hasattr(step, "receiver"):
+                        elif isinstance(step, _Call):
                             calls.append((step.receiver, step.op))
                     index.operations.append(OperationFacts(
                         contract=surface.name, name=fn.name, file=rel,
@@ -195,7 +195,6 @@ class SemanticIndex:
         """The preconditions the model derived for `function`."""
         out = [Answer(g, op.file, op.line, "model")
                for op in self.operations if op.name == function for g in op.guards]
-        modelled = any(op.name == function and op.modelled for op in self.operations)
         if not out:
             op = next((o for o in self.operations if o.name == function), None)
             if op is not None:
