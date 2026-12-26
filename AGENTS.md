@@ -2472,6 +2472,24 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   counterexample, both surfaced through `run_engine_stage` as `LEADS ONLY`.
   Acceptance bar: `tests/test_solidity_engines.py`.
   See `docs/ARSENAL.md`.
+- **An adapter is handed the engine's options, and a SARIF location is a region.**
+  Two defects the unit layer could not see because they only appear on the CLI
+  path: `engines run --options FILE` passed adapters the bare `config` string
+  (Semgrep raised `AttributeError`, the run read `FAILED`), and
+  `report._sarif_location` put `file:line` inside `artifactLocation.uri`, so no
+  consumer could open the file or highlight the line. Both are pinned by
+  `tests/test_engines_cli.py`. A tool that runs and reports nothing is still not
+  a pass: `installed` and `operational` are different states.
+- **A control twin is named by the operator, or identified by its interface.**
+  `pipeline --source --control-source` identifies a supplied control file's twin
+  with `assurance.control.find_guarded_twin` (interface overlap plus a
+  guarded-name hint; an unlabelled sibling stays `AMBIGUOUS`, never guessed) and
+  renames it, and `hunt` takes `--control-contract NAME`. Without one of the two
+  a renamed guarded twin (`SafeBank` beside `VulnerableBank`) could not reach the
+  control-integrity check at all, so a real independent-verification step was
+  silently unavailable. Acceptance bars:
+  `tests/test_pipeline_source.py::test_a_supplied_control_file_names_its_twin_by_interface`,
+  `tests/test_hunt_source.py::test_hunt_takes_a_renamed_control_contract`.
 - **A property harness can be generated from the recovered surface**
   (`blackheart/engines/harnessgen.py`, `engines stage --generate-harness`,
   `pipeline --source --engines ... --generate-harness`). Ten templates,
