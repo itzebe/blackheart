@@ -21,6 +21,12 @@ from blackheart.ingest import solc as ingest_solc
 FAKE_BINARY = b"\x7fELF--not-really-solc--"
 
 
+@pytest.fixture(autouse=True)
+def _isolated_svm(tmp_path, monkeypatch):
+    """The installer exposes a compiler to Foundry; keep that inside the test."""
+    monkeypatch.setenv("SVM_HOME", str(tmp_path / "svm"))
+
+
 def _manifest(version: str = "0.4.19", payload: bytes = FAKE_BINARY,
               sha: str | None = None) -> dict:
     return {
@@ -141,3 +147,19 @@ def test_the_policy_off_keeps_no_compiler_and_does_not_download(tmp_path, monkey
     assert resolved is None
     assert "not installed" in reason
     assert called["downloads"] == 0
+
+
+def test_the_installed_compiler_is_exposed_to_foundry(tmp_path, monkeypatch):
+    """``forge`` resolves a pinned solc through svm, not through PATH.
+
+    A host where the compiler was installed and verified still failed
+    ``forge test --offline`` with "can't install missing solc 0.8.26 in offline
+    mode", because svm had never heard of it.
+    """
+    monkeypatch.setenv(si.HOME_ENV, str(tmp_path / "bin"))
+    path = si.install_solc("0.4.19", downloader=_downloader(_manifest()),
+                           verify_binary=False)
+    linked = tmp_path / "svm" / "0.4.19" / "solc-0.4.19"
+    assert linked.exists()
+    assert linked.resolve() == path.resolve()
+    assert linked.read_bytes() == FAKE_BINARY
