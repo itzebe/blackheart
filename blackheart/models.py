@@ -174,12 +174,8 @@ class ToolStatus(str, Enum):
     INSTALLED = "installed"            # binary present, not yet run
     VERSION_VERIFIED = "version_verified"  # --version ran and returned a version
     FUNCTIONAL = "functional"          # actually produced a correct result
-    MISSING = "missing"                # installable here, and not installed
+    MISSING = "missing"
     UNSUPPORTED = "unsupported"        # cannot run in this environment
-    #: Absent on purpose: installing it *is* accepting a licence, which no script
-    #: may do on the operator's behalf. Named in every report, never counted as a
-    #: failed install, so an exemption can never read as a clean host either.
-    BY_HAND = "by_hand"
 
 
 class InvestigationStatus(str, Enum):

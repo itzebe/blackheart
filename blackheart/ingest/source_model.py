@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 __all__ = [
-    "DerivedModel", "ModelNotDerivable", "derive_model_target", "source_authority",
+    "DerivedModel", "ModelNotDerivable", "derive_model_target",
+    "find_control_contract", "source_authority",
 ]
 
 #: Extensions whose content identifies a tree. Anything else is not source.
@@ -66,7 +67,7 @@ def source_authority() -> Iterator[None]:
         yield
 
 
-def derive_model_target(path: str, *, contract: str = "") -> DerivedModel:
+def derive_model_target(path: str, *, contract: str = "", rename_to: str = "") -> DerivedModel:
     """Build the one model ``path`` yields, or raise :class:`ModelNotDerivable`.
 
     Which languages can yield a model here is *not* decided in this module: the
@@ -74,6 +75,17 @@ def derive_model_target(path: str, *, contract: str = "") -> DerivedModel:
     families, and this function only knows how to derive the families listed in
     :data:`DERIVERS`. A language whose model lives behind another command names
     that command in the registry, so the refusal is specific instead of a shrug.
+
+    ``rename_to`` renames the selected ``contract`` in the composed model. A
+    control is a different implementation of the same interface (``SafeBank``
+    beside ``VulnerableBank``), and the composition namespaces its sub-targets and
+    invariants by contract name -- so a twin under its own name answers no step a
+    witness names and declares no invariant the verifier looks for. Renaming the
+    twin to the target's name is what lets the same witness replay on the patched
+    body, exactly as the source pipeline already does. The single-target models
+    ignore it on purpose: their invariant ids carry no contract prefix
+    (``conservation``, not ``Bank:conservation``), so a differently-named twin is
+    already replayable and must not be renamed.
     """
     from . import detect_language as _detect
 
@@ -107,7 +119,8 @@ def derive_model_target(path: str, *, contract: str = "") -> DerivedModel:
     for family in entry.models:
         deriver = DERIVERS.get(family)
         if deriver is not None:
-            return _identified(deriver(str(path), contract, detected), str(path))
+            return _identified(deriver(str(path), contract, detected, rename_to),
+                               str(path))
     raise ModelNotDerivable(
         f"source language is {language!r}: its model ({', '.join(entry.models)}) "
         f"is derived by another command"
@@ -115,7 +128,8 @@ def derive_model_target(path: str, *, contract: str = "") -> DerivedModel:
         + ". Nothing is guessed here")
 
 
-def _js_ts_model(path: str, contract: str = "", detected: str = "javascript") -> DerivedModel:
+def _js_ts_model(path: str, contract: str = "", detected: str = "javascript",
+                 rename_to: str = "") -> DerivedModel:
     from .js_ts_synth import synthesize_js_ts
 
     synthesis = synthesize_js_ts(path)
@@ -126,7 +140,8 @@ def _js_ts_model(path: str, contract: str = "", detected: str = "javascript") ->
     return DerivedModel(synthesis.target, synthesis.target.name, detected)
 
 
-def _python_model(path: str, contract: str = "", detected: str = "python") -> DerivedModel:
+def _python_model(path: str, contract: str = "", detected: str = "python",
+                  rename_to: str = "") -> DerivedModel:
     from .py_synth import synthesize_python
 
     synthesis = synthesize_python(path)
@@ -137,7 +152,8 @@ def _python_model(path: str, contract: str = "", detected: str = "python") -> De
 
 
 def _ledger_model(language_name: str):
-    def derive(path: str, contract: str = "", detected: str = "") -> DerivedModel:
+    def derive(path: str, contract: str = "", detected: str = "",
+               rename_to: str = "") -> DerivedModel:
         from .ledger_synth import synthesize_ledger
 
         ledger = synthesize_ledger(path, language_name)
@@ -150,7 +166,8 @@ def _ledger_model(language_name: str):
     return derive
 
 
-def _vyper_model(path: str, contract: str = "", detected: str = "vyper") -> DerivedModel:
+def _vyper_model(path: str, contract: str = "", detected: str = "vyper",
+                 rename_to: str = "") -> DerivedModel:
     """Vyper modules become the same ContractSurface the certifier consumes.
 
     The files are read through :func:`blackheart.source_tree.is_production_path`,
@@ -223,7 +240,7 @@ def _identified(model: DerivedModel, path: str) -> DerivedModel:
     return model
 
 
-def _solidity_model(path: str, contract: str) -> DerivedModel:
+def _solidity_model(path: str, contract: str, rename_to: str = "") -> DerivedModel:
     """Compose every recovered contract into one protocol target.
 
     Composition is the point: a per-contract model cannot see a call edge, so a
@@ -246,6 +263,16 @@ def _solidity_model(path: str, contract: str) -> DerivedModel:
         raise ModelNotDerivable(
             f"contract {contract!r} is not in {path!r}; found: "
             + ", ".join(sorted(names)))
+    if rename_to and contract and rename_to != contract:
+        # A twin under its own name (`SafeBank`) is not the target (`Bank`) to the
+        # composition: the witness names `Bank.withdraw` and the invariant is
+        # `Bank:...`, so nothing in a `SafeBank`-namespaced model could replay or
+        # match it -- a genuinely vulnerable twin read as a clean control.
+        from dataclasses import replace as _replace
+
+        surfaces = [(_replace(s, name=rename_to) if s.name == contract else s)
+                    for s in surfaces if s.name != rename_to]
+        contract = rename_to
 
     from .import_resolve import resolve_tree
     from .protocol import build_protocol
@@ -265,6 +292,41 @@ def _solidity_model(path: str, contract: str) -> DerivedModel:
             f"unresolved (first: {_dep_gaps[0].import_path} imported by "
             f"{_dep_gaps[0].imported_by})",)
     return DerivedModel(target, target.name, "solidity")
+
+
+def _declared_surfaces(path: str) -> dict[str, Any]:
+    """The Solidity surfaces a tree declares, through the one tree-hygiene rule."""
+    from .solidity import scan_source, tree_registry
+
+    files = {k: v for k, v in _source_files(path).items() if k.endswith(".sol")}
+    return tree_registry([surface for name, text in sorted(files.items())
+                          for surface in scan_source(text, name)])
+
+
+def find_control_contract(target_source: str, control_source: str,
+                          vulnerable: str) -> Any:
+    """Identify a supplied control's twin by interface overlap, or say why not.
+
+    ``--control-source`` usually holds only the patched twin, under its own name
+    (``SafeBank`` beside ``VulnerableBank``), so asking the deriver for
+    ``VulnerableBank`` in that tree fails. The target tree supplies the vulnerable
+    surface and the control tree the candidates; ``find_guarded_twin`` reports an
+    unlabelled sibling ``AMBIGUOUS`` and a body identical to the target's
+    ``NOT_FOUND``, so an operator is never handed a guessed control.
+    """
+    from ..assurance.control import find_guarded_twin
+
+    target = _declared_surfaces(target_source)
+    if vulnerable not in target:
+        raise ModelNotDerivable(
+            f"contract {vulnerable!r} is not in {target_source!r}: a control cannot "
+            "be identified by interface without the vulnerable surface")
+    candidates = _declared_surfaces(control_source)
+    if not candidates:
+        raise ModelNotDerivable(
+            f"no Solidity contract found in the control source {control_source!r}")
+    return find_guarded_twin({vulnerable: target[vulnerable], **candidates},
+                             vulnerable)
 
 
 def _rust_model(path: str) -> DerivedModel:
@@ -329,7 +391,8 @@ def _ledger_language(path: str) -> str:
     return ""
 
 
-def _ledger_model_for(path: str, contract: str = "", detected: str = "") -> DerivedModel:
+def _ledger_model_for(path: str, contract: str = "", detected: str = "",
+                      rename_to: str = "") -> DerivedModel:
     language = _ledger_language(path)
     if not language:
         raise ModelNotDerivable(
@@ -338,18 +401,21 @@ def _ledger_model_for(path: str, contract: str = "", detected: str = "") -> Deri
     return _ledger_model(language)(path, contract)
 
 
-def _solidity_deriver(path: str, contract: str = "", detected: str = "") -> DerivedModel:
-    return _solidity_model(path, contract)
+def _solidity_deriver(path: str, contract: str = "", detected: str = "",
+                      rename_to: str = "") -> DerivedModel:
+    return _solidity_model(path, contract, rename_to)
 
 
-def _pallet_deriver(path: str, contract: str = "", detected: str = "") -> DerivedModel:
+def _pallet_deriver(path: str, contract: str = "", detected: str = "",
+                    rename_to: str = "") -> DerivedModel:
     return _rust_model(path)
 
 
 #: Model family (from :mod:`blackheart.languages`) -> the derivation in-engine.
-#: Every deriver takes the same three arguments, so the dispatch cannot drift
-#: into an arity mismatch.
-Deriver = Callable[[str, str, str], DerivedModel]
+#: Every deriver takes the same four arguments, so the dispatch cannot drift
+#: into an arity mismatch. ``rename_to`` is honoured by the Solidity composition
+#: (which namespaces its sub-targets) and ignored by the single-contract models.
+Deriver = Callable[[str, str, str, str], DerivedModel]
 DERIVERS: dict[str, Deriver] = {
     "synthesize": _solidity_deriver,
     "vyper-synthesize": _vyper_model,

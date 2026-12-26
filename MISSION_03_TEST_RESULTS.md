@@ -154,6 +154,46 @@ python3 -m pytest tests/ -o addopts="" -q -m "not slow and not live" -p no:cache
 | 4 | after rebasing onto `origin/main` (`955bf05`, #523–#525) | 7565 passed, 105 skipped, 80 deselected, **1 failed** — `test_guide_names_every_command_exactly_once` (`guard-trace` missing from the guide; upstream, F17) |
 | 5 | after F17 — **the merged tree** | **7566 passed, 105 skipped, 80 deselected, 0 failed** in 42:30 |
 
+### Run 6 — the pre-rebase follow-up tree (superseded by run 7), different host
+
+```
+python3 -m pytest tests/ -o addopts="" -q -m "not slow and not live" -p no:cacheprovider
+```
+
+**7574 passed, 142 skipped, 80 deselected, 0 failed in 2481.09s (0:41:21)** — the
+follow-up tree on a sandbox that has **no Foundry, solc or Slither**
+(`resolve_tool` answers `None` for `forge`/`anvil`/`solc`/`slither`; only `aptos`
+is installed), which is why 37 more tests skip here than in runs 1–5 and the
+passed delta is 8 rather than the 15 tests added (one case was added after this
+run: `tests/test_derived.py::test_a_single_target_model_needs_no_rename_because_its_ids_carry_no_prefix,
+which passes with the other derived cases). The new cases were also run on their
+own (`tests/test_install_lock.py`, `test_auto_ensure.py`,
+`test_engines_cli.py`, `test_hunt_source.py`, `test_pipeline.py`,
+`test_derived.py`: **98 passed**), and the campaign suites around the touched
+seams (`tests/test_hunt.py`, `test_pipeline_source.py`, `test_drive.py`,
+`test_pursuit.py`, `test_languages.py`, `test_formulate.py`, …) were
+**233 passed, 1 skipped**. A skip is not a pass: the skipped cases are the
+Foundry/solc/engine ones this host cannot run.
+
+That tree was rebased onto round 2 (`0b86bfb`) after this run: round 2 had
+already closed two of §H's rows upstream (install single-flight, inline
+`--options`), so this branch's versions were dropped and the diff changed shape.
+Run 6 is kept because it is the run that found the control-identity defect and
+the mypy gate; it is not evidence for the merged branch.
+
+### Run 7 — the rebased branch (round 4: rebased onto round 3, `f6d07cf`)
+
+```
+python3 -m mypy blackheart        # Success: no issues found in 712 source files
+python3 -m ruff check blackheart  # All checks passed
+python3 -m pytest <the 23 engines/hunt/pipeline suites> -o addopts="" -q
+```
+
+**540 passed, 4 skipped.** `mypy` reported **5** errors before the R4-1 fixes and
+none after; `ruff` was clean before and after. The whole suite for this branch is
+the pull request's `ci/test` job, which installs the toolchain this sandbox does
+not have.
+
 The first run is reported because it is the one that **found** the two `doctor`
 failures (F13) that the mission's own edits had introduced; the second run is the
 post-fix result. A run that is not the final tree is not evidence for the final

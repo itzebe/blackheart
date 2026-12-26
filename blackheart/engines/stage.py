@@ -26,7 +26,6 @@ from typing import Any, Optional
 from ..control import load_source_tree
 from . import get_adapter
 from .contract import EngineState, EngineUnavailable
-from .schema import NormalizedFinding
 from .harnessgen import (
     PROPERTY_ENGINES,
     HarnessError,
@@ -266,8 +265,13 @@ def run_engine_stage(
             detail = health.detail
 
         findings: list[dict] = []
-        for finding in normalized:
-            if isinstance(finding, NormalizedFinding):
+        # An adapter is duck-typed at this seam: the contract says schema objects,
+        # a third-party adapter may still hand back dicts.
+        rows: list[Any] = list(normalized)
+        for finding in rows:
+            if isinstance(finding, dict):
+                findings.append(dict(finding))
+            elif hasattr(finding, "to_dict"):
                 findings.append(finding.to_dict())
             else:
                 findings.append(dict(finding))

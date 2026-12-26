@@ -134,6 +134,25 @@ needs nightly. Installation is not execution: `pip-audit`-style tools that need
 project input are installed and still reported as needing it. Acceptance bar:
 `tests/test_auto_ensure.py`.
 
+**An install is single-flight, per tool, across processes**
+(`toolchain/lockfile.py`, `single_flight`). Mission 03 measured the defect this
+closes: a `pipeline` run overlapping `engines bootstrap`/`tools install` reported
+four tools as unresolvable ("installer exited 0 but <tool> still does not
+resolve"), because the resolver answered "absent" for the whole duration of
+another process's install and the install then *succeeded* — a race recorded as a
+missing tool. `ensure_tool` takes an exclusive `flock` on
+`~/.blackheart/locks/<tool>.lock` (one global `apt.lock` for `apt`/`dpkg`, which
+cannot run concurrently) around the decision **and** the recipe, and **re-resolves
+inside the lock**, so a waiting run finds the binary and says "installed by
+another process while this run waited for the install lock". Three rules are
+load-bearing: a lock that cannot be taken is reported, never silently skipped
+(`InstallLockTimeout` names the holder's duration and the limit, default 1800 s,
+and the install does **not** run believing it is exclusive); a host without
+`fcntl` degrades to a no-op that says so (`supported=False`) instead of failing
+every install; and the lock directory is created by the caller, so a read-only
+home is a reported reason, not a crash. Acceptance bars:
+`tests/test_install_lock.py`, `tests/test_auto_ensure.py`.
+
 **The gate is enforced at the engine boundary, not only at the CLI**
 (`blackheart/toolchain/enforce.py`). `run_sequence` in both executors, the statespace
 explorer, `hunt()`, `Campaign.run_active`, `EngineOrchestrator.run`, every
@@ -2530,6 +2549,16 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   counterexample, both surfaced through `run_engine_stage` as `LEADS ONLY`.
   Acceptance bar: `tests/test_solidity_engines.py`.
   See `docs/ARSENAL.md`.
+- **The adapter contract names the schema object, and a green suite is not a
+  green CI.** `EngineAdapter.normalize_findings` is annotated
+  `-> list[NormalizedFinding]` because that is what every adapter returns and what
+  both callers need (the orchestrator re-stamps `target_id`, the stage renders
+  `to_dict`); it said `list[dict]` for a year and only the *next* adapter written
+  against the real shape (Semgrep) surfaced it, as a mypy failure on `main` after
+  the test suite was already green. `stage.py` still accepts a duck-typed adapter
+  that hands back dicts (`list[Any]` seam). Pinned by
+  `tests/test_engines.py::test_the_adapter_contract_speaks_the_schema_every_adapter_returns`;
+  `python -m mypy blackheart` is a release gate, not a formality.
 - **An adapter is handed the engine's options, and a SARIF location is a region.**
   Two defects the unit layer could not see because they only appear on the CLI
   path: `engines run --options FILE` passed adapters the bare `config` string
@@ -2538,16 +2567,32 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   consumer could open the file or highlight the line. Both are pinned by
   `tests/test_engines_cli.py`. A tool that runs and reports nothing is still not
   a pass: `installed` and `operational` are different states.
-- **A control twin is named by the operator, or identified by its interface.**
-  `pipeline --source --control-source` identifies a supplied control file's twin
-  with `assurance.control.find_guarded_twin` (interface overlap plus a
-  guarded-name hint; an unlabelled sibling stays `AMBIGUOUS`, never guessed) and
-  renames it, and `hunt` takes `--control-contract NAME`. Without one of the two
-  a renamed guarded twin (`SafeBank` beside `VulnerableBank`) could not reach the
-  control-integrity check at all, so a real independent-verification step was
-  silently unavailable. Acceptance bars:
+- **A control twin is named by the operator, identified by its interface, and
+  renamed to the target's own name.** `pipeline --source --control-source`
+  identifies a supplied control file's twin with
+  `assurance.control.find_guarded_twin` (interface overlap plus a guarded-name
+  hint; an unlabelled sibling stays `AMBIGUOUS`, never guessed) and renames it,
+  and `hunt` takes `--control-contract NAME` or the same inference
+  (`ingest.source_model.find_control_contract`, after the deriver refuses the
+  name). Without one of the two a renamed guarded twin (`SafeBank` beside
+  `VulnerableBank`) could not reach the control-integrity check at all, so a real
+  independent-verification step was silently unavailable. The rename is
+  load-bearing, not cosmetic: a composed source model namespaces its sub-targets
+  **and its invariant ids** by contract name, so a Control-namespaced twin
+  answered no target step and declared no target invariant, and the verifier read
+  the absent invariant as *"secure control holds the invariant"* -- a copy of the
+  vulnerable body, merely renamed, came back `VERIFIED ... and controlled`.
+  `derive_model_target(..., rename_to=)` (and `derived.certify_source`, which
+  compares the **same** invariant id) is the one rename; a deployed control
+  (`--control-address`) needs none, because a contract synthesised from one
+  address carries no contract prefix. Acceptance bars:
   `tests/test_pipeline_source.py::test_a_supplied_control_file_names_its_twin_by_interface`,
-  `tests/test_hunt_source.py::test_hunt_takes_a_renamed_control_contract`.
+  `tests/test_hunt_source.py::test_hunt_takes_a_renamed_control_contract`,
+  `::test_a_renamed_control_actually_discriminates`,
+  `::test_a_renamed_control_that_also_breaks_the_invariant_is_refused`,
+  `::test_hunt_infers_a_renamed_twin_without_the_flag`,
+  `tests/test_pipeline.py::test_a_renamed_deployed_control_still_discriminates`,
+  `tests/test_derived.py`.
 - **A property harness can be generated from the recovered surface**
   (`blackheart/engines/harnessgen.py`, `engines stage --generate-harness`,
   `pipeline --source --engines ... --generate-harness`). Ten templates,

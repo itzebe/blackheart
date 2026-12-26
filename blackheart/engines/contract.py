@@ -29,12 +29,11 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from collections.abc import Sequence
 from typing import Any, Optional
 
 from ..models import utcnow
-from .schema import NormalizedFinding
 from ..toolchain.enforce import ExecutionTarget, guarded
+from .schema import NormalizedFinding
 
 
 class EngineState(str, Enum):
@@ -439,15 +438,14 @@ class EngineAdapter:
     def collect_artifacts(self, run_dir: Path) -> dict[str, str]:
         return {}
 
-    def normalize_findings(
-            self, result: ExecutionResult
-    ) -> Sequence[NormalizedFinding | dict]:
+    def normalize_findings(self, result: ExecutionResult) -> list[NormalizedFinding]:
         """Map raw engine records into the unified finding schema.
 
-        The older adapters return the schema as dicts; the SARIF-shaped ones
-        (CodeQL, Semgrep, pentagi, shannon, strix) return ``NormalizedFinding``
-        objects, which the stage renders with ``to_dict``. The contract names
-        both so a new adapter cannot silently widen it.
+        The contract is the schema *object*, because that is what every adapter
+        returns and what both callers need: ``orchestrator`` re-stamps
+        ``target_id`` on it, and ``stage`` renders it with ``to_dict``. It said
+        ``list[dict]`` while every implementation returned objects, so the type
+        gate rejected the next adapter written against the real shape.
         """
         return []
 

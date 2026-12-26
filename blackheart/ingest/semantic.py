@@ -88,7 +88,7 @@ class SemanticIndex:
     @classmethod
     def build(cls, root: str | Path, *, limit: int = 200) -> "SemanticIndex":
         from . import solidity
-        from .synthesize import _Call, _Effect, synthesize
+        from .synthesize import synthesize
 
         root = Path(root)
         index = cls(root=str(root))
@@ -139,11 +139,13 @@ class SemanticIndex:
                     writes: list[str] = []
                     calls: list[tuple[str, str]] = []
                     for step in model.ordered:
-                        if isinstance(step, _Effect):
-                            if step.target and not step.local and step.target not in writes:
+                        if hasattr(step, "target") and not getattr(step, "local", False):
+                            if step.target and step.target not in writes:
                                 writes.append(step.target)
-                        elif isinstance(step, _Call):
-                            calls.append((step.receiver, step.op))
+                        else:
+                            receiver = getattr(step, "receiver", "")
+                            if receiver:
+                                calls.append((receiver, getattr(step, "op", "")))
                     index.operations.append(OperationFacts(
                         contract=surface.name, name=fn.name, file=rel,
                         line=fn.line or 0, visibility=fn.visibility,
@@ -195,6 +197,7 @@ class SemanticIndex:
         """The preconditions the model derived for `function`."""
         out = [Answer(g, op.file, op.line, "model")
                for op in self.operations if op.name == function for g in op.guards]
+        modelled = any(op.name == function and op.modelled for op in self.operations)
         if not out:
             op = next((o for o in self.operations if o.name == function), None)
             if op is not None:
@@ -203,7 +206,7 @@ class SemanticIndex:
                     "model" if op.modelled else "unmodelled",
                     "the operation models with no guard" if op.modelled
                     else "the operation is unmodelled, so no guard was derived"))
-        return out
+        return self._or_blind(out, function, role="guard", known=modelled)
 
     def types_of(self, contract: str) -> dict[str, str]:
         return dict(self.state_types.get(contract, {}))

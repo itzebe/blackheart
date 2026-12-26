@@ -260,10 +260,6 @@ class ToolRegistry:
         exe = spec.version_cmd[0]
         resolved = self._resolve(exe)
         rec.path = resolved
-        if not resolved and spec.name in LICENCE_GATED_INSTALL:
-            rec.status = ToolStatus.BY_HAND.value
-            rec.notes = f"{rec.notes} | {LICENCE_GATED_INSTALL[spec.name]}".strip(" |")
-            return rec
         if not resolved:
             rec.status = ToolStatus.MISSING.value
             return rec

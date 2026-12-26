@@ -27,7 +27,7 @@ from __future__ import annotations
 import contextlib
 import time
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
 try:  # pragma: no cover - platform dependent
     import fcntl
@@ -59,8 +59,8 @@ def single_flight(path: str | Path,
     not.
     """
     target = Path(path)
-    outcome = {"path": str(target), "supported": fcntl is not None,
-               "waited": 0.0, "reason": ""}
+    outcome: dict[str, Any] = {"path": str(target), "supported": fcntl is not None,
+                               "waited": 0.0, "reason": ""}
     if fcntl is None:  # pragma: no cover - non-POSIX
         outcome["reason"] = "flock is unavailable on this platform; not serialised"
         yield outcome
