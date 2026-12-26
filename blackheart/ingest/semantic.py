@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 #: Operators that mention a state variable without depending on its value.
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -142,8 +142,10 @@ class SemanticIndex:
                         if hasattr(step, "target") and not getattr(step, "local", False):
                             if step.target and step.target not in writes:
                                 writes.append(step.target)
-                        elif hasattr(step, "receiver"):
-                            calls.append((step.receiver, step.op))
+                        else:
+                            receiver = getattr(step, "receiver", "")
+                            if receiver:
+                                calls.append((receiver, getattr(step, "op", "")))
                     index.operations.append(OperationFacts(
                         contract=surface.name, name=fn.name, file=rel,
                         line=fn.line or 0, visibility=fn.visibility,
@@ -204,7 +206,7 @@ class SemanticIndex:
                     "model" if op.modelled else "unmodelled",
                     "the operation models with no guard" if op.modelled
                     else "the operation is unmodelled, so no guard was derived"))
-        return out
+        return self._or_blind(out, function, role="guard", known=modelled)
 
     def types_of(self, contract: str) -> dict[str, str]:
         return dict(self.state_types.get(contract, {}))

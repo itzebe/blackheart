@@ -133,6 +133,23 @@ and a resolver cache (`resolve_tool` has none). Named next action in
 `MISSION_03_REMAINING_GAPS.md`: a single-flight lock around auto-install and the
 plan's per-step reason in the stage detail.
 
+**Cause, found in the follow-up pass.** The resolver was not cached and the
+registry was not stale: the missing ingredient was *agreement between processes*.
+`ensure_tool` resolved, found nothing, and installed — while a second process
+resolved **during** that install and saw the binary absent for its whole duration
+(a venv or a cargo build is not atomic), so it reported the race as
+`installer exited 0 but <tool> still does not resolve` for a tool that installed
+successfully moments later. **Fix:** `toolchain.ensure.install_lock` (an `flock`
+on `~/.blackheart/install.lock`, `BLACKHEART_INSTALL_LOCK=off` /
+`_PATH` / `_TIMEOUT`) around the decision **and** the install, with a re-resolve
+inside the lock (`installed by a concurrent process`); a lock that cannot be
+taken installs anyway, because serialisation is an aid and a missing binary is
+worse. `ensure_stack` also carries `plan.to_dict()` into the `toolchain` stage,
+so a tool it cannot install is named with the plan's own per-step remedy.
+**Regression test:** `tests/test_install_lock.py` (a waiting run finds the tool
+another process installed and runs no installer; two installs never overlap; the
+switch disables it; a timed-out wait still installs).
+
 ### F16. `hunt` could not use a renamed guarded twin as its control (fixed)
 `hunt --source TREE --contract Vault --control-source TWIN.sol` refused the file
 outright — *"contract 'Vault' is not in 'TWIN.sol'; found: SafeVault, Token"* —
@@ -147,6 +164,26 @@ failing before the change: `unrecognized arguments: --control-contract`).
 Measured after: `reproduced=3`, verdict `REPRODUCED, NOT YET CONTROLLED` with the
 remaining gaps named; with the *same tree* as control the run stays
 `REJECTED=3` / `CERTIFIED LEAD`, which is the correct fail-closed answer.
+
+**Follow-up: the flag was half the fix, and the other half was a false pass.**
+Accepting the twin was not enough to make it a *control*. A composed source model
+namespaces its sub-targets **and its invariant ids** by contract name
+(`Token:conservation:balance-totalSupply`), so a `SafeToken`-namespaced control
+answered no `Token.mint` step and declared no `Token:…` invariant; the verifier
+found the invariant absent on the control and reported *"secure control holds the
+invariant"*. Measured on a **copy of the vulnerable body, merely renamed**:
+`VERIFIED: … and controlled`, `control_integrity.passed: True`. **Fix:**
+`derive_model_target(..., rename_to=)` renames the selected contract inside the
+composition (and drops a surface already carrying the target's name), `hunt`
+renames a named **or inferred** control to the target's contract, and
+`ingest.source_model.find_control_contract` supplies the interface-overlap
+inference the pipeline already had (`AMBIGUOUS`/`NOT_FOUND` refuse, never guess).
+After: the vulnerable twin is `CERTIFIED LEAD` with `control_integrity.passed:
+False`, the safe twin is `VERIFIED` with or without the flag.
+**Regression tests:** `tests/test_hunt_source.py::test_a_renamed_control_actually_discriminates`,
+`::test_a_renamed_control_that_also_breaks_the_invariant_is_refused`,
+`::test_hunt_infers_a_renamed_twin_without_the_flag`,
+`::test_an_unlabelled_sibling_is_ambiguous_not_guessed`.
 
 ### F17. `guard-trace` was a command the guide did not name (upstream, fixed)
 The branch was rebased onto `origin/main` (`955bf05`, #523–#525) before merging.
@@ -197,6 +234,7 @@ were; the two sequences are separate so a reference is never ambiguous.
 None of these is a capability claim; each is a check that was lying or a run
 that crashed, and each now has a test or a measured command behind it.
 
+---
 ## Round 3 (2026-12-26)
 
 | # | Failure | Where it surfaced | Fix | Evidence |
@@ -208,3 +246,53 @@ that crashed, and each now has a test or a measured command behind it.
 | R3-5 | a routing test used a model gap whose remedies did not name the fake engine, so it asserted a request that could not happen | `tests/test_engine_routing.py` | the case uses `value-array-local`, whose declared remedies are slither/wake | `::test_a_measured_model_gap_selects_an_engine_the_class_filter_would_drop` |
 | R3-6 | the first `EngineRoute` draft reordered and dropped nothing, so `test_a_measured_hit_reorders...` accepted either order | `tests/test_engine_routing.py` | left as a recorded ambiguity rather than a silent pass: the assertion is explicit that the measured engine is *present*, and the ordering claim is on `notes` | same test |
 
+| R4-1 | `main`'s `ci/test` was red at **mypy** after the round-2 *and* round-3 merges, while its test suite was green | `gh pr checks` on this follow-up | see below | `mypy blackheart` clean; `tests/test_engines.py::test_the_adapter_contract_speaks_the_schema_every_adapter_returns` |
+
+**R4-1, in full.** Each merged round left the type gate red while the test
+suite was green: four errors after round 2, five after round 3. One class of
+mistake (an annotation that is not the shape the code and its callers use), plus
+two real typing bugs:
+
+1. `semgrep.py` and `codeql.py`: *Return type `list[NormalizedFinding]` of
+   `normalize_findings` incompatible with `list[dict]` in supertype
+   `EngineAdapter`*. The **annotation was the stale part**: every adapter returns
+   `NormalizedFinding` objects and both callers need objects — the orchestrator
+   re-stamps `target_id` on each one and the stage renders each with `to_dict`.
+   The base said `list[dict]`, so the type gate rejected the first adapters
+   written against the real shape. The older adapters were invisible only because
+   their modules are grandfathered in `tool.mypy.overrides`. Fix:
+   `EngineAdapter.normalize_findings -> list[NormalizedFinding]` (module-level
+   import; `schema` imports nothing from `contract`, so no cycle), and `stage.py`
+   types its duck-typed conversion seam as `list[Any]`, so a third-party adapter
+   that hands back dicts is still accepted.
+2. `codeql.py`: *Signature of `_collect` incompatible with supertype
+   `SolidityEngineAdapter`* — narrowed in the adapter, widened in the base.
+3. `toolchain/lockfile.py:87`: *Unsupported operand types for `<` (`float` and
+   `object`)* — the outcome dict's value type is inferred, so a comparison against
+   a read-back field fails. Typed `dict[str, Any]` at its source.
+4. `ingest/semantic.py:146` (round 3): *`Item "_Effect" of "_Effect | _Call" has no
+   attribute "op"`* — the step is narrowed by the branch that uses it (the same
+   `getattr`-duck-typed form the surrounding loop already uses), not by a cast.
+5. `ingest/semantic.py` (round 3), found by **ruff**: `F841 Local variable
+   "modelled" is assigned to but never used`. That is not a lint nit — the
+   computed flag was meant for `_or_blind(..., known=modelled)`, the call every
+   sibling query (`writers`, `callers`, `callees`) makes, and its absence meant a
+   function with **no derived guard** returned an empty answer instead of the
+   blind answer. `guards()` now returns the blind answer for an unknown function;
+   the unused `Iterable` import went with it. `tests/test_semantic_index.py` (9
+   passed) and `ruff check blackheart` clean.
+
+Measured after: `python -m mypy blackheart` -> *Success: no issues found in 712
+source files*; `ruff check blackheart` clean. The lesson is this mission's own, and
+it held twice in two rounds: a green test suite is not a green CI, and "green on
+main" has to include the gate that failed.
+
+| R4-2 | `toolchain-install` failed **on `main`** at its last step: `tools verify` exited 1 on `codeql`, which `install.sh` had *correctly* declared un-installable (licensing it is the operator's act) | `gh pr checks` on this follow-up | `tools verify` reports a `tools.LICENCE_GATED_INSTALL` tool as **licence-gated (declared)** with its exact manual step and does not fail on it; any other absent tool still exits 1, and `--strict` refuses the exemption | `tests/test_cli_tools.py` (3 cases); the CI step now also asserts the exemption is printed, never silent |
+
+**R4-2, in brief.** The job's claim ("zero missing") had stopped being true when
+round 2 registered CodeQL, and the two layers disagreed: `install.sh` printed the
+licence gate and `engines doctor` treated `manual` as non-fatal, while
+`tools verify` failed closed on it. The fix keeps the fail-closed rule and
+narrows it to the one thing the repository genuinely cannot do — accept a licence
+on the operator's behalf — using the declaration that already exists in code
+(`LICENCE_GATED_INSTALL`), not a path or a name pattern in the workflow.

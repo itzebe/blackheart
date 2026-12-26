@@ -96,7 +96,12 @@ Two boundaries are load-bearing and are enforced in code, not in prose:
   `LICENCE_GATED_INSTALL` in `blackheart/tools/__init__.py` names it, and
   `tests/test_toolchain.py` fails if the installer stops telling the operator.
   `verify_health()` reports `MISSING` with that remedy, never a generic
-  "run engines bootstrap".
+  "run engines bootstrap". `blackheart tools verify` therefore reports the tool
+  as **licence-gated (declared)**, prints that same step, and does not fail on
+  it -- a licence decision is not a broken install -- while every other absent
+  tool still exits 1; `tools verify --strict` refuses the exemption for a job
+  that genuinely wants every binary present. CI asserts the installable set is
+  complete and that the exemption is printed, never silent.
 
 `target_types()` covers python, javascript/typescript, java, go, c/c++, c#, ruby
 and swift projects, so routing never hands it a Solidity tree; `tools verify`
@@ -270,6 +275,8 @@ blackheart engines run --target URL --engines strix,shannon \
         --authz authz.json --asset app-1 [--report DIR]
 blackheart engines run --target ./local --allow-local --engines strix \
         --compatibility compatibility.json
+blackheart engines run --target ./local --allow-local --engines semgrep \
+        --options '{"semgrep": {"config": "p/python"}}'   # inline JSON or a file path
 blackheart engines status                            # run state + per-engine health
 blackheart engines cancel                            # cooperative cancellation of a running run
 blackheart engines findings                          # normalized clusters from the last run

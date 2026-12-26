@@ -187,7 +187,21 @@ def cmd_tools_verify(args: argparse.Namespace) -> int:
     # Fail closed: a tool that is missing or unusable is not "clean". The exit
     # code is what CI and install.sh read, so a warning alone let a host with
     # half its scanners absent report success.
+    from .tools import LICENCE_GATED_INSTALL
+
     bad = [r.name for r in records if r.status in ("missing", "unsupported")]
+    # A licence-gated tool (`tools.LICENCE_GATED_INSTALL`) cannot be installed by
+    # this repository at all, because no script here may accept a licence on the
+    # operator's behalf. Its absence is *declared* -- with the exact manual step
+    # printed -- rather than a broken install, so it does not fail the command
+    # unless `--strict` is asked for. Nothing else is ever exempt: an ordinary
+    # scanner that is absent still exits 1.
+    gated = [name for name in bad if name in LICENCE_GATED_INSTALL]
+    for name in gated:
+        print(f"\nlicence-gated (declared, not a broken install): {name}\n"
+              f"  {LICENCE_GATED_INSTALL[name]}", file=sys.stderr)
+    if not getattr(args, "strict", False):
+        bad = [name for name in bad if name not in LICENCE_GATED_INSTALL]
     if bad:
         print(f"\nWARNING: tools not usable: {', '.join(bad)}", file=sys.stderr)
         return 1
@@ -1319,14 +1333,49 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     contract = getattr(args, "contract", "")
     derived = None
     if source:
-        from .ingest.source_model import ModelNotDerivable, derive_model_target
+        from .ingest.source_model import (
+            ModelNotDerivable,
+            derive_model_target,
+            find_control_contract,
+        )
 
         try:
-            control_contract = getattr(args, "control_contract", "") or contract
+            requested_control = getattr(args, "control_contract", "") or contract
             derived = derive_model_target(source, contract=contract)
-            derived_control = (
-                derive_model_target(control_source, contract=control_contract)
-                if control_source else None)
+            derived_control = None
+            if control_source:
+                # A control is a different implementation of the same interface
+                # (`SafeBank` beside `VulnerableBank`). Deriving a twin under its
+                # own name namespaces its steps and invariants by *that* name, so
+                # nothing in it could replay the witness or match the invariant --
+                # a genuinely vulnerable twin read as a clean control. Renaming it
+                # to the target's name is what makes the control discriminate.
+                rename_to = contract if requested_control != contract else ""
+                try:
+                    derived_control = derive_model_target(
+                        control_source, contract=requested_control,
+                        rename_to=rename_to)
+                except ModelNotDerivable as exc:
+                    if getattr(args, "control_contract", "") or not contract \
+                            or derived.kind != "solidity":
+                        raise
+                    # The twin is named something else and the operator did not
+                    # say what: identify it by interface overlap, never by guess.
+                    auto = find_control_contract(source, control_source, contract)
+                    if not auto.found:
+                        raise ModelNotDerivable(
+                            f"the control source holds no twin of {contract!r} "
+                            f"({auto.status}: {auto.reason}); name it with "
+                            "--control-contract") from exc
+                    derived_control = derive_model_target(
+                        control_source, contract=auto.contract, rename_to=contract)
+                    print(f"control: {auto.contract} identified in "
+                          f"{control_source} by interface overlap "
+                          f"({auto.interface_overlap:.0%} of {contract}'s API)",
+                          file=sys.stderr)
+                    # The compatibility authority must name the twin this run
+                    # actually read, so the grant is rebuilt from the discovery.
+                    args.control_contract = auto.contract
         except ModelNotDerivable as exc:
             print(f"hunt: {exc}", file=sys.stderr)
             return 2
@@ -1336,8 +1385,11 @@ def cmd_hunt(args: argparse.Namespace) -> int:
             return 2
         target: object = derived.target
         cfg_target = lambda: derive_model_target(source, contract=contract).target  # noqa: E731
+        control_contract = (getattr(args, "control_contract", "") or contract)
         cfg_control = (
-            (lambda: derive_model_target(control_source, contract=control_contract).target)
+            (lambda: derive_model_target(
+                control_source, contract=control_contract,
+                rename_to=contract if control_contract != contract else "").target)
             if derived_control else None)
         control_name = derived_control.name if derived_control else ""
         # A local tree is authorised by its own identity (path + content digest)
@@ -14604,6 +14656,9 @@ def build_parser() -> argparse.ArgumentParser:
     tsub = t.add_subparsers(dest="sub", required=True)
     tv = tsub.add_parser("verify", help="verify toolchain")
     tv.add_argument("--out", default="research/private/tools/registry.json")
+    tv.add_argument("--strict", action="store_true",
+                    help="also fail when a licence-gated tool (codeql) is absent; "
+                         "by default its absence is declared, with the manual step printed")
     tv.set_defaults(func=cmd_tools_verify)
     ti = tsub.add_parser("install",
                          help="install tools through the toolchain recipes")
@@ -17680,7 +17735,8 @@ def build_parser() -> argparse.ArgumentParser:
     enr.add_argument("--asset", help="asset id within the authorization record")
     enr.add_argument("--allow-local", action="store_true",
                      help="opt in to a local/disposable target (bypasses the remote authz gate)")
-    enr.add_argument("--options", help="per-engine options JSON")
+    enr.add_argument("--options",
+                     help="per-engine options: inline JSON or the path of a JSON file")
     enr.add_argument("--report", help="write reports to this directory")
     enr.add_argument("--engagement", help="engagement name for the report")
     enr.add_argument("--compatibility", metavar="RECORD",

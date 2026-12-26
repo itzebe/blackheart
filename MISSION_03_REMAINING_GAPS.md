@@ -101,6 +101,9 @@ path.
 
 ## H. Found by end-to-end verification (new, named)
 
+Closed in the follow-up pass unless the row says otherwise; the record with the
+measurements is `MISSION_03_FOLLOWUP.md`.
+
 | Gap | Why it remains | Next action |
 |---|---|---|
 | auto-install is not single-flight | one `pipeline` run overlapping `engines bootstrap`/`tools install` reported four installed tools as unresolvable (F15); the cause is unproven and not reproducible in isolation | a lock file around `ensure_tools`, plus the plan's per-step reason in the `toolchain` stage detail |
@@ -169,3 +172,17 @@ path.
 | **benchmark breadth** (Phase 6) | the per-engine corpus is 4 in-repo cases. Cross-contract, bytecode-only, symbolic and economic cases exist as *fixtures elsewhere* (`harnesses/`, `tests/fixtures/`) but are not in one labelled engine corpus | add those fixtures to `benchmarks/engines/manifest.json` with declared classes and expectations, and record per-engine recall over them |
 | **`hunt` control inference** | `hunt` still needs `--control-contract` for a renamed twin (round-1 gap H, unchanged) | give `hunt` the same interface-overlap inference as `pipeline --source` |
 | cargo-fuzz, strix/pentagi/shannon | toolchain and provider keys, unchanged | operator steps with consent |
+
+---
+
+## Round 4 status (this follow-up branch)
+
+Upstream round 3 landed while this branch was in review; it keeps its own section
+above. This branch answers two of its rows and one row every round has carried.
+
+| Gap | Status after round 4 | Evidence |
+|---|---|---|
+| **`hunt` control inference** (round-3 "still open") | **CLOSED** — `hunt` infers the twin through the same interface-overlap rule and renames a named or inferred control to the target's name. The defect was worse than the missing flag: a composed model namespaces its **invariant ids** by contract name, so a *copy of the vulnerable body, merely renamed*, came back `VERIFIED` with `control_integrity.passed: True` — a false pass in the one direction a control must never fail | `tests/test_hunt_source.py`, `tests/test_pipeline.py`, `tests/test_derived.py`; before/after in `MISSION_03_ENGINE_FAILURES.md` R3-1/R3-2 and `MISSION_03_FOLLOWUP.md` |
+| `--control-address` "requires a matching invariant prefix" (round-1 list) | **NOT A DEFECT (measured)** — a contract synthesised from one address carries no contract prefix (`conservation`, not `Bank:conservation`), so a differently-named implementation replays the witness and is compared on the same id | pinned by `tests/test_pipeline.py` (Solidity) and `tests/test_derived.py` (JS model) |
+| SARIF has no `codeFlows`/`relatedLocations` | **STILL OPEN** — unchanged in kind, but no longer because nothing could produce it: CodeQL landed in round 2, so the producer exists and the normalised finding is still one location. Implement the fields **with** the CodeQL adapter, not as an unused shape | — |
+| `main`'s CI was red at `mypy` after rounds 2 and 3 | **CLOSED** — rounds 2 and 3 each left the type gate red while the test suite was green (4 errors after round 2, 5 after round 3). One class: an annotation that is not the shape the code and its callers use (`normalize_findings` returning `NormalizedFinding` over a `list[dict]` base), plus `codeql._collect`, `lockfile.py`'s deadline and `semantic.py`'s union | `mypy blackheart` → *Success, 712 files*; `tests/test_engines.py::test_the_adapter_contract_speaks_the_schema_every_adapter_returns` |

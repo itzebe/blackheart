@@ -33,6 +33,7 @@ from typing import Any, Optional
 
 from ..models import utcnow
 from ..toolchain.enforce import ExecutionTarget, guarded
+from .schema import NormalizedFinding
 
 
 class EngineState(str, Enum):
@@ -437,8 +438,15 @@ class EngineAdapter:
     def collect_artifacts(self, run_dir: Path) -> dict[str, str]:
         return {}
 
-    def normalize_findings(self, result: ExecutionResult) -> list[dict]:
-        """Map raw engine records into the unified finding schema (dicts)."""
+    def normalize_findings(self, result: ExecutionResult) -> list[NormalizedFinding]:
+        """Map raw engine records into the unified finding schema.
+
+        The contract is the schema *object*, because that is what every adapter
+        returns and what both callers need: ``orchestrator`` re-stamps
+        ``target_id`` on it, and ``stage`` renders it with ``to_dict``. It said
+        ``list[dict]`` while every implementation returned objects, so the type
+        gate rejected the next adapter written against the real shape.
+        """
         return []
 
     def report_execution_status(self) -> EngineState:

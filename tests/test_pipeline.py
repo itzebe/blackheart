@@ -154,6 +154,66 @@ def test_a_control_that_also_violates_rejects_the_finding(tmp_path):
     assert result.verification["disposition"] == "REJECTED"
 
 
+def test_a_renamed_deployed_control_still_discriminates(tmp_path):
+    """`--control-address` at a differently-named implementation is a real control.
+
+    The deployed path synthesises one contract per address and its invariant ids
+    carry no contract prefix, so the twin's own name is irrelevant: the same
+    sequence replays on the patched body and the same invariant is compared. That
+    is the opposite of the composed source path, where the namespace made a
+    renamed twin non-discriminating -- this test pins the deployed behaviour so a
+    future change cannot assume both paths read the same.
+    """
+    client = FakeClient({
+        ADDRESS.lower(): _bundle(ADDRESS, VULNERABLE),
+        CONTROL.lower(): SourceBundle(
+            chain_id=1, address=CONTROL.lower(), status="verified", ok=True,
+            files={"SafeVault.sol": CLEAN.replace("contract Vault", "contract SafeVault")},
+            compiler="solc", compiler_version="0.8.20"),
+    })
+    config = PipelineConfig(
+        chain_id=1, address=ADDRESS, control_address=CONTROL,
+        repository="blackheart",
+        findings_root=str(tmp_path / "findings"),
+        evidence_root=str(tmp_path / "evidence"),
+        reports_root=str(tmp_path / "reports"),
+        client=client, in_scope=True, authorization_gate_passed=True,
+        runtime_code=b"\x60\x00", recompile=(lambda files, compiler: b"\x60\x00"),
+    )
+    with authorized_execution(self_test_record(),
+                              ExecutionTarget(name="ingest:Vault", repository="blackheart"),
+                              "test"):
+        result = run_pipeline(config)
+    assert result.status == "VERIFIED"
+    assert result.verification["checks"]["control_integrity"]["passed"] is True
+
+
+def test_a_renamed_deployed_control_that_also_violates_rejects(tmp_path):
+    """The renamed case must still fail closed when the twin shares the flaw."""
+    client = FakeClient({
+        ADDRESS.lower(): _bundle(ADDRESS, VULNERABLE),
+        CONTROL.lower(): SourceBundle(
+            chain_id=1, address=CONTROL.lower(), status="verified", ok=True,
+            files={"SafeVault.sol": VULNERABLE.replace("contract Vault",
+                                                       "contract SafeVault")},
+            compiler="solc", compiler_version="0.8.20"),
+    })
+    config = PipelineConfig(
+        chain_id=1, address=ADDRESS, control_address=CONTROL,
+        repository="blackheart",
+        findings_root=str(tmp_path / "findings"),
+        evidence_root=str(tmp_path / "evidence"),
+        reports_root=str(tmp_path / "reports"),
+        client=client, in_scope=True, authorization_gate_passed=True,
+    )
+    with authorized_execution(self_test_record(),
+                              ExecutionTarget(name="ingest:Vault", repository="blackheart"),
+                              "test"):
+        result = run_pipeline(config)
+    assert result.verification["checks"]["control_integrity"]["passed"] is False
+    assert result.status == "CERTIFIED_LEAD"
+
+
 def test_an_unverified_address_is_not_a_model(tmp_path):
     client = FakeClient({})
     config = PipelineConfig(
