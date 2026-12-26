@@ -270,6 +270,8 @@ blackheart engines run --target URL --engines strix,shannon \
         --authz authz.json --asset app-1 [--report DIR]
 blackheart engines run --target ./local --allow-local --engines strix \
         --compatibility compatibility.json
+blackheart engines run --target ./local --allow-local --engines semgrep \
+        --options '{"semgrep": {"config": "p/python"}}'   # inline JSON or a file path
 blackheart engines status                            # run state + per-engine health
 blackheart engines cancel                            # cooperative cancellation of a running run
 blackheart engines findings                          # normalized clusters from the last run

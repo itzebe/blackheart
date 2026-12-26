@@ -348,7 +348,7 @@ class CodeQLAdapter(SolidityEngineAdapter):
         meta.cancelled = analyzed.cancelled
         meta.output_sha256 = analyzed.output_sha256
 
-        artifacts, records = self._collect()
+        artifacts, records = self._collect(root)
         parsed = records is not None
         if analyzed.cancelled:
             meta.state = EngineState.CANCELLED
@@ -379,7 +379,10 @@ class CodeQLAdapter(SolidityEngineAdapter):
         )
 
     # -- artifacts and normalisation --------------------------------------- #
-    def _collect(self) -> tuple[dict[str, str], Optional[list[dict]]]:
+    def _collect(self, root: Path, stdout: str = "",
+                 stderr: str = "") -> tuple[dict[str, str], Optional[list[dict]]]:
+        # The SARIF report is written where the adapter ran it, not under ``root``;
+        # the parameters exist to satisfy the shared Solidity contract.
         report = self._sarif_path()
         if not report.is_file():
             return {}, None
