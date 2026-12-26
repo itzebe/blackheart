@@ -56,6 +56,25 @@ READY_NO_KNOWN_ISSUES = "READY_NO_KNOWN_ISSUES"
 BLOCKED_NO_DOCUMENTS = "BLOCKED_NO_DOCUMENTS"
 BLOCKED_UNREACHABLE = "BLOCKED_UNREACHABLE"
 
+#: The kinds of program document a preflight reads. A real program publishes
+#: several at once (its policy page, its known-issues page, its audits), and one
+#: `kind` for the whole call meant the caller had to run preflight three times --
+#: and each run rebuilt the corpus, so the last document was the only one left.
+DOCUMENT_KINDS = ("policy", "known-issues", "audit", "disclosures")
+
+
+def split_document_kind(source: str, default: str = "policy") -> tuple[str, str]:
+    """``(kind, source)`` from a ``kind:source`` prefix, else the default kind.
+
+    The prefix must be one of :data:`DOCUMENT_KINDS`, so a URL (``https://...``)
+    or a Windows path (``C:\\...``) is left alone.
+    """
+    head, sep, rest = source.partition(":")
+    if sep and rest.strip() and head.strip().lower() in DOCUMENT_KINDS:
+        return head.strip().lower(), rest
+    return default, source
+
+
 DEFAULT_ROOT = ".blackheart/known-issues"
 
 #: A policy page is text; anything past this is not a document we should read.
@@ -319,7 +338,8 @@ def preflight(
     gaps: list[str] = []
 
     for source in source_list:
-        doc, text = _read(source, kind=kind, timeout=timeout)
+        doc_kind, source = split_document_kind(str(source), kind)
+        doc, text = _read(source, kind=doc_kind, timeout=timeout)
         if not doc.ok:
             documents.append(doc)
             gaps.append(f"document unreadable: {source} ({doc.error})")
@@ -328,7 +348,7 @@ def preflight(
             text,
             source_url=source,
             source_sha256=doc.sha256,
-            kind=kind,
+            kind=doc_kind,
         )
         documents.append(
             Document(
