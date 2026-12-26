@@ -462,9 +462,17 @@ python3 -m pytest tests/test_crew.py tests/test_crew_debate.py tests/test_semant
 
 ### Full regression suite
 
-The full run is at the end of this file: **7793 tests, 7704 passed, 89 skipped,
-0 failed, 0 errors, 44:45** (`-m "not slow"`, JUnit XML). The first attempt of
-that run failed two tests and the fix is recorded as R5-9.
+Two full runs are recorded, because the branch was rebased and the host changed
+between them:
+
+* on the toolchain-equipped host, before the rebase: **7793 tests, 7704 passed,
+  89 skipped, 0 failed, 0 errors, 44:45**; its first attempt failed two tests and
+  the fix is R5-9;
+* on the merged tree, on a **fresh container without the engine toolchain**:
+  **7776 tests, 0 failed, 0 errors, 147 skipped, 41:59**. Fewer tests exist because
+  the published round 4 and this round changed the tree, and 58 more skip because
+  forge/halmos/slither/semgrep/codeql are absent here — a skip is not a pass, and
+  the live layer it covers is listed separately below.
 
 ### The rebase onto the published round 4
 
@@ -486,21 +494,30 @@ them and the merged tree was re-measured rather than assumed:
 ### Run 9 full suite
 
 ```
+# before the rebase, toolchain-equipped host
 python3 -m pytest tests/ -m "not slow" -q -p no:cacheprovider \
-  --junit-xml=/tmp/suite-round5.xml
-exit 0
+  --junit-xml=/tmp/suite-round5.xml         # 7793 tests, 89 skipped, 44:45
+# after the rebase, fresh container (no forge/halmos/slither/semgrep/codeql)
+python3 -m pytest tests/ -m "not slow" -q -p no:cacheprovider \
+  --junit-xml=.suite5.xml                   # 7776 tests, 147 skipped, 41:59
 ```
 
 Counts read from the JUnit XML (not from the console, so nothing is rounded):
 
-| metric | value |
-|---|---|
-| tests | **7793** |
-| failures | **0** |
-| errors | **0** |
-| skipped | **89** |
-| passed | **7704** |
-| duration | **2684.57 s (44:45)** |
+| metric | pre-rebase host | merged tree, fresh container |
+|---|---|---|
+| tests | **7793** | **7776** |
+| failures | **0** | **0** |
+| errors | **0** | **0** |
+| skipped | **89** | **147** |
+| passed | **7704** | **7629** |
+| duration | **2684.57 s (44:45)** | **2519.17 s (41:59)** |
+
+`mypy blackheart` → *Success: no issues found in 713 source files* and
+`ruff check blackheart` → clean on the merged tree; the merged round-5 code
+needed three real fixes to get there (an unused `UnitRole` import, an unused
+`UnitRole as _Role` alias, and `verdict` reused as both an adjudication dict and
+the outcome string), which is R5-13.
 
 The first full run of this round was **not** clean, and that is the point of
 running it: 2 failed (`tests/test_hunt_source.py::test_hunt_composes_one_contract_on_request`,
@@ -515,5 +532,5 @@ Not in this count, by design (`-m "not slow"`): the live/slow layer — real eng
 scans (`pytest tests/test_engines_live.py -m live`), fork reproduction
 (`tests/test_repro.py`, `tests/test_metamorphic_fork.py`), and the Foundry PoC job
 (`tests/test_poc_live.py`). The live runs this round were executed by hand and are
-listed in "Live runs behind the round-4 claims" above; they are **not** part of the
+listed in "Live runs behind the round-5 claims" above; they are **not** part of the
 7704 and are not presented as if they were.

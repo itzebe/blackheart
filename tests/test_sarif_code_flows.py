@@ -11,7 +11,6 @@ evidence no engine produced.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from blackheart.engines.codeql import CodeQLAdapter
 from blackheart.engines.orchestrator import FindingCluster, OrchestrationResult

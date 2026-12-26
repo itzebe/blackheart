@@ -138,6 +138,7 @@ def test_a_non_solidity_tree_is_not_applicable_rather_than_not_found(tmp_path, c
     rc = main(["hunt", "--source", str(root), "--stages", "search",
                "--depth", "2", "--json"])
     out = capsys.readouterr()
+    assert rc == 0, out.err
     payload = json.loads(out.out[out.out.index("{"):])
     assert payload["auto_control"]["status"] == "NOT_APPLICABLE"
     assert "solidity" in payload["auto_control"]["reason"].lower()

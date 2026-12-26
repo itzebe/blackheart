@@ -38,7 +38,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from .model import CrewConfig, Hypothesis, UnitOutcome, UnitRole, UnitSpec
+from .model import CrewConfig, Hypothesis, UnitOutcome, UnitSpec
 from .units import UnitContext
 
 CONFIRM = "CONFIRM"
@@ -80,8 +80,6 @@ def _targets_by_fingerprint(ctx: UnitContext,
     claim. The challenge therefore evaluates the exact model the producer used --
     re-reading it is what makes the falsification about *that* claim.
     """
-    from .model import UnitRole as _Role
-
     if ctx.config.kind == "registry":
         target, name = _target_for(ctx.config)
         return {"*": (target, name)}
@@ -294,12 +292,12 @@ def run_challenge(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
     undecided = [a for a in adjudications if a["verdict"] == UNDECIDED]
     if not adjudications:
         summary = "no hypothesis to challenge"
-        verdict = "NOTHING_TO_CHALLENGE"
+        outcome = "NOTHING_TO_CHALLENGE"
     else:
         summary = (f"{len(adjudications)} hypothesis(es): {len(rejected)} rejected, "
                    f"{len(confirmed)} confirmed by a distinct semantics, "
                    f"{len(undecided)} undecided")
-        verdict = CONFIRM if confirmed else REJECT if rejected and not survivors \
+        outcome = CONFIRM if confirmed else REJECT if rejected and not survivors \
             else UNDECIDED
     return UnitOutcome(
         unit=spec.name, role=spec.role.value, engine=spec.engine,
@@ -307,7 +305,7 @@ def run_challenge(spec: UnitSpec, ctx: UnitContext) -> UnitOutcome:
         detail={"targets": sorted(names), "adjudications": adjudications,
                 "rejected": len(rejected), "confirmed": len(confirmed),
                 "undecided": len(undecided)},
-        verdict=verdict,
+        verdict=outcome,
         evidence=tuple(e for a in adjudications for e in a["evidence"]),
         hypotheses=tuple(survivors),
         payload=survivors,

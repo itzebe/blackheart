@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 
 from blackheart.engines.bench import (
-    BenchCase,
     load_corpus,
     measured_from,
     run_bench,
