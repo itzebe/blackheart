@@ -198,20 +198,23 @@ EXTERNAL_TOOLS: dict[str, ExternalTool] = {
         "certora", "formal", "commercial", "https://docs.certora.com/",
         "CVL formal verification (SaaS; optional, never a hard dependency)",
         install="pip install certora-cli (needs an API key)"),
-    # CodeQL is deliberately NOT runnable here. Its CLI is free only for code
-    # that is itself open source (the CodeQL CLI licence forbids analysing
-    # proprietary or non-open-source code without a GitHub Advanced Security
-    # licence), and a scan requires building a CodeQL database with the target's
-    # own compiler first -- a per-language, often multi-minute step this adapter
-    # cannot verify is faithful. Registering a guessed command line would be a
-    # fake integration; it is documented for manual, licensed use instead.
+    # CodeQL runs through a first-class adapter (``blackheart.engines.codeql``)
+    # that performs all three phases -- database create, database analyze,
+    # SARIF normalisation -- rather than guessing an argv. Two boundaries stay
+    # explicit: the CLI licence covers open-source code only, so the adapter
+    # refuses unless the target declares ``license="open-source"``; and the
+    # bundle is never auto-installed, because downloading it *is* the licence
+    # acceptance only a human can make.
     "codeql": ExternalTool(
         "codeql", "scanner", "CodeQL CLI licence (free for open-source code only)",
-        "https://docs.github.com/en/code-security/codeql-cli",
-        "deep semantic code queries (needs a CLI-licensed, open-source target and "
-        "a database built with the project's own compiler)",
-        install="download the CodeQL CLI bundle from github.com/github/codeql-cli-binaries "
-                "(accept the licence); see docs for `codeql database create`"),
+        "https://github.com/github/codeql-cli-binaries",
+        "deep semantic queries over a compiled database: interprocedural data flow "
+        "across functions and modules (python, javascript, java, go, cpp, csharp, "
+        "ruby, swift)",
+        install="download the official bundle from github.com/github/codeql-cli-binaries "
+                "(accepting its licence) and put `codeql` on PATH or set "
+                "$BLACKHEART_CODEQL; query packs are fetched by the adapter with "
+                "`codeql pack download`"),
     "propertygpt": ExternalTool(
         "propertygpt", "llm", "research", "https://github.com/SphereEx/PropertyGPT",
         "LLM-assisted invariant generation (hypothesis seeds, noisy)",

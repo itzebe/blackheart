@@ -82,6 +82,7 @@ ENGINE_ADAPTERS: dict[str, str] = {
     # orchestrator's dedup / corroboration / no-self-promotion gates beside the
     # compiler-backed engines.
     "semgrep": "blackheart.engines.semgrep:SemgrepAdapter",
+    "codeql": "blackheart.engines.codeql:CodeQLAdapter",
 }
 
 #: Engines that analyse Solidity source locally, in the doctrine's order.

@@ -243,7 +243,7 @@ def test_cli_engines_list(tmp_path):
     proc = _run_cli("engines", "list", "--workdir", str(tmp_path))
     assert proc.returncode == 0
     for name in ("strix", "shannon", "pentagi", "slither", "wake", "halmos",
-                 "echidna", "medusa"):
+                 "echidna", "medusa", "semgrep", "codeql"):
         assert name in proc.stdout
 
 
@@ -252,7 +252,8 @@ def test_cli_engines_list_json(tmp_path):
     rows = json.loads(proc.stdout)
     assert {r["name"] for r in rows} == {"strix", "shannon", "pentagi",
                                         "slither", "wake", "halmos",
-                                        "echidna", "medusa", "semgrep"}
+                                        "echidna", "medusa", "semgrep",
+                                        "codeql"}
     assert all("license" in r for r in rows)
 
 
@@ -367,3 +368,39 @@ def test_json_report_never_labels_candidate_confirmed(tmp_path):
     data = json.loads(eng_report.render_json(result))
     assert data["summary"]["confirmed"] == 0
     assert data["summary"]["candidates"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# ``--options``: inline JSON, a clear error for a bad shape, and the guess that
+# used to become an AttributeError deep inside a run.
+# --------------------------------------------------------------------------- #
+def test_engine_options_accepts_inline_json_and_a_file(tmp_path):
+    from blackheart.cli import _engine_options
+
+    assert _engine_options('{"codeql": {"license": "open-source"}}') == {
+        "codeql": {"license": "open-source"}}
+    path = tmp_path / "opts.json"
+    path.write_text('{"semgrep": {"config": "p/ci"}}', encoding="utf-8")
+    assert _engine_options(str(path)) == {"semgrep": {"config": "p/ci"}}
+    assert _engine_options("") == {}
+
+
+def test_engine_options_names_a_missing_file_and_bad_json(tmp_path):
+    from blackheart.cli import _engine_options
+
+    with pytest.raises(SystemExit, match="file not found"):
+        _engine_options(str(tmp_path / "absent.json"))
+    with pytest.raises(SystemExit, match="not valid JSON"):
+        _engine_options("{not json}")
+
+
+def test_a_flat_options_mapping_is_refused_by_name_not_by_traceback(tmp_path):
+    """Per-engine options are nested; the flat shape used to crash mid-run."""
+    from blackheart.engines.session import EngineSessionError
+
+    with pytest.raises(EngineSessionError) as exc:
+        eng_session.run_session(tmp_path / "ws", "./examples",
+                                engines=["semgrep"], allow_local=True,
+                                engine_options={"license": "open-source"})
+    assert "engine_options['license'] must be an object" in str(exc.value)
+    assert "str" in str(exc.value)

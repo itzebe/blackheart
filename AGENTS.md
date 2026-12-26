@@ -2046,6 +2046,30 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   report "not found" on a host where all of them were installed. Acceptance bar:
   `tests/test_toolchain.py`, and `blackheart tools verify` must report 0 missing.
   A stack with no verified tool is `BLOCKED` at `compat check`, never "clean".
+- **CodeQL is an engine, and its licence is a gate** (`engines/codeql.py`). It is
+  the first adapter whose run is **two processes** (`codeql database create` then
+  `codeql database analyze`), so it records both command lines on
+  `ExecutionMetadata.commands`. Three rules are load-bearing: the CLI licence
+  covers open-source code only, so the adapter returns `UNSUPPORTED` with that
+  reason *before* extracting anything unless the caller declares
+  `license="open-source"`; the bundle is **never auto-installed** (downloading it
+  is the licence acceptance -- `LICENCE_GATED_INSTALL` in `blackheart/tools`
+  names it and `install.sh` prints the step, which `tests/test_toolchain.py`
+  enforces); and a compiled language extracted with `--build-mode=none` is
+  `PARTIAL`, never `COMPLETED`. A missing query pack is fetched with CodeQL's own
+  `codeql pack download` and the analysis retried once, recorded. `tools verify`
+  proves it *operational* with `codeql resolve languages`, not only `version`.
+  A single SARIF rule-id -> attack-class map (`engines/sarif_rules.py`) is shared
+  with Semgrep, so the same rule cannot be two categories. Measured 2026-12-26:
+  CLI 2.27.7, python pack 1.9.2, 172 queries, `py/file-not-closed` normalised
+  (`high`, `CWE-772`), and a real CLI run reporting `COMPLETED findings=2
+  confirmed=0`. Acceptance bars: `tests/test_codeql_adapter.py` (13 tests,
+  including the licence gate, the pack retry, PARTIAL and routing),
+  `tests/test_codeql_live.py` (`-m live`).
+- **Inline JSON is a valid `--options` value** (`blackheart.cli._engine_options`)
+  and a per-engine options mapping is validated by name
+  (`run_session`), because a flat mapping used to crash mid-run with
+  `AttributeError: 'str' object has no attribute 'setdefault'`.
 - **Whole-program taint** lives in `blackheart/dataflow/` and is driven by
   `blackheart dataflow <path>`. It is an SSA-lite def-use pass over the scanner's
   statement subset: parameters, `msg.sender`/`msg.value`, external-call returns

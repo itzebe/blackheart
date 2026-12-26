@@ -14,11 +14,12 @@ authorization gate  ->  adapters  ->  normalize  ->  orchestrate  ->  report
 
 ## Engines and their boundaries
 
-Nine engines share one registry. Three are external agentic
-offensive engines used as subordinate evidence sources; five are local Solidity
-analysis engines that run on the target's own source; one (Semgrep) is a
-multi-language rule-based analyser. CodeQL is documented as a **manual** tool and
-is deliberately not runnable here (see below).
+Ten engines share one registry. Three are external agentic offensive engines
+used as subordinate evidence sources; five are local Solidity analysis engines
+that run on the target's own source; and two are multi-language static engines --
+Semgrep (rule packs) and CodeQL (semantic queries over a database, open-source
+targets only). Each executes through its own adapter; none is a command-line
+guess.
 
 ### Agentic engines
 
@@ -52,6 +53,7 @@ through the same isolated-venv recipe (`blackheart tools install semgrep`).
 | Engine | Upstream | License | Method | Notes |
 |---|---|---|---|---|
 | **Semgrep** | semgrep/semgrep | LGPL-2.1 | rule-based static analysis (SARIF) | language chosen from the target's own file types; a `--config` is required (registry pack or local rule file) |
+| **CodeQL** | github/codeql-cli-binaries | CodeQL CLI licence (open-source code only) | semantic queries over a CodeQL database (SARIF) | three phases: `database create` -> `database analyze` -> normalise; refuses without a declared open-source licence |
 
 **Semgrep** is registered as a first-class adapter (`blackheart/engines/semgrep.py`).
 Its `target_types()` is every production language BLACKHEART reads, so it is
@@ -65,13 +67,50 @@ the rule id and message with a `static-analysis` fallback -- never a guess at a
 class the rule does not name. A run with no findings is `COMPLETED`; a refused
 config or missing target is `FAILED`/`UNAVAILABLE`, never a silent pass.
 
-**CodeQL** is registered in `blackheart/engines/external.py` as a **manual** tool,
-with no command line. Its CLI is free only for analysing open-source code (the
-CodeQL CLI licence forbids proprietary targets without GitHub Advanced Security),
-and a scan requires building a database with the target's own compiler -- a
-per-language step whose fidelity this adapter cannot verify. Registering a
-guessed command would be a fake integration; it is documented for manual,
-licensed use instead, and `blackheart external --list` shows it as `manual`.
+**CodeQL** is a first-class adapter (`blackheart/engines/codeql.py`). It is the
+first engine whose execution is more than one process, so the adapter performs
+all three phases and records both command lines on the run
+(`ExecutionMetadata.commands`):
+
+1. `codeql database create <db> --language=<lang> --source-root=<tree>`
+   (interpreted languages need no build; a compiled language is extracted with
+   `--build-mode=none`, which is a **declared** under-approximation, so the run
+   is `PARTIAL`, never `COMPLETED`),
+2. `codeql database analyze <db> codeql/<lang>-queries:codeql-suites/<suite>.qls
+   --format=sarif-latest --output=<file>` -- and when CodeQL itself reports the
+   query pack is missing (a fresh host has the CLI and no packs), the adapter
+   runs CodeQL's own remedy, `codeql pack download`, once and retries, recording
+   the attempt,
+3. SARIF results become `NormalizedFinding` leads through the shared
+   `engines/sarif_rules.py` map that Semgrep also uses.
+
+Two boundaries are load-bearing and are enforced in code, not in prose:
+
+- **The CLI licence is a gate.** The CLI is free for code that is itself open
+  source and needs a paid GitHub Advanced Security licence otherwise. The
+  adapter returns `UNSUPPORTED` with that reason unless the caller declares
+  `license="open-source"` for the target, *before* any database is created.
+  It cannot verify a licence claim; it records who made it.
+- **The bundle is never auto-installed.** Downloading it *is* the licence
+  acceptance, so `install.sh` prints the manual step,
+  `LICENCE_GATED_INSTALL` in `blackheart/tools/__init__.py` names it, and
+  `tests/test_toolchain.py` fails if the installer stops telling the operator.
+  `verify_health()` reports `MISSING` with that remedy, never a generic
+  "run engines bootstrap".
+
+`target_types()` covers python, javascript/typescript, java, go, c/c++, c#, ruby
+and swift projects, so routing never hands it a Solidity tree; `tools verify`
+proves it is *operational* (`codeql resolve languages`, not only `codeql
+version`), which is the difference between an installed binary and a working
+extractor set.
+
+Measured on this host (2026-12-26): CodeQL CLI **2.27.7**, `codeql/python-queries`
+**1.9.2**, 172 queries evaluated over a two-line fixture in ~25 s, and the
+deterministic `py/file-not-closed` result normalised with its rule id, `high`
+severity, `app.py:6` and `CWE-772`. Through the CLI end to end:
+`blackheart engines run --target ... --engines codeql --compatibility record.json
+--options '{"codeql": {"license": "open-source"}}'` reports
+`codeql COMPLETED findings=2 ... confirmed=0` -- findings, never a confirmation.
 
 ### Bytecode tools
 

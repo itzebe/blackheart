@@ -47,7 +47,8 @@ from blackheart.models import Classification
 #: explicit means a new engine cannot be registered silently, and a removed one
 #: cannot vanish unnoticed.
 EXPECTED_ENGINES = {"strix", "shannon", "pentagi",
-                    "slither", "wake", "halmos", "echidna", "medusa", "semgrep"}
+                    "slither", "wake", "halmos", "echidna", "medusa", "semgrep",
+                    "codeql"}
 
 
 def test_every_engine_is_registered():

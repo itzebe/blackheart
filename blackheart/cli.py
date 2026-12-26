@@ -55,6 +55,33 @@ def _load_profile(path: str) -> TargetProfile:
     return TargetProfile(**data)
 
 
+def _engine_options(raw: str) -> dict:
+    """``--options`` as a JSON file path **or** inline JSON.
+
+    Inline JSON is what an operator types for one extra knob, and reading it as a
+    path failed with a bare FileNotFoundError naming the JSON. A missing file is
+    still an error, but a clear one.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"--options is not valid JSON: {exc}") from None
+        if not isinstance(parsed, dict):
+            raise SystemExit("--options must be a JSON object")
+        return parsed
+    path = Path(text)
+    if not path.is_file():
+        raise SystemExit(f"--options file not found: {path}")
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict):
+        raise SystemExit(f"--options file must contain a JSON object: {path}")
+    return parsed
+
+
 def _load_authz(path: str) -> AuthorizationRecord:
     return AuthorizationRecord.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
@@ -2418,7 +2445,7 @@ def cmd_engines(args: argparse.Namespace) -> int:
     if sub == "run":
         engines = [e.strip() for e in (args.engines or "").split(",") if e.strip()] or None
         authz = _load_authz(args.authz) if args.authz else None
-        opts = json.loads(Path(args.options).read_text(encoding="utf-8")) if args.options else {}
+        opts = _engine_options(args.options)
         from .toolchain.enforce import CompatibilityError
 
         try:

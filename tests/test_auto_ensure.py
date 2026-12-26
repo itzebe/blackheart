@@ -247,21 +247,22 @@ def test_a_pinned_cargo_release_retries_the_version_the_compiler_names():
     """cargo's own message names the release this rustc supports; use it."""
     calls = []
 
+    seen = {"done": False}
+
     def runner(command):
         calls.append(command)
         if "--version" not in command:
             return 101, ("error: cannot install package `cargo-audit 0.23.0`, it "
                          "requires rustc 1.88 or newer\n`cargo-audit 0.22.1` supports "
                          "rustc 1.85")
+        seen["done"] = True
         return 0, "installed"
 
-    seen = {"done": False}
-
     def resolver(name):
-        if seen["done"]:
-            return "/x/cargo-audit"
-        seen["done"] = True
-        return None
+        # The binary appears only once the install ran: ``ensure_tool`` resolves
+        # again inside the install lock, so a resolver that reported the tool on
+        # any later call would be reporting "another process installed it".
+        return "/x/cargo-audit" if seen["done"] else None
 
     report = _ensure.ensure_tool("cargo-audit", install=True, runner=runner,
                                  resolver=resolver)
@@ -378,11 +379,13 @@ def test_every_registry_tool_is_auto_installable_without_a_remote_installer(monk
     """The universality bar.
 
     With remote-installer consent OFF, every registered tool still has an
-    automatic official-manager recipe -- the only exception is a rustup
-    *component* when rustup itself is absent (documented; bootstrapping rustup is
-    the remote installer, not the component).
+    automatic official-manager recipe. Two exceptions are declared in code, never
+    in this comment: a rustup *component* when rustup itself is absent
+    (bootstrapping rustup is the remote installer, not the component), and a
+    licence-gated tool, whose download *is* an agreement no unattended recipe may
+    accept on the operator's behalf.
     """
-    from blackheart.tools import ToolRegistry
+    from blackheart.tools import LICENCE_GATED_INSTALL, ToolRegistry
     from blackheart.toolchain.ensure import _command_for
 
     monkeypatch.delenv("BLACKHEART_ALLOW_REMOTE_INSTALLER", raising=False)
@@ -393,7 +396,11 @@ def test_every_registry_tool_is_auto_installable_without_a_remote_installer(monk
         command, _reason = _command_for(spec.name)
         if command is None:
             no_command.add(spec.name)
-    assert no_command <= {"clippy", "rustfmt"}, sorted(no_command)
+    assert no_command <= {"clippy", "rustfmt", *LICENCE_GATED_INSTALL}, \
+        sorted(no_command)
+    for name in no_command & set(LICENCE_GATED_INSTALL):
+        assert "licence" in LICENCE_GATED_INSTALL[name].lower(), (
+            f"{name} has no recipe and its exemption does not name a licence")
 
 
 def test_clippy_uses_the_local_rustup_without_a_remote_installer(monkeypatch):

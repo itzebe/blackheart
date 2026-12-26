@@ -29,84 +29,22 @@ orchestrator's dedup / corroboration / no-self-promotion gates apply unchanged.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any, Optional
 
 from ..models import utcnow
 from .contract import ExecutionMetadata, ExecutionResult
+from .sarif_rules import category_for as _category_for
+from .sarif_rules import cwe_for as _cwe_for
 from .schema import NormalizedFinding
 from .solidity.base import SolidityEngineAdapter
 
-#: Rule-id fragments -> a BLACKHEART attack category, so the orchestrator's
-#: chain-correlation edges can fire on Semgrep output like any other engine's.
-#: Matched as whole lower-case substrings; the first hit wins. An unmatched rule
-#: stays ``static-analysis`` -- never a guessed category.
-_RULE_CATEGORIES: tuple[tuple[str, str], ...] = (
-    ("reentrancy", "reentrancy"),
-    ("delegatecall", "access-control"),
-    ("tx-origin", "access-control"),
-    ("suicidal", "access-control"),
-    ("missing-zero-check", "access-control"),
-    ("arbitrary-send", "access-control"),
-    ("command-injection", "command-injection"),
-    ("shell-true", "command-injection"),
-    ("subprocess", "command-injection"),
-    ("sql-injection", "sql-injection"),
-    ("sqli", "sql-injection"),
-    ("xss", "xss"),
-    ("ssrf", "ssrf"),
-    ("open-redirect", "open-redirect"),
-    ("path-traversal", "path-traversal"),
-    ("deserial", "deserialization"),
-    ("csrf", "csrf"),
-    ("redirect", "open-redirect"),
-    ("injection", "injection"),
-    ("hardcoded", "hardcoded-secret"),
-    ("secret", "hardcoded-secret"),
-    ("md5", "weak-crypto"),
-    ("sha1", "weak-crypto"),
-    ("weak-crypto", "weak-crypto"),
-    ("insecure-hash", "weak-crypto"),
-    ("overflow", "arithmetic"),
-    ("underflow", "arithmetic"),
-    ("unchecked", "silent-transfer-failure"),
-    ("uninitialized", "uninitialized-state"),
-)
-
-_CWE_TAG = re.compile(r"CWE-(\d{1,4})", re.IGNORECASE)
-
-#: Vendored / build / harness directories that are not the target's own code.
-#: Excluding them keeps a dependency's rules-match from being attributed to the
-#: target (the same hygiene every other reader in this repository applies).
+#: The rule-id -> category map and the CWE reader are shared with every other
+#: SARIF engine (``blackheart.engines.sarif_rules``), so the same rule can never
+#: carry two categories depending on which engine reported it. ``_EXCLUDE_DIRS``
+#: stays local: it is this adapter's argv policy, not a normalisation rule.
 _EXCLUDE_DIRS = ("lib", "node_modules", "out", "cache", "artifacts", "vendor",
                  ".git", "dist", "build", "coverage", "corpus", "crytic-export")
-
-
-def _category_for(rule_id: str) -> str:
-    text = rule_id.lower()
-    for fragment, category in _RULE_CATEGORIES:
-        if fragment in text:
-            return category
-    return "static-analysis"
-
-
-def _cwe_for(rule_meta: dict) -> str:
-    properties = rule_meta.get("properties") or {}
-    if not isinstance(properties, dict):
-        return ""
-    candidates = []
-    cwe = properties.get("cwe")
-    if cwe is not None:
-        candidates.append(str(cwe))
-    tags = properties.get("tags")
-    if isinstance(tags, list):
-        candidates.extend(str(t) for t in tags)
-    for value in candidates:
-        match = _CWE_TAG.search(value)
-        if match:
-            return f"CWE-{int(match.group(1))}"
-    return ""
 
 
 class SemgrepAdapter(SolidityEngineAdapter):

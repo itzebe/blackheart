@@ -103,7 +103,9 @@ _EXTRA_BIN_DIRS: tuple[Path, ...] = (
 def _candidate_dirs(tool: str) -> list[tuple[Path, str]]:
     return [
         (_VENV_ROOT / _VENV_ALIASES.get(tool, tool) / "bin", "venv"),
-        (_BIN_ROOT, "venv"),
+        # A shared bin directory, not a venv: health reports this string as the
+        # tool's provenance, so a CodeQL binary there must not read as a venv.
+        (_BIN_ROOT, "blackheart-bin"),
         *((d, "toolchain") for d in _EXTRA_BIN_DIRS),
     ]
 
