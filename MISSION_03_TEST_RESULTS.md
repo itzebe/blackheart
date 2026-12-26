@@ -150,7 +150,9 @@ python3 -m pytest tests/ -o addopts="" -q -m "not slow and not live" -p no:cache
 |---|---|---|
 | 1 | after the engine work, before the end-to-end fixes | **7543 passed, 105 skipped, 80 deselected** in 42:09 |
 | 2 | after F11–F14 (session options, SARIF, agent gate, supplied control) | **7544 passed, 105 skipped, 80 deselected, 0 failed** in 42:11 |
-| 3 | after F16 (`hunt --control-contract`) — **the final tree** | **7545 passed, 105 skipped, 80 deselected, 0 failed** in 42:54 |
+| 3 | after F16 (`hunt --control-contract`) | **7545 passed, 105 skipped, 80 deselected, 0 failed** in 42:54 |
+| 4 | after rebasing onto `origin/main` (`955bf05`, #523–#525) | 7565 passed, 105 skipped, 80 deselected, **1 failed** — `test_guide_names_every_command_exactly_once` (`guard-trace` missing from the guide; upstream, F17) |
+| 5 | after F17 — **the merged tree** | **7566 passed, 105 skipped, 80 deselected, 0 failed** in 42:30 |
 
 The first run is reported because it is the one that **found** the two `doctor`
 failures (F13) that the mission's own edits had introduced; the second run is the
@@ -161,7 +163,14 @@ tree, which is why both are stated.
 exit 0. One test larger than run 1 (`test_a_supplied_control_file_names_its_twin_by_interface`),
 with the two `doctor` failures from run 1 gone.
 
-**Run 3 result (final tree, the number of record):**
+**Why there are five runs.** Runs 1–3 measured the branch as it stood; the
+remote had moved three commits ahead (`#523`, `#524`, `#525`), so the branch was
+rebased onto `955bf05` before merging and run 4 measured the rebased tree. It
+found one upstream defect (F17), fixed in `19b328c`; run 5 measures the tree that
+is actually merged. A result measured on a tree that is not the merged one is not
+evidence for the merge.
+
+**Run 3 result:**
 `7545 passed, 105 skipped, 80 deselected in 2574.94s (0:42:54)`, exit 0 — one test
 larger than run 2 (`test_hunt_takes_a_renamed_control_contract`), after the last
 code change (F16). No test in the suite failed in any of the three runs; the only

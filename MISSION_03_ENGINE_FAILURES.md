@@ -148,6 +148,17 @@ Measured after: `reproduced=3`, verdict `REPRODUCED, NOT YET CONTROLLED` with th
 remaining gaps named; with the *same tree* as control the run stays
 `REJECTED=3` / `CERTIFIED LEAD`, which is the correct fail-closed answer.
 
+### F17. `guard-trace` was a command the guide did not name (upstream, fixed)
+The branch was rebased onto `origin/main` (`955bf05`, #523–#525) before merging.
+The first full-suite run on the rebased tree failed
+`tests/test_product_cli.py::test_guide_names_every_command_exactly_once`:
+`missing from guide: ['guard-trace']`. `guard-trace` (#525) reached the CLI
+without a `COMMAND_GROUPS` entry, so `blackheart guide` — the one place an
+operator learns what exists — did not mention it. **Fix:** one line in
+`blackheart/product.py` (Research group). Not caused by this mission's changes,
+and reported here because the merged tree must be green, not only this mission's
+part of it.
+
 ## 3. Accepted limits (not fixed — named)
 
 | Limit | Why it stays | Where it is stated |

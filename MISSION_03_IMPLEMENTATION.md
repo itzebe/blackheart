@@ -143,3 +143,13 @@ The last one is the most important for the mission's own goal: without it,
 `pipeline --source ... --control-source` could never reach the control-integrity
 check unless the operator also typed `--control-contract`, so a real independent
 verification step was silently unavailable on the ordinary CLI path.
+
+## 8. Delivery
+
+The branch was **rebased onto `origin/main`** before merging, because the remote
+had advanced three commits (`#523` sound interval bounds, `#524` Shell/SQL/
+Protobuf scan packs + intake exclusions + operator safe-harbor override, `#525`
+`guard-trace`). The rebase applied with no conflicts; the only interaction was an
+upstream defect the rebased suite found (`guard-trace` absent from
+`COMMAND_GROUPS`, F17), fixed in a one-line commit. Every measurement in
+`MISSION_03_TEST_RESULTS.md` names the tree it was taken on.
