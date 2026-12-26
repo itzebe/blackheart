@@ -5981,12 +5981,21 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
         payload = json.dumps(to_sarif(report), indent=2)
         if args.sarif == "-":
+            if args.json:
+                print("scan: --sarif - and --json both write their answer to "
+                      "stdout; choose one", file=sys.stderr)
+                return 2
             print(payload)
         else:
             from pathlib import Path
 
             Path(args.sarif).write_text(payload + "\n", encoding="utf-8")
-            print(f"wrote {args.sarif} ({len(report.flags)} lead(s))")
+            # The note is for a human watching the run; stdout is the machine
+            # stream when --json is set, so it must stay parseable.
+            print(f"wrote {args.sarif} ({len(report.flags)} lead(s))",
+                  file=sys.stderr)
+        if args.json:
+            print(json.dumps(report.to_dict(), indent=2))
         if report.blocked:
             return 2
         if (args.fail_on_lead and report.flags) or severity_fail:
