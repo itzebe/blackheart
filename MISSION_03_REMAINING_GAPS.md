@@ -141,3 +141,30 @@ path.
 | engine-specific recall benchmarking (E) | `benchmark` measures the pipeline, not each adapter | run each adapter over `benchmarks/historical` and record per-engine recall |
 | semantic facade (B) | capability exists across `ingest`/`dataflow`/`model-gaps`; no single entry point | thin composition, no new engine |
 | CodeQL licence verification | the adapter cannot check a claim | record the declaring operator; never infer permission |
+
+---
+
+## Round 3 status (2026-12-26)
+
+### Closed this round
+
+| Gap (round-2 list) | How it closed |
+|---|---|
+| attack-class routing (C) | `engines/routing.py`: the requirement is derived from `invariants/coverage.py` (a modelled class needs an execution capability), every skip names the class/needs/declares, and a stored bench result refines the order |
+| global resource budget across engines (C) | `EngineBudget(max_seconds, per_engine_seconds, max_workers)` threaded through both run paths; a declined engine is `SKIPPED` and never invoked |
+| dynamic engine selection from model gaps (C) | `route(model_gaps=...)` reads `escalation.SHAPE_REMEDIES`; a gap selects the engine that reads the construct even when the class filter would drop it |
+| contradiction analysis does not say *why* (C) | `FindingCluster.disagreements` records `denial`, `severity_conflict` and `class_conflict`, each with every engine's claim |
+| health is on-demand only (C) | `engines/health.py` + `engines health --record/--history/--regressions`; `REGRESSED`/`RECOVERED`/`NEW`/`VANISHED` with timestamps |
+| engine-specific recall benchmarking (E) | `engines/bench.py` + `benchmarks/engines/` measured live: recall 1/1 for slither, semgrep, codeql; safe-control accuracy 1.0; duplicate rate 0.4 |
+| time-to-first-exploit and resource consumption not instrumented (F) | `first_hit_seconds` per engine and `EngineRunSummary.seconds`; both reported by `engines bench` |
+| the SARIF `codeFlows` gap (H) | still open, unchanged: the normalised finding is one location |
+
+### Still open, and why
+
+| Gap | Why it remains | Next action |
+|---|---|---|
+| **semantic facade** (Phase 1A) | the capability is spread across `ingest`/`ast_synth`/`dataflow`/`model-gaps`/`import_resolve`; no single typed query API exists. Building one is a composition job, not a research engine, and it is the largest remaining item from the prompt | a `semantic` command over the existing passes: `callers`, `callees`, `def-use`, `storage-writes`, `guards`, each returning `file:line` evidence |
+| **agent-to-agent debate** (Phase 4) | the exchange is structured (`UnitResult`, orchestrator clusters, contradiction records, independent review) but there is no message bus or debate protocol, and inventing one without a consumer would be decoration | a `crew` unit type that consumes another unit's hypothesis and must return CONFIRM/REJECT with evidence; the adversarial reviewer already answers that question for one finding |
+| **benchmark breadth** (Phase 6) | the per-engine corpus is 4 in-repo cases. Cross-contract, bytecode-only, symbolic and economic cases exist as *fixtures elsewhere* (`harnesses/`, `tests/fixtures/`) but are not in one labelled engine corpus | add those fixtures to `benchmarks/engines/manifest.json` with declared classes and expectations, and record per-engine recall over them |
+| **`hunt` control inference** | `hunt` still needs `--control-contract` for a renamed twin (round-1 gap H, unchanged) | give `hunt` the same interface-overlap inference as `pipeline --source` |
+| cargo-fuzz, strix/pentagi/shannon | toolchain and provider keys, unchanged | operator steps with consent |

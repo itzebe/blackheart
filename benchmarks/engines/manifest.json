@@ -1,0 +1,40 @@
+{
+  "corpus": "blackheart-in-repo-engine-bench-v1",
+  "note": "Cases written for this repository (not unseen third-party data), each with a guarded control. `blackheart benchmark` measures the pipeline against historical incidents; this corpus measures the individual engine adapters, which is a different question and a smaller one. The expectations below were measured on this host (see MISSION_03_BENCHMARK_RESULTS.md) and are declared per engine, so an engine that stops finding a case it used to find is a visible miss.",
+  "cases": [
+    {
+      "name": "python-command-injection",
+      "target": "python-command-injection/vulnerable",
+      "language": "python",
+      "classes": ["command-injection"],
+      "engines_expected": ["semgrep", "codeql"],
+      "note": "subprocess.check_output(..., shell=True) over a request parameter"
+    },
+    {
+      "name": "python-command-injection-control",
+      "target": "python-command-injection/patched",
+      "language": "python",
+      "classes": ["command-injection"],
+      "control": true,
+      "control_of": "python-command-injection",
+      "note": "same endpoint: ipaddress allow-list, argv list, no shell"
+    },
+    {
+      "name": "solidity-reentrancy",
+      "target": "solidity-reentrancy/vulnerable",
+      "language": "solidity",
+      "classes": ["reentrancy"],
+      "engines_expected": ["slither"],
+      "note": "withdraw sends ether before it zeroes the balance"
+    },
+    {
+      "name": "solidity-reentrancy-control",
+      "target": "solidity-reentrancy/patched",
+      "language": "solidity",
+      "classes": ["reentrancy"],
+      "control": true,
+      "control_of": "solidity-reentrancy",
+      "note": "the same withdraw, zeroed before the call"
+    }
+  ]
+}

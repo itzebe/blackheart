@@ -4107,3 +4107,41 @@ total: a `balanceOf(this)` **view** total is itself the vulnerable shape, and th
 depth 5 as an unbacked DoS lead. Both fronts model `convertToShares`/`totalAssets`
 and agree; the lexer resolves `asset.balanceOf(this)` through the immutable declared
 type in `state_types`.
+
+## Engine orchestration: route by class, budget the run, record the disagreement
+
+Four rules from the round-3 engine work, each with an acceptance bar, so the
+orchestrator cannot drift back into "run everything and hope".
+
+- **A route names its reason, and the reason is derived.** `engines/routing.py`
+  answers "can this engine *exercise* this class", not "can it read this tree":
+  `requirement_for(attack_class)` reads the class ledger
+  (`invariants/coverage.py`) — a modelled category is a sequence of operations, so
+  it needs an execution capability (`symbolic-execution` / `property-fuzzing` /
+  `sequence-fuzzing` / `dynamic-analysis` / `agentic-analysis`); an unmodelled one
+  is reported as a class **no engine can exercise**, with a static engine kept as a
+  `lead`. Every skip spells out the class, what it needs and what the engine
+  declares. A measured **model gap** (`escalation.SHAPE_REMEDIES`) overrides the
+  class filter, and a stored `engines bench` result refines the *order* only —
+  never the admission rule, because a small corpus cannot prove an engine blind.
+  Acceptance bar: `tests/test_engine_routing.py`.
+- **One budget for the whole dispatch.** `EngineBudget(max_seconds,
+  per_engine_seconds, max_workers)` is threaded through `run` and `run_parallel`;
+  an engine the budget cannot afford is `EngineState.SKIPPED` and is **never
+  invoked**, and a caller's smaller `timeout_s` is never widened. Four engines
+  each allowed an hour is a four-hour run, not a budget.
+- **A disagreement is recorded, never voted away.** `FindingCluster.disagreements`
+  keeps `denial` (one engine did not reproduce what another reported →
+  `contradiction`), `severity_conflict` (both report, different impact; the worst
+  is kept and neither confirmed) and `class_conflict` (two engines name different
+  weaknesses at one site, within a cluster or across two clusters sharing a
+  location). Majority never resolves one.
+- **Health is a series, and a measurement that did not happen is not a miss.**
+  `engines/health.py` stores one JSON line per probe and reports `REGRESSED` /
+  `RECOVERED` / `NEW` / `VANISHED` with timestamps (`engines health
+  --record/--history/--regressions`); `engines/bench.py` scores recall only on
+  cases an engine was expected on **and was actually run** (`not_run` otherwise),
+  reports `noise` beside `unique`, and treats a control case where the labelled
+  class appears as a false positive. The corpus in `benchmarks/engines/` is
+  in-repo data: it measures the adapters, and it is not a population estimate.
+  Acceptance bars: `tests/test_engine_bench.py`, `tests/test_engine_routing.py`.

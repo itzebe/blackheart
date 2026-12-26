@@ -32,6 +32,7 @@ and a named reviewer, exactly as for a native finding.
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -160,6 +161,11 @@ class FindingCluster:
     corroborated: bool = False
     contradiction: bool = False
     contradiction_detail: str = ""
+    #: Every recorded disagreement between engines about this defect, each with
+    #: the kind it is (``denial``, ``severity_conflict``, ``class_conflict``) and
+    #: what each engine claimed. Preserved, never resolved by majority: a
+    #: disagreement is evidence that more work is needed, not a vote.
+    disagreements: list[dict] = field(default_factory=list)
     known_prior_art: bool = False
     chain_ids: list[str] = field(default_factory=list)
 
@@ -187,6 +193,7 @@ class FindingCluster:
             "corroborated": self.corroborated,
             "contradiction": self.contradiction,
             "contradiction_detail": self.contradiction_detail,
+            "disagreements": list(self.disagreements),
             "known_prior_art": self.known_prior_art,
             "chain_ids": list(self.chain_ids),
             "severity": self.severity,
@@ -232,11 +239,14 @@ class EngineRunSummary:
     findings: int = 0
     detail: str = ""
     metadata: Optional[dict] = None
+    #: Wall-clock seconds this engine spent executing, so the cost of a run is a
+    #: recorded number rather than an impression.
+    seconds: float = 0.0
 
     def to_dict(self) -> dict:
         return {"engine": self.engine, "state": self.state, "version": self.version,
                 "findings": self.findings, "detail": self.detail,
-                "metadata": self.metadata}
+                "seconds": round(self.seconds, 3), "metadata": self.metadata}
 
 
 @dataclass
@@ -250,6 +260,8 @@ class OrchestrationResult:
     started_at: str = field(default_factory=utcnow)
     finished_at: str = ""
     notes: list[str] = field(default_factory=list)
+    #: What the run spent and what the budget stopped, when one was supplied.
+    budget: dict = field(default_factory=dict)
 
     @property
     def confirmed(self) -> list[FindingCluster]:
@@ -275,6 +287,7 @@ class OrchestrationResult:
             "candidate_count": len(self.candidates),
             "clusters": [c.to_dict() for c in self.clusters],
             "chains": [c.to_dict() for c in self.chains],
+            "budget": dict(self.budget),
             "notes": list(self.notes),
         }
 
@@ -287,6 +300,36 @@ class _OneRun:
     findings: list[NormalizedFinding] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     missing: bool = False
+
+
+@dataclass(frozen=True)
+class EngineBudget:
+    """A budget for the whole dispatch, not only per engine.
+
+    ``per_engine_seconds`` bounds one adapter; ``max_seconds`` bounds all of
+    them together, which is what a research run actually needs -- four engines
+    each allowed an hour is a four-hour run. An engine that would start after
+    the budget is spent is ``SKIPPED`` with that reason, and an engine that does
+    start gets the smaller of its own limit and what is left.
+    """
+
+    max_seconds: Optional[float] = None
+    per_engine_seconds: Optional[float] = None
+    max_workers: int = 4
+
+    def remaining(self, started: float) -> Optional[float]:
+        if self.max_seconds is None:
+            return None
+        return self.max_seconds - (time.monotonic() - started)
+
+    def timeout_for(self, remaining: Optional[float]) -> Optional[float]:
+        limits = [v for v in (self.per_engine_seconds, remaining) if v is not None]
+        return min(limits) if limits else None
+
+    def to_dict(self) -> dict:
+        return {"max_seconds": self.max_seconds,
+                "per_engine_seconds": self.per_engine_seconds,
+                "max_workers": self.max_workers}
 
 
 @dataclass(frozen=True)
@@ -306,6 +349,10 @@ class EngineSelection:
 
     selected: list[EngineAdapter] = field(default_factory=list)
     skipped: list[SkippedEngine] = field(default_factory=list)
+    #: engine -> ``exercise`` (can produce the evidence), ``lead`` (reports a
+    #: shape) or ``requested`` (selected for a measured model gap).
+    roles: dict[str, str] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
 
     @property
     def names(self) -> list[str]:
@@ -313,6 +360,8 @@ class EngineSelection:
 
     def to_dict(self) -> dict:
         return {"selected": [a.name for a in self.selected],
+                "roles": dict(self.roles),
+                "notes": list(self.notes),
                 "skipped": [s.to_dict() for s in self.skipped]}
 
 
@@ -334,22 +383,28 @@ class EngineOrchestrator:
     # -- run --------------------------------------------------------------- #
     def run(self, target: str, *, engine_options: Optional[dict] = None,
             cancel_event: Any = None,
-            compatibility: object = None) -> OrchestrationResult:
+            compatibility: object = None,
+            budget: Optional["EngineBudget"] = None,
+            repository: str = "", commit: str = "") -> OrchestrationResult:
         """Dispatch every adapter at ``target``, behind the compatibility gate.
 
         The gate is checked once here, for the whole dispatch, and again inside
         every adapter's ``execute_scan``, so a target that is not covered by a
         validated record never reaches an engine process.
         """
-        with guarded(compatibility, ExecutionTarget(name=str(target)),
+        with guarded(compatibility,
+                     ExecutionTarget(name=str(target), repository=repository,
+                                     commit=commit),
                      "Orchestrator.run"):
             return self._run(target, engine_options=engine_options,
-                             cancel_event=cancel_event)
+                             cancel_event=cancel_event, budget=budget)
 
     def run_parallel(self, target: str, *, workers: int = 4,
                      engine_options: Optional[dict] = None,
                      cancel_event: Any = None,
-                     compatibility: object = None) -> OrchestrationResult:
+                     compatibility: object = None,
+                     budget: Optional["EngineBudget"] = None,
+                     repository: str = "", commit: str = "") -> OrchestrationResult:
         """Run the adapters concurrently, then coordinate identically to ``run``.
 
         Concurrency changes only *when* engines run, never *what* a result means:
@@ -359,27 +414,42 @@ class EngineOrchestrator:
         clamped by :func:`blackheart.parallel.map_parallel`, and the target is
         gated once here and again inside every adapter.
         """
-        with guarded(compatibility, ExecutionTarget(name=str(target)),
+        with guarded(compatibility,
+                     ExecutionTarget(name=str(target), repository=repository,
+                                     commit=commit),
                      "Orchestrator.run_parallel"):
             return self._run_parallel(target, workers=workers,
                                       engine_options=engine_options,
-                                      cancel_event=cancel_event)
+                                      cancel_event=cancel_event, budget=budget)
 
     def _run_parallel(self, target: str, *, workers: int,
                       engine_options: Optional[dict] = None,
-                      cancel_event: Any = None) -> OrchestrationResult:
+                      cancel_event: Any = None,
+                      budget: Optional["EngineBudget"] = None) -> OrchestrationResult:
         from ..parallel import map_parallel
 
         engine_options = engine_options or {}
+        budget = budget or EngineBudget()
         result = OrchestrationResult(target=target)
+        started = time.monotonic()
+        skipped: list[str] = []
 
         def _task(adapter: EngineAdapter) -> _OneRun:
+            remaining = budget.remaining(started)
+            if remaining is not None and remaining <= 0:
+                skipped.append(adapter.name)
+                return _OneRun(
+                    EngineRunSummary(adapter.name, EngineState.SKIPPED.value,
+                                     detail="budget exhausted before this engine started"),
+                    notes=[f"{adapter.name}: skipped, the run's budget was spent"])
             options = dict(engine_options.get(adapter.name, {}))
+            self._apply_timeout(options, budget.timeout_for(remaining))
             if cancel_event is not None:
                 options.setdefault("cancel_event", cancel_event)
             return self._execute_one(adapter, target, options)
 
-        outcomes = map_parallel(list(self.adapters), _task, workers=workers)
+        outcomes = map_parallel(list(self.adapters), _task,
+                                workers=max(1, min(workers, budget.max_workers)))
         for adapter, outcome in zip(self.adapters, outcomes):
             if not outcome.ok:
                 result.notes.append(f"{adapter.name}: parallel run raised {outcome.error}")
@@ -394,52 +464,58 @@ class EngineOrchestrator:
             result.engines.append(one.summary)
             result.candidates.extend(one.findings)
         result.finished_at = utcnow()
+        result.budget = self._budget_report(budget, started, skipped)
         self._coordinate(result)
         return result
+
+    @staticmethod
+    def _apply_timeout(options: dict, cap: Optional[float]) -> None:
+        """Bound an adapter's timeout without overriding a smaller caller value."""
+        if cap is None:
+            return
+        current = options.get("timeout_s")
+        try:
+            options["timeout_s"] = min(float(current), cap) if current else cap
+        except (TypeError, ValueError):
+            options["timeout_s"] = cap
+
+    def _budget_report(self, budget: "EngineBudget", started: float,
+                       skipped: list[str]) -> dict:
+        report = budget.to_dict()
+        report["spent_seconds"] = round(time.monotonic() - started, 3)
+        report["skipped"] = list(skipped)
+        return report
 
     # -- routing / health -------------------------------------------------- #
     @staticmethod
     def select(adapters: list[EngineAdapter], *,
                target_types: Optional[tuple[str, ...]] = None,
-               require_capability: Optional[str] = None) -> EngineSelection:
-        """Choose the adapters a target's shape admits, naming the rest.
+               require_capability: Optional[str] = None,
+               attack_class: str = "",
+               model_gaps: tuple[str, ...] = (),
+               measured: Optional[dict[str, set[str]]] = None) -> EngineSelection:
+        """Choose the adapters this target and this class admit, naming the rest.
 
         Routing is a *selection*, never a verdict, and it is honest about what it
         skips: an adapter is dropped only when the caller states the target type
-        and the adapter declares it cannot read that type, or when a required
-        capability is declared unavailable. An adapter that raises while being
-        inspected is kept (it may still run) with the failure recorded, so a probe
-        bug cannot silently narrow the surface. A skipped engine is reported with
-        its reason -- an empty selection is never a clean result.
+        and the adapter declares it cannot read that type, when a required
+        capability is declared unavailable, or when the caller names an attack
+        class the engine cannot *exercise* (see :mod:`blackheart.engines.routing`
+        -- a static engine is kept as a ``lead`` for such a class when it can still
+        report the shape, and a measured model gap can select an engine the class
+        filter would drop). An adapter that raises while being inspected is kept
+        (it may still run), so a probe bug cannot silently narrow the surface. A
+        skipped engine is reported with its reason -- an empty selection is never
+        a clean result.
         """
-        selection = EngineSelection()
-        wanted = tuple(target_types) if target_types else ()
-        for adapter in adapters:
-            name = getattr(adapter, "name", repr(adapter))
-            try:
-                types = tuple(adapter.target_types())
-            except Exception:  # noqa: BLE001 -- a probe bug must not drop an engine
-                types = ()
-            if wanted and types and not set(wanted) & set(types):
-                selection.skipped.append(SkippedEngine(
-                    name, f"declares target types {sorted(types)}, not "
-                          f"{sorted(wanted)}"))
-                continue
-            if require_capability:
-                try:
-                    caps = {c.key: c.available for c in adapter.inspect_capabilities()}
-                except Exception:  # noqa: BLE001
-                    caps = {}
-                if caps and require_capability not in caps:
-                    selection.skipped.append(SkippedEngine(
-                        name, f"does not declare capability {require_capability!r}"))
-                    continue
-                if caps.get(require_capability) is False:
-                    selection.skipped.append(SkippedEngine(
-                        name, f"capability {require_capability!r} is unavailable"))
-                    continue
-            selection.selected.append(adapter)
-        return selection
+        from .routing import route
+
+        decision = route(adapters, attack_class=attack_class,
+                         target_types=target_types,
+                         require_capability=require_capability,
+                         model_gaps=model_gaps, measured=measured)
+        return EngineSelection(selected=decision.selected, skipped=decision.skipped,
+                              roles=decision.roles, notes=decision.notes)
 
     @staticmethod
     def health_report(adapters: list[EngineAdapter]) -> list[dict]:
@@ -456,17 +532,32 @@ class EngineOrchestrator:
         return rows
 
     def _run(self, target: str, *, engine_options: Optional[dict] = None,
-             cancel_event: Any = None) -> OrchestrationResult:
+             cancel_event: Any = None,
+             budget: Optional["EngineBudget"] = None) -> OrchestrationResult:
         engine_options = engine_options or {}
+        budget = budget or EngineBudget()
         result = OrchestrationResult(target=target)
+        started = time.monotonic()
+        skipped: list[str] = []
         for adapter in self.adapters:
+            remaining = budget.remaining(started)
+            if remaining is not None and remaining <= 0:
+                skipped.append(adapter.name)
+                result.engines.append(EngineRunSummary(
+                    adapter.name, EngineState.SKIPPED.value,
+                    detail="budget exhausted before this engine started"))
+                result.notes.append(
+                    f"{adapter.name}: skipped, the run's budget was spent")
+                continue
             options = dict(engine_options.get(adapter.name, {}))
+            self._apply_timeout(options, budget.timeout_for(remaining))
             if cancel_event is not None:
                 options.setdefault("cancel_event", cancel_event)
             summary, findings = self._run_one(adapter, target, options, result)
             result.engines.append(summary)
             result.candidates.extend(findings)
         result.finished_at = utcnow()
+        result.budget = self._budget_report(budget, started, skipped)
         self._coordinate(result)
         return result
 
@@ -500,12 +591,14 @@ class EngineOrchestrator:
                 EngineRunSummary(adapter.name, health.state.value, health.version,
                                  detail=health.detail),
                 notes=[f"{adapter.name}: {health.detail}"])
+        started = time.monotonic()
         try:
             execution: ExecutionResult = adapter.execute_scan(target, **options)
         except Exception as e:  # noqa: BLE001
             detail = f"execution raised {type(e).__name__}: {e}"
             return _OneRun(EngineRunSummary(adapter.name, EngineState.FAILED.value,
-                                            health.version, detail=detail),
+                                            health.version, detail=detail,
+                                            seconds=time.monotonic() - started),
                            notes=[f"{adapter.name}: {detail}"])
         notes: list[str] = []
         try:
@@ -521,6 +614,7 @@ class EngineOrchestrator:
             adapter.name, execution.state.value, execution.metadata.version,
             findings=len(findings), detail=execution.metadata.note,
             metadata=execution.to_dict()["metadata"],
+            seconds=time.monotonic() - started,
         )
         if execution.state in (EngineState.FAILED, EngineState.PARTIAL, EngineState.CANCELLED):
             notes.append(f"{adapter.name}: {execution.state.value} ({execution.metadata.note})")
@@ -579,6 +673,7 @@ class EngineOrchestrator:
             self._mark_corroboration(cluster)
             self._detect_contradiction(cluster)
             self._check_prior_art(cluster)
+        self._adjudicate_sites(result)
         self._correlate_chains(result)
 
     @staticmethod
@@ -588,21 +683,85 @@ class EngineOrchestrator:
 
     @staticmethod
     def _detect_contradiction(cluster: FindingCluster) -> None:
-        """Flag a cluster when one member claims a defect and another denies it.
+        """Adjudicate what the engines disagree about, and keep every claim.
 
-        The disagreement is preserved (never resolved by majority); a contradiction
-        forces the cluster to NEEDS_MORE_EVIDENCE regardless of how many engines
-        agree.
+        Three kinds are recorded, each naming what every engine said:
+
+        * ``denial`` -- one engine reports the defect and another explicitly says
+          it did not reproduce it. This is a *contradiction*: the cluster cannot
+          be believed either way, whatever the majority says.
+        * ``severity_conflict`` -- both report it and disagree on the impact. Not
+          a contradiction of existence, so it does not deny the defect; it is
+          recorded because severity decides payability and one of them is wrong.
+        * ``class_conflict`` -- two engines name different weaknesses at one site
+          (a rule matcher calling a line ``injection`` where a semantic engine
+          calls it ``ssrf``). Rival explanations, each kept with its engine.
+
+        Nothing here resolves the disagreement: a cluster with any of them stays
+        ``NEEDS_MORE_EVIDENCE``, and the record says which engine claimed what.
         """
         claimed = [m for m in cluster.members if not _denies(m)]
         denied = [m for m in cluster.members if _denies(m)]
         if claimed and denied:
             cluster.contradiction = True
             denier = denied[0]
-            cluster.contradiction_detail = (
+            detail = (
                 f"{denier.source_engine} did not reproduce the defect that "
                 f"{', '.join(sorted({m.source_engine for m in claimed}))} reported"
             )
+            cluster.contradiction_detail = detail
+            cluster.disagreements.append({
+                "kind": "denial",
+                "detail": detail,
+                "claims": {m.source_engine: (m.reproduction_status or "not_attempted")
+                           for m in denied},
+                "claimants": sorted({m.source_engine for m in claimed}),
+            })
+        severities = {m.source_engine: m.severity for m in claimed}
+        if len(set(severities.values())) > 1:
+            worst = min(severities.values(), key=lambda s: SEVERITY_ORDER.get(s, 5))
+            best = max(severities.values(), key=lambda s: SEVERITY_ORDER.get(s, 5))
+            cluster.disagreements.append({
+                "kind": "severity_conflict",
+                "detail": (f"engines disagree on impact: {best} vs {worst}; the "
+                           "worst is kept, and neither is confirmed"),
+                "claims": severities,
+            })
+        classes = {m.source_engine: _defect_class(m) for m in claimed}
+        if len(set(classes.values())) > 1:
+            cluster.disagreements.append({
+                "kind": "class_conflict",
+                "detail": ("engines name different weaknesses at this site: "
+                           + ", ".join(f"{e}={c}" for e, c in classes.items())),
+                "claims": classes,
+            })
+
+    @staticmethod
+    def _adjudicate_sites(result: OrchestrationResult) -> None:
+        """Record rival explanations across clusters that share one site.
+
+        The structural key merges findings of the *same* class, so two engines
+        naming different classes at one line become two clusters. That is a
+        disagreement about what the line *is*, and it is recorded on both rather
+        than resolved by preferring one engine.
+        """
+        by_site: dict[str, list[FindingCluster]] = {}
+        for cluster in result.clusters:
+            site = _location_identity(cluster.representative.source_location)
+            if site:
+                by_site.setdefault(site, []).append(cluster)
+        for site, group in by_site.items():
+            classes = {c.representative.source_engine: _defect_class(c.representative)
+                       for c in group}
+            if len(set(classes.values())) < 2:
+                continue
+            detail = ("engines name different weaknesses at " + site + ": "
+                      + ", ".join(f"{e}={k}" for e, k in classes.items()))
+            for cluster in group:
+                cluster.disagreements.append({
+                    "kind": "class_conflict", "detail": detail,
+                    "claims": classes, "site": site,
+                })
 
     def _check_prior_art(self, cluster: FindingCluster) -> None:
         if cluster.fingerprint in self.ledger_fingerprints:

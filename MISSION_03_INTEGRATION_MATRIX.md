@@ -104,3 +104,17 @@ reported MISSING and contributes nothing, never a pass.
 | routing | target types only | CodeQL selected for python/js/java/go/cpp/csharp/ruby/swift, skipped for Solidity **with a reason** | `::test_the_orchestrator_routes_codeql_only_to_a_language_it_can_read` |
 | `--options` | file path only | inline JSON or file, clear errors | `tests/test_engines_cli.py` (3 tests) |
 | operational probe | `version` only | `codeql resolve languages` for CodeQL | `blackheart tools verify` -> `functional` |
+
+## Round 3 additions (2026-12-26)
+
+| Capability | Where | Acceptance |
+|---|---|---|
+| routing by **attack class**, derived from the class ledger | `engines/routing.py`, `EngineOrchestrator.select(attack_class=...)` | `tests/test_engine_routing.py` (4 tests) |
+| a measured **model gap** overrides the class filter | `routing.route(model_gaps=...)` ← `escalation.SHAPE_REMEDIES` | `::test_a_measured_model_gap_selects_an_engine_the_class_filter_would_drop` |
+| measured recall refines the order | `routing.route(measured=...)` ← `engines bench` store | `::test_a_measured_hit_reorders_without_dropping_an_unmeasured_engine` |
+| one budget across engines (sequential and parallel) | `orchestrator.EngineBudget` | `::test_the_budget_stops_the_engines_it_cannot_afford`, `::test_the_parallel_run_honours_the_same_budget`, `::test_the_budget_caps_one_engine_timeout_without_widening_a_smaller_one` |
+| disagreement adjudication (denial / severity / class) | `FindingCluster.disagreements`, `_detect_contradiction`, `_adjudicate_sites` | `::test_a_severity_conflict_is_recorded_and_the_worst_is_kept`, `::test_a_denial_is_a_contradiction_and_keeps_the_deniers_words`, `::test_rival_classes_at_one_site_are_recorded_on_both_clusters` |
+| health as a recorded series with regressions | `engines/health.py`, `engines health --record/--history/--regressions` | `tests/test_engine_bench.py` (4 health tests) |
+| per-engine recall/precision on labelled cases + controls | `engines/bench.py`, `engines bench`, `benchmarks/engines/` | `tests/test_engine_bench.py` (6 tests) + the live run in `MISSION_03_BENCHMARK_RESULTS.md` |
+| per-engine cost | `EngineRunSummary.seconds` | the live bench's `seconds` column |
+| a gate target that can declare its component | `run(..., repository=, commit=)` | `R3-3` |

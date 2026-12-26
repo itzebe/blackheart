@@ -52,6 +52,10 @@ class EngineState(str, Enum):
     PARTIAL = "PARTIAL"                      # finished but output incomplete/unparseable
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
+    #: Not run, deliberately: routing dropped it, the run's budget was spent, or a
+    #: model gap asked for an engine the caller did not supply. A skip always
+    #: carries its reason and contributes nothing to a verdict.
+    SKIPPED = "SKIPPED"
     VERIFICATION_PENDING = "VERIFICATION_PENDING"
 
 

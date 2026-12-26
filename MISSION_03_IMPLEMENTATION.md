@@ -232,3 +232,98 @@ Deployment bind measured directly (local `anvil`, `forge create`, then
 recompiled 604 bytes / deployed 604 bytes, selectors equal (`cbe8623f`),
 `source_origin=local-source`, total 1.1 s. This closes the "recompilation path
 not exercised" gap from round 1.
+
+---
+
+## Round 3 (2026-12-26) — the orchestration gaps the prompt named
+
+Round 2 closed the *engine* gaps (CodeQL, installer lock, live execution of every
+local engine). This round closes the **orchestration, measurement and memory**
+gaps that `MISSION_03_REMAINING_GAPS.md` §C/§E/§F listed as open. All of it is in
+existing modules plus four new ones, and none of it is a second search engine.
+
+### 1. Attack-class routing — `blackheart/engines/routing.py` (new, 214 lines)
+
+`select` answered "can this engine read this tree". A research run asks "can this
+engine **exercise** this bug". `requirement_for(attack_class)` derives the
+requirement **from the class ledger** (`invariants/coverage.py`): a category with
+an executable vulnerable/guarded model is a sequence of operations, so exercising
+it needs one of `symbolic-execution` / `property-fuzzing` / `sequence-fuzzing` /
+`dynamic-analysis` / `agentic-analysis`; a category with no model is reported as
+one **no engine can exercise**, and a static engine is kept as a `lead`. Every
+skip names the class, what it needs and what the engine declares:
+
+```
+$ blackheart engines routing --class callback-reentrancy \
+    --engines slither,halmos,echidna,semgrep,codeql --target-types solidity-project
+class 'callback-reentrancy': modelled=True kind=reentrancy
+  needs: agentic-analysis, dynamic-analysis, property-fuzzing, sequence-fuzzing, symbolic-execution
+selected (in run order):  echidna exercise, halmos exercise
+skipped: slither "cannot exercise attack class ... declares ['static-analysis']"
+         semgrep  "cannot exercise ... declares ['rule-matching', 'static-analysis']"
+         codeql   "declares target types [...], not ['solidity-project']"
+```
+
+A **measured model gap overrides the class filter**: `model_gaps=("value-array-local",)`
+selects slither (`role=requested`) because `escalation.SHAPE_REMEDIES` says it
+reads that construct. And a `measured` mapping from a stored bench result ranks
+an engine that has demonstrably reported the class first — without dropping an
+unmeasured engine, because a small corpus cannot prove an engine blind.
+
+### 2. One budget for the whole dispatch — `EngineBudget` in the orchestrator
+
+`per_engine_seconds` bounds one adapter; `max_seconds` bounds the run. An engine
+that would start after the budget is spent is `SKIPPED` with that reason and is
+never invoked; an engine that does start gets the smaller of its own limit and
+what is left; `max_workers` caps the pool. The result carries
+`budget={max_seconds, per_engine_seconds, max_workers, spent_seconds, skipped}`.
+A caller's smaller `timeout_s` is never widened.
+
+`EngineState.SKIPPED` was added for this: routing and budget both decline to run
+something, and "not run, deliberately, with a reason" is a different fact from
+"failed".
+
+### 3. Disagreement adjudication — `FindingCluster.disagreements`
+
+Round 1 preserved a *denial* (`contradiction=True`). A denial is only one way two
+engines disagree. Now every disagreement is recorded with each engine's claim:
+
+| kind | meaning | effect |
+|---|---|---|
+| `denial` | one engine reports, another explicitly did not reproduce | `contradiction=True`; cluster stays `NEEDS_MORE_EVIDENCE` |
+| `severity_conflict` | both report, different impact | recorded; the worst is kept, nothing confirmed |
+| `class_conflict` | two engines name different weaknesses at one site (within a cluster, or across two clusters sharing a location) | recorded on each cluster; two classes are never merged into one |
+
+### 4. Health as a series — `blackheart/engines/health.py` (new, 152 lines)
+
+`engines health --record` appends one JSON line per probe; `--history N` prints
+the series and every `REGRESSED` transition with its timestamp; `--regressions`
+exits 2 when one exists. A move into `MISSING`/`UNSUPPORTED`/`CONFIGURATION_ERROR`/
+`FAILED` is `REGRESSED`, out of it is `RECOVERED`, an appearing or vanishing
+engine is `NEW`/`VANISHED` (a registry change), and a torn line is skipped rather
+than guessed at.
+
+### 5. Per-engine recall — `blackheart/engines/bench.py` (new, 316 lines) + corpus
+
+`engines bench` runs a labelled corpus of vulnerable cases **and their guarded
+controls** through the real orchestrator (so clusters, corroboration and duplicate
+marks are production ones) and scores each engine: recall on the cases it is
+declared able to find, false positives on controls, wrong-class reports as
+`noise`, unique discoveries (clusters only one engine reported), duplicate rate,
+time to first valid finding, seconds executed, execution coverage. An engine that
+was **not run** is `not_run`, never a miss — a measurement that did not happen is
+not a recall failure. The result is stored so routing can consult it
+(`measured_from`).
+
+The corpus is `benchmarks/engines/` — two cases, each with its patched twin:
+`python-command-injection` (shell over a request field) and `solidity-reentrancy`
+(pay before debit). It is in-repo data, labelled as such, and it is **not** a
+population estimate.
+
+### 6. Per-engine cost and a declarable gate
+
+`EngineRunSummary.seconds` records what each engine spent, so cost is a number.
+`Orchestrator.run/run_parallel` take `repository=` / `commit=`, so the gate's own
+`ExecutionTarget` can declare the component a wildcard record requires — without
+it, `engines bench` on a fixture tree was BLOCKED for a reason that had nothing to
+do with the corpus.
