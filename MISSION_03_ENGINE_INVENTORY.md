@@ -182,3 +182,4 @@ routable, healthy engine.
 The health series defaults to `~/.blackheart/engine-health.jsonl`
 (`$BLACKHEART_ENGINE_HEALTH` overrides); the bench result is whatever `--out`
 names, and `engines routing --bench FILE` reads the recall it measured.
+| What writes/reads/calls this, and what are its declared types? | `blackheart code-query <tree> [--query writers|readers|callers|callees|guards|types|unmodelled --name X] [--json]` |

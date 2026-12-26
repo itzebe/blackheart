@@ -5850,6 +5850,50 @@ def cmd_reachability(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_code_query(args: argparse.Namespace) -> int:
+    """Typed semantic queries over a tree's own model (no new parse)."""
+    from .ingest.semantic import build
+
+    index = build(args.source, limit=args.limit)
+    payload: dict = {"summary": index.summary()}
+    if args.query:
+        try:
+            payload["answer"] = index.query(args.query, args.name or "")
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        payload["query"] = {"kind": args.query, "name": args.name or ""}
+    else:
+        payload["operations"] = [op.to_dict() for op in index.operations]
+        payload["state_types"] = {c: index.types_of(c) for c in index.contracts}
+    if args.json:
+        print(json.dumps(payload, indent=2, default=str))
+        return 0
+    summary = payload["summary"]
+    print(f"semantic index {summary['root']}: {summary['files']} file(s), "
+          f"{summary['contracts']} contract(s), {summary['modelled']}/"
+          f"{summary['operations']} operations modelled")
+    for row in summary["unreadable"]:
+        print(f"  unreadable: {row}")
+    answer = payload.get("answer")
+    if answer is None:
+        for op in payload["operations"]:
+            mark = "m" if op["modelled"] else " "
+            print(f"  [{mark}] {op['contract']}.{op['function']:24} {op['file']}:{op['line']}")
+        for contract, types in sorted(payload["state_types"].items()):
+            for name, type_ in sorted(types.items()):
+                print(f"  {contract}.{name:24} {type_}")
+        return 0
+    if isinstance(answer, dict):
+        for name, type_ in sorted(answer.items()):
+            print(f"  {name:24} {type_}")
+        return 0
+    for row in answer:
+        where = f"{row['file']}:{row['line']}" if row["file"] else "-"
+        print(f"  {row['value']:44} {where:24} [{row['basis']}] {row['detail']}")
+    return 0
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
     """Scan any source tree with the in-engine rule packs -- leads only.
 
@@ -15929,6 +15973,20 @@ def build_parser() -> argparse.ArgumentParser:
     scn.add_argument("--resume", action="store_true",
                      help="reuse unchanged files from --checkpoint")
     scn.set_defaults(func=cmd_scan)
+
+    sem = sub.add_parser(
+        "code-query",
+        help="typed semantic queries over a tree's model (writers/readers/callers/"
+             "callees/guards/types)")
+    sem.add_argument("source", help="source tree or one file")
+    sem.add_argument("--query", choices=("writers", "readers", "callers", "callees",
+                                         "guards", "types", "unmodelled"),
+                     help="ask one question (omit to dump the index)")
+    sem.add_argument("--name", help="state variable, function or contract the query names")
+    sem.add_argument("--limit", type=int, default=200,
+                     help="cap on files read (default 200; the summary prints the count)")
+    sem.add_argument("--json", action="store_true")
+    sem.set_defaults(func=cmd_code_query)
 
     rch = sub.add_parser(
         "reachability",

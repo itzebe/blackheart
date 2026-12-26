@@ -331,3 +331,20 @@ report nothing on both patched twins". It is not an estimate of recall on unseen
 code, `noise 4` is slither's informational `solc-version`/`low-level-calls`
 reports (wrong class, real reports), and `unique 3` counts clusters only slither
 produced — which is exactly the informational noise, not an independent find.
+
+## Run 8 — the semantic query layer (2026-12-26)
+
+| Command | Result |
+|---|---|
+| `pytest tests/test_semantic_index.py` | **9 passed** |
+| `pytest tests/test_product_cli.py` | **10 passed** (the guide names `code-query` exactly once) |
+
+Live, on the repository's own harness tree:
+
+```
+$ time blackheart code-query harnesses/dvdf/src
+semantic index harnesses/dvdf/src: 3 file(s), 4 contract(s), 16/19 operations modelled
+  [m] DamnValuableToken.mint   DamnValuableToken.sol:19
+  [ ] UnstoppableMonitor.constructor   UnstoppableMonitor.sol:26
+real 0m0.56s
+```

@@ -4145,3 +4145,13 @@ orchestrator cannot drift back into "run everything and hope".
   class appears as a false positive. The corpus in `benchmarks/engines/` is
   in-repo data: it measures the adapters, and it is not a population estimate.
   Acceptance bars: `tests/test_engine_bench.py`, `tests/test_engine_routing.py`.
+
+- **A semantic answer carries its basis.** `ingest/semantic.py` (`blackheart
+  code-query`) answers `writers`/`readers`/`callers`/`callees`/`guards`/`types`/
+  `unmodelled` over the model the synthesiser already built — no new parse. Every
+  answer names its `file:line` and whether the *model* derived it, only the *body
+  text* shows it, or the model is *unmodelled* there; and "nothing writes this" is
+  answered differently from "this tree does not declare it". There is no points-to
+  or interprocedural fixpoint, and `readers` falls back to body text — the basis
+  says so rather than implying the model knew. Acceptance bar:
+  `tests/test_semantic_index.py`.

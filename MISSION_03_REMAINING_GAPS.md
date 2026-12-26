@@ -159,11 +159,12 @@ path.
 | time-to-first-exploit and resource consumption not instrumented (F) | `first_hit_seconds` per engine and `EngineRunSummary.seconds`; both reported by `engines bench` |
 | the SARIF `codeFlows` gap (H) | still open, unchanged: the normalised finding is one location |
 
+| **semantic facade** (Phase 1A) | closed after the table above was written: `blackheart/ingest/semantic.py` + `blackheart code-query` answer `writers`/`readers`/`callers`/`callees`/`guards`/`types`/`unmodelled` over the existing passes, each answer carrying `file:line` and a basis (`model`/`body`/`unmodelled`). Closed **with its limits named**: one-hop callers (no points-to or interprocedural fixpoint), declared types only (no inference), and `readers` falls back to body text when the model holds no read set. Acceptance bar: `tests/test_semantic_index.py` (9 tests) |
+
 ### Still open, and why
 
 | Gap | Why it remains | Next action |
 |---|---|---|
-| **semantic facade** (Phase 1A) | the capability is spread across `ingest`/`ast_synth`/`dataflow`/`model-gaps`/`import_resolve`; no single typed query API exists. Building one is a composition job, not a research engine, and it is the largest remaining item from the prompt | a `semantic` command over the existing passes: `callers`, `callees`, `def-use`, `storage-writes`, `guards`, each returning `file:line` evidence |
 | **agent-to-agent debate** (Phase 4) | the exchange is structured (`UnitResult`, orchestrator clusters, contradiction records, independent review) but there is no message bus or debate protocol, and inventing one without a consumer would be decoration | a `crew` unit type that consumes another unit's hypothesis and must return CONFIRM/REJECT with evidence; the adversarial reviewer already answers that question for one finding |
 | **benchmark breadth** (Phase 6) | the per-engine corpus is 4 in-repo cases. Cross-contract, bytecode-only, symbolic and economic cases exist as *fixtures elsewhere* (`harnesses/`, `tests/fixtures/`) but are not in one labelled engine corpus | add those fixtures to `benchmarks/engines/manifest.json` with declared classes and expectations, and record per-engine recall over them |
 | **`hunt` control inference** | `hunt` still needs `--control-contract` for a renamed twin (round-1 gap H, unchanged) | give `hunt` the same interface-overlap inference as `pipeline --source` |

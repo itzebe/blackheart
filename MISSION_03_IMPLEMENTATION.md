@@ -327,3 +327,49 @@ population estimate.
 `ExecutionTarget` can declare the component a wildcard record requires — without
 it, `engines bench` on a fixture tree was BLOCKED for a reason that had nothing to
 do with the corpus.
+
+### 7. The semantic query layer — `blackheart/ingest/semantic.py` (new, 262 lines)
+
+Phase 1A asked for compiler-backed semantic queries, interprocedural
+dependencies, type-aware answers and storage/state reasoning. The capability was
+already present across four passes — `ingest/solidity` (surfaces, state and its
+types), `ingest/ast_surface` (the solc AST front), `ingest/synthesize` (the
+operation model: guards, ordered writes, calls, locals) and `ingest/model_gap`
+(what could not be read) — but a caller had to know all four to ask one question.
+`blackheart code-query` is the query layer over them. **It adds no parse and no
+model**: every answer is a fact the synthesiser derived, or explicitly labelled as
+read from the body text.
+
+```
+$ blackheart code-query tests/fixtures/reserve --query writers --name balanceOf
+semantic index tests/fixtures/reserve: 1 file(s), 4 contract(s), 10/10 operations modelled
+  ReserveToken.mint                            Reserve.sol:12           [model]
+  ReserveToken.transfer                        Reserve.sol:22           [model]
+  ReserveToken.transferFrom                    Reserve.sol:29           [model]
+
+$ blackheart code-query harnesses/dvdf/src
+semantic index harnesses/dvdf/src: 3 file(s), 4 contract(s), 16/19 operations modelled
+  [m] DamnValuableToken.mint   DamnValuableToken.sol:19
+  [ ] UnstoppableMonitor.constructor   UnstoppableMonitor.sol:26
+```
+
+Queries: `writers`, `readers`, `callers`, `callees`, `guards`, `types`,
+`unmodelled`; omit `--query` to dump the index with its denominator. Four rules
+are load-bearing:
+
+* **every answer carries `file:line` and its `basis`** — `model` (the operation
+  model derived it), `body` (only the source text did) or `unmodelled` (neither
+  could);
+* **an empty answer is never clean**: "the state is declared and nothing the model
+  writes it" is a different answer from "the name is absent from every modelled
+  surface", and each is printed with its reason;
+* **a type is the declared one** — `mapping(address => uint256)` is not rewritten
+  into the element type, which is how a mapping was once modelled as a scalar;
+* **the denominator travels** — the index prints `modelled/operations`, so a query
+  over a tree the model barely read says so on the first line.
+
+Honest limits, unchanged and named: there is no points-to or interprocedural
+fixpoint (callers are one hop, from the model's recorded calls), no type inference
+beyond the declared types, and `readers` falls back to the body text when the
+model holds no read set — each answer says which basis it used rather than
+implying the model knew.

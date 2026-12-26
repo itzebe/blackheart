@@ -118,3 +118,4 @@ reported MISSING and contributes nothing, never a pass.
 | per-engine recall/precision on labelled cases + controls | `engines/bench.py`, `engines bench`, `benchmarks/engines/` | `tests/test_engine_bench.py` (6 tests) + the live run in `MISSION_03_BENCHMARK_RESULTS.md` |
 | per-engine cost | `EngineRunSummary.seconds` | the live bench's `seconds` column |
 | a gate target that can declare its component | `run(..., repository=, commit=)` | `R3-3` |
+| semantic queries (writers/readers/callers/callees/guards/types) with a basis per answer | `ingest/semantic.py`, `blackheart code-query` | `tests/test_semantic_index.py` (9 tests) |
