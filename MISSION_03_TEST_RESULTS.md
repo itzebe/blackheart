@@ -186,3 +186,107 @@ python3 -m blackheart engines bootstrap --engine slither
 python3 -m blackheart tools install semgrep        # -> semgrep 1.189.0 (venv)
 python3 -c "from blackheart.toolchain.solc_install import ensure_solc; print(ensure_solc('0.8.26'))"
 ```
+
+---
+
+## 7. Round 2 (2026-12-26): CodeQL, the option fixes, and every engine executed
+
+### Run 6a — the adapter and the CLI surface
+
+```
+python3 -m pytest tests/test_codeql_adapter.py -o addopts="" -q     -> 13 passed
+python3 -m pytest tests/test_codeql_live.py -m live -o addopts="" -q -> 1 passed in 20.59s
+python3 -m pytest tests/test_engines_cli.py tests/test_engines.py \
+                 tests/test_codeql_adapter.py -o addopts="" -q       -> 96 passed in 22.77s
+python3 -m pytest tests/test_toolchain.py tests/test_engines.py \
+                 tests/test_engine_toolchain.py tests/test_auto_ensure.py \
+                 -o addopts="" -q                                    -> 139 passed, 1 failed (F28)
+python3 -m pytest tests/test_auto_ensure.py -o addopts="" -q         -> 26 passed (after F28)
+python3 -m pytest tests/test_install_lock.py tests/test_solc_install.py \
+                 tests/test_codeql_adapter.py tests/test_semgrep_adapter.py -q
+                                                                     -> 32 passed in 9.64s
+```
+
+### Run 6b — every installed engine actually executed
+
+```
+BLACKHEART_LIVE_ENGINES=1 pytest tests/test_engines_live.py -m live -q
+  -> 10 passed, 1 skipped in 22.63s     (health is honest; one skip is the
+                                         "slither is installed so the
+                                         missing-binary path cannot be probed" case)
+BLACKHEART_LIVE_ENGINES=1 pytest tests/test_engines_live.py -m "slow and live" -q
+  -> 5 passed, 6 deselected in 21.30s
+     slither 2.07s  wake 1.99s  halmos 1.38s  medusa 3.48s  echidna 12.28s
+```
+
+Each of the five asserts that engine's own output: Slither's normalized
+findings, Wake's detections with provenance, Halmos's symbolic counterexample,
+Echidna's replayable falsifying sequence, Medusa's deduplicated counterexample.
+`engines verify` agrees: slither 0.11.3, wake 4.22.2, halmos 0.3.3, echidna
+2.4.0, medusa 1.5.1, semgrep 1.189.0, codeql 2.27.7, shannon 3.7.0 -- all
+`INSTALLED`. `engines list --json` now reports **10 adapters** (strix and pentagi
+`MISSING`, shannon `INSTALLED · no model-provider key`).
+
+### Run 6c — the deployment recompilation path, on a real chain of processes
+
+```
+anvil (local) -> forge create -> bind_deployment(...)
+  bound=True  source_bound=True  equivalence.status=METADATA_ONLY
+  recompiled 604 bytes / deployed 604 bytes  selectors equal (cbe8623f)
+  source_origin=local-source   total 1.1 s
+pytest "tests/test_mathref_binding.py::test_a_witness_is_bound_to_a_real_local_deployment"
+  -> 1 passed in 0.95s
+```
+
+`METADATA_ONLY` is reported as a **binding**, not an equivalence proof: the code
+matches and only the metadata tail differs, which is what the repository's own
+rule says (a binding is not a proof).
+
+### Run 6d — CodeQL at scale
+
+`blackheart/` (700+ files, Python): `COMPLETED`, 449.1 s, **220 findings**
+(19 high / 53 medium / 148 low), all with `reproduction_status="not_attempted"`.
+Full breakdown in `MISSION_03_BENCHMARK_RESULTS.md` §Round 2.
+
+### Run 6e — tool inventory
+
+```
+blackheart tools verify   -> {"functional": 39, "missing": 1}   (round 1: 33 / 6)
+blackheart doctor         -> engine healthy;        setup incomplete: fork source
+                             fetched, intel you.com configured (YDC_API_KEY absent)
+                             toolchain functional>0: 33/39
+```
+
+`cargo-fuzz` is the only missing tool and its recipe fails with the compiler's
+own statement that no pinned release supports rustc 1.85.1. The two `doctor`
+notes are setup items, not engine failures: no fork RPC source is cached yet and
+the optional You.com key is not set (the keyless fallback still works).
+
+### Run 6f — full regression suite (default selection)
+
+```
+python3 -m pytest tests/ -q -rs     # slow/live/network deselected by the repo's config
+  -> 7,718 selected (7,804 collected, 86 deselected)
+  -> exactly 2 failed, 103 skipped, 7,612 passed, 2:39:41 (hit 100% of the run)
+```
+
+The run reached 100% and produced exactly two failures, both **test** defects
+that this host exposes and no production defect:
+
+| Test | Failure | Root cause | Fix |
+|---|---|---|---|
+| `test_engine_integration_verification.py::test_every_engine_is_registered` | the expected engine set did not contain `codeql` | a second list of engine names this mission's CodeQL registration had not updated | the set now names `codeql` (the same drift `tests/test_engines_cli.py` already caught) |
+| `test_immutables.py::test_equivalence_needs_the_constructor_arguments_and_says_so` | `MISMATCH at byte 13 (recompiled 457, deployed 457)` | the test compiled the "deployed" artifact with `solc` **from PATH** (0.8.26) and let `check_equivalence` recompile with the **resolved** binary (0.8.28 here) -- two evidence chains, the defect this repository's own doctrine forbids | the artifact is now compiled with `resolve_compiler_for_tree(...)`'s binary, the same one the check uses |
+
+Both files re-run green after the fix (`38 passed in 1.68s`). The log's final
+summary line was not captured (the run's output tail was cut at the SKIPPED
+list), so the passed figure above is derived from the collection count, the
+recorded skip count and the two recorded failures rather than quoted from a
+summary line -- and it is stated that way on purpose.
+
+**What the run did not cover, stated plainly.** It collected before
+`test_the_target_root_is_where_vendored_trees_are_skipped` was added and before
+the `codeql.py` skip-directory refinement, so those two changes are covered by
+their own suites (`14 passed` for `tests/test_codeql_adapter.py`, and the file
+re-run after the refinement), not by run 6f. A full re-run after every one of
+those edits was not performed; that is the honest boundary of this evidence.
