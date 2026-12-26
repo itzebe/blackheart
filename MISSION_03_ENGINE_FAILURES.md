@@ -169,3 +169,30 @@ part of it.
 | Semgrep cannot prove exploitability | a rule match executes nothing | adapter docstring; findings carry no exploit fields |
 | Slither fails on a flat legacy tree it cannot compile as one unit | a real compiler diagnostic, not a silent clean | `docs/ENGINES.md` |
 | No corroboration occurred on the two-engine fixture | the engines found distinct defects; that is the honest result | `MISSION_03_BENCHMARK_RESULTS.md` §B4 |
+
+---
+
+## Round 2 (2026-12-26)
+
+Round-2 failures carry their own ids (`R2-n`). Round 1's `F-n` ids stay as they
+were; the two sequences are separate so a reference is never ambiguous.
+
+| # | Failure | Where it surfaced | Fix | Evidence |
+|---|---|---|---|---|
+| R2-1 | `test_a_missing_cli_...` did not raise: the adapter found a real `codeql` through its own bin dirs | `tests/test_codeql_adapter.py` | patch the resolver in the test (`monkeypatch.setattr(CodeQLAdapter, "paths", ...)`), as every other absence test does | test passes |
+| R2-2 | licence-gate test asserted *zero* process calls; the `version` health probe is a legitimate call | same | exclude `version` probes from the "no execution" assertion | test passes |
+| R2-3 | pack-retry assertion sliced `cmd[:2]`, but a recorded command starts with the binary | same | compare `cmd[1:3]` (the verb) | test passes |
+| R2-4 | `NormalizedFinding.payload()` does not exist | same | use `to_dict()` | test passes |
+| R2-5 | orchestrator test passed `compatibility=`/`repository=` to `run()`, which takes neither | same | rely on the suite's inherited self-test authority (a nested run narrows, never widens) | test passes |
+| R2-6 | `engines list --json` expected 9 engines | `tests/test_engines_cli.py` | add `codeql` | test passes |
+| R2-7 | `test_every_engine_is_registered` expected 9 | `tests/test_engines.py` | add `codeql` | test passes |
+| R2-8 | "registered tools no installer installs: codeql" | `tests/test_toolchain.py` | `install.sh` now prints the licence-gated step; the test also refuses an exemption that is not printed | test passes |
+| R2-9 | "every registry tool is auto-installable" failed for codeql | `tests/test_auto_ensure.py` | exemption declared in code (`LICENCE_GATED_INSTALL`) and required to name a licence | test passes |
+| R2-10 | `--options '{"license": ...}'` -> `FileNotFoundError` naming the JSON | real CLI run | `_engine_options` accepts inline JSON, clear errors | `tests/test_engines_cli.py` (3 new tests) |
+| R2-11 | flat per-engine options -> `AttributeError: 'str' object has no attribute 'setdefault'` | real CLI run | `run_session` validates the shape and names it | same |
+| R2-12 | health printed `(venv)` for `~/.blackheart/bin` | `engines verify --engine codeql` | provenance label `blackheart-bin` | re-run shows the new label |
+| R2-13 | `test_every_engine_is_registered` failed: its expected engine set had no `codeql` | the full regression suite | the set names `codeql` | 38 passed after the fix |
+| R2-14 | `MISMATCH at byte 13 (recompiled 457, deployed 457)` in the immutables equivalence test | the full regression suite | the test compiled the "deployed" artifact with PATH `solc` (0.8.26) while the check recompiled with the resolved binary (0.8.28): two evidence chains. It uses `resolve_compiler_for_tree(...)`'s binary for both now | 38 passed after the fix |
+
+None of these is a capability claim; each is a check that was lying or a run
+that crashed, and each now has a test or a measured command behind it.

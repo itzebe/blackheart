@@ -108,3 +108,62 @@ These are BLACKHEART's own engines and are **not** duplicated by this mission:
 | Register CodeQL as **manual** | Licence + compiler-database fidelity cannot be verified here; a guessed argv is a fake integration |
 | Add routing/parallel/health to the existing orchestrator | Phase 3 asks to strengthen it; no second orchestrator |
 | Add 4 specialist agents | Phase 4 roles that had no explicit agent; each maps to an existing engine |
+
+---
+
+## 7. Round 2 (2026-12-26): CodeQL closed, and what the round changed in the inventory
+
+The earlier decision record registered CodeQL as **manual** because no adapter
+existed. That decision is now superseded by an adapter that performs the whole
+execution; the licence boundary is enforced in code instead of avoided.
+
+### 7.1 CodeQL — connected
+
+| Fact | Value (measured on this host, 2026-12-26) |
+|---|---|
+| CLI | CodeQL command-line toolchain **2.27.7** (official bundle, `github/codeql-cli-binaries`) |
+| Location | `/home/openhands/.blackheart/bin/codeql` (wrapper to `~/.blackheart/releases/codeql/2.27.7`) |
+| Query pack | `codeql/python-queries` **1.9.2**, cached under `~/.codeql/packages` |
+| Adapter | `blackheart/engines/codeql.py` (`CodeQLAdapter`), registered in `blackheart/engines/__init__.py` |
+| Phases | `codeql database create` -> `codeql database analyze` -> SARIF normalisation |
+| Licence gate | refuses (`UNSUPPORTED`) without a declared open-source licence, before extraction |
+| Install | never automatic (`LICENCE_GATED_INSTALL`); `install.sh` prints the step |
+| `tools verify` | **functional** — operational probe is `codeql resolve languages`, not only `codeql version` |
+| Live run | 172 queries evaluated; `py/file-not-closed` normalised (`high`, `app.py:6`, `CWE-772`); 20.6 s end to end |
+| CLI end to end | `blackheart engines run --engines codeql` -> `COMPLETED findings=2 ... confirmed=0` |
+
+Inventory after the round: `tools verify` reports **39 functional / 1 missing**
+(round 1 ended at 33 / 6). The Rust provisioning run closed four of the six:
+`rustc` 1.85.1 and `cargo` 1.85.1 (functional), `clippy` (functional through
+`cargo clippy`), `cargo-audit` 0.22 and `cargo-deny` 0.18 (installed into
+`~/.blackheart/bin`, both functional). The remaining gap is `cargo-fuzz`, and it
+fails honestly: `cargo install` exits with the compiler's own words —
+`cargo-platform@0.3.3 requires rustc 1.91`, `cargo_metadata@0.23.1 requires rustc
+1.86.0` — against the host's rustc 1.85.1; libFuzzer harnesses also want nightly.
+The install report keeps two separate claims straight: `clippy` is marked
+"installer exited 0 but the resolver still does not find it" (there is no bare
+`clippy` binary) while `tools verify` shows it functional through `cargo clippy`.
+CodeQL moved from "installed elsewhere, unregistered" to a discoverable,
+routable, healthy engine.
+
+### 7.2 Items this round changed elsewhere
+
+| Item | Change | Why |
+|---|---|---|
+| `ExecutionMetadata.commands` | additive field listing every command a run performed | CodeQL is the first two-process engine; provenance must not collapse to one argv |
+| `engines/sarif_rules.py` | one rule-id -> category map + CWE reader | Semgrep and CodeQL must not classify the same rule differently |
+| `--options` | accepts inline JSON as well as a file; clear errors | an operator's one-knob invocation died with `FileNotFoundError` naming the JSON |
+| `engines/session.run_session` | refuses a flat options mapping by name | the flat shape crashed with `AttributeError: 'str' object has no attribute 'setdefault'` |
+| `resolve_tool` provenance for `~/.blackheart/bin` | `"venv"` -> `"blackheart-bin"` | health reported a shared bin dir as a virtualenv |
+
+### 7.3 Still disconnected (unchanged, honest)
+
+- **Agentic engines** (Strix/Shannon/PentAGI): registered and health-checked;
+  a live run needs a provider key or a running service, so the suite never
+  executes them. Their adapters are real (argv, parsing, normalisation tested);
+  their *execution* is unproven here.
+- **Wake/Halmos/Echidna/Medusa**: installed on this host (wake 4.22.2, halmos
+  0.3.3, echidna 2.4.0, medusa 1.5.1) and **executed** this round:
+  `BLACKHEART_LIVE_ENGINES=1 pytest tests/test_engines_live.py -m "slow and live"`
+  -> 5 passed (slither 2.07 s, wake 1.99 s, halmos 1.38 s, medusa 3.48 s,
+  echidna 12.28 s), each asserting its engine's own output on a real target.

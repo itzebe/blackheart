@@ -153,3 +153,82 @@ Protobuf scan packs + intake exclusions + operator safe-harbor override, `#525`
 upstream defect the rebased suite found (`guard-trace` absent from
 `COMMAND_GROUPS`, F17), fixed in a one-line commit. Every measurement in
 `MISSION_03_TEST_RESULTS.md` names the tree it was taken on.
+
+---
+
+## Round 2 (2026-12-26)
+
+### 1. CodeQL becomes a first-class engine
+
+Files: `blackheart/engines/codeql.py` (new, ~430 lines),
+`blackheart/engines/contract.py` (`ExecutionMetadata.commands`),
+`blackheart/engines/__init__.py` (registry), `blackheart/engines/external.py`
+(catalogue), `blackheart/toolchain/provision.py` (`manual` spec),
+`blackheart/tools/__init__.py` (`ToolSpec` + `LICENCE_GATED_INSTALL`),
+`install.sh` (manual step), `docs/ENGINES.md`.
+
+The adapter's contract:
+
+```
+execute_scan(target, **options):
+    health MISSING/CONFIGURATION_ERROR   -> raise EngineUnavailable(remedy)
+    licence not declared "open-source"   -> UNSUPPORTED   (nothing executed)
+    no CodeQL language in the tree       -> UNSUPPORTED   (nothing executed)
+    database create fails                -> FAILED         (analysis not attempted)
+    pack missing                         -> `codeql pack download`, retry once
+    analyze cancelled / timed out        -> CANCELLED / FAILED
+    no parseable SARIF                   -> FAILED
+    compiled language, --build-mode=none -> PARTIAL        (declared approximation)
+    otherwise                            -> COMPLETED
+```
+
+Every run records `version`, `argv`, `commands` (both command lines), `cwd`,
+exit code, output SHA-256 and a note naming the language and any retry.
+`normalize_findings` maps only what SARIF says: rule id, level, message,
+`file:line`, CWE tag, rule precision. It never invents an attack vector, steps
+or a reproduction, so the orchestrator keeps every cluster at
+`NEEDS_MORE_EVIDENCE`.
+
+### 2. The licence is a gate, not a footnote
+
+- Adapter: `check_licence()` runs before extraction; `license="open-source"`
+  (or `codeql_license`) is the declaration, recorded in the run note.
+- Provision: `codeql` is `manual` in `PROVISION_SPECS`, so no unattended path
+  installs it.
+- Installer: `install.sh` prints the bundle URL and the licence condition;
+  `tests/test_toolchain.py` fails if that step disappears.
+- Unattended install: `tests/test_auto_ensure.py` allows the exemption only
+  because `LICENCE_GATED_INSTALL["codeql"]` names a licence.
+
+### 3. Two CLI defects found by running it for real
+
+- `--options` was a path only; inline JSON produced
+  `FileNotFoundError: '{"license": "open-source"}'`. It now accepts both and
+  reports a missing file or invalid JSON as a message, not a traceback
+  (`blackheart.cli._engine_options`).
+- `engine_options` is **per engine**; a flat mapping crashed with
+  `AttributeError: 'str' object has no attribute 'setdefault'`.
+  `run_session` now refuses it by name and shows the expected shape.
+
+### 4. Provenance label repair
+
+`resolve_tool` labelled `~/.blackheart/bin` as `"venv"`; health therefore
+printed `codeql 2.27.7 at .../bin/codeql (venv)`. It now reports
+`(blackheart-bin)` — a shared directory is not a virtualenv.
+
+### 5. Verification of this round
+
+| Check | Command | Result |
+|---|---|---|
+| adapter unit contract | `pytest tests/test_codeql_adapter.py` | 13 passed |
+| adapter on the real CLI | `pytest tests/test_codeql_live.py -m live` | 1 passed (20.6 s) |
+| CLI end to end | `blackheart engines run --engines codeql ...` | `COMPLETED findings=2 confirmed=0` |
+| operational health | `blackheart tools verify` | `codeql functional 2.27` |
+| deployment recompilation | `pytest "tests/test_mathref_binding.py::test_a_witness_is_bound_to_a_real_local_deployment"` | 1 passed (0.95 s) |
+
+Deployment bind measured directly (local `anvil`, `forge create`, then
+`bind_deployment`): `bound=True`, `source_bound=True`,
+`equivalence.status=METADATA_ONLY` (a binding, **not** an equivalence proof),
+recompiled 604 bytes / deployed 604 bytes, selectors equal (`cbe8623f`),
+`source_origin=local-source`, total 1.1 s. This closes the "recompilation path
+not exercised" gap from round 1.

@@ -200,8 +200,8 @@ python3 -m pytest tests/test_engines_cli.py tests/test_engines.py \
                  tests/test_codeql_adapter.py -o addopts="" -q       -> 96 passed in 22.77s
 python3 -m pytest tests/test_toolchain.py tests/test_engines.py \
                  tests/test_engine_toolchain.py tests/test_auto_ensure.py \
-                 -o addopts="" -q                                    -> 139 passed, 1 failed (F28)
-python3 -m pytest tests/test_auto_ensure.py -o addopts="" -q         -> 26 passed (after F28)
+                 -o addopts="" -q                                    -> 139 passed, 1 failed (R2-9)
+python3 -m pytest tests/test_auto_ensure.py -o addopts="" -q         -> 26 passed (after R2-9)
 python3 -m pytest tests/test_install_lock.py tests/test_solc_install.py \
                  tests/test_codeql_adapter.py tests/test_semgrep_adapter.py -q
                                                                      -> 32 passed in 9.64s
@@ -266,8 +266,9 @@ the optional You.com key is not set (the keyless fallback still works).
 
 ```
 python3 -m pytest tests/ -q -rs     # slow/live/network deselected by the repo's config
-  -> 7,718 selected (7,804 collected, 86 deselected)
-  -> exactly 2 failed, 103 skipped, 7,612 passed, 2:39:41 (hit 100% of the run)
+  -> 7,717 selected at collection time (7,804 collected, 86 deselected; the
+     count is 7,718 now because one adapter test was added during the run)
+  -> exactly 2 failed, 103 skipped, so 7,612 passed; the run reached 100%
 ```
 
 The run reached 100% and produced exactly two failures, both **test** defects

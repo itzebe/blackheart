@@ -145,3 +145,62 @@ What this does **not** say: nothing here was scored against a held-out set, and
 no number in this document is presented as unseen validation. The repository's
 recall instrument remains `blackheart benchmark` over
 `benchmarks/historical/manifest.json`.
+
+---
+
+## Round 2 (2026-12-26): CodeQL, measured rather than asserted
+
+Configuration: CodeQL CLI **2.27.7**, `codeql/python-queries` **1.9.2**,
+`--build-mode` not used (Python needs none), default suite
+`codeql-suites/python-security-extended.qls` (172 queries),
+`--format=sarif-latest`, adapter `blackheart/engines/codeql.py`, compatibility
+authority `toolchain.enforce.self_test_record()` bound to
+`repository="blackheart"`.
+
+| Run | Target | Language | State | Seconds | Findings | Severity split |
+|---|---|---|---|---|---|---|
+| A | `/tmp/cql_target` (2-line Flask fixture, one real defect) | python | `COMPLETED` | 20.6 | 2 | 1 high (`py/file-not-closed`, `CWE-772`, `app.py:6`), 1 low (`py/unused-import`) |
+| B | `/tmp/cql_target2` (clean fixture) | python | `COMPLETED` | ~17 | 0 | — |
+| C | `blackheart/` (this package, 700+ files) | python | `COMPLETED` | 449.1 | **220** | 19 high / 53 medium / 148 low |
+| D | CLI `engines run --target /tmp/cql_target --engines codeql --options '{"codeql":{"license":"open-source"}}'` | python | `COMPLETED` | ~25 | 2 | `candidates=2 clusters=2 confirmed=0` |
+| E | same target, no licence declared | python | `UNSUPPORTED` | 0.0 | 0 | nothing extracted, nothing executed |
+
+Run C is the honest scale check, and its top rules are CodeQL's own:
+`py/empty-except` (38), `py/implicit-string-concatenation-in-list` (34),
+`py/ineffectual-statement` (28), `py/unused-global-variable` (24),
+`py/cyclic-import` (19), `py/unused-local-variable` (14),
+`py/repeated-import` (11), `py/uninitialized-local-variable` (7). Every one of
+the 220 came back with `reproduction_status="not_attempted"`: 220 leads, **0**
+confirmations, which is the behaviour the orchestrator is supposed to have.
+
+Category mapping (shared `engines/sarif_rules.py`): 209 `static-analysis`
+(rule names a class the table does not), 7 `uninitialized-state`, 2
+`information-disclosure`, 1 `ssrf`, 1 `injection`. A rule name the table does not
+know is left as `static-analysis` rather than guessed into a class — the same
+rule Semgrep follows.
+
+### Unique contribution (what CodeQL adds that the existing engines do not)
+
+| Signal | Found by CodeQL | Found by Semgrep default pack | Found by BLACKHEART's own model |
+|---|---|---|---|
+| `py/uninitialized-local-variable` (7) | yes (semantic dataflow) | no | no (Python model is a ledger model, not a linter) |
+| `py/cyclic-import` / `py/ineffectual-statement` | yes | no | no |
+| Solidity state-machine invariants | no (not routed at Solidity) | partial (rules) | **yes** (certifier) |
+
+That is the corroboration claim this mission can defend: CodeQL contributes
+**interprocedural Python-level dataflow categories** the rule packs and the
+ledger model do not express. It is not a second opinion on the same finding.
+
+### Reproducibility
+
+```
+codeql version                                  # 2.27.7
+codeql pack list                                 # codeql/python-queries 1.9.2
+pytest tests/test_codeql_live.py -m live         # 1 passed in 20.59s
+pytest tests/test_codeql_adapter.py              # 13 passed
+```
+
+No benchmark case was tuned to make these numbers appear, and none of the
+CodeQL runs is used as a recall figure for the *pipeline*: `blackheart benchmark`
+over `benchmarks/historical/manifest.json` remains the recall instrument, and its
+numbers are unchanged by this round (no pipeline path changed).

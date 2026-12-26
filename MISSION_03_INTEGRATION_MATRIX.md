@@ -86,3 +86,21 @@ reported MISSING and contributes nothing, never a pass.
 | agent doc → `doctor` gate | 16/20 agents | 20/20 agents | F13, `doctor` exit 0 |
 | supplied control file → control-integrity check | unreachable without `--control-contract` | identified by interface overlap | F14, `poc-control FAIL` on the twin |
 | `hunt --control-source` → a renamed twin | refused the file | `--control-contract NAME` | F16, `reproduced=3` on the twin |
+
+## Round 2 additions (2026-12-26)
+
+| Engine | Discoverable | Executable (proven) | Normalized | Gate | Independent |
+|---|---|---|---|---|---|
+| codeql | `engines list`, `tools verify` | **yes** — 172 queries, live test + CLI run | SARIF via shared `sarif_rules` | compatibility record **and** licence declaration | no — output stays `NEEDS_MORE_EVIDENCE` |
+
+| Seam | Before | After | Evidence |
+|---|---|---|---|
+| multi-process engine provenance | one `argv` per run | `ExecutionMetadata.commands` records every command | `tests/test_codeql_adapter.py::test_a_declared_open_source_target_is_extracted_and_analysed` |
+| rule -> attack class | one map inside `semgrep.py` | `engines/sarif_rules.py`, used by Semgrep and CodeQL | `tests/test_codeql_adapter.py::test_results_are_normalized_as_leads_and_never_promoted` |
+| licence boundary | documented in prose | `UNSUPPORTED` before extraction; nothing runs | `::test_the_licence_gate_runs_before_anything_is_extracted` |
+| missing query pack | a failed run | `codeql pack download`, one retry, recorded | `::test_a_missing_query_pack_is_downloaded_and_the_analysis_retried` |
+| compiled target without a build | silent risk of a clean read | `PARTIAL` + note | `::test_a_compiled_language_without_a_build_is_partial_not_completed` |
+| engine absence | generic "run bootstrap" | CodeQL-specific remedy (licence + bundle URL) | `::test_a_missing_cli_is_an_honest_unavailable_with_the_licence_remedy` |
+| routing | target types only | CodeQL selected for python/js/java/go/cpp/csharp/ruby/swift, skipped for Solidity **with a reason** | `::test_the_orchestrator_routes_codeql_only_to_a_language_it_can_read` |
+| `--options` | file path only | inline JSON or file, clear errors | `tests/test_engines_cli.py` (3 tests) |
+| operational probe | `version` only | `codeql resolve languages` for CodeQL | `blackheart tools verify` -> `functional` |

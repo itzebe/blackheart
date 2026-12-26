@@ -108,3 +108,36 @@ path.
 | `pipeline` infers the twin by interface overlap + a guarded-name hint; `hunt` requires `--control-contract` | an unlabelled sibling is reported `AMBIGUOUS` rather than guessed, and the hunt path was left explicit (F16) | give `hunt` the same inference after `derive_model_target` exposes surfaces |
 | `--control-address` (verified-deployment control) still requires a matching invariant prefix | only the source path gained interface-based identification | apply the same rule after `_build_control` |
 | SARIF has no `codeFlows`/`relatedLocations` | the normalised finding is a single location | add when a multi-location engine (CodeQL) is integrated |
+
+---
+
+## Round 2 status (2026-12-26)
+
+### Closed since round 1
+
+- **CodeQL not runnable** (A): closed. Adapter with three phases, licence gate,
+  pack bootstrap, live run (172 queries, `py/file-not-closed`), CLI end to end.
+  The remaining honest limit is that the adapter cannot *verify* a licence claim
+  or build a compiler-accurate database for a project without a build command:
+  a compiled language is extracted with `--build-mode=none` and reported
+  `PARTIAL`.
+- **`deployment bind` recompilation path not exercised** (B): closed. Measured
+  on a local `anvil` deployment: `source_bound=True`,
+  `equivalence.status=METADATA_ONLY`, 604/604 bytes, selectors equal, 1.1 s.
+- **`--options` and option-shape crashes**: closed (R2-10, R2-11).
+- **"Detecting a binary is not it working"**: now measured for all five local
+  Solidity engines plus Semgrep and CodeQL -- each executed against a real
+  target and its own output asserted (see `MISSION_03_TEST_RESULTS.md` run 6).
+
+### Still open
+
+| Gap | Why | Next action |
+|---|---|---|
+| cargo-fuzz missing | `cargo install` refuses on this rustc: `cargo-platform@0.3.3 requires rustc 1.91`, `cargo_metadata@0.23.1 requires rustc 1.86.0` (host is 1.85.1); libFuzzer also wants nightly | install a nightly toolchain with the operator's consent (`BLACKHEART_ALLOW_REMOTE_INSTALLER=1`), then `tools install cargo-fuzz` |
+| strix / pentagi MISSING, shannon installed but unexecuted | all three need a model-provider key; shannon additionally needs Docker | operator step under an authorization with a key |
+| wake / halmos / echidna / medusa | **closed this round**: installed and executed (5 live tests pass, 21 s) | — |
+| attack-class routing (C) | class -> capability table is not derived from measurement | build it from `invariants/coverage.py` + a per-family portfolio measurement, not from opinion |
+| global resource budget across engines (C) | `map_parallel` bounds workers, not tokens/CPU | a shared budget object threaded through `run_parallel` |
+| engine-specific recall benchmarking (E) | `benchmark` measures the pipeline, not each adapter | run each adapter over `benchmarks/historical` and record per-engine recall |
+| semantic facade (B) | capability exists across `ingest`/`dataflow`/`model-gaps`; no single entry point | thin composition, no new engine |
+| CodeQL licence verification | the adapter cannot check a claim | record the declaring operator; never infer permission |
