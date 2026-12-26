@@ -102,3 +102,30 @@ def test_tools_verify_fails_closed_when_a_tool_is_missing(tmp_path, monkeypatch)
         ToolRegistry, "verify_all",
         lambda self: [ToolRecord(name="forge", status="functional")])
     assert main(["tools", "verify", "--out", str(tmp_path / "r.json")]) == 0
+
+
+def test_a_licence_gated_tool_is_named_by_hand_not_a_failed_install(tmp_path, monkeypatch):
+    """CI's "zero missing" step could never pass once CodeQL was registered.
+
+    Installing CodeQL *is* accepting a licence, which no script may do for the
+    operator. It must still be **named** with its download location, so the
+    exemption is explicit rather than a host that reads clean.
+    """
+    from blackheart.models import ToolRecord
+    from blackheart.tools import LICENCE_GATED_INSTALL, ToolRegistry
+
+    assert "codeql" in LICENCE_GATED_INSTALL
+    monkeypatch.setattr(
+        ToolRegistry, "verify_all",
+        lambda self: [ToolRecord(name="codeql", status="by_hand",
+                                 notes=LICENCE_GATED_INSTALL["codeql"]),
+                      ToolRecord(name="forge", status="functional")])
+    assert main(["tools", "verify", "--out", str(tmp_path / "r.json")]) == 0
+
+    # The exemption covers the licence gate and nothing else: a missing tool a
+    # script could have installed still fails the run beside it.
+    monkeypatch.setattr(
+        ToolRegistry, "verify_all",
+        lambda self: [ToolRecord(name="codeql", status="by_hand"),
+                      ToolRecord(name="semgrep", status="missing")])
+    assert main(["tools", "verify", "--out", str(tmp_path / "r.json")]) == 1

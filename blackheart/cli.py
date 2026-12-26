@@ -184,6 +184,14 @@ def cmd_tools_verify(args: argparse.Namespace) -> int:
     print(json.dumps({"registry": str(args.out), "summary": summary}, indent=2))
     for r in records:
         print(f"  {r.name:12} {r.status:18} {r.version:14} {r.notes}")
+    # A licence-gated tool is absent by design, so it is named and still passes;
+    # everything a script *can* install must be installed. Both halves matter: an
+    # exemption that read as clean would hide a hand-install gap, and an exemption
+    # that failed the run made CI impossible to pass on any host.
+    by_hand = [r.name for r in records if r.status == "by_hand"]
+    if by_hand:
+        print(f"\nBY HAND (licence acceptance, never fetched here): "
+              f"{', '.join(by_hand)}")
     # Fail closed: a tool that is missing or unusable is not "clean". The exit
     # code is what CI and install.sh read, so a warning alone let a host with
     # half its scanners absent report success.

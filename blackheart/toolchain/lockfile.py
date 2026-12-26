@@ -83,9 +83,10 @@ def single_flight(path: str | Path,
                         f"(limit {timeout:g}s)")
                     raise InstallLockTimeout(outcome["reason"]) from None
                 time.sleep(_POLL_S)
-        outcome["waited"] = time.monotonic() - started
-        if outcome["waited"] > _POLL_S:
-            outcome["reason"] = (f"waited {outcome['waited']:.1f}s for another "
+        waited = time.monotonic() - started
+        outcome["waited"] = waited
+        if waited > _POLL_S:
+            outcome["reason"] = (f"waited {waited:.1f}s for another "
                                  "process's install")
         yield outcome
     finally:

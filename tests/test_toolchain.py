@@ -579,3 +579,23 @@ def test_the_statespace_evm_resolves_foundry_through_the_engine_resolver(monkeyp
     monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
     assert evm._foundry_bin("anvil") == "/opt/toolchain/anvil"
     assert calls == ["anvil"]
+
+
+def test_a_missing_licence_gated_tool_is_by_hand_and_still_names_its_source(
+        tmp_path) -> None:
+    """Absent-by-design and not-installed are different answers.
+
+    ``verify_one`` reported a missing CodeQL as ``missing``, which made CI's
+    "Tools verify reports zero missing" step impossible to satisfy on any host --
+    the CLI bundle cannot be fetched without a human accepting its licence. It is
+    ``by_hand`` now, and the licence reason travels in the record so the tool is
+    never silently absent either.
+    """
+    from blackheart.models import ToolStatus
+    from blackheart.tools import LICENCE_GATED_INSTALL, ToolRegistry
+
+    reg = ToolRegistry(tmp_path / "registry.json")
+    spec = next(s for s in ToolRegistry.specs() if s.name == "codeql")
+    record = reg.verify_one(spec, env={"PATH": str(tmp_path)})
+    assert record.status == ToolStatus.BY_HAND.value
+    assert "codeql-cli-binaries" in record.notes
