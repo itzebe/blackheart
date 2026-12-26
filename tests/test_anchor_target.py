@@ -924,3 +924,64 @@ def test_without_the_callee_report_the_lead_stands(tmp_path):
     assert target is not None
     cert = certify(target, CertifyConfig(max_depth=2))
     assert any(v["invariant_id"] == "authorization" for v in cert.violations)
+
+
+# The pin lives on the *other* account's attributes: `has_one = treasury` on
+# `config` is what stops the caller choosing `treasury`, which carries only `mut`.
+PINNED_SIBLING = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = treasury)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub treasury: SystemAccount<'info>,
+}
+"""
+
+# A pin that names no field of the struct is a typo, not a grant: nothing is
+# bound and the reader does not crash on it.
+PIN_NAMES_NOTHING = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = missing_field)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub treasury: SystemAccount<'info>,
+}
+"""
+
+# A pin names one sibling, not every mutable account beside it.
+PIN_NAMES_ONE = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = treasury)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub treasury: SystemAccount<'info>,
+    #[account(mut)]
+    pub anywhere: SystemAccount<'info>,
+}
+"""
+
+
+def test_a_config_declared_has_one_binds_its_sibling(tmp_path):
+    target = _target(tmp_path, PINNED_SIBLING)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not cert.violations, "config.treasury == treasury.key() pins the treasury"
+
+
+def test_a_pin_that_names_no_field_binds_nothing(tmp_path):
+    target = _target(tmp_path, PIN_NAMES_NOTHING)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert cert.violations, "a has_one naming no sibling cannot pin the treasury"
+
+
+def test_the_pin_names_one_sibling_only(tmp_path):
+    target = _target(tmp_path, PIN_NAMES_ONE)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    owner = cert.violations[0]["observed"]["owner"]
+    assert owner["anywhere"] == "victim", "an account the pin does not name stays unbound"
+    assert owner["treasury"] == "attacker", "the pinned sibling is the caller's own write"

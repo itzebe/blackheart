@@ -120,6 +120,37 @@ def _is_bound(field: Any) -> bool:
     return any(word in getattr(field, "attrs", "") for word in _BOUND)
 
 
+_HAS_ONE = re.compile(r"\bhas_one\s*=\s*(\w+)")
+
+
+def _has_one_pins(accounts: Any, bound: set[str]) -> set[str]:
+    """Accounts pinned by a ``has_one = X`` declared on a *bound* sibling.
+
+    ``#[account(seeds = ..., has_one = treasury_sol)]`` on ``config`` makes Anchor
+    require ``config.treasury_sol == treasury_sol.key()``, so once ``config`` is
+    bound the caller cannot choose ``treasury_sol`` either -- the pin lives on the
+    other account's attributes, which is why reading a field's own attrs alone
+    reported every SOL payout into a config-pinned treasury as an unbound writable
+    account. A ``has_one`` declared on an *unbound* account pins nothing: the
+    caller would pick both sides and could keep them consistent.
+    """
+    fields = getattr(accounts, "fields", ())
+    names = {field.name for field in fields}
+    pinned: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for field in fields:
+            if field.name not in bound:
+                continue
+            for name in _HAS_ONE.findall(getattr(field, "attrs", "") or ""):
+                if name in names and name != field.name and name not in pinned:
+                    pinned.add(name)
+                    changed = True
+        bound = bound | pinned
+    return pinned
+
+
 def _signer_names(accounts: Any) -> set[str]:
     return {field.name for field in getattr(accounts, "fields", ())
             if _is_bound(field) and (
@@ -677,6 +708,7 @@ def build_solana_target(report: Any,
         guard_bound, pinned = _guard_relations(text, signers)
         bound = ({field.name for field in accounts.fields if _is_bound(field)}
                  | _singleton_pdas(accounts) | guard_bound)
+        bound |= _has_one_pins(accounts, bound)
         parents = _seed_parents(accounts)
         pinned.update(_inline_pda_pins(text, {f.name for f in accounts.fields}))
         for field, owners in pinned.items():
