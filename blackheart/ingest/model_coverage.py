@@ -35,6 +35,7 @@ from typing import Any, Iterable, Mapping, Optional
 
 from .solidity import ContractSurface, FunctionSurface, strip_noise
 from .callgraph import declared_receiver_type, _split_cast, _param_types
+from .model_gap import CONSTRUCT_BLINDS, classify_statement, unknown_identifier
 from .synthesize import (_actor_chosen_slots, is_native_transfer,
                          is_value_only_call)
 
@@ -230,6 +231,46 @@ class ModelCoverage:
         return out
 
     @property
+    def gap_summary(self) -> list[dict]:
+        """The gaps as a ranked work list -- what to model next, not how many.
+
+        A count is not actionable: every statement gap is classified into the
+        construct it uses (and, when the model could not bind a symbol, into the
+        symbol itself), so 38 statements read as four things to model rather
+        than 38 unknowns. A call edge is grouped by its own reason.
+        """
+        groups: dict[tuple[str, str], dict] = {}
+        for gap in self.gaps:
+            kind = str(gap.get("kind", ""))
+            if kind == "statement":
+                text = str(gap.get("statement", ""))
+                construct = classify_statement(text)
+                symbol = unknown_identifier(text)
+                if construct == "unknown-identifier" and symbol:
+                    construct = f"{construct}:{symbol}"
+            else:
+                # A function gap and its statement gap are the same cause; the
+                # kind prefix keeps them distinct without merging the counts.
+                construct = f"{kind}: {gap.get('reason') or kind}"
+            key = (kind, construct)
+            row = groups.setdefault(key, {
+                "kind": kind,
+                "construct": construct,
+                "gaps": 0,
+                "example": "",
+                "blinds": list(CONSTRUCT_BLINDS.get(construct.split(":")[0], ())),
+            })
+            row["gaps"] += 1
+            if not row["example"]:
+                row["example"] = (
+                    f"{gap.get('path', '')}:{gap.get('line', '')}"
+                    if gap.get("path") else
+                    str(gap.get("evidence") or gap.get("callee_op")
+                        or gap.get("name") or "")
+                )
+        return sorted(groups.values(), key=lambda r: (-r["gaps"], r["construct"]))
+
+    @property
     def summary(self) -> dict:
         reachable = [f for f in self.functions if f.reachable]
         return {
@@ -273,8 +314,13 @@ class ModelCoverage:
         where = f"{first.get('path', '')}:{first.get('line', '')}"
         what = (first.get("statement") or first.get("callee_op")
                 or first.get("name") or "unknown")
-        return (f"model coverage incomplete: {len(gaps)} reachable gap(s); "
-                f"first at {where} ({first.get('kind')}: {what})")
+        message = (f"model coverage incomplete: {len(gaps)} reachable gap(s); "
+                   f"first at {where} ({first.get('kind')}: {what})")
+        top = self.gap_summary[:3]
+        if top:
+            message += "; next to model: " + ", ".join(
+                f"{row['gaps']}x {row['construct']}" for row in top)
+        return message
 
     def to_dict(self) -> dict:
         return {
@@ -289,6 +335,7 @@ class ModelCoverage:
             "paths": [p.to_dict() for p in self.paths],
             "creations": [c.to_dict() for c in self.creations],
             "gaps": self.gaps,
+            "gap_summary": self.gap_summary,
             "notes": list(self.notes),
         }
 
