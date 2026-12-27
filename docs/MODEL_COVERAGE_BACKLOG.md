@@ -45,19 +45,23 @@ no invariant because an unprivileged actor cannot reach a write (a fail‑closed
 
 ## Ordered construct plan (each: change, where, acceptance)
 
-1. **Static library calls.** Resolve `Lib.func(args)` when `Lib` is a declared
-   library. Two coordinated parts: (a) an exact builtin evaluator for the
-   canonical OpenZeppelin `Math` pure helpers (`mulDiv`, `mulDivRoundingUp`,
-   `min`, `max`, `sqrt`, `average`) — `mulDiv(a,b,c) = floor(a·b/c)` over the
-   full‑width product, uint256‑wrapped, so it is exact, never a wrapped inline;
-   (b) a `_parse_simple` fork so a **ternary‑with‑library‑call assignment**
-   (`shares = c ? amount : Math.mulDiv(...)`) parses to an evaluable value rather
-   than `_call_assignment`. Acceptance: `deposit`/`withdraw` model on Plyra (gap
-   count drops), a fixture using `Math.mulDiv` models, `tests/test_synthesize.py`
-   and the broad suite stay green. *Part (a) was written and unit‑verified
-   (marker `_math_library_builtin`, exact values) but moved the measured gap
-   count **zero** because the statement is parse‑blocked at (b); it was reverted
-   rather than ship a half that changes nothing. Do (a)+(b) together.*
+1. **Static library calls — CLOSED (measured).** A ternary whose branch is a
+   library call (`shares = c ? amount : Math.mulDiv(...)`) is now modelled by
+   three coordinated changes in `ingest/synthesize.py`: (i) an exact builtin
+   evaluator for the canonical OpenZeppelin `Math` pure helpers (`mulDiv`,
+   `mulDivRoundingUp`, `min`, `max`, `sqrt`, `average`; `mulDiv(a,b,c) =
+   floor(a·b/c)` over the full‑width product, uint256‑wrapped) consulted before
+   the opaque fallback so the value is exact, never a free input; (ii) a
+   `_parse_simple` fork that turns a **scalar local ternary** into a value
+   assignment (the condition is preserved — reading only the call branch would be
+   a silent wrong model); (iii) excluding a computed helper call from the
+   "which the model could not read" set. Measured on the real Plyra vault:
+   `deposit` and `withdraw` now model (**0 gaps**); the compose ledger went
+   **81 → 77** gaps (functions 11 → 9, statements 7 → 5), and `model-gaps` went
+   **7 → 5** unmodelled statements, **66 → 68** functions modelled. Fixture
+   `tests/fixtures/math_ternary` + `tests/test_math_ternary.py` pin the shape,
+   the builtin's exactness and condition‑preservation. The rung stays BOUND (4):
+   the vault is now modelled further, not yet certified.
 2. **In‑tree libraries.** Feed `src/libraries/*.sol` (`WaterfallDistributor`,
    `MeridianMath`) to the model as readable **internal‑callee** surfaces (never
    composed as targets), so `WaterfallDistributor.allocateLoss` links and models.
