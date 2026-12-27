@@ -793,14 +793,23 @@ RANKING: tuple[CapabilityRank, ...] = (
         "--contract VulnerableBank --poc` yields PoC `PASS` and the guarded "
         "control `FAIL` (`test_control_rejects`), a fresh-model re-run and the "
         "distinct `foundry` engine, verdict `REPRODUCED` -- so the human "
-        "*control* input is removable (`--derive-control`).",
-        "the source-level PoC and auto-derived control are verified, but the "
-        "human still supplies a verified reviewer credential (and the target's "
-        "scope/deployment) before a policy-gated `PAYABLE`. The chain is honest "
-        "about that; it is not free of it.",
-        "provide a verified distinct reviewer credential and the target scope "
-        "(the control is no longer a human input); a same-model review must "
-        "stay `SAME_MODEL`, refused at `PAYABLE`.",
+        "*control* input is removable (`--derive-control`). The verified "
+        "independent reviewer is now exercised end to end: `models reviewer` "
+        "resolves groq `openai/gpt-oss-120b` (`INDEPENDENT_MODEL`, "
+        "liveness-verified) and `mission --review` calls `independent_review`, "
+        "stores the verdict as evidence, and refused it -- REJECT on the "
+        "solvency witness ('no attacker gain or loss shift') and REJECT on the "
+        "timelock witness ('no real guarded-control run; `control_integrity` "
+        "passed=True is unfalsifiable'). A REJECT never upgrades the record.",
+        "a `CONFIRM`/`PAYABLE` needs a witness the independent reviewer will "
+        "accept -- attacker gain plus a real guarded-control run -- and a "
+        "deployment binding (or a real local anvil binding); the reviewer is "
+        "verified and live, so the remaining gap is witness strength and "
+        "deployment, not a human reviewer step.",
+        "supply a witness the reviewer will confirm (attacker gain plus a real "
+        "guarded-control run) and a deployment binding; the reviewer is verified "
+        "and live (groq, `INDEPENDENT_MODEL`), so a human reviewer step is no "
+        "longer the gap -- and never upgrade a REJECT.",
         ("tests/test_mission.py", "tests/test_driver.py", "tests/test_autonomy.py",
          "docs/AUTONOMY.md"),
         "a determination reached with no human step beyond authorization",
