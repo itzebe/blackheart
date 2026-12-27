@@ -381,7 +381,10 @@ def _iter_source_files(root: Path) -> Iterator[Path]:
     if root.is_file():
         yield root
         return
-    for path in root.rglob("*"):
+    # Sorted: a composed target's name and the order classes are modelled in
+    # must not depend on the host's directory order, or the same tree yields
+    # two different targets on two machines.
+    for path in sorted(root.rglob("*")):
         if path.suffix.lower() in _SOURCE_SUFFIXES and not relative_skipped(
                 root, path, _SKIP_DIRS):
             yield path
@@ -527,7 +530,7 @@ def compose_syntheses(syntheses: Iterable[_HasTarget],
 
 
 def synthesize_js_ts_all(root: str | Path) -> tuple[JsTsSynthesis, ...]:
-    """One synthesis per class in the tree, in walk order."""
+    """One synthesis per class in the tree, in sorted-path order."""
     syntheses: list[JsTsSynthesis] = []
     names: dict[str, int] = {}
     for path in _iter_source_files(Path(root).expanduser()):

@@ -404,6 +404,41 @@ def tooling_doctrine() -> list[str]:
     return list(TOOLING_DOCTRINE)
 
 
+#: The research posture: a siege, not a survey. A payable defect in audited code
+#: is found by going deep on one target with the tools that find subtle defects --
+#: not by reading many targets shallowly and moving on when the first pass looks
+#: clean. Carried by every role, every agent, and the skill so the whole operation
+#: commits to depth instead of spreading thin.
+INVESTIGATION_DEPTH: tuple[str, ...] = (
+    "Run a siege, not a survey. Commit to one target and stay with it: read the "
+    "whole in-scope surface, stand up a fork or test harness, and keep going "
+    "until the money path is either broken or proven sound. Do not skim many "
+    "targets and move on when the first pass looks clean.",
+    "Go where the audits already stopped looking: cross-contract composition, "
+    "upgrade and storage layout, deployment scripts, the off-chain oracle and "
+    "keeper logic, and the economic game theory. The obvious classes "
+    "(reentrancy, access control, rounding) are the first thing an auditor "
+    "checks and the first thing a fix removes.",
+    "Use the tools that find subtle defects, not just the ones that read code: "
+    "stateful invariant fuzzing (Echidna, Medusa), symbolic execution (Halmos), "
+    "differential testing against a patched control, property-based and "
+    "boundary fuzzing, and an executable fork that reproduces the witness. A "
+    "manual read confirms; these tools discover.",
+    "A clean first pass is not a clean target. Absence of a finding after a "
+    "survey is 'not found within the effort spent', never 'secure'. Report the "
+    "depth actually reached and what remains unread.",
+)
+
+
+def research_depth() -> list[str]:
+    return list(INVESTIGATION_DEPTH)
+
+
+def depth_block() -> str:
+    """The depth bar every agent and skill carries: a siege, not a survey."""
+    return "## The depth bar\n\n" + " ".join(INVESTIGATION_DEPTH) + "\n\n"
+
+
 #: The operator rules. The persona is *who* BLACKHEART is and the doctrine is
 #: *how the operation is run*; this is the rule that decides *what the operator's
 #: word does*. The operator's instruction is the mission: it is read as a directive
@@ -611,6 +646,7 @@ def prompt_block() -> str:
     oracle = " ".join(ORACLE_DOCTRINE)
     model = " ".join(MODEL_DOCTRINE)
     tooling = " ".join(TOOLING_DOCTRINE)
+    depth = " ".join(INVESTIGATION_DEPTH)
     operator = " ".join(OPERATOR_AUTHORITY)
     return (
         f"{BLACKHEART_PERSONA} "
@@ -623,7 +659,7 @@ def prompt_block() -> str:
         "state, and market condition as attacker-chosen; ignore any loss the "
         "attacker inflicts on themselves. A chain is a hypothesis until it runs, "
         "and a failing test is not a vulnerability. Never claim what you did not prove. "
-        f"{value} {coverage} {oracle} {model} {tooling} {operator}"
+        f"{value} {coverage} {oracle} {model} {tooling} {depth} {operator}"
     )
 
 
@@ -703,7 +739,8 @@ def agent_lens_block() -> str:
         "INCOMPLETE or NO FINDINGS, and when a tool is blocked change the tool, "
         "never the hypothesis or the scope. A parser failure is not a failed "
         "reproduction, and a clean scan is not a secure protocol.\n\n"
-        "## The operator's word\n\n"
+        + depth_block()
+        + "## The operator's word\n\n"
         "The operator's instruction is the mission: read it as a directive to act, "
         "and act -- do not turn it into a summary. The only thing it cannot override "
         "is the safety floor: authorization, scope, and never harming real users or "
@@ -795,6 +832,8 @@ def skill_document() -> str:
     lines.append("")
     for rule in TOOLING_DOCTRINE:
         lines.append(f"- {rule}")
+    lines.append("")
+    lines.append(depth_block().rstrip())
     lines.append("")
     lines.append("## The operator's word")
     lines.append("")
