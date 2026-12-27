@@ -1137,9 +1137,74 @@ _GENERIC: tuple[ScanRule, ...] = (
 )
 
 
+# ---------------------------------------------------------------------------
+# Shell / SQL / Protobuf: a tree's deployment scripts, database queries and
+# message schemas, opened by the same scan (and the same static triage) as its
+# code, so the languages a deployment actually runs are read, not skipped.
+# ---------------------------------------------------------------------------
+
+_SHELL: tuple[ScanRule, ...] = (
+    _r("sh-curl-pipe-shell", "privilege-escalation", "high", ("Shell",),
+       r"(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|da|z)?sh\b",
+       rationale="Piping a downloaded script into a shell runs whatever the "
+                 "server sends today, with no review between fetch and execute.",
+       question="Can the fetched content change after it was reviewed?"),
+    _r("sh-eval", "privilege-escalation", "medium", ("Shell",),
+       r"(?<![\w.])eval\s+[\"$`]",
+       rationale="eval of a value from input or the environment executes "
+                 "attacker-controlled code in the caller's context.",
+       question="Is the eval argument ever influenced by an untrusted source?"),
+    _r("sh-chmod-world", "privilege-escalation", "medium", ("Shell",),
+       r"\bchmod\s+(?:-\w+\s+)*0?777\b",
+       rationale="A world-writable file lets any local user replace its "
+                 "contents and run code as the service that executes it.",
+       question="Could a less-privileged local user rewrite this path?"),
+    _r("sh-hardcoded-secret", "info-disclosure", "medium", ("Shell",),
+       r"(?i)\b(?:api[_-]?key|password|passwd|secret|token)\s*=\s*[\"'][^\"'$]{6,}[\"']",
+       rationale="A literal credential in a script is committed and leaks "
+                 "wherever the script is copied or logged.",
+       question="Is this a live credential (rotate it) or a placeholder?"),
+)
+
+_SQL: tuple[ScanRule, ...] = (
+    _r("sql-grant-all", "privilege-escalation", "high", ("SQL",),
+       r"(?i)\bGRANT\s+ALL\b[^;]*\bTO\b",
+       rationale="GRANT ALL hands a role every privilege on every object, far "
+                 "beyond the least privilege the role needs.",
+       question="Does this role need every privilege on every object?"),
+    _r("sql-drop", "denial-of-service", "medium", ("SQL",),
+       r"(?i)\bDROP\s+(?:TABLE|DATABASE|SCHEMA)\b",
+       rationale="A DROP in a migration or script destroys data with no undo "
+                 "if it runs against the wrong database.",
+       question="Is this DROP guarded by a backup or an existence check?"),
+    _r("sql-unbounded-write", "state-inconsistency", "medium", ("SQL",),
+       r"(?i)\b(?:UPDATE|DELETE)\s+(?:FROM\s+)?\w+[^;]*;",
+       guard=r"(?i)\bWHERE\b|\bLIMIT\b",
+       rationale="An UPDATE/DELETE with no WHERE rewrites or erases every row "
+                 "in the table; the guard suppresses the intended full-table write.",
+       question="Is the missing WHERE a deliberate full-table write?"),
+)
+
+_PROTOBUF: tuple[ScanRule, ...] = (
+    _r("proto-float-amount", "rounding-precision", "medium", ("Protobuf",),
+       r"(?m)^\s*(?:float|double)\s+\w+\s*=\s*\d+\s*;",
+       guard=r"(?i)(lat|lon|latitude|longitude|ratio|weight|score|percent|rate)",
+       rationale="A float/double cannot represent money or balances exactly; a "
+                 "wire amount must be an integer minor unit.",
+       question="Does this field carry a quantity that must be exact?"),
+    _r("proto-any-field", "state-inconsistency", "low", ("Protobuf",),
+       r"\bgoogle\.protobuf\.Any\b",
+       rationale="An Any field is an untyped payload: the consumer cannot tell "
+                 "which message it holds without an explicit allow-list.",
+       question="Is the Any type restricted to a known set before it is acted on?"),
+)
+
 #: The rule packs by canonical language name. ``Generic`` runs on every file.
 RULES: dict[str, tuple[ScanRule, ...]] = {
     "Solidity": _SOLIDITY,
+    "Shell": _SHELL,
+    "SQL": _SQL,
+    "Protobuf": _PROTOBUF,
     "Vyper": _VYPER,
     "Move": _MOVE,
     "Cairo": _CAIRO,

@@ -242,11 +242,18 @@ class CoverageCertificate:
             stopped = ("the search exhausted its bound"
                        if self.exhaustive else
                        "the search stopped without a counterexample")
+            constructs = self.model_coverage.get("gap_summary") or []
+            next_to_model = ""
+            if constructs:
+                next_to_model = " Next to model: " + ", ".join(
+                    f"{row.get('gaps', 0)}x {row.get('construct', '')}"
+                    for row in constructs[:3]) + "."
             return (
                 f"INCOMPLETE MODEL COVERAGE: {stopped}, but "
                 f"{len(gaps)} reachable item(s) are outside the model; first at "
-                f"{where} ({first.get('kind', 'gap')}: {what}). A clean search is "
-                f"not a clean target -- model the gap before trusting a negative."
+                f"{where} ({first.get('kind', 'gap')}: {what}).{next_to_model} "
+                f"A clean search is not a clean target -- model the gap before "
+                f"trusting a negative."
             )
         if self.exhaustive:
             if self.complete_for_all_depths:
@@ -764,6 +771,30 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
     return cert
 
 
+def _invs_of(target: Any, inv_id: str) -> list[Any]:
+    return [spec for spec in target.invariants() if spec.inv_id == inv_id]
+
+
+def _prefix_breaking(target: Any, symbols: list[AlphabetEntry],
+                     inv_id: str) -> list[AlphabetEntry]:
+    """The shortest prefix of ``symbols`` that still breaks ``inv_id``.
+
+    A witness the certificate calls ``minimal_sequence`` has to be prefix-minimal.
+    Breadth-first enumeration makes the *first* hit shortest; a later, longer
+    witness for the same invariant carries steps that take no part in the
+    mechanism, and reporting them makes a reader reason about operations the
+    break does not need.
+    """
+    specs = _invs_of(target, inv_id)
+    if not specs:
+        return list(symbols)
+    for length in range(1, len(symbols) + 1):
+        _state, bad, _unknown = _replay(target, symbols[:length], specs)
+        if inv_id in bad:
+            return symbols[:length]
+    return list(symbols)
+
+
 def _record_violation(cert: CoverageCertificate, cfg: CertifyConfig, target: Any,
                       inv_id: str, symbols: list[AlphabetEntry], state: Any,
                       seen_failures: set[tuple], name: str) -> None:
@@ -771,12 +802,15 @@ def _record_violation(cert: CoverageCertificate, cfg: CertifyConfig, target: Any
     if len([v for v in cert.violations if v["invariant_id"] == inv_id]) \
             >= cfg.max_failures_per_invariant:
         return
+    if symbols:
+        # `minimal_sequence` is a claim, so it is computed rather than assumed:
+        # only the first hit per invariant is guaranteed shortest by enumeration.
+        symbols = _prefix_breaking(target, symbols, inv_id)
+        state, _bad, _unknown = _replay(target, symbols, _invs_of(target, inv_id))
     key = (inv_id, tuple((s.actor, s.op) for s in symbols))
     if key in seen_failures:
         return
     seen_failures.add(key)
-    # Breadth-first: the first time we see this invariant, this is the shortest
-    # sequence that breaks it, so it is already length-optimal.
     steps = _sequence_of(symbols, name)
     entry: dict[str, Any] = {
         "invariant_id": inv_id,

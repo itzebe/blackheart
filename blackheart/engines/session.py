@@ -112,10 +112,20 @@ def run_session(
     if unknown:
         raise EngineSessionError(f"unknown engine(s): {', '.join(unknown)}")
 
-    adapters = [get_adapter(n, ws, config=(engine_options or {}).get(n, {}).get("config"))
+    engine_options = engine_options or {}
+    # Per-engine options: ``{"codeql": {"license": "open-source"}}``. A flat
+    # mapping is an easy mistake and used to fail with an AttributeError deep in
+    # the run; name it here instead.
+    for key, value in engine_options.items():
+        if value is not None and not isinstance(value, dict):
+            raise EngineSessionError(
+                f"engine_options[{key!r}] must be an object, got "
+                f"{type(value).__name__}; the shape is "
+                '{"<engine>": {"<option>": <value>}}')
+    adapters = [get_adapter(n, ws, config=dict(engine_options.get(n) or {}))
                 for n in names]
     cancel = FileCancelEvent(ws / CANCEL_FILENAME)
-    for opts in (engine_options or {}).values():
+    for opts in engine_options.values():
         opts.setdefault("cancel_event", cancel)
 
     orch = EngineOrchestrator(ws, adapters, ledger_fingerprints=ledger_fingerprints)

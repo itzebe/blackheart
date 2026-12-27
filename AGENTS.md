@@ -134,6 +134,25 @@ needs nightly. Installation is not execution: `pip-audit`-style tools that need
 project input are installed and still reported as needing it. Acceptance bar:
 `tests/test_auto_ensure.py`.
 
+**An install is single-flight, per tool, across processes**
+(`toolchain/lockfile.py`, `single_flight`). Mission 03 measured the defect this
+closes: a `pipeline` run overlapping `engines bootstrap`/`tools install` reported
+four tools as unresolvable ("installer exited 0 but <tool> still does not
+resolve"), because the resolver answered "absent" for the whole duration of
+another process's install and the install then *succeeded* — a race recorded as a
+missing tool. `ensure_tool` takes an exclusive `flock` on
+`~/.blackheart/locks/<tool>.lock` (one global `apt.lock` for `apt`/`dpkg`, which
+cannot run concurrently) around the decision **and** the recipe, and **re-resolves
+inside the lock**, so a waiting run finds the binary and says "installed by
+another process while this run waited for the install lock". Three rules are
+load-bearing: a lock that cannot be taken is reported, never silently skipped
+(`InstallLockTimeout` names the holder's duration and the limit, default 1800 s,
+and the install does **not** run believing it is exclusive); a host without
+`fcntl` degrades to a no-op that says so (`supported=False`) instead of failing
+every install; and the lock directory is created by the caller, so a read-only
+home is a reported reason, not a crash. Acceptance bars:
+`tests/test_install_lock.py`, `tests/test_auto_ensure.py`.
+
 **The gate is enforced at the engine boundary, not only at the CLI**
 (`blackheart/toolchain/enforce.py`). `run_sequence` in both executors, the statespace
 explorer, `hunt()`, `Campaign.run_active`, `EngineOrchestrator.run`, every
@@ -493,6 +512,37 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   gate refuses a same-model `CONFIRMED`); `PAYABLE` still requires a verified
   deployment, so a source-only fixture is `CONFIRMED` but `NOT PAYABLE`.
   Acceptance bar: `tests/test_autonomy.py`; see `docs/AUTONOMY.md`.
+- **The agent loop** lives in `blackheart/loop/` and is driven by
+  `blackheart loop`. It is the one *provider-driven* controller: it asks a
+  proposer for **one action at a time**, guards it, runs it, frames the output as
+  untrusted data, and re-plans. It adds no engine and no tool -- the registry is
+  derived from `product.COMMAND_GROUPS`, so every action is a command the repo
+  already ships -- and it **cannot confirm a finding** (`STATUSES` has no
+  `CONFIRMED`; a reproduction still passes the evidence gate and an independent
+  reviewer). Four guards are load-bearing and each is an enforcement point, not a
+  print: an unregistered tool is refused; a tool that reaches an external asset
+  needs a verified `AuthorizationRecord` (`authz.assert_authorized`); a *write* to
+  that asset also needs `--allow-active-writes`; and every tool result is framed
+  with `untrusted.frame_untrusted` so an injected instruction cannot become a
+  call. Every step charges `budget.Budget`, a repeated step stops on
+  `NO_PROGRESS`, no proposer is `NO_PROVIDER` (never an empty success), and every
+  attempt -- allowed or refused -- is appended to a hash-chained audit log with
+  the output's SHA-256 (not the output). `--script FILE` replays a deterministic
+  plan with no model; `--provider auto` uses a configured router and refuses
+  before any work when none is configured. **The connected agent is the model:**
+  `--provider host --actions FILE` reads one JSON action per line from a JSONL
+  mailbox the hosting agent (OpenHands, an editor, a shell) appends to, publishes
+  its belief to `--belief FILE` after every step so the agent can decide the next
+  one, and waits `--host-timeout` seconds between actions -- so no separate API
+  key is required, and an unreadable host action is `BLOCKED`, never a stop.
+  The default executor is read-only
+  introspection only (`version`, `limits`, `taxonomy`, `languages`, `capability`,
+  `doctrine`, `mindset`); any other tool is `UNAVAILABLE`, so a run cannot reach a
+  live target by accident. Acceptance bar: `tests/test_agent_loop.py` (31 tests:
+  refusal leaves the executor's invocation ledger **empty**, an injection is
+  framed and not executed, the audit detects a tampered line, the budget is a hard
+  stop, a fabricated status is refused, and a host mailbox drives the loop live).
+
 - **Self-directed loop** lives in `blackheart/drive/` and is driven by
   `blackheart drive <path>`. It answers "what next" itself: observe → certify →
   interrogate → ideate → plan → act, and reports an operator log with a concrete
@@ -889,7 +939,6 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   Acceptance bars: `tests/test_model_gap.py`, `tests/test_import_resolve.py`; see
   `docs/MODEL_GAPS.md`.
 
-<<<<<<< ours
 - **Reading a tree is not deriving a property from it.** `blackheart funnel --source
   PATH` (`blackheart/funnel.py`) measures, per production contract, the entry
   points the model read and the properties it derived — on the contract alone and
@@ -934,6 +983,50 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   guard is `PROVEN`. Acceptance bar: `tests/test_unique_binding.py`; see
   `docs/UNIQUE_BINDING.md`.
 
+- **A composition gap says what it could not resolve, and a `super.` call is not a gap.**
+  Measured on the live Ethos tree (`EthosVouchV2 --protocol`, 50 contracts): **28
+  gaps -> 8**, `modelled 467/467`, zero unmodelled statements and functions in
+  the target's own surface. Five fixes, each structural rather than cosmetic.
+  (1) A receiver is typed from its **declarations**, not only from state: the
+  call `ethosProfile.incrementProfileCount()` lives inside an inlined helper
+  whose receiver is that helper's own parameter, and the composition resolved
+  the type through the contract's signature (`_parameter_type`); one declared
+  type resolves, two are ambiguity. (2) A `super._pause()` names no composed
+  contract, so the ledger read every OZ-derived `pause()` as an *external* gap
+  -- twelve of them. The synthesiser already builds the base body as a super
+  model, so the edge is `MODELLED` (`kind=super-call`) when
+  `target._super_helpers` carries the name; the collection also reads the
+  **inherited** bodies for their own `super.` names (the `pause` a derived
+  contract never declares), and pulls in the base's own helpers to a fixpoint
+  (`Pause -> _pause`), because a base body calls helpers the derived surface
+  does not carry. (3) A callee that is in the tree but **outside the composed
+  set** -- or dropped by the cap -- is named in the gap with its remedy
+  (`--contract NAME`, `--protocol-max-contracts`), because "receiver cannot be
+  resolved" sent the operator hunting a typing bug that did not exist; the cap
+  itself is configurable (`PipelineConfig.protocol_max_contracts`). (4) The
+  rooted closure includes a root's **callers' own callees**, so a truncated
+  closure cannot silently drop the contract a root's entry point depends on.
+  The remainder is honest: five `ERC1967Utils.upgradeToAndCall` (an OZ library
+  whose body is assembly, on the `onlyProxy`/`onlyOwner` upgrade path) and three
+  calls into `EthosProfile`, whose receiver is declared `IEthosProfile` so the
+  closure never enters its one concrete implementation (remedy: `--contract
+  EthosProfile`).
+  Two defects this found in the *ledger*: a loop variable named `name` clobbered
+  the composition's own name (the target reported the last sibling's name), and
+  a `super` edge had no coverage kind at all. A third was a **false gap**: a
+  `LINKED` edge names the receiver's *declared type*, and the ledger kept the
+  single-contract status even when that type resolved to exactly one composed
+  implementation -- three `permit` calls were counted as gaps whose own reason
+  said the composition models them. Measured, not assumed: with no link at all
+  the composition runs `token.transfer` (`Token.balanceOf` moves, the step
+  `COMPLETED`, nothing unmodelled), so the edge is `MODELLED`
+  (`kind=composed-link`); a type naming two implementations, or an unmodelled
+  body, stays a gap (`_composed_implementation`). Acceptance bars:
+  `tests/test_composition_gaps.py` (the false gap, and the ambiguity that stays
+  one), `tests/test_model_coverage.py` (a declared type that resolves needs no
+  link), `tests/test_protocol_termination.py` (the configurable cap),
+  `tests/test_hunt_source.py` (the composition name), `tests/test_mission.py`
+  (`--out` names a directory, and a file path says so instead of raising EEXIST).
 - **An infinite mint is a cap break, and it is executable** (`cap:<supply>-<cap>`
   in `ingest/synthesize.py`, shared by `ast_synth`). The taxonomy listed "Token
   mint without cap / infinite mint" as a lead only; `synthesize` now derives the
@@ -965,7 +1058,6 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   the guarded twin `NO_VIOLATION` at depth 4, the derived guard `PROVEN`.
   Acceptance bar: `tests/test_role_authorization.py`; see
   `docs/ROLE_AUTHORIZATION.md`.
-=======
 - **A tree's imports are a declaration source, never a target.** Three defects
   were one mistake in different clothes. `ingest/source_model._source_files` used
   a raw `rglob`, so a Foundry project's `dependencies/` and `lib/` were composed
@@ -994,7 +1086,6 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   finished. `blackheart/jsonio.py` renders a byte string as `0x`-hex (and
   anything else as `str`); `hunt` uses it. Acceptance bar:
   `tests/test_json_output.py`.
->>>>>>> theirs
 
 - **A profile that read nothing is not clean, and a truncated profile is not the
   tree's.** `blackheart model-gaps` defaulted to `--limit 20`, and
@@ -1113,6 +1204,84 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   not which declarations are readable. `Bridge` went 13 of 20 operations to 18
   of 20 (the two left are the admin-only UUPS upgrade path). Acceptance bar:
   `tests/test_enum_and_library_calls.py`.
+
+- **A call site lives in a modifier body too, and an overload is chosen by its
+  arguments.** Four defects on the live Ethos tree were one mistake in different
+  clothes. The library normaliser rewrote **function** bodies only, so
+  `modifier updateReward { lastUpdateTime = SafeCast.toUint48(block.timestamp);
+  totalAccruedNotPaid += Math.mulDiv(a, b, WAD, Math.Rounding.Ceil); }` kept
+  `Lib.f(...)` and was read as an unknown identifier — which took `credit`,
+  `debit` and `claim` down with it; the merge that makes a helper callable scanned
+  function bodies only, so a helper named *only* in a modifier body was never
+  merged; an overload is selected by its argument types, so the enum member
+  argument (`Math.Rounding.Ceil`) had to be folded to its ordinal first; and a
+  merged library body spells its own enum bare (`Rounding.Ceil`), which the
+  unscoped enum table did not fold. Measured on `EthosVouchV2 --protocol`
+  (ethos/Base): **158 → 145** reachable items outside the model, unmodelled
+  statements **38 → 28**, and `EthosRewards.claim` models with no opaque input.
+  Acceptance bar: `tests/test_library_in_modifier.py` — the model must *run* the
+  modifier (`lastUpdateTime` advances), and the 4-argument overload must be the
+  one that rounds up.
+
+- **A file-level constant keeps its value, and its file keeps its identity.**
+  Every access guard in the live Ethos tree reads
+  `contractAddressManager.getContractAddressForName(ETHOS_VOUCH_V2)` and compares
+  the answer to `msg.sender`, with the tags declared as `string constant` in
+  `src/utils/Constants.sol`. Two defects made each one an unknown identifier: the
+  lexer captured the *value* from the noise-stripped text, so
+  `string constant TAG = "TAG"` read as `" "` (the quotes survived, the contents
+  did not) — positions come from the stripped text and the value from the source,
+  which the stripper's length-preservation makes safe; and `tree_registry` keys
+  one surface per **name**, while a file that declares only constants is named
+  after its stem — a Foundry tree has six `Constants.sol`, so the target's
+  constants lost to a vendored library's by implementation score. A `kind="file"`
+  surface is keyed by its path now, in the lexer path and in the AST path's merge
+  (`pipeline._merge_file_surfaces`, which deduplicated on the stem too). A
+  `string` constant is evaluated and seeded, never swept: it is the argument of a
+  registry read, not a quantity. Measured on `EthosVouchV2 --protocol`: reachable
+  items outside the model **145 → 50**, unmodelled statements **28 → 4**,
+  unmodelled functions **27 → 4**. Acceptance bar: `tests/test_file_constants.py`.
+
+- **An inherited empty-body initialiser is a hook, and a tie is not a tie.** The
+  last four unmodelled functions on the live Ethos tree were all `initialize()`,
+  refused on `__UUPSUpgradeable_init()` — "statement outside the modelled
+  subset" — for two reasons unrelated to their code. The helper is inherited from
+  a vendored base, so the bare call bound to nothing; an internal function with
+  an **empty** body moves no state, which is exactly the assumption a declared
+  hook already carries, so it is modelled as a no-op and named in the notes
+  (only the names the contract calls are carried; a helper with a body is still
+  refused — a test pins both directions). And OZ ships `UUPSUpgradeable` twice:
+  the two copies **tie** on `implementation_score`, because the upgradeable
+  copy's extra members are its empty initialisers, so the plain copy won on file
+  order and the initialiser did not exist at all. The copy that declares *more*
+  of a name now breaks the tie in `tree_registry` and in `resolve_dependencies`
+  (a declaration reached twice), and `callee_params` takes an inherited name's
+  parameter order from its declaration instead of raising `KeyError` on it.
+  Measured on `EthosVouchV2 --protocol`: reachable items outside the model
+  **50 → 42**, unmodelled statements **4 → 0**, unmodelled functions **4 → 0**,
+  every reachable function of the composition modelled (**467/467**). Session
+  total: **158 → 42** gaps, **38 → 0** statements, **30 → 0** unmodelled
+  functions. What is left is 28 unresolved receivers (`super.<fn>()` into a
+  dependency base, which needs the base composed as a target) and 12 externals
+  a single-contract ledger cannot apply — the next named wall, not a clean
+  result. Acceptance bar: `tests/test_inherited_hook.py`.
+
+- **A model driver must be told its schema, or it proposes nothing.** The
+  oracle-free logic review asked for "a real file, a symbol in it, an invariant,
+  a category id, and a disproof" while `validate_proposals` requires exactly
+  `(file, symbol, claim, invariant, disproof, category)`; a live model answered
+  with a `title`, every proposal was dropped as `missing ['claim']`, and the
+  report read as the model having nothing to say. The prompt now states the exact
+  JSON shape from the same tuple the validator reads, and a test pins the
+  contract. A **refusal** is named as one too (`gemini-3.5-flash` answers this
+  prompt with "Sorry, I cannot …"), instead of "the model reply was not a JSON
+  object". Measured live on `tests/fixtures/solvency`: groq
+  (`openai/gpt-oss-120b`) returns `PROPOSED` with two falsifiable leads and real
+  disproofs — previously `NO_HYPOTHESES`. Reviewer resolution with gemini primary
+  + groq distinct verifies as `INDEPENDENT_MODEL`, so a connected agent drives
+  the analysis and a second one reviews it. Acceptance bar:
+  `tests/test_logic_review.py` (the prompt names every required field; a refusal
+  is not a parse bug).
 
 - **The Compound family is fully modelled, and two silent wrong models are gone.**
   Every lending market in the Compound/Cream lineage computes interest in one
@@ -1728,8 +1897,21 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   analysed as the attacker instead of being a permanent gap. A receiver whose
   type is unknown, or `delegatecall` to a receiver the actor chooses, stays a
   gap. `UNREACHABLE` items do not block. Path coverage is function-level;
-  branch enumeration remains the certifier's bounded job. Acceptance bar:
-  `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
+  branch enumeration remains the certifier's bounded job. **A gap count is not a
+  work list:** `ModelCoverage.gap_summary` classifies every gap into the construct
+  to model next -- a statement through `model_gap.classify_statement` (an unknown
+  identifier grouped by its own name), a call edge by its reason -- ranked by how
+  many gaps the construct accounts for, with one `file:line`/edge example and the
+  objective categories it blinds. The `INCOMPLETE MODEL COVERAGE` verdict (the
+  certifier and both source pipeline paths) names the top three, so 158 items read
+  as "10x unknown-identifier:ETHOS_INTERACTION_CONTROL, 28x unresolved receiver,
+  15x unresolved-internal-call, ..." instead of a number. Measured on the live
+  Ethos `EthosVouchV2` composition: 158 gaps resolve to a short named work list --
+  38 statement gaps in four constructs (a string-constant registry guard, OZ
+  `SafeCast`/`Math` library calls, an empty `__UUPSUpgradeable_init()`, OZ ERC20
+  `_update`) plus the 30 function and ~90 call-edge cascades those cause -- which
+  is the model backlog, not 158 unknowns.
+  Acceptance bar: `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
 - **Every bug class is counted, and a gap is never silent** (`blackheart/taxonomy/`,
   `blackheart taxonomy`). 144 attack classes across nine sections (**110
   modelled, 30 lead, 0 named gaps, 4 out of scope**), each `MODELLED`
@@ -2046,6 +2228,30 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   report "not found" on a host where all of them were installed. Acceptance bar:
   `tests/test_toolchain.py`, and `blackheart tools verify` must report 0 missing.
   A stack with no verified tool is `BLOCKED` at `compat check`, never "clean".
+- **CodeQL is an engine, and its licence is a gate** (`engines/codeql.py`). It is
+  the first adapter whose run is **two processes** (`codeql database create` then
+  `codeql database analyze`), so it records both command lines on
+  `ExecutionMetadata.commands`. Three rules are load-bearing: the CLI licence
+  covers open-source code only, so the adapter returns `UNSUPPORTED` with that
+  reason *before* extracting anything unless the caller declares
+  `license="open-source"`; the bundle is **never auto-installed** (downloading it
+  is the licence acceptance -- `LICENCE_GATED_INSTALL` in `blackheart/tools`
+  names it and `install.sh` prints the step, which `tests/test_toolchain.py`
+  enforces); and a compiled language extracted with `--build-mode=none` is
+  `PARTIAL`, never `COMPLETED`. A missing query pack is fetched with CodeQL's own
+  `codeql pack download` and the analysis retried once, recorded. `tools verify`
+  proves it *operational* with `codeql resolve languages`, not only `version`.
+  A single SARIF rule-id -> attack-class map (`engines/sarif_rules.py`) is shared
+  with Semgrep, so the same rule cannot be two categories. Measured 2026-12-26:
+  CLI 2.27.7, python pack 1.9.2, 172 queries, `py/file-not-closed` normalised
+  (`high`, `CWE-772`), and a real CLI run reporting `COMPLETED findings=2
+  confirmed=0`. Acceptance bars: `tests/test_codeql_adapter.py` (13 tests,
+  including the licence gate, the pack retry, PARTIAL and routing),
+  `tests/test_codeql_live.py` (`-m live`).
+- **Inline JSON is a valid `--options` value** (`blackheart.cli._engine_options`)
+  and a per-engine options mapping is validated by name
+  (`run_session`), because a flat mapping used to crash mid-run with
+  `AttributeError: 'str' object has no attribute 'setdefault'`.
 - **Whole-program taint** lives in `blackheart/dataflow/` and is driven by
   `blackheart dataflow <path>`. It is an SSA-lite def-use pass over the scanner's
   statement subset: parameters, `msg.sender`/`msg.value`, external-call returns
@@ -2472,6 +2678,50 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   counterexample, both surfaced through `run_engine_stage` as `LEADS ONLY`.
   Acceptance bar: `tests/test_solidity_engines.py`.
   See `docs/ARSENAL.md`.
+- **The adapter contract names the schema object, and a green suite is not a
+  green CI.** `EngineAdapter.normalize_findings` is annotated
+  `-> list[NormalizedFinding]` because that is what every adapter returns and what
+  both callers need (the orchestrator re-stamps `target_id`, the stage renders
+  `to_dict`); it said `list[dict]` for a year and only the *next* adapter written
+  against the real shape (Semgrep) surfaced it, as a mypy failure on `main` after
+  the test suite was already green. `stage.py` still accepts a duck-typed adapter
+  that hands back dicts (`list[Any]` seam). Pinned by
+  `tests/test_engines.py::test_the_adapter_contract_speaks_the_schema_every_adapter_returns`;
+  `python -m mypy blackheart` is a release gate, not a formality.
+- **An adapter is handed the engine's options, and a SARIF location is a region.**
+  Two defects the unit layer could not see because they only appear on the CLI
+  path: `engines run --options FILE` passed adapters the bare `config` string
+  (Semgrep raised `AttributeError`, the run read `FAILED`), and
+  `report._sarif_location` put `file:line` inside `artifactLocation.uri`, so no
+  consumer could open the file or highlight the line. Both are pinned by
+  `tests/test_engines_cli.py`. A tool that runs and reports nothing is still not
+  a pass: `installed` and `operational` are different states.
+- **A control twin is named by the operator, identified by its interface, and
+  renamed to the target's own name.** `pipeline --source --control-source`
+  identifies a supplied control file's twin with
+  `assurance.control.find_guarded_twin` (interface overlap plus a guarded-name
+  hint; an unlabelled sibling stays `AMBIGUOUS`, never guessed) and renames it,
+  and `hunt` takes `--control-contract NAME` or the same inference
+  (`ingest.source_model.find_control_contract`, after the deriver refuses the
+  name). Without one of the two a renamed guarded twin (`SafeBank` beside
+  `VulnerableBank`) could not reach the control-integrity check at all, so a real
+  independent-verification step was silently unavailable. The rename is
+  load-bearing, not cosmetic: a composed source model namespaces its sub-targets
+  **and its invariant ids** by contract name, so a Control-namespaced twin
+  answered no target step and declared no target invariant, and the verifier read
+  the absent invariant as *"secure control holds the invariant"* -- a copy of the
+  vulnerable body, merely renamed, came back `VERIFIED ... and controlled`.
+  `derive_model_target(..., rename_to=)` (and `derived.certify_source`, which
+  compares the **same** invariant id) is the one rename; a deployed control
+  (`--control-address`) needs none, because a contract synthesised from one
+  address carries no contract prefix. Acceptance bars:
+  `tests/test_pipeline_source.py::test_a_supplied_control_file_names_its_twin_by_interface`,
+  `tests/test_hunt_source.py::test_hunt_takes_a_renamed_control_contract`,
+  `::test_a_renamed_control_actually_discriminates`,
+  `::test_a_renamed_control_that_also_breaks_the_invariant_is_refused`,
+  `::test_hunt_infers_a_renamed_twin_without_the_flag`,
+  `tests/test_pipeline.py::test_a_renamed_deployed_control_still_discriminates`,
+  `tests/test_derived.py`.
 - **A property harness can be generated from the recovered surface**
   (`blackheart/engines/harnessgen.py`, `engines stage --generate-harness`,
   `pipeline --source --engines ... --generate-harness`). Ten templates,
@@ -3364,12 +3614,8 @@ on withdrawal and a rate ceiling. The pair is `ledger-desync` /
 `evaa-2026-ledger-desync` catalogue entry and by two source rules
 (`sol-silent-aggregate-update`, `sol-uncapped-utilisation-rate`), carried by
 `doctrine.LEDGER_DESYNC_DOCTRINE`/`LEDGER_DESYNC_QUESTIONS` (rendered in the
-<<<<<<< ours
 doctrine, the document and every role prompt) and by `skills/ledger-desync/`;
 doc: `docs/LEDGER_DESYNC.md`.
-=======
-doctrine, the document and every role prompt) and by `skills/ledger-desync/`.
->>>>>>> theirs
 `differential --target NAME` runs one pair, so a catalogue entry's replay hint is
 a runnable command. Acceptance bar: `tests/test_ledger_desync.py`.
 
@@ -4066,6 +4312,54 @@ depth 5 as an unbacked DoS lead. Both fronts model `convertToShares`/`totalAsset
 and agree; the lexer resolves `asset.balanceOf(this)` through the immutable declared
 type in `state_types`.
 
+## Engine orchestration: route by class, budget the run, record the disagreement
+
+Four rules from the round-3 engine work, each with an acceptance bar, so the
+orchestrator cannot drift back into "run everything and hope".
+
+- **A route names its reason, and the reason is derived.** `engines/routing.py`
+  answers "can this engine *exercise* this class", not "can it read this tree":
+  `requirement_for(attack_class)` reads the class ledger
+  (`invariants/coverage.py`) — a modelled category is a sequence of operations, so
+  it needs an execution capability (`symbolic-execution` / `property-fuzzing` /
+  `sequence-fuzzing` / `dynamic-analysis` / `agentic-analysis`); an unmodelled one
+  is reported as a class **no engine can exercise**, with a static engine kept as a
+  `lead`. Every skip spells out the class, what it needs and what the engine
+  declares. A measured **model gap** (`escalation.SHAPE_REMEDIES`) overrides the
+  class filter, and a stored `engines bench` result refines the *order* only —
+  never the admission rule, because a small corpus cannot prove an engine blind.
+  Acceptance bar: `tests/test_engine_routing.py`.
+- **One budget for the whole dispatch.** `EngineBudget(max_seconds,
+  per_engine_seconds, max_workers)` is threaded through `run` and `run_parallel`;
+  an engine the budget cannot afford is `EngineState.SKIPPED` and is **never
+  invoked**, and a caller's smaller `timeout_s` is never widened. Four engines
+  each allowed an hour is a four-hour run, not a budget.
+- **A disagreement is recorded, never voted away.** `FindingCluster.disagreements`
+  keeps `denial` (one engine did not reproduce what another reported →
+  `contradiction`), `severity_conflict` (both report, different impact; the worst
+  is kept and neither confirmed) and `class_conflict` (two engines name different
+  weaknesses at one site, within a cluster or across two clusters sharing a
+  location). Majority never resolves one.
+- **Health is a series, and a measurement that did not happen is not a miss.**
+  `engines/health.py` stores one JSON line per probe and reports `REGRESSED` /
+  `RECOVERED` / `NEW` / `VANISHED` with timestamps (`engines health
+  --record/--history/--regressions`); `engines/bench.py` scores recall only on
+  cases an engine was expected on **and was actually run** (`not_run` otherwise),
+  reports `noise` beside `unique`, and treats a control case where the labelled
+  class appears as a false positive. The corpus in `benchmarks/engines/` is
+  in-repo data: it measures the adapters, and it is not a population estimate.
+  Acceptance bars: `tests/test_engine_bench.py`, `tests/test_engine_routing.py`.
+
+- **A semantic answer carries its basis.** `ingest/semantic.py` (`blackheart
+  code-query`) answers `writers`/`readers`/`callers`/`callees`/`guards`/`types`/
+  `unmodelled` over the model the synthesiser already built — no new parse. Every
+  answer names its `file:line` and whether the *model* derived it, only the *body
+  text* shows it, or the model is *unmodelled* there; and "nothing writes this" is
+  answered differently from "this tree does not declare it". There is no points-to
+  or interprocedural fixpoint, and `readers` falls back to body text — the basis
+  says so rather than implying the model knew. Acceptance bar:
+  `tests/test_semantic_index.py`.
+
 ## Measured capability, and the Google VRP layer (2026-12-27)
 
 Two subsystems were added, and neither is a new search engine.
@@ -4098,3 +4392,4 @@ the universal engine knows the word "Google": this layer only decides whether
 research is authorised and what evidence a report must carry. It complements, and
 does not replace, the local browser harness in `blackheart/chrome/`. Acceptance
 bar: `tests/test_vrp.py`; see `docs/VRP.md`.
+

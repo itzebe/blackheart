@@ -108,6 +108,16 @@ question first. If any answer is "no", the item is a lead, not a finding.
    with the same fix is not a new bug.
 5. **Privilege.** Does the exploit need a role, key, or trusted-peer position?
    If yes, it is not the unprivileged attacker's finding.
+
+   **Guard trace (exposure claims).** A handler, method, or endpoint that
+   *exists* is not reachable until the authorization that wraps it is shown
+   absent. Before claiming "X is exposed / has no access control", trace the
+   middleware / allowlist / auth in the same tree (`blackheart guard-trace
+   <path>`) and cite its `file:line`. A `GUARDED` tree means the lead is
+   **suppressed** — the handler is behind auth, not a finding. This is the exact
+   false positive a handler-only read produces: a `debug_*` handler was read as
+   a public method while the production middleware enforced auth + allowlist +
+   rate limit.
 6. **Impact.** Does the attacker end with value that is someone else's, not the
    contract's documented idle/residual balance? If the only reachable value is
    idle, it is the known residual.

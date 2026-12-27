@@ -62,6 +62,14 @@ PROVISION_SPECS: dict[str, ProvisionSpec] = {
                             "https://github.com/a16z/halmos"),
     "semgrep": ProvisionSpec(("semgrep",), "pip", "pip install semgrep",
                              "https://semgrep.dev/docs/"),
+    # CodeQL is ``manual`` on purpose: the official CLI bundle is a licence
+    # acceptance a human must make (free for open-source code only), so no
+    # recipe here downloads it. ``blackheart engines run --engine codeql``
+    # reports MISSING with this URL until the operator installs it.
+    "codeql": ProvisionSpec(("codeql",), "manual",
+                            "download the CLI bundle from github.com/github/"
+                            "codeql-cli-binaries/releases (accepting its licence)",
+                            "https://github.com/github/codeql-cli-binaries"),
     "vyper": ProvisionSpec(("vyper",), "pip", "pip install vyper",
                            "https://docs.vyperlang.org/"),
     "titanoboa": ProvisionSpec(("boa",), "pip", "pip install titanoboa",

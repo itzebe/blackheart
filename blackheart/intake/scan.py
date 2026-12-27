@@ -161,6 +161,26 @@ def _scan_php(root: str) -> tuple[int, list[str]]:
     return len(report.classes), list(report.errors)
 
 
+def _scan_by_language(root: str, language: str) -> tuple[int, list[str]]:
+    from ..scan.engine import scan_tree
+
+    report = scan_tree(root, languages={language})
+    units = sum(c.files for c in report.coverage if c.language == language)
+    return units, []
+
+
+def _scan_shell(root: str) -> tuple[int, list[str]]:
+    return _scan_by_language(root, "Shell")
+
+
+def _scan_sql(root: str) -> tuple[int, list[str]]:
+    return _scan_by_language(root, "SQL")
+
+
+def _scan_protobuf(root: str) -> tuple[int, list[str]]:
+    return _scan_by_language(root, "Protobuf")
+
+
 _SCANNERS = {
     "solidity": ("scan_source", _scan_solidity),
     "vyper": ("scan_vyper", _scan_vyper),
@@ -174,6 +194,9 @@ _SCANNERS = {
     "java": ("ingest_java", _scan_java),
     "csharp": ("ingest_csharp", _scan_csharp),
     "php": ("ingest_php", _scan_php),
+    "shell": ("scan_tree", _scan_shell),
+    "sql": ("scan_tree", _scan_sql),
+    "protobuf": ("scan_tree", _scan_protobuf),
 }
 
 

@@ -70,7 +70,9 @@ def _normalise(body: str) -> str:
 class AutoControl:
     """The result of looking for a control. ``status`` is the only honest answer."""
 
-    status: str                       # FOUND | NOT_FOUND | AMBIGUOUS | IDENTICAL
+    #: FOUND | NOT_FOUND | AMBIGUOUS | IDENTICAL | NOT_APPLICABLE (a model
+    #: this rule does not read, e.g. a Python tree).
+    status: str
     contract: str = ""
     path: str = ""
     reason: str = ""
@@ -107,6 +109,36 @@ def _interface_score(vulnerable, twin) -> tuple[float, int]:
     covered = len(mine & theirs) / len(mine)
     extra = len(theirs - mine)
     return covered, extra
+
+
+def discover_in_tree(source: str, contract: str) -> "AutoControl":
+    """Find the guarded twin of ``contract`` inside ``source``'s own tree.
+
+    The same selection rule the source pipeline uses (`find_guarded_twin`), read
+    through the one tree-hygiene rule (`control.load_source_tree`: build output,
+    vendored dependencies and harness trees are not part of the target). It never
+    invents a control: an unnamed vulnerable contract is ``NOT_FOUND`` with that
+    reason, and a same-body sibling is refused rather than used as a fabricated
+    fix.
+    """
+    if not contract:
+        return AutoControl("NOT_FOUND",
+                           reason="no vulnerable contract was named, so a guarded "
+                                  "twin cannot be selected (pass --contract)")
+    from ..control import load_source_tree
+    from ..ingest.solidity import scan_source
+
+    try:
+        files = load_source_tree(source)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable tree is a reason
+        return AutoControl("NOT_FOUND", reason=f"the tree could not be read: {exc}")
+
+    surfaces = [surface for path, text in sorted(files.items())
+                for surface in scan_source(text, path)]
+    if not surfaces:
+        return AutoControl("NOT_FOUND",
+                           reason=f"no Solidity contract was recovered from {source}")
+    return find_guarded_twin(surfaces, contract)
 
 
 def find_guarded_twin(

@@ -231,3 +231,158 @@ def test_the_solidity_model_reads_only_the_targets_own_source():
     assert "VulnerableVault" in names
     for vendored in ("Test", "console", "safeconsole", "StdAssertions", "MockERC20"):
         assert vendored not in names, f"{vendored} is not the target's own code"
+
+
+def test_hunt_takes_a_renamed_control_contract(tmp_path, capsys):
+    """`--control-contract` names the twin when it is called something else.
+
+    Without it, `--control-source` demanded the twin carry `--contract`'s name,
+    so a renamed guarded twin (the ordinary case: `Token` beside `SafeToken`)
+    could not be used as the control at all -- the CLI refused the file.
+    """
+    control = tmp_path / "Control.sol"
+    control.write_text(SOLIDITY_GUARDED.replace("contract Token", "contract SafeToken"),
+                       encoding="utf-8")
+    assert main(["hunt", "--source", _sol(tmp_path, "v", SOLIDITY_VULNERABLE),
+                 "--contract", "Token", "--control-source", str(control),
+                 "--control-contract", "SafeToken", "--stages", "search,certify",
+                 "--depth", "2", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["target"] == "Token"
+    assert payload["certified"]
+
+
+def test_a_renamed_control_actually_discriminates(tmp_path, capsys):
+    """A twin under its own name must replay the witness, not trivially "hold".
+
+    The composition namespaces its sub-targets and invariants by contract name, so
+    a `SafeToken`-namespaced control answered no `Token.mint` step and declared no
+    `Token:...` invariant: the verifier found the invariant absent and reported
+    *"secure control holds the invariant"*. That converted a non-discriminating
+    control into a pass -- the one direction a control must never fail in.
+    """
+    control = tmp_path / "Control.sol"
+    control.write_text(SOLIDITY_GUARDED.replace("contract Token", "contract SafeToken"),
+                       encoding="utf-8")
+    assert main(["hunt", "--source", _sol(tmp_path, "v", SOLIDITY_VULNERABLE),
+                 "--contract", "Token", "--control-source", str(control),
+                 "--control-contract", "SafeToken",
+                 "--stages", "search,certify,verify", "--depth", "2",
+                 "--in-scope", "--authorized", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    verifications = payload["verifications"]
+    assert verifications
+    for v in verifications:
+        assert v["checks"]["control_integrity"]["passed"] is True, v
+        assert v["invariant_id"].startswith("Token:"), (
+            "the control must answer the target's own namespace")
+
+
+def test_a_renamed_control_that_also_breaks_the_invariant_is_refused(tmp_path, capsys):
+    """The false pass this closes: a VULNERABLE twin, merely renamed, read as clean.
+
+    Before the twin was renamed to the target's contract name, its steps and
+    invariant id could never match, so `control_integrity` passed and the hunt
+    said `VERIFIED: ... and controlled` for a control whose body is the
+    vulnerable one under another name.
+    """
+    control = tmp_path / "Control.sol"
+    control.write_text(SOLIDITY_VULNERABLE.replace("contract Token", "contract SafeToken"),
+                       encoding="utf-8")
+    assert main(["hunt", "--source", _sol(tmp_path, "v", SOLIDITY_VULNERABLE),
+                 "--contract", "Token", "--control-source", str(control),
+                 "--control-contract", "SafeToken",
+                 "--stages", "search,certify,verify", "--depth", "2",
+                 "--in-scope", "--authorized", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verifications"]
+    for v in payload["verifications"]:
+        assert v["checks"]["control_integrity"]["passed"] is False
+    assert not payload["verdict"].startswith("VERIFIED"), payload["verdict"]
+    assert "CERTIFIED LEAD" in payload["verdict"]
+
+
+def test_hunt_infers_a_renamed_twin_without_the_flag(tmp_path, capsys):
+    """A supplied control file holds only the twin; identify it by interface."""
+    control = tmp_path / "Control.sol"
+    control.write_text(SOLIDITY_GUARDED.replace("contract Token", "contract SafeToken"),
+                       encoding="utf-8")
+    assert main(["hunt", "--source", _sol(tmp_path, "v", SOLIDITY_VULNERABLE),
+                 "--contract", "Token", "--control-source", str(control),
+                 "--stages", "search,certify,verify", "--depth", "2",
+                 "--in-scope", "--authorized", "--json"]) == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["verdict"].startswith("VERIFIED")
+    assert "SafeToken identified" in captured.err
+
+
+def test_an_unlabelled_sibling_is_ambiguous_not_guessed(tmp_path, capsys):
+    """A same-interface sibling with no guarded-name hint is named, never picked."""
+    control = tmp_path / "Control.sol"
+    control.write_text(SOLIDITY_GUARDED.replace("contract Token", "contract OtherToken")
+                       .replace("contract Vault", "contract OtherVault"),
+                       encoding="utf-8")
+    rc = main(["hunt", "--source", _sol(tmp_path, "v", SOLIDITY_VULNERABLE),
+               "--contract", "Token", "--control-source", str(control),
+               "--stages", "search,certify,verify", "--depth", "2", "--json"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "AMBIGUOUS" in err
+    assert "--control-contract" in err
+
+
+JS_SAFE_TOKEN = """
+export class SafeToken {
+  constructor() { this.balances = {}; this.total = 0; }
+  transfer(sender, to, amount) {
+    if (this.balances[sender] < amount) throw new Error("insufficient");
+    this.balances[sender] -= amount;
+    this.balances[to] += amount;
+  }
+}
+"""
+
+JS_VULN_TOKEN = """
+export class VulnToken {
+  constructor() { this.balances = {}; this.total = 0; }
+  transfer(sender, to, amount) {
+    this.balances[to] += amount;
+  }
+}
+"""
+
+
+def test_a_vulnerable_class_is_not_hidden_behind_the_first_one(tmp_path, capsys):
+    """Two classes in one tree: the vulnerable one sorts second.
+
+    The ledger model read one class per tree, so `SafeToken` was the whole model
+    and the tree came back NOT FOUND -- a false clean over code never read. Every
+    class is composed now, and the witness names the class it broke.
+    """
+    root = tmp_path / "multi"
+    root.mkdir()
+    (root / "a_safe.js").write_text(JS_SAFE_TOKEN, encoding="utf-8")
+    (root / "b_vuln.js").write_text(JS_VULN_TOKEN, encoding="utf-8")
+    assert main(["hunt", "--source", str(root), "--stages", "search,certify",
+                 "--depth", "2", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {c["invariant_id"] for c in payload["candidates"]} == {
+        "VulnToken:conservation"}
+    # Every reported witness is prefix-minimal and names the class it broke.
+    for candidate in payload["candidates"]:
+        assert [s["action"] for s in candidate["minimal_sequence"]] == [
+            "VulnToken:transfer"]
+        assert candidate["length"] == 1
+    assert payload["target"] == "js-ts:SafeToken+VulnToken"
+
+
+def test_the_first_class_alone_is_a_bounded_negative(tmp_path, capsys):
+    """The counterfactual: the same tree without the second class finds nothing."""
+    root = tmp_path / "safe_only"
+    root.mkdir()
+    (root / "a_safe.js").write_text(JS_SAFE_TOKEN, encoding="utf-8")
+    assert main(["hunt", "--source", str(root), "--stages", "search,certify",
+                 "--depth", "2", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"].startswith("NOT FOUND")

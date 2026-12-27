@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 from ..ingest.flags import CandidateFlag
+from ..languages import canonical as _canonical
 from ..reachability import annotate_flags
 from .model import (
     ALLOWED,
@@ -55,6 +56,8 @@ EXTENSIONS: dict[str, str] = {
     ".php": "PHP",
     ".rb": "Ruby",
     ".cs": "C#",
+    ".sh": "Shell", ".bash": "Shell", ".zsh": "Shell",
+    ".sql": "SQL", ".proto": "Protobuf",
     # Detected but without a pack yet: the scan reports them as UNSUPPORTED
     # rather than pretending they were read.
     ".kt": "Kotlin", ".kts": "Kotlin",
@@ -673,7 +676,7 @@ def scan_tree(
 ) -> ScanReport:
     """Scan a tree, returning the coverage ledger and the leads."""
     root_path = Path(root).expanduser()
-    wanted = {language for language in languages} if languages else None
+    wanted = ({_canonical(l) or l for l in languages} if languages else None)
     allowed = {value.casefold() for value in allow_unscanned}
     detected = detect_languages(root_path)
     checkpoint_path = Path(checkpoint).expanduser() if checkpoint else None

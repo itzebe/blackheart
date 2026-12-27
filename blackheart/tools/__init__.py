@@ -40,6 +40,18 @@ class ToolSpec:
     venv: str = ""
 
 
+#: Registered tools whose installation is a **licence acceptance**, not an
+#: install command: no script here may fetch them on the operator's behalf.
+#: ``install.sh`` prints each step and the tool-verification acceptance test
+#: requires that it does, so an exemption can never be silent.
+LICENCE_GATED_INSTALL: dict[str, str] = {
+    "codeql": ("download the official CLI bundle from "
+               "https://github.com/github/codeql-cli-binaries/releases after "
+               "accepting the CodeQL licence (free for open-source code only), "
+               "then put `codeql` on PATH or set $BLACKHEART_CODEQL"),
+}
+
+
 # The default toolchain. Commands are written so they work once PATH is set by
 # install.sh. Nothing requires a paid key.
 DEFAULT_TOOLCHAIN: list[ToolSpec] = [
@@ -62,6 +74,13 @@ DEFAULT_TOOLCHAIN: list[ToolSpec] = [
              notes="Python Solidity framework; static detectors + LSP"),
     ToolSpec("semgrep", "static", ["semgrep", "--version"],
              ["semgrep", "--version"], "1.", pinned="1.189.0"),
+    # A version probe proves a binary exists; ``resolve languages`` proves the
+    # extractors and the bundled JVM are present, which is what "operational"
+    # means for CodeQL. Installed by hand (the bundle is a licence acceptance),
+    # so a host without it reports missing, never a silent skip.
+    ToolSpec("codeql", "static", ["codeql", "version"],
+             ["codeql", "resolve", "languages"], "python", pinned="2.27.7",
+             notes="deep semantic queries over a database (open-source licence only)"),
     ToolSpec("nmap", "infra", ["nmap", "--version"],
              ["nmap", "--version"], "Nmap", pinned="7.95"),
     ToolSpec("nuclei", "web", ["nuclei", "-version"],

@@ -93,6 +93,11 @@ def _unknown_identifier(statement: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def unknown_identifier(statement: str) -> Optional[str]:
+    """The identifier an ``unknown identifier(s)`` reason names, if any."""
+    return _unknown_identifier(statement)
+
+
 def classify_statement(statement: str) -> str:
     """Name the construct an unmodelled statement uses, or ``"other"``.
 

@@ -192,3 +192,121 @@ def test_the_lending_twins_are_one_source_so_no_state_invariant_separates_them()
         return re.sub(r"\s+", " ", segment).strip()
 
     assert body("VulnerableLendingMarket") == body("SafeLendingMarket")
+
+
+# --------------------------------------------------------------------------- #
+# A Rust tree's executable model is the Anchor/pallet target. The funnel used to
+# answer BLOCKED for every one of them -- "no property" over a model that asserts
+# two -- so the denominator has to travel with the verdict here too.
+# --------------------------------------------------------------------------- #
+
+ANCHOR_GUARDED = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> { Ok(()) }
+}
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut, has_one = authority)]
+    pub vault: Account<'info, Vault>,
+    pub authority: Signer<'info>,
+}
+"""
+
+ANCHOR_VULNERABLE = """
+use anchor_lang::prelude::*;
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> { Ok(()) }
+}
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub vault: AccountInfo<'info>,
+    pub authority: Signer<'info>,
+}
+"""
+
+
+def _anchor_tree(tmp_path: Path, source: str) -> Path:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text(source, encoding="utf-8")
+    return src
+
+
+def test_an_anchor_program_is_measured_not_blocked(tmp_path):
+    report = run_funnel(str(_anchor_tree(tmp_path, ANCHOR_GUARDED)))
+    assert report.blocked() == "", "a model that asserts two properties is not blocked"
+    row = report.rows[0]
+    assert row.kind == "anchor"
+    assert row.properties == ("authorization", "cpi-program-id")
+    assert row.entry_points == row.modelled == 1, "every account is bound here"
+    assert row.complete is True
+
+
+def test_an_unbound_anchor_account_lowers_the_denominator(tmp_path):
+    report = run_funnel(str(_anchor_tree(tmp_path, ANCHOR_VULNERABLE)))
+    row = report.rows[0]
+    assert row.entry_points == 1
+    assert row.modelled == 0, "an unbound writable account is not a modelled instruction"
+    assert row.unmodelled == 1
+    assert row.complete is False
+    assert "lamport arithmetic" in row.reason, "the body gap is named, not implied"
+
+
+def test_a_tree_with_no_model_still_reports_its_gap(tmp_path):
+    (tmp_path / "README.md").write_text("prose only", encoding="utf-8")
+    report = run_funnel(str(tmp_path))
+    assert report.blocked(), "a tree with no model is still blocked"
+    assert "no model could be derived" in report.blocked()
+
+
+# A tree whose own path holds a `tests/` segment used to be invisible: the
+# walkers compared *absolute* parts, so every fixture under tests/ looked like a
+# harness. The rule has to be judged against the root the operator named.
+JS_TOKEN = """
+export class Token {
+  constructor() { this.balances = {}; this.total = 0; }
+  transfer(sender, to, amount) { this.balances[to] += amount; }
+}
+"""
+
+
+def test_a_tree_under_a_tests_path_is_still_the_target(tmp_path):
+    nested = tmp_path / "tests" / "fixtures" / "js_vault"
+    nested.mkdir(parents=True)
+    (nested / "token.js").write_text(JS_TOKEN, encoding="utf-8")
+    report = run_funnel(str(nested))
+    assert report.blocked() == "", "naming the tree directly makes it the target"
+    assert report.rows[0].kind == "javascript"
+    assert report.rows[0].properties, "the ledger model derives its properties"
+
+
+def test_a_harness_dir_inside_the_tree_is_still_skipped(tmp_path):
+    root = tmp_path / "tree"
+    (root / "test").mkdir(parents=True)
+    (root / "test" / "token.test.js").write_text(JS_TOKEN, encoding="utf-8")
+    report = run_funnel(str(root))
+    assert report.blocked(), "a monkeypatched-harness dir is not the attack surface"
+    assert "needs a balances map" in report.blocked() or "no model" in report.blocked()
+
+
+def test_every_class_in_a_tree_is_measured(tmp_path):
+    """A tree with two ledger classes is two contracts, not one.
+
+    It used to be read once (`1 of 2`, blocked); each class is now its own row, so
+    the denominator and the measurement agree.
+    """
+    root = tmp_path / "two_tokens"
+    root.mkdir()
+    (root / "a_token.js").write_text(JS_TOKEN, encoding="utf-8")
+    (root / "b_token.js").write_text(JS_TOKEN.replace("Token", "Vault"), encoding="utf-8")
+    report = run_funnel(str(root))
+    assert "2 of 2" in report.verdict_line()
+    assert report.blocked() == ""
+    assert {row.name for row in report.rows} == {"Token", "Vault"}
+    assert all(row.properties for row in report.rows)

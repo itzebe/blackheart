@@ -167,8 +167,13 @@ class FunnelReport:
     def blocked(self) -> str:
         """Why this measurement cannot be read as anything but a gap, or ""."""
         if self.total_contracts == 0:
-            return ("the tree carried no contract this command reads "
-                    "(Solidity/Vyper production source)")
+            # The deriver's own refusal is the real reason a tree it saw could not
+            # be modelled; naming Solidity here instead would misdescribe it.
+            if self.notes:
+                return self.notes[0]
+            return ("no model could be derived for this tree (this command reads "
+                    "Solidity, Vyper, Rust/Anchor+pallet, JavaScript/TypeScript and "
+                    "Python production source)")
         if self.truncated:
             return (f"{len(self.skipped)} contract(s) were not opened; a partial "
                     "profile is not the tree's")
@@ -321,6 +326,92 @@ def _venue_class(surface) -> tuple[str, str]:
     return venue, ""
 
 
+def _model_rows(source: str) -> Optional[FunnelReport]:
+    """The denominator for a tree whose model is not a Solidity/Vyper surface.
+
+    The funnel asks whether the model *derives a property*, not only whether it
+    reads code. A Rust, JavaScript/TypeScript or Python tree's executable model is
+    derived by ``ingest.source_model`` -- the same dispatch ``hunt --source``
+    runs -- but this command answered ``BLOCKED`` for every one of them, which
+    reads as "no property" over a model that asserts two. The denominator travels
+    with the verdict, so a language whose model exists here must be measured here.
+    """
+    from .control import load_source_tree
+
+    modelled_suffixes = (".rs", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".py")
+    if not load_source_tree(source, suffixes=modelled_suffixes):
+        return None
+    from .ingest.source_model import (ModelNotDerivable, derive_model_target,
+                                      source_authority)
+
+    try:
+        with source_authority():
+            derived = derive_model_target(source)
+    except ModelNotDerivable as exc:
+        return FunnelReport(source=source, notes=(str(exc),))
+    if derived.kind not in ("anchor", "pallet", "javascript", "typescript", "python"):
+        return None
+    if derived.kind in ("javascript", "typescript", "python"):
+        return _ledger_rows(source, derived.kind)
+    target = derived.target
+    specs = tuple(target.invariants())
+    properties = tuple(spec.inv_id for spec in specs)
+    ops = tuple(target.ops())
+    # An *unbound account* is a gap in the Anchor model (its invariants encode the
+    # bindings), so one instruction that breaks one is not modelled there. Every
+    # other model derives its invariants from the code, so a break is a candidate
+    # finding -- counting it as "unmodelled" would hide the thing we came for.
+    modelled = 0
+    for op in ops:
+        state = target.reset()
+        target.step(state, op.name, "attacker", {})
+        if all(spec.evaluate(state) is not False for spec in specs):
+            modelled += 1
+    reason = ("account-level model: an instruction counts as modelled when every "
+              "writable account it touches is bound; handler bodies and lamport "
+              "arithmetic are not modelled, so a value bug there needs the "
+              "manual read")
+    from .ingest.source_model import model_candidates
+
+    row = ContractRow(
+        name=derived.name, path=str(source), kind=derived.kind,
+        entry_points=len(ops), modelled=modelled, unmodelled=len(ops) - modelled,
+        single=properties, complete=modelled == len(ops), reason=reason,
+    )
+    return FunnelReport(source=source, rows=(row,),
+                        total_contracts=max(1, len(model_candidates(source))),
+                        notes=(f"{derived.kind} model: {len(ops)} operation(s), "
+                               f"{len(properties)} propert(ies)",))
+
+
+def _ledger_rows(source: str, kind: str) -> FunnelReport:
+    """One row per class: the model derives a class, so a class is the denominator."""
+    from .ingest.js_ts_synth import synthesize_js_ts_all
+    from .ingest.py_synth import synthesize_python_all
+
+    syntheses = (synthesize_python_all(source) if kind == "python"
+                 else synthesize_js_ts_all(source))
+    rows: list[ContractRow] = []
+    for synthesis in syntheses:
+        target = synthesis.target
+        if target is None:
+            continue
+        ops = tuple(target.ops())
+        properties = tuple(spec.inv_id for spec in target.invariants())
+        rows.append(ContractRow(
+            name=target.name.split(":", 1)[-1], path=str(source), kind=kind,
+            entry_points=len(ops), modelled=len(ops), unmodelled=0,
+            single=properties, complete=True,
+            reason=("statement-level balance-accounting model; each class is "
+                    "measured on its own state, and no cross-class call is "
+                    "composed"),
+        ))
+    note = (f"{kind} model: {len(rows)} class(es), one row per class; the "
+            "classes share no state")
+    return FunnelReport(source=source, rows=tuple(rows),
+                        total_contracts=max(1, len(rows)), notes=(note,))
+
+
 def run_funnel(source: str, *, contract: str = "", max_contracts: int = 0,
                deep: bool = False, compose: bool = True) -> FunnelReport:
     """Measure a tree: what the model read, and what it derived.
@@ -333,6 +424,10 @@ def run_funnel(source: str, *, contract: str = "", max_contracts: int = 0,
     from .ingest.model_gap import _scan_registry
 
     files = load_source_tree(source, suffixes=(".sol", ".vy"))
+    if not files:
+        model_report = _model_rows(source)
+        if model_report is not None:
+            return model_report
     registry = _scan_registry(files)
     names = sorted(registry)
     if contract:

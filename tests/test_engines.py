@@ -42,11 +42,13 @@ from blackheart.models import Classification
 # Contract + state vocabulary
 # --------------------------------------------------------------------------- #
 
-#: The three subordinate agentic engines plus the five Solidity analysers form
-#: one registry. Keeping the expected set explicit means a new engine cannot be
-#: registered silently, and a removed one cannot vanish unnoticed.
+#: The three subordinate agentic engines plus the Solidity analysers and the
+#: multi-language Semgrep adapter form one registry. Keeping the expected set
+#: explicit means a new engine cannot be registered silently, and a removed one
+#: cannot vanish unnoticed.
 EXPECTED_ENGINES = {"strix", "shannon", "pentagi",
-                    "slither", "wake", "halmos", "echidna", "medusa"}
+                    "slither", "wake", "halmos", "echidna", "medusa", "semgrep",
+                    "codeql"}
 
 
 def test_every_engine_is_registered():
@@ -557,3 +559,23 @@ def test_report_carries_the_canonical_attacker_question(tmp_path):
     import json as _json
 
     assert _json.loads(eng_report.render_json(result))["attacker_question"] == ATTACKER_QUESTION
+
+
+def test_the_adapter_contract_speaks_the_schema_every_adapter_returns():
+    """`normalize_findings` returns schema objects, and the base says so.
+
+    It was annotated `list[dict]` while every adapter returned
+    `NormalizedFinding`, so the type gate rejected the next adapter written
+    against the real shape (`semgrep`, mission 03) and `main`'s CI went red on a
+    one-line mismatch. The annotation is pinned here because the callers depend
+    on it: the orchestrator re-stamps `target_id` on each object and the stage
+    renders each with `to_dict`.
+    """
+    import typing
+
+    from blackheart.engines.contract import EngineAdapter
+    from blackheart.engines.schema import NormalizedFinding
+
+    hints = typing.get_type_hints(EngineAdapter.normalize_findings)
+    assert hints["return"] == list[NormalizedFinding]
+    assert isinstance(EngineAdapter.normalize_findings(None, None), list)

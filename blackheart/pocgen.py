@@ -498,6 +498,35 @@ def _authorization_read_expr(files: dict[str, str], contract: str, field: str,
     return f"address(uint256(vm.load(address({var}), bytes32(uint256({idx})))))"
 
 
+def is_renderable(invariant_id: str) -> bool:
+    """Whether :func:`render_source_poc` has a renderer for this invariant id.
+
+    Accepts a bare id (``ether:solvency:balances``) and one prefixed by the owning
+    contract (``RecipientBank:ether:solvency:balances``), which is how a composed
+    certifier names it. A renderable invariant can become a Foundry PoC -- and so
+    a *real guarded-control run* an independent reviewer will accept -- where an
+    unrenderable one (``share-price-never-falls``) can only ever be
+    ``UNSUPPORTED``, leaving the reviewer a witness it must reject.
+    """
+    inv = (invariant_id or "").strip()
+
+    def _match(text: str) -> bool:
+        if (_CONSERVATION.match(text) or _AUTHORIZATION.match(text)
+                or _SOLVENCY.match(text) or _ETHER_SOLVENCY.match(text)
+                or _BOUNDED.match(text)):
+            return True
+        rt = _ROUND_TRIP.match(text)
+        return bool(rt and rt.group(1) == "share-issuance")
+
+    if _match(inv):
+        return True
+    if ":" in inv:
+        _, _, rest = inv.partition(":")
+        if rest and _match(rest):
+            return True
+    return False
+
+
 def render_source_poc(
     files: dict[str, str],
     contract: str,

@@ -33,6 +33,7 @@ from typing import Any, Optional
 
 from ..models import utcnow
 from ..toolchain.enforce import ExecutionTarget, guarded
+from .schema import NormalizedFinding
 
 
 class EngineState(str, Enum):
@@ -52,6 +53,10 @@ class EngineState(str, Enum):
     PARTIAL = "PARTIAL"                      # finished but output incomplete/unparseable
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
+    #: Not run, deliberately: routing dropped it, the run's budget was spent, or a
+    #: model gap asked for an engine the caller did not supply. A skip always
+    #: carries its reason and contributes nothing to a verdict.
+    SKIPPED = "SKIPPED"
     VERIFICATION_PENDING = "VERIFICATION_PENDING"
 
 
@@ -137,9 +142,13 @@ class ExecutionMetadata:
     cancelled: bool = False
     target: str = ""
     note: str = ""
+    #: Every command the run performed, for an engine whose execution is more
+    #: than one process (CodeQL extracts a database and then analyses it). Empty
+    #: for a single-argv engine, so ``to_dict`` is unchanged for those.
+    commands: list[list[str]] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {
+        payload = {
             "engine": self.engine,
             "version": self.version,
             "argv": list(self.argv),
@@ -154,6 +163,9 @@ class ExecutionMetadata:
             "target": self.target,
             "note": self.note,
         }
+        if self.commands:
+            payload["commands"] = [list(cmd) for cmd in self.commands]
+        return payload
 
 
 @dataclass
@@ -426,8 +438,15 @@ class EngineAdapter:
     def collect_artifacts(self, run_dir: Path) -> dict[str, str]:
         return {}
 
-    def normalize_findings(self, result: ExecutionResult) -> list[dict]:
-        """Map raw engine records into the unified finding schema (dicts)."""
+    def normalize_findings(self, result: ExecutionResult) -> list[NormalizedFinding]:
+        """Map raw engine records into the unified finding schema.
+
+        The contract is the schema *object*, because that is what every adapter
+        returns and what both callers need: ``orchestrator`` re-stamps
+        ``target_id`` on it, and ``stage`` renders it with ``to_dict``. It said
+        ``list[dict]`` while every implementation returned objects, so the type
+        gate rejected the next adapter written against the real shape.
+        """
         return []
 
     def report_execution_status(self) -> EngineState:

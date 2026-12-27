@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from ..invariants.engine import OpSpec
+from ..source_tree import relative_skipped
 from .js_ts_synth import (
     ACCOUNTS,
     AMOUNT_DOMAIN,
@@ -26,6 +27,7 @@ from .js_ts_synth import (
     _parse_method,
     _split_top,
 )
+
 
 _SKIP_DIRS = {"test", "tests", "__pycache__", ".git", "venv", ".venv",
               "site-packages", "build", "dist"}
@@ -69,14 +71,18 @@ def _block(lines: list[str], start: int) -> tuple[list[str], int]:
     return body, i
 
 
-def _find_class(text: str) -> Optional[tuple[str, list[str]]]:
+def _find_classes(text: str) -> Iterator[tuple[str, list[str]]]:
+    """Every class in a file: a module may hold a token beside its helper."""
     lines = text.splitlines()
     for i, line in enumerate(lines):
         m = re.match(r"^class\s+(\w+)\s*(?:\([^)]*\))?\s*:", line)
         if m:
             body, _ = _block(lines, i)
-            return m.group(1), body
-    return None
+            yield m.group(1), body
+
+
+def _find_class(text: str) -> Optional[tuple[str, list[str]]]:
+    return next(iter(_find_classes(text)), None)
 
 
 def _methods(body_lines: list[str]) -> Iterator[tuple[str, str, list[str]]]:
@@ -132,13 +138,14 @@ def _iter_source_files(root: Path) -> Iterator[Path]:
         yield root
         return
     for path in root.rglob("*.py"):
-        if not any(part in _SKIP_DIRS for part in path.parts):
+        if not relative_skipped(root, path, _SKIP_DIRS):
             yield path
 
 
-def synthesize_python(root: str | Path) -> PySynthesis:
-    """Build a :class:`TokenTarget` from a Python tree."""
-    synthesis = PySynthesis()
+def synthesize_python_all(root: str | Path) -> tuple[PySynthesis, ...]:
+    """One synthesis per class in the tree, in walk order."""
+    syntheses: list[PySynthesis] = []
+    names: dict[str, int] = {}
     for path in _iter_source_files(Path(root).expanduser()):
         try:
             text = path.read_text(encoding="utf-8")
@@ -146,47 +153,70 @@ def synthesize_python(root: str | Path) -> PySynthesis:
             continue
         if "balances" not in text:
             continue
-        found = _find_class(text)
-        if not found:
-            continue
-        class_name, class_body = found
-        programs: dict[str, Any] = {}
-        ops: list[OpSpec] = []
-        modelled: list[str] = []
-        unmodelled: list[tuple[str, str]] = []
-        for name, raw_params, method_body in _methods(class_body):
-            body = _to_js(method_body)
-            if not _WRITES.search(body):
-                continue
-            params = [p.split(":")[0].split("=")[0].strip()
-                      for p in _split_top(raw_params, ",") if p.strip()]
-            if params and params[0] in ("self", "cls"):
-                params = params[1:]
-            try:
-                program = _parse_method(name, params, body)
-            except ValueError as exc:
-                unmodelled.append((name, str(exc)))
-                continue
-            domain: dict[str, list[Any]] = {}
-            for param in program.params:
-                if param not in program.used:
-                    continue
-                domain[param] = (list(ACCOUNTS) if param in program.accounts
-                                 else list(AMOUNT_DOMAIN))
-            programs[name] = program
-            ops.append(OpSpec(name, ["attacker"], domain,
-                              description=f"{path}:{class_name}.{name}"))
-            modelled.append(name)
-        if not ops:
-            continue
-        synthesis.target = TokenTarget(f"python:{class_name}", programs, tuple(ops))
-        synthesis.target.source_path = str(path)
-        synthesis.modelled = tuple(modelled)
-        synthesis.unmodelled = tuple(unmodelled)
-        synthesis.notes.append(
-            "reference model of the class's balance accounting; initial "
-            "balances are declared (100 per account), not read from storage")
-        return synthesis
+        for class_name, class_body in _find_classes(text):
+            if class_name in names:
+                names[class_name] += 1
+                class_name = f"{class_name}@{path.stem}{names[class_name]}"
+            else:
+                names[class_name] = 1
+            synthesis = _synthesise_class(path, class_name, class_body)
+            if synthesis is not None:
+                syntheses.append(synthesis)
+    return tuple(syntheses)
+
+
+def synthesize_python(root: str | Path) -> PySynthesis:
+    """Build a :class:`TokenTarget` from a Python tree (the first class found).
+
+    A tree with several classes is composed by ``compose_syntheses`` so that a
+    vulnerable class does not disappear because another one sorts first.
+    """
+    found = synthesize_python_all(root)
+    if found:
+        return found[0]
+    synthesis = PySynthesis()
     synthesis.notes.append(
         "no Python class with a balances map and a value-moving method was found")
+    return synthesis
+
+
+def _synthesise_class(path: Path, class_name: str,
+                      class_body: list[str]) -> Optional[PySynthesis]:
+    synthesis = PySynthesis()
+    programs: dict[str, Any] = {}
+    ops: list[OpSpec] = []
+    modelled: list[str] = []
+    unmodelled: list[tuple[str, str]] = []
+    for name, raw_params, method_body in _methods(class_body):
+        body = _to_js(method_body)
+        if not _WRITES.search(body):
+            continue
+        params = [p.split(":")[0].split("=")[0].strip()
+                  for p in _split_top(raw_params, ",") if p.strip()]
+        if params and params[0] in ("self", "cls"):
+            params = params[1:]
+        try:
+            program = _parse_method(name, params, body)
+        except ValueError as exc:
+            unmodelled.append((name, str(exc)))
+            continue
+        domain: dict[str, list[Any]] = {}
+        for param in program.params:
+            if param not in program.used:
+                continue
+            domain[param] = (list(ACCOUNTS) if param in program.accounts
+                             else list(AMOUNT_DOMAIN))
+        programs[name] = program
+        ops.append(OpSpec(name, ["attacker"], domain,
+                          description=f"{path}:{class_name}.{name}"))
+        modelled.append(name)
+    if not ops:
+        return None
+    synthesis.target = TokenTarget(f"python:{class_name}", programs, tuple(ops))
+    synthesis.target.source_path = str(path)
+    synthesis.modelled = tuple(modelled)
+    synthesis.unmodelled = tuple(unmodelled)
+    synthesis.notes.append(
+        "reference model of the class's balance accounting; initial "
+        "balances are declared (100 per account), not read from storage")
     return synthesis

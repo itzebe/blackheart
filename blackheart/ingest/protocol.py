@@ -286,6 +286,23 @@ class ProtocolReport:
         }
 
 
+def _parameter_type(contract: Any, name: str) -> str:
+    """The one declared type of a parameter called ``name``, or ``""``.
+
+    Read across every function the surface carries (inherited included), so a
+    helper's own parameter types are known even when the call is attributed to
+    the entry function that inlined it. Two different types is ambiguity.
+    """
+    seen: set[str] = set()
+    for func in getattr(contract, "functions", ()) or ():
+        for raw in getattr(func, "params", ()) or ():
+            tokens = str(raw).split()
+            if len(tokens) < 2 or tokens[-1] != name:
+                continue
+            seen.add(" ".join(tokens[:-1]).strip())
+    return seen.pop() if len(seen) == 1 else ""
+
+
 class ProtocolTarget(Target, PureState):
     """A namespaced composition of synthesized contracts with declared links."""
 
@@ -920,6 +937,14 @@ class ProtocolTarget(Target, PureState):
         target = self.targets[caller]
         state_types = dict(target.contract.state_types)
         typ = state_types.get(receiver, "")
+        if not typ:
+            # A receiver that is an *inlined helper's parameter* has no state
+            # type: ``_addReview(..., IEthosProfile ethosProfile)`` calls
+            # ``ethosProfile.incrementProfileCount()``, and the composition read
+            # the receiver as unknown. A parameter name declared with one type
+            # across the contract's functions names that type; two different
+            # types make it ambiguous, never a guess.
+            typ = _parameter_type(target.contract, receiver)
         if typ:
             # Include the declared type and every concrete derived contract:
             # a base-typed variable may hold any of them, so two candidates are
@@ -2014,6 +2039,48 @@ def build_protocol(
             f"{len(dropped)} reachable contract(s) were not composed "
             f"({', '.join(dropped[:8])}{', ...' if len(dropped) > 8 else ''}); "
             "a call into one stays an unresolved link, never a no-op")
+        # A call into a contract the cap dropped is not an unresolvable
+        # receiver: the composition simply did not enter it. Saying "receiver
+        # cannot be resolved" sent the operator looking for a typing bug that
+        # does not exist, so the reason names the cap and the remedy.
+        cap_note = (f"the composition cap ({max_contracts} contracts) left the "
+                    f"callee out; widen with --protocol-max-contracts")
+        dropped_ops: dict[str, list[str]] = {}
+        for dropped_name in dropped:
+            surface = contracts.get(dropped_name)
+            if surface is None:
+                continue
+            for func in surface.functions:
+                dropped_ops.setdefault(func.name, []).append(dropped_name)
+        for item in list(getattr(graph, "unresolved", ()) or ()):
+            owners = dropped_ops.get(str(item.get("callee_op", "")))
+            if not owners:
+                continue
+            reason = str(item.get("reason", ""))
+            item["reason"] = f"{reason} ({cap_note}: {', '.join(sorted(set(owners))[:3])})"
+    # The same honesty for a callee that is in the tree but *outside* the
+    # composed set: the receiver's implementation exists, and telling the
+    # operator "cannot be resolved" sent them hunting a typing bug. Name the
+    # implementation and the remedy instead.
+    outside_ops: dict[str, list[str]] = {}
+    composed_names = set(contracts)
+    for outside_name, surface in before.items():
+        if outside_name in composed_names:
+            continue
+        for func in surface.functions:
+            if not func.declaration_only:
+                outside_ops.setdefault(func.name, []).append(outside_name)
+    for item in list(getattr(graph, "unresolved", ()) or ()):
+        if "outside the composition" in str(item.get("reason", "")):
+            continue
+        owners = outside_ops.get(str(item.get("callee_op", "")))
+        if not owners:
+            continue
+        reason = str(item.get("reason", ""))
+        item["reason"] = (
+            f"{reason}; the callee is declared by {', '.join(sorted(set(owners))[:3])}, "
+            "which the composition did not include -- name it as a root "
+            "(--contract NAME) or widen the closure")
     known = set(targets)
     selected: list[Link] = list(links)
     seen = {(l.caller, l.caller_op, l.callee, l.callee_op) for l in selected}

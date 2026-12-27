@@ -57,12 +57,16 @@ def test_a_registry_plan_is_a_deterministic_dag_with_one_search_per_strategy():
     assert plan.kind == "registry"
     names = [unit.name for unit in plan.units]
     assert names == ["recon", "search:exhaustive", "search:corpus",
-                     "search:random", "verify", "report"]
+                     "search:random", "challenge", "verify", "report"]
     assert plan.unit("recon").depends_on == ()
     for strategy in ("exhaustive", "corpus", "random"):
         assert plan.unit(f"search:{strategy}").depends_on == ("recon",)
-    assert plan.unit("verify").depends_on == (
+    # The challenge attacks every producer, and the verifier only runs after it.
+    assert plan.unit("challenge").role == UnitRole.CHALLENGE
+    assert plan.unit("challenge").challenged == (
         "search:exhaustive", "search:corpus", "search:random")
+    assert plan.unit("verify").depends_on == (
+        "search:exhaustive", "search:corpus", "search:random", "challenge")
     assert plan.unit("report").depends_on == ("verify",)
     assert plan.to_dict() == plan_mission(config).to_dict()
 
@@ -72,12 +76,14 @@ def test_a_source_plan_runs_intake_and_scan_in_parallel():
     plan = plan_mission(config)
     assert plan.kind == "source"
     names = [unit.name for unit in plan.units]
-    assert names == ["intake", "scan", "model", "search", "verify", "report"]
+    assert names == ["intake", "scan", "model", "search", "challenge", "verify",
+                     "report"]
     assert plan.unit("intake").depends_on == ()
     assert plan.unit("scan").depends_on == ()
     assert plan.unit("model").depends_on == ("intake",)
     assert plan.unit("search").depends_on == ("model",)
-    assert plan.unit("verify").depends_on == ("search",)
+    assert plan.unit("challenge").challenged == ("search",)
+    assert plan.unit("verify").depends_on == ("search", "challenge")
 
 
 def test_an_unknown_strategy_is_refused_before_anything_runs():
@@ -183,7 +189,7 @@ def test_a_source_tree_goes_from_intake_to_a_reproduced_witness(tmp_path):
     (tmp_path / "Vault.sol").write_text(VULNERABLE, encoding="utf-8")
     result = run_crew(CrewConfig(source=str(tmp_path), depth=3, workers=2))
     assert [o.unit for o in result.outcomes] == [
-        "intake", "scan", "model", "search", "verify", "report"]
+        "intake", "scan", "model", "search", "challenge", "verify", "report"]
     assert all(o.status == "RAN" for o in result.outcomes)
     assert result.verdict == "REPRODUCED"
     invariants = {f["invariant_id"] for f in result.verifier_results}

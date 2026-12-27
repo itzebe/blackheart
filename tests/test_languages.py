@@ -336,13 +336,17 @@ def test_the_derivable_families_are_exactly_the_source_seam_derivers():
     assert set(languages.DERIVABLE_FAMILIES) == set(DERIVERS)
 
 
-def test_a_model_behind_another_command_is_not_derivable():
-    """Go and TON have models; the seam cannot derive them, so they say so."""
+def test_a_model_behind_another_command_is_routed_to_it():
+    """Go's model lives behind ``blackheart cosmos``; TON is now derivable through
+    the ledger (accounting) family, while ``ton hunt`` stays the authorization path."""
     assert languages.models_for("Go") == ("cosmos",)
     assert not languages.has_model("Go")
     assert languages.model_via("Go").startswith("blackheart cosmos")
-    assert languages.models_for("TON FunC/Tact") == ("ton-derive",)
-    assert not languages.derivable("TON FunC/Tact")
+    # TON: the seam derives the accounting model (ledger); ton hunt is the
+    # authorization surface, still named on the entry.
+    assert languages.models_for("TON FunC/Tact") == ("ton-derive", "ledger")
+    assert languages.has_model("TON FunC/Tact")
+    assert "ton hunt" in languages.model_via("TON FunC/Tact")
 
 
 def test_every_language_that_claims_derivability_names_a_real_module():

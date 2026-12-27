@@ -236,14 +236,16 @@ _TABLE: tuple[Language, ...] = (
     Language(
         "TON FunC/Tact", aliases=("ton", "func", "tact"),
         extensions=(".fc", ".func", ".tact"),
-        models=("ton-derive",), model_module="blackheart.ton.derive",
+        models=("ton-derive", "ledger"), model_module="blackheart.ton.derive",
         engine_hints=("blackheart ton scan", "blackheart ton hunt",
                       "blackheart scan <tree>"),
         command="blackheart ton hunt <tree>",
         limitation=(
-            "A derived model from the recovered Tact surface: TVM gas, asynchronous "
-            "delivery, the masterchain split and jetton payloads are unmodelled, and a "
-            "broken invariant here is a lead about authorization shape."),
+            "`ton hunt` derives authorization from the recovered Tact surface: TVM gas, "
+            "asynchronous delivery, the masterchain split and jetton payloads are "
+            "unmodelled, and a broken invariant is a lead about authorization shape. "
+            "`ton ledger <tree>` complements it by modelling balance accounting "
+            "(conservation + supply-authorization) from the source bodies."),
     ),
     # -- repro only: no model, but a spec can be executed ------------------ #
     Language(
@@ -299,6 +301,14 @@ _TABLE: tuple[Language, ...] = (
                          "lead. The engine's runtime context, a custom escaper and "
                          "a value escaped in another layer are not modelled, so a "
                          "clean template is not a secure page.")),
+
+    # -- deployment scripts, database queries and message schemas ---------- #
+    Language("Shell", aliases=("shell", "sh", "bash", "zsh"),
+             extensions=(".sh", ".bash", ".zsh"), limitation=_LEADS_LIMIT),
+    Language("SQL", aliases=("sql", "ddl", "dml"), extensions=(".sql",),
+             limitation=_LEADS_LIMIT),
+    Language("Protobuf", kind=INFRA, aliases=("protobuf", "proto", "protobuf3"),
+             extensions=(".proto",), limitation=_INFRA_LIMIT),
 
     # -- infrastructure: a manifest, never executed ------------------------ #
     Language("Dockerfile", kind=INFRA, aliases=("docker",), extensions=("Dockerfile",),

@@ -180,10 +180,35 @@ def build_prompt(files: dict[str, str], categories: list[str]) -> str:
     ]
     for name, text in files.items():
         parts.append(f"=== FILE: {name} ===\n{frame_untrusted(text)}")
+    # The validator is strict about field names, so the prompt has to *state*
+    # them: a model asked for "a file, a symbol, an invariant, a category and a
+    # disproof" answered with a ``title`` and the whole proposal was dropped as
+    # ``missing ['claim']`` -- a model driver that can never produce a lead. The
+    # schema below is the same tuple ``VALIDATE`` reads; a test pins the contract.
     parts.append(
-        "Return only the JSON object. Every hypothesis needs a real file from the "
-        "list above, a symbol in it, an invariant, a category id, and a disproof.")
+        "Return only a JSON object, with no prose and no code fence, of exactly "
+        "this shape:\n"
+        '{"hypotheses": [{"file": "<one file name from above>", '
+        '"symbol": "<a function or variable in that file>", '
+        '"claim": "<what the code does that is wrong>", '
+        '"invariant": "<the property it should keep>", '
+        '"category": "<one category id from the list>", '
+        '"disproof": "<the concrete run, test or state that would show it false>", '
+        '"attacker_gain": "<what an unprivileged caller gains, or empty>"}]}\n'
+        "Every field except attacker_gain is required and must be non-empty. "
+        'An empty list, {"hypotheses": []}, is the correct answer when you find '
+        "nothing.")
     return "\n\n".join(parts)
+
+
+_REFUSAL_RE = re.compile(
+    r"^(sorry|i can(?:'|no)t|i cannot|i'?m unable|i am unable|as an ai)\b", re.I)
+
+
+def _looks_like_refusal(text: str) -> bool:
+    """A reply that declines the task, so it is never read as malformed JSON."""
+    stripped = (text or "").strip().lstrip("`").lstrip()
+    return bool(_REFUSAL_RE.match(stripped))
 
 
 def _parse_json(text: str) -> Optional[dict]:
@@ -308,7 +333,14 @@ def review_logic(
         payload = _parse_json(str(getattr(result, "text", "")))
     if payload is None:
         report.status = "UNPARSED"
-        report.reason = "the model reply was not a JSON object"
+        text = str(getattr(result, "text", ""))
+        # A safety refusal is not a parse bug: naming it as one sent an operator
+        # looking for a JSON decoder fault when the model had simply declined
+        # (gemini-3.5-flash answers this prompt with "Sorry, I cannot ...").
+        report.reason = (
+            f"the model refused the request: {text.strip()[:200]}"
+            if _looks_like_refusal(text)
+            else "the model reply was not a JSON object")
         return report
 
     accepted, rejected = validate_proposals(payload, set(files))

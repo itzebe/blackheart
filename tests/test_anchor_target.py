@@ -924,3 +924,128 @@ def test_without_the_callee_report_the_lead_stands(tmp_path):
     assert target is not None
     cert = certify(target, CertifyConfig(max_depth=2))
     assert any(v["invariant_id"] == "authorization" for v in cert.violations)
+
+
+# The pin lives on the *other* account's attributes: `has_one = treasury` on
+# `config` is what stops the caller choosing `treasury`, which carries only `mut`.
+PINNED_SIBLING = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = treasury)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub treasury: SystemAccount<'info>,
+}
+"""
+
+# A pin that names no field of the struct is a typo, not a grant: nothing is
+# bound and the reader does not crash on it.
+PIN_NAMES_NOTHING = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = missing_field)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub treasury: SystemAccount<'info>,
+}
+"""
+
+# A pin names one sibling, not every mutable account beside it.
+PIN_NAMES_ONE = HEAD + """
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = treasury)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub treasury: SystemAccount<'info>,
+    #[account(mut)]
+    pub anywhere: SystemAccount<'info>,
+}
+"""
+
+
+def test_a_config_declared_has_one_binds_its_sibling(tmp_path):
+    target = _target(tmp_path, PINNED_SIBLING)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert not cert.violations, "config.treasury == treasury.key() pins the treasury"
+
+
+def test_a_pin_that_names_no_field_binds_nothing(tmp_path):
+    target = _target(tmp_path, PIN_NAMES_NOTHING)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    assert cert.violations, "a has_one naming no sibling cannot pin the treasury"
+
+
+def test_the_pin_names_one_sibling_only(tmp_path):
+    target = _target(tmp_path, PIN_NAMES_ONE)
+    assert target is not None
+    cert = certify(target, CertifyConfig(max_depth=2))
+    owner = cert.violations[0]["observed"]["owner"]
+    assert owner["anywhere"] == "victim", "an account the pin does not name stays unbound"
+    assert owner["treasury"] == "attacker", "the pinned sibling is the caller's own write"
+
+
+# A helper that returns the account only when its key matches a stored one is a
+# pin, even though the comparison lives in the callee and names a pattern binding
+# of the parameter the caller fills.
+HELPER_PROGRAM = """
+use anchor_lang::prelude::*;
+fn pinned_account<'a, 'info>(
+    config: &Config,
+    passed: &'a Option<UncheckedAccount<'info>>,
+) -> Result<Option<&'a UncheckedAccount<'info>>> {
+    match (config.enabled(), passed) {
+        (true, Some(a)) if a.key() %s %s => Ok(Some(a)),
+        (false, None) => Ok(None),
+        _ => err!(Error::Mismatch),
+    }
+}
+#[program]
+pub mod vault {
+    use super::*;
+    pub fn withdraw(ctx: Context<Withdraw>, amount: u64) -> Result<()> {
+        let _ = pinned_account(&ctx.accounts.config, %s)?;
+        Ok(())
+    }
+}
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub leader: Option<UncheckedAccount<'info>>,
+    #[account(mut)]
+    pub vault: UncheckedAccount<'info>,
+}
+"""
+
+
+def _helper_owner(tmp_path, op, compare, call):
+    cert = certify(_target(tmp_path, HELPER_PROGRAM % (op, compare, call)),
+                   CertifyConfig(max_depth=2))
+    assert cert.violations, "the unbound account is still reported"
+    return cert.violations[0]["observed"]["owner"]
+
+
+def test_a_helper_that_pins_by_key_equality_binds_its_argument(tmp_path):
+    owner = _helper_owner(tmp_path, "==", "config.owner", "&ctx.accounts.leader")
+    assert owner["leader"] == "attacker", "the helper pins the leader to config.owner"
+    assert owner["vault"] == "victim", "an account the helper never names stays unbound"
+
+
+def test_a_helper_inequality_pins_nothing(tmp_path):
+    owner = _helper_owner(tmp_path, "!=", "config.owner", "&ctx.accounts.leader")
+    assert owner["leader"] == "victim", "an inequality binds no account"
+
+
+def test_a_call_that_passes_another_account_pins_nothing(tmp_path):
+    owner = _helper_owner(tmp_path, "==", "config.owner", "&ctx.accounts.vault")
+    assert owner["leader"] == "victim", "the compared position holds another account"
+
+
+def test_a_comparison_against_an_unbound_account_pins_nothing(tmp_path):
+    owner = _helper_owner(tmp_path, "==", "vault.owner", "&ctx.accounts.leader")
+    assert owner["leader"] == "victim", "the caller picks both sides"
+    assert owner["vault"] == "victim", "and the account it compares against is unbound too"

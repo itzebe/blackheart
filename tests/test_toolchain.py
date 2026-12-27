@@ -327,10 +327,23 @@ def test_the_installer_covers_every_registered_tool() -> None:
     # Every bootstrapped engine must be a registered tool, so its pin is checked
     # by ``tools verify`` and never drifts into an unchecked install.
     assert bootstrapped <= set(specs), sorted(bootstrapped - set(specs))
+    from blackheart.tools import LICENCE_GATED_INSTALL
+
     orphan = [name for name in specs
-              if name not in script and name not in bootstrapped]
+              if name not in script and name not in bootstrapped
+              and name not in LICENCE_GATED_INSTALL]
     assert orphan == [], (
         "registered tools no installer installs: " + ", ".join(sorted(orphan)))
+    # A licence-gated tool is exempt from installation only because fetching it
+    # *is* accepting a licence. That is legitimate only when the installer says
+    # so: the tool and its download location must both be printed, so a
+    # hand-installed tool can never become an undocumented gap on a clean host.
+    for name, reason in LICENCE_GATED_INSTALL.items():
+        assert name in specs, f"{name} is exempt but not registered"
+        assert name in script, f"install.sh never names {name} ({reason})"
+        url = reason.split("https://", 1)[-1].split()[0]
+        assert url.split("/")[0] in script, (
+            f"install.sh names {name} but never its download location {url}")
 
 
 def test_the_installer_bounds_every_network_step_that_can_hang() -> None:

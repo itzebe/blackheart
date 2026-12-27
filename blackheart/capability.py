@@ -44,8 +44,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "Register a target in any form -- a local tree or file, a repository, a "
         "deployed address, or a name to search for -- and model what can be "
-        "modelled: intake, the rule pack over 31 languages -- 24 code languages "
-        "plus 7 infrastructure kinds (container, manifest, IaC, CI, proxy, unit "
+        "modelled: intake, the rule pack over 34 languages -- 26 code languages "
+        "plus 8 infrastructure kinds (container, manifest, IaC, CI, proxy, unit "
         "file), "
         "the surface scanner for Solidity/Vyper/Rust/Go/Java, the program's "
         "policy, a read-only deployment read, and a read-only HTTP inspection of "
@@ -1492,8 +1492,8 @@ def as_dict() -> dict:
         "verdict": (
             "Partially capable. BLACKHEART drives the methodology, "
             + _model_coverage_sentence()
-            + "scans any tree with a fail-closed rule pack for 31 languages (24 code "
-            "languages plus 7 infrastructure kinds in one ledger), "
+            + "scans any tree with a fail-closed rule pack for 34 languages (26 code "
+            "languages plus 8 infrastructure kinds in one ledger), "
             "searches state machines, ingests real source, synthesises an executable model "
             "for a common statement subset (branches, struct fields, arrays, inheritance, "
             "source-ordered requires, bounded loop unrolling, statement-level external "
@@ -1594,8 +1594,8 @@ def render_markdown() -> str:
     lines = ["# What BLACKHEART can and cannot do", ""]
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
-        "classes, scan any tree with a fail-closed rule pack for 31 languages (24 code "
-        "languages plus 7 infrastructure kinds), search "
+        "classes, scan any tree with a fail-closed rule pack for 34 languages (26 code "
+        "languages plus 8 infrastructure kinds), search "
         "state machines, read real source, synthesise a model for a common "
         "statement subset (branches, struct fields, arrays, inheritance, source-ordered "
         "requires, bounded loops, statement-level external calls), bind a recompilation "

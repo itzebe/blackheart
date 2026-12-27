@@ -203,14 +203,25 @@ jobs:
           set -e
           cat doctor.out
           if [ "$rc" -ne 0 ]; then echo "engines doctor: missing tools after install"; exit 1; fi
-      - name: Tools verify reports zero missing
+      - name: Tools verify reports zero missing (licence-gated declared)
         run: |
+          # Every tool this repository installs must be usable. A licence-gated
+          # tool (`tools.LICENCE_GATED_INSTALL`, currently codeql) cannot be
+          # installed by any script here -- accepting its licence is the
+          # operator's act -- so `tools verify` names it as *declared* with its
+          # manual step and exits 0. Any other absent tool still exits 1.
           set +e
           python -m blackheart tools verify > verify.out 2>&1
           rc=$?
           set -e
           tail -40 verify.out
           if [ "$rc" -ne 0 ]; then echo "tools verify: missing tools after install"; exit 1; fi
+          # The exemption must be visible in the log, never silent.
+          if grep -q "licence-gated (declared, not a broken install)" verify.out; then
+            grep -A 1 "licence-gated (declared" verify.out
+          else
+            echo "no licence-gated tool declared: every registered tool is installed"
+          fi
       - name: Smoke test a real engine through the compatibility gate
         run: |
           # With every engine installed, an engine run without a compatibility

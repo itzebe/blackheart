@@ -25,6 +25,11 @@ blackheart hunt --source ./pallets/bank --control-source ./pallets/bank-fixed
 blackheart hunt --source ./src --control-source ./src-fixed \
   --stages search,certify,verify --in-scope --authorized
 blackheart hunt --source ./src --contract Vault --control-source ./src-fixed
+# The control file holds only the patched twin, under its own name: it is
+# identified by interface overlap (or named explicitly when it is ambiguous).
+blackheart hunt --source ./src --contract Vault --control-source ./one-twin.sol
+blackheart hunt --source ./src --contract Vault --control-source ./one-twin.sol \
+  --control-contract SafeVault
 ```
 
 ## Source-derived targets
@@ -53,6 +58,37 @@ compatibility record says what was actually run instead of borrowing a repositor
 name the target does not own. A `VERIFIED` result here is a **model-level**
 result, not a claim about a deployed program; the `--control-source` twin is what
 makes the witness discriminating.
+
+## The control is renamed to the target's own name
+
+A control is a *different implementation of the same interface*, so it is
+ordinarily called something else (`SafeBank` beside `Bank`). That name must not
+survive into the model. A composed source model namespaces its sub-targets **and
+its invariant ids** by contract name, so a `SafeBank`-namespaced control answers
+no `Bank.mint` step and declares no `Bank:conservation:...` invariant. The
+verifier then finds the invariant absent on the control and reports *"secure
+control holds the invariant"* — which turned a control that never ran the
+witness into a pass, the one direction a control must never fail in. Measured on
+the `Token` pair in `tests/test_hunt_source.py`: with the twin left under its own
+name, a *copy of the vulnerable body*, merely renamed, came back
+`VERIFIED ... and controlled`; with the rename it is `CERTIFIED LEAD` and
+`control_integrity.passed` is false.
+
+So `--control-contract NAME` (and an inferred twin) is renamed to the target's
+contract name before it is modelled, and the same witness replays on the patched
+body. When `--control-source` holds a tree whose twin is *not* named `--contract`
+and `--control-contract` was not given, the twin is identified by **interface
+overlap plus a guarded-name hint** (`assurance.control.find_guarded_twin`, the
+same rule `pipeline --control-source` uses): an unlabelled same-interface sibling
+is reported `AMBIGUOUS` and a body identical to the target's is `NOT_FOUND`, so
+the CLI refuses with the reason and the `--control-contract` remedy instead of
+guessing.
+
+A *deployed* control (`--control-address` on the pipeline) needs no rename: a
+contract synthesised from one address carries no contract prefix in its invariant
+ids, so a differently-named implementation at that address replays the same
+sequence and is compared on the same id. That is pinned by
+`tests/test_pipeline.py::test_a_renamed_deployed_control_still_discriminates`.
 
 ## Compatibility: the record must cover the comparison
 

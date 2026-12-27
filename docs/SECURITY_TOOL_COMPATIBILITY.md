@@ -693,6 +693,22 @@ that does is `blackheart/toolchain/ensure.py`:
 | the installer exits 0 but the binary still does not resolve | not installed; the reason is reported |
 | no recipe (a rustup component, a tool needing a remote installer) | reported with the exact command and the consent variable |
 | `BLACKHEART_AUTO_INSTALL=off` | nothing is installed; the old fail-closed path |
+| another process is installing the same tool | this run waits, then re-resolves inside the lock and reports "installed by another process while this run waited for the install lock" |
+| the lock is held past the deadline | not installed: `InstallLockTimeout` names how long it was held and the limit (default 1800 s) |
+
+Installs are **single-flight per tool, across processes**
+(`toolchain/lockfile.py`; `single_flight` on
+`~/.blackheart/locks/<tool>.lock`, and one global `apt.lock` for `apt`/`dpkg`,
+which cannot run concurrently). Mission 03 measured why: a `pipeline` run
+overlapping `engines bootstrap`/`tools install` reported four tools that another
+process was in the middle of installing as unresolvable — the resolver answered
+"absent" for the whole install, the install then *succeeded*, and the run recorded
+a race as a missing tool. The decision and the recipe are one critical section
+now, and the caller re-resolves inside it. Two honesty rules: a lock that cannot
+be taken is **reported** (`InstallLockTimeout` carries the duration and the
+limit), and a host without `fcntl` degrades to a no-op that says
+`supported=False`, because failing every install on an exotic platform would be
+worse than the race.
 
 Recipes, in order of preference: `engines bootstrap --only <name>` (pinned
 version from the manifest), a pinned `pip`/`npm`/`cargo`/`go` package, an `apt`

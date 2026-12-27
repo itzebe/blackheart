@@ -605,6 +605,59 @@ def _zeroed_array_element(node: tuple, state: dict, actor: str,
     return key not in container
 
 
+_MATH_LIBRARY_HELPERS = frozenset({
+    "mulDiv", "mulDivRoundingUp", "min", "max", "sqrt", "average",
+})
+
+
+def _math_library_builtin(name: str, values) -> Any:
+    """The exact value of a canonical OpenZeppelin ``Math`` pure helper, or ``None``.
+
+    ``Math.mulDiv`` and friends are pure, well-defined arithmetic whose real body
+    (full-precision assembly, a ``Panic``, a modular-inverse loop) the statement
+    model cannot read -- and which, living in a dependency, is not composed at
+    all. Computing the exact result (uint256-wrapped) keeps a vault's share maths
+    reachable without guessing: ``mulDiv(a, b, c)`` is ``floor(a*b/c)`` over the
+    full-width product, ``mulDivRoundingUp`` its ceiling, ``sqrt`` the integer
+    root. Consulted only where a call is otherwise unresolved, so a contract's own
+    modelled ``min``/``max`` is never shadowed.
+    """
+    base = name.split("__", 1)[0]
+    if base not in _MATH_LIBRARY_HELPERS:
+        return None
+    try:
+        nums = [int(value) for value in values]
+    except (TypeError, ValueError):
+        return None
+    wrap = (1 << 256) - 1
+    if base == "mulDiv" and len(nums) == 3:
+        return None if nums[2] == 0 else ((nums[0] * nums[1]) // nums[2]) & wrap
+    if base == "mulDivRoundingUp" and len(nums) == 3:
+        if nums[2] == 0:
+            return None
+        return ((nums[0] * nums[1] + nums[2] - 1) // nums[2]) & wrap
+    if base == "min" and len(nums) == 2:
+        return min(nums[0], nums[1])
+    if base == "max" and len(nums) == 2:
+        return max(nums[0], nums[1])
+    if base == "sqrt" and len(nums) == 1:
+        import math
+
+        return math.isqrt(nums[0])
+    if base == "average" and len(nums) == 2:
+        return ((nums[0] & nums[1]) + ((nums[0] ^ nums[1]) >> 1)) & wrap
+    return None
+
+
+def _is_math_builtin_call(node: Any) -> bool:
+    """True when ``node`` is a call to a canonical ``Math`` helper computed exactly."""
+    if not (isinstance(node, tuple) and node[:1] == ("call",)
+            and len(node) > 1 and isinstance(node[1], str)):
+        return False
+    args = node[2] if len(node) > 2 and isinstance(node[2], (tuple, list)) else ()
+    return _math_library_builtin(node[1], [1] * len(args)) is not None
+
+
 def _eval(node: tuple, state: dict, actor: str, params: dict,
           ctx: Optional[dict] = None) -> Any:
     ctx = ctx or {}
@@ -745,6 +798,20 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 return _eval_function_values(
                     helper, state, actor, {**bound, **frame},
                     {**ctx, "locals": {}})[0]
+            # A canonical OpenZeppelin ``Math`` pure helper resolves to its exact
+            # value first -- before the opaque fallback -- so `mulDiv` is a
+            # full-precision floor, never a free input, even though its real body
+            # (assembly, a Panic, a modular-inverse loop) cannot be read.
+            if _math_library_builtin(name, [1] * len(args)) is not None:
+                try:
+                    _math_args = [_eval(a, state, actor, params, ctx)
+                                  for a in args]
+                except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                    _math_args = None
+                if _math_args is not None:
+                    _math_value = _math_library_builtin(name, _math_args)
+                    if _math_value is not None:
+                        return _math_value
             if helper is not None and not helper.modelled:
                 # A pure helper the model cannot read (fixed-point ``rpow`` in
                 # assembly) returns a value the certifier must choose. Reading a
@@ -1977,6 +2044,39 @@ def enum_value_table(contract, registry: dict) -> dict[str, int]:
                 values.setdefault(
                     f"{surface.name}.{enum_name}.{member}", index)
     return values
+
+
+def scoped_enum_values(values: dict[str, int], surface,
+                       registry: Optional[dict] = None) -> dict[str, int]:
+    """``values`` plus the bare ``Enum.Member`` names ``surface`` declares.
+
+    ``enum_value_table`` folds a bare name only for an enum the *modelled*
+    contract declares or inherits, because a variable may share an enum's name.
+    Inside the surface that declares the enum the bare spelling is not
+    ambiguous: a merged library body compares ``rounding == Rounding.Ceil``,
+    which is ``Math.Rounding.Ceil`` written from inside ``Math``. Without this
+    the merged body stayed unreadable and every caller of the overload fell
+    with it.
+    """
+    if surface is None or not values:
+        return values
+    registry = registry or {}
+    chain: list = []
+    seen: set[str] = set()
+    stack = [surface]
+    while stack:
+        current = stack.pop()
+        if current is None or current.name in seen:
+            continue
+        seen.add(current.name)
+        chain.append(current)
+        stack.extend(registry.get(base) for base in getattr(current, "bases", ()))
+    out = dict(values)
+    for item in chain:
+        for enum_name, members in getattr(item, "enums", ()):
+            for index, member in enumerate(members):
+                out.setdefault(f"{enum_name}.{member}", index)
+    return out
 
 
 def normalise_enum_members(body: str, values: dict[str, int]) -> str:
@@ -3233,6 +3333,30 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 local_types[name] = _infer_var_type(value_text)
         elif local_types is not None:
             local_types[name] = declared
+        ternary_text = (_split_top_level_ternary(value_text)
+                        if value_text is not None else None)
+        if ternary_text is not None and _PRIMITIVE_TYPE_RE.match(type_name):
+            # ``uint256 shares = c ? amount : Math.mulDiv(...)``: a scalar local
+            # whose value is a ternary. Fork the value on the condition rather
+            # than reading the call branch as the whole statement (which dropped
+            # the condition, a silent wrong model, or refused it, a gap). Each
+            # branch is evaluated by ``_eval``; a canonical ``Math`` helper in a
+            # branch resolves through the exact builtin.
+            c_text, t_text, e_text = (part.strip().rstrip(";").strip()
+                                      for part in ternary_text)
+            try:
+                c_node = parse_expression(c_text)
+                t_node = parse_expression(t_text)
+                e_node = parse_expression(e_text)
+            except ValueError:
+                c_node = None
+            if c_node is not None:
+                effect = _Effect("assign", name, None,
+                                 ("ternary", c_node, t_node, e_node),
+                                 condition, local=True)
+                effects.append(effect)
+                ordered.append(effect)
+                return True
         if m.group("loc") == "storage" and value_text is not None:
             # A storage pointer aliases the state slot it names: a write through
             # it is a write to that slot, so resolve it rather than drop it.
@@ -9502,18 +9626,24 @@ def _merge_library_helpers(contract: ContractSurface,
             by_name.setdefault(func.name, []).append((surface.name, func))
     if not by_name:
         return contract
+    # A modifier body is inlined into the operations that use it, so it names
+    # helpers exactly as a function body does -- and one that names a helper no
+    # function body mentions (``modifier updateReward { SafeCast.toUint48(..) }``)
+    # was never merged, leaving the call an unknown identifier.
+    texts = [func.body for func in contract.functions]
+    texts.extend(body for _name, body in contract.modifier_bodies)
     # A qualified call names its library exactly (``TransferHelper.safeApprove``),
     # so two libraries sharing a helper name is not ambiguous there.
     qualified: set[tuple[str, str]] = set()
-    for func in contract.functions:
+    for text in texts:
         for lib, name in re.findall(r"\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(",
-                                    func.body):
+                                    text):
             qualified.add((lib, name))
     # Only a *called* name can be a helper: matching every identifier pulled in
     # unrelated libraries' ``add``/``min`` and made one contract take a minute.
     pending: list[str] = []
-    for func in contract.functions:
-        pending.extend(re.findall(r"([A-Za-z_]\w*)\s*\(", func.body))
+    for text in texts:
+        pending.extend(re.findall(r"([A-Za-z_]\w*)\s*\(", text))
     merged: list = []
     merged_names = set(own)
     visited: set[str] = set()
@@ -9689,7 +9819,9 @@ def _referenced_libraries(contract: ContractSurface,
     """
     if not libraries:
         return {}
-    text = "\n".join(func.body for func in contract.functions)
+    text = "\n".join(
+        [func.body for func in contract.functions]
+        + [body for _name, body in contract.modifier_bodies])
     named = {lib for lib, _typ in contract.using if lib in libraries}
     named.update(match.group(1) for match in _qualified_name_pattern().finditer(text))
     return {lib: libraries[lib] for lib in libraries if lib in named}
@@ -9697,7 +9829,9 @@ def _referenced_libraries(contract: ContractSurface,
 
 def _normalise_library_calls(contract: ContractSurface,
                              libraries: dict[str, ContractSurface],
-                             own_names: frozenset = frozenset()
+                             own_names: frozenset = frozenset(),
+                             enums: Optional[dict] = None,
+                             registry: Optional[dict] = None
                              ) -> ContractSurface:
     """Spell a merged library call as the bare call the model can inline.
 
@@ -9771,7 +9905,14 @@ def _normalise_library_calls(contract: ContractSurface,
 
     def rewrite(func) -> str:
         types = _call_site_types(contract, func, structs)
-        body = func.body
+        # An enum member is a value, and an overload is selected by its
+        # argument types: ``Math.mulDiv(x, y, d, Math.Rounding.Ceil)`` could not
+        # be typed while the member was still spelled as a path, so the call
+        # stayed qualified and the whole operation was unmodelled.
+        owner = getattr(func, "contract", contract.name)
+        table = (scoped_enum_values(enums, (registry or {}).get(owner), registry)
+                 if enums else None)
+        body = normalise_enum_members(func.body, table) if table else func.body
         for surface, helper, qualified, bare in prepared:
             # Both patterns require the helper's literal name, so a body that
             # does not contain it cannot match. Without this the scan is
@@ -9794,8 +9935,26 @@ def _normalise_library_calls(contract: ContractSurface,
                 body = _rewrite_calls_outside_strings(body, bare, decide)
         return body
 
-    return replace(contract, functions=tuple(
-        replace(func, body=rewrite(func)) for func in contract.functions))
+    # A call site lives in a modifier body as often as in a function body
+    # (``modifier updateReward { lastUpdateTime = SafeCast.toUint48(...); }``),
+    # and rewriting only the functions left every library call in a modifier
+    # unqualified -- an unknown identifier that took the whole operation down.
+    class _ModifierBody:
+        __slots__ = ("params", "body", "contract")
+
+        def __init__(self, body: str) -> None:
+            self.params: tuple[str, ...] = ()
+            self.body = body
+            self.contract = contract.name
+
+    return replace(
+        contract,
+        functions=tuple(replace(func, body=rewrite(func))
+                        for func in contract.functions),
+        modifier_bodies=tuple(
+            (name, rewrite(_ModifierBody(body)))
+            for name, body in contract.modifier_bodies),
+    )
 
 
 
@@ -10346,7 +10505,8 @@ def _refuse_unresolvable_expression_calls(models: list["OpModel"],
             node[1] for node in nodes
             if isinstance(node, tuple) and node[:1] == ("call",)
             and len(node) > 1 and isinstance(node[1], str)
-            and node[1] in by_name and node[1] not in resolvable})
+            and node[1] in by_name and node[1] not in resolvable
+            and not _is_math_builtin_call(node)})
         if not missing:
             continue
         models[index] = replace(
@@ -10857,6 +11017,36 @@ def _seed_actor_holding(contract: "ContractSurface", models: tuple,
     return ledger, total
 
 
+def _empty_body_helpers(contract: "ContractSurface", declared: dict) -> frozenset:
+    """Internal helpers the tree declares with an empty body and this contract calls.
+
+    An inherited ``__X_init() internal onlyInitializing {}`` is a no-op by
+    construction: the body is empty, so the only thing it can do is abort from a
+    modifier the model cannot read. It is treated exactly as a declared hook is --
+    an assumption, recorded in the report's notes -- and only for a name the
+    contract actually calls, so the assumption set stays as small as the code.
+    """
+    texts = [f.body for f in contract.functions]
+    texts.extend(body for _name, body in contract.modifier_bodies)
+    called = "\n".join(texts)
+    if not called:
+        return frozenset()
+    out: set[str] = set()
+    for surface in declared.values():
+        for func in getattr(surface, "functions", ()):
+            if func.externally_callable or not _empty_body(func.body):
+                continue
+            if re.search(rf"\b{re.escape(func.name)}\s*\(", called):
+                out.add(func.name)
+    return frozenset(out)
+
+
+def _empty_body(body: str) -> bool:
+    """``{}`` (with comments, whitespace and stray ``;``) is an empty body."""
+    text = re.sub(r"/\*.*?\*/|//[^\n]*", " ", body or "", flags=re.S)
+    return not text.replace("{", "").replace("}", "").replace(";", "").strip()
+
+
 def _file_constants(declared: dict[str, "ContractSurface"],
                     contract: "ContractSurface") -> dict[str, str]:
     """File-level ``constant`` declarations the tree can read by name.
@@ -10891,14 +11081,22 @@ def _keccak_literal_value(text: str) -> Optional[int]:
 
 
 def _evaluate_constants(constants: dict[str, str]
-                        ) -> tuple[dict[str, int], list[str]]:
-    """``(values, unevaluated)``, resolving a constant defined in terms of another.
+                        ) -> tuple[dict[str, int], dict[str, str], list[str]]:
+    """``(values, texts, unevaluated)``, resolving a constant defined in terms
+    of another.
 
     ``REFERRAL_MULTIPLIER = (PRECISION * 101) / 100`` needs ``PRECISION`` first,
     so the pass repeats until it stops making progress. A constant the model
     cannot evaluate stays a named gap rather than a guessed zero.
+
+    A ``string`` constant is a value too: ``string constant ETHOS_VOUCH_V2 =
+    "ETHOS_VOUCH_V2"`` is the argument of the registry read that every access
+    guard makes, and dropping it left the whole guard an unknown identifier.
+    It is kept apart from the integers because a string is not a quantity the
+    search sweeps.
     """
     values: dict[str, int] = {}
+    texts: dict[str, str] = {}
     pending = dict(constants)
     for _ in range(len(pending) + 1):
         progressed = False
@@ -10910,18 +11108,24 @@ def _evaluate_constants(constants: dict[str, str]
                 progressed = True
                 continue
             try:
-                value = _eval(parse_expression(text), dict(values), "", {}, {})
+                value = _eval(parse_expression(text), {**texts, **values},
+                              "", {}, {})
             except (ValueError, TypeError, KeyError, ZeroDivisionError,
                     OverflowError, AttributeError, IndexError):
                 continue
-            if isinstance(value, bool) or not isinstance(value, int):
+            if isinstance(value, bool):
                 continue
-            values[name] = value
+            if isinstance(value, int):
+                values[name] = value
+            elif isinstance(value, str):
+                texts[name] = value
+            else:
+                continue
             del pending[name]
             progressed = True
         if not progressed:
             break
-    return values, [f"{name} = {text}" for name, text in pending.items()]
+    return values, texts, [f"{name} = {text}" for name, text in pending.items()]
 
 
 def _stale_rate_invariant(state: Any) -> Optional[bool]:
@@ -11968,7 +12172,7 @@ def _library_constants(registry: dict) -> dict[str, dict[str, int]]:
         inits = dict(getattr(surface, "state_inits", ()) or ())
         if not inits:
             continue
-        values, _ = _evaluate_constants(inits)
+        values, _texts, _ = _evaluate_constants(inits)
         if values:
             table[name] = values
     return table
@@ -12036,19 +12240,27 @@ def _qualify_array_member_calls(contract: ContractSurface,
         replace(func, body=rewrite(func)) for func in contract.functions))
 
 
-def _super_override_functions(contract: ContractSurface,
-                              registry: dict) -> tuple[FunctionSurface, ...]:
-    """The nearest base definition of every function this contract overrides.
+def _super_override_functions(
+        contract: ContractSurface,
+        registry: dict) -> tuple[tuple[FunctionSurface, ContractSurface], ...]:
+    """The nearest base definition of every function a ``super.`` call runs.
 
     ``super.f()`` runs that body, not the override that shadows it. Bases are
     walked depth-first in declaration order, which is the linearisation of the
     single-inheritance chains this resolves; a diamond whose ``super`` lands on
     a different base keeps the override's own model, which is a declared gap.
+
+    A name the contract does **not** override is collected too, because
+    ``super._pause()`` still runs the base's code: OZ's `PausableUpgradeable`
+    lives in a dependency, so the derived surface never carries `_pause` at all
+    and every `pause()`/`unpause()` was an external gap. The declaring surface
+    travels with the function: the body writes *its* state (`_paused`), and the
+    model's fail-closed identifier audit needs those names in scope.
     """
     if not registry or not contract.bases:
         return ()
     own = {f.name for f in contract.functions if not f.declaration_only}
-    found: dict[str, FunctionSurface] = {}
+    bases: list[ContractSurface] = []
     queue = list(contract.bases)
     seen: set[str] = set()
     while queue:
@@ -12059,11 +12271,54 @@ def _super_override_functions(contract: ContractSurface,
         base = registry.get(name)
         if base is None:
             continue
-        for func in base.functions:
-            if func.declaration_only or func.name not in own:
-                continue
-            found.setdefault(func.name, func)
+        bases.append(base)
         queue.extend(base.bases)
+    texts = [f.body for f in contract.functions]
+    texts.extend(body for _name, body in contract.modifier_bodies)
+    # A ``super.`` call inside an *inherited* body is still a call this target
+    # makes: `EthosVouchV2` never declares `pause`, but the `pause` it inherits
+    # from `AccessControlV2` is `super._pause()`, and the callgraph attributes
+    # that body to `EthosVouchV2`. The base bodies are read for their own
+    # ``super.`` names so the model carries `super._pause` for the derived
+    # contract too -- a superset of the linearisation, and an extra model no
+    # call names is inert.
+    for base in bases:
+        texts.extend(f.body for f in base.functions)
+        texts.extend(body for _name, body in base.modifier_bodies)
+    wanted = set(own)
+    for text in texts:
+        wanted.update(re.findall(r"\bsuper\s*\.\s*([A-Za-z_]\w*)\s*\(", text or ""))
+    found: dict[str, tuple[FunctionSurface, ContractSurface]] = {}
+    for base in bases:
+        for func in base.functions:
+            if func.declaration_only or func.name not in wanted:
+                continue
+            found.setdefault(func.name, (func, base))
+    # A base body calls the base's *own* helpers: OZ's `pause()` is
+    # `_pause()`, and the derived contract never declares `_pause`, so the
+    # helper was neither in the contract's internal names nor in ``wanted``
+    # and `super.pause()` modelled only as far as its first statement. Pull in
+    # every base function the collected bodies name, to a fixpoint over the
+    # bases' own functions (bounded by how many the bases declare).
+    by_name: dict[str, tuple[FunctionSurface, ContractSurface]] = {}
+    for base in bases:
+        for func in base.functions:
+            if not func.declaration_only:
+                by_name.setdefault(func.name, (func, base))
+    changed = True
+    while changed:
+        changed = False
+        for func, base in list(found.values()):
+            for callee in re.findall(r"\b([A-Za-z_]\w*)\s*\(", func.body or ""):
+                if callee in found or callee not in by_name:
+                    continue
+                if callee in own:
+                    # A virtual call from a base body dispatches to the
+                    # contract's own override, never to the base's copy.
+                    continue
+                candidate, owner = by_name[callee]
+                found[callee] = (candidate, owner)
+                changed = True
     return tuple(found.values())
 
 
@@ -12130,16 +12385,18 @@ def synthesize(contract: ContractSurface, *,
         if len(merged.functions) == len(contract.functions):
             break
         contract = merged
-    contract = _normalise_library_calls(contract, libraries, own_before_merge)
+    declared = dict(constants or registry or {})
+    enum_values = enum_value_table(contract, dict(constants or registry or {}))
+    contract = _normalise_library_calls(
+        contract, libraries, own_before_merge, enums=enum_values,
+        registry={**declared, contract.name: contract})
     # One spelling for every call: `f({a: x, b: y})` is `f(x, y)` in the
     # callee's declared order. The rewrite runs before interpretation so the
     # guards, the call order and the coverage ledger all see the same text.
     # A signature is a declaration, not code: a callee the composition closure
     # omitted still has its parameter order in the tree, and a named-argument
     # call to it must resolve rather than be refused for a missing brace.
-    declared = dict(constants or registry or {})
     named_table = _named_call_table({**declared, contract.name: contract})
-    enum_values = enum_value_table(contract, dict(constants or registry or {}))
     refused_named: list[str] = []
     loop_notes: list[str] = []
     # ``using Lib for T`` makes ``x.f()`` a call into ``Lib.f(x)``. The
@@ -12164,6 +12421,11 @@ def synthesize(contract: ContractSurface, *,
     def normalise_function(func) -> str:
         params = {_param_name(p): " ".join(str(p).split()[:-1])
                   for p in func.params}
+        # A merged library helper's body is written inside its library, so it
+        # names that library's enums bare (``Rounding.Ceil``).
+        scoped = scoped_enum_values(
+            enum_values, declared.get(func.contract),
+            {**declared, contract.name: contract})
         return normalise_enum_members(
             normalise_named_argument_calls(
                 normalise_safe_erc20_positional(
@@ -12173,7 +12435,7 @@ def synthesize(contract: ContractSurface, *,
                         frozenset(lib for lib, _typ in contract.using),
                         array_names_in(func)),
                     contract, declared, params),
-                named_table, refused_named), enum_values)
+                named_table, refused_named), scoped)
 
     contract = replace(contract, functions=tuple(
         replace(f, body=normalise_function(f)) for f in contract.functions))
@@ -12225,13 +12487,30 @@ def synthesize(contract: ContractSurface, *,
     # exploit the model finds behind an unguarded hook is conditional on it.
     hooks = frozenset(
         f.name for f in contract.functions
-        if f.declaration_only and not f.externally_callable)
+        if not f.externally_callable
+        and (f.declaration_only or _empty_body(f.body)))
+    # An inherited helper with an empty body is the same assumption as a declared
+    # hook: OZ's upgradeable initialisers are ``__X_init() internal
+    # onlyInitializing {}``, so the body moves no state and the model assumes the
+    # modifier succeeds. Without this the call was a statement the parser could
+    # not read, which took every ``initialize`` down with it (and the model then
+    # never saw a contract in its deployed state).
+    inherited_hooks = _empty_body_helpers(contract, declared)
+    if inherited_hooks:
+        hooks = hooks | inherited_hooks
     internal_names: frozenset[str] = frozenset()
     # Declared parameter names per function, so a named-argument call can be
     # read in the callee's order. It is data about the source, not about what
     # is modelled, so it is computed once.
     callee_params = {f.name: tuple(_param_name(p) for p in f.params)
                      for f in contract.functions}
+    # A hook the tree declares outside this contract (an inherited OZ
+    # initialiser) is not in ``callee_params``, and reading a named-argument call
+    # needs the callee's parameter order -- take it from the declaration.
+    for _surface in declared.values():
+        for _func in getattr(_surface, "functions", ()):
+            callee_params.setdefault(
+                _func.name, tuple(_param_name(p) for p in _func.params))
     # A public function is callable from a helper as well as from an operation
     # (``mintInternal`` -> ``accrueInterest``). Without it here the helper was
     # refused and every operation that calls it fell with it -- on Compound
@@ -12293,7 +12572,7 @@ def synthesize(contract: ContractSurface, *,
         helpers = [_documented_call_helper(interpret(
                        f, owner_var, internal_names,
                        structs_index, state_names, events,
-                       bare_call_names={n: callee_params[n]
+                       bare_call_names={n: callee_params.get(n, ())
                                         for n in internal_names | hooks
                                         | public_names | no_effect},
                        modifier_bodies=modifier_bodies,
@@ -12315,21 +12594,28 @@ def synthesize(contract: ContractSurface, *,
     super_models: list[OpModel] = []
     super_funcs = _super_override_functions(contract, registry or {})
     if super_funcs:
-        super_funcs = tuple(replace(f, body=normalise_function(f))
-                            for f in super_funcs)
-        super_internal = internal_names | frozenset(f.name for f in super_funcs)
-        super_models = [replace(model, name=f"super.{model.name}")
-                        for model in (
-                            interpret(f, owner_var, super_internal, structs_index,
-                                      state_names, events,
-                                      bare_call_names={
-                                          n: callee_params.get(n, ())
-                                          for n in super_internal},
-                                      modifier_bodies=modifier_bodies,
-                                      modifier_params=modifier_param_map,
-                                      loop_notes=loop_notes)
-                            for f in super_funcs)
-                        if model.modelled]
+        super_funcs = tuple((replace(f, body=normalise_function(f)), base)
+                            for f, base in super_funcs)
+        super_internal = internal_names | frozenset(f.name for f, _base in super_funcs)
+        for func, base in super_funcs:
+            # The base body writes the base's own state (``_paused``), so its
+            # declarations join the identifier scope for this one model. Without
+            # that the fail-closed audit marked the body unmodelled and every
+            # ``super._pause()`` stayed a gap.
+            base_state = (state_names
+                          | frozenset(var for var, _typ in base.state_types)
+                          | frozenset(_state_shape(base)[0])
+                          | frozenset(_state_shape(base)[1]))
+            model = interpret(func, owner_var, super_internal, structs_index,
+                              base_state, events,
+                              bare_call_names={
+                                  n: callee_params.get(n, ())
+                                  for n in super_internal},
+                              modifier_bodies=modifier_bodies,
+                              modifier_params=modifier_param_map,
+                              loop_notes=loop_notes)
+            if model.modelled:
+                super_models.append(replace(model, name=f"super.{model.name}"))
     bare_names = {name: callee_params.get(name, ())
                   for name in internal_names | public_names | hooks}
     # A surface can arrive with no function bodies at all -- a compiler AST that
@@ -12601,12 +12887,18 @@ def synthesize(contract: ContractSurface, *,
     target.immutable_inputs = tuple(sorted(
         slot for slot in contract.immutables
         if _VALUE_PARAM_RE.match(immutable_types.get(slot, ""))))
-    const_values, const_unseeded = _evaluate_constants(
+    const_values, const_texts, const_unseeded = _evaluate_constants(
         {name: text for name, text in file_constants.items()
          if name not in scalars and name not in mappings})
     if const_values:
         target.seed.update(
             {name: value for name, value in const_values.items()
+             if name not in target.seed})
+    # A string constant is the argument of a registry read, not a quantity: it is
+    # seeded so an identifier resolves at execution, and never swept.
+    if const_texts:
+        target.seed.update(
+            {name: value for name, value in const_texts.items()
              if name not in target.seed})
     unseeded.extend(const_unseeded)
 
@@ -12653,10 +12945,10 @@ def synthesize(contract: ContractSurface, *,
                      "balance-like mapping paired with a supply scalar")
     if hooks:
         notes.append(
-            f"{len(hooks)} internal hook(s) are declared without a body and are "
-            "assumed to have no effect; a derived contract may guard or write in "
-            "them, so a witness that runs through one is conditional on that: "
-            + ", ".join(sorted(hooks)))
+            f"{len(hooks)} internal hook(s) are declared without a body (or with "
+            "an empty one) and are assumed to have no effect; a derived contract "
+            "may guard or write in them, so a witness that runs through one is "
+            "conditional on that: " + ", ".join(sorted(hooks)))
     if declarations:
         notes.append(
             f"{len(declarations)} interface declaration(s) have no body and are not "

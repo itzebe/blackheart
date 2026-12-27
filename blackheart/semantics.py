@@ -39,6 +39,7 @@ SEMANTICS: dict[str, str] = {
     "harness": "declarative-model",
     "invariants": "declarative-model",
     "pipeline": "declarative-model",
+    "hunt": "declarative-model",
     "crew": "declarative-model",
     "drive": "declarative-model",
     "cosmos": "declarative-model",
@@ -99,6 +100,13 @@ def semantics_of(engine: str) -> str:
         return "unknown"
     if name in SEMANTICS:
         return SEMANTICS[name]
+    # ``hunt:exhaustive`` is the hunt engine running one strategy: a stage or
+    # strategy suffix is not a different way of deciding, so the base name is
+    # consulted before the substring fallback can match a strategy by accident
+    # (``corpus`` is also a fuzz strategy name).
+    base = name.split(":", 1)[0]
+    if base in SEMANTICS:
+        return SEMANTICS[base]
     for known, family in SEMANTICS.items():
         if known in name:
             return family

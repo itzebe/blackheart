@@ -21,6 +21,7 @@ class UnitRole(str, Enum):
     SCAN = "scan"
     MODEL = "model"
     SEARCH = "search"
+    CHALLENGE = "challenge"
     VERIFY = "verify"
     REPORT = "report"
 
@@ -33,12 +34,61 @@ class UnitStatus(str, Enum):
 
 
 @dataclass(frozen=True)
+class Hypothesis:
+    """A producer's claim, in the form another unit can attack.
+
+    A hypothesis is deliberately narrower than a finding: it names the invariant,
+    the sequence that is supposed to break it, who acted, which engine produced
+    it, and -- importantly -- what it does **not** prove. That last field is what
+    makes an exchange honest: a search unit that never claims deployment
+    truth cannot be read as if it had.
+    """
+
+    claim: str
+    invariant: str
+    witness: tuple[dict, ...] = ()
+    actor: str = ""
+    engine: str = ""
+    evidence: tuple[str, ...] = ()
+    not_proved: tuple[str, ...] = ()
+    open_questions: tuple[str, ...] = ()
+
+    @property
+    def fingerprint(self) -> str:
+        """A stable identity: the same claim on the same sequence is one job."""
+        import hashlib
+        import json
+
+        body = json.dumps({"invariant": self.invariant,
+                           "witness": [dict(step) for step in self.witness]},
+                          sort_keys=True, default=str)
+        return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+    def to_dict(self) -> dict:
+        return {
+            "claim": self.claim,
+            "invariant": self.invariant,
+            "witness": [dict(step) for step in self.witness],
+            "actor": self.actor,
+            "engine": self.engine,
+            "evidence": list(self.evidence),
+            "not_proved": list(self.not_proved),
+            "open_questions": list(self.open_questions),
+            "fingerprint": self.fingerprint,
+        }
+
+
+@dataclass(frozen=True)
 class UnitSpec:
     """One bounded job in the plan.
 
     ``dedupe_key`` is the unit's identity for deduplication: two units with the
     same key are the same job, and the planner refuses to create both. It is
     derived from the role and name unless the caller sets it explicitly.
+
+    ``challenged`` names the units whose hypotheses a ``CHALLENGE`` unit must
+    adjudicate. It is separate from ``depends_on`` only in intent: the dependency
+    makes the hand-off possible, the field says what the unit is for.
     """
 
     name: str
@@ -46,6 +96,7 @@ class UnitSpec:
     engine: str
     depends_on: tuple[str, ...] = ()
     dedupe_key: str = ""
+    challenged: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.dedupe_key:
@@ -58,6 +109,7 @@ class UnitSpec:
             "engine": self.engine,
             "depends_on": list(self.depends_on),
             "dedupe_key": self.dedupe_key,
+            "challenged": list(self.challenged),
         }
 
 
@@ -175,6 +227,10 @@ class UnitOutcome:
     verdict: str = ""
     evidence: tuple[str, ...] = ()
     depends_on: tuple[str, ...] = ()
+    #: The claim this unit hands to the next one, with what it does not prove.
+    hypothesis: Optional[Hypothesis] = None
+    #: Every hypothesis a producer raised (a search unit may raise several).
+    hypotheses: tuple[Hypothesis, ...] = ()
     payload: Any = field(default=None, repr=False, compare=False)
 
     @property
@@ -192,6 +248,8 @@ class UnitOutcome:
             "verdict": self.verdict,
             "evidence": list(self.evidence),
             "depends_on": list(self.depends_on),
+            "hypothesis": self.hypothesis.to_dict() if self.hypothesis else None,
+            "hypotheses": [h.to_dict() for h in self.hypotheses],
         }
 
 

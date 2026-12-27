@@ -424,5 +424,13 @@ say "external intelligence: You.com primary (set YDC_API_KEY) + keyless fallback
 python3 -m blackheart intel providers 2>/dev/null | sed 's/^/'"$LOG_PREFIX"'   /' || \
   say "WARN: could not read provider status; run 'python3 -m blackheart intel providers'"
 
+# Tools whose installation is a licence acceptance are never fetched here (see
+# LICENCE_GATED_INSTALL in blackheart/tools/__init__.py). Smoke testing requires
+# this block to name each one, so an exemption can never be silent.
+say "licence-gated tool (install by hand, and the engine reports it MISSING until then):"
+say "  codeql: download the official CLI bundle from https://github.com/github/codeql-cli-binaries/releases"
+say "          after accepting the CodeQL licence (free for open-source code only), then put"
+say "          codeql on PATH or set \$BLACKHEART_CODEQL"
+
 say "done. Add to PATH for future shells:"
 say "  export PATH=\"\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.cargo/bin:\$HOME/.local/bin:\$HOME/go/bin:\$HOME/.local/go/bin:/usr/local/go/bin\""

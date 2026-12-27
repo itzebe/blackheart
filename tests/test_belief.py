@@ -135,3 +135,29 @@ def test_cli_belief_and_check(tmp_path: Path):
 
     path.write_text(VAULT + "\n// changed\n", encoding="utf-8")
     assert _run("belief", str(path), "--check", str(ledger_path)).returncode == 2
+
+
+def test_a_tree_under_a_build_path_still_binds_its_bytes(tmp_path):
+    """Absolute path parts digested a tree under `build/` as the empty string."""
+    from blackheart.belief.ledger import tree_digest
+
+    under = tmp_path / "build" / "proj"
+    under.mkdir(parents=True)
+    (under / "main.go").write_text("package main\n", encoding="utf-8")
+    digest = tree_digest(under)
+    assert digest != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    (under / "main.go").write_text("package main // changed\n", encoding="utf-8")
+    assert tree_digest(under) != digest, "the digest follows the bytes"
+
+
+def test_an_empty_tree_is_refused_rather_than_digested(tmp_path):
+    from blackheart.belief.ledger import tree_digest
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    try:
+        tree_digest(empty)
+    except ValueError as exc:
+        assert "binds nothing" in str(exc)
+    else:
+        raise AssertionError("a digest of nothing must not be returned")

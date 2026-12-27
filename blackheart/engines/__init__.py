@@ -77,6 +77,12 @@ ENGINE_ADAPTERS: dict[str, str] = {
     "halmos": "blackheart.engines.solidity.halmos:HalmosAdapter",
     "echidna": "blackheart.engines.solidity.echidna:EchidnaAdapter",
     "medusa": "blackheart.engines.solidity.medusa:MedusaAdapter",
+    # Semgrep is language-agnostic rule-based static analysis. Registering it as
+    # an adapter (not only an external tool) lets its findings flow through the
+    # orchestrator's dedup / corroboration / no-self-promotion gates beside the
+    # compiler-backed engines.
+    "semgrep": "blackheart.engines.semgrep:SemgrepAdapter",
+    "codeql": "blackheart.engines.codeql:CodeQLAdapter",
 }
 
 #: Engines that analyse Solidity source locally, in the doctrine's order.

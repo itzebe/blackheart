@@ -29,6 +29,23 @@ contract Vault {
 HAS_SOLC = subprocess.run(["which", "solc"], capture_output=True).returncode == 0
 
 
+def _one_compiler(tmp_path) -> str:
+    """The binary *both* sides of an equivalence check will use.
+
+    A host with several solc releases installed has a `solc` on PATH that need
+    not be the one the resolver picks (the newest installed release satisfying
+    the pragma), and then the "deployed" artifact and the recompile differ at
+    byte 13 for a reason that has nothing to do with the source. The check is
+    one evidence chain, so the artifact is compiled here with the resolved
+    binary as well.
+    """
+    from blackheart.ingest.solc import resolve_compiler_for_tree
+
+    resolved, _why = resolve_compiler_for_tree(tmp_path, {"Vault.sol": SOURCE})
+    assert resolved, "no compiler satisfies the fixture's pragma"
+    return resolved[1]
+
+
 def test_immutables_are_named_per_file():
     found = declared_immutables({"Vault.sol": SOURCE})
     assert found == {"Vault.sol": ["fee", "owner"]}
@@ -66,8 +83,9 @@ def test_the_constructor_reproduces_a_real_immutable_runtime():
 
 
 @pytest.mark.skipif(not HAS_SOLC, reason="solc is not installed")
-def test_equivalence_needs_the_constructor_arguments_and_says_so():
-    proc = subprocess.run(["solc", "--combined-json", "bin,bin-runtime", "-"],
+def test_equivalence_needs_the_constructor_arguments_and_says_so(tmp_path):
+    binary = _one_compiler(tmp_path)
+    proc = subprocess.run([binary, "--combined-json", "bin,bin-runtime", "-"],
                           input=SOURCE, capture_output=True, text=True)
     if proc.returncode != 0:
         pytest.skip(f"solc failed: {proc.stderr[:200]}")
@@ -75,12 +93,12 @@ def test_equivalence_needs_the_constructor_arguments_and_says_so():
     args = (0xBEEF).to_bytes(32, "big") + (7).to_bytes(32, "big")
     deployed, _ = runtime_after_constructor(bytes.fromhex(artifact["bin"]), args)
 
-    without = check_equivalence({"Vault.sol": SOURCE}, deployed, compiler="solc")
+    without = check_equivalence({"Vault.sol": SOURCE}, deployed, compiler=binary)
     assert without.status == "IMMUTABLES_UNRECONCILED"
     assert "owner" in without.detail and "fee" in without.detail
     assert not without.equivalent
 
-    with_args = check_equivalence({"Vault.sol": SOURCE}, deployed, compiler="solc",
+    with_args = check_equivalence({"Vault.sol": SOURCE}, deployed, compiler=binary,
                                   constructor_args=args)
     assert with_args.status in ("EQUIVALENT", "EXACT") or with_args.binding.get(
         "status") in ("EXACT", "METADATA_ONLY"), with_args.detail

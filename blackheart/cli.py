@@ -55,6 +55,33 @@ def _load_profile(path: str) -> TargetProfile:
     return TargetProfile(**data)
 
 
+def _engine_options(raw: str) -> dict:
+    """``--options`` as a JSON file path **or** inline JSON.
+
+    Inline JSON is what an operator types for one extra knob, and reading it as a
+    path failed with a bare FileNotFoundError naming the JSON. A missing file is
+    still an error, but a clear one.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"--options is not valid JSON: {exc}") from None
+        if not isinstance(parsed, dict):
+            raise SystemExit("--options must be a JSON object")
+        return parsed
+    path = Path(text)
+    if not path.is_file():
+        raise SystemExit(f"--options file not found: {path}")
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(parsed, dict):
+        raise SystemExit(f"--options file must contain a JSON object: {path}")
+    return parsed
+
+
 def _load_authz(path: str) -> AuthorizationRecord:
     return AuthorizationRecord.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
@@ -160,7 +187,21 @@ def cmd_tools_verify(args: argparse.Namespace) -> int:
     # Fail closed: a tool that is missing or unusable is not "clean". The exit
     # code is what CI and install.sh read, so a warning alone let a host with
     # half its scanners absent report success.
+    from .tools import LICENCE_GATED_INSTALL
+
     bad = [r.name for r in records if r.status in ("missing", "unsupported")]
+    # A licence-gated tool (`tools.LICENCE_GATED_INSTALL`) cannot be installed by
+    # this repository at all, because no script here may accept a licence on the
+    # operator's behalf. Its absence is *declared* -- with the exact manual step
+    # printed -- rather than a broken install, so it does not fail the command
+    # unless `--strict` is asked for. Nothing else is ever exempt: an ordinary
+    # scanner that is absent still exits 1.
+    gated = [name for name in bad if name in LICENCE_GATED_INSTALL]
+    for name in gated:
+        print(f"\nlicence-gated (declared, not a broken install): {name}\n"
+              f"  {LICENCE_GATED_INSTALL[name]}", file=sys.stderr)
+    if not getattr(args, "strict", False):
+        bad = [name for name in bad if name not in LICENCE_GATED_INSTALL]
     if bad:
         print(f"\nWARNING: tools not usable: {', '.join(bad)}", file=sys.stderr)
         return 1
@@ -1306,12 +1347,49 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     contract = getattr(args, "contract", "")
     derived = None
     if source:
-        from .ingest.source_model import ModelNotDerivable, derive_model_target
+        from .ingest.source_model import (
+            ModelNotDerivable,
+            derive_model_target,
+            find_control_contract,
+        )
 
         try:
+            requested_control = getattr(args, "control_contract", "") or contract
             derived = derive_model_target(source, contract=contract)
-            derived_control = (derive_model_target(control_source, contract=contract)
-                               if control_source else None)
+            derived_control = None
+            if control_source:
+                # A control is a different implementation of the same interface
+                # (`SafeBank` beside `VulnerableBank`). Deriving a twin under its
+                # own name namespaces its steps and invariants by *that* name, so
+                # nothing in it could replay the witness or match the invariant --
+                # a genuinely vulnerable twin read as a clean control. Renaming it
+                # to the target's name is what makes the control discriminate.
+                rename_to = contract if requested_control != contract else ""
+                try:
+                    derived_control = derive_model_target(
+                        control_source, contract=requested_control,
+                        rename_to=rename_to)
+                except ModelNotDerivable as exc:
+                    if getattr(args, "control_contract", "") or not contract \
+                            or derived.kind != "solidity":
+                        raise
+                    # The twin is named something else and the operator did not
+                    # say what: identify it by interface overlap, never by guess.
+                    auto = find_control_contract(source, control_source, contract)
+                    if not auto.found:
+                        raise ModelNotDerivable(
+                            f"the control source holds no twin of {contract!r} "
+                            f"({auto.status}: {auto.reason}); name it with "
+                            "--control-contract") from exc
+                    derived_control = derive_model_target(
+                        control_source, contract=auto.contract, rename_to=contract)
+                    print(f"control: {auto.contract} identified in "
+                          f"{control_source} by interface overlap "
+                          f"({auto.interface_overlap:.0%} of {contract}'s API)",
+                          file=sys.stderr)
+                    # The compatibility authority must name the twin this run
+                    # actually read, so the grant is rebuilt from the discovery.
+                    args.control_contract = auto.contract
         except ModelNotDerivable as exc:
             print(f"hunt: {exc}", file=sys.stderr)
             return 2
@@ -1319,10 +1397,51 @@ def cmd_hunt(args: argparse.Namespace) -> int:
             print(f"hunt: --contract applies to a Solidity tree; this source is a "
                   f"{derived.kind} model", file=sys.stderr)
             return 2
+        # A guarded control is inferred from the target's own tree when one is not
+        # declared: a witness with no control is UNKNOWN, and an operator who has to
+        # name a twin by hand is the round trip this removes. Discovery never
+        # invents one (a same-body sibling is refused), and --no-auto-control keeps
+        # the old behaviour for a caller who wants it.
+        auto_control: dict = {}
+        if not control_source and not getattr(args, "no_auto_control", False):
+            from .assurance.control import AutoControl, discover_in_tree
+
+            # The twin rule reads a Solidity tree. On any other model it does not
+            # apply, and saying so is better than scanning for a contract that
+            # cannot be there.
+            auto = (discover_in_tree(source, contract or derived.name)
+                    if derived.kind == "solidity" else
+                    AutoControl("NOT_APPLICABLE",
+                                reason=("control inference reads a Solidity tree; "
+                                        f"this source is a {derived.kind} model")))
+            auto_control = auto.to_dict()
+            if auto.found:
+                control_source = source
+                # The twin must be derived *as* the target, for the same reason a
+                # renamed control is: a composed model namespaces its invariant ids
+                # by contract name, so a `SafeBank`-namespaced control declares no
+                # `VulnerableBank:...` invariant and the verifier reads the absent
+                # invariant as a pass. Naming it on the args is what makes the
+                # deferred factory below rename it too.
+                args.control_contract = auto.contract
+                derived_control = derive_model_target(
+                    control_source, contract=auto.contract,
+                    rename_to=(contract if auto.contract != contract else ""))
+                # Progress goes to stderr: stdout carries the result, and a
+                # `--json` payload must stay one document.
+                print(f"hunt: control DISCOVERED {auto.contract} "
+                      f"({auto.interface_overlap:.0%} API overlap) -- {auto.reason}",
+                      file=sys.stderr)
+            elif auto.status != "NOT_APPLICABLE":
+                print(f"hunt: control {auto.status.lower().replace('_', ' ')} "
+                      f"-- {auto.reason}", file=sys.stderr)
         target: object = derived.target
         cfg_target = lambda: derive_model_target(source, contract=contract).target  # noqa: E731
+        control_contract = (getattr(args, "control_contract", "") or contract)
         cfg_control = (
-            (lambda: derive_model_target(control_source, contract=contract).target)
+            (lambda: derive_model_target(
+                control_source, contract=control_contract,
+                rename_to=contract if control_contract != contract else "").target)
             if derived_control else None)
         control_name = derived_control.name if derived_control else ""
         # A local tree is authorised by its own identity (path + content digest)
@@ -1331,6 +1450,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     else:
         target = args.target
         cfg_target = None
+        auto_control = {}
 
         def control_factory() -> object:
             return _make_target(args.control)
@@ -1358,6 +1478,7 @@ def cmd_hunt(args: argparse.Namespace) -> int:
         target_factory=cfg_target,
         control_factory=cfg_control,
         control_name=control_name,
+        auto_control=auto_control,
         in_scope=(True if args.in_scope else None),
         scope_reference=args.scope_reference or "",
         authorization_gate_passed=(True if args.authorized else None),
@@ -1436,8 +1557,9 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     print(f"hunt target={result.target} stages={len(result.stages)}")
     if getattr(args, "source", ""):
         kind = derived.kind if derived else "source"
-        print(f"  source-derived {kind} model: {args.source} "
-              f"({'control: ' + args.control_source if args.control_source else 'no control'})"
+        control_line = (f"control: {control_source}" if control_source
+                        else "no control")
+        print(f"  source-derived {kind} model: {args.source} ({control_line})"
               " -- a model claim, not a deployed-program confirmation")
     for s in result.stages:
         mark = "ran " if s.ran else "skip"
@@ -1953,6 +2075,67 @@ def cmd_ton(args: argparse.Namespace) -> int:
                   "control); not a deployed-contract confirmation.")
         return 0
 
+    if args.ton_command == "ledger":
+        from .ingest.ledger_synth import synthesize_ledger
+
+        synthesis = synthesize_ledger(args.path, "tact")
+        if synthesis.target is None:
+            payload = synthesis.to_dict()
+            payload["verdict"] = "UNMODELLED"
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"Tact ledger: {args.path}")
+                print("UNMODELLED -- no Tact contract with a balances map and a "
+                      "value-moving method was modelled")
+                for name, reason in synthesis.unmodelled:
+                    print(f"  {name}: {reason}")
+                for note in synthesis.notes:
+                    print(f"  note: {note}")
+            return 2
+
+        cert = certify(synthesis.target, CertifyConfig(
+            max_depth=args.depth, max_sequences=args.max_sequences,
+            price_findings=False))
+        payload: dict = {"target": synthesis.to_dict(), "certificate": cert.to_dict()}
+        control_cert = None
+        control_path = getattr(args, "control", "") or ""
+        if control_path:
+            control_syn = synthesize_ledger(control_path, "tact")
+            if control_syn.target is not None:
+                control_cert = certify(control_syn.target, CertifyConfig(
+                    max_depth=args.depth, max_sequences=args.max_sequences,
+                    price_findings=False))
+                payload["control_certificate"] = control_cert.to_dict()
+            else:
+                payload["control_target"] = control_syn.to_dict()
+        broken = {v["invariant_id"] for v in cert.violations}
+        if not broken:
+            verdict = "NO_VIOLATION" if cert.exhaustive else "INCOMPLETE"
+        elif control_cert is not None and broken <= {
+                v["invariant_id"] for v in control_cert.violations}:
+            verdict = "CONTROL_ALSO_VIOLATES"
+        else:
+            verdict = "BROKEN"
+        payload["verdict"] = verdict
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Tact ledger certification: {synthesis.target.name}")
+            print(f"  modelled: {', '.join(synthesis.modelled)}")
+            for name, reason in synthesis.unmodelled:
+                print(f"  unmodelled: {name} -- {reason}")
+            print(f"  verdict: {verdict}")
+            for violation in cert.violations:
+                print(f"  VIOLATION {violation['invariant_id']} "
+                      f"len={violation['length']}")
+            if control_cert is not None:
+                state = "violates too" if control_cert.violations else "holds"
+                print(f"  control: {state}")
+            if cert.exhaustive and not cert.broke:
+                print(f"  no counterexample up to depth {cert.max_depth}")
+        return 0 if verdict == "NO_VIOLATION" else 1
+
     target = TONTarget(vulnerable=args.vulnerable)
     cert = certify(target, CertifyConfig(
         max_depth=args.depth, max_sequences=args.max_sequences,
@@ -2428,7 +2611,7 @@ def cmd_engines(args: argparse.Namespace) -> int:
     if sub == "run":
         engines = [e.strip() for e in (args.engines or "").split(",") if e.strip()] or None
         authz = _load_authz(args.authz) if args.authz else None
-        opts = json.loads(Path(args.options).read_text(encoding="utf-8")) if args.options else {}
+        opts = _engine_options(args.options)
         from .toolchain.enforce import CompatibilityError
 
         try:
@@ -2456,6 +2639,153 @@ def cmd_engines(args: argparse.Namespace) -> int:
                 result, Path(args.report), engagement=args.engagement or "",
                 authz_status="AUTHORIZED" if authz else "local/disposable")
             print(f"  reports: {written}")
+        return 0
+
+    if sub == "health":
+        from .engines import health as eng_health
+
+        names = [args.engine] if getattr(args, "engine", "") else list_engines()
+        adapters = [get_adapter(n, args.workdir) for n in names]
+        if getattr(args, "history", 0) or getattr(args, "regressions", False):
+            samples = eng_health.history(path=args.store,
+                                         limit=getattr(args, "history", 0) or 0)
+            if not samples:
+                print(f"no health samples recorded in {eng_health.store_path(args.store)}",
+                      file=sys.stderr)
+                return 2
+            payload = {"store": str(eng_health.store_path(args.store)),
+                       "samples": [s.to_dict() for s in samples],
+                       "transitions": eng_health.regressions(samples)}
+            if args.json:
+                print(json.dumps(payload, indent=2, default=str))
+            else:
+                for s in samples:
+                    states = ", ".join(f"{e}={v.get('state', '?')}"
+                                       for e, v in sorted(s.engines.items()))
+                    print(f"{s.at}  {s.host}  {states}")
+                moves = payload["transitions"]
+                print(f"\nregressions: {len(moves)}")
+                for m in moves:
+                    print(f"  {m['at']}  {m['engine']}  {m['from']} -> {m['to']}"
+                          f"  {m.get('detail', '')}")
+            return 2 if payload["transitions"] else 0
+
+        sample = eng_health.probe(adapters)
+        previous = eng_health.history(path=args.store, limit=1)
+        moves = eng_health.transitions(previous[0], sample) if previous else []
+        if getattr(args, "record", False):
+            path = eng_health.record(sample, path=args.store)
+        else:
+            path = eng_health.store_path(args.store)
+        payload = {"sample": sample.to_dict(), "store": str(path),
+                   "recorded": bool(getattr(args, "record", False)),
+                   "transitions": moves}
+        if args.json:
+            print(json.dumps(payload, indent=2, default=str))
+        else:
+            for name, row in sorted(sample.engines.items()):
+                print(f"{name:10} {row.get('state', ''):20} "
+                      f"v{row.get('version') or '-':12} {row.get('detail', '')}")
+            if moves:
+                print("\nchanges since the last sample:")
+                for m in moves:
+                    print(f"  {m['engine']:10} {m['kind']:9} {m['from']} -> {m['to']}")
+            elif previous:
+                print("\nno change since the last sample")
+            if not getattr(args, "record", False):
+                print(f"\n(pass --record to append to {path})")
+        regressed = [m for m in moves if m["kind"] == "REGRESSED"]
+        return 2 if regressed else 0
+
+    if sub == "bench":
+        from .engines import bench as eng_bench
+        from .toolchain.enforce import load_record, self_test_record
+
+        record_obj = None
+        if getattr(args, "compatibility", ""):
+            try:
+                record_obj = load_record(args.compatibility)
+            except (OSError, ValueError, TypeError) as exc:
+                print(f"could not load compatibility record: {exc}", file=sys.stderr)
+                return 2
+        elif getattr(args, "self_test", False):
+            record_obj = self_test_record()
+        else:
+            print("engines bench runs a target through the compatibility gate: "
+                  "pass --compatibility RECORD, or --self-test for the in-repo corpus",
+                  file=sys.stderr)
+            return 2
+        try:
+            corpus_name, cases = eng_bench.load_corpus(args.corpus)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"could not load corpus {args.corpus}: {exc}", file=sys.stderr)
+            return 2
+        names = ([n.strip() for n in args.engines.split(",") if n.strip()]
+                 if getattr(args, "engines", "") else
+                 [n for n in ("slither", "semgrep", "codeql") if n in list_engines()])
+        adapters = [get_adapter(n, args.workdir) for n in names]
+        options: dict = {}
+        for n in names:
+            options[n] = {"repository": args.repository or ""}
+        if "codeql" in names and getattr(args, "codeql_license", ""):
+            options["codeql"].update(license=args.codeql_license,
+                                     repository=args.repository or "")
+        budget = None
+        if getattr(args, "budget_seconds", 0) or getattr(args, "engine_timeout", 0):
+            from .engines.orchestrator import EngineBudget
+
+            budget = EngineBudget(
+                max_seconds=args.budget_seconds or None,
+                per_engine_seconds=args.engine_timeout or None,
+                max_workers=max(1, args.workers or 1))
+        result = eng_bench.run_bench(
+            cases, adapters, root=args.corpus, corpus=corpus_name,
+            compatibility=record_obj, engine_options=options, budget=budget,
+            workers=max(1, args.workers or 1), repository=args.repository or "",
+            commit=getattr(args, "commit", "") or "")
+        if args.out:
+            eng_bench.store(result, args.out)
+        if args.json:
+            print(json.dumps(result.to_dict(), indent=2, default=str))
+        else:
+            print(result.render())
+            if args.out:
+                print(f"\nwritten to {args.out}")
+        missed = sum(s.misses for s in result.scores)
+        return 2 if (missed and getattr(args, "fail_on_miss", False)) else 0
+
+    if sub == "routing":
+        from .engines import bench as eng_bench
+        from .engines.routing import route
+
+        names = ([n.strip() for n in args.engines.split(",") if n.strip()]
+                 if getattr(args, "engines", "") else list_engines())
+        adapters = [get_adapter(n, args.workdir) for n in names]
+        gaps = tuple(g.strip() for g in (getattr(args, "model_gaps", "") or "").split(",")
+                     if g.strip())
+        measured = eng_bench.measured_from(args.bench) if getattr(args, "bench", "") else {}
+        decision = route(adapters, attack_class=args.attack_class,
+                         target_types=(tuple(x.strip() for x in
+                                             (getattr(args, "target_types", "") or "").split(",")
+                                             if x.strip()) or None),
+                         model_gaps=gaps, measured=measured or None)
+        if args.json:
+            print(json.dumps(decision.to_dict(), indent=2, default=str))
+        else:
+            req = decision.requirement
+            if req:
+                print(f"class {req.attack_class!r}: modelled={req.modelled} kind={req.kind or '-'}")
+                print(f"  needs: {', '.join(sorted(req.required)) or 'nothing (no engine can exercise it)'}")
+                print(f"  why:   {req.why}")
+            print("\nselected (in run order):")
+            for name in decision.names:
+                print(f"  {name:10} {decision.roles.get(name, ''):9}")
+            if decision.skipped:
+                print("\nskipped, with the reason:")
+                for s in decision.skipped:
+                    print(f"  {s.engine:10} {s.reason}")
+            for note in decision.notes:
+                print(f"\nnote: {note}")
         return 0
 
     if sub == "status":
@@ -5758,6 +6088,50 @@ def cmd_reachability(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_code_query(args: argparse.Namespace) -> int:
+    """Typed semantic queries over a tree's own model (no new parse)."""
+    from .ingest.semantic import build
+
+    index = build(args.source, limit=args.limit)
+    payload: dict = {"summary": index.summary()}
+    if args.query:
+        try:
+            payload["answer"] = index.query(args.query, args.name or "")
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        payload["query"] = {"kind": args.query, "name": args.name or ""}
+    else:
+        payload["operations"] = [op.to_dict() for op in index.operations]
+        payload["state_types"] = {c: index.types_of(c) for c in index.contracts}
+    if args.json:
+        print(json.dumps(payload, indent=2, default=str))
+        return 0
+    summary = payload["summary"]
+    print(f"semantic index {summary['root']}: {summary['files']} file(s), "
+          f"{summary['contracts']} contract(s), {summary['modelled']}/"
+          f"{summary['operations']} operations modelled")
+    for row in summary["unreadable"]:
+        print(f"  unreadable: {row}")
+    answer = payload.get("answer")
+    if answer is None:
+        for op in payload["operations"]:
+            mark = "m" if op["modelled"] else " "
+            print(f"  [{mark}] {op['contract']}.{op['function']:24} {op['file']}:{op['line']}")
+        for contract, types in sorted(payload["state_types"].items()):
+            for name, type_ in sorted(types.items()):
+                print(f"  {contract}.{name:24} {type_}")
+        return 0
+    if isinstance(answer, dict):
+        for name, type_ in sorted(answer.items()):
+            print(f"  {name:24} {type_}")
+        return 0
+    for row in answer:
+        where = f"{row['file']}:{row['line']}" if row["file"] else "-"
+        print(f"  {row['value']:44} {where:24} [{row['basis']}] {row['detail']}")
+    return 0
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
     """Scan any source tree with the in-engine rule packs -- leads only.
 
@@ -5793,12 +6167,21 @@ def cmd_scan(args: argparse.Namespace) -> int:
 
         payload = json.dumps(to_sarif(report), indent=2)
         if args.sarif == "-":
+            if args.json:
+                print("scan: --sarif - and --json both write their answer to "
+                      "stdout; choose one", file=sys.stderr)
+                return 2
             print(payload)
         else:
             from pathlib import Path
 
             Path(args.sarif).write_text(payload + "\n", encoding="utf-8")
-            print(f"wrote {args.sarif} ({len(report.flags)} lead(s))")
+            # The note is for a human watching the run; stdout is the machine
+            # stream when --json is set, so it must stay parseable.
+            print(f"wrote {args.sarif} ({len(report.flags)} lead(s))",
+                  file=sys.stderr)
+        if args.json:
+            print(json.dumps(report.to_dict(), indent=2))
         if report.blocked:
             return 2
         if (args.fail_on_lead and report.flags) or severity_fail:
@@ -6039,6 +6422,102 @@ def cmd_agent(args: argparse.Namespace) -> int:
             print(f"  BLIND: {', '.join(result.blind)} — seen, not modelled "
                   "(never 'clean')")
     return 0 if result.status not in ("BLIND", "BLOCKED", "EMPTY") else 1
+
+
+def cmd_loop(args: argparse.Namespace) -> int:
+    """Provider-driven agent loop: one guarded tool action at a time.
+
+    A deterministic ``--script`` replays a fixed plan with no model, which is how
+    the loop is demonstrated and tested. Without a script or a configured provider
+    it returns ``NO_PROVIDER`` and runs nothing.
+    """
+    from .budget import Budget
+    from .loop import LoopConfig, build_proposer, default_executor, registry, run_loop
+
+    script = None
+    if args.script:
+        try:
+            payload = json.loads(Path(args.script).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"error: cannot read script: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(payload, list):
+            print("error: --script must be a JSON list of actions", file=sys.stderr)
+            return 2
+        script = payload
+
+    record = None
+    if args.authorization:
+        from .models import AuthorizationRecord
+
+        try:
+            data = json.loads(Path(args.authorization).read_text(encoding="utf-8"))
+            record = AuthorizationRecord.from_dict(data)
+        except (OSError, json.JSONDecodeError, TypeError, KeyError) as exc:
+            print(f"error: cannot read authorization record: {exc}", file=sys.stderr)
+            return 2
+
+    provider = getattr(args, "provider", "auto")
+    router = None
+    host_path = ""
+    if script is None and provider == "auto":
+        from .providers.router import build_router
+
+        router = build_router()
+        if not router.available():
+            print(
+                "NO_PROVIDER: no model provider is configured (set a provider key "
+                "and BLACKHEART_PROVIDERS, pass --script, or drive it from the "
+                "connected agent with --provider host); nothing ran",
+                file=sys.stderr,
+            )
+            return 2
+    if script is None and provider == "host":
+        host_path = getattr(args, "actions", "") or ""
+        if not host_path:
+            print("error: --provider host needs --actions PATH (a JSONL mailbox)",
+                  file=sys.stderr)
+            return 2
+
+    proposer, provider_reason = build_proposer(
+        router=router, script=script, host_path=host_path,
+        host_timeout=float(getattr(args, "host_timeout", 0.0) or 0.0),
+    )
+    if proposer is None:
+        print(provider_reason, file=sys.stderr)
+        return 2
+
+    turns = max(1, args.max_turns)
+    config = LoopConfig(
+        goal=args.goal,
+        scope=args.scope or "",
+        authorization=record,
+        budget=Budget(max_turns=turns, reserve_turns=min(2, turns - 1)),
+        max_steps=max(1, args.max_steps),
+        allow_active_writes=bool(args.allow_active_writes),
+        audit_path=args.audit or "",
+        belief_path=(args.belief or (host_path + ".belief.json" if host_path else "")),
+    )
+    result = run_loop(proposer, default_executor(), config=config,
+                      tools=list(registry().values()))
+
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, default=str))
+    else:
+        print(f"loop: {result.status} — {result.reason}")
+        for step in result.steps:
+            state = "ok" if step.ok else ("refused" if not step.allowed else "failed")
+            print(f"  [{step.index}] {step.tool} -> {state}: {step.reason}")
+        if result.audit:
+            print(f"  audit: {result.audit.get('path')} "
+                  f"steps={result.audit.get('steps_logged')} "
+                  f"integrity={result.audit.get('integrity', {}).get('ok')}")
+
+    if result.status in ("COMPLETED", "PAYABLE_FOUND", "AWAITING_REVIEW", "SCOPE_EXHAUSTED"):
+        return 0
+    if result.status in ("REFUSED", "NO_PROGRESS"):
+        return 1
+    return 2
 
 
 def cmd_drive(args: argparse.Namespace) -> int:
@@ -12307,6 +12786,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         contract_name=getattr(args, "contract", "") or "",
         protocol=getattr(args, "protocol", False),
         protocol_infer_links=getattr(args, "protocol_infer_links", True),
+        protocol_max_contracts=getattr(args, "protocol_max_contracts", 16),
         ast_path=getattr(args, "ast", "") or "",
         compiler_ast=getattr(args, "compiler_ast", False),
         compiler=getattr(args, "compiler", "") or "",
@@ -13762,6 +14242,101 @@ def cmd_flash(args: argparse.Namespace) -> int:
     return 0 if report.status == PROFITABLE else 1
 
 
+def _load_assumption_target(name: str, source: str, contract: str):
+    """A target from a registered name or a local source tree/file (composed)."""
+    if name:
+        from .invariants.registry import make_target
+
+        return make_target(name)
+    from pathlib import Path
+
+    from .ingest.protocol import build_protocol
+    from .ingest.solidity import scan_source
+
+    root = Path(source)
+    if not root.exists():
+        raise SystemExit(f"assumption: source {source!r} does not exist")
+    files = ([root] if root.is_file() else sorted(root.rglob("*.sol")))
+    surfaces: dict = {}
+    for path in files:
+        try:
+            for surface in scan_source(path.read_text(encoding="utf-8", errors="replace"),
+                                       str(path)):
+                surfaces[surface.name] = surface
+        except OSError:
+            continue
+    if not surfaces:
+        raise SystemExit(f"assumption: no Solidity contracts found under {source!r}")
+    roots = (contract,) if contract else tuple(surfaces)
+    target, _ = build_protocol(surfaces, infer_links=True, roots=roots)
+    return target
+
+
+def cmd_assumption(args: argparse.Namespace) -> int:
+    """Falsify the environmental assumptions a protocol relies on."""
+    import json
+
+    from .assumption import ASSUMPTIONS, VARIANTS, render, screen
+
+    sub = getattr(args, "assumption_cmd", "") or "list"
+    if sub == "list":
+        rows = [{"poison": pid, "assumption": ASSUMPTIONS.get(pid, "")}
+                for pid in VARIANTS]
+        if getattr(args, "json", False):
+            print(json.dumps(rows, indent=2, sort_keys=True))
+        else:
+            for row in rows:
+                print(f"{row['poison']:20} {row['assumption']}")
+        return 0
+
+    target = _load_assumption_target(args.target or "", args.source or "",
+                                     args.contract or "")
+    control = None
+    if (args.control or args.control_source):
+        control = _load_assumption_target(args.control or "", args.control_source or "",
+                                          args.control_contract or "")
+    report = screen(target, control=control, poison=args.poison,
+                    depth=args.depth, sequences=args.budget,
+                    relations=args.relations)
+    print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+          if args.json else render(report))
+    if report.validated:
+        return 0
+    if all(row.verdict == "INAPPLICABLE" for row in report.rows):
+        return 2
+    return 1
+
+
+def cmd_vfmath(args: argparse.Namespace) -> int:
+    """Falsify the arithmetic of a contract's value map against a control twin."""
+    import json
+
+    from .vfmath import DEFAULT_GRID, render, screen
+
+    target = _load_assumption_target(args.target or "", args.source or "",
+                                     args.contract or "")
+    control = None
+    if (args.control or args.control_source):
+        control = _load_assumption_target(args.control or "", args.control_source or "",
+                                          args.control_contract or "")
+    grid = DEFAULT_GRID
+    if getattr(args, "grid", ""):
+        try:
+            grid = tuple(int(part) for part in args.grid.split(",") if part.strip())
+        except ValueError:
+            print("vfmath: --grid must be comma-separated integers")
+            return 2
+    report = screen(target, op=args.op, param=args.param, output=args.output,
+                    control=control, actor=args.actor, grid=grid)
+    print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+          if args.json else render(report))
+    if report.validated:
+        return 0
+    if all(row.verdict == "UNEVALUABLE" for row in report.rows):
+        return 2
+    return 1
+
+
 def cmd_unnamed(args: argparse.Namespace) -> int:
     """Derive what the code does not name: a relation, its oracle, its verdict."""
     from .relations import investigate, render_unnamed
@@ -13814,6 +14389,14 @@ def cmd_unnamed(args: argparse.Namespace) -> int:
         for record in to_finding_records(report):
             repo.save(record)
         print(f"recorded {len(to_finding_records(report))} lead(s) in {args.record}")
+    if getattr(args, "promote", ""):
+        from .relations.promote import promote as promote_relations
+
+        written = promote_relations(report, args.promote,
+                                    target=getattr(report, "target", ""))
+        print(f"promoted {len(written)} UNNAMED relation(s) as a class record + "
+              f"failing-first scaffold in {args.promote} "
+              "(a plan; a model is registered by a human, never generated)")
     unverified_gap = [v for v in report.unverified if v.execution != "BOUND"]
     if args.fail_on_gap and (not report.model_complete or report.truncated
                              or unverified_gap):
@@ -14209,6 +14792,32 @@ def cmd_web3(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_guard_trace(args: argparse.Namespace) -> int:
+    """Trace the authorization guard around a service's handlers.
+
+    The missing half of reachability triage: a handler that exists is not an
+    endpoint that is reachable. A ``GUARDED`` tree means an auth
+    middleware/allowlist/role wraps the service, so an "exposed endpoint" lead
+    is suppressed; ``UNGUARDED`` means no guard was found and the lead stands
+    (still not a finding); ``UNKNOWN`` means the tree could not be read. Exit 2
+    on ``UNKNOWN`` so a failed read is never a clean answer.
+    """
+    from .guard_trace import evaluate_exposure
+
+    result = evaluate_exposure(args.path)
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(
+            f"guard_status: {result['guard_status']}  verdict: {result['verdict']}  "
+            f"({result['guard_count']} guard(s))"
+        )
+        print(result["reason"])
+        for g in result["guards"][:25]:
+            print(f"  {g['file']}:{g['line']}  {g['text'][:100]}")
+    return 2 if result["guard_status"] == "UNKNOWN" else 0
+
+
 def cmd_web_probe(args: argparse.Namespace) -> int:
     """Read-only web probes, plus the explicitly opted-in active probes.
 
@@ -14442,6 +15051,9 @@ def build_parser() -> argparse.ArgumentParser:
     tsub = t.add_subparsers(dest="sub", required=True)
     tv = tsub.add_parser("verify", help="verify toolchain")
     tv.add_argument("--out", default="research/private/tools/registry.json")
+    tv.add_argument("--strict", action="store_true",
+                    help="also fail when a licence-gated tool (codeql) is absent; "
+                         "by default its absence is declared, with the manual step printed")
     tv.set_defaults(func=cmd_tools_verify)
     ti = tsub.add_parser("install",
                          help="install tools through the toolchain recipes")
@@ -15835,6 +16447,20 @@ def build_parser() -> argparse.ArgumentParser:
                      help="reuse unchanged files from --checkpoint")
     scn.set_defaults(func=cmd_scan)
 
+    sem = sub.add_parser(
+        "code-query",
+        help="typed semantic queries over a tree's model (writers/readers/callers/"
+             "callees/guards/types)")
+    sem.add_argument("source", help="source tree or one file")
+    sem.add_argument("--query", choices=("writers", "readers", "callers", "callees",
+                                         "guards", "types", "unmodelled"),
+                     help="ask one question (omit to dump the index)")
+    sem.add_argument("--name", help="state variable, function or contract the query names")
+    sem.add_argument("--limit", type=int, default=200,
+                     help="cap on files read (default 200; the summary prints the count)")
+    sem.add_argument("--json", action="store_true")
+    sem.set_defaults(func=cmd_code_query)
+
     rch = sub.add_parser(
         "reachability",
         help="triage a tree's flagged code by remote reachability (any supported language)")
@@ -15957,6 +16583,35 @@ def build_parser() -> argparse.ArgumentParser:
     agt.add_argument("--max-targets", type=int, default=0)
     agt.add_argument("--json", action="store_true")
     agt.set_defaults(func=cmd_agent)
+
+    lp = sub.add_parser(
+        "loop",
+        help="provider-driven agent loop: one guarded tool action at a time")
+    lp.add_argument("--goal", default="", help="what the loop is trying to learn")
+    lp.add_argument("--script", help="JSON list of actions to replay (deterministic run)")
+    lp.add_argument("--provider", choices=("auto", "host", "none"), default="auto",
+                    help="auto uses a configured model provider; host lets the "
+                         "connected agent drive it through --actions; none runs "
+                         "nothing without --script")
+    lp.add_argument("--actions",
+                    help="with --provider host: a JSONL mailbox the agent appends "
+                         "one action to per line")
+    lp.add_argument("--host-timeout", type=float, default=0.0,
+                    help="with --provider host: seconds to wait for the next action")
+    lp.add_argument("--belief",
+                    help="write the belief state here after every step (default: "
+                         "the actions path + .belief.json for a host run)")
+    lp.add_argument("--scope", default="",
+                    help="the asset a target tool may act on")
+    lp.add_argument("--authorization",
+                    help="verified AuthorizationRecord JSON for target tools")
+    lp.add_argument("--max-steps", type=int, default=25)
+    lp.add_argument("--max-turns", type=int, default=25)
+    lp.add_argument("--allow-active-writes", action="store_true",
+                    help="opt in to writes against an authorized target")
+    lp.add_argument("--audit", help="hash-chained audit log path")
+    lp.add_argument("--json", action="store_true")
+    lp.set_defaults(func=cmd_loop)
 
     drv = sub.add_parser(
         "drive",
@@ -16387,6 +17042,10 @@ def build_parser() -> argparse.ArgumentParser:
     unnamed.add_argument("--record", default="",
                          help="write UNNAMED/UNVERIFIED relations as UNCONFIRMED finding "
                               "leads into this findings directory")
+    unnamed.add_argument("--promote", default="",
+                         help="write each UNNAMED relation as a class record + a "
+                              "failing-first test scaffold into this directory (a plan; "
+                              "a model is registered by a human, never generated)")
     unnamed.add_argument("--fail-on-gap", dest="fail_on_gap", action="store_true",
                          help="exit 2 when the model is incomplete, the search truncated, "
                               "or a broken relation has no oracle")
@@ -16457,6 +17116,65 @@ def build_parser() -> argparse.ArgumentParser:
                                help="the commit the record is bound to")
     poison_parser.add_argument("--json", action="store_true", help="render as JSON")
     poison_parser.set_defaults(func=cmd_poison)
+
+    assumption = sub.add_parser(
+        "assumption",
+        help="falsify the environmental assumptions a protocol relies on: poison "
+             "its token counterparty (fee/rebasing/silent-transfer) and re-certify, "
+             "VALIDATED only when a control twin survives the same poison")
+    asub2 = assumption.add_subparsers(dest="assumption_cmd")
+    assum_list = asub2.add_parser(
+        "list", help="list the poisonable assumptions (the counterparty variants)")
+    assum_list.add_argument("--json", action="store_true", help="render as JSON")
+    assum_screen = asub2.add_parser(
+        "screen", help="poison a target's token and judge the break against a control")
+    assum_screen.add_argument("--target", default="",
+                              help="a registered target name (see `blackheart differential --list`)")
+    assum_screen.add_argument("--source", default="",
+                              help="a local .sol tree or file to compose")
+    assum_screen.add_argument("--contract", default="",
+                              help="with --source: one root contract")
+    assum_screen.add_argument("--control", default="",
+                              help="a registered control (guarded twin) target name")
+    assum_screen.add_argument("--control-source", default="",
+                              help="a guarded twin tree or file")
+    assum_screen.add_argument("--control-contract", default="",
+                              help="with --control-source: one root contract")
+    assum_screen.add_argument("--poison", default="fee-on-transfer",
+                              help="a variant id (see `blackheart assumption list`)")
+    assum_screen.add_argument("--depth", type=int, default=3,
+                              help="max sequence length enumerated (default: 3)")
+    assum_screen.add_argument("--budget", type=int, default=60000,
+                              help="sequence budget (default: 60000)")
+    assum_screen.add_argument("--relations", dest="relations", action="store_true",
+                              default=True,
+                              help="also diff the target's derived relations (default on)")
+    assum_screen.add_argument("--no-relations", dest="relations", action="store_false",
+                              help="skip the relation pass (faster)")
+    assum_screen.add_argument("--json", action="store_true", help="render as JSON")
+    assumption.set_defaults(func=cmd_assumption)
+
+    vf = sub.add_parser(
+        "vfmath",
+        help="falsify the arithmetic of a contract's value map (monotone, positive, "
+             "homogeneous, subadditive) by sampling f(input) and judging a break "
+             "against a control twin")
+    vf.add_argument("--target", default="", help="a registered target name")
+    vf.add_argument("--source", default="", help="a local .sol tree or file to compose")
+    vf.add_argument("--contract", default="", help="with --source: one root contract")
+    vf.add_argument("--control", default="", help="a registered control target name")
+    vf.add_argument("--control-source", default="", help="a guarded twin tree or file")
+    vf.add_argument("--control-contract", default="",
+                    help="with --control-source: one root contract")
+    vf.add_argument("--op", required=True, help="the operation to sample (e.g. deposit)")
+    vf.add_argument("--param", required=True, help="its input parameter (e.g. amount)")
+    vf.add_argument("--output", required=True,
+                    help="dotted snapshot path to the result (e.g. shares.attacker)")
+    vf.add_argument("--actor", default="attacker", help="the acting account")
+    vf.add_argument("--grid", default="",
+                    help="comma-separated input grid (default: the built-in grid)")
+    vf.add_argument("--json", action="store_true", help="render as JSON")
+    vf.set_defaults(func=cmd_vfmath)
 
     aede = sub.add_parser(
         "aede",
@@ -16711,6 +17429,12 @@ def build_parser() -> argparse.ArgumentParser:
     hn.add_argument("--contract", default="",
                     help="with --source on a Solidity tree, compose this contract "
                          "(default: every contract in the tree)")
+    hn.add_argument("--control-contract", default="",
+                    help="with --control-source, the twin's contract name when it "
+                         "differs from --contract (a renamed guarded twin)")
+    hn.add_argument("--no-auto-control", action="store_true",
+                    help="do not infer a guarded twin from the target's own tree "
+                         "(the control is then UNKNOWN, never assumed-pass)")
     hn.add_argument("--repro", action="store_true",
                     help="with --source on a JavaScript/TypeScript tree, replay the "
                          "found witness on the real source through Node")
@@ -17524,12 +18248,65 @@ def build_parser() -> argparse.ArgumentParser:
     enr.add_argument("--asset", help="asset id within the authorization record")
     enr.add_argument("--allow-local", action="store_true",
                      help="opt in to a local/disposable target (bypasses the remote authz gate)")
-    enr.add_argument("--options", help="per-engine options JSON")
+    enr.add_argument("--options",
+                     help="per-engine options: inline JSON or the path of a JSON file")
     enr.add_argument("--report", help="write reports to this directory")
     enr.add_argument("--engagement", help="engagement name for the report")
     enr.add_argument("--compatibility", metavar="RECORD",
                      help="language-aware compatibility record (JSON) for this target")
     enr.set_defaults(func=cmd_engines)
+
+    enh = ensub.add_parser("health", parents=[en_common],
+                           help="probe engines and record the series (--record/--history)")
+    enh.add_argument("--engine", help="one engine (default: all)")
+    enh.add_argument("--record", action="store_true",
+                     help="append this probe to the health series")
+    enh.add_argument("--history", type=int, default=0, metavar="N",
+                     help="print the newest N recorded samples and their regressions")
+    enh.add_argument("--regressions", action="store_true",
+                     help="exit 2 if any stored transition is a regression")
+    enh.add_argument("--store", help="health series path (default $BLACKHEART_ENGINE_HEALTH "
+                                     "or ~/.blackheart/engine-health.jsonl)")
+    enh.add_argument("--json", action="store_true")
+    enh.set_defaults(func=cmd_engines)
+
+    enbn = ensub.add_parser("bench", parents=[en_common],
+                            help="per-engine recall/precision on a labelled corpus")
+    enbn.add_argument("--corpus", default="benchmarks/engines",
+                      help="corpus directory holding manifest.json")
+    enbn.add_argument("--engines", help="comma-separated (default: slither,semgrep,codeql)")
+    enbn.add_argument("--compatibility", metavar="RECORD",
+                      help="compatibility record bound to the corpus")
+    enbn.add_argument("--self-test", action="store_true",
+                      help="use the repository's own self-test authority (in-repo corpus)")
+    enbn.add_argument("--repository", default="",
+                      help="repository identity the corpus declares (self-test needs it)")
+    enbn.add_argument("--commit", default="")
+    enbn.add_argument("--codeql-license", default="",
+                      help="the declared licence for a CodeQL run (e.g. open-source)")
+    enbn.add_argument("--workers", type=int, default=1)
+    enbn.add_argument("--budget-seconds", type=float, default=0.0,
+                      help="wall-clock budget for each case")
+    enbn.add_argument("--engine-timeout", type=float, default=0.0,
+                      help="per-engine timeout inside a case")
+    enbn.add_argument("--out", help="store the result JSON (routing can consult it)")
+    enbn.add_argument("--fail-on-miss", action="store_true",
+                      help="exit 2 when a declared engine misses a labelled case")
+    enbn.add_argument("--json", action="store_true")
+    enbn.set_defaults(func=cmd_engines)
+
+    enrt = ensub.add_parser("routing", parents=[en_common],
+                            help="which engines can exercise an attack class, and why not")
+    enrt.add_argument("--class", dest="attack_class", default="",
+                      help="objective category from the class ledger (e.g. callback-reentrancy)")
+    enrt.add_argument("--engines", help="comma-separated (default: all known)")
+    enrt.add_argument("--target-types", default="",
+                      help="comma-separated target types the tree provides")
+    enrt.add_argument("--model-gaps", default="",
+                      help="comma-separated constructs from `blackheart model-gaps`")
+    enrt.add_argument("--bench", help="a stored `engines bench` result to rank by")
+    enrt.add_argument("--json", action="store_true")
+    enrt.set_defaults(func=cmd_engines)
 
     ens = ensub.add_parser("status", parents=[en_common],
                            help="run state + per-engine health snapshot")
@@ -18733,7 +19510,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help=argparse.SUPPRESS)
     ms.set_defaults(allow_fallback=True)
     ms.add_argument("--assume-known", action="store_true")
-    ms.add_argument("--out", default="")
+    ms.add_argument("--out", default="", metavar="DIR",
+                    help="directory the mission writes mission.json and "
+                         "MISSION.md into")
     ms.add_argument("--json", action="store_true")
     ms.set_defaults(func=cmd_mission)
 
@@ -18796,6 +19575,12 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--no-infer-links", dest="protocol_infer_links",
                     action="store_false", default=True,
                     help="with --protocol, do not infer links from source calls")
+    pl.add_argument("--protocol-max-contracts", type=int, default=16,
+                    dest="protocol_max_contracts",
+                    help="with --protocol, how many contracts the composition may "
+                         "enter (default 16). A wider closure covers calls into "
+                         "more contracts at a super-linear search cost; a call "
+                         "into a dropped contract is a named gap")
     pl.add_argument("--ast", default="",
                     help="with --source, a solc source-unit AST or combined-json file "
                          "to build the surface from instead of the lexer")
@@ -19439,6 +20224,18 @@ def build_parser() -> argparse.ArgumentParser:
     ton_cert.add_argument("--expect", choices=["any", "vulnerable", "guarded"], default="guarded")
     ton_cert.add_argument("--json", action="store_true")
     ton_cert.set_defaults(func=cmd_ton)
+    ton_ledger = ton_sub.add_parser(
+        "ledger",
+        help="model a Tact tree's balance accounting (conservation + "
+             "supply-authorization) and certify it -- the accounting model that "
+             "complements `ton hunt`'s authorization model")
+    ton_ledger.add_argument("path")
+    ton_ledger.add_argument("--control", default="",
+                            help="guarded-twin Tact tree (the discriminating control)")
+    ton_ledger.add_argument("--depth", type=int, default=2)
+    ton_ledger.add_argument("--max-sequences", type=int, default=20_000)
+    ton_ledger.add_argument("--json", action="store_true")
+    ton_ledger.set_defaults(func=cmd_ton)
 
     imp = sub.add_parser(
         "improve",
@@ -19856,6 +20653,14 @@ def build_parser() -> argparse.ArgumentParser:
     w3.add_argument("--findings", default="", help="findings repository directory")
     w3.add_argument("--json", action="store_true")
     w3.set_defaults(func=cmd_web3)
+
+    gt = sub.add_parser(
+        "guard-trace",
+        help="trace the auth/guard around a service's handlers "
+             "(a GUARDED tree suppresses an 'exposed endpoint' lead)")
+    gt.add_argument("path", help="the service tree to trace")
+    gt.add_argument("--json", action="store_true")
+    gt.set_defaults(func=cmd_guard_trace)
 
     return p
 

@@ -747,3 +747,28 @@ def test_a_seeded_token_with_no_public_mint_is_refused_not_rendered():
     assert lines == []
     assert error is not None and "no public mint" in error
 
+
+
+def test_is_renderable_knows_its_forms():
+    from blackheart.pocgen import is_renderable
+
+    for ok in (
+        "ether:solvency:balances",
+        "RecipientBank:ether:solvency:balances",
+        "solvency:asset-liability",
+        "Vault:solvency:balance-totalSupply",
+        "conservation:balance-totalSupply",
+        "authorization:owner",
+        "Vault:authorization:owner",
+        "bounded:amount-100",
+        "round-trip:share-issuance",
+    ):
+        assert is_renderable(ok), ok
+    for bad in (
+        "share-price-never-falls",
+        "RecipientBank:share-price-never-falls",
+        "round-trip:something-else",
+        "manipulation:oracle",
+        "",
+    ):
+        assert not is_renderable(bad), bad

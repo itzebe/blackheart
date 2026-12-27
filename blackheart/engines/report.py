@@ -17,6 +17,7 @@ and is honest by construction:
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from .orchestrator import FindingCluster, OrchestrationResult
 from .schema import SEVERITY_ORDER
@@ -219,7 +220,7 @@ def render_sarif(result: OrchestrationResult) -> str:
                 },
             }
         location = _sarif_location(r.source_location, r.component)
-        results.append({
+        entry: dict[str, Any] = {
             "ruleId": rule_id,
             "level": _SARIF_LEVEL.get(cluster.severity, "note"),
             "message": {"text": (r.description or r.title)[:1000]},
@@ -232,7 +233,18 @@ def render_sarif(result: OrchestrationResult) -> str:
                 "corroborated": cluster.corroborated,
                 "contradiction": cluster.contradiction,
             },
-        })
+        }
+        # A data-flow engine (CodeQL) reports the source-to-sink path; carrying it
+        # is the difference between "a location" and "why the engine believed it
+        # was reachable". A single-location finding emits neither key.
+        if r.code_flows:
+            entry["codeFlows"] = _sarif_code_flows(r.code_flows)
+        if r.related_locations:
+            entry["relatedLocations"] = [
+                dict(_sarif_location(text, r.component), id=index,
+                     message={"text": f"related location {index}"})
+                for index, text in enumerate(r.related_locations, start=1)]
+        results.append(entry)
     sarif = {
         "version": "2.1.0",
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -248,12 +260,41 @@ def render_sarif(result: OrchestrationResult) -> str:
     return json.dumps(sarif, indent=2)
 
 
+def _sarif_code_flows(flows: list[list[str]]) -> list[dict]:
+    """Engine data-flow steps -> SARIF ``codeFlows`` (one thread per flow)."""
+    out: list[dict] = []
+    for flow in flows:
+        locations = [{"location": _sarif_location(step, ""),
+                      "module": step} for step in flow if step]
+        if locations:
+            out.append({"threadFlows": [{"locations": locations}]})
+    return out
+
+
 def _sarif_location(source_location: str, component: str) -> dict:
-    if source_location and "/" in source_location or (source_location and "." in source_location):
-        uri = source_location.replace("\\", "/").lstrip("/")
-        if ".." not in uri.split("/"):
-            return {"physicalLocation": {"artifactLocation": {"uri": uri}}}
-    return {"logicalLocations": [{"fullyQualifiedName": component or source_location or "target"}]}
+    """A `path`, `path:line` or `path:line:col` becomes a SARIF physical location.
+
+    Engines report `file:line` (and sometimes `file:line:col`); the line must land
+    in `region.startLine`, not inside the URI, or a consumer reads `a.sol:6` as a
+    file name and loses the line.
+    """
+    text = (source_location or "").replace("\\", "/").strip()
+    uri, line, column = text, None, None
+    if text:
+        parts = text.rsplit(":", 2)
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            uri, line, column = parts[0], int(parts[1]), int(parts[2])
+        elif len(parts) >= 2 and parts[-1].isdigit():
+            uri, line = text.rsplit(":", 1)[0], int(parts[-1])
+    if uri and ("/" in uri or "." in uri) and ".." not in uri.split("/"):
+        physical: dict[str, Any] = {"artifactLocation": {"uri": uri.lstrip("/")}}
+        if line:
+            region: dict[str, Any] = {"startLine": line}
+            if column:
+                region["startColumn"] = column
+            physical["region"] = region
+        return {"physicalLocation": physical}
+    return {"logicalLocations": [{"fullyQualifiedName": component or text or "target"}]}
 
 
 def _slug(text: str) -> str:

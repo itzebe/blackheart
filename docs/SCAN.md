@@ -24,6 +24,7 @@ blackheart scan <path>                 # human-readable report
 blackheart scan <path> --json          # machine-readable
 blackheart scan <path> --sarif -       # SARIF 2.1.0 to stdout
 blackheart scan <path> --sarif out.sarif
+blackheart scan <path> --json --sarif out.sarif   # both: JSON on stdout
 blackheart scan <path> --fail-on-lead  # CI: exit 1 when any lead is found
 blackheart scan <path> --language Python
 blackheart scan <path> --allow-unscanned Haskell
@@ -100,7 +101,11 @@ Rust, Go and Vyper the deep engines are still the right tool.
 
 ## SARIF 2.1.0
 
-`--sarif PATH` (or `-` for stdout) writes a SARIF 2.1.0 log. Every result
+`--sarif PATH` (or `-` for stdout) writes a SARIF 2.1.0 log. The confirmation
+note for a written file goes to **stderr**, so `--json` stays a parseable machine
+stream on stdout; `--json --sarif PATH` prints the JSON report as well. Asking for
+`--sarif -` and `--json` together is refused (exit 2) rather than silently
+choosing one, because two answers cannot share stdout. Every result
 carries `properties.lead: true` and `properties.triage` with the disposition; the
 result `level` is a presentation hint derived from the severity hint, not a
 verdict. This is deliberately separate from the findings repository's SARIF

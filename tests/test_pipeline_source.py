@@ -1083,3 +1083,38 @@ def test_a_compiled_entry_never_stands_in_for_the_whole_tree(tmp_path):
         evidence_root=str(tmp_path / "evidence-twin"),
     ))
     assert twin.status == "NO_VIOLATION", twin.to_dict()
+
+
+def test_a_supplied_control_file_names_its_twin_by_interface(tmp_path):
+    """A control file holding only the patched twin is still the control.
+
+    The operator supplies the file, so its contract name is theirs to choose;
+    identifying the twin by interface overlap (never by guessing) is what lets
+    the witness replay on the patched body. Before the fix the twin's invariant
+    id kept its own prefix, the control was reported as not declaring the
+    violation, and an explicit control could never discriminate.
+    """
+    from pathlib import Path
+
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    fixture = Path(__file__).parent / "fixtures" / "solvency" / "Solvency.sol"
+    text = fixture.read_text(encoding="utf-8")
+    control = tmp_path / "Control.sol"
+    # The patched twin alone, under its own name (SafeBank), with the token.
+    token = text.split("contract VulnerableBank")[0]
+    safe = "contract SafeBank" + text.split("contract SafeBank", 1)[1]
+    control.write_text(token + safe, encoding="utf-8")
+
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(fixture),
+        contract_name="VulnerableBank",
+        max_depth=4,
+        certify_max_sequences=60000,
+        control_source=str(control),
+        write_finding=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    checks = result.verification.get("checks") or {}
+    assert checks.get("control_integrity", {}).get("passed") is True, result.to_dict()
+    assert not any("does not declare" in r for r in result.reasons), result.reasons

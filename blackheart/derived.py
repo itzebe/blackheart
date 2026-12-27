@@ -98,16 +98,32 @@ def certify_source(source: str, *, contract: str = "", control_source: str = "",
     if violations:
         reasons.append(f"{len(violations)} witness(es) at depth {depth} on {derived.name}")
         if control_source:
-            twin = derive_model_target(control_source,
-                                       contract=control_contract or contract)
+            named = control_contract or contract
+            # A twin under its own name is namespaced by that name, so it could
+            # neither replay the witness nor declare the invariant the witness
+            # broke. Rename it to the target's contract, then ask for the *same*
+            # invariant: a control that breaks some other invariant still
+            # distinguishes this witness.
+            twin = derive_model_target(
+                control_source, contract=named,
+                rename_to=contract if contract and named != contract else "")
             twin_cert = certify(twin.target, config)
-            control = {"name": twin.name, "violations": len(twin_cert.violations),
-                       "status": (CONTROL_ALSO_VULNERABLE if twin_cert.violations
+            twin_violations = twin_cert.violations or []
+            same = [v for v in twin_violations
+                    if str(v.get("invariant_id", "")) == invariant_id]
+            control = {"name": twin.name, "violations": len(twin_violations),
+                       "same_invariant": len(same),
+                       "status": (CONTROL_ALSO_VULNERABLE if same
                                   else "CONTROL_CLEAN")}
-            status = CONTROL_ALSO_VULNERABLE if twin_cert.violations else REPRODUCED
-            if twin_cert.violations:
-                reasons.append(f"the control {twin.name} breaks the same invariant, so "
-                               "the witness does not distinguish the target")
+            status = CONTROL_ALSO_VULNERABLE if same else REPRODUCED
+            if same:
+                reasons.append(f"the control {twin.name} breaks the same invariant "
+                               "(does not distinguish the target)")
+            elif twin_violations:
+                reasons.append(
+                    f"the control {twin.name} breaks {len(twin_violations)} other "
+                    f"invariant(s) but not {invariant_id!r}; this witness still "
+                    "distinguishes it")
         else:
             status = REPRODUCED
     else:
