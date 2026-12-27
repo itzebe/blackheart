@@ -1179,6 +1179,25 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   modifier (`lastUpdateTime` advances), and the 4-argument overload must be the
   one that rounds up.
 
+- **A file-level constant keeps its value, and its file keeps its identity.**
+  Every access guard in the live Ethos tree reads
+  `contractAddressManager.getContractAddressForName(ETHOS_VOUCH_V2)` and compares
+  the answer to `msg.sender`, with the tags declared as `string constant` in
+  `src/utils/Constants.sol`. Two defects made each one an unknown identifier: the
+  lexer captured the *value* from the noise-stripped text, so
+  `string constant TAG = "TAG"` read as `" "` (the quotes survived, the contents
+  did not) — positions come from the stripped text and the value from the source,
+  which the stripper's length-preservation makes safe; and `tree_registry` keys
+  one surface per **name**, while a file that declares only constants is named
+  after its stem — a Foundry tree has six `Constants.sol`, so the target's
+  constants lost to a vendored library's by implementation score. A `kind="file"`
+  surface is keyed by its path now, in the lexer path and in the AST path's merge
+  (`pipeline._merge_file_surfaces`, which deduplicated on the stem too). A
+  `string` constant is evaluated and seeded, never swept: it is the argument of a
+  registry read, not a quantity. Measured on `EthosVouchV2 --protocol`: reachable
+  items outside the model **145 → 50**, unmodelled statements **28 → 4**,
+  unmodelled functions **27 → 4**. Acceptance bar: `tests/test_file_constants.py`.
+
 - **The Compound family is fully modelled, and two silent wrong models are gone.**
   Every lending market in the Compound/Cream lineage computes interest in one
   statement -- `Exp memory f = mul_(Exp({mantissa: borrowRate}), blockDelta)` --
