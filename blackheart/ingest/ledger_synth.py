@@ -33,11 +33,13 @@ _SKIP_DIRS = {"test", "tests", "__pycache__", ".git", "vendor", "node_modules",
               "build", "dist", "target", "out", "bin", "obj"}
 
 _SUFFIX = {"java": ".java", "csharp": ".cs", "php": ".php", "ruby": ".rb",
-           "move": ".move", "cairo": ".cairo"}
+           "move": ".move", "cairo": ".cairo", "tact": ".tact"}
 
 #: Move and Cairo are module-shaped, not class-shaped (a Starknet contract is a
 #: ``mod``, an Aptos package a ``module``).
 _MODULE = re.compile(r"\b(?:module|mod)\s+(?P<name>[\w:]+)")
+#: A Tact (TON) contract is ``contract Name { ... }``.
+_TACT_CONTRACT = re.compile(r"\bcontract\s+(?P<name>\w+)")
 _MOVE_METHOD = re.compile(
     r"(?:public(?:\s*\(\s*script\s*\))?\s+)?(?:entry\s+)?(?:native\s+)?"
     r"fun\s+(?P<name>\w+)\s*(?:<[^>{}]*>)?\s*\((?P<params>[^)]*)\)"
@@ -88,7 +90,12 @@ def _strip_comments(text: str, language: str) -> str:
 
 
 def _class_body(text: str, language: str = "") -> Optional[tuple[str, str]]:
-    match = _MODULE.search(text) if language in ("move", "cairo") else _CLASS.search(text)
+    if language in ("move", "cairo"):
+        match = _MODULE.search(text)
+    elif language == "tact":
+        match = _TACT_CONTRACT.search(text)
+    else:
+        match = _CLASS.search(text)
     if not match:
         return None
     if language == "ruby":
@@ -208,7 +215,19 @@ _ALIAS = re.compile(r"^(?:let|var|const|final)\s+(\w+)\s*=\s*(.+)$")
 
 
 def _dialect_expr(part: str, language: str, first_signer: str) -> str:
-    """Rewrite one Move/Cairo statement into the shared JS statement grammar."""
+    """Rewrite one Move/Cairo/Tact statement into the shared JS statement grammar."""
+
+    if language == "tact":
+        # Tact storage is `self.<field>` and `self.<map>.get/set` (Java-style,
+        # already understood by the grammar); the sender is `sender()`; `!` is a
+        # null-unwrap annotation; `throw_unless(code, cond)` / `require(c, "m")`
+        # are guards. Normalise those and leave the accounting statements alone.
+        part = re.sub(r"\bself\.", "", part)
+        part = re.sub(r"\bsender\(\s*\)", "who", part)
+        part = re.sub(r"\bthrow_unless\(\s*\d+\s*,\s*(.+?)\)", r"require(\1)", part)
+        part = re.sub(r'\brequire\(\s*(.+?)\s*,\s*"[^"]*"\s*\)', r"require(\1)", part)
+        part = part.replace("!", "")
+        return part
 
     if language == "move":
         part = _SIGNER_ADDR.sub(
@@ -283,7 +302,7 @@ def _dialect_body(body: str, language: str, raw_params: str) -> str:
 
 
 def _body_to_js(body: str, language: str, raw_params: str = "") -> str:
-    if language in ("move", "cairo"):
+    if language in ("move", "cairo", "tact"):
         return _dialect_body(body, language, raw_params)
     if language == "ruby":
         raw = [line.strip() for line in body.splitlines() if line.strip()]
@@ -373,7 +392,7 @@ def _synthesise_class(path: Path, class_name: str, body: str,
     for name, raw_params, method_body in methods:
         body_js = _body_to_js(method_body, language, raw_params)
         if not re.search(r"balances\s*[\[.]|total\s*[-+]?=", body_js):
-            if language in ("move", "cairo") and re.search(
+            if language in ("move", "cairo", "tact") and re.search(
                     r"mint|issue|deposit|withdraw|transfer|burn|join|split",
                     name, re.I):
                 unmodelled.append((
@@ -406,7 +425,7 @@ def _synthesise_class(path: Path, class_name: str, body: str,
     if not ops:
         return None
     synthesis.target = TokenTarget(f"{language}:{class_name}", programs,
-                                   tuple(ops), unsigned=language in ("move", "cairo"))
+                                   tuple(ops), unsigned=language in ("move", "cairo", "tact"))
     synthesis.target.source_path = str(path)
     synthesis.modelled = tuple(modelled)
     synthesis.unmodelled = tuple(unmodelled)
