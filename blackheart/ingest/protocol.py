@@ -1564,7 +1564,9 @@ class ProtocolTarget(Target, PureState):
                 token_result = self._token_call(contract, state[contract], func,
                                                 args, actor)
                 if token_result is None:
-                    reason = f"operation {op_name} is unmodelled"
+                    detail = ", ".join(getattr(model, "unmodelled", ()) or ())
+                    reason = (f"operation {op_name} is unmodelled"
+                              + (f": {detail}" if detail else ""))
                     self._record_unmodelled(reason)
                     self.last_outcome = UNMODELLED
                     return
@@ -1901,6 +1903,53 @@ def _apply_creation_inputs(target, inputs: tuple[str, ...]) -> None:
                                             | set(inputs)))
 
 
+def _carries_bodies(surface: ContractSurface) -> bool:
+    return any((func.body or "").strip() for func in surface.functions)
+
+
+def _merge_declarations(declarations: dict[str, ContractSurface],
+                        bodies: dict[str, ContractSurface]
+                        ) -> dict[str, ContractSurface]:
+    """``bodies`` wins, except where it carries no function bodies at all.
+
+    A compiled surface is the better reader of the code it contains, but a
+    compiler AST can arrive with every body empty -- and it then shadowed the
+    declaration source that had them. Measured on a live bridge: the compiled
+    ``AccessControl`` had ``hasRole``/``_checkRole`` with empty bodies, so
+    ``_checkRole`` was never recognised as a guard-only helper, ``onlyRole`` was
+    never lowered, and an ``onlyRole(ADMIN)`` function was modelled **unguarded**
+    and reported reachable by an unprivileged actor.
+    """
+    merged = dict(declarations)
+    for name, surface in bodies.items():
+        prior = merged.get(name)
+        if (prior is not None and _carries_bodies(prior)
+                and not _carries_bodies(surface)):
+            continue
+        merged[name] = surface
+    return merged
+
+
+def _prefer_bodies(surfaces: dict[str, ContractSurface],
+                   alternatives: dict[str, ContractSurface]
+                   ) -> dict[str, ContractSurface]:
+    """Replace a surface that carries no bodies with one that does.
+
+    The companion of :func:`_merge_declarations`, for the contract being
+    modelled rather than the base it inherits: a compiled surface can arrive
+    with every body empty, and synthesising it models nothing -- no guard, no
+    effect -- which reads as a clean target.
+    """
+    out: dict[str, ContractSurface] = {}
+    for name, surface in surfaces.items():
+        alt = alternatives.get(name)
+        if alt is not None and _carries_bodies(alt) and not _carries_bodies(surface):
+            out[name] = alt
+        else:
+            out[name] = surface
+    return out
+
+
 def build_protocol(
     contracts: dict[str, ContractSurface],
     *,
@@ -1928,6 +1977,7 @@ def build_protocol(
     all_contracts = dict(contracts)
     declarations = dict(declarations or {})
     contracts, assumed_notes, assumed = assume_standard_erc20(all_contracts)
+    contracts = _prefer_bodies(contracts, {**all_contracts, **declarations})
     graph_supplied = graph is not None
     if graph is None:
         # Resolve inheritance before inferring edges: a state variable declared
@@ -1935,7 +1985,7 @@ def build_protocol(
         # ``DAOInterface``) must resolve to its contract, or the reentrancy call
         # ``rewardAccount.payOut`` is an unresolved receiver and the callback is
         # never composed.
-        resolution = {**declarations, **contracts}
+        resolution = _merge_declarations(declarations, contracts)
         graph = (infer_calls({n: _resolve_inheritance(s, resolution)
                               for n, s in contracts.items()},
                              types=declarations)
@@ -1958,15 +2008,15 @@ def build_protocol(
             # declares nothing itself), so the link to its `transferFrom`
             # vanished after the closure was computed.
             graph = infer_calls(
-                {n: _resolve_inheritance(s, {**declarations, **before})
+                {n: _resolve_inheritance(s, _merge_declarations(declarations, before))
                  for n, s in contracts.items()},
                 types=declarations)
     targets: dict[str, SynthesizedTarget] = {}
     reports: dict[str, SynthesisReport] = {}
     unmodelled: dict[str, tuple[str, ...]] = {}
     for contract_name, surface in contracts.items():
-        target, report = synthesize(surface, registry={**declarations, **contracts},
-                                    constants={**declarations, **all_contracts})
+        target, report = synthesize(surface, registry=_merge_declarations(declarations, contracts),
+                                    constants=_merge_declarations(declarations, all_contracts))
         targets[contract_name] = target
         reports[contract_name] = report
         unmodelled[contract_name] = report.unmodelled_ops
@@ -2113,7 +2163,8 @@ def build_protocol(
             _apply_creation_inputs(targets[marker],
                                    creation_inputs.get(marker, ()))
             targets[marker].retarget_authority(seed)
-    resolved_surfaces = {n: _resolve_inheritance(s, {**declarations, **contracts})
+    resolved_surfaces = {n: _resolve_inheritance(
+        s, _merge_declarations(declarations, contracts))
                          for n, s in contracts.items()}
     ledger_shapes = {
         n: claim_ledger_names(

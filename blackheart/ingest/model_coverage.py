@@ -640,6 +640,20 @@ def _coverage_for_contract(
     contexts = ([_inheritance_closure(contract, tree)] if tree else []) + \
         (_derived_contexts(contract, tree) if tree else [])
 
+    # A pre-0.6 interface is written as ``contract X { function f(); }``: a
+    # declaration with no body anywhere in it. It carries no code, so its
+    # declarations describe an API rather than leave a gap -- the same reading
+    # ``kind == "interface"`` already gets. Without this, every contract that
+    # implements the old idiom (USDT's ``ERC20Basic``) is permanently
+    # INCOMPLETE and can never be certified.
+    is_declaration_source = (
+        contract.kind == "interface"
+        or contract.kind.startswith("abstract")
+        or (bool(contract.functions)
+            and all(f.declaration_only for f in contract.functions)))
+    implemented_here = {f.name for f in contract.functions
+                        if not f.declaration_only}
+
     for func in contract.functions:
         model = op_models.get(func.name)
         reachable = func.externally_callable or func.name in reachable_internal
@@ -656,11 +670,20 @@ def _coverage_for_contract(
                 # executable code. Counting every declaration as a reachable gap
                 # made an interface-only file permanently INCOMPLETE; a concrete
                 # implementation in the same tree is measured separately.
-                if contract.kind == "interface" or contract.kind.startswith("abstract"):
+                if is_declaration_source:
                     reachable = False
                     status, reason = UNREACHABLE, (
                         "interface declaration has no body; no implementation is "
                         "present in this surface")
+                elif func.name in implemented_here:
+                    # A concrete contract that inherits an interface declares the
+                    # signature a second time at the base's line. The body that
+                    # runs is this surface's own implementation, measured on its
+                    # own entry; the inherited declaration is not a gap.
+                    reachable = False
+                    status, reason = UNREACHABLE, (
+                        "the declaration is implemented in this same surface; the "
+                        "implementation is measured on its own entry")
                 else:
                     status, reason = UNMODELLED, "interface declaration has no body"
             elif not func.state_changing:
@@ -1836,12 +1859,25 @@ def protocol_coverage(targets: dict[str, Any],
     # A declaration-only interface is not an executable entry point when a
     # concrete contract in the composition implements it. Leaving it as a
     # reachable gap made every interface-based protocol permanently INCOMPLETE
-    # even though the implementation was modelled.
+    # even though the implementation was modelled. The ancestor set is walked
+    # transitively: USDT's ``BasicToken`` inherits ``totalSupply`` from
+    # ``ERC20Basic`` two hops from ``TetherToken``, which is where the body is.
+    def _ancestors(surface: Any, seen: Optional[set] = None) -> set:
+        seen = set() if seen is None else seen
+        for base_name in getattr(surface, "bases", ()):
+            if base_name in seen:
+                continue
+            seen.add(base_name)
+            base = surfaces.get(base_name)
+            if base is not None:
+                _ancestors(base, seen)
+        return seen
+
     implemented: set[tuple[str, str]] = set()
     for target in targets.values():
         surface = target.contract
         concrete = {f.name for f in surface.functions if not f.declaration_only}
-        for name in (surface.name, *surface.bases):
+        for name in (surface.name, *_ancestors(surface)):
             for op in concrete:
                 implemented.add((name, op))
 
