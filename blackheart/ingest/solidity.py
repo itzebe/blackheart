@@ -711,6 +711,13 @@ def implementation_score(contract: "ContractSurface") -> tuple:
     return (
         not is_harness_path(getattr(contract, "path", "")),
         len(bodies),
+        # A tie in bodies is not a tie in what the name declares: OZ ships
+        # ``UUPSUpgradeable`` twice, and the upgradeable copy's extra members are
+        # its *empty* initialisers -- so the plain copy tied, won on file order,
+        # and ``__UUPSUpgradeable_init()`` became an unknown identifier in every
+        # ``initialize``. The copy that declares more of the name is the one a
+        # derived contract inherits from.
+        len(contract.functions),
         sum(1 for f in bodies if f.externally_callable),
         len(contract.state_vars),
     )

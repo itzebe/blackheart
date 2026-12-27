@@ -242,7 +242,18 @@ def resolve_dependencies(
             rel = str(resolved)
         text = resolved.read_text(errors="ignore")
         for surface in scan_source(text, rel):
-            registry.setdefault(surface.name, surface)
+            current = registry.get(surface.name)
+            if current is None:
+                registry[surface.name] = surface
+            elif _implements_more(surface, current):
+                # Two files can declare one name: a Foundry tree vendors OZ
+                # twice (``contracts`` and ``contracts-upgradeable``), and the
+                # copy reached first may be the one that lacks the initialisers
+                # the derived contract calls -- `__UUPSUpgradeable_init` was an
+                # unknown identifier for exactly that reason. The copy that
+                # implements strictly more of the name is the one a merge needs;
+                # the other is a subset of the same interface.
+                registry[surface.name] = surface
         for import_path in _IMPORT_RE.findall(text):
             candidates = _candidates(import_path, resolved, root_path,
                                      remappings, libs, anchor)
@@ -255,6 +266,13 @@ def resolve_dependencies(
                 continue
             queue.append((found, rel))
     return registry, tuple(gaps)
+
+
+def _implements_more(candidate: ContractSurface, current: ContractSurface) -> bool:
+    """``candidate`` declares every function ``current`` does, and more."""
+    have = {f.name for f in current.functions}
+    mine = {f.name for f in candidate.functions}
+    return have < mine
 
 
 def resolve_tree(root: str | Path, *,
