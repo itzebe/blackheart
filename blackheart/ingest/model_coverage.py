@@ -1782,6 +1782,22 @@ def _composed_implementation(targets: Mapping[str, Any], declared: str,
             matches.append(name)
     return matches[0] if len(matches) == 1 else None
 
+
+def _link_names_a_struct(link: Any, tree: Optional[Mapping[str, ContractSurface]]) -> bool:
+    """Whether a call link's ``callee_op`` is a struct type (a struct literal).
+
+    ``ForgeVaultV2.Config({...})`` / ``TrancheState(...)`` parses as a call to a
+    link named ``Config``/``TrancheState``, but those are struct type names, not
+    functions of the callee -- a false link the ledger must not count as a gap.
+    """
+    surface = (tree or {}).get(getattr(link, "callee", ""))
+    if surface is None:
+        return False
+    names = {s[0] for s in (getattr(surface, "structs", ()) or ())}
+    names |= {s[0] for s in (getattr(surface, "file_structs", ()) or ())}
+    return getattr(link, "callee_op", None) in names
+
+
 def protocol_coverage(targets: dict[str, Any],
                       links: Iterable[Any] = (),
                       graph: Optional[Any] = None,
@@ -1974,6 +1990,10 @@ def protocol_coverage(targets: dict[str, Any],
 
     link_by_key: dict[tuple[str, str, str], Any] = {}
     for link in links:
+        if _link_names_a_struct(link, tree):
+            # ``Type({...})`` / ``Type(...)`` is a struct literal, not a call to
+            # a function of ``link.callee`` -- a false link, not a gap.
+            continue
         link_by_key[(link.caller, link.caller_op, link.callee_op)] = link
         callee = targets.get(link.callee)
         model = callee.op_model(link.callee_op) if callee is not None else None
