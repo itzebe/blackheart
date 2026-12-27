@@ -1539,7 +1539,9 @@ class ProtocolTarget(Target, PureState):
                 token_result = self._token_call(contract, state[contract], func,
                                                 args, actor)
                 if token_result is None:
-                    reason = f"operation {op_name} is unmodelled"
+                    detail = ", ".join(getattr(model, "unmodelled", ()) or ())
+                    reason = (f"operation {op_name} is unmodelled"
+                              + (f": {detail}" if detail else ""))
                     self._record_unmodelled(reason)
                     self.last_outcome = UNMODELLED
                     return

@@ -12339,7 +12339,17 @@ def synthesize(contract: ContractSurface, *,
     readable_bodies = [(func.body or "").strip()
                        for func in contract.functions
                        if not func.declaration_only]
-    bodyless_surface = bool(readable_bodies) and not any(readable_bodies)
+    # Only a surface that *lost* its bodies is a gap. ``contract C is Base`` with
+    # modifiers defined and every body empty came from a reader that dropped the
+    # source text; a plain contract whose function is written ``{ }`` is a
+    # genuine no-op, and calling that a hole made every stub an unmodelled
+    # operation (and broke the link protocol's own tests).
+    _alt = (registry or {}).get(contract.name)
+    _alt_readable = bool(_alt is not None and any(
+        (f.body or "").strip() for f in _alt.functions if not f.declaration_only))
+    bodyless_surface = (
+        bool(readable_bodies) and not any(readable_bodies)
+        and bool(contract.bases or contract.modifiers_defined or _alt_readable))
     for func in contract.functions:
         if func.declaration_only:
             if func.externally_callable:
