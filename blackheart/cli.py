@@ -2063,6 +2063,67 @@ def cmd_ton(args: argparse.Namespace) -> int:
                   "control); not a deployed-contract confirmation.")
         return 0
 
+    if args.ton_command == "ledger":
+        from .ingest.ledger_synth import synthesize_ledger
+
+        synthesis = synthesize_ledger(args.path, "tact")
+        if synthesis.target is None:
+            payload = synthesis.to_dict()
+            payload["verdict"] = "UNMODELLED"
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"Tact ledger: {args.path}")
+                print("UNMODELLED -- no Tact contract with a balances map and a "
+                      "value-moving method was modelled")
+                for name, reason in synthesis.unmodelled:
+                    print(f"  {name}: {reason}")
+                for note in synthesis.notes:
+                    print(f"  note: {note}")
+            return 2
+
+        cert = certify(synthesis.target, CertifyConfig(
+            max_depth=args.depth, max_sequences=args.max_sequences,
+            price_findings=False))
+        payload: dict = {"target": synthesis.to_dict(), "certificate": cert.to_dict()}
+        control_cert = None
+        control_path = getattr(args, "control", "") or ""
+        if control_path:
+            control_syn = synthesize_ledger(control_path, "tact")
+            if control_syn.target is not None:
+                control_cert = certify(control_syn.target, CertifyConfig(
+                    max_depth=args.depth, max_sequences=args.max_sequences,
+                    price_findings=False))
+                payload["control_certificate"] = control_cert.to_dict()
+            else:
+                payload["control_target"] = control_syn.to_dict()
+        broken = {v["invariant_id"] for v in cert.violations}
+        if not broken:
+            verdict = "NO_VIOLATION" if cert.exhaustive else "INCOMPLETE"
+        elif control_cert is not None and broken <= {
+                v["invariant_id"] for v in control_cert.violations}:
+            verdict = "CONTROL_ALSO_VIOLATES"
+        else:
+            verdict = "BROKEN"
+        payload["verdict"] = verdict
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"Tact ledger certification: {synthesis.target.name}")
+            print(f"  modelled: {', '.join(synthesis.modelled)}")
+            for name, reason in synthesis.unmodelled:
+                print(f"  unmodelled: {name} -- {reason}")
+            print(f"  verdict: {verdict}")
+            for violation in cert.violations:
+                print(f"  VIOLATION {violation['invariant_id']} "
+                      f"len={violation['length']}")
+            if control_cert is not None:
+                state = "violates too" if control_cert.violations else "holds"
+                print(f"  control: {state}")
+            if cert.exhaustive and not cert.broke:
+                print(f"  no counterexample up to depth {cert.max_depth}")
+        return 0 if verdict == "NO_VIOLATION" else 1
+
     target = TONTarget(vulnerable=args.vulnerable)
     cert = certify(target, CertifyConfig(
         max_depth=args.depth, max_sequences=args.max_sequences,
@@ -19922,6 +19983,18 @@ def build_parser() -> argparse.ArgumentParser:
     ton_cert.add_argument("--expect", choices=["any", "vulnerable", "guarded"], default="guarded")
     ton_cert.add_argument("--json", action="store_true")
     ton_cert.set_defaults(func=cmd_ton)
+    ton_ledger = ton_sub.add_parser(
+        "ledger",
+        help="model a Tact tree's balance accounting (conservation + "
+             "supply-authorization) and certify it -- the accounting model that "
+             "complements `ton hunt`'s authorization model")
+    ton_ledger.add_argument("path")
+    ton_ledger.add_argument("--control", default="",
+                            help="guarded-twin Tact tree (the discriminating control)")
+    ton_ledger.add_argument("--depth", type=int, default=2)
+    ton_ledger.add_argument("--max-sequences", type=int, default=20_000)
+    ton_ledger.add_argument("--json", action="store_true")
+    ton_ledger.set_defaults(func=cmd_ton)
 
     imp = sub.add_parser(
         "improve",
