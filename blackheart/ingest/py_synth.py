@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from ..invariants.engine import OpSpec
+from ..source_tree import relative_skipped
 from .js_ts_synth import (
     ACCOUNTS,
     AMOUNT_DOMAIN,
@@ -26,6 +27,7 @@ from .js_ts_synth import (
     _parse_method,
     _split_top,
 )
+
 
 _SKIP_DIRS = {"test", "tests", "__pycache__", ".git", "venv", ".venv",
               "site-packages", "build", "dist"}
@@ -132,7 +134,7 @@ def _iter_source_files(root: Path) -> Iterator[Path]:
         yield root
         return
     for path in root.rglob("*.py"):
-        if not any(part in _SKIP_DIRS for part in path.parts):
+        if not relative_skipped(root, path, _SKIP_DIRS):
             yield path
 
 

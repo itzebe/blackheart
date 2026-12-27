@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from ..invariants.engine import OpSpec
+from ..source_tree import relative_skipped
 from .js_ts_synth import (
     ACCOUNTS,
     AMOUNT_DOMAIN,
@@ -26,6 +27,7 @@ from .js_ts_synth import (
     _parse_method,
     _split_top,
 )
+
 
 _SKIP_DIRS = {"test", "tests", "__pycache__", ".git", "vendor", "node_modules",
               "build", "dist", "target", "out", "bin", "obj"}
@@ -306,11 +308,7 @@ def _iter_files(root: Path, language: str) -> Iterator[Path]:
         return
     suffix = _SUFFIX[language]
     for path in root.rglob(f"*{suffix}"):
-        try:
-            relative = path.relative_to(root)
-        except ValueError:
-            continue
-        if any(part in _SKIP_DIRS for part in relative.parts):
+        if relative_skipped(root, path, _SKIP_DIRS):
             continue
         yield path
 

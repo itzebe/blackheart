@@ -262,4 +262,34 @@ def test_a_tree_with_no_model_still_reports_its_gap(tmp_path):
     (tmp_path / "README.md").write_text("prose only", encoding="utf-8")
     report = run_funnel(str(tmp_path))
     assert report.blocked(), "a tree with no model is still blocked"
-    assert "Solidity/Vyper" in report.blocked()
+    assert "no model could be derived" in report.blocked()
+
+
+# A tree whose own path holds a `tests/` segment used to be invisible: the
+# walkers compared *absolute* parts, so every fixture under tests/ looked like a
+# harness. The rule has to be judged against the root the operator named.
+JS_TOKEN = """
+export class Token {
+  constructor() { this.balances = {}; this.total = 0; }
+  transfer(sender, to, amount) { this.balances[to] += amount; }
+}
+"""
+
+
+def test_a_tree_under_a_tests_path_is_still_the_target(tmp_path):
+    nested = tmp_path / "tests" / "fixtures" / "js_vault"
+    nested.mkdir(parents=True)
+    (nested / "token.js").write_text(JS_TOKEN, encoding="utf-8")
+    report = run_funnel(str(nested))
+    assert report.blocked() == "", "naming the tree directly makes it the target"
+    assert report.rows[0].kind == "javascript"
+    assert report.rows[0].properties, "the ledger model derives its properties"
+
+
+def test_a_harness_dir_inside_the_tree_is_still_skipped(tmp_path):
+    root = tmp_path / "tree"
+    (root / "test").mkdir(parents=True)
+    (root / "test" / "token.test.js").write_text(JS_TOKEN, encoding="utf-8")
+    report = run_funnel(str(root))
+    assert report.blocked(), "a monkeypatched-harness dir is not the attack surface"
+    assert "needs a balances map" in report.blocked() or "no model" in report.blocked()

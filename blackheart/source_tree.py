@@ -93,3 +93,25 @@ def is_production_path(relative: Path | str) -> bool:
     if any(part in NON_SOURCE_DIRS for part in _parts(path)):
         return False
     return not is_harness_path(path)
+
+
+def relative_parts(root: Path | str, path: Path | str) -> tuple[str, ...]:
+    """``path``'s parts *relative to the root the operator named*, else its own.
+
+    Every walker here has to judge a file against the root it was handed:
+    naming a harness directory directly means that directory *is* the target.
+    ``js_ts_synth`` and ``py_synth`` compared absolute parts, so a model that
+    exists looked absent for any tree whose own path held a ``tests/`` segment --
+    a bug class this repository has now found three times, which is why the
+    conversion lives here instead of in each walker.
+    """
+    try:
+        return Path(path).relative_to(Path(root)).parts
+    except ValueError:
+        return Path(path).parts
+
+
+def relative_skipped(root: Path | str, path: Path | str,
+                     skip_dirs: frozenset[str] | set[str]) -> bool:
+    """True when ``path`` sits under one of ``skip_dirs`` relative to ``root``."""
+    return any(part in skip_dirs for part in relative_parts(root, path))

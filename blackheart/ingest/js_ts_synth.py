@@ -19,11 +19,13 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState
+from ..source_tree import relative_skipped
 
 ACCOUNTS = ("alice", "bob")
 INITIAL_BALANCE = 100
 AMOUNT_DOMAIN = (1, 2, 5, 10, 100)
 _SOURCE_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
+
 _SKIP_DIRS = {"node_modules", "test", "tests", "__tests__", "dist", "build", ".git"}
 
 
@@ -380,8 +382,8 @@ def _iter_source_files(root: Path) -> Iterator[Path]:
         yield root
         return
     for path in root.rglob("*"):
-        if path.suffix.lower() in _SOURCE_SUFFIXES and not any(
-                part in _SKIP_DIRS for part in path.parts):
+        if path.suffix.lower() in _SOURCE_SUFFIXES and not relative_skipped(
+                root, path, _SKIP_DIRS):
             yield path
 
 
