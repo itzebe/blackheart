@@ -330,3 +330,59 @@ def test_an_unlabelled_sibling_is_ambiguous_not_guessed(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "AMBIGUOUS" in err
     assert "--control-contract" in err
+
+
+JS_SAFE_TOKEN = """
+export class SafeToken {
+  constructor() { this.balances = {}; this.total = 0; }
+  transfer(sender, to, amount) {
+    if (this.balances[sender] < amount) throw new Error("insufficient");
+    this.balances[sender] -= amount;
+    this.balances[to] += amount;
+  }
+}
+"""
+
+JS_VULN_TOKEN = """
+export class VulnToken {
+  constructor() { this.balances = {}; this.total = 0; }
+  transfer(sender, to, amount) {
+    this.balances[to] += amount;
+  }
+}
+"""
+
+
+def test_a_vulnerable_class_is_not_hidden_behind_the_first_one(tmp_path, capsys):
+    """Two classes in one tree: the vulnerable one sorts second.
+
+    The ledger model read one class per tree, so `SafeToken` was the whole model
+    and the tree came back NOT FOUND -- a false clean over code never read. Every
+    class is composed now, and the witness names the class it broke.
+    """
+    root = tmp_path / "multi"
+    root.mkdir()
+    (root / "a_safe.js").write_text(JS_SAFE_TOKEN, encoding="utf-8")
+    (root / "b_vuln.js").write_text(JS_VULN_TOKEN, encoding="utf-8")
+    assert main(["hunt", "--source", str(root), "--stages", "search,certify",
+                 "--depth", "2", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {c["invariant_id"] for c in payload["candidates"]} == {
+        "VulnToken:conservation"}
+    # Every reported witness is prefix-minimal and names the class it broke.
+    for candidate in payload["candidates"]:
+        assert [s["action"] for s in candidate["minimal_sequence"]] == [
+            "VulnToken:transfer"]
+        assert candidate["length"] == 1
+    assert payload["target"] == "js-ts:SafeToken+VulnToken"
+
+
+def test_the_first_class_alone_is_a_bounded_negative(tmp_path, capsys):
+    """The counterfactual: the same tree without the second class finds nothing."""
+    root = tmp_path / "safe_only"
+    root.mkdir()
+    (root / "a_safe.js").write_text(JS_SAFE_TOKEN, encoding="utf-8")
+    assert main(["hunt", "--source", str(root), "--stages", "search,certify",
+                 "--depth", "2", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"].startswith("NOT FOUND")

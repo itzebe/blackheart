@@ -761,6 +761,12 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
         unbacked_value_creation=(
             (getattr(result, "economic", None) or {}).get("unbacked_value_creation")
             if getattr(result, "economic", None) else None),
+        attacker_profit=(
+            (getattr(result, "economic", None) or {}).get("attacker_profit")
+            if getattr(result, "economic", None) else None),
+        victim_loss=(
+            (getattr(result, "economic", None) or {}).get("victim_loss")
+            if getattr(result, "economic", None) else None),
         attacker_prerequisites=["unprivileged caller"],
         reproduction_status=_reproduction_status(result),
         evidence_refs=_evidence_refs(result, evidence_root),

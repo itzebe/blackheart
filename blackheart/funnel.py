@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Iterable, Optional
 
 #: Kinds that are declarations or pure code: an interface has no implementation
@@ -352,6 +351,8 @@ def _model_rows(source: str) -> Optional[FunnelReport]:
         return FunnelReport(source=source, notes=(str(exc),))
     if derived.kind not in ("anchor", "pallet", "javascript", "typescript", "python"):
         return None
+    if derived.kind in ("javascript", "typescript", "python"):
+        return _ledger_rows(source, derived.kind)
     target = derived.target
     specs = tuple(target.invariants())
     properties = tuple(spec.inv_id for spec in specs)
@@ -360,39 +361,55 @@ def _model_rows(source: str) -> Optional[FunnelReport]:
     # bindings), so one instruction that breaks one is not modelled there. Every
     # other model derives its invariants from the code, so a break is a candidate
     # finding -- counting it as "unmodelled" would hide the thing we came for.
-    if derived.kind == "anchor":
-        modelled = 0
-        for op in ops:
-            state = target.reset()
-            target.step(state, op.name, "attacker", {})
-            if all(spec.evaluate(state) is not False for spec in specs):
-                modelled += 1
-        reason = ("account-level model: an instruction counts as modelled when every "
-                  "writable account it touches is bound; handler bodies and lamport "
-                  "arithmetic are not modelled, so a value bug there needs the "
-                  "manual read")
-    else:
-        modelled = len(ops)
-        reason = (f"{derived.kind} model over the target's own statements: a "
-                  f"violated invariant here is a candidate witness, not a model "
-                  f"gap")
+    modelled = 0
+    for op in ops:
+        state = target.reset()
+        target.step(state, op.name, "attacker", {})
+        if all(spec.evaluate(state) is not False for spec in specs):
+            modelled += 1
+    reason = ("account-level model: an instruction counts as modelled when every "
+              "writable account it touches is bound; handler bodies and lamport "
+              "arithmetic are not modelled, so a value bug there needs the "
+              "manual read")
+    from .ingest.source_model import model_candidates
+
     row = ContractRow(
         name=derived.name, path=str(source), kind=derived.kind,
         entry_points=len(ops), modelled=modelled, unmodelled=len(ops) - modelled,
         single=properties, complete=modelled == len(ops), reason=reason,
     )
-    # These models read one class per tree, so the denominator is the number of
-    # files carrying that shape -- not 1 by assumption.
-    from .ingest.source_model import model_candidates
-
-    candidates = model_candidates(source)
-    # The walk is sorted and the model takes the first class it can read, so the
-    # candidates after it are the code this measurement did not open.
-    remainder = tuple(Path(c).name for c in candidates[1:])
     return FunnelReport(source=source, rows=(row,),
-                        total_contracts=max(1, len(candidates)), skipped=remainder,
+                        total_contracts=max(1, len(model_candidates(source))),
                         notes=(f"{derived.kind} model: {len(ops)} operation(s), "
                                f"{len(properties)} propert(ies)",))
+
+
+def _ledger_rows(source: str, kind: str) -> FunnelReport:
+    """One row per class: the model derives a class, so a class is the denominator."""
+    from .ingest.js_ts_synth import synthesize_js_ts_all
+    from .ingest.py_synth import synthesize_python_all
+
+    syntheses = (synthesize_python_all(source) if kind == "python"
+                 else synthesize_js_ts_all(source))
+    rows: list[ContractRow] = []
+    for synthesis in syntheses:
+        target = synthesis.target
+        if target is None:
+            continue
+        ops = tuple(target.ops())
+        properties = tuple(spec.inv_id for spec in target.invariants())
+        rows.append(ContractRow(
+            name=target.name.split(":", 1)[-1], path=str(source), kind=kind,
+            entry_points=len(ops), modelled=len(ops), unmodelled=0,
+            single=properties, complete=True,
+            reason=("statement-level balance-accounting model; each class is "
+                    "measured on its own state, and no cross-class call is "
+                    "composed"),
+        ))
+    note = (f"{kind} model: {len(rows)} class(es), one row per class; the "
+            "classes share no state")
+    return FunnelReport(source=source, rows=tuple(rows),
+                        total_contracts=max(1, len(rows)), notes=(note,))
 
 
 def run_funnel(source: str, *, contract: str = "", max_contracts: int = 0,
