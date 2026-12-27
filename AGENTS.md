@@ -985,8 +985,8 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
 
 - **A composition gap says what it could not resolve, and a `super.` call is not a gap.**
   Measured on the live Ethos tree (`EthosVouchV2 --protocol`, 50 contracts): **28
-  gaps -> 11**, `modelled 467/467`, zero unmodelled statements and functions in
-  the target's own surface. Four fixes, each structural rather than cosmetic.
+  gaps -> 8**, `modelled 467/467`, zero unmodelled statements and functions in
+  the target's own surface. Five fixes, each structural rather than cosmetic.
   (1) A receiver is typed from its **declarations**, not only from state: the
   call `ethosProfile.incrementProfileCount()` lives inside an inlined helper
   whose receiver is that helper's own parameter, and the composition resolved
@@ -1006,9 +1006,11 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   itself is configurable (`PipelineConfig.protocol_max_contracts`). (4) The
   rooted closure includes a root's **callers' own callees**, so a truncated
   closure cannot silently drop the contract a root's entry point depends on.
-  The remainder is honest: five `ERC1967Utils.upgradeToAndCall` (assembly,
-  privileged), three `permit` links into OZ's ECDSA path, three calls into
-  `EthosProfile`, a legacy sibling the closure deliberately does not enter.
+  The remainder is honest: five `ERC1967Utils.upgradeToAndCall` (an OZ library
+  whose body is assembly, on the `onlyProxy`/`onlyOwner` upgrade path) and three
+  calls into `EthosProfile`, whose receiver is declared `IEthosProfile` so the
+  closure never enters its one concrete implementation (remedy: `--contract
+  EthosProfile`).
   Two defects this found in the *ledger*: a loop variable named `name` clobbered
   the composition's own name (the target reported the last sibling's name), and
   a `super` edge had no coverage kind at all. A third was a **false gap**: a
