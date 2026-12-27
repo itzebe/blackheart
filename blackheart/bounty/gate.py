@@ -297,6 +297,12 @@ class CandidateRecord:
     #: the gate refuses it. A bare state change (an unguarded ``setOwner``) is a
     #: real authorization finding, not unbacked value creation, and is not refused.
     unbacked_value_creation: Optional[bool] = None
+    #: The priced witness's measured ledger. ``None`` = not recorded (a manual
+    #: record; not enforced). A value-extraction claim (a ``solvency``/``outflow``
+    #: invariant) must show a real transfer -- ``attacker_profit>0`` or
+    #: ``victim_loss>0`` -- or the finding is an insolvency, not a payable theft.
+    attacker_profit: Optional[int] = None
+    victim_loss: Optional[int] = None
     attacker_prerequisites: list[str] = field(default_factory=list)
     reproduction_status: str = ""
     evidence_refs: list[str] = field(default_factory=list)
@@ -491,6 +497,25 @@ def gate(record: CandidateRecord) -> GateOutcome:
             "impact and that the mint is an unprivileged capability in production "
             "before submitting")
         return out
+
+    # A value-extraction claim (a solvency/outflow invariant) must show a measured
+    # transfer. A net-zero solvency break -- the contract owes more than it holds,
+    # but the attacker neither gains nor shifts a loss -- is a real insolvency but
+    # not a payable "more than entitled" theft. This runs only when the ledger was
+    # recorded (a manual record leaves it ``None`` and is not newly refused).
+    if (record.attacker_profit is not None
+            and any(marker in (record.vulnerability_class or "")
+                    for marker in ("solvency", "outflow"))):
+        if (int(record.attacker_profit or 0) <= 0
+                and int(record.victim_loss or 0) <= 0):
+            out.disposition = Disposition.VALID_NOT_PAYABLE
+            out.blockers.append(
+                "no demonstrated extraction: the priced witness is a net-zero "
+                "solvency break (an insolvency with no attacker gain and no loss "
+                "shift). That is a valid finding but not a payable 'more than "
+                "entitled' theft; demonstrate an attacker gain or a victim loss "
+                "before submitting")
+            return out
 
     # An impact that provably cannot qualify under the published rules disqualifies
     # the candidate before any further reproduction effort is spent on it.
