@@ -192,3 +192,32 @@ def test_go_scanner_uses_the_nearest_module_for_import_paths(tmp_path):
     report = ingest_go(tmp_path)
     packages = {p.name: p for p in report.packages}
     assert packages["nested"].import_path == "example.com/nested"
+
+
+HTTP_HANDLERS = '''package api
+
+import (
+    "io"
+    "net/http"
+)
+
+func Vulnerable(w http.ResponseWriter, r *http.Request) {
+    body, _ := io.ReadAll(r.Body)
+    w.Write(body)
+}
+
+func Guarded(w http.ResponseWriter, r *http.Request) {
+    r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+    body, _ := io.ReadAll(r.Body)
+    w.Write(body)
+}
+'''
+
+
+def test_go_unbounded_body_read_fires_on_the_vulnerable_handler_only(tmp_path):
+    root = tmp_path / "api"
+    root.mkdir()
+    (root / "handlers.go").write_text(HTTP_HANDLERS)
+    flags = [f for f in evaluate_go(ingest_go(root))
+             if f.rule == "go-unbounded-body-read"]
+    assert {f.function for f in flags} == {"Vulnerable"}

@@ -16,6 +16,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/toolchain-path.sh"
 VENDOR="$HERE/vendor"
 MANAGED="$HERE/vendor-managed-oracle"
 
@@ -26,7 +27,6 @@ MANAGED_PIN="${UMA_MANAGED_PIN:-24a5930ba82bb9a91fb3251d8d7ff243b5d95a7a}"
 FORGE_STD_PIN="${FORGE_STD_PIN:-15b2df92a05d4d2f76a06653872fefb287e0e01c}"
 OZ_PIN="${OZ_PIN:-dc44c9f1a4c3b10af99492eed84f83ed244203f6}"
 
-export PATH="${PATH}:${HOME}/.foundry/bin"
 
 fetch_pin() {  # <repo-url> <dest-dir> <pin>
   local url="$1" dest="$2" pin="$3"

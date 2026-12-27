@@ -12,6 +12,9 @@ tests one security invariant and writes its observation as JSON.
 
 * It does **not** contact any third-party system.
 * It does **not** touch another user's data.
+* Navigation is **fail-closed**: by default only loopback origins are loaded. A
+  non-loopback host must be explicitly allowlisted or `AUTHORIZED` in the
+  authorization record (see *Target policy* below).
 * It does **not** claim a vulnerability. A probe that finds no violation is
   recorded as `FALSE_POSITIVE` (the invariant held) -- a real, reproducible
   result that tells us where *not* to spend the next hour.
@@ -47,6 +50,26 @@ blackheart chrome run --binary /usr/bin/chromium
 
 `BLACKHEART_CHROME` sets the browser path if autodetection fails.
 
+## Target policy (navigation allowlist)
+
+The harness will not navigate anywhere by default except **loopback** origins
+(`127.0.0.0/8`, `::1`, `localhost`) over `http`/`https` -- the local fixtures it
+serves itself. A non-loopback host is allowed only when one of these holds, and
+the decision (with its reason) is recorded in evidence:
+
+* `--allow-host HOST` (repeatable) or `BLACKHEART_BROWSER_ALLOW_HOSTS=host1,host2`
+  explicitly allowlists the host.
+* `--authorization-record FILE` supplies an `AuthorizationRecord`; a host that
+  BLACKHEART's own gate (`blackheart.authz.authorize_active_testing`) classifies
+  `AUTHORIZED` is allowed. An `OUT_OF_SCOPE`, `UNKNOWN`, or unverified record
+  never authorizes.
+* `BLACKHEART_BROWSER_ALLOW_ANY=1` is an explicit, recorded override. It is never
+  inferred, and `chrome doctor` prints the active policy.
+
+Browser fingerprint or stealth settings are never treated as authorization: a
+host is allowed because it is loopback, allowlisted, or authorized in a record --
+never because the browser can be made to look like a normal client.
+
 ## Hypotheses
 
 | id | category | invariant under test |
@@ -65,7 +88,10 @@ exist and every renderer-based hypothesis would be moot.
 Everything is written under `research/private/chrome-vrp/` (gitignored):
 
 * `evidence/` -- content-addressed store; `verify_integrity()` re-hashes every
-  object. Each probe result (including the browser version string) is one object.
+  object. Each probe result is one object and binds the browser binary path,
+  reported version, a SHA-256 of the fixed launch flags, and the target-policy
+  decision, so a run cannot be silently re-attributed to a different build or
+  policy.
 * `ledger/chrome-vrp.jsonl` -- append-only hypothesis ledger. Statuses use
   BLACKHEART's `Classification`: `FALSE_POSITIVE` (invariant held, do not re-run
   as new) and `NEEDS_MORE_EVIDENCE` (candidate, awaiting verification).
@@ -89,6 +115,10 @@ SwiftShader, WebNN, and third-party production systems are `OUT_OF_SCOPE`. The
 gate fails closed while payout eligibility is unresolved -- that is deliberate
 and must not be weakened.
 
+The harness enforces the same gate at navigation time: with no allowlist and no
+record, only loopback origins load; a non-loopback host loads only if the record
+marks it `AUTHORIZED` (see *Target policy*).
+
 ## Rules we follow
 
 From the official [Chrome VRP rules](https://bughunters.google.com/about/rules/chrome-friends/chrome-vulnerability-reward-program-rules)
@@ -100,6 +130,15 @@ and [VRP FAQ](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/securit
 * No non-standard or unsafe flags, no `--single-process`.
 * No destructive testing; no unauthorized external testing.
 * No public disclosure or bounty submission without explicit human approval.
+
+## Troubleshooting
+
+* `refusing to navigate to ...: host ... is not loopback` -- the harness blocked
+  a non-loopback URL. Add `--allow-host HOST` / `BLACKHEART_BROWSER_ALLOW_HOSTS`,
+  or pass `--authorization-record` with the host marked `AUTHORIZED`.
+* `chrome: no Chromium/Chrome binary found` -- set `BLACKHEART_CHROME` to a
+  browser path. The harness uses a local Chromium build; no other browser backend
+  is required and nothing else needs to be installed.
 
 ## Disposition (2026-11-12)
 

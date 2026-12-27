@@ -16,13 +16,13 @@ rather than merely present:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from blackheart import capability
 from blackheart.ingest import (
     RULES,
     as_dict,
@@ -314,3 +314,99 @@ def test_initializer_modifier_is_recognised_as_a_guard():
     flagged = {f.function for f in evaluate(report) if f.rule == "unguarded-state-changer"}
     assert "initialize" not in flagged
     assert "setX" in flagged
+
+
+def test_unguarded_state_changer_fires_on_a_guardless_privileged_operation():
+    # A contract with no access control at all is exactly where an unguarded
+    # mint is most dangerous; the rule must not stay silent just because there
+    # is no modifier elsewhere to compare against.
+    src = """
+    contract Token {
+        uint256 public totalSupply;
+        mapping(address => uint256) public balanceOf;
+        function mint(address to, uint256 a) external {
+            totalSupply += a;
+            balanceOf[to] += a;
+        }
+        function transfer(address to, uint256 a) external returns (bool) {
+            balanceOf[msg.sender] -= a;
+            balanceOf[to] += a;
+            return true;
+        }
+    }
+    """
+    from blackheart.ingest.solidity import SurfaceReport
+    contracts = scan_source(src, "Token.sol")
+    report = SurfaceReport(root="<mem>", files=("Token.sol",), contracts=contracts)
+    flagged = {f.function for f in evaluate(report) if f.rule == "unguarded-state-changer"}
+    assert "mint" in flagged
+    assert "transfer" not in flagged
+
+
+def test_unguarded_state_changer_stays_silent_on_a_guarded_mint():
+    src = """
+    contract Token {
+        address public owner;
+        uint256 public totalSupply;
+        modifier onlyOwner() { require(msg.sender == owner); _; }
+        function mint(address to, uint256 a) external onlyOwner {
+            totalSupply += a;
+        }
+    }
+    """
+    from blackheart.ingest.solidity import SurfaceReport
+    contracts = scan_source(src, "Token.sol")
+    report = SurfaceReport(root="<mem>", files=("Token.sol",), contracts=contracts)
+    flagged = {f.function for f in evaluate(report) if f.rule == "unguarded-state-changer"}
+    assert "mint" not in flagged
+
+
+def test_a_vendor_root_is_still_counted(tmp_path):
+    from blackheart.ingest import language_census
+
+    root = tmp_path / "vendor" / "case" / "contracts"
+    root.mkdir(parents=True)
+    (root / "A.sol").write_text("contract A { function f() external {} }")
+    (root / "nested").mkdir()
+    (root / "nested" / "B.sol").write_text("contract B {}")
+    assert language_census(str(root)) == {"solidity": 2}
+    # A vendor directory *inside* the tree is still skipped.
+    (root / "vendor").mkdir()
+    (root / "vendor" / "C.sol").write_text("contract C {}")
+    assert language_census(str(root)) == {"solidity": 2}
+
+
+def test_a_root_under_tests_is_read_whatever_the_path_form(tmp_path):
+    """A harness token is judged inside the tree, never on the root's own path.
+
+    ``ingest`` skipped any path containing ``/tests/``, matched against the
+    *absolute* path. A tree that is itself ``.../tests/fixtures/x`` (or a
+    checkout in ``/tmp/tests-...``) then skipped every file and returned an
+    empty surface with no error -- which the belief stage reads as "nothing to
+    believe" and a caller reads as "nothing here".
+    """
+    from blackheart.ingest.solidity import ingest
+
+    root = tmp_path / "tests" / "fixtures" / "case"
+    root.mkdir(parents=True)
+    (root / "A.sol").write_text("contract A { function f() external {} }")
+    absolute = ingest(root.resolve())
+    assert [c.name for c in absolute.contracts] == ["A"], absolute.errors
+    # A relative spelling still contains ``tests/`` in its own prefix.
+    relative = ingest(Path(os.path.relpath(root.resolve())))
+    assert [c.name for c in relative.contracts] == ["A"], relative.errors
+    # A single file named directly is the tree, whatever its directory is called.
+    single = ingest(root.resolve() / "A.sol")
+    assert [c.name for c in single.contracts] == ["A"], single.errors
+    # A harness tree *inside* the root is still skipped, and when everything is
+    # skipped the report says so instead of returning a silent empty surface.
+    inner = root / "tests"
+    inner.mkdir()
+    (inner / "B.t.sol").write_text("contract B {}")
+    assert [c.name for c in ingest(root.resolve()).contracts] == ["A"]
+    only_harness = tmp_path / "only"
+    (only_harness / "tests").mkdir(parents=True)
+    (only_harness / "tests" / "C.sol").write_text("contract C {}")
+    empty = ingest(only_harness.resolve())
+    assert empty.contracts == ()
+    assert any("nothing was read" in e for e in empty.errors), empty.errors

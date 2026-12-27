@@ -23,7 +23,6 @@ from blackheart.evmdiff import (
     CROSS_CASES,
     DEFAULT_CASES,
     SKIPPED,
-    _reached_addresses,
     _selfcheck_cases,
     anvil_available,
     run_case,

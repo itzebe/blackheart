@@ -12,7 +12,7 @@ import pytest
 
 yaml = pytest.importorskip("yaml")
 
-from blackheart import gha_bench
+from blackheart import gha_bench  # noqa: E402 -- needs yaml, which may be skipped
 
 
 def test_benchmark_perfect_on_labeled_corpus():
@@ -26,7 +26,7 @@ def test_benchmark_perfect_on_labeled_corpus():
 
 def test_benchmark_never_flags_safe_workflows():
     metrics, notes = gha_bench.run()
-    assert metrics.safe_cases >= 8
+    assert metrics.safe_cases >= 14
     assert metrics.safe_cases_flagged == 0, notes
 
 

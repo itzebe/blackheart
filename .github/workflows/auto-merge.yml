@@ -1,0 +1,105 @@
+name: auto-merge
+
+# The unattended chain ends here: a pull request that carries the ``automerge``
+# label is merged only once the ``ci`` workflow on its own head has concluded
+# successfully, so "green" is the gate and never an opinion. The label is refused
+# for a change that carries a finding, an evidence record or a submission package
+# -- those decisions stay human because the evidence and bounty gates exist so
+# that they are never automatic.
+#
+# The wait is done here rather than by GitHub's own auto-merge because that
+# mechanism only waits for *required* status checks, and a repository with none
+# configured merges the moment auto-merge is armed -- which is not a gate.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, ready_for_review]
+
+# One run per pull request. Opening a PR and labelling it fire two events, so two
+# runs used to wait for the same `ci` and then race to merge; the loser died with
+# "Merge already in progress" and painted a red X on a merge that succeeded.
+# Queued rather than cancelled, so the second run sees the merged state and stops
+# cleanly.
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refuse-finding-artifacts:
+    runs-on: ubuntu-latest
+    outputs:
+      ok: ${{ steps.check.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: check
+        name: A finding or submission package is never auto-merged
+        run: |
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          changed=$(git diff --name-only "$base" "$head" || true)
+          echo "$changed"
+          forbidden=$(echo "$changed" | grep -E '(^|/)(research/private/|findings/|evidence/|reports/)|MISSION\.md$|submission[^/]*\.(json|md|pdf)$|\.finding\.json$' || true)
+          if [ -n "$forbidden" ]; then
+            echo "::error::this change carries finding/submission artifacts, so it is not auto-merged:"
+            echo "$forbidden"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+  enable:
+    needs: refuse-finding-artifacts
+    if: >-
+      needs.refuse-finding-artifacts.outputs.ok == 'true' &&
+      contains(github.event.pull_request.labels.*.name, 'automerge') &&
+      github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for the ci workflow on this head, then merge (squash)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          head="${{ github.event.pull_request.head.sha }}"
+          pr="${{ github.event.pull_request.html_url }}"
+          for _ in $(seq 1 90); do
+            line=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci \
+                     --commit "$head" --limit 20 \
+                     --json event,status,conclusion \
+                     --jq '[.[] | select(.event == "pull_request")][0]
+                           | "\(.status) \(.conclusion)"')
+            status="${line%% *}"
+            conclusion="${line##* }"
+            echo "ci on $head: $status $conclusion"
+            if [ "$status" = "completed" ]; then
+              if [ "$conclusion" = "success" ]; then
+                state=$(gh pr view "$pr" --json state --jq .state)
+                if [ "$state" = "MERGED" ] || [ "$state" = "CLOSED" ]; then
+                  echo "this pull request is already $state; nothing to merge"
+                  exit 0
+                fi
+                if gh pr merge --squash "$pr"; then
+                  exit 0
+                fi
+                # A concurrent run may have merged the same head between the
+                # check above and the merge. That is success, not a red build.
+                state=$(gh pr view "$pr" --json state --jq .state)
+                if [ "$state" = "MERGED" ]; then
+                  echo "the merge was completed by another run; state is MERGED"
+                  exit 0
+                fi
+                echo "::error::the merge failed and the pull request is $state"
+                exit 1
+              fi
+              echo "::error::the ci workflow concluded '$conclusion'; this change is not merged"
+              exit 1
+            fi
+            sleep 60
+          done
+          echo "::error::the ci workflow did not finish within 90 minutes; this change is not merged"
+          exit 1

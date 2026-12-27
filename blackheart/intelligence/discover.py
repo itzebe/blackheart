@@ -33,6 +33,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Optional
 
+from ..noise import paced
 from .youcom import IntelResult, YouComClient
 
 #: Where chain RPC endpoints and ids are authoritatively listed.
@@ -67,8 +68,11 @@ def _registry_entries(*, timeout: int = 15) -> list[dict]:
         try:
             req = urllib.request.Request(CHAIN_REGISTRY_URL,
                                          headers={"User-Agent": "blackheart/1"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                _REGISTRY_CACHE = json.loads(resp.read().decode("utf-8"))
+            with paced(req.host or CHAIN_REGISTRY_URL) as slot:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    _REGISTRY_CACHE = json.loads(resp.read().decode("utf-8"))
+                    if hasattr(slot, "report"):
+                        slot.report(getattr(resp, "status", 200))
         except (urllib.error.URLError, OSError, ValueError, TimeoutError):
             _REGISTRY_CACHE = []
     return _REGISTRY_CACHE or []

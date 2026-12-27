@@ -6,8 +6,6 @@ fork-replay-first (#1) executes on, not just read-only RPC.
 """
 
 import json
-import os
-import shutil
 import socket
 import subprocess
 import time
@@ -20,10 +18,10 @@ _FORK_RPC = "https://ethereum-rpc.publicnode.com"
 
 
 def _anvil() -> str | None:
-    for p in (os.path.expanduser("~/.foundry/bin/anvil"), shutil.which("anvil")):
-        if p and os.path.exists(p):
-            return p
-    return None
+    from blackheart.engines.solidity.base import resolve_tool
+
+    found = resolve_tool("anvil")
+    return found.binary if found is not None else None
 
 
 def _free_port() -> int:

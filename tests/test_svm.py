@@ -196,3 +196,46 @@ def test_cli_probe_refuses_a_refuted_study(tmp_path: Path, capsys):
     spec.write_text(json.dumps({"payer": PAYER, "instructions": []}), encoding="utf-8")
     assert main(["svm", "probe", "--spec", str(spec), "--study", str(path)]) == 2
     assert "disproved" in capsys.readouterr().err
+
+
+def test_the_svm_rpc_client_uses_the_noise_pacer(monkeypatch):
+    """A Solana RPC call must be paced like every other live HTTP path."""
+    from contextlib import contextmanager
+
+    import blackheart.svm.rpc as svmrpc
+
+    seen: list = []
+
+    @contextmanager
+    def fake_paced(host):
+        seen.append(host)
+
+        class Slot:
+            def report(self, status):
+                seen.append(status)
+
+        yield Slot()
+
+    class Resp:
+        status = 200
+
+        def __init__(self, body):
+            self._body = body
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(svmrpc, "paced", fake_paced)
+    monkeypatch.setattr(
+        svmrpc.urllib.request, "urlopen",
+        lambda req, timeout=None: Resp(json.dumps({"result": {"ok": 1}}).encode()))
+
+    rpc = svmrpc.SvmRpc("https://api.mainnet-beta.solana.com")
+    assert rpc.call("getAccountInfo", ["x"]) == {"ok": 1}
+    assert "api.mainnet-beta.solana.com" in seen

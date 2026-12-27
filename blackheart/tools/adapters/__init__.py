@@ -32,12 +32,16 @@ from __future__ import annotations
 
 from .base import ToolFinding, ToolRun, ToolUnavailable
 from .web import (
+    run_arjun,
     run_dalfox,
     run_ffuf,
     run_gitleaks,
     run_gobuster,
+    run_httpx,
+    run_katana,
     run_nuclei,
     run_sqlmap,
+    run_wafw00f,
 )
 from .registry import ADAPTERS, adapter_for, available_adapters
 

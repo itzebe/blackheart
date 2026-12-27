@@ -25,6 +25,7 @@ from .golang_calls import (
     STATE_WRITE_PATTERN,
     GoCallGraph,
 )
+from .golang_reach import REACHABILITY_RANK, GoReachIndex
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,85 @@ def _block_time_window(func: GoFunction) -> Optional[str]:
                            r"(?:<|>|<=|>=|\+|-)")
 
 
+def _unbounded_body_read(func: GoFunction) -> Optional[str]:
+    """An HTTP handler reads the whole request body with no size cap."""
+    if func.stub or not func.is_http_handler:
+        return None
+    if not _has(func, r"(?:io|ioutil)\.ReadAll\(\s*r\.Body\s*\)"):
+        return None
+    if _has(func, r"MaxBytesReader|LimitReader|ContentLength"):
+        return None
+    return _snippet(func, r"(?:io|ioutil)\.ReadAll\(\s*r\.Body\s*\)")
+
+
+def _unbounded_varint_make(func: GoFunction) -> Optional[str]:
+    """A slice is allocated at a length decoded from the input, with no bound.
+
+    The shape that panics with ``makeslice: len out of range`` (or allocates
+    gigabytes) when a crafted VarInt is supplied: the count is read from the wire
+    and handed straight to ``make``. A bound check on the count variable
+    (``if count > Max...``) suppresses the lead.
+    """
+    if func.stub:
+        return None
+    pattern = r"make\s*\(\s*\[\][^,]*,\s*([A-Za-z_]\w*)"
+    m = re.search(pattern, func.body)
+    if not m:
+        return None
+    var = re.escape(m.group(1))
+    if not re.search(rf"\b{var}\b[^\n]*:?=[^\n]*[Rr]eadVarInt", func.body):
+        return None
+    if re.search(rf"if\s+{var}\s*>\s*[^;{{\n]{{1,48}}\{{", func.body):
+        return None
+    return _snippet(func, pattern)
+
+
+def _length_dispatched_deserialize(func: GoFunction) -> Optional[str]:
+    """The concrete type is chosen by the input length, not an authenticated tag.
+
+    A parser that selects a layout by comparing the input length to a serialized
+    size (``n == ...SerializeSize()`` or ``len(x) == <size>``) and never reads a
+    type tag is ambiguous: two layouts that share a length are indistinguishable,
+    so the rules that judge one type can be applied to the other.
+    """
+    if func.stub:
+        return None
+    pattern = r"\b\w+\s*==\s*[A-Za-z_.]*SerializeSize\w*\s*\("
+    if not re.search(pattern, func.body):
+        pattern = r"\blen\s*\(\s*[A-Za-z_]\w*\s*\)\s*==\s*\w+"
+        if not re.search(pattern, func.body):
+            return None
+    if not re.search(r"[Dd]eserialize", func.body):
+        return None
+    if re.search(r"\.ReadByte\s*\(|coinAddressType|\.Read\s*\(\s*\w+\s*\[\s*:\s*1\s*\]", func.body):
+        return None
+    return _snippet(func, pattern)
+
+
+def _ignored_deserialize_error(func: GoFunction) -> Optional[str]:
+    """A deserialization error is discarded, so a malformed blob is used anyway."""
+    if func.stub:
+        return None
+    for m in re.finditer(
+            r"(?:,\s*_\s*:?=|\b_\s*=\s*)\s*([A-Za-z_][\w.]*)\s*\(", func.body):
+        if re.search(r"[Dd]eserialize", m.group(1)):
+            return _snippet(func, re.escape(m.group(1)) + r"\s*\(")
+    return None
+
+
+def _unchecked_verify_return(func: GoFunction) -> Optional[str]:
+    """A signature/proof verification result is discarded, so a bad input passes."""
+    if func.stub:
+        return None
+    for m in re.finditer(
+            r"(?:,\s*_\s*:?=|\b_\s*=\s*)\s*([A-Za-z_][\w.]*)\s*\(", func.body):
+        if re.search(
+                r"Verify|Validate|SanityCheck|Check(Signature|Proof|Transaction|Auth)",
+                m.group(1)):
+            return _snippet(func, re.escape(m.group(1)) + r"\s*\(")
+    return None
+
+
 GO_RULES: tuple[GoRule, ...] = (
     GoRule(
         "go-panic-on-input", "denial-of-service", "medium",
@@ -232,6 +312,42 @@ GO_RULES: tuple[GoRule, ...] = (
         "Can I choose the block at which this window opens or closes?",
         _block_time_window,
     ),
+    GoRule(
+        "go-unbounded-body-read", "denial-of-service", "medium",
+        "Reading an unbounded request body lets any caller allocate memory the "
+        "server did not budget for, which can be repeated cheaply.",
+        "Can I send a body large enough to exhaust this handler's memory?",
+        _unbounded_body_read,
+    ),
+    GoRule(
+        "go-unbounded-varint-make", "denial-of-service", "high",
+        "A length decoded from the input is passed straight to make(). A crafted "
+        "length panics (makeslice: len out of range) or forces an allocation the "
+        "node did not budget for, and one message can repeat it.",
+        "Can I send a length that makes this make() panic or exhaust memory?",
+        _unbounded_varint_make,
+    ),
+    GoRule(
+        "go-length-dispatched-deserialize", "state-inconsistency", "medium",
+        "The concrete type is chosen by the input length instead of an "
+        "authenticated type tag, so two layouts that share a length are ambiguous.",
+        "Can I make a blob parse as one type while the rules judge another?",
+        _length_dispatched_deserialize,
+    ),
+    GoRule(
+        "go-ignored-deserialize-error", "state-inconsistency", "medium",
+        "A deserialization error is discarded, so a malformed blob is used as if "
+        "it parsed.",
+        "If this deserialization fails, does the caller still use the result?",
+        _ignored_deserialize_error,
+    ),
+    GoRule(
+        "go-unchecked-verify-return", "access-control", "high",
+        "A signature or proof verification result is discarded, so an invalid "
+        "input is accepted as if it verified.",
+        "If this verification fails, does the caller still trust the input?",
+        _unchecked_verify_return,
+    ),
 )
 
 _UNKNOWN = sorted({r.category for r in GO_RULES} - set(_OBJECTIVE_CATALOG))
@@ -240,17 +356,27 @@ if _UNKNOWN:  # pragma: no cover - import-time contract violation
 
 
 def evaluate_go(report: GoSurfaceReport) -> tuple[CandidateFlag, ...]:
-    """Run every rule over every reachable Go function, most severe first."""
+    """Run every rule over every reachable Go function, most severe first.
+
+    Each flag carries a ``reachability`` triage label (``REMOTE`` /
+    ``CLIENT_SDK`` / ``DB_INTERNAL`` / ``BOUNDED`` / ``NO_ENTRY``): the identical
+    unbounded-deserialize shape is a remote DoS only on the ``REMOTE`` path, and a
+    remote lead outranks an otherwise-equal local one.
+    """
     flags: list[CandidateFlag] = []
     graph = GoCallGraph(report)
+    reach = GoReachIndex(report)
     for func in report.functions:
         if func.stub or func.path.endswith(".pb.go"):
             continue
+        reachability = ""
         for rule in GO_RULES:
             evidence = (rule.test(func, graph) if rule.needs_graph
                         else rule.test(func))
             if evidence is None:
                 continue
+            if not reachability:
+                reachability = reach.classify(func)
             flags.append(CandidateFlag(
                 rule=rule.name,
                 category=rule.category,
@@ -262,8 +388,15 @@ def evaluate_go(report: GoSurfaceReport) -> tuple[CandidateFlag, ...]:
                 evidence=evidence,
                 rationale=rule.rationale,
                 question=rule.question,
+                reachability=reachability,
             ))
     order = {"high": 0, "medium": 1, "low": 2, "info": 3}
-    flags.sort(key=lambda f: (order.get(f.severity_hint, 9), f.path, f.line, f.rule))
+    flags.sort(key=lambda f: (
+        order.get(f.severity_hint, 9),
+        REACHABILITY_RANK.get(f.reachability, 1),
+        f.path,
+        f.line,
+        f.rule,
+    ))
     return tuple(flags)
 

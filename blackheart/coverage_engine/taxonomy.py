@@ -213,6 +213,12 @@ def _curated() -> list[VulnClass]:
           ("upgrade", "arithmetic"), "storage-collision", SeverityBand.CRITICAL),
         C("cors-credential-leak", "CORS credential leak", "A permissive origin policy exposes credentials.",
           ("api", "config"), "cors-credential-leak", SeverityBand.HIGH),
+        C("mcp-consent-bypass", "OAuth consent bypass", "An authorization code is exchanged by the wrong client.",
+          ("api",), "mcp-consent-bypass", SeverityBand.CRITICAL),
+        C("mcp-cross-tenant-disclosure", "Cross-tenant disclosure", "A tenant parameter is trusted over the token claim.",
+          ("api", "data-isolation"), "mcp-cross-tenant-disclosure", SeverityBand.CRITICAL),
+        C("mcp-scope-overreach", "OAuth scope overreach", "A scope reaches data the source permission denies.",
+          ("api",), "mcp-scope-overreach", SeverityBand.HIGH),
     ]
 
 

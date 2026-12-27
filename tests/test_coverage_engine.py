@@ -17,7 +17,6 @@ import pytest
 from blackheart.coverage_engine import (
     ApplicabilityEngine,
     ControllerConfig,
-    ControllerConfig as Cfg,
     CoverageRecord,
     CoverageState,
     FailureKind,
@@ -32,9 +31,7 @@ from blackheart.coverage_engine import (
 )
 from blackheart.coverage_engine.fixtures import (
     CompositionalRewardPool,
-    GuardedMultiTenantDocs,
     InjectableHandler,
-    MultiTenantDocs,
 )
 from blackheart.objectives import TargetProfile
 

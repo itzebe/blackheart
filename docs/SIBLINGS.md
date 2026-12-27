@@ -1,0 +1,164 @@
+# Sibling access-control asymmetry (`blackheart siblings`)
+
+Most access-control bypasses are not clever: **a check exists on one path and is
+missing on the next**. The same is true of contracts — one function checks the
+owner (or a role, or a signature) and its sibling that writes the same authority
+does not.
+
+`blackheart siblings <path> [--json]` (`blackheart/ingest/guard_asymmetry.py`)
+finds that shape directly.
+
+## What it does
+
+For every **authority** state slot (a name matching
+`owner|admin|role|operator|governor|minter|pauser|upgrader|manager|authority|
+controller|guardian|keeper|signer|relayer`) it collects the externally-callable,
+state-changing functions that **write** it, and asks whether they agree on being
+guarded. When at least one writer carries a recognised access-control guard and
+another writer of the **same slot** does not, the unguarded writer is reported as
+a lead:
+
+```
+src/V.sol:8 V.admin - guarded (owner) by setAdminSafe but unguarded by setAdmin (lead, not a finding)
+```
+
+A recognised guard is one of:
+
+- `require(msg.sender == <state slot>)` or `require(<state slot> == msg.sender)`
+  (a **state** slot or `owner()`; comparing to a *parameter* is a self-transfer
+  check, not access control, and does not count). A local bound once to a state
+  slot counts too -- `_admin: address = self.future_admin` then
+  `assert msg.sender == _admin` is the two-step ownership handover, not an
+  omission;
+- `msg.sender in <authority set>` -- `assert msg.sender in self.admins`, or the
+  loop form `for i in range(2): if admins[i] == msg.sender: ... raise` (the
+  container must be authority-named: membership in a `blacklist` is a
+  restriction, not an authorization; the loop form only counts with a
+  `raise`/`revert`, because a matching `if` with no failure path is a branch);
+- `require(<authority mapping>[msg.sender])` -- the mapping spelling of the same
+  idea (`require(admins[msg.sender])`);
+- `_checkOwner()`;
+- `hasRole(...)` / `_checkRole(...)` (a role guard);
+- `ecrecover(...)` / `ECDSA.recover(...)` (a signature guard).
+
+Modifiers are resolved through the contract's `modifier_bodies`, so
+`onlyOwner` is understood by its body, not its name.
+
+## Vyper
+
+The same analysis runs on `.vy` modules (`scan_vyper_tree`), through
+`ingest.vyper_synth.vyper_to_surface`, so a body arrives in the
+`require(msg.sender == <slot>)` form the Solidity reader expects. Harness trees
+(`test/`, `tests/`, `testing/`, `script/`, `mock/`, ...) are skipped for both
+languages, and a slot renamed to avoid a parameter collision is reported under
+its source name.
+
+## The guards real code writes
+
+Three forms decide whether a writer is guarded, and missing any one of them made
+the command report **no asymmetry** on code that had one:
+
+- **An inherited modifier.** `onlyRole` and `onlyOwner` are declared by an
+  OpenZeppelin base, not by the contract that uses them. A lexer-only read of the
+  child finds no modifier body, so every role-guarded writer looked unguarded.
+  `scan_tree` now resolves the contract's inheritance against its own tree *and*
+  its resolved dependencies before judging a guard (the registry is built lazily,
+  so a tree with no inheritance pays nothing).
+- **A negated comparison that reverts.** `if (msg.sender != pendingOwner)
+  revert;` is the second half of a two-step handover and guards exactly as
+  `require(msg.sender == owner)` does. A negated comparison with no revert after
+  it is a branch or a restriction, never a guard.
+- **A one-shot initialiser.** `initialize(...) initializer` writes the same
+  config slots a guarded setter writes, once. Calling it an unguarded sibling
+  reported 22 false leads on one real tree.
+
+A hand-rolled role table indexed by a role *and* the caller
+(`require(roles[ADMIN_ROLE][msg.sender])`) is a membership guard, like the
+single-index form.
+
+Measured on `trust-ethos/ethos-smart-contracts` (77 files, `AccessControlV2`
+over OpenZeppelin 5.4, Soldeer dependencies verified by checksum): before these
+forms, **3 false leads** (all three two-step handovers or initialisers) and a
+silent miss on an inherited `onlyRole`; after them, **0 leads** on that audited
+tree and **1 lead** on a planted contract that differs from its sibling only by
+the missing `onlyRole`. Dependencies are read so a guard resolves, and skipped so
+their own asymmetries are never reported as the target's.
+
+## The configuration a guard protects, and its certified form
+
+An authority-named slot is not the only one an author gates. `setFee` behind
+`onlyOwner` beside an unguarded `setFeeUnsafe` is the same omission, and the slot
+is called `fee`. `siblings` therefore also compares a **configuration**: a scalar
+that is not authority-named, that every writer *sets* (a plain assignment whose
+value does not read the slot), and that at least one writer gates.
+
+Three exclusions keep that precise, and each is a test:
+
+- **a per-actor ledger** (`mapping(address => uint256) balances`) — a guarded
+  `mint` beside an unguarded `transfer` writes a mapping and a running total;
+- **a counter** — a slot moved by `+=`, `-=` or `delete`, or assigned a value
+  derived from itself (`fee = fee * 2`), is accounting, not a configuration;
+- **a computed assignment** — `rewardPerTokenStored = rewardPerToken()`, or a
+  local bound from a call, is an accumulator. `synthesize` resolves one hop
+  through the operation's own locals for the same reason.
+
+The lead has a **certified** form, which is the point: `synthesize` derives
+`authorization:<slot>` when every writer sets the slot and at least one of them
+carries a recognised access-control guard (`owner`, `role`, `membership`,
+`signature`). The expected value is the one the reset state carries, so a setter
+that is unreachable for the unprivileged actors the model explores leaves the
+invariant holding, and an unguarded sibling breaks it:
+
+```
+tests/fixtures/privileged_config
+VulnerableConfig  authorization:feeBps  witness: setFeeUnsafe          (1 step)
+GuardedConfig     authorization:feeBps  no violation
+```
+
+A slot with no gated writer makes no claim and derives nothing — a public
+configuration is public. Measured on `trust-ethos/ethos-smart-contracts` (OZ 5.4,
+Soldeer dependencies verified): the model now derives
+`authorization:contractAddressManager`, `authorization:pendingOwner` and, on
+`EthosVouchV2`, `authorization:configuredMaximumVouchAmount` /
+`authorization:configuredMinimumVouchAmount` — and **no violation**, because the
+audited setters are all gated. `rewardPerTokenStored` is *not* derived: it is an
+accumulator.
+
+One assumption is named rather than hidden. A contract reached through a proxy is
+deployed **already initialised**, so `initialize` is not an attacker entry point.
+When the flag is readable (`require(!_initialised)`) the model seeds it; when it
+is not — OpenZeppelin keeps it behind assembly in namespaced storage — the call is
+assumed consumed and the report says so. Without that, every upgradeable contract
+would report an unguarded initialiser.
+
+## Why authority slots only
+
+A non-authority slot is noisy: `balances` written by a guarded `mint` and an
+unguarded `transfer` is normal, and comparing it would bury the real signal. The
+authority name filter keeps the output precise and on-theme: it is the
+"one function checks the owner, its sibling doesn't" bug.
+
+## Honest limits
+
+- It is a **lead, never a finding**. A lead still needs triage: the unguarded
+  writer may be intentionally public.
+- It compares **writers of the same slot**. A guard that lives only on a nested
+  call (`g(h(x));`) is a miss, not a false positive. A modifier whose body is in
+  neither the tree nor a resolved dependency is still unreadable, so its writer
+  is judged unguarded -- the one place where the missing guard is a real risk.
+- It reads the lexer's function body. A statement it does not parse is not a
+  write it can see; it does not model assembly.
+- Build output, vendored trees and harness trees (`test/`, `script/`, `*.t.sol`)
+  are skipped, like every other reader.
+
+## Acceptance bar
+
+`tests/test_guard_asymmetry.py` pins the positive case (an unguarded `setAdmin`
+beside a guarded `setAdminSafe`), the guarded twin (no lead), only-guarded
+writers, a self-transfer `msg.sender` comparison, a non-authority slot, role and
+signature guards, write-vs-comparison detection, and the tree walker's hygiene.
+Four more pin the forms real code writes: an `onlyRole` inherited from another
+file is resolved and its unguarded sibling is the single lead; a negated
+comparison that reverts counts as a guard and one that does not revert does not;
+an `initializer` is never an unguarded sibling; and a hand-rolled two-index role
+table is a guard.

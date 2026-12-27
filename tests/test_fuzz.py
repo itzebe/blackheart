@@ -20,7 +20,6 @@ from blackheart.fuzz.coverage import CoverageMap, behaviour_features
 from blackheart.invariants.engine import FuzzConfig, StatefulFuzzer
 from blackheart.statespace.hard import (
     DeepGatedEscalation,
-    GuardedDeepGatedEscalation,
     make_hard,
 )
 

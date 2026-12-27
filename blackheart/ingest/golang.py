@@ -130,6 +130,28 @@ def _match_paren(src: str, open_index: int) -> int:
     return len(src) - 1
 
 
+def _find_body_brace(src: str, start: int, end: int) -> int:
+    """The ``{`` that opens a function body, skipping return-type braces.
+
+    ``func f() interface{}`` and ``func f() (struct{...}, error)`` carry a brace
+    pair in the return type before the body opens. Taking the first ``{`` after
+    the parameters reads the empty ``interface{}`` as the body, so the real body
+    is never scanned. This walks past a ``{`` preceded by ``interface``/``struct``
+    (to its matching ``}``) and returns the next one.
+    """
+    i = start
+    while i < end:
+        b = src.find("{", i)
+        if b == -1 or b > end:
+            return -1
+        before = src[start:b].rstrip()
+        if before.endswith("interface") or before.endswith("struct"):
+            i = _match_brace(src, b) + 1
+            continue
+        return b
+    return -1
+
+
 def _split_top(raw: str, sep: str = ",") -> tuple[str, ...]:
     parts: list[str] = []
     depth = 0
@@ -351,7 +373,7 @@ def _scan_functions(
         if paren_close <= paren_open or paren_close > end:
             continue
         header_start = paren_close + 1
-        brace = stripped.find("{", header_start)
+        brace = _find_body_brace(stripped, header_start, end)
         semi = stripped.find(";", header_start)
         if brace == -1 or brace > end or (semi != -1 and semi < brace):
             continue

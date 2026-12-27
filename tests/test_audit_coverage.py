@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from blackheart.audit_coverage import (
-    build_audit_coverage, load_audit_findings, map_findings, parse_json_findings,
+    build_audit_coverage, load_audit_findings, parse_json_findings,
 )
 
 ROOT = Path(__file__).resolve().parent.parent

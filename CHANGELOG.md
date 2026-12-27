@@ -6,6 +6,58 @@ All notable changes to BLACKHEART are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Mission crew (`blackheart/crew/`, `blackheart crew {plan,run}`). One
+  supervisor and many bounded units: the supervisor turns a mission into a
+  deterministic job DAG and runs every ready unit concurrently through
+  `map_parallel`, which copies the caller's context so a unit inherits the
+  compatibility authority and never reads as blocked by accident. A unit is a
+  closed contract -- role, one tested engine, dependencies, one dedupe key, a
+  result returned verbatim -- and adds no search engine. A registry target fans
+  out one search unit per strategy and joins on a single verifier; a source tree
+  runs intake and scan in parallel, models the surface, searches every modelled
+  contract, verifies and reports. The verifier is always a separate unit from
+  the producer and runs with `require_distinct_engine=True`, recording both
+  engines as `statespace`: a fresh instance of the same engine is a re-run, so
+  the honest ceiling is `REPRODUCED`, never `VERIFIED`. The crew budget is
+  charged before a unit starts (an unstartable unit is `SKIPPED` and the run is
+  `INCOMPLETE`), `--audit` writes every unit outcome to a hash-chained log, and
+  the aggregate verdict is `BLOCKED` / `INCOMPLETE` / `VERIFIED` / `REPRODUCED`
+  / `UNVERIFIED` / `LEADS_ONLY` / `NO_FINDINGS`, where `NO_FINDINGS` is "not
+  found within budget", never clean. A crew verdict is not a payable finding and
+  the crew never writes a `FindingRecord`. Added a `capability.py` entry.
+  Acceptance bar: `tests/test_crew.py`; see `docs/CREW.md`.
+- Adversary-conditioned search (`blackheart adversary search`). A profile's
+  capital and patience now drive the search budget. The transaction boundary is
+  modelled by the alphabet (`CertifyConfig.actor_filter`): a one-transaction actor
+  (flash-only, zero dwell) sees only its own operations and never another actor's
+  separate transaction, so it misses a cross-transaction sandwich but still finds
+  an own-operations flash-loan bundle; a funded or patient actor may interleave
+  other actors to a longer bound (depth 3, 3, 5). It runs the existing
+  bounded-exhaustive certifier at that budget -- no new search engine -- and
+  replays every witness on a fresh state, so a witness is reported only when it
+  reproduces. The same target yields different, profile-appropriate witness sets
+  (`sandwich-slippage` and `flashloan-governance`; the guarded twins are clean
+  under the same conditioning). `--depth` overrides the length bound but not the
+  transaction scope; `--target` or `--corpus` picks the model, and `--actor`
+  auto-detects the model's adversary (`attacker`, else its sole actor) or names it
+  explicitly, with the filter and reachability following it. The same conditioning
+  is wired into every composition, not only the subcommand: `pipeline --source
+  --profile` (`PipelineConfig.profile`), `hunt --profile` (every search strategy
+  gets the actor-scoped view, not only the certifier) and `drive --profile` (the
+  model certifier and the pipeline it invokes). `reachable_by_attacker` is
+  computed against the resolved actor, never hardcoded; an ambiguous model fails
+  closed. Validated on the historical-disclosure corpus (17
+  modelled cases): 14/17 rediscovered by the one-transaction actor, 17/17 by the
+  funded actors, with 17/17 patched controls clean and 17/17 reproducible, and on
+  the 296-target class registry (148/148 vulnerable models found by the funded
+  bound, 138 by the one-transaction actor, no guarded twin fires). The corpus run
+  also fixed `H07-fee-base`, whose model never broke its invariant; a fast test now
+  asserts every modelled case is falsifiable and every patched control clean. Added
+  a `capability.py` entry. Acceptance bars: `tests/test_adversary_search.py`,
+  `tests/test_discovery.py`, `tests/test_assurance.py`, `tests/test_hunt.py`,
+  `tests/test_drive.py`.
+
 ## [1.1.0] - 2026-11-22
 
 ### Added

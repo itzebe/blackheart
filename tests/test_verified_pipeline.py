@@ -165,7 +165,10 @@ def test_a_mismatching_recompilation_is_reported_not_hidden():
 
 def test_runtime_code_without_a_compiler_is_not_bound(monkeypatch):
     from blackheart.ingest import solc as solc_mod
-    monkeypatch.setattr(solc_mod, "find_compiler", lambda: None)
+    # A versioned compiler installed on the host would otherwise resolve and
+    # compile, so the "no compiler" premise is pinned at the resolution seam.
+    monkeypatch.setattr(solc_mod, "_resolve_compiler",
+                        lambda requested, entry_files: None)
     address = "0x6666666666666666666666666666666666666666"
     client = FakeClient({address.lower(): _bundle(address, VULNERABLE)})
     result = build_verified_model(1, address, client=client, runtime_code=b"\x01")
@@ -182,3 +185,65 @@ def test_a_prefetched_attestation_is_reused_without_another_fetch():
     result = build_verified_model(1, address, client=client, attestation=att)
     assert result.status == "CERTIFIED"
     assert client.fetches == 1
+
+
+def test_resolve_proxy_reads_eip897_and_the_arachnid_slot():
+    implementation = 0x1234567890123456789012345678901234567890
+    ret = implementation.to_bytes(32, "big")
+    assert resolve_proxy(b"", {}, implementation_return=ret) == implementation
+    # Arachnid/EIP-897 slot-0 proxy: a DELEGATECALL stub with slot 0 set.
+    assert resolve_proxy(b"\x60\x00\x35\xf4", {0: implementation}) == implementation
+    # A non-delegating contract with slot 0 is not a proxy.
+    assert resolve_proxy(b"\x60\x00\x35", {0: implementation}) is None
+    assert resolve_proxy(b"", {}, implementation_return=b"\x00" * 32) is None
+
+
+TWO_CONTRACTS = """
+contract Base {
+    mapping(address => uint) internal balance;
+    uint public totalAssets;
+    function deposit(uint amount) public { balance[msg.sender] += amount; }
+    function total() public view returns (uint) { return totalAssets; }
+}
+contract Child is Base {
+    function sweep() public { balance[msg.sender] = 0; }
+}
+"""
+
+
+def _selector_table(signatures):
+    from blackheart.ingest.equivalence import selector_from_signature
+    return bytes.fromhex("".join(
+        "63" + selector_from_signature(sig) + "14" for sig in signatures))
+
+
+def test_the_deployment_chooses_the_contract_not_its_surface_size():
+    """``Base`` declares more functions; the runtime says ``Child`` is deployed."""
+    address = "0x1111111111111111111111111111111111111111"
+    client = FakeClient({address.lower(): _bundle(address, TWO_CONTRACTS)})
+    runtime = _selector_table(["deposit(uint256)", "total()", "sweep()"])
+    result = build_verified_model(1, address, client=client, runtime_code=runtime)
+    assert result.contract == "Child"
+    assert result.selection["status"] == "MATCH"
+    assert result.selection["chosen"] == "Child"
+    assert "fallback" not in result.selection
+
+
+def test_a_table_no_contract_covers_records_the_fallback():
+    """An unselected model must say so: the surface-size guess is not a selection."""
+    address = "0x2222222222222222222222222222222222222222"
+    client = FakeClient({address.lower(): _bundle(address, TWO_CONTRACTS)})
+    runtime = _selector_table(["deposit(uint256)", "notAThing(bytes32)"])
+    result = build_verified_model(1, address, client=client, runtime_code=runtime)
+    assert result.selection["status"] == "NO_MATCH"
+    assert "fallback" in result.selection
+    assert result.contract  # a model is still built, and the reason is recorded
+
+
+def test_without_runtime_code_the_choice_says_it_is_not_a_selection():
+    address = "0x3333333333333333333333333333333333333333"
+    client = FakeClient({address.lower(): _bundle(address, TWO_CONTRACTS)})
+    result = build_verified_model(1, address, client=client)
+    assert result.selection["status"] == "NO_RUNTIME"
+    assert "not a selection" in result.selection["fallback"]
+    assert result.to_dict()["selection"]["status"] == "NO_RUNTIME"

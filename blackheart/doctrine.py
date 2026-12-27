@@ -352,6 +352,12 @@ NATIVE_TESTING_METHODS: dict[str, tuple[str, ...]] = {
     "Cairo": ("Cairo testing", "Starknet-specific tooling"),
     "JavaScript/TypeScript": ("native test frameworks", "property-based testing",
                               "compatible static analysis"),
+    "Java": ("JUnit 5", "Maven", "Gradle", "SpotBugs", "Semgrep",
+             "OWASP Dependency-Check"),
+    "PHP": ("PHPUnit", "Composer", "Psalm", "PHPStan", "Semgrep",
+            "Composer Audit"),
+    "C#": ("xUnit", "NUnit", "MSTest", ".NET CLI", "Roslyn analyzers",
+           "Semgrep", "dotnet list package"),
 }
 
 # D. Mixed-language protocols: every security-relevant component is its own target.
@@ -653,12 +659,21 @@ BOUNTY_GATE_RULE = (
     "disclosure and reward conditions. No internal score, generic numeric "
     "threshold, or universal severity-to-payout assumption decides eligibility; "
     "internal scoring ranks research only. If the official policy cannot be "
-    "retrieved or verified the answer is BLOCKED, never an invented decision."
+    "retrieved or verified the answer is BLOCKED, never an invented decision. "
+    "Before any payable determination, the program's own known-issue documents "
+    "must have been read and the candidate screened against them; an unread, "
+    "empty or unverified corpus is not 'novel' and cannot support a payable "
+    "determination."
 )
 
 #: The exact disposition when the official policy is unavailable. Single source:
 #: ``blackheart.bounty.gate`` imports this rather than restating it.
 BOUNTY_POLICY_UNVERIFIED = "BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED"
+
+#: The exact disposition when the program's own known-issue corpus was not read
+#: or is empty. A payable determination requires ``NOVEL`` from that corpus; an
+#: unverified corpus is never "novel". Single source, imported by the gate.
+BOUNTY_KNOWN_ISSUE_UNVERIFIED = "BLOCKED — PROGRAM KNOWN-ISSUE CORPUS NOT VERIFIED"
 
 
 #: The rule that replaced invented numeric thresholds. Stated once, rendered in
@@ -673,6 +688,102 @@ BOUNTY_NO_THRESHOLD_RULE = (
     "source; otherwise do not invent one. A mandatory gate failure cannot be "
     "compensated by strength in another gate, and a technically valid but "
     "ineligible finding is archived honestly rather than promoted."
+)
+
+
+#: The rule that makes the *model* part of the attack surface. A contract can do
+#: exactly what its author specified and still hand an unprivileged actor more
+#: than they are entitled to, because the arithmetic is the defect. Stated once
+#: here and rendered in the doctrine, the role prompts and the financial skill.
+FINANCIAL_MODEL_DOCTRINE = (
+    "The financial model is part of the attack surface. Before asking whether the "
+    "code has a defect, ask whether the model it implements can be arbitraged: "
+    "does the protocol value the same asset two ways (pay at one rate, book at "
+    "another), does a mechanism trade in the pool whose reserves price the asset "
+    "(a liquidation that moves the price it settles at), does a payout depend on "
+    "a number the recipient can move? A correct implementation of an inconsistent "
+    "model is still an exploit: no guard is missing, no line is wrong, and every "
+    "round trip returns more than it brought while the external price never "
+    "moves. Hold the market price constant and quantify the extraction -- who "
+    "gains, who absorbs it, and how many loops it survives -- before reading the "
+    "code for a bug. A model defect is still only a lead: it becomes a finding "
+    "through the same reproduction, evidence and policy gate as any other, and "
+    "whether it is mechanical arbitrage or market manipulation does not change "
+    "whether the loss is real."
+)
+
+#: The aggregate-ledger divergence class. The same quantity kept twice -- a pool
+#: total beside a per-account ledger -- where one path updates one and not the
+#: other, and nothing reverts. EVAA's Main Pool (December 2026) is the reference
+#: incident; the class is chain-agnostic. Stated once here and rendered in the
+#: doctrine, the prompt block and the ledger-desync skill.
+LEDGER_DESYNC_DOCTRINE = (
+    "The same quantity kept twice is an attack surface. When a protocol records a "
+    "total beside a per-account ledger -- pool debt beside debt[user], total "
+    "deposits beside deposit[user], a module balance beside a delegator balance -- "
+    "the two must agree after every operation, including the ones that fail. Ask of "
+    "every path that moves value: if this aggregate update cannot be applied, does "
+    "the whole operation revert, or does the caller keep its own write and learn "
+    "nothing? A clamp (x > y ? x - y : 0), a skipped branch, a swallowed "
+    "try/catch, an error code returned instead of reverted, or a partial commit is "
+    "an asymmetric rollback, and the ledgers diverge. A rate, a share price or a "
+    "collateral value derived from the aggregate then inherits a false number: a "
+    "denominator driven to zero explodes an interest rate, and the inflated claim "
+    "is accepted as collateral. Read the failure path, not only the happy one, and "
+    "ask what is bounded -- the rate, the utilisation, the denominator."
+)
+
+#: The class list is a claim about what the engine knows, so it is measured against
+#: reality. Stated once here and rendered in the doctrine, the prompt block and the
+#: bug-class ledger (`blackheart taxonomy --reconcile`).
+CLASS_LEDGER_DOCTRINE = (
+    "The class list is a claim, so it is measured. Every known bug type is placed "
+    "against a live incident corpus -- modelled, led, a named gap, or declared out "
+    "of scope by kind -- and a technique the corpus names and the ledger does not "
+    "place is a MISSING CLASS: a gap with exit 2, never a blank. A declared "
+    "out-of-scope class is counted, not hidden: a stolen key signs a valid "
+    "transaction, so every guard the source has is satisfied, and no source-level "
+    "invariant expresses it -- saying so is honest where silence would be a lie. A "
+    "model is a representative of its class, never proof the class is absent, and a "
+    "class that is modelled but unmodelled in the *shape* the target is written in "
+    "is still a gap the coverage ledger must name."
+)
+
+#: A gap the model cannot read must carry the thing that can read it. Stated once
+#: here and rendered in the doctrine, the prompt block and `model-gaps`.
+ESCALATION_DOCTRINE = (
+    "A shape the model cannot read is not a footnote, it is a hand-off. Every "
+    "construct the model refuses -- a value array it will not hold, an internal "
+    "call it cannot follow, inline assembly -- names the reader that can: an "
+    "engine the verified toolchain documents for that stack, or a front end the "
+    "repository already has. The remedy is planned on every run, so no operator is "
+    "ever told \"unmodelled\" without being told what reads it, and it is "
+    "language-aware, so a Vyper tree is never handed a Solidity-only engine. "
+    "Escalation installs what can be installed through the pinned installers and "
+    "runs the rest behind the compatibility gate; an engine that did not run leaves "
+    "its construct open, and an engine that ran and found nothing is not clean. "
+    "Trying is not closing: the gap stays a gap until a model covers the shape or "
+    "the engine reports on it."
+)
+
+#: The four questions the class is hunted with, so a mission can ask them by name.
+LEDGER_DESYNC_QUESTIONS: tuple[tuple[str, str], ...] = (
+    ("pair", "which quantity is recorded twice -- an aggregate and a per-account ledger?"),
+    ("atomicity", "does every path update both, or revert the whole operation -- "
+                  "clamp, skip, try/catch, error code and partial commit included?"),
+    ("derivation", "what rate, price, share value or health factor reads the aggregate?"),
+    ("bound", "is that derived value capped, and is its denominator bounded below?"),
+)
+
+#: The two shapes the doctrine names, so a mission can look for them by name.
+FINANCIAL_MODEL_SHAPES: tuple[tuple[str, str], ...] = (
+    ("valuation-inconsistency",
+     "the same asset is valued two ways: one rate credits a claim, another pays "
+     "it out, so a round trip returns more than it brought (Hylo, December 2025)"),
+    ("mechanism-feedback",
+     "a mechanism trades in the pool whose reserves price the asset, so it moves "
+     "the price it settles at and can liquidate a position the external price "
+     "never made unsafe (Omnipair, 2026)"),
 )
 
 
@@ -738,9 +849,10 @@ BOUNTY_GATES: tuple[BountyGate, ...] = (
         "6", "Novelty",
         "Is this already known, audited, fixed or acknowledged?",
         ("audit comparison", "existing issue and PR comparison", "known-fix comparison",
+         "program's own known-issue corpus, screened to NOVEL",
          "previously acknowledged behaviour excluded",
          "closest prior disclosure and the material difference"),
-        "known or already fixed -> D",
+        "known or already fixed -> C; unscreened or possibly known -> F",
     ),
     BountyGate(
         "7", "Reportability",
@@ -888,6 +1000,14 @@ def doctrine_dict() -> dict:
         "investigation_depth": list(INVESTIGATION_DEPTH),
         "forbidden_operations": list(FORBIDDEN_OPERATIONS),
         "language_aware_policy": LANGUAGE_AWARE_POLICY,
+        "financial_model_doctrine": FINANCIAL_MODEL_DOCTRINE,
+        "class_ledger_doctrine": CLASS_LEDGER_DOCTRINE,
+        "escalation_doctrine": ESCALATION_DOCTRINE,
+        "ledger_desync_doctrine": LEDGER_DESYNC_DOCTRINE,
+        "ledger_desync_questions": [
+            {"key": k, "question": q} for k, q in LEDGER_DESYNC_QUESTIONS],
+        "financial_model_shapes": [
+            {"kind": k, "shape": v} for k, v in FINANCIAL_MODEL_SHAPES],
         "validation_requirements": list(VALIDATION_REQUIREMENTS),
         "finding_verdicts": list(FINDING_VERDICTS),
         "review_questions": list(REVIEW_QUESTIONS),
@@ -904,6 +1024,7 @@ def doctrine_dict() -> dict:
             "payment_determinations": [
                 {"determination": k, "source": v} for k, v in PAYMENT_DETERMINATIONS],
             "policy_unverified": BOUNTY_POLICY_UNVERIFIED,
+            "known_issue_unverified": BOUNTY_KNOWN_ISSUE_UNVERIFIED,
             "implemented_by": ["blackheart/bounty/gate.py", "blackheart bounty gate"],
         },
         "responsibilities": [r.to_dict() for r in RESPONSIBILITIES],
@@ -944,6 +1065,17 @@ def doctrine_prompt_block() -> str:
         "Eligibility for submission is decided only by the target program's "
         "official bug bounty policy -- never by an internal score or a generic "
         "threshold; if that policy is not verified the answer is BLOCKED. "
+        "Treat the financial model as part of the attack surface: a protocol that "
+        "values one asset two ways, or whose mechanism trades in the pool that "
+        "prices it, is exploitable with correct code and no market move. "
+        "Measure the class list against reality: every known bug type is placed "
+        "against a live incident corpus, a class the corpus names and the ledger "
+        "does not place is a gap, and a declared out-of-scope class is counted, "
+        "never hidden. "
+        "Where a total is kept beside a per-account ledger, read the failure path: "
+        "an aggregate update that clamps, skips or is swallowed instead of "
+        "reverting lets the two diverge, and a rate derived from the total then "
+        "explodes. "
         f"Non-negotiable: {rules}."
     )
 
@@ -1093,6 +1225,52 @@ def doctrine_document() -> str:
     for r in COMPLETION_ACCEPTANCE:
         lines.append(f"- {r}")
     lines.append("")
+    lines.append("## The same quantity kept twice")
+    lines.append("")
+    lines.append(LEDGER_DESYNC_DOCTRINE)
+    lines.append("")
+    for key, question in LEDGER_DESYNC_QUESTIONS:
+        lines.append(f"- **{key}** -- {question}")
+    lines.append("")
+    lines.append("`blackheart incidents show evaa-2026-ledger-desync` names the "
+                 "reference incident; the executable pair is "
+                 "`ledger-desync` / `ledger-desync-guarded` in "
+                 "`blackheart/invariants/accounting_targets.py`, and "
+                 "`sol-silent-aggregate-update` / `sol-uncapped-utilisation-rate` "
+                 "find the shape in source. The skill is `skills/ledger-desync/`.")
+    lines.append("")
+    lines.append("## The class list is measured, never assumed")
+    lines.append("")
+    lines.append(CLASS_LEDGER_DOCTRINE)
+    lines.append("")
+    lines.append("`blackheart taxonomy` is the ledger; `blackheart taxonomy "
+                 "--reconcile` places every technique a live incident corpus names "
+                 "against it and exits 2 on a missing class; `blackheart lessons "
+                 "incidents` shows the same corpus with its dispositions. The "
+                 "shipped snapshot (`blackheart/taxonomy/data/incidents_techniques"
+                 ".json`) is the denominator CI enforces offline.")
+    lines.append("")
+    lines.append("## A shape the model cannot read is a hand-off")
+    lines.append("")
+    lines.append(ESCALATION_DOCTRINE)
+    lines.append("")
+    lines.append("`blackheart model-gaps` names every construct and the reader for "
+                 "it; `--escalate` installs what can be installed and runs the "
+                 "mapped engines behind the gate; `blackheart doctor` fails if a "
+                 "construct has no remedy at all.")
+    lines.append("")
+    lines.append("## The financial model is part of the attack surface")
+    lines.append("")
+    lines.append(FINANCIAL_MODEL_DOCTRINE)
+    lines.append("")
+    for kind, shape in FINANCIAL_MODEL_SHAPES:
+        lines.append(f"- **{kind}** -- {shape}")
+    lines.append("")
+    lines.append("`blackheart financial classes|detect|stress` names the class, finds "
+                 "the shape in source, and prices a declared model with the market "
+                 "price held constant; the executable pairs live in "
+                 "`blackheart/financial/targets.py`.")
+    lines.append("")
     lines.append("## Validation and verdicts")
     lines.append("")
     lines.append("A suspicion is a confirmed vulnerability only when all of these hold:")
@@ -1170,6 +1348,11 @@ def doctrine_document() -> str:
                  "finding may stay documented while its bounty eligibility is "
                  "blocked or unassessed.")
     lines.append("")
+    lines.append("Before any payable determination, the program's own known-issue "
+                 "documents must have been read and screened. Only a `NOVEL` "
+                 "screen supports B or A; an unread, empty or unverified corpus is "
+                 f"`{BOUNTY_KNOWN_ISSUE_UNVERIFIED}`.")
+    lines.append("")
     lines.append("Implemented by `blackheart/bounty/gate.py` "
                  "(`blackheart bounty gate --record <candidate.json>`), and "
                  "`blackheart.bounty.prepare_submission` carries the disposition "
@@ -1207,6 +1390,7 @@ __all__ = [
     "PriorityFactor", "PRIORITY_FACTORS", "PRIORITISATION_NON_FACTORS",
     "priority_score", "prioritize",
     "BOUNTY_GATE_RULE", "BOUNTY_NO_THRESHOLD_RULE", "BOUNTY_POLICY_UNVERIFIED",
+    "BOUNTY_KNOWN_ISSUE_UNVERIFIED",
     "BountyGate", "BOUNTY_GATES", "BOUNTY_CLASSIFICATIONS",
     "BOUNTY_DISPOSITIONS", "PAYMENT_DETERMINATIONS",
     "Responsibility", "RESPONSIBILITIES",

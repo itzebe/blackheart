@@ -15,6 +15,8 @@ target is correct, and a survivor is a warning about the invariant, not a bug.
 
 from __future__ import annotations
 
+import dataclasses
+
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -69,6 +71,21 @@ class MutationAudit:
                 "trustworthy": self.trustworthy, "reason": self.reason}
 
 
+def _object_keys(state: Any) -> list[str]:
+    """Attribute names of a dataclass or plain object state.
+
+    The engine's targets are dataclasses, so a mutation operator that only walked
+    dicts and lists silently mutated *nothing* -- a SURVIVED result then meant "the
+    operator did not apply", not "the invariant is weak". A mutation that cannot
+    apply is reported as ``ERROR`` by the caller, never as a clean survival.
+    """
+    if dataclasses.is_dataclass(state) and not isinstance(state, type):
+        return [f.name for f in dataclasses.fields(state)]
+    if hasattr(state, "__dict__") and not isinstance(state, (str, bytes)):
+        return [k for k in vars(state) if not k.startswith("_")]
+    return []
+
+
 def _numeric_slots(state: Any, prefix: tuple = ()) -> list[tuple[tuple, int]]:
     out: list[tuple[tuple, int]] = []
     if isinstance(state, dict):
@@ -77,27 +94,39 @@ def _numeric_slots(state: Any, prefix: tuple = ()) -> list[tuple[tuple, int]]:
                 continue
             if isinstance(value, int):
                 out.append((prefix + (key,), value))
-            elif isinstance(value, (dict, list)):
+            elif isinstance(value, (dict, list)) or _object_keys(value):
                 out.extend(_numeric_slots(value, prefix + (key,)))
     elif isinstance(state, list):
         for index, value in enumerate(state):
             if isinstance(value, int) and not isinstance(value, bool):
                 out.append((prefix + (index,), value))
-            elif isinstance(value, (dict, list)):
+            elif isinstance(value, (dict, list)) or _object_keys(value):
                 out.extend(_numeric_slots(value, prefix + (index,)))
+    else:
+        for key in _object_keys(state):
+            value = getattr(state, key)
+            if isinstance(value, bool):
+                continue
+            if isinstance(value, int):
+                out.append((prefix + (key,), value))
+            elif isinstance(value, (dict, list)) or _object_keys(value):
+                out.extend(_numeric_slots(value, prefix + (key,)))
     return out
 
 
 def _get(state: Any, path: tuple) -> Any:
     for key in path:
-        state = state[key]
+        state = state[key] if isinstance(state, (dict, list)) else getattr(state, key)
     return state
 
 
 def _set(state: Any, path: tuple, value: int) -> None:
     for key in path[:-1]:
-        state = state[key]
-    state[path[-1]] = value
+        state = state[key] if isinstance(state, (dict, list)) else getattr(state, key)
+    if isinstance(state, (dict, list)):
+        state[path[-1]] = value
+    else:
+        setattr(state, path[-1], value)
 
 
 def _first(state: Any) -> Optional[tuple]:

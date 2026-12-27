@@ -14,7 +14,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .invariants.registry import differential_pairs
+
 STATUSES = ("yes", "partial", "no")
+
+
+def _registry_pair_count() -> int:
+    """The live pair count, so a measured-recall claim cannot drift from the code."""
+    try:
+        from .invariants.registry import differential_pairs
+
+        return len(differential_pairs())
+    except Exception:  # pragma: no cover - capability must render without the registry
+        return 0
 
 
 @dataclass(frozen=True)
@@ -27,6 +39,116 @@ class Capability:
 
 
 CAPABILITIES: tuple[Capability, ...] = (
+    Capability(
+        "universal-target-intake",
+        "partial",
+        "Register a target in any form -- a local tree or file, a repository, a "
+        "deployed address, or a name to search for -- and model what can be "
+        "modelled: intake, the rule pack over 34 languages -- 26 code languages "
+        "plus 8 infrastructure kinds (container, manifest, IaC, CI, proxy, unit "
+        "file), "
+        "the surface scanner for Solidity/Vyper/Rust/Go/Java, the program's "
+        "policy, a read-only deployment read, and a read-only HTTP inspection of "
+        "an authorized service through the central gate. Each run is appended to a "
+        "durable ledger, so the next session continues from the last one, and "
+        "the run names the command that moves the work forward.",
+        "`python3 -m blackheart engage target add|list|show|run|continue`; "
+        "tests/test_engage_targets.py, tests/test_scan_infra.py",
+        "Infrastructure is scanned, not executed: a container or manifest "
+        "yields leads, never a certified model. The tier of every language is "
+        "read from one registry (`blackheart/languages.py`, `blackheart "
+        "languages`), so a lead-only language is recorded as LEADS_ONLY and a "
+        "repro-only one as REPRO_ONLY -- never as MODELLED. A language without "
+        "a pack is BLOCKED -- never clean. A repository or address target "
+        "cannot be run until the operator declares it authorized.",
+    ),
+    Capability(
+        "web-probing",
+        "partial",
+        "Eight read-only probe families against an authorized origin -- reflected "
+        "XSS, open redirect, CORS with credentials, SQL-injection error/boolean, "
+        "SSRF (reflected or blind through a collaborator), exposed sensitive "
+        "files, host-header injection and missing CSRF protection -- plus the "
+        "explicitly opted-in active probes: a stored payload submitted once and "
+        "read back, an object read by a second identity or unauthenticated, and "
+        "GraphQL introspection. Every request passes the central authorization "
+        "gate and the shared noise governor, and a result is a lead with a "
+        "benign-vs-attack differential, never a finding.",
+        "`blackheart web-probe --authorization RECORD URL` (read-only); "
+        "`--active` for the POST/BOLA/introspection probes; "
+        "tests/test_web_probe.py, tests/test_web_active.py",
+        "The read-only surface is one parameter per URL and a GET: no multi-step "
+        "flow, no stored XSS without the operator naming the form and the display "
+        "page, no BOLA without a marker that proves the response is that object, "
+        "and no session replay beyond a header the operator supplies. A probe "
+        "observes a response; it does not prove a victim.",
+    ),
+    Capability(
+        "web-crawl-and-tooling",
+        "partial",
+        "One bounded scan: a same-origin crawl (links, forms, inputs, query "
+        "parameters and the API paths a JS bundle calls, with optional Playwright "
+        "runtime capture), then ten driven tools -- httpx, nuclei, dalfox, "
+        "katana, wafw00f, arjun, ffuf, gobuster, sqlmap, gitleaks -- each parsed "
+        "from its own machine-readable output and stored as evidence. A tool that "
+        "is missing, unauthorized or needs a wordlist is reported, never faked.",
+        "`blackheart web-scan --authorization RECORD URL --tools httpx nuclei`; "
+        "tests/test_web_scan.py, tests/test_tool_adapters.py",
+        "Crawling is bounded (20 pages, depth 2, same origin) and static unless "
+        "Playwright is installed; there is no sitemap/robots handling and no form "
+        "submission. Six of the registered live tools are still undriven, and a "
+        "tool finding is a lead that still needs verification.",
+    ),
+    Capability(
+        "web-findings-and-gate",
+        "yes",
+        "A web lead becomes a findings-repository record with the evidence id it "
+        "was stored under, the objective category, the CWE, the repro command and "
+        "a *web service truth* record (URL, method, status, response hash, "
+        "observation time, evidence id). That truth is the web analogue of a "
+        "deployment binding: it lets a web finding reach the same confirmation "
+        "and bounty gate a contract finding does, while still refusing CONFIRMED "
+        "without evidence and an independent review.",
+        "`blackheart web-probe --record`; `blackheart findings confirm`; "
+        "`blackheart bounty gate`; tests/test_web_record.py",
+        "The truth proves the service answered the reproduction, not that the "
+        "service is vulnerable; confirmation still needs an independent reviewer, "
+        "and the gate's policy and known-issue inputs are still the operator's.",
+    ),
+    Capability(
+        "web-rule-coverage",
+        "partial",
+        "60 web-application rules across eight languages -- JavaScript/TypeScript, "
+        "PHP, Python, Java, Ruby, C#, Go and a template pack for Jinja/Django, "
+        "ERB/Rails, Blade, Razor, Go templates, Angular, Vue, Handlebars and JSP "
+        "-- covering XSS, CRLF, XXE, prototype pollution, mass assignment, "
+        "reflected CORS, JWT confusion, command/SQL/path injection, unsafe "
+        "deserialisation, SSRF, open redirect and disabled TLS verification. "
+        "Every rule maps to an objective category and has a guarded twin.",
+        "`blackheart scan PATH`; tests/test_scan_web.py, "
+        "tests/test_scan_web_app.py",
+        "A rule is a regex over source text, not a type-aware dataflow analysis, "
+        "and a flag is a lead, never a finding. A template's runtime context and "
+        "a value escaped in another layer are not modelled.",
+    ),
+    Capability(
+        "defi-rule-coverage",
+        "yes",
+        "Every objective category has a source rule except the three MCP boundary "
+        "classes: 41 Solidity rules cover the DeFi classes a contract program "
+        "pays for (rounding direction, decimals, storage collision, a governance "
+        "snapshot, liquidation health, slippage, donation-inflated accounting, "
+        "signature domain and replay, an unchecked transfer, an unbounded loop, "
+        "`abi.encodePacked` collisions, inline assembly, permit deadlines, an "
+        "arbitrary call target) beside the existing authorization, reentrancy, "
+        "oracle, bridge and unbacked-debt rules. Each rule maps to a modelled "
+        "category and has a guarded twin.",
+        "`blackheart scan PATH`; tests/test_scan_defi.py, tests/test_scan.py",
+        "A rule is a distinctive regex over source text, not a dataflow proof, "
+        "and a flag is a lead. The three MCP classes are authorization-logic "
+        "boundaries of an MCP server, not Solidity, and are covered by their own "
+        "live fixture (`blackheart mcp fixture`), not by the scanner.",
+    ),
     Capability(
         "research-doctrine",
         "yes",
@@ -48,7 +170,7 @@ CAPABILITIES: tuple[Capability, ...] = (
     Capability(
         "invariant-modelling",
         "yes",
-        "25 objective categories modelled by 22 vulnerable/guarded executable pairs, plus "
+        "30 objective categories modelled by 30 vulnerable/guarded executable pairs, plus "
         "cross-chain settlement (deposit double-payment, egress retry) and threshold-quorum "
         "models for the surfaces the objective catalogue does not name.",
         "`python3 -m blackheart coverage`, `blackheart differential`; tests/test_logic_classes.py, "
@@ -63,9 +185,24 @@ CAPABILITIES: tuple[Capability, ...] = (
         "All of it runs on a hand-authored Target model, not on third-party Solidity.",
     ),
     Capability(
+        "metamorphic-equivalence",
+        "yes",
+        "Finds a *relative* extraction with no oracle: two executions that should be "
+        "identical are compared (split-additivity, reversibility, commutativity), and "
+        "a lead is a transfer-shaped dominance of one actor's value vector, not a "
+        "difference.",
+        "`blackheart metamorphic`; tests/test_metamorphic.py",
+        f"Measured 3 of {len(differential_pairs())} registry pairs "
+        "(rounding-precision, threshold-signing, valuation-inconsistency) with "
+        f"0 of {len(differential_pairs())} guarded twins firing -- high "
+        "precision, low recall, because the corpus was built for the invariant "
+        "engine's classes. A lead is never a finding and NO_DIVERGENCE is never a "
+        "proof of equivalence.",
+    ),
+    Capability(
         "source-ingestion",
         "yes",
-        "Scans a real .sol repository into contracts, functions, modifiers, state vars and call sites. "
+        "Scans a real .sol repository into contracts, functions (including `receive`/`fallback`), modifiers, state vars and call sites. "
         "`pipeline --source` and `mission --source` compile first and use the solc AST by default "
         "(`--scanner` forces the lexer); a supplied `--ast` or combined-json payload also works. "
         "The AST path uses the compiler's resolved parameter/return types, struct fields, modifier "
@@ -150,6 +287,19 @@ CAPABILITIES: tuple[Capability, ...] = (
         "is the root-cause fingerprint, so a moved line is a new identity.",
     ),
     Capability(
+        "mission-crew",
+        "partial",
+        "One supervisor and many bounded units: a deterministic job DAG, every ready "
+        "unit run concurrently through `map_parallel` with the caller's context, a "
+        "shared budget charged before each unit starts, a hash-chained audit log, and "
+        "a verifier that is always a separate unit from the producer.",
+        "`blackheart crew plan|run`; tests/test_crew.py",
+        "The crew composes existing engines; it adds ordering, budget and separation, "
+        "not new search. Durable/leased execution remains the scheduler's job. It runs "
+        "no distinct engine, so a reproduced witness is `REPRODUCED`, never `VERIFIED`; "
+        "it writes no FindingRecord, and a crew verdict is not a payable finding.",
+    ),
+    Capability(
         "candidate-weakness-flags",
         "yes",
         "Twelve rules map source shapes to objective categories with the exact line as evidence.",
@@ -175,6 +325,36 @@ CAPABILITIES: tuple[Capability, ...] = (
         "non-Solidity lead remains the deep engines' job (see the open diagnosis).",
     ),
     Capability(
+        "numeric-invariant-model",
+        "partial",
+        "Execute a contract's fixed-point arithmetic twice -- its own Solidity "
+        "integer implementation and an exact `fractions.Fraction` reference -- and "
+        "report the smallest input where the integer run breaks a declared "
+        "property the exact run holds (a solver residual, a no-gain round trip, a "
+        "rounding direction). It derives the model from one Solidity function "
+        "(assignments, increments, `while` and Yul `for` loops, guards, "
+        "single-return helpers, `if`/`else` in both the braced and the "
+        "single-statement form, tuple swaps, and the Yul an assembly block is "
+        "written in: `if`/`switch`/`for`, `mstore`/`mload` on a constant offset, "
+        "and the arithmetic builtins) and names every statement it cannot read "
+        "with `file:line`. A witness can be BOUND to a deployment: `--deployment` "
+        "takes a `deployment bind` record and the witness claims that runtime "
+        "only when the record proves the source is the deployed code.",
+        "`python3 -m blackheart math {models,run,source}`; tests/test_mathref.py; "
+        "tests/test_mathref_binding.py; docs/MATH.md",
+        "The exact reference covers `+ - * / ** %` and comparisons; bitwise and "
+        "shift operations are UNSUPPORTED, so a function that uses them is "
+        "asserted on the integer side against an independent formula and the "
+        "attribution says `integer-only`, never that it matched exact arithmetic. "
+        "A data-dependent loop has no exact counterpart beyond sixteen steps, and "
+        "a Yul `sstore`/`sload`/`call` is a named gap. The model is unsigned: a "
+        "signed parameter is swept over the non-negative grid only and a signed "
+        "local makes the run revert where the value goes negative, both printed "
+        "as `domain:`. An undeclared parameter is swept over a grid derived from "
+        "the source and the result says so; a bounded sweep with no witness is "
+        "`NO_WITNESS`, never safe.",
+    ),
+    Capability(
         "value-accounting",
         "yes",
         "Prices a sequence as attacker profit, victim loss, protocol loss and repeatability.",
@@ -189,36 +369,77 @@ CAPABILITIES: tuple[Capability, ...] = (
         "Gates honesty; does not create findings.",
     ),
     Capability(
+        "report-triage-gate",
+        "yes",
+        "Every report path renders only a CONFIRMED, evidence-gated finding; a lead is refused "
+        "with its blocker named, never written as a submission package.",
+        "`blackheart engage report`, `pipeline --report`, `blackheart report`; "
+        "tests/test_engage.py, tests/test_pipeline.py, tests/test_evidence_report.py, "
+        "tests/test_liveness.py",
+        "The gate decides what may be *rendered*; it cannot make an unconfirmed lead true. "
+        "`--draft` writes an internal draft on purpose, and the draft still states the real "
+        "verdict.",
+    ),
+    Capability(
         "solidity-execution",
         "partial",
-        "`ingest/runner.py` runs `forge test --json` behind the compatibility gate and "
-        "maps the result to PASS / BLOCKED / INCOMPLETE / NO_FINDINGS.",
-        "`blackheart.ingest.runner`; tests/test_runner.py",
-        "Execution needs the tool installed on the host; the generated harness is a "
-        "skeleton a human completes. Nothing in-engine compiles Solidity itself.",
+        "`ingest/solc.py` compiles a source tree itself with a solc standard-JSON "
+        "request (AST, deployed bytecode and storage layout) and needs no Foundry "
+        "project; `pocgen` renders a complete Foundry test for the supported invariant "
+        "forms, and `ingest/runner.py` runs `forge test --json` behind the compatibility "
+        "gate, mapping the result to PASS / BLOCKED / INCOMPLETE / NO_FINDINGS.",
+        "`blackheart.ingest.solc`, `blackheart.ingest.runner`; "
+        "tests/test_inengine_compile.py, tests/test_runner.py, tests/test_pocgen.py",
+        "A compiler and forge must be installed (both are pinned registry tools; a "
+        "missing one is NO_COMPILER/BLOCKED, never a silent pass). A surface outside the "
+        "generated harness templates is INCOMPLETE, never invented, and a PASS is a "
+        "reproduction, not a priced finding.",
     ),
     Capability(
         "model-synthesis-from-source",
         "partial",
         "`ingest --synthesize` builds a Target from a contract's own external functions, "
         "derives conservation and owner-authorization invariants, and runs the "
-        "certifier on it.",
-        "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py",
-        "The subset includes compound assignment (`*=`, `/=`, `%=`), unary "
+        "certifier on it. `hunt --source` also derives a JavaScript/TypeScript or "
+        "Python token model from a class's own methods, including a "
+        "`supply-authorization` invariant that flags an unauthenticated mint "
+        "(a mint-named method that raises `total` with no guard).",
+        "`blackheart ingest <path> --synthesize`; tests/test_synthesize.py; "
+        "tests/test_py_model.py",
+        "The subset includes compound assignment (`*=`, `/=`, `%=` and the "
+        "bitwise `|=`, `&=`, `^=`, `<<=`, `>>=`), unary "
         "increment/decrement, `delete`, nested `if/else if/else`, struct-field "
         "flattening, arrays with `push`/`length`, array-of-struct member writes "
         "(`pools[i].amount += a`), function-local scalar declarations (initialised "
         "or zero-initialised, never leaked into contract state), inherited "
         "functions and state, source-ordered `require`/`revert` (including a "
         "direct `revert()` and an early `return` that halts later writes) with "
-        "atomic rollback, statement-level external calls, internal calls, and a view "
+        "atomic rollback, statement-level external calls, internal calls, a "
+        "library-qualified call (`Lib.f(x)` lowered to the merged helper, while an "
+        "ambiguous name stays a gap), a scoped block decomposed in source order, "
+        "`abi.decode(data, (T))` as a bounded opaque value, an assignment nested "
+        "in a guard (`require((owner = _ownerOf[id]) != 0)`: the guard keeps the "
+        "assigned expression, the write stays an effect), a tuple-ternary "
+        "declaration (`(a, b) = x < y ? (x, y) : (y, x)`), a foreign-code probe "
+        "(`to.code.length`, `Type.fn.selector`) as a declared input the certifier "
+        "explores, and a view "
         "function's return paths folded into one conditional expression (locals "
-        "substituted, ternaries composed). A protocol composition resolves "
+        "substituted, ternaries composed); `abi.encode*` calldata is a bounded "
+        "opaque input, and a typed tuple return from a low-level call keeps its "
+        "declared targets while an unresolved callee stays unmodelled. A protocol "
+        "composition resolves "
         "external reads, an interface/base-typed receiver with exactly one "
         "concrete implementation, and an ERC20-like callee by shape. It is still a "
-        "subset: arrays of structs, mapping-to-struct writes, single-contract "
-        "virtual dispatch, inline assembly, unbounded loops and arbitrary callback "
-        "reentrancy are unmodelled; an unmodelled operation does not move state.",
+        "subset: a receiver with two concrete implementations, inline assembly "
+        "that writes storage or memory the model would have to interpret, a loop "
+        "whose bound is a runtime array length, and arbitrary callback "
+        "reentrancy are unmodelled; a `try`/`catch` around a foreign call is a "
+        "branch on a declared input (the declared return and the caught payload "
+        "are bounded inputs, and an assembly block that only reverts moves no "
+        "state); "
+        "mapping-to-struct writes, arrays of structs, a base-typed receiver with one "
+        "concrete implementation and a bounded callback ordering are modelled. An "
+        "unmodelled operation does not move state.",
     ),
     Capability(
         "generated-invariant-tests",
@@ -426,17 +647,19 @@ CAPABILITIES: tuple[Capability, ...] = (
         "partial",
         "Renders the certifier's witness as a Foundry test that imports the verified source, "
         "calls the contract through its ABI and asserts a conservation, authorization, "
-        "solvency or bounded-field invariant through public getters; supports supplied "
-        "constructor arguments, helper deployments, a minimal delegatecall proxy, a "
-        "deployed-address target and fork flags; runs it behind the compatibility gate and "
-        "reports PASS/FAIL/BLOCKED/INCOMPLETE.",
+        "solvency, ether-solvency or bounded-field invariant through public getters; an "
+        "ether-solvency witness with a re-entrant callback renders a callback harness; "
+        "supports supplied constructor arguments, helper deployments, a minimal delegatecall "
+        "proxy, a deployed-address target and fork flags; runs it behind the compatibility "
+        "gate and reports PASS/FAIL/BLOCKED/INCOMPLETE.",
         "`blackheart.pocgen`, `blackheart pipeline --poc`, `blackheart closure poc`; "
         "tests/test_pocgen.py, tests/test_foundry_backend.py",
-        "Only four invariant forms have a generated assertion; constructor arguments and "
-        "helpers must be supplied, never inferred; the proxy has no admin/upgrade semantics; "
-        "the conservation assertion still names two accounts rather than every holder; and a "
-        "PASS is a reproduction, not a priced finding. A compile failure is INCOMPLETE, never "
-        "a proof.",
+        "Only five invariant forms have a generated assertion; constructor arguments and "
+        "helpers are inferred only when the surface declares them, and a case that cannot "
+        "be completed is INCOMPLETE, never invented; the re-entrant harness covers a no-argument "
+        "callback and one re-entry; the proxy has no admin/upgrade semantics; the solvency "
+        "assertion still names two accounts rather than every holder; and a PASS is a "
+        "reproduction, not a priced finding. A compile failure is INCOMPLETE, never a proof.",
     ),
     Capability(
         "multi-contract-composition",
@@ -453,7 +676,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart pipeline --source --protocol`; tests/test_protocol.py, "
         "tests/test_protocol_semantics.py, tests/test_protocol_pipeline.py",
         "Inference is source-regex unless `--compiler-callgraph` is supplied: an "
-        "interface with no supplied implementation, single-contract virtual dispatch and "
+        "interface with no concrete implementation in the tree, a receiver with two implementations and "
         "inline assembly are unresolved, and ambiguous receivers are reported rather than "
         "guessed. A call with no known "
         "outcome is `UNMODELLED` and aborts the path. Reentrancy is modelled only as a "
@@ -793,7 +1016,8 @@ CAPABILITIES: tuple[Capability, ...] = (
         "`blackheart pipeline --rpc --poc`, `closure scenario`; tests/test_pocgen.py, "
         "tests/test_fork_scenario.py",
         "The fork is read-only unless Foundry impersonates accounts; the generated test covers "
-        "conservation, authorization, solvency or a bounded field on one contract surface. A "
+        "conservation, authorization, solvency, ether-solvency or a bounded field on one "
+        "contract surface. A "
         "scenario is low-level calldata (no ABI encoder), asserts call success/revert and "
         "balance deltas, and runs at one pinned block. A fork RPC is an external dependency.",
     ),
@@ -886,14 +1110,57 @@ CAPABILITIES: tuple[Capability, ...] = (
         "missing or unverified local model is never reported as independent.",
     ),
     Capability(
+        "learned-tactics",
+        "yes",
+        "Reads public attack-tactic sources (the SWC registry, a curated "
+        "vulnerable-contract catalogue, and a daily disclosure index) with no key "
+        "and no install, extracts a tactic only when the document carries a "
+        "mechanism, a distinctive signal and a modelled objective class, merges it "
+        "by content fingerprint, learns how classes chain by counting the distinct "
+        "documents that name both, and names every mechanism it cannot execute as a "
+        "gap with its nearest modelled class.",
+        "`blackheart.tactics`, `blackheart tactics "
+        "{status,ingest,compose,match,gaps,edges,explain}`; tests/test_tactics.py",
+        "A tactic is a lead with a probe, never a finding: it widens what the engine "
+        "looks for, and only a certified witness becomes evidence. A learned mechanism "
+        "whose class has no executable model is UNMAPPED and unusable, and a feed that "
+        "cannot be read is SOURCE_UNAVAILABLE (a gap, exit 2), never 'nothing new'. The "
+        "extractor reads prose and code spans with a fixed vocabulary, so a mechanism "
+        "the text does not spell out is not captured -- measured: deriving extra phrases "
+        "from the objective catalogue added 0 recall on the live corpus, so the ceiling is "
+        "the write-up's vocabulary, not the matcher's table; the SWC registry has been "
+        "archived since 2020, so its entries are a stable baseline rather than new tactics. "
+        "Composition is a declared prior plus observed co-occurrence, and it says which.",
+    ),
+    Capability(
+        "pursuit",
+        "partial",
+        "Works a target in bounded escalating rounds (depth, protocol composition, "
+        "learned-tactic probes) and reports either a reproduction or the residual it "
+        "could not close with ranked next actions -- it has no terminal 'not "
+        "vulnerable', 'clean' or 'hard target' status, enforced at one point.",
+        "`blackheart.pursuit`, `blackheart pursue`; tests/test_pursuit.py",
+        "It adds no engine: each round calls the source pipeline, so the statement "
+        "subset, the certifier's bound and the missing scope/authorization are the same "
+        "limits as `pipeline --source`. 'Never gives up' means it never *concludes* a "
+        "target is safe -- not that it can prove exploitation; a residual is a statement "
+        "about the work, and INCOMPLETE is the honest ceiling without a witness.",
+    ),
+    Capability(
         "multi-invariant-source-poc",
         "partial",
-        "Renders and runs source-level PoCs for conservation, authorization, solvency "
-        "and bounded-field invariants, with constructor args, helpers, proxy and fork.",
+        "Renders and runs source-level PoCs for conservation, authorization, solvency, "
+        "ether-solvency and bounded-field invariants, with constructor args, helpers, proxy, "
+        "fork and a re-entrant callback harness for an ether witness.",
         "`blackheart.pocgen`, `closure foundry --auto`; tests/test_pocgen.py, "
         "tests/test_foundry_backend.py",
-        "Only four invariant forms are rendered, on a single contract surface; a "
-        "non-renderable invariant is UNSUPPORTED, never guessed.",
+        "Only five invariant forms are rendered. The re-entrant harness carries the "
+        "callback's own arguments and its own calldata, so it can re-enter a different "
+        "operation, but a re-entry into a parameterised operation carries no second "
+        "argument set and is refused rather than invented. An array ledger is read through "
+        "its element getter over a bound taken from the witness, so a longer ledger is "
+        "under-counted (which can only fail to demonstrate). A non-renderable invariant is "
+        "UNSUPPORTED, never guessed.",
     ),
     Capability(
         "deployment-binding",
@@ -935,6 +1202,59 @@ CAPABILITIES: tuple[Capability, ...] = (
         "The ledger makes a miss non-silent; it does not close a miss. A clean or "
         "negative result is only as strong as the blind spots it omits.",
     ),
+    Capability(
+        "adversary-conditioned-search",
+        "yes",
+        "A profile's capital and patience condition the search itself: a "
+        "one-transaction actor composes only its own operations (a flash-loan "
+        "bundle) and never another actor's separate transaction, while a funded or "
+        "patient actor may cross transaction boundaries to a longer bound. The "
+        "bounded-exhaustive certifier runs at that depth and every witness is "
+        "replayed on a fresh state.",
+        "`python3 -m blackheart adversary search` (--target or --corpus), "
+        "`pipeline --source --profile`, `hunt --profile` (every strategy) and "
+        "`drive --profile`; tests/test_adversary_search.py, "
+        "tests/test_assurance.py, tests/test_hunt.py, tests/test_drive.py",
+        "The target model has no transaction boundaries, so the actor filter is the "
+        "modelled boundary: a cross-transaction precondition an operation does not "
+        "declare is not inferred, and a negative is only as strong as the "
+        "conditioned bound.",
+    ),
+    Capability(
+        "bytecode-reverse-engineering",
+        "partial",
+        "`blackheart reverse` recovers a closed component's structure from its "
+        "runtime bytecode with no source and no RPC: the control-flow graph, the "
+        "dispatch-reachable functions and their selectors, per-function storage "
+        "reads/writes, external calls, caller checks and selfdestruct, the proxy "
+        "shape (EIP-1967/1822/ZeppelinOS/EIP-1167) and a signature name from a "
+        "computed table of standard interfaces. It lists the leads the bytecode "
+        "supports, each with its offset, its question and its limit.",
+        "`python3 -m blackheart reverse --code HEX|@FILE|--address ADDR`; "
+        "tests/test_reverse.py",
+        "A recovered body is UNMODELLED: the summary says what the code does with "
+        "storage, value and calls, not what the values mean. A range-checked computed "
+        "jump (a jump table) leaves code unread and the report INCOMPLETE; a caller "
+        "check assembled differently from CALLER/EQ/JUMPI reads as not seen. A lead is "
+        "never a finding.",
+    ),
+    Capability(
+        "market-manipulation-sandbox",
+        "partial",
+        "`blackheart market simulate` runs a declarative manipulation scenario over "
+        "a modelled venue -- constant-product AMM (with a victim swap and a "
+        "sandwich), ERC-4626 vault (first-depositor donation), lending market (spot "
+        "vs fixed oracle, flash loan, LTV, liquidation) and an order book -- and "
+        "prices the attacker's end value net of gas and bribe. The same attack is "
+        "run against the manipulable model and its control, and the verdict "
+        "discriminates between them.",
+        "`python3 -m blackheart market simulate --scenario FILE`; "
+        "tests/test_manipulation_sandbox.py",
+        "It prices a declared state, not a deployment: the state, the prices and the "
+        "victim flow are the operator's, an unpriced asset or unmodelled step is "
+        "INCOMPLETE, and a PROFITABLE verdict is a priced hypothesis that still needs "
+        "a fork reproduction and a deployment binding.",
+    ),
 )
 
 
@@ -947,6 +1267,16 @@ class Diagnosis:
 
 
 DIAGNOSIS: tuple[Diagnosis, ...] = (
+    Diagnosis(
+        "A report path could render a lead as a submission package",
+        "Every report surface checked deployment liveness only, so a STRONGLY_SUPPORTED or "
+        "UNCONFIRMED record with a live address was written out as if it were a finding.",
+        "fixed",
+        "`engage report`, `pipeline --report` and `blackheart report` now run the triage gate "
+        "first: the verdict must be CONFIRMED and `FindingRecord.missing_confirmation_fields()` "
+        "must be empty. The pipeline records a REFUSED stage and the command exits 2 with the "
+        "blocker; `--draft` is an explicit operator opt-in that still states the real verdict.",
+    ),
     Diagnosis(
         "No repo-to-surface path",
         "Every mission began with hand-transcription, which is slow and skips code.",
@@ -1106,10 +1436,13 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
         "JavaScript/TypeScript, Java, PHP, Ruby and C# were detected by `compat detect` "
         "but had no in-engine rule set, so a bug there was invisible.",
         "partial",
-        "`blackheart scan` adds a dependency-free rule pack for 23 languages and a "
-        "generic secrets/debug pack over every text file, with a fail-closed coverage "
-        "ledger and a static triage of every lead. The deep engines remain the four "
-        "above; the rest are breadth, not a certified model.",
+        "Every language now has a declared tier in one registry "
+        "(`blackheart languages`), and none of the tiers is a guess. Eleven code "
+        "languages derive an in-engine model from source (Solidity, Vyper, "
+        "Rust/Substrate incl. Anchor, Go/Cosmos, JavaScript/TypeScript, Python, "
+        "Java, C#, PHP, Ruby, TON FunC/Tact); Cairo and Move have no model but a "
+        "replay adapter; ten have a rule pack only; seven infrastructure kinds are "
+        "scanned, never executed. The rest is breadth, and it says so.",
     ),
     Diagnosis(
         "A rule lead was not triaged in-engine outside Solidity",
@@ -1124,23 +1457,54 @@ DIAGNOSIS: tuple[Diagnosis, ...] = (
     ),
     Diagnosis(
         "Execution-level reproduction outside the four deep languages",
-        "The static triage classifies a lead but does not execute it. Reproducing a "
-        "Java, PHP, Ruby, C#, Move or Cairo lead as a runnable PoC still needs a "
-        "language runtime and harness the engine does not drive.",
+        "The static triage classifies a lead but does not execute it. JS/TS and "
+        "Python have a model-driven adapter (`hunt --source --repro`), and "
+        "Python/Ruby/PHP/Java/C#/Cairo/Move have a declarative one. Each is a "
+        "narrow two-account token shape, so a target outside that shape is "
+        "`UNMODELLED`, and a compiled language needs its toolchain installed "
+        "(javac, mcs, scarb, aptos).",
         "open",
-        "Add a per-language reproduction adapter behind the compatibility gate so a "
-        "triaged lead can be executed, not only classified; until then a triaged lead "
-        "is still a lead and a human owns the reproduction.",
+        "`hunt --source --repro` replays a JS/TS witness on the real source through "
+        "Node (`ingest/js_ts_repro.py`) and a Python witness through python3 "
+        "(`ingest/py_synth.py` + `repro/lang.py`); every harness (Python, JS/TS, "
+        "Ruby, PHP, Java, C#) constructs a class whose `__init__`/constructor requires "
+        "arguments, auto-detects the total field, and asserts "
+        "the invariant that fired (conservation or supply-authorization). `lang-repro --spec` replays a declarative "
+        "spec in python/ruby/php/java/csharp/cairo/move (`repro/lang.py`, compiling "
+        "Java with javac, C# with mcs+mono, Cairo with `scarb cairo-test` via "
+        "`repro/cairo.py` and Move with `aptos move test` via `repro/move.py`), "
+        "`--spec-dir` runs a corpus, and `--cmd` runs an operator-supplied harness "
+        "in any language, returning REPRODUCED / FAIL / UNAVAILABLE / UNMODELLED. "
+        "Every compiled adapter is honest about the toolchain: a missing compiler "
+        "is `UNAVAILABLE`, never a silent pass.",
     ),
 )
+
+
+def _model_coverage_sentence() -> str:
+    """The modelled-category count, read from the ledger rather than written down.
+
+    The number is a claim about the engine's own registry, so it is derived from
+    it: adding an objective category without a vulnerable/guarded model changes
+    this sentence to "N of M" instead of leaving a stale "30 of 30" behind.
+    """
+    from .invariants.coverage import coverage_summary
+
+    summary = coverage_summary()
+    caveat = (" (three with a live-validation caveat)"
+              if summary["live_validation"] else "")
+    return (f"models {summary['modelled']} of {summary['categories']} objective "
+            f"categories{caveat}, ")
 
 
 def as_dict() -> dict:
     return {
         "can_find_payable_bug_unaided": False,
         "verdict": (
-            "Partially capable. BLACKHEART drives the methodology, models 27 of 30 objective categories, "
-            "scans any tree with a fail-closed rule pack for 14 languages, "
+            "Partially capable. BLACKHEART drives the methodology, "
+            + _model_coverage_sentence()
+            + "scans any tree with a fail-closed rule pack for 34 languages (26 code "
+            "languages plus 8 infrastructure kinds in one ledger), "
             "searches state machines, ingests real source, synthesises an executable model "
             "for a common statement subset (branches, struct fields, arrays, inheritance, "
             "source-ordered requires, bounded loop unrolling, statement-level external "
@@ -1155,12 +1519,19 @@ def as_dict() -> dict:
             "links (optionally from Slither's compiler graph) and leases work across "
             "workers, traces whole-program taint, routes bytecode to anvil with a "
             "labelled local fallback, and discharges symbolic paths with optional Z3. "
-            "It still cannot compile or execute arbitrary Solidity itself, "
+            "It compiles a Solidity tree with solc itself and runs a generated Foundry PoC, "
             "cannot model arbitrary statements, conditional external-call returns "
-            "across mixed tuple declarations, single-contract virtual dispatch, symbolic EXP "
+            "across mixed tuple declarations, a receiver with two concrete implementations, symbolic EXP "
             "or a symbolic array length, and "
-            "cannot read the semantics of a closed body. A payable bug therefore still "
-            "needs a human hypothesis and a real reproduction."
+            "cannot read the semantics of a closed body. It now runs the whole chain to a "
+            "PAYABLE determination in one command (`blackheart mission`): source, policy, "
+            "known-issue corpus, a bound deployment (an explorer-verified bundle or the "
+            "operator's own tree proven against the runtime by recompilation, equivalence "
+            "and the recorded truth), a guarded control that rejects the same sequence, and "
+            "a distinct verified reviewer model that answers VERDICT: CONFIRM. It cannot "
+            "manufacture the control (a patched twin must exist or be supplied) or the "
+            "reviewer credential, so a payable bug still needs those two external inputs, "
+            "and the human hypothesis that chooses the target."
         ),
         "capabilities": [
             {
@@ -1176,14 +1547,66 @@ def as_dict() -> dict:
             {"gap": d.gap, "impact": d.impact, "status": d.status, "fix": d.fix}
             for d in DIAGNOSIS
         ],
+        "measurement": list(MEASUREMENT),
     }
+
+
+#: The measured answer behind the one-line diagnosis. Each number is the output
+#: of a command recorded in ``docs/BENCHMARK.md`` and ``docs/ROAD_TO_9.md``; it is
+#: kept here so the honest answer cannot drift from what the tool actually did.
+MEASUREMENT: tuple[str, ...] = (
+    "source benchmark, pinned historical corpus (Foundry 1.10.1, solc 0.8.26): "
+    "8 of 11 vulnerable cases reproduced -- historical 2 of 5, training 6 of 6 -- "
+    "4 of 4 patched controls clean, 0 false positives; the three misses are "
+    "negatives that name their wall, never clean (DAO: 0 reachable items outside "
+    "the model -- the composed model is complete at 50 of 50 reachable functions, "
+    "because `executeProposal`'s `proposals[_proposalID].recipient.call` is a "
+    "bounded re-entry: `newProposal` stores the address from its own parameter, "
+    "so the actor can be on the other end, and a literal recipient stays a "
+    "payment; `splitDAO` models, `createNewDAO` returns `__new__DAO`, and "
+    "`proposalPassed`'s deadline takes the block time as an input -- so the case "
+    "is now BUDGET_EXHAUSTED rather than UNMODELLED: an exhaustive depth-4 "
+    "certificate over 19.6e9 sequences is CLEAN, depth 5 exceeds the budget, and "
+    "the constructor's deployment state is unseeded (`extraBalance = 0`, "
+    "`closingTime = 0`), so `createTokenProxy` reverts before an attack can "
+    "start; Cream: "
+    "12, first an external `initialize` on the `CErc20Delegate` path, a contract "
+    "the composition does not carry, while the per-contract models are complete "
+    "(`CErc20` 9/9, `CToken` 32/32, `CCollateralCapErc20` 23/23, tree 776 of 857 "
+    "reachable functions); Compound: 6, first `Comptroller.claimComp`, a nested "
+    "loop over two caller-sized arrays, and its pinned source is correct for the "
+    "distribution anyway, so the 2021 incident is a deployed-state bug rather "
+    "than a source bug, the tree modelling 335 of 341 reachable functions); "
+    "Euler now reproduces: the "
+    "storage pointer a helper binds from CALLER() resolves as an alias of the "
+    "state it names, the donation desync is reached in one step, and its patched "
+    "twin stays clean; dvdf-unstoppable now reproduces: a receiver drawn from the "
+    "calling function's own parameters is a bounded re-entry rather than an "
+    "unresolved callee, and the opt-in directed beam reaches the four-step "
+    "witness in 18,400 states where the enumeration truncates; "
+    "dvdf-erc4626-vulnerable reproduces and is independently verified: the shared "
+    "attacker-reachability rule treats a public deposit as the attacker's even "
+    "when the search labelled it 'victim', and the benchmark declares its local "
+    "source in scope)",
+    "model-level benchmark: 17 of 17 modelled historical classes proven at depth "
+    "4 with 0 false positives on the paired controls",
+    "one policy-gated mission on the repository's own fixture tree, bound to a "
+    "local anvil deployment, reached PAYABLE / A_SUBMISSION_READY with a passing "
+    "Foundry PoC, a guarded control that rejects the same sequence, an "
+    "independent-model review CONFIRM, a NOVEL known-issue screen and a live "
+    "duplicate check -- the policy, the corpus and the target were the "
+    "repository's own, so this measures the pipeline end to end, not a payout; "
+    "the same command without --poc is POTENTIALLY PAYABLE, the independent "
+    "reviewer rejecting it for the missing guarded-control run",
+)
 
 
 def render_markdown() -> str:
     lines = ["# What BLACKHEART can and cannot do", ""]
     lines.append(
         "> Can it find a payable bug unaided? **No.** It can drive the method, model the "
-        "classes, scan any tree with a fail-closed rule pack for 14 languages, search "
+        "classes, scan any tree with a fail-closed rule pack for 34 languages (26 code "
+        "languages plus 8 infrastructure kinds), search "
         "state machines, read real source, synthesise a model for a common "
         "statement subset (branches, struct fields, arrays, inheritance, source-ordered "
         "requires, bounded loops, statement-level external calls), bind a recompilation "
@@ -1195,10 +1618,19 @@ def render_markdown() -> str:
         "workers, traces whole-program taint, routes bytecode to anvil with a labelled "
         "local fallback and uses optional Z3 for symbolic paths. It cannot model arbitrary "
         "statements, external-call "
-        "return values, single-contract virtual dispatch or symbolic EXP, prove deployed semantic "
-        "equivalence, or read the semantics of a closed body, so a human still owns the "
-        "final judgement."
+        "return values, a call with more than one concrete implementation, or symbolic EXP, prove deployed semantic "
+        "equivalence, or read the semantics of a closed body. It does run the whole chain "
+        "to a PAYABLE determination in one command when given a policy, a known-issue "
+        "corpus, a bound deployment (explorer-verified or the operator's tree proven "
+        "against the runtime), a guarded control and a distinct verified reviewer; it "
+        "cannot supply the control or the reviewer credential itself, so a human still "
+        "owns those inputs and the final judgement."
     )
+    lines.append("")
+    lines.append("### Measured, not asserted")
+    lines.append("")
+    for line in MEASUREMENT:
+        lines.append(f"- {line}")
     lines.append("")
     lines.append("## Capabilities")
     lines.append("")

@@ -89,7 +89,11 @@ def test_limits_cli_check_and_json():
 # The Vyper rule `vy-missing-nonreentrant` matches `@external` and its guard is
 # `@nonreentrant`; the guarded twin must be *recorded*, not silently dropped.
 _GUARDED_VYPER = "@external\n@nonreentrant\ndef withdraw():\n    pass\n"
-_VULNERABLE_VYPER = "@external\ndef withdraw():\n    pass\n"
+_VULNERABLE_VYPER = (
+    "@external\ndef withdraw():\n"
+    "    self.balance[msg.sender] = 0\n"
+    "    send(msg.sender, 1)\n"
+)
 
 
 def test_scanner_records_a_guard_suppressed_lead():

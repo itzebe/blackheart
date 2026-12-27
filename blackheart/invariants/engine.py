@@ -152,10 +152,16 @@ class RunResult:
     #: by this sequence. Reported, never folded into "held" or "violated": a
     #: negative result is only sound when this list is empty.
     unevaluable: list[str] = field(default_factory=list)
+    #: invariant id -> the actor of the step that first broke it. Used only to
+    #: steer the search toward an attacker witness; the recorded verdict still
+    #: comes from the minimised sequence, whose minimality is what makes a step
+    #: necessary.
+    violated_by: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {"violated": list(self.violated), "actor_roles": list(self.actor_roles),
-                "unevaluable": list(self.unevaluable)}
+                "unevaluable": list(self.unevaluable),
+                "violated_by": dict(self.violated_by)}
 
 
 def run_sequence(
@@ -183,6 +189,7 @@ def _run_sequence(target: Target, sequence: Sequence[AttackStep]) -> RunResult:
     actors: list[str] = []
     violated: list[str] = []
     unevaluable: list[str] = []
+    violated_by: dict[str, str] = {}
     for step in sequence:
         actors.append(step.actor)
         target.step(state, step.action, step.actor, dict(step.params))
@@ -190,10 +197,11 @@ def _run_sequence(target: Target, sequence: Sequence[AttackStep]) -> RunResult:
             outcome = inv.evaluate(state)
             if outcome is False:
                 violated.append(inv.inv_id)
+                violated_by.setdefault(inv.inv_id, step.actor)
             elif outcome is None:
                 unevaluable.append(inv.inv_id)
     return RunResult(state=state, violated=sorted(set(violated)), actor_roles=actors,
-                     unevaluable=sorted(set(unevaluable)))
+                     unevaluable=sorted(set(unevaluable)), violated_by=violated_by)
 
 
 # --------------------------------------------------------------------------- #
@@ -334,11 +342,67 @@ def _minimize_values(
     return seq
 
 
-def _reachable_by_attacker(seq: Sequence[AttackStep]) -> bool:
+def _reachable_by_attacker(seq: Sequence[AttackStep], target: Any = None) -> bool:
     """A failure is attacker-reachable if the violating sequence uses an
-    attacker-controlled actor (not only victim/internal actors)."""
-    attacker_roles = {"attacker"}
-    return any(s.actor in attacker_roles for s in seq)
+    attacker-controlled actor (not only victim/internal actors).
+
+    Delegates to :func:`sequence_reachable_by_attacker` so the fuzzer and the
+    explorer cannot disagree; without a target only the labels can decide.
+    """
+    if target is not None:
+        return sequence_reachable_by_attacker(target, seq)
+    return any(s.actor in UNPRIVILEGED_ACTORS for s in seq)
+
+
+#: Actor names that are unprivileged by construction: an attacker can be any of
+#: them. A step labelled with one of these is something the attacker can do.
+UNPRIVILEGED_ACTORS = frozenset({"attacker", "user", "anonymous"})
+
+
+def sequence_reachable_by_attacker(target: Any, steps: Sequence[AttackStep],
+                                   actor: str = "") -> bool:
+    """True when an unprivileged actor could have driven the whole sequence.
+
+    A step counts when the explorer labelled it with an unprivileged actor, or
+    when its operation permits the attacker. The label records which role the
+    search happened to use; the operation's actor list records who may call it.
+    A sequence labelled ``victim`` whose every operation is public is still a
+    sequence the attacker can run -- refusing it would reject a real witness --
+    while a step that only a privileged role may invoke, labelled with that
+    role, keeps the sequence out of the attacker's reach.
+
+    This is the one implementation: ``statespace.explore``, ``fuzz``,
+    ``discovery.search`` and ``adversary.search`` all call it, because copies of
+    this predicate had already drifted apart once and rejected a live witness.
+    """
+    ops: dict[str, set[str]] = {}
+    try:
+        ops = {op.name: set(op.actors or ("attacker",)) for op in target.ops()}
+    except Exception:  # noqa: BLE001 -- a target that cannot list its ops
+        ops = {}  # cannot prove access, so the labels decide
+    return any(s.actor in UNPRIVILEGED_ACTORS
+               or (actor and s.actor == actor)
+               or "attacker" in ops.get(s.action, ())
+               for s in steps)
+
+
+def attacker_reachable(target: Any, steps: Sequence[AttackStep], actor: str) -> bool:
+    """True when the named adversary could have taken part in the sequence.
+
+    A step counts when it is the actor's own, or when its operation also permits
+    the actor: a certified witness may label a step with another permitted actor,
+    but the operation is still open to the adversary. A sequence with no such step
+    is not attacker-reachable, and an unresolvable/ambiguous actor fails closed
+    rather than being guessed.
+    """
+    if not actor:
+        # An unresolved actor is not a name to guess, but the operations still
+        # say who may call them: a sequence of public calls is the attacker's.
+        return sequence_reachable_by_attacker(target, steps)
+    if actor in UNPRIVILEGED_ACTORS:
+        return sequence_reachable_by_attacker(target, steps, actor)
+    ops = {op.name: set(op.actors or ["attacker"]) for op in target.ops()}
+    return any(s.actor == actor or actor in ops.get(s.action, set()) for s in steps)
 
 
 class StatefulFuzzer:
@@ -351,6 +415,7 @@ class StatefulFuzzer:
         report = FuzzReport(runs=cfg.runs, steps_per_run=cfg.steps_per_run, base_seed=cfg.seed)
         seen: set[tuple[str, tuple]] = set()
         per_invariant: dict[str, int] = {}
+        attacker_seen: set[str] = set()
         for i in range(cfg.runs):
             seed = cfg.seed + i
             rng = random.Random(seed)
@@ -361,7 +426,14 @@ class StatefulFuzzer:
                 if inv_id not in report.unevaluable:
                     report.unevaluable.append(inv_id)
             for inv_id in result.violated:
-                if per_invariant.get(inv_id, 0) >= cfg.max_failures_per_invariant:
+                at_cap = (per_invariant.get(inv_id, 0)
+                          >= cfg.max_failures_per_invariant)
+                # Once the cap is reached, keep searching only for an attacker
+                # witness while none has been recorded. The first minimal witness
+                # found can be a victim-only path for a flaw the attacker can
+                # also trigger, and recording only that understates reachability.
+                if at_cap and (inv_id in attacker_seen
+                               or result.violated_by.get(inv_id) != "attacker"):
                     continue
                 key = (inv_id, tuple((s.actor, s.action) for s in seq))
                 if key in seen:
@@ -372,7 +444,6 @@ class StatefulFuzzer:
                 if cfg.shrink_values:
                     minimal = _minimize_values(self.target, minimal, inv_id, budget)
                 reproducible = _violates(self.target, minimal, inv_id)
-                per_invariant[inv_id] = per_invariant.get(inv_id, 0) + 1
                 failure = InvariantFailure(
                     inv_id=inv_id,
                     seed=seed,
@@ -386,7 +457,17 @@ class StatefulFuzzer:
                         f"--invariant {inv_id} --steps {len(minimal)}"
                     ),
                     reproducible=reproducible,
-                    reachable_by_attacker=_reachable_by_attacker(minimal),
+                    reachable_by_attacker=_reachable_by_attacker(minimal, self.target),
                 )
-                report.failures.append(failure)
+                if at_cap:
+                    # Replace a victim-only witness with the attacker witness.
+                    idx = next((i for i, f in enumerate(report.failures)
+                                if f.inv_id == inv_id), None)
+                    if idx is not None:
+                        report.failures[idx] = failure
+                else:
+                    per_invariant[inv_id] = per_invariant.get(inv_id, 0) + 1
+                    report.failures.append(failure)
+                if failure.reachable_by_attacker:
+                    attacker_seen.add(inv_id)
         return report

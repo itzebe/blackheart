@@ -33,10 +33,12 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 #: The manifest ships inside the package, so a fresh clone -- and an installed
 #: wheel -- carries its own definition of the toolchain.
@@ -130,12 +132,11 @@ def _resolve(name: str, install_dir: str = "") -> Optional[Path]:
     """Locate a tool the way the engine adapters do.
 
     Doctor must agree with the adapter, or it reports a blocker that does not
-    exist. The adapter prepends ``~/.foundry/bin`` and Slither's venv to PATH;
-    so does this. ``shutil.which`` alone would call a working setup broken.
+    exist. Explicit install locations win over PATH: a pinned tool must not be
+    shadowed by a different version that happens to be earlier on the shell's
+    PATH (a ``solc-select`` current-version ``solc`` on PATH once made a pinned
+    0.8.26 install read as a 0.9.0 mismatch). PATH is the last resort.
     """
-    found = shutil.which(name)
-    if found:
-        return Path(found)
     dirs: list[Path] = []
     if install_dir:
         dirs.append(Path(install_dir).expanduser())
@@ -148,7 +149,8 @@ def _resolve(name: str, install_dir: str = "") -> Optional[Path]:
         candidate = directory / name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
-    return None
+    found = shutil.which(name)
+    return Path(found) if found else None
 
 
 def _run_version(binary: Path, args: list[str]) -> str:
@@ -227,11 +229,32 @@ def _probe_engine(name: str, spec: dict[str, Any],
 
 
 def _probe_toolchain(name: str, spec: dict[str, Any]) -> CheckResult:
-    """Verify a compiler/toolchain entry (forge, solc)."""
+    """Verify a compiler/toolchain entry (forge, solc, anvil)."""
     expected = str(spec.get("version") or "")
     result = CheckResult(name=name, kind=str(spec.get("kind") or ""),
                          expected_version=expected)
-    binary = _resolve(name, str(spec.get("install_dir") or ""))
+    install_dir = str(spec.get("install_dir") or "")
+    binary_name = str(spec.get("binary") or name)
+    binary: Optional[Path] = None
+    if spec.get("kind") == "solc-select" and install_dir and expected:
+        # Resolve the exact pinned build, not whatever solc-select calls current:
+        # a newer `solc` in a shared venv must not read as the pin.
+        versioned = (Path(install_dir).expanduser()
+                     / f"solc-{expected}" / f"solc-{expected}")
+        if versioned.is_file() and os.access(versioned, os.X_OK):
+            binary = versioned
+    if binary is None:
+        binary = _resolve(binary_name, install_dir)
+    if binary is None and expected:
+        # A bootstrap may install a version-named compiler (solc-0.8.26); the
+        # pinned version must resolve to that copy, not a bare name on PATH.
+        for candidate in (
+            Path(install_dir).expanduser() / f"{binary_name}-{expected}",
+            BIN_ROOT / f"{binary_name}-{expected}",
+        ):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                binary = candidate
+                break
     if binary is None:
         result.state = "MISSING"
         result.problems.append(f"{name} is not installed")
@@ -315,21 +338,78 @@ def release_url(spec: dict[str, Any]) -> str:
     ``tag_template`` exists because not every project tags releases ``v<version>``
     and not every project's tag equals the version its binary prints. ``asset_os``
     exists because some assets name the platform as ``linux``/``macos`` rather
-    than only the architecture.
+    than only the architecture. When a template uses ``{os}`` and no per-arch
+    mapping is given, the host OS is used (Linux -> ``linux``, macOS -> ``darwin``).
     """
     repo = str(spec["repo"])
     version = str(spec["version"])
     tag = str(spec.get("tag_template") or "v{version}").format(version=version)
     arch = (spec.get("asset_arch") or {}).get(host_arch(), host_arch())
-    os_name = (spec.get("asset_os") or {}).get(host_arch(), "linux")
-    asset = str(spec["asset_template"]).format(version=version, arch=arch, os=os_name)
+    os_map = spec.get("asset_os") or {}
+    if host_arch() in os_map:
+        os_name = os_map[host_arch()]
+    else:
+        os_name = {"darwin": "darwin"}.get(platform.system().lower(), "linux")
+    asset = str(spec["asset_template"]).format(
+        version=version, arch=arch, os=os_name, commit=spec.get("commit", ""))
     return f"https://github.com/{repo}/releases/download/{tag}/{asset}"
 
 
+def pinned_sha256(spec: dict[str, Any], arch: str) -> str:
+    """The pinned digest for ``arch``: a direct ``sha256`` or a per-arch map.
+
+    A release may ship one archive per architecture; one hash cannot cover both.
+    The map may be keyed by the host architecture (``x86_64``) or by the name the
+    asset uses (``amd64``, ``x64``), because both spellings appear upstream. Both
+    namespaces are resolved here: keying solc's digest ``x86_64`` while the asset
+    is called ``amd64`` used to miss the entry and skip verification silently.
+
+    An absent digest means that architecture is not pinned; the installer refuses
+    it rather than pretending it verified.
+    """
+    direct = str(spec.get("sha256") or "")
+    if direct:
+        return direct
+    by_arch = spec.get("sha256_by_arch") or {}
+    for key in arch_keys(spec, arch):
+        value = str(by_arch.get(key) or "")
+        if value:
+            return value
+    return ""
+
+
+def arch_keys(spec: dict[str, Any], arch: str) -> list[str]:
+    """Every name ``arch`` may be keyed by in ``sha256_by_arch``.
+
+    ``arch`` is either a host architecture or an asset name. The asset mapping is
+    walked in both directions so a pin written in one namespace is found when the
+    lookup arrives in the other.
+    """
+    asset_arch = spec.get("asset_arch") or {}
+    keys = [arch]
+    if arch in asset_arch:
+        keys.append(str(asset_arch[arch]))
+    for host, asset in asset_arch.items():
+        if asset == arch:
+            keys.append(str(host))
+    seen: list[str] = []
+    for key in keys:
+        if key not in seen:
+            seen.append(key)
+    return seen
+
+
 def _verify_sha256(path: Path, expected: str, asset: str) -> None:
-    """Fail closed when a downloaded asset does not match its pinned digest."""
+    """Fail closed when a downloaded asset is unpinned or does not match.
+
+    An absent digest is a refusal, not a pass: an unverified download reported as
+    installed is the one outcome this installer must never produce.
+    """
     if not expected:
-        return
+        raise RuntimeError(
+            f"{asset} has no pinned sha256 for this host ({host_arch()}); "
+            "refusing to install an unverified binary. Pin it in "
+            "blackheart/engines/toolchain.json (sha256_by_arch) first.")
     actual = hashlib.sha256(path.read_bytes()).hexdigest()
     if actual != expected:
         raise RuntimeError(
@@ -348,12 +428,18 @@ def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
     url = release_url(spec)
     asset = url.rsplit("/", 1)[-1]
     binary_name = str(spec.get("binary") or str(spec["repo"]).split("/")[-1])
-    expected_sha = str(spec.get("sha256") or "")
+    expected_sha = pinned_sha256(spec, host_arch())
+    if not expected_sha:
+        raise RuntimeError(
+            f"{asset} has no pinned sha256 for this host ({host_arch()}); "
+            "refusing to download an unverified binary. Pin it in "
+            "blackheart/engines/toolchain.json (sha256_by_arch) first.")
 
     dest_dir.mkdir(parents=True, exist_ok=True)
+    provides = [str(name) for name in (spec.get("provides") or [])] or [binary_name]
     with tempfile.TemporaryDirectory() as tmp:
         download = Path(tmp) / asset
-        with urllib.request.urlopen(url, timeout=120) as response, \
+        with _fetch(url) as response, \
                 open(download, "wb") as handle:
             shutil.copyfileobj(response, handle)
 
@@ -373,13 +459,65 @@ def _download_release(spec: dict[str, Any], dest_dir: Path) -> Path:
                     continue
                 member.name = os.path.basename(member.name)
                 tar.extract(member, path=tmp)
-        extracted = Path(tmp) / binary_name
-        if not extracted.is_file():
-            raise RuntimeError(f"{asset} did not contain {binary_name}")
-        target = dest_dir / binary_name
-        shutil.copy2(extracted, target)
-        target.chmod(0o755)
-        return target
+        installed: Optional[Path] = None
+        for name in provides:
+            extracted = Path(tmp) / name
+            if not extracted.is_file():
+                if name == binary_name:
+                    raise RuntimeError(f"{asset} did not contain {binary_name}")
+                continue
+            target = dest_dir / name
+            shutil.copy2(extracted, target)
+            target.chmod(0o755)
+            installed = installed or target
+        if installed is None:
+            raise RuntimeError(f"{asset} did not contain any of {provides}")
+        return installed
+
+
+def _transient(exc: BaseException) -> bool:
+    """Is this transport failure worth another attempt?
+
+    A release host is not ours, and a CI network drops connections. A 4xx is not
+    transient -- a withdrawn asset stays withdrawn -- while 429 and 5xx are.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or 500 <= exc.code < 600
+    return isinstance(exc, (urllib.error.URLError, OSError))
+
+
+def _fetch(url: str, timeout: float = 120, *, attempts: int = 3,
+           backoff: float = 1.0, sleep: Callable[[float], None] = time.sleep):
+    """Open ``url``, retrying a transient failure with a doubling backoff.
+
+    One lost TLS handshake must not cost a pinned tool: the retry is bounded and
+    the last error is re-raised as a named failure, so the operator still learns
+    exactly which download failed and why.
+    """
+    last: Optional[BaseException] = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return urllib.request.urlopen(url, timeout=timeout)
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
+            if not _transient(exc) or attempt == attempts:
+                last = exc
+                break
+            last = exc
+            sleep(backoff * (2 ** (attempt - 1)))
+    raise RuntimeError(f"could not download {url}: {last}") from last
+
+
+def _attempt(say: Callable[[str], None], name: str, install: Callable[[], object]) -> None:
+    """Run one tool's install; a failed download is reported, not fatal.
+
+    One unreachable release must not cost the other tools in the same run: the
+    failure is recorded and ``doctor`` reports that tool missing, which is the
+    same honest statement a hard abort made -- without losing the rest.
+    """
+    try:
+        install()
+    except (RuntimeError, OSError, urllib.error.URLError) as exc:
+        say(f"{name}: install failed ({exc})")
 
 
 def bootstrap(*, only: Optional[list[str]] = None, python: Optional[str] = None,
@@ -393,30 +531,57 @@ def bootstrap(*, only: Optional[list[str]] = None, python: Optional[str] = None,
     """
     data = manifest or load_manifest()
     engines = {**data.get("engines", {}), **(data.get("bytecode_tools") or {})}
+    toolchain = data.get("toolchain", {})
     say = log or (lambda _msg: None)
     interpreter = python or sys.executable
 
     wanted = only or list(engines)
-    unknown = [n for n in wanted if n not in engines]
+    unknown = [n for n in wanted if n not in engines and n not in toolchain]
     if unknown:
         raise KeyError(f"unknown engine(s): {', '.join(unknown)}")
 
     BIN_ROOT.mkdir(parents=True, exist_ok=True)
 
     for name in wanted:
+        if name not in engines:
+            continue
         spec = engines[name]
         kind = str(spec.get("kind") or "")
-        if kind == "pip":
-            venv_name = str(spec.get("venv") or name)
-            venv = _ensure_venv(venv_name, interpreter)
-            packages = [str(spec["package"]), *[str(p) for p in spec.get("extra_packages") or []]]
-            say(f"installing {name} {spec['version']} into {venv}")
-            _pip_install(venv, packages)
-        elif kind == "github-release":
-            say(f"downloading {name} {spec['version']} into {BIN_ROOT}")
-            _download_release(spec, BIN_ROOT)
-        else:
-            raise ValueError(f"{name}: unsupported install kind {kind!r}")
+
+        def _install(name: str = name, spec: dict = spec, kind: str = kind) -> None:
+            if kind == "pip":
+                venv_name = str(spec.get("venv") or name)
+                venv = _ensure_venv(venv_name, interpreter)
+                packages = [str(spec["package"]),
+                            *[str(p) for p in spec.get("extra_packages") or []]]
+                say(f"installing {name} {spec['version']} into {venv}")
+                _pip_install(venv, packages)
+            elif kind == "github-release":
+                say(f"downloading {name} {spec['version']} into {BIN_ROOT}")
+                _download_release(spec, BIN_ROOT)
+            else:
+                raise ValueError(f"{name}: unsupported install kind {kind!r}")
+
+        _attempt(say, name, _install)
+
+    # The compilers and the local EVM are pinned the same way as the engines: a
+    # floating solc/forge makes a compile unreproducible. A `github-release`
+    # toolchain entry is installed here; a legacy `solc-select`/`foundryup` entry
+    # is left to that upstream tool and reported by doctor if absent.
+    wanted_tc = [n for n in (only or list(toolchain)) if n in toolchain]
+    for name in wanted_tc:
+        spec = toolchain[name]
+        kind = str(spec.get("kind") or "")
+        if kind != "github-release":
+            say(f"skipping {name}: install kind {kind!r} is managed upstream")
+            continue
+        install_dir = Path(str(spec.get("install_dir") or BIN_ROOT)).expanduser()
+        say(f"downloading {name} {spec.get('version')} into {install_dir}")
+
+        def _install_tool(spec: dict[str, Any] = spec, dest: Path = install_dir) -> None:
+            _download_release(spec, dest)
+
+        _attempt(say, name, _install_tool)
 
     return doctor(manifest=data)
 

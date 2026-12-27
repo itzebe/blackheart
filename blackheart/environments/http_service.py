@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ..models import utcnow
+from ..noise import paced
 from .adapter import (
     AdapterState,
     Capabilities,
@@ -357,7 +358,7 @@ class HttpServiceAdapter(ExecutionAdapter):
             req.add_header(name, value)
 
         try:
-            with opener.open(req, timeout=self._timeout) as resp:
+            with paced(dest.host), opener.open(req, timeout=self._timeout) as resp:
                 body = resp.read(self.MAX_BODY_BYTES + 1)
                 status = resp.status
                 headers = dict(resp.headers.items())

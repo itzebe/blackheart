@@ -9,11 +9,9 @@ under-merging inflates the finding count with the same bug counted twice.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 
-from blackheart.engines.contract import ExecutionMetadata, ExecutionResult
 from blackheart.engines.orchestrator import (
     EngineOrchestrator,
     OrchestrationResult,

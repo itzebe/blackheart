@@ -33,6 +33,13 @@ from .prober import (
     render_probe,
     run_probe,
 )
+from .model import (
+    ModelResult,
+    ModelRun,
+    ModelTarget,
+    model_source,
+    run_model,
+)
 
 __all__ = [
     "BY_FAMILY",
@@ -48,6 +55,9 @@ __all__ = [
     "ManipulationPlan",
     "ManipulationPrimitive",
     "ManipulationReport",
+    "ModelResult",
+    "ModelRun",
+    "ModelTarget",
     "PROBE_HONESTY",
     "ProbeRun",
     "UNTESTABLE",
@@ -55,10 +65,12 @@ __all__ = [
     "compose_chains",
     "match_contract",
     "match_contracts",
+    "model_source",
     "plan_to_finding_records",
     "probe_template",
     "render_probe",
     "resolve_oracle_consumers",
+    "run_model",
     "run_probe",
     "validate_catalog",
     "write_plan_findings",

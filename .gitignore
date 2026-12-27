@@ -18,6 +18,8 @@ cache/
 __pycache__/
 *.pyc
 *.egg-info/
+.coverage
+.coverage.*
 .venv/
 venv/
 
@@ -90,7 +92,15 @@ harnesses/*/crytic-export/
 nohup.out
 
 # Bounty watch: the lock is process-local and is never committed.
-research/bounty-monitor/state/state.lock
+research/bounty-monitor/state/
+# Early discovery: generated reports and the dedupe ledger are run output.
+research/bounty-monitor/discovery/
+research/bounty-monitor/reports/
+research/bounty-monitor/latest.md
+# Recruit output: a program's policy text, its cloned source tree and the
+# candidate record. Same rule as research/private -- unpublished research on a
+# public repository. `blackheart recruit run` defaults its --out here.
+research/recruit/
 .ruff_cache/
 .pytest_cache/
 
@@ -99,3 +109,10 @@ research/bounty-monitor/state/state.lock
 report/
 # Agent working tree (target clones, PoCs, node_modules) — never commit.
 .agent_tmp/
+
+# Recall benchmark: fetched third-party sources, per-run artifacts, and the
+# generated scorecard are re-created by `blackheart benchmark`, never committed.
+benchmarks/*/vendor/
+benchmarks/*/runs/
+benchmarks/*/scorecard.json
+benchmarks/*/scorecard.md

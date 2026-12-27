@@ -197,6 +197,44 @@ def test_engine_output_is_redacted_in_the_persisted_state(tmp_path):
     assert "sk-abcdefghijklmnopqrstuvwxyz" not in state
 
 
+def test_run_session_passes_each_engine_its_own_options_dict(tmp_path):
+    """`--options '{"semgrep": {"config": "p/python"}}'` must reach the adapter
+    as a dict, not as the bare `config` string (which crashed the constructor)."""
+    captured: dict[str, object] = {}
+    import blackheart.engines.session as s
+
+    def fake(name, ws, config=None):
+        captured[name] = config
+        return FakeAdapter(name, [], workspace=ws)
+
+    orig = s.get_adapter
+    s.get_adapter = fake
+    try:
+        s.run_session(tmp_path, "http://localhost", engines=["semgrep"],
+                      allow_local=True,
+                      engine_options={"semgrep": {"config": "p/python"}})
+    finally:
+        s.get_adapter = orig
+    assert captured["semgrep"] == {"config": "p/python"}
+
+
+def test_run_session_with_no_options_gives_the_adapter_an_empty_dict(tmp_path):
+    captured: dict[str, object] = {}
+    import blackheart.engines.session as s
+
+    def fake(name, ws, config=None):
+        captured[name] = config
+        return FakeAdapter(name, [], workspace=ws)
+
+    orig = s.get_adapter
+    s.get_adapter = fake
+    try:
+        s.run_session(tmp_path, "http://localhost", engines=["semgrep"], allow_local=True)
+    finally:
+        s.get_adapter = orig
+    assert captured["semgrep"] == {}
+
+
 # --------------------------------------------------------------------------- #
 # CLI end-to-end + reports
 # --------------------------------------------------------------------------- #
@@ -205,7 +243,7 @@ def test_cli_engines_list(tmp_path):
     proc = _run_cli("engines", "list", "--workdir", str(tmp_path))
     assert proc.returncode == 0
     for name in ("strix", "shannon", "pentagi", "slither", "wake", "halmos",
-                 "echidna", "medusa"):
+                 "echidna", "medusa", "semgrep", "codeql"):
         assert name in proc.stdout
 
 
@@ -214,7 +252,8 @@ def test_cli_engines_list_json(tmp_path):
     rows = json.loads(proc.stdout)
     assert {r["name"] for r in rows} == {"strix", "shannon", "pentagi",
                                         "slither", "wake", "halmos",
-                                        "echidna", "medusa"}
+                                        "echidna", "medusa", "semgrep",
+                                        "codeql"}
     assert all("license" in r for r in rows)
 
 
@@ -295,6 +334,32 @@ def test_sarif_is_valid_210(tmp_path):
     assert run["results"][0]["properties"]["disposition"] == Classification.NEEDS_MORE_EVIDENCE.value
 
 
+def test_sarif_splits_a_file_line_location_into_a_region(tmp_path):
+    """Engines report `file:line`; the line belongs in region.startLine, not the URI."""
+    from blackheart.engines.schema import NormalizedFinding
+    f = NormalizedFinding(source_engine="semgrep", target_id="https://t.example",
+                          component="auth", description="x", title="Shell injection",
+                          severity="high", cwe="CWE-78",
+                          source_location="src/auth.py:42").finalize()
+    result = _result_with(tmp_path, {"semgrep": [f]})
+    sarif = json.loads(eng_report.render_sarif(result))
+    loc = sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+    assert loc["artifactLocation"]["uri"] == "src/auth.py"
+    assert loc["region"]["startLine"] == 42
+
+
+def test_sarif_keeps_a_column_when_one_is_reported(tmp_path):
+    from blackheart.engines.schema import NormalizedFinding
+    f = NormalizedFinding(source_engine="slither", target_id="https://t.example",
+                          component="auth", description="x", title="Reentrancy",
+                          severity="critical", source_location="contracts/Bank.sol:7:5").finalize()
+    result = _result_with(tmp_path, {"slither": [f]})
+    sarif = json.loads(eng_report.render_sarif(result))
+    loc = sarif["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+    assert loc["artifactLocation"]["uri"] == "contracts/Bank.sol"
+    assert loc["region"] == {"startLine": 7, "startColumn": 5}
+
+
 def test_json_report_never_labels_candidate_confirmed(tmp_path):
     from blackheart.engines.schema import NormalizedFinding
     f = NormalizedFinding(source_engine="strix", target_id="https://t.example",
@@ -303,3 +368,39 @@ def test_json_report_never_labels_candidate_confirmed(tmp_path):
     data = json.loads(eng_report.render_json(result))
     assert data["summary"]["confirmed"] == 0
     assert data["summary"]["candidates"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# ``--options``: inline JSON, a clear error for a bad shape, and the guess that
+# used to become an AttributeError deep inside a run.
+# --------------------------------------------------------------------------- #
+def test_engine_options_accepts_inline_json_and_a_file(tmp_path):
+    from blackheart.cli import _engine_options
+
+    assert _engine_options('{"codeql": {"license": "open-source"}}') == {
+        "codeql": {"license": "open-source"}}
+    path = tmp_path / "opts.json"
+    path.write_text('{"semgrep": {"config": "p/ci"}}', encoding="utf-8")
+    assert _engine_options(str(path)) == {"semgrep": {"config": "p/ci"}}
+    assert _engine_options("") == {}
+
+
+def test_engine_options_names_a_missing_file_and_bad_json(tmp_path):
+    from blackheart.cli import _engine_options
+
+    with pytest.raises(SystemExit, match="file not found"):
+        _engine_options(str(tmp_path / "absent.json"))
+    with pytest.raises(SystemExit, match="not valid JSON"):
+        _engine_options("{not json}")
+
+
+def test_a_flat_options_mapping_is_refused_by_name_not_by_traceback(tmp_path):
+    """Per-engine options are nested; the flat shape used to crash mid-run."""
+    from blackheart.engines.session import EngineSessionError
+
+    with pytest.raises(EngineSessionError) as exc:
+        eng_session.run_session(tmp_path / "ws", "./examples",
+                                engines=["semgrep"], allow_local=True,
+                                engine_options={"license": "open-source"})
+    assert "engine_options['license'] must be an object" in str(exc.value)
+    assert "str" in str(exc.value)

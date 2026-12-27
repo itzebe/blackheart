@@ -91,6 +91,41 @@ def test_section_ends_at_the_next_heading():
     assert texts == ["one real issue"]
 
 
+def test_a_known_issue_section_keeps_its_subsections():
+    """Every `## item` under one `# Known issues` heading is an issue.
+
+    Chainflip publishes its known issues this way; closing the section at the
+    second subsection dropped all but the first.
+    """
+    text = (
+        "# Known Issues and Deliberate Design Decisions\n\n"
+        "This list is not exhaustive.\n\n"
+        "## Boost risk model\n\n"
+        "Boosted deposits are credited before the deposit is final.\n\n"
+        "## External reorgs beyond safety margins\n\n"
+        "A reorged transaction may be processed again.\n\n"
+        "## KeyManager\n\n"
+        "Zero-address keys and genesis governor rotation are deliberate.\n"
+    )
+    texts = [i.text for i in extract_known_issues(text)]
+    assert any("Boosted deposits" in t for t in texts)
+    assert any("reorged transaction" in t for t in texts)
+    assert any("Zero-address keys" in t for t in texts)
+
+
+def test_a_sibling_section_still_ends_the_known_issue_section():
+    text = (
+        "## Known issues\n\n"
+        "### Alpha\n\nAlpha is accepted.\n\n"
+        "### Beta\n\nBeta is accepted.\n\n"
+        "## Rewards\n\n- 1000 USD\n"
+    )
+    texts = [i.text for i in extract_known_issues(text)]
+    assert "Alpha is accepted." in texts
+    assert "Beta is accepted." in texts
+    assert not any("1000 USD" in t for t in texts)
+
+
 def test_status_is_read_from_the_program_wording():
     by_text = {i.text: i.status for i in extract_known_issues(POLICY)}
     assert by_text["Session cookie missing SameSite flag on the legacy /v1 endpoints "
@@ -117,6 +152,161 @@ def test_html_is_reduced_to_headings_and_text():
     assert "## Known issues" in text
     assert "ignore()" not in text
     assert [i.text for i in extract_known_issues(text)] == ["Self-XSS on any page"]
+
+
+# --------------------------------------------------------------------------- #
+# A published register of accepted findings
+# --------------------------------------------------------------------------- #
+
+#: The shape a program's "known risks" page actually has: the page heading is
+#: "Known risks", each entry is a link whose id, title, description and the
+#: severity/status/category cells are all inline (so the reduction glues them
+#: together), and the prose around the entries describes the register.
+REGISTER = """<html><body>
+<h1>Known risks</h1>
+<nav><a href="/risks">Known risks</a><a href="/policy">How we disclose</a></nav>
+<section>
+<h2>Spending limits</h2>
+<p>Spend authority granted outside the proposal process.</p>
+<div>
+<a href="/risks/v4-18"><span>V4-18</span><span>Spending-limit members are independent of multisig members</span><span>A spending limit can authorize anyone, including non-members. Removing a member does not remove their spending limits.</span><span>Not a defect</span><span>By design</span><span>Misconfiguration</span></a>
+<a href="/risks/v4-22"><span>V4-22</span><span>The remover chooses who collects the rent when a spending limit is removed</span><span>Removing a spending limit sends the account balance to an account chosen by the remover.</span><span>Low</span><span>Accepted</span><span>Documented behavior</span></a>
+</div>
+<h3>Fixed before deployment</h3>
+<table><tr><td>TOB-7</td><td>Multisig creation could be front-run by copying an unsigned create key.</td><td>High</td><td>Create key must sign.</td></tr></table>
+</section>
+<h1>Bug bounty</h1>
+<h3>Duplicate reports</h3>
+<p>b_i = 2^(R - r_i) / (2^R - 1)</p>
+</body></html>"""
+
+
+def _register_issues():
+    return extract_known_issues(html_to_text(REGISTER), kind="known-issues")
+
+
+def test_a_numbered_register_is_read_entry_by_entry():
+    """Each numbered entry is one issue, not one issue per cell."""
+    by_id = {i.text.split(":")[0]: i.text for i in _register_issues()}
+    assert set(by_id) == {"V4-18", "V4-22", "TOB-7"}
+    assert "Removing a member does not remove their spending limits" in by_id["V4-18"]
+    assert "account chosen by the remover" in by_id["V4-22"]
+    assert "Create key must sign" in by_id["TOB-7"]
+    # The severity/status cells are not entries of their own.
+    assert not any(t in {"High", "Low", "Accepted", "By design"} for t in by_id)
+
+
+def test_the_prose_around_a_register_is_not_an_issue():
+    texts = [i.text for i in _register_issues()]
+    assert not any("Spend authority granted outside" in t for t in texts)
+
+
+def test_a_process_section_is_not_a_known_issue_list():
+    """"Duplicate reports" splits a reward; it does not document an issue."""
+    texts = [i.text for i in _register_issues()]
+    assert not any("2^(R" in t for t in texts)
+
+
+def test_a_nav_link_does_not_open_a_section():
+    """A plain "Known risks" link in the nav is not a section label."""
+    text = "Known risks\nHow we disclose\n## Scope\n- app.acme.test\n"
+    assert extract_known_issues(text) == []
+
+
+def test_a_table_cell_containing_a_cue_does_not_open_a_section():
+    """A cell that happens to say "de-duplicated" is not a heading."""
+    text = ("## Fixes\nLowMembers sorted and de-duplicated first.\n"
+            "- 1000 USD\n")
+    assert extract_known_issues(text) == []
+
+
+def test_a_restated_register_entry_is_known():
+    """The corpus the register builds must catch a restatement of its headline."""
+    corpus = KnownIssueCorpus(program="Acme")
+    corpus.add_text(html_to_text(REGISTER), source_url="https://acme.test/risks",
+                    kind="known-issues")
+    match = corpus.match(
+        "Spending-limit members are independent of multisig members"
+    )
+    assert match.verdict is Verdict.KNOWN
+    assert match.issue is not None and match.issue.text.startswith("V4-18")
+
+
+def test_a_register_entry_is_matched_on_its_headline_not_its_explanation():
+    """A restatement is caught on the title, whatever the explanation says.
+
+    The explanation printed beside an entry is context. Requiring a candidate to
+    restate it too scored a verbatim title match at 0.42 -- below the review
+    threshold -- so the match is computed on the headline.
+    """
+    corpus = KnownIssueCorpus(program="Acme")
+    corpus.add_text(html_to_text(REGISTER), source_url="https://acme.test/risks",
+                    kind="known-issues")
+    assert corpus.match("The remover chooses who collects the rent when a "
+                        "spending limit is removed").verdict is Verdict.KNOWN
+
+
+def test_a_restated_headline_is_known_and_cites_the_entry():
+    """A register entry restated in its own words is an exclusion, with its id."""
+    corpus = KnownIssueCorpus(program="Acme")
+    corpus.add_text(html_to_text(REGISTER), source_url="https://acme.test/risks",
+                    kind="known-issues")
+    for candidate, entry in (
+        ("Spending-limit members are independent of multisig members", "V4-18"),
+        ("The remover chooses who collects the rent when a spending limit is removed",
+         "V4-22"),
+        ("Multisig creation could be front-run by copying an unsigned create key",
+         "TOB-7"),
+    ):
+        match = corpus.match(candidate)
+        assert match.verdict is Verdict.KNOWN, candidate
+        assert match.issue is not None and match.issue.text.startswith(entry)
+
+
+def test_an_explanation_only_restatement_names_the_entry_it_may_be():
+    """The headline is identity; the explanation is context.
+
+    This candidate restates V4-18's *explanation* and not its title, so it is not
+    ``KNOWN`` -- the conservative direction, because a false ``KNOWN`` suppresses
+    a real bug. It is also not silent: the best match travels with the verdict, so
+    a reviewer reads V4-18 before starting.
+    """
+    corpus = KnownIssueCorpus(program="Acme")
+    corpus.add_text(html_to_text(REGISTER), source_url="https://acme.test/risks",
+                    kind="known-issues")
+    match = corpus.match(
+        "A spending limit can authorize a non-member, and removing a member does "
+        "not remove their spending limits"
+    )
+    assert match.verdict is not Verdict.KNOWN
+    assert match.issue is not None and match.issue.text.startswith("V4-18")
+    assert "V4-18" in match.reason or "K-" in match.reason
+
+
+def test_a_compound_and_its_spaced_form_are_one_term():
+    """A program writes "spending-limit" and "spending limit" on the same page."""
+    from blackheart.program_intel.known import tokens
+
+    assert "spending" in tokens("spending-limit") and "limit" in tokens("spending-limit")
+    corpus = _corpus("## Known issues\n- Missing spending-limit check on withdraw\n")
+    assert corpus.match("Missing spending limit check on withdraw").verdict is Verdict.KNOWN
+
+
+def test_generic_words_alone_never_exclude():
+    """Sharing "proposal", "execution" and "vault" is a review, not an exclusion."""
+    corpus = _corpus(
+        "## Known issues\n- Proposal execution does not check the vault balance\n")
+    match = corpus.match(
+        "A reentrancy in proposal execution lets a caller drain the vault")
+    assert match.verdict is not Verdict.KNOWN
+
+
+def test_an_issue_added_after_a_match_is_matched():
+    """The term weights are recomputed when the corpus grows."""
+    corpus = _corpus("## Known issues\n- alpha beta gamma\n")
+    assert corpus.match("alpha beta gamma").verdict is Verdict.KNOWN
+    corpus.add_text("## Known issues\n- delta epsilon zeta\n", source_url="u")
+    assert corpus.match("delta epsilon zeta").verdict is Verdict.KNOWN
 
 
 # --------------------------------------------------------------------------- #
@@ -260,6 +450,7 @@ def test_known_issue_blocks_submission():
     match = apply_known_issues(record, _corpus())
     assert match.verdict is Verdict.KNOWN
     assert record.known_or_fixed is True
+    assert record.known_issue_check["verdict"] == "KNOWN"
     assert "documented known issue" in record.duplicate_check
     out = gate_candidate(record)
     assert out.disposition == Disposition.VALID_NOT_PAYABLE
@@ -282,6 +473,7 @@ def test_novel_candidate_is_not_marked_known():
     match = apply_known_issues(record, _corpus())
     assert match.verdict is Verdict.NOVEL
     assert record.known_or_fixed is None
+    assert record.known_issue_check["verdict"] == "NOVEL"
     assert record.duplicate_check == ""
 
 
@@ -296,6 +488,16 @@ def test_missing_corpus_is_reported_unverified():
     match = apply_known_issues(record, None)
     assert match.verdict is Verdict.UNVERIFIED
     assert record.known_or_fixed is None
+    assert record.known_issue_check["verdict"] == "UNVERIFIED"
+
+
+def test_an_absent_screen_is_missing_not_novel():
+    from blackheart.bounty.known_gate import known_issue_screen
+
+    record = _record()
+    verdict, reason = known_issue_screen(record)
+    assert verdict == "MISSING"
+    assert "preflight" in reason
 
 
 # --------------------------------------------------------------------------- #
@@ -360,6 +562,20 @@ def test_cli_gate_reports_known_issue_payload(tmp_path, capsys):
     assert payload["known_issues"]["verdict"] == "KNOWN"
 
 
+def test_cli_gate_without_a_known_screen_fails_closed(tmp_path, capsys):
+    from blackheart.cli import main
+
+    record = tmp_path / "cand.json"
+    record.write_text(json.dumps(_record().to_dict()))
+    rc = main(["bounty", "--dir", str(tmp_path / "bounty"), "gate",
+               "--record", str(record)])
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert rc == 2
+    assert payload["disposition"] == "F_NOT_ASSESSED"
+    assert "known-issue" in captured.err
+
+
 def test_cli_gate_without_corpus_fails_closed(tmp_path, capsys):
     from blackheart.cli import main
 
@@ -373,3 +589,124 @@ def test_cli_gate_without_corpus_fails_closed(tmp_path, capsys):
 
 def test_thresholds_are_ordered():
     assert known_mod.POSSIBLY_THRESHOLD < known_mod.KNOWN_THRESHOLD
+
+
+# --------------------------------------------------------------------------- #
+# An audit's findings are a register, and its heading is plain text
+# --------------------------------------------------------------------------- #
+
+#: The three shapes the four Squads v4 auditors print, reduced the way a PDF
+#: reduction leaves them: no markdown markers, titles glued to their cells, and
+#: the id either leading the row or printed inside the body.
+NEODYME_AUDIT = """Security Audit - Acme Multisig v4
+
+4 Findings
+
+ND-SQD1-M1 - Remove Any Spending Limit
+Severity Impact Affected Component Status
+Medium Anyone can remove spending limits from all squads and obtain the rent.
+Config Transaction Execute Resolved
+
+ND-SQD1-I3 - TransactionMessage Not Validated
+Severity Impact Affected Component Status
+Info Unexecutable Proposals Transaction Validation Resolved
+Users are able to create Vault Tx or Batch Tx that contain bogus messages.
+"""
+
+CERTORA_AUDIT = """Security Audit - Acme
+
+Main Issues Discovered
+
+SQ-001 - Unintended Signer delegation in execute_message
+In the typical Solana access control model the privileges of each account are
+abstracted to Signer and Writable privileges.
+
+SQ-002 - Lack of account validation past function boundaries in realloc_if_needed
+The function realloc_if_needed is responsible for reallocating the account.
+"""
+
+TOB_AUDIT = """Squads Security Assessment
+
+Detailed Findings
+
+1. Reliance on vulnerable dependencies
+Severity: Undetermined Difficulty: Undetermined
+Type: Patching Finding ID: TOB-SQUADS-1
+Target:Cargo.lock
+
+2. Attacker can front-run multisig creation transaction
+Severity: High Difficulty: High
+Type: Access Controls Finding ID: TOB-SQUADS-7
+
+Exploit Scenario
+1. Alice, a user of Acme, tries to create a multisig.
+2. Eve creates the multisig first.
+3. Alice's transaction fails.
+
+A. Vulnerability Categories
+SC001 Data Validation
+SC002 Auditing and Logging
+"""
+
+
+def test_an_audit_register_is_read_from_its_plain_text_heading():
+    issues = extract_known_issues(NEODYME_AUDIT, kind="audit")
+    ids = [issue.text.split(":")[0] for issue in issues]
+    assert ids == ["ND-SQD1-M1", "ND-SQD1-I3"]
+    assert "Remove Any Spending Limit" in issues[0].text
+
+
+def test_a_glued_title_keeps_more_than_one_word():
+    """``TransactionMessage Not Validated`` must not reduce to ``Transaction``.
+
+    A one-word identity made every candidate that mentioned "transaction" a
+    restatement of this issue.
+    """
+    issues = extract_known_issues(NEODYME_AUDIT, kind="audit")
+    needle = issues[1].match_tokens
+    assert len(needle) >= 2
+    assert "transactionmessage" in needle
+    assert "validated" in needle
+
+
+def test_a_certora_register_is_read():
+    issues = extract_known_issues(CERTORA_AUDIT, kind="audit")
+    assert [issue.text.split(":")[0] for issue in issues] == ["SQ-001", "SQ-002"]
+
+
+def test_a_numbered_finding_is_read_and_an_exploit_scenario_is_not():
+    issues = extract_known_issues(TOB_AUDIT, kind="audit")
+    titles = [issue.text.split(" \u2014 ")[0] for issue in issues]
+    assert any("front-run" in title for title in titles)
+    # A numbered exploit step is not a finding: its next line is another step,
+    # not the severity line every finding prints under its title.
+    assert not any("Alice, a user" in title for title in titles)
+
+
+def test_a_taxonomy_heading_does_not_open_a_corpus():
+    issues = extract_known_issues(TOB_AUDIT, kind="audit")
+    assert not any("SC001" in issue.text for issue in issues)
+
+
+def test_a_policy_findings_heading_is_not_a_known_issue_register():
+    """Only an audit is read this way; in a policy, "Findings" is not a register."""
+    text = "# Policy\n\n## Findings\n\n- A reflected XSS in the search box.\n"
+    assert extract_known_issues(text, kind="policy") == []
+
+
+def test_a_code_range_marker_is_not_a_finding_id():
+    text = "4 Findings\n\nL21C5-L37C6 Relevant Code\nimpl Config {\n"
+    assert extract_known_issues(text, kind="audit") == []
+
+
+def test_a_single_word_title_never_reads_as_known():
+    """A one-word identity is not evidence of a duplicate.
+
+    It used to score 1.00 against any candidate containing that word, which is
+    the one direction that must never happen: a novel finding suppressed.
+    """
+    corpus = KnownIssueCorpus(program="acme")
+    corpus.add_text("4 Findings\n\nSQ-001 - Transaction\nSeverity: Info\n",
+                    kind="audit")
+    assert corpus.issues
+    assert corpus.match("A transaction is replayed across two chains").verdict != Verdict.KNOWN

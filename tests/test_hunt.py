@@ -33,6 +33,22 @@ def test_hunt_runs_every_requested_stage_and_reports_each():
     assert {s.stage for s in res.stages} == set(HUNT_STAGES)
 
 
+def test_hunt_conditions_the_whole_search_with_a_profile():
+    # The one-transaction actor cannot sandwich (the victim's trade is another
+    # actor's transaction); the funded actor can. Same target, two profiles.
+    one_tx = hunt("sandwich-slippage", HuntConfig(
+        stages=("search",), strategies=("exhaustive",), certify_depth=3,
+        profile="opportunist"))
+    funded = hunt("sandwich-slippage", HuntConfig(
+        stages=("search",), strategies=("exhaustive",), certify_depth=3,
+        profile="organized"))
+    assert one_tx.candidates == []
+    assert funded.candidates, "the funded actor must find the cross-actor sandwich"
+    search = next(s for s in one_tx.stages if s.stage == "search")
+    assert search.detail["conditioning"]["profile"] == "opportunist"
+    assert search.detail["conditioning"]["actor_filter"] == ["attacker"]
+
+
 def test_hunt_certifies_a_candidate_and_is_honest_without_a_control():
     # No control factory: the verifier cannot establish control integrity, so the
     # verdict is "reproduced, not yet controlled" -- never "verified".

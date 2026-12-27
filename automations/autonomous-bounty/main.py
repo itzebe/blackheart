@@ -240,6 +240,18 @@ def _parse_package(stdout: str) -> dict | None:
     return None
 
 
+_CLEAN_MISSION_STATUSES = frozenset({"NO_VIOLATION", "CERTIFIED", "NO_FINDING"})
+
+
+def _mission_status(stdout: str) -> str:
+    """Read the mission's own status from its JSON envelope (or an empty string)."""
+    pkg = _parse_package(stdout) or {}
+    result = pkg.get("result", pkg)
+    if not isinstance(result, dict):
+        return ""
+    return str(result.get("status", "")).upper()
+
+
 def gate_and_prepare(snapshot: Path, workdir: Path, *, dry: bool) -> tuple[list[dict], list[dict]]:
     """Gate each finding; return (submittable, gated).
 
@@ -332,15 +344,30 @@ def run_program(program: dict, *, dry: bool, net=fetch) -> dict:
         result["blockers"].extend(plan_blockers)
 
         for step in steps:
-            rc, _out, err = run(step["cmd"], dry=dry)
+            rc, out, err = run(step["cmd"], dry=dry)
             result["steps"].append({"engine": step["engine"], "rc": rc, "error": err.strip()[:200]})
             if rc != 0:
                 result["blockers"].append(f"{step['engine']} rc={rc}")
+                continue
+            # `mission` exits 0 even when its model/coverage is incomplete. A clean
+            # search over an incomplete model is not a clean target, so the runner
+            # must carry the engine's own status rather than treating rc=0 as safe.
+            if step["engine"] == "mission":
+                mission_status = _mission_status(out)
+                if mission_status and mission_status not in _CLEAN_MISSION_STATUSES:
+                    result["blockers"].append(
+                        f"mission status {mission_status}: model/coverage is not clean"
+                    )
 
         submittable, gated = gate_and_prepare(snapshot, workdir, dry=dry)
         result["packages"] = submittable
         result["gated"] = gated
-        result["status"] = "NEEDS_SUBMISSION" if submittable else "NO_FINDING"
+        if submittable:
+            result["status"] = "NEEDS_SUBMISSION"
+        elif result["blockers"]:
+            result["status"] = "INCOMPLETE"
+        else:
+            result["status"] = "NO_FINDING"
     except Blocked as exc:
         result["status"] = "BLOCKED"
         result["blockers"].append(str(exc))

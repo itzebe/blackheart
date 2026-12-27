@@ -80,7 +80,7 @@ def test_invalidation_supersedes_and_makes_the_entry_pending(tmp_path):
 
 
 def test_shards_merge_only_matching_keys(tmp_path):
-    from blackheart.corpus import CorpusStore, input_key
+    from blackheart.corpus import CorpusStore
     source = CorpusStore(tmp_path / "a.jsonl")
     source.add({"target": "A"}, verdict="PASS", result={"n": 1})
     shard = tmp_path / "shard.json"

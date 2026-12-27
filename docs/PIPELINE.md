@@ -65,7 +65,20 @@ deployment claim: `source_bound` is false and the finding says the model is
 local.
 
 `--control-source/--control-contract` supplies a guarded twin from source; the
-verifier then records control integrity without a second deployment. A local run
+verifier then records control integrity without a second deployment. A twin read
+from its own file is merged into the PoC's sources, so its control test is
+rendered and executed: the run records a `poc-control` stage and
+`PipelineResult.poc_control` with the twin's own status (`FAIL` is the required
+answer), and `MISSION.md` prints it. Without a twin nothing is invented — the
+record says the control is absent, and a reviewer can only reject.
+
+`--patch --derive-control` removes the last hand step: when `patch` proves the
+witness needs a precondition the target lacks, the pipeline renders that
+precondition into a copy of the target's own source, records the copy as the
+control (`control DERIVED`) and runs both tests. A guarded twin already in the
+tree is still preferred (`control-derived SKIPPED` names it), because a second
+implementation is stronger evidence than a patched copy. Nothing is derived from
+a patch that is not `PROVEN`. A local run
 still cannot establish on-chain scope or authorization, so the strongest honest
 status is `REPRODUCED` unless `--in-scope --authorized` are also supplied. That
 is not a missing feature: an unauthorized local reproduction must not be upgraded
@@ -87,10 +100,22 @@ composition cannot resolve is `UNMODELLED` and aborts the path. The model
 coverage ledger is aggregated across contracts, so an unresolved external call
 is a named gap rather than a silent no-op.
 
+A contract whose model calls code the actor controls (`msg.sender.call`,
+`payable(msg.sender).transfer`) is **composed with itself**, even without
+`--protocol`. The single-contract engine records the call but has no re-entry,
+so a search over it would be clean over a model that cannot express the attack --
+a DAO-shaped bank reported `NO_VIOLATION`. The composition gives the callback a
+bounded `__reenter__` parameter and the drain is found; the model line says so.
+
 The source trace names the **owning contract** of each step, not the composed
 target. `--poc` renders a multi-contract Foundry test that deploys each called
-contract and routes each step to its contract; only the four supported invariant
-forms render, and an unsupported form is reported, never invented.
+contract and routes each step to its contract; only the supported invariant
+forms render (`conservation:`, `authorization:`, `solvency:`, `ether:solvency:`,
+`bounded:` and `round-trip:share-issuance`), and an unsupported form is reported,
+never invented. A `round-trip:share-issuance` witness asserts that every
+positive-amount deposit issued at least one share, so the ERC4626
+inflation/"Unstoppable" class reaches a real forge run instead of stopping at a
+rendered string.
 
 ### Strict verification
 
@@ -149,11 +174,19 @@ It does **not** prove:
 - `--rpc URL [--block N]` fetches the deployed runtime and attempts a real
   solc/forge recompilation; `source_bound` is reported honestly.
 - `--poc` renders and runs a source-level Foundry test for a conservation,
-  authorization, solvency or bounded-field invariant. With `--protocol`, it
-  renders a multi-contract test that deploys each called contract. With
+  authorization, solvency, ether-solvency or bounded-field invariant. An
+  `ether:solvency:<mapping>` witness with a re-entry step renders a callback
+  harness, so the re-entrancy is executed rather than described. With
+  `--protocol`, it renders a multi-contract test that deploys each called
+  contract. With
   `--rpc`, the test targets the deployed address on a fork. It accepts
   `--constructor-args` and `--proxy` for single-contract runs. `INCOMPLETE` is
-  not a failed reproduction.
+  not a failed reproduction. A rendered test is not a reproduction until it
+  runs: `PASS` requires forge, a compiled test and a held assertion. The
+  `poc-live` CI job installs Foundry and runs `tests/test_poc_live.py`
+  (`-m live`) on every push; that test also runs the same witness against the
+  guarded twin and requires `FAIL`, so the PoC is proven to discriminate, not
+  merely to compile.
 - `--require-independent-engine` makes a distinct verifier engine mandatory for
   `INDEPENDENTLY_VERIFIED`; a same-engine re-run is `REPRODUCED`.
 - `--mutation-audit` asks whether the invariant set would catch a mutation;
@@ -197,3 +230,8 @@ record can be written from it.
 - a protocol PoC that compiles and runs can be the distinct engine that confirms;
 - a fresh model instance is not a distinct engine, and strict mode reports
   `REPRODUCED` with the reason instead of confirming.
+
+`tests/test_poc_live.py` (`-m live`, run by the `poc-live` CI job with Foundry
+installed) pins the real reproduction: a source witness becomes a Foundry test
+that compiles and passes, the verifier is the distinct `foundry` engine, and the
+same witness fails on the guarded twin.

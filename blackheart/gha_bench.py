@@ -123,6 +123,51 @@ jobs:
 
 _GUARD_LINE = "    if: github.event.workflow_run.head_repository.full_name == github.repository\n"
 
+# An unauthenticated comment drives a job that hands a PAT to a command handler.
+_COMMENT_BOT = """\
+name: skip_check
+on:
+  issue_comment:
+    types: [created, edited]
+permissions:
+  contents: read
+jobs:
+  comment_bot:
+    if: startsWith(github.event.comment.body, '@bazel-io skip_check ')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: bazelbuild/continuous-integration/actions/bcr-pr-reviewer@7afbb2fc86b7d22df3372009919f467086cce73d
+        with:
+          token: ${{ secrets.BCR_PR_REVIEW_HELPER_TOKEN }}
+          action-type: skip_check
+"""
+
+_COMMENT_BOT_GUARDED = _COMMENT_BOT.replace(
+    "    if: startsWith(github.event.comment.body, '@bazel-io skip_check ')\n",
+    "    if: |\n"
+    "      startsWith(github.event.comment.body, '@bazel-io skip_check ') &&\n"
+    "      contains(fromJSON('[\"OWNER\", \"MEMBER\", \"COLLABORATOR\"]'), "
+    "github.event.comment.author_association)\n",
+)
+
+_COMMENT_GH_CLI = """\
+name: close duplicate
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  pull-requests: write
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr close "${{ github.event.issue.number }}"
+"""
+
 
 @dataclass
 class Case:
@@ -148,10 +193,15 @@ CASES: list[Case] = [
          (gha.RULE_PR_TARGET_UNTRUSTED_CHECKOUT,)),
     Case("inject-comment-body", "known-vulnerable", {"wf.yml": _INJECT_VULN},
          (gha.RULE_UNTRUSTED_SCRIPT_INJECTION,)),
+    Case("comment-action-unguarded", "known-vulnerable", {"wf.yml": _COMMENT_BOT},
+         (gha.RULE_UNAUTHENTICATED_COMMENT_ACTION,)),
+    Case("comment-command-write", "known-vulnerable", {"wf.yml": _COMMENT_GH_CLI},
+         (gha.RULE_UNAUTHENTICATED_COMMENT_ACTION,)),
 
     # --- patched equivalents ------------------------------------------------
     Case("oss001-guarded", "patched",
          _chain(_OSS001_CHAINED.replace("  test:\n", "  test:\n" + _GUARD_LINE)), ()),
+    Case("comment-action-guarded", "patched", {"wf.yml": _COMMENT_BOT_GUARDED}, ()),
     Case("oss001-base-checkout", "patched",
          _chain(_OSS001_CHAINED.replace(
              "          repository: ${{ needs.fetch.outputs.repository }}",
@@ -186,6 +236,86 @@ CASES: list[Case] = [
     Case("unpinned-action-only", "known-false-positive",
          {"wf.yml": "name: x\non:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-latest\n"
                     "    steps:\n      - uses: some/action@main\n      - run: make\n"}, ()),
+    Case("comment-readonly-bot", "safe-lookalike",
+         {"wf.yml": _COMMENT_BOT.replace(
+             "      - uses: bazelbuild/continuous-integration/actions/bcr-pr-reviewer@7afbb2fc86b7d22df3372009919f467086cce73d\n"
+             "        with:\n"
+             "          token: ${{ secrets.BCR_PR_REVIEW_HELPER_TOKEN }}\n"
+             "          action-type: skip_check\n",
+             "      - run: echo \"thanks\"\n")}, ()),
+    Case("comment-command-readonly", "safe-lookalike",
+         {"wf.yml": _COMMENT_GH_CLI.replace(
+             "permissions:\n  pull-requests: write\n",
+             "permissions:\n  contents: read\n")}, ()),
+    # A membership action with `exit: true` gates every step after it
+    # (angular/angular benchmark-compare).
+    Case("comment-guard-action", "patched", {"wf.yml": """\
+name: benchmark
+on:
+  issue_comment:
+    types: [created]
+jobs:
+  b:
+    runs-on: ubuntu-latest
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/benchmark ')
+    steps:
+      - uses: TheModdingInquisition/actions-team-membership@057d91bb80f2976a1bc6dfab5b4ae1da9aebbd89
+        with:
+          team: team
+          organization: angular
+          token: ${{ secrets.MEMBERSHIP_TOKEN }}
+          exit: true
+      - uses: peter-evans/create-or-update-comment@e8674b075228eee787fea43ef493e45ece1004c9
+        with:
+          token: ${{ secrets.RESULTS_TOKEN }}
+          reactions: rocket
+"""}, ()),
+    # An `authorize` dependency decides who may reach the acting job
+    # (bazelbuild/bazel cherry_pick_review).
+    Case("comment-needs-authorize", "patched", {"wf.yml": """\
+name: review
+on:
+  issue_comment:
+    types: [created]
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    if: contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association)
+    outputs:
+      authorized: ${{ steps.check.outputs.ok }}
+    steps:
+      - id: check
+        run: echo "ok=true" >> "$GITHUB_OUTPUT"
+  review:
+    needs: authorize
+    if: needs.authorize.outputs.authorized == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: bazelbuild/continuous-integration/actions/bcr-pr-reviewer@7afbb2fc86b7d22df3372009919f467086cce73d
+        with:
+          token: ${{ secrets.REVIEW_TOKEN }}
+          action-type: handle_comment
+"""}, ()),
+    # A stale-issue sweep also listens for comments but parses nothing
+    # (flutter/devtools close-inactive-issues).
+    Case("comment-sweep-bot", "safe-lookalike", {"wf.yml": """\
+name: close inactive issues
+on:
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: "5 0 * * *"
+permissions:
+  issues: write
+jobs:
+  noResponse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: lee-dohm/no-response@9bb0a4b5e6a45046f00353d5de7d90fb8bd773bb
+        with:
+          token: ${{ github.token }}
+          daysUntilClose: 14
+"""}, ()),
 ]
 
 

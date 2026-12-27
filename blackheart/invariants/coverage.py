@@ -62,15 +62,101 @@ CATEGORY_KIND: dict[str, str] = {
     "reward-manipulation": "reward",
     "storage-collision": "storage-collision",
     "decimals-mismatch": "decimals",
-    # MCP-server classes. Two are executable; three need a live tenant + token
-    # and are recorded as PROSE_ONLY below rather than faked.
+    # MCP-server classes. All five are executable authorization-logic models; the
+    # three that need a live tenant/token/consent carry a LIVE_VALIDATION caveat.
     "cors-credential-leak": "mcp-cors",
     "token-audience-confusion": "mcp-audience",
+    "mcp-consent-bypass": "mcp-consent",
+    "mcp-cross-tenant-disclosure": "mcp-tenant",
+    "mcp-scope-overreach": "mcp-scope",
+}
+
+#: Categories that carry **additional** executable models beside the primary kind.
+#: The primary kind is the canonical representative (``CATEGORY_KIND``); an extra
+#: kind is a second, independently registered vulnerable/guarded pair that proves
+#: the engine can break a *shape* of the same class. It is additive: the primary
+#: mapping is never replaced, so no existing claim is weakened.
+CATEGORY_EXTRA_KINDS: dict[str, tuple[str, ...]] = {
+    "denial-of-service": ("liveness-dos", "permit-griefing",
+                          "gas-griefing-63-64"),
+    "oracle-manipulation-extra": (),
+    "oracle-manipulation": ("flash-atomic", "stake-rate-gap", "sequencer-stale-price",
+                            "tick-range-manipulation", "mechanism-feedback",
+                            "ai-oracle"),
+    "accounting-manipulation": ("stake-rate-gap", "liability-drain", "burn",
+                                "harvest", "restaking",
+                                "fabricated-collateral", "ledger-desync",
+                                "valuation-inconsistency", "mechanism-feedback",
+                                "wrap", "cast", "v4-lock"),
+    "unbacked-debt": ("native-yield-mint", "bridge-remote-credit",
+                      "bridge-fill-replay",
+                      "fabricated-collateral", "valuation-inconsistency",
+                      "param-unvalidated"),
+    "asset-theft": ("native-yield-mint", "bridge-remote-credit",
+                    "valuation-inconsistency", "mechanism-feedback", "lst"),
+    "cross-chain-replay": ("chain-account",
+"bridge-remote-credit", "bridge-message-spoof",
+                           "pq-verifier-domain", "l2", "rate-limit-bypass"),
+    "replay-forgery": ("session-replay",
+"aa-paymaster-replay", "pq-rotation", "merkle"),
+    "signature-bypass": ("aa-paymaster-replay", "pq-legacy-claim",
+                         "pq-verifier-domain"),
+    "auth-bypass": ("eip7702-delegation-drain", "pq-legacy-claim"),
+    "access-control": ("session-expiry", "solana-pda", "solana-account",
+                       "solana-cpi",
+"eip7702-delegation-drain", "session-key", "selector-clash"),
+    "callback-reentrancy": ("transient-guard-reentry",),
+    "state-inconsistency": ("transient-guard-reentry", "v4-pool",
+                            "memory-offset-overwrite", "multicall-msgvalue-reuse"),
+    # 2026: a reward paid on gross volume with no cost (Drift, "artificial trading").
+    "reward-manipulation": ("wash-trade-reward",),
+    # Numerics-defined defects: the property is about the arithmetic, not the
+    # state flow, so a second engine (the exact-rational differential) executes
+    # the same pair. Additive: the primary ``rounding`` model is unchanged.
+    "rounding-precision": ("math-rounding", "math-iteration"),
 }
 
 # A representative note per kind: what the model actually demonstrates. This keeps
 # the ledger from implying that one pair exhausts the class.
 KIND_NOTE: dict[str, str] = {
+    "solana-pda": "a program that writes and pays against an account the caller "
+                  "names instead of the PDA it derives",
+    "solana-account": "an account read as a vault because ownership is checked "
+                      "but the type tag is not",
+    "solana-cpi": "a CPI built from a caller-supplied account list, so the callee "
+                  "debits an account the signer does not own",
+    "token2022": "a confidential transfer that records the plaintext amount "
+                 "beside the commitment",
+    "burn": "a burn that lowers the supply without debiting the burner, so the "
+            "remaining balances are no longer covered",
+    "harvest": "a harvest credited on the strategy's own report with no transfer "
+               "behind it, so the harvester redeems value the vault never received",
+    "restaking": "an operator that exits between a reported offence and the slash, "
+                 "so the slash finds no stake to seize",
+    "lst-queue": "a withdrawal queue served last-in-first-out, so a later request "
+                 "is paid while an earlier one is stranded",
+    "session-expiry": "a session key that keeps spending past its expiry",
+    "session-replay": "an authorised call that never consumes its nonce, so one "
+                      "authorisation executes twice",
+    "chain-account": "a bridge message identified by its nonce only, so one "
+                     "addressed to another chain is credited here",
+    "wrap": "an unwrap that pays native without burning the wrapped token, so the "
+            "wrapped supply is no longer backed by the native it claims",
+    "merkle": "a claim that pays without recording the claimant, so one proof is "
+              "redeemed twice",
+    "session-key": "a delegated spender that never enforces its cap or expiry",
+    "l2": "a withdrawal released before the message is finalised, with no proof "
+          "that the originating chain settled it",
+    "cast": "a narrowing conversion compared against a limit while the full-width "
+            "value is paid, so a wrapped amount passes the check",
+    "lst": "a redemption paid at the staker's entry rate after a loss, so the first "
+           "to leave takes more than the backing holds",
+    "v4-lock": "a singleton lock released while a caller's delta is still "
+               "outstanding, so taken tokens are never settled",
+    "v4-pool": "pool state keyed by the currency instead of the pool id, so one "
+               "pool's operation debits another pool's backing",
+    "ai-oracle": "a consumer that adopts any answer an off-chain model returns, "
+                 "with no sanity band on the value it acts on",
     "erc4626": "share-accounting / first-depositor inflation / unchecked balance arithmetic; "
                "a fee multiplication that wraps; a deposit above the cap; a redeem that "
                "pays less than previewRedeem; a zero-asset deposit that mints a share; "
@@ -107,6 +193,15 @@ KIND_NOTE: dict[str, str] = {
                       "address; an unguarded renounceOwnership",
     "rounding": "share issuance that rounds in the user's favour; a fee that floors "
                 "to zero",
+    "math-iteration": "a Newton/fixed-point solver that stops after a fixed number of "
+                      "steps, so at the top of its domain it returns a value that is "
+                      "not the root it claims to be; the declared invariant is the "
+                      "solver's own residual bound, asserted by the exact-rational "
+                      "differential because no state machine can express it",
+    "math-rounding": "a conversion that rounds up on both sides of a round trip, so a "
+                     "deposit and an immediate withdrawal returns more than it brought; "
+                     "the exact-rational differential shows the integer implementation "
+                     "deviating from its own real-number formula",
     "timing": "an operation accepted after its deadline (expiry race); a claim before "
               "the vesting cliff; an allowance reduction the spender front-runs; "
               "a timestamp tolerance a miner can exploit",
@@ -150,33 +245,135 @@ KIND_NOTE: dict[str, str] = {
                 "two feeds without normalising decimals",
     "mcp-cors": "a protected resource reflecting Origin with allow-credentials",
     "mcp-audience": "a token verifier that checks signature but not audience/tenant",
+    "mcp-consent": "an OAuth code exchanged by a client the user did not consent to",
+    "mcp-tenant": "a tool that trusts the requested tenant instead of the token claim",
+    "mcp-scope": "a tool that honours the OAuth scope but not the source permission",
+    "stake-rate-gap": "a share claim credited at the rate the protocol last stored while "
+                      "a flash loan moves the live rate, so the depositor buys the claim "
+                      "at the stale price and the existing holders absorb the difference "
+                      "(the hyUSD / Hylo shape); the share price falls and the stale "
+                      "credit is recorded",
+    "valuation-inconsistency": "a pool credits a claim at one valuation of the asset "
+                               "and pays it out at another, so a round trip returns more "
+                               "of the asset than it brought and the existing holders "
+                               "absorb the difference (the Hylo shape); no stale price "
+                               "and no market move is required, and the code is correct",
+    "mechanism-feedback": "a liquidation values the collateral and executes the sale "
+                          "into the pool whose reserves price it, so the mechanism moves "
+                          "the price it settles at and liquidates a position the external "
+                          "price never made unsafe (the Omnipair shape); the LP is marked "
+                          "against a price the mechanism moved",
+    "native-yield-mint": "a native-yield module mints supply no reserve asset backs and "
+                         "the bridge credits the destination for it, so tokens that never "
+                         "existed leave the chain (the ApeChain shape); supply and bridged "
+                         "credit are checked against the backing",
+    "bridge-remote-credit": "the source mints supply no reserve backs, the bridge "
+                            "moves real reserve out with the unbacked burn, and the "
+                            "destination pays its own reserve for the credit, so the "
+                            "aggregate supply exceeds the aggregate backing (the "
+                            "ApeChain shape with the far side modelled)",
+    "aa-paymaster-replay": "an ERC-4337 paymaster that validates a user operation "
+                           "and pays it again because the nonce is never consumed; "
+                           "the general signed-intent replay",
+    "eip7702-delegation-drain": "an EIP-7702 delegation that gives a contract code "
+                                "execution in the EOA's context, so the delegate "
+                                "spends the balance with no per-transaction consent",
+    "transient-guard-reentry": "a reentrancy guard in transient storage released "
+                               "before the external call returns, so the callback "
+                               "re-enters and withdraws again",
+    "sequencer-stale-price": "an L2 lending market that reads a price with no "
+                             "sequencer uptime feed and liquidates on a value from "
+                             "before the downtime",
+    "tick-range-manipulation": "a consumer that values collateral at a concentrated-"
+                               "liquidity spot a single swap moves",
+    "bridge-message-spoof": "a destination verifier that credits a message it never "
+                            "proved: no source-chain binding, a zero root accepted",
     "settlement": "a deposit or egress settled more than once across two settlement "
                   "paths; a refund replayed with no idempotency check; a release to a "
                   "non-beneficiary; a zero bid that wins the auction",
     "threshold": "a vault action authorised by fewer distinct key shares than the threshold; "
                  "a signature from a non-owner counted toward the quorum",
     "randomness": "a lottery whose outcome is a block value the attacker can bias",
+    "pq-rotation": "a signature minted before a key rotation and replayed after it, "
+                   "because the verifier never binds the signature to the epoch it "
+                   "was made in",
+    "pq-legacy-claim": "a legacy key registering a PQ key for an identity with no "
+                       "proof of possession, so an attacker binds their own key and "
+                       "authenticates as the victim today",
+    "pq-verifier-domain": "a verifier that checks the signature but not its domain "
+                          "or algorithm, so a signature minted for one context "
+                          "verifies in another",
     "forced-balance": "a vault that uses address(this).balance as total assets, so a "
                       "selfdestruct send inflates the share price",
+    "gas-griefing-63-64": "a call that forwards all its gas to an untrusted callee "
+                          "and still has cleanup to run, which EIP-150 leaves 1/64 "
+                          "of the gas to",
+    "rate-limit-bypass": "a bridge that caps each transaction but not the "
+                         "cumulative total inside a window",
+    "selector-clash": "a proxy function that shares a 4-byte selector with an "
+                      "implementation function, shadowing it",
+    "multicall-msgvalue-reuse": "a router whose multicall delegatecalls every entry "
+                                "in the caller's context, so each sub-call sees the "
+                                "full msg.value and one payment is credited repeatedly",
+    "permit-griefing": "a permit-and-act transaction that reverts once a front-runner "
+                       "has consumed the public permit nonce, so the victim's action "
+                       "never happens",
+    "memory-offset-overwrite": "a router that writes at a caller-chosen memory "
+                               "offset with only a lower bound, so a wrapping offset "
+                               "rewrites the free memory pointer and the next "
+                               "allocation overwrites the call it already validated",
+    "bridge-fill-replay": "a bridge spoke that pays a relay without marking it filled, "
+                          "so the same relay is paid twice and the second payout is "
+                          "backed by no deposit, leaving other relays unpayable",
+    "liability-drain": "a withdraw()/sweep() that pays out the whole balance while a "
+                       "distinct party's accrued fees are still owed, draining funds the "
+                       "treasury could never sweep",
+    "fabricated-collateral": "collateral credited without the asset actually arriving "
+                             "(a phantom / attested / IOU asset, or a deposit whose "
+                             "transfer moved nothing), so an account borrows real cash "
+                             "against a position the market never held and its real "
+                             "cash goes negative -- the Drift (April 2026) "
+                             "fabricated-collateral shape; distinct from oracle "
+                             "manipulation (the price is honest) and from "
+                             "double-counted collateral (it never existed)",
+    "ledger-desync": "the same quantity kept twice -- an aggregate total and a "
+                     "per-account ledger -- where one path updates one and not the "
+                     "other without reverting, so the aggregate and the sum of the "
+                     "ledger diverge; a rate derived from the understated aggregate "
+                     "then explodes and the inflated claim is accepted as collateral "
+                     "-- the EVAA Main Pool (December 2026) shape, where a failed "
+                     "deposit's asymmetric rollback and a swallowed 'update rejected' "
+                     "let 100 tsTON become ~2.2M tsTON of collateral and ~$1.21M was "
+                     "borrowed out",
+    "wash-trade-reward": "a reward paid on gross trading volume with no cost, so a "
+                         "wash trade (net-zero exposure) farms a reward that no real "
+                         "economic activity backs; the reward exceeds the fees paid -- "
+                         "the Drift (April 2026) artificial-trading shape",
 }
 
-# Categories that deliberately have **no** executable model, with the reason. The
-# slot is explicit so a future category is a recorded decision, never a silent
-# omission. A test asserts every category is either MODELLED or listed here.
-PROSE_ONLY: dict[str, str] = {
+#: Categories whose executable model is an **authorization-logic** model and whose
+#: live behaviour needs a real tenant, token or consent grant. They are modelled
+#: (the engine can break the logic), but live validation is not claimed; the
+#: caveat travels with the coverage record.
+LIVE_VALIDATION: dict[str, str] = {
     "mcp-cross-tenant-disclosure": (
-        "needs a live tenant, a real token and a consent grant: a model would be "
-        "theatre. Tested as a hypothesis (cloudId substitution) on an owned instance."
+        "modelled at the tenant-parameter vs token-claim level; a live tenant and a "
+        "real token are not contacted"
     ),
     "mcp-scope-overreach": (
-        "the defect is whether a tool honours the source-of-truth permission behind "
-        "a scope; only observable against real Atlassian permission data."
+        "modelled at the scope vs source-of-truth-permission level; live Atlassian "
+        "permission data is not contacted"
     ),
     "mcp-consent-bypass": (
-        "depends on the consent screen and redirect/client binding of a live "
-        "authorization server; not representable without the real flow."
+        "modelled at the authorization-code client/redirect binding level; a live "
+        "authorization server is not contacted"
     ),
 }
+
+#: Categories that deliberately have **no** executable model, with the reason. The
+#: slot is explicit so a future category is a recorded decision, never a silent
+#: omission. A test asserts every category is either MODELLED or listed here.
+PROSE_ONLY: dict[str, str] = {}
 
 
 class Coverage(str, Enum):
@@ -220,9 +417,18 @@ def _coverage_for(category: str) -> CategoryCoverage:
     has_pair = any(not s.guarded for s in TARGET_SPECS if s.kind == kind) and \
         any(s.guarded for s in TARGET_SPECS if s.kind == kind)
     if kind and has_pair:
+        extras = [k for k in CATEGORY_EXTRA_KINDS.get(category, ())
+                  if any(not s.guarded for s in TARGET_SPECS if s.kind == k)
+                  and any(s.guarded for s in TARGET_SPECS if s.kind == k)]
+        for extra in extras:
+            targets = targets + _targets_of_kind(extra)
+        representative = KIND_NOTE.get(kind, "")
+        for extra in extras:
+            representative = f"{representative}; also {KIND_NOTE.get(extra, '')}"
         return CategoryCoverage(
             category=category, coverage=Coverage.MODELLED, kind=kind,
-            targets=targets, representative=KIND_NOTE.get(kind, ""),
+            targets=targets, representative=representative,
+            reason=LIVE_VALIDATION.get(category, ""),
         )
     return CategoryCoverage(
         category=category, coverage=Coverage.UNMODELLED, kind=kind, targets=targets,
@@ -261,6 +467,7 @@ def coverage_summary() -> dict:
         "unmodelled": len(unmodelled),
         "unmodelled_categories": [c.category for c in unmodelled],
         "prose_only_categories": [c.category for c in prose],
+        "live_validation": dict(LIVE_VALIDATION),
         # Honest framing: the ledger proves *class coverage* (an executable model
         # exists), never that the class is exhausted.
         "note": (

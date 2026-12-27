@@ -44,8 +44,16 @@ class ScanRule:
     pattern: str
     guard: str = ""
     guard_lines: int = 0
+    #: The matched construct's own function body must also match this, or the
+    #: lead is suppressed. A decorator alone says nothing about whether the
+    #: function can hand control to a callee.
+    body_requires: str = ""
     rationale: str = ""
     question: str = ""
+    #: A rule matches *code*, never prose. Comments are blanked before matching
+    #: so ``@dev Public functions ...`` cannot fire a rule about declarations; a
+    #: rule that genuinely wants comment text (a TODO/debug marker) opts in here.
+    match_comments: bool = False
 
     def __post_init__(self) -> None:
         if self.category not in _OBJECTIVE_CATALOG:
@@ -124,6 +132,8 @@ class ScanReport:
     scanned_languages: tuple[str, ...] = ()
     suppressed: tuple[SuppressedLead, ...] = ()
     triage: tuple[Triage, ...] = ()
+    reused_files: int = 0
+    checkpoint: str = ""
 
     @property
     def blocked(self) -> bool:
@@ -146,6 +156,8 @@ class ScanReport:
             "root": self.root,
             "verdict": self.verdict,
             "scanned_languages": list(self.scanned_languages),
+            "reused_files": self.reused_files,
+            "checkpoint": self.checkpoint,
             "coverage": [c.to_dict() for c in self.coverage],
             "flags": [f.as_dict() for f in self.flags],
             "triage": [t.to_dict() for t in self.triage],

@@ -17,9 +17,11 @@ recognise is a blind spot the caller must know about, never a silent "clean".
 from __future__ import annotations
 
 import re
+import tomllib
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 
 from .solidity import line_of
 
@@ -166,6 +168,8 @@ class RustModule:
     uses: tuple[str, ...] = ()
     anchor: bool = False
     accounts: tuple[AnchorAccounts, ...] = ()
+    #: The ``declare_id!`` value, when this module is a program crate root.
+    program_id: Optional[str] = None
 
     @property
     def dispatchables(self) -> tuple[RustFunction, ...]:
@@ -184,6 +188,11 @@ class RustSurfaceReport:
     files: tuple[str, ...] = ()
     modules: tuple[RustModule, ...] = ()
     errors: tuple[str, ...] = field(default_factory=tuple)
+    #: ``*.rs`` files read from the tree but excluded from the surface because
+    #: they belong to no member of the root Cargo workspace (a vendored crate).
+    #: The count travels with the surface so a coverage claim stays a claim about
+    #: the target, not about everything on disk.
+    skipped: tuple[str, ...] = ()
 
     @property
     def functions(self) -> tuple[RustFunction, ...]:
@@ -192,6 +201,56 @@ class RustSurfaceReport:
     @property
     def dispatchables(self) -> tuple[RustFunction, ...]:
         return tuple(f for f in self.functions if f.is_dispatchable)
+
+    @property
+    def programs(self) -> tuple[tuple[str, str], ...]:
+        """``(program id, crate directory)`` for every crate that declares one."""
+        base = Path(self.root) if Path(self.root).is_dir() else Path(self.root).parent
+        found: dict[str, str] = {}
+        for module in self.modules:
+            if module.program_id is None:
+                continue
+            crate = _crate_dir(base, base / module.path)
+            rel = crate.relative_to(base) if crate.is_relative_to(base) else crate
+            found.setdefault(module.program_id, str(rel))
+        return tuple(sorted(found.items()))
+
+    def scope_to_programs(self, ids: Iterable[str]) -> tuple["RustSurfaceReport", tuple[tuple[str, str], ...]]:
+        """Keep the crates of the named programs; report the ones excluded.
+
+        A module belongs to the program whose ``declare_id!`` shares its crate
+        directory. A crate that declares no id is kept: it cannot be attributed
+        to an out-of-scope program, and dropping it would read as a clean surface
+        for code that was never opened. The excluded crates travel with the
+        report so the denominator is visible.
+        """
+        wanted = set(ids)
+        if not wanted:
+            return self, ()
+        base = Path(self.root) if Path(self.root).is_dir() else Path(self.root).parent
+        crate_program: dict[Path, str] = {}
+        for module in self.modules:
+            if module.program_id is not None:
+                crate_program[_crate_dir(base, base / module.path)] = module.program_id
+        dropped: set[Path] = set()
+        excluded: dict[str, str] = {}
+        for crate, program in crate_program.items():
+            if program not in wanted:
+                dropped.add(crate)
+                rel = crate.relative_to(base) if crate.is_relative_to(base) else crate
+                excluded.setdefault(program, str(rel))
+
+        def crate_of(relative: str) -> Path:
+            return _crate_dir(base, base / relative)
+
+        scoped = RustSurfaceReport(
+            root=self.root,
+            files=tuple(f for f in self.files if crate_of(f) not in dropped),
+            modules=tuple(m for m in self.modules if crate_of(m.path) not in dropped),
+            errors=self.errors,
+            skipped=self.skipped,
+        )
+        return scoped, tuple(sorted(excluded.items()))
 
 
 def _match_brace(src: str, open_index: int) -> int:
@@ -212,7 +271,63 @@ _STORAGE = re.compile(r"pub\s+type\s+([A-Za-z_][A-Za-z0-9_]*)")
 _ATTR = re.compile(r"#\[([^\]]*)\]")
 _PROGRAM = re.compile(r"#\[program\]\s*(?:pub\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*\s*")
 _DERIVE = re.compile(r"#\[derive\(([^)]*)\)\]")
-_CONTEXT = re.compile(r"\bContext\s*<\s*([A-Za-z_][A-Za-z0-9_]*)")
+
+
+_SELF_RECEIVER = re.compile(r"fn\s+\w+\s*\(\s*(?:&\s*(?:'\w+\s*)?)?(?:mut\s+)?self\b")
+
+
+def _has_self_receiver(signature: str) -> bool:
+    """A method is not a program instruction, whatever it takes.
+
+    `fn validate(&self, ctx: &Context<ExecuteTransaction>)` is a helper on the
+    accounts struct; treating it as an instruction added a phantom operation
+    to the model and a false authorization lead on Squads Smart Account.
+    """
+    return bool(_SELF_RECEIVER.match(signature))
+
+
+def _context_accounts(signature: str) -> str:
+    """The Accounts type in ``Context<...>``, tolerating lifetimes and nesting.
+
+    ``Context<'_, '_, 'info, 'info, ConfigTransactionExecute<'info>>`` matched
+    nothing under a ``Context<\\s*Ident`` regex, so those instructions were
+    invisible to the Anchor model while its coverage ledger read as complete.
+    """
+    match = re.search(r"\bContext\s*<", signature)
+    if not match:
+        return ""
+    start = match.end()
+    depth = 1
+    for index in range(start, len(signature)):
+        char = signature[index]
+        if char == "<":
+            depth += 1
+        elif char == ">":
+            depth -= 1
+            if depth == 0:
+                inner = signature[start:index]
+                args: list[str] = []
+                buffer: list[str] = []
+                nesting = 0
+                for ch in inner:
+                    if ch in "<([":
+                        nesting += 1
+                    elif ch in ">)]":
+                        nesting -= 1
+                    if ch == "," and nesting == 0:
+                        args.append("".join(buffer).strip())
+                        buffer = []
+                    else:
+                        buffer.append(ch)
+                args.append("".join(buffer).strip())
+                types = [arg for arg in args if arg and not arg.startswith("'")]
+                if not types:
+                    return ""
+                ident = re.match(r"[A-Za-z_][A-Za-z0-9_]*", types[-1])
+                return ident.group(0) if ident else ""
+    return ""
+
+
 _ACCOUNT_FIELD = re.compile(
     r"^(?:pub\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+?),?\s*$"
 )
@@ -345,11 +460,13 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
         return None
 
     src = strip_rust_noise(raw)
-    if "fn " not in src and "impl" not in src:
-        return None
-
     anchor = "#[program]" in src or "derive(Accounts)" in src or "anchor_lang" in src
     accounts = _parse_anchor_accounts(src) if anchor else ()
+    # A file can carry the program's account structs and nothing else (Squads V3
+    # keeps every `#[derive(Accounts)]` in `account.rs`, with no `fn`/`impl`), so
+    # dropping it here would hide the validation for every instruction.
+    if "fn " not in src and "impl" not in src and not accounts:
+        return None
 
     # Anchor marks its reachable surface two ways: a handler lives in the
     # `#[program]` module, and the real implementation takes `Context<T>`.
@@ -453,8 +570,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
             w = re.search(r"pallet::weight\s*\((.*)\)", attr)
             if w:
                 weight = w.group(1).strip()
-        ctx = _CONTEXT.search(signature)
-        accounts_struct = ctx.group(1) if ctx else ""
+        accounts_struct = "" if _has_self_receiver(signature) else _context_accounts(signature)
         in_program = any(start <= m.start() <= end for start, end in program_ranges)
         dispatchable = is_dispatchable_at(m.start(), attrs) or bool(
             anchor and (in_program or accounts_struct)
@@ -479,7 +595,22 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
 
     storage = tuple(_STORAGE.findall(src))
     uses = tuple(re.findall(r"\buse\s+([^;]+);", src))
-    if not functions and not storage:
+    # `strip_rust_noise` blanks string literals, so the id is read from the raw
+    # text at the macro's offset (offsets are preserved). A commented-out
+    # `declare_id!` is blanked in `src` and so cannot name a program.
+    declared = None
+    for macro in _DECLARE_ID.finditer(src):
+        key = _BASE58_KEY.match(raw, macro.end())
+        if key is None:
+            continue
+        if declared is None:
+            declared = key.group(1)
+        # The attribute is read from `raw`: `strip_rust_noise` blanks string
+        # literals, so `feature = "devnet"` would read as an empty string.
+        if _declares_production_id(raw[max(0, macro.start() - 160):macro.start()]):
+            declared = key.group(1)
+            break
+    if not functions and not storage and not accounts:
         return None
     return RustModule(
         name=module_name,
@@ -490,6 +621,7 @@ def _scan_file(path: Path, root: Path, report_errors: list[str]) -> Optional[Rus
         uses=uses,
         anchor=anchor,
         accounts=accounts,
+        program_id=declared,
     )
 
 
@@ -512,6 +644,90 @@ def _match_paren(src: str, open_index: int) -> int:
 SKIP_STEMS = {"tests", "test", "mock", "mocks", "benchmarking", "testing_utils", "benchmarks"}
 
 
+def _workspace_members(root: Path) -> Optional[tuple[tuple[str, ...], bool]]:
+    """The root manifest's ``[workspace] members``, and whether the root is a package.
+
+    ``None`` when the scan root is not a Cargo workspace: a standalone crate has
+    no member list, so every file it holds is production.
+    """
+    manifest = root / "Cargo.toml"
+    if not manifest.is_file():
+        return None
+    try:
+        data = tomllib.loads(manifest.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    workspace = data.get("workspace")
+    if not isinstance(workspace, dict):
+        return None
+    members = tuple(m for m in workspace.get("members") or () if isinstance(m, str))
+    return members, isinstance(data.get("package"), dict)
+
+
+_DECLARE_ID = re.compile(r'declare_id!\s*\(')
+_BASE58_KEY = re.compile(r'\s*"([1-9A-HJ-NP-Za-km-z]{32,44})"')
+
+#: A feature whose name marks a non-production build. Raydium's CLMM declares the
+#: devnet id first under ``#[cfg(feature = "devnet")]`` and mainnet second under
+#: ``#[cfg(not(feature = "devnet"))]``; reading only the first ``declare_id!``
+#: named the wrong program, and scope and funds live on mainnet.
+_NON_PRODUCTION_FEATURE = re.compile(
+    r"(devnet|localnet|testnet|staging|local|test)", re.IGNORECASE)
+
+
+def _declares_production_id(prefix: str) -> bool:
+    """Whether the ``#[cfg(...)]`` immediately before a ``declare_id!`` is production.
+
+    ``#[cfg(not(feature = "devnet"))]`` is the production branch; a positive gate
+    on a devnet-like feature is not. No attribute at all is production.
+    """
+    match = re.search(r"#\[cfg\(([^\]]*)\]\s*$", prefix.rstrip())
+    if match is None:
+        return True
+    condition = match.group(1).replace(" ", "")
+    if "not(" in condition.casefold():
+        return True
+    return _NON_PRODUCTION_FEATURE.search(condition) is None
+
+
+def _crate_dir(root: Path, file: Path) -> Path:
+    """The nearest ancestor of ``file`` (at or below ``root``) holding a manifest."""
+    directory = file.parent
+    while directory != root and root in directory.parents:
+        if (directory / "Cargo.toml").is_file():
+            return directory
+        directory = directory.parent
+    return root
+
+
+def _production_files(root: Path, files: list[Path]) -> tuple[list[Path], list[str]]:
+    """Split the walked files into the target's own crates and everything else.
+
+    A repository vendors whole crates (Anchor's ``ts/packages/*/program`` are real
+    SPL programs used by its TypeScript test harness) and ships documentation
+    snippets; none of them is the target, and a lead on one is noise that buries
+    the surface. Only a root Cargo workspace makes the split decidable, and
+    naming a vendored crate directly still reads it, because then that crate is
+    the root.
+    """
+    workspace = _workspace_members(root)
+    if workspace is None:
+        return files, []
+    members, root_is_package = workspace
+    kept: list[Path] = []
+    skipped: list[str] = []
+    for file in files:
+        relative = _crate_dir(root, file).relative_to(root).as_posix()
+        owned = root_is_package if relative == "." else any(
+            fnmatchcase(relative, member) for member in members
+        )
+        if owned:
+            kept.append(file)
+        else:
+            skipped.append(str(file.relative_to(root)))
+    return kept, skipped
+
+
 def _walk(root: Path) -> Iterator[Path]:
     for path in sorted(root.rglob("*.rs")):
         if any(part in SKIP_DIRS for part in path.parts):
@@ -531,10 +747,12 @@ def ingest_rust(path: str | Path) -> RustSurfaceReport:
     root = Path(path).expanduser()
     if not root.exists():
         return RustSurfaceReport(root=str(root), errors=(f"{root}: does not exist",))
+    skipped: list[str] = []
     if root.is_file():
         files, base = [root], root.parent
     else:
-        files, base = list(_walk(root)), root
+        base = root
+        files, skipped = _production_files(root, list(_walk(root)))
 
     errors: list[str] = []
     modules: list[RustModule] = []
@@ -548,4 +766,5 @@ def ingest_rust(path: str | Path) -> RustSurfaceReport:
         files=tuple(str(f.relative_to(base)) if f.is_relative_to(base) else str(f) for f in files),
         modules=tuple(modules),
         errors=tuple(errors),
+        skipped=tuple(skipped),
     )

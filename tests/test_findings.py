@@ -55,6 +55,13 @@ def evidence(tmp_path):
     return EvidenceStore(tmp_path / "evidence")
 
 
+_LIVE_TRUTH = {
+    "status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40, "chain_id": 1,
+    "source_status": "verified", "source_bound": True,
+    "runtime_binding": {"status": "EXACT", "bound": True},
+}
+
+
 def _candidate(**over) -> FindingRecord:
     """A controlled fixture finding -- a plausible but unverified candidate."""
     base = dict(
@@ -76,6 +83,7 @@ def _candidate(**over) -> FindingRecord:
         expected_behavior="shares == assets * rate",
         observed_behavior="shares minted with no asset transfer",
         execution_result="test PASSED (vulnerability reproduced)",
+        deployment_truth=dict(_LIVE_TRUTH),
     )
     base.update(over)
     return FindingRecord(**base)
@@ -579,6 +587,7 @@ def test_document_finding_confirms_when_evidence_resolves(tmp_path):
         evidence_ids=[ev.evidence_id], gates=gates,
         verification_notes="independently reproduced",
         review_independence=ReviewIndependence.INDEPENDENT_MODEL,
+        deployment_truth=dict(_LIVE_TRUTH),
     )
     record = document_finding(
         repo, finding, evidence_exists=lambda eid: store.get(eid) is not None
@@ -627,7 +636,7 @@ def test_a_contradictory_reviewer_label_cannot_back_a_confirmation(tmp_path):
     repo = FindingRepository(tmp_path / "repo")
     base = {"finding_id": "BH-C1", "title": "t", "target": "T",
             "evidence_ids": ["ev-1"], "verification_result": "reproduced",
-            "status": "CONFIRMED"}
+            "status": "CONFIRMED", "deployment_truth": _LIVE_TRUTH}
     contradictory = FindingRecord.from_dict({
         **base, "reviewer": "same-model-adversarial-reviewer",
         "review_independence": "INDEPENDENT_MODEL",
@@ -656,6 +665,7 @@ def test_a_consistent_independent_record_still_confirms(tmp_path):
         "verification_result": "reproduced",
         "review_independence": "INDEPENDENT_MODEL",
         "status": "CONFIRMED",
+        "deployment_truth": _LIVE_TRUTH,
     })
     assert record.missing_confirmation_fields() == []
     stored = repo.add(record)
@@ -831,7 +841,8 @@ def test_a_hand_set_confirmed_status_cannot_read_back_as_a_vulnerability():
         base = dict(finding_id="X", title="t", target="T", severity="high",
                     status=FindingVerdict.CONFIRMED.value, evidence_ids=["e"],
                     reviewer="independent-verifier", verification_result="n",
-                    review_independence="INDEPENDENT_MODEL")
+                    review_independence="INDEPENDENT_MODEL",
+                    deployment_truth=_LIVE_TRUTH)
         base.update(kwargs)
         return FindingRecord(**base)
 

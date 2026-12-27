@@ -26,6 +26,8 @@ from .synthesize import SynthesisReport, SynthesizedTarget, synthesize
 
 #: EIP-1967 implementation slot.
 EIP1967_IMPLEMENTATION = 0x360894A13BA1A3210667C828492DB98DCA3E2076CC3735A920A3CA505D382BBC
+#: Arachnid's deterministic-deployment proxy (and EIP-897 slot-0 proxies).
+ARACHNID_IMPLEMENTATION_SLOT = 0
 _EIP1167_PREFIX = bytes.fromhex("363d3d373d3d3d363d73")
 _EIP1167_SUFFIX = bytes.fromhex("5af43d82803e903d91602b57fd5bf3")
 
@@ -34,19 +36,56 @@ _EIP1167_SUFFIX = bytes.fromhex("5af43d82803e903d91602b57fd5bf3")
 class RuntimeBinding:
     """Whether the verified source actually reproduces the deployed runtime."""
 
-    status: str  # EXACT | METADATA_ONLY | MISMATCH | NO_DEPLOYED_CODE | NO_RECOMPILE | RECOMPILE_FAILED
+    #: EXACT | METADATA_ONLY | IMMUTABLES_MASKED | MISMATCH | NO_DEPLOYED_CODE |
+    #: NO_RECOMPILE | RECOMPILE_FAILED
+    status: str
     detail: str = ""
     recompiled_length: int = 0
     deployed_length: int = 0
+    #: The compiler settings that reproduced the runtime, or every combination
+    #: tried when none did. The catalogue a bind searched is evidence too.
+    settings: dict = field(default_factory=dict)
+    searched: tuple = ()
 
     @property
     def bound(self) -> bool:
-        return self.status in ("EXACT", "METADATA_ONLY")
+        # IMMUTABLES_MASKED is a binding: the code is identical apart from the
+        # ranges solc fills from the constructor, which are deployment inputs.
+        return self.status in ("EXACT", "METADATA_ONLY", "IMMUTABLES_MASKED")
 
     def to_dict(self) -> dict:
-        return {"status": self.status, "bound": self.bound, "detail": self.detail,
-                "recompiled_length": self.recompiled_length,
-                "deployed_length": self.deployed_length}
+        out = {"status": self.status, "bound": self.bound, "detail": self.detail,
+               "recompiled_length": self.recompiled_length,
+               "deployed_length": self.deployed_length}
+        if self.settings:
+            out["settings"] = dict(self.settings)
+        if self.searched:
+            out["searched"] = [dict(item) for item in self.searched]
+        return out
+
+
+#: Compiler settings a bind tries when the deployment's own are unknown -- a
+#: local source tree carries no build settings, and a real deployment is built
+#: with whatever the project configured. Etherscan-style verification searches
+#: the same bounded space; the first combination that reproduces the runtime is
+#: recorded, and none matching is a MISMATCH that names everything tried.
+SETTINGS_CANDIDATES: tuple[dict[str, Any], ...] = (
+    {"optimizer": None, "optimizer_runs": None, "evm_version": ""},
+    {"optimizer": False, "optimizer_runs": None, "evm_version": ""},
+    {"optimizer": True, "optimizer_runs": 200, "evm_version": ""},
+    {"optimizer": True, "optimizer_runs": 10000, "evm_version": ""},
+    {"optimizer": True, "optimizer_runs": 1, "evm_version": ""},
+    {"optimizer": True, "optimizer_runs": 200, "evm_version": "paris"},
+    {"optimizer": True, "optimizer_runs": 200, "evm_version": "shanghai"},
+    {"optimizer": False, "optimizer_runs": None, "evm_version": "paris"},
+    {"optimizer": False, "optimizer_runs": None, "evm_version": "shanghai"},
+)
+
+
+def _settings_label(settings: dict) -> dict:
+    return {"optimizer": settings.get("optimizer"),
+            "optimizer_runs": settings.get("optimizer_runs"),
+            "evm_version": settings.get("evm_version") or "default"}
 
 
 @dataclass
@@ -63,6 +102,9 @@ class VerifiedModel:
     source_bound: bool = False
     #: The model-coverage ledger for the synthesized surface.
     model_coverage: dict = field(default_factory=dict)
+    #: Which contract of the bundle the model was built from, and on what
+    #: evidence: the deployment's own dispatch table when there is runtime code.
+    selection: dict = field(default_factory=dict)
 
     @property
     def certified(self) -> bool:
@@ -79,6 +121,7 @@ class VerifiedModel:
             "reasons": list(self.reasons),
             "report": (self.report.__dict__ if self.report is not None else None),
             "model_coverage": dict(self.model_coverage),
+            "selection": dict(self.selection),
         }
 
 
@@ -121,15 +164,32 @@ def bind_runtime(recompiled: bytes, deployed: bytes) -> RuntimeBinding:
                           len(recompiled), len(deployed))
 
 
-def resolve_proxy(code: bytes, storage: dict[int, int]) -> Optional[int]:
-    """The implementation address of an EIP-1967 or EIP-1167 proxy, if it is one."""
+def resolve_proxy(code: bytes, storage: dict[int, int], *,
+                  implementation_return: bytes = b"") -> Optional[int]:
+    """The implementation of an EIP-1967, EIP-1167, EIP-897 or Arachnid proxy.
+
+    ``implementation_return`` is the raw ``eth_call`` result of EIP-897's
+    ``implementation()`` when the caller could make that read. Arachnid's
+    deterministic-deployment proxy stores the implementation at slot 0; that
+    slot is only trusted when the runtime contains ``DELEGATECALL``, and the
+    caller still binds the resolved code to the verified source, so a wrong
+    guess fails the binding rather than producing a clean answer.
+    """
     slot = storage.get(EIP1967_IMPLEMENTATION, 0)
     if slot:
         return slot & ((1 << 160) - 1)
+    if len(implementation_return) >= 32:
+        value = int.from_bytes(implementation_return[-32:], "big")
+        if value & ((1 << 160) - 1):
+            return value & ((1 << 160) - 1)
     code = bytes(code)
     if (len(code) == 45 and code.startswith(_EIP1167_PREFIX)
             and code.endswith(_EIP1167_SUFFIX)):
         return int.from_bytes(code[10:30], "big")
+    if b"\xf4" in code:
+        value = storage.get(ARACHNID_IMPLEMENTATION_SLOT, 0)
+        if value:
+            return value & ((1 << 160) - 1)
     return None
 
 
@@ -213,13 +273,94 @@ def bind_verified_source(
         return RuntimeBinding("NO_DEPLOYED_CODE", "no runtime code was supplied")
     if recompile is None and auto_recompile:
         from .solc import default_recompiler
+
         bundle = attestation.bundle
-        recompile = default_recompiler(
-            bytes(runtime_code), include_paths=include_paths, remappings=remappings,
-            optimizer=(bundle.optimizer if bundle is not None else None),
-            optimizer_runs=(bundle.optimizer_runs if bundle is not None else None),
-            evm_version=(bundle.evm_version if bundle is not None else ""))
+        known = bundle is not None and (
+            bundle.optimizer is not None or bundle.optimizer_runs is not None
+            or bundle.evm_version)
+        if known:
+            settings = ({"optimizer": bundle.optimizer,
+                         "optimizer_runs": bundle.optimizer_runs,
+                         "evm_version": bundle.evm_version or ""},)
+        else:
+            settings = SETTINGS_CANDIDATES
+        tried: list[dict] = []
+        failures: list[RuntimeBinding] = []
+        for candidate in settings:
+            recompile_one = default_recompiler(
+                bytes(runtime_code), include_paths=include_paths,
+                remappings=remappings, optimizer=candidate.get("optimizer"),
+                optimizer_runs=candidate.get("optimizer_runs"),
+                evm_version=candidate.get("evm_version") or "")
+            attempt = _bind_source(files, attestation.compiler,
+                                   bytes(runtime_code), recompile_one)
+            label = _settings_label(candidate)
+            tried.append(label)
+            if attempt.bound:
+                attempt.settings = label
+                attempt.searched = tuple(tried)
+                return attempt
+            failures.append(attempt)
+        # Report the most informative failure: a build that could not run says
+        # more than a byte mismatch, and a mismatch names the closest settings.
+        best = next((f for f in failures
+                     if f.status in ("RECOMPILE_FAILED", "NO_RECOMPILE")), None)
+        if best is None and failures:
+            best = min(failures, key=lambda f: abs(
+                (f.recompiled_length or 0) - (f.deployed_length or 0)))
+        if best is None:
+            return RuntimeBinding("NO_RECOMPILE", "no compiler settings were tried")
+        best.searched = tuple(tried)
+        if best.status == "MISMATCH" and len(tried) > 1:
+            best.detail = (best.detail + f"; {len(tried)} compiler setting "
+                           "combination(s) tried, none reproduced the runtime")
+        return best
     return _bind_source(files, attestation.compiler, bytes(runtime_code), recompile)
+
+
+def _choose_contract(
+    contracts: tuple[ContractSurface, ...],
+    runtime_code: Optional[bytes],
+    storage: Optional[dict[int, int]],
+    chain_id: int,
+    address: str,
+) -> tuple[Optional[ContractSurface], dict]:
+    """Pick the component from the deployment's dispatch table, not by surface size.
+
+    ``_best_contract`` answers "which contract looks most interesting", which is
+    a guess: a base class with a wide inherited surface wins over the child that
+    is actually deployed. The runtime says which selectors are dispatched, so the
+    selection is evidence. A proxy dispatches nothing, so the fallback is
+    recorded with the implementation it resolved rather than presented as a
+    choice.
+    """
+    selection: dict = {}
+    if runtime_code is not None:
+        from ..select_contract import select_contract as _select
+        implementation = resolve_proxy(runtime_code, storage or {})
+        picked = _select(
+            "", surfaces=contracts, runtime_code=runtime_code,
+            chain=str(chain_id), address=address,
+            implementation=(f"0x{implementation:040x}" if implementation else ""))
+        selection = picked.to_dict()
+        if picked.status == "MATCH":
+            chosen = next((c for c in contracts if c.name == picked.chosen), None)
+            if chosen is not None:
+                return chosen, selection
+    fallback = _best_contract(contracts)
+    if selection:
+        selection["fallback"] = (
+            "the dispatch table did not select one contract "
+            f"({selection.get('status', '')}); the model is built from "
+            f"{fallback.name if fallback else 'nothing'}, the widest external "
+            "surface -- not a selection")
+    elif runtime_code is None:
+        selection = {"status": "NO_RUNTIME", "fallback": (
+            "no deployed runtime code, so nothing says which contract is "
+            f"deployed; the model is built from "
+            f"{fallback.name if fallback else 'nothing'}, the widest external "
+            "surface -- not a selection")}
+    return fallback, selection
 
 
 def build_verified_model(
@@ -286,7 +427,8 @@ def build_verified_model(
         elif runtime.status == "RECOMPILE_FAILED":
             extra_reasons = (f"recompilation failed: {runtime.detail}",)
 
-    contract = _best_contract(contracts)
+    contract, selection = _choose_contract(
+        contracts, runtime_code, storage, chain_id, address)
     if contract is None:
         return VerifiedModel(status="UNMODELLED", attestation=att.to_dict(),
                              binding=binding, source_bound=source_bound,
@@ -307,6 +449,7 @@ def build_verified_model(
         return VerifiedModel(status="UNMODELLED", attestation=att.to_dict(),
                              binding=binding, contract=contract.name, report=report,
                              source_bound=source_bound, model_coverage=coverage,
+                             selection=selection,
                              reasons=("no externally callable function could be modelled",)
                              + extra_reasons)
 
@@ -319,11 +462,13 @@ def build_verified_model(
         return VerifiedModel(status="BLOCKED", attestation=att.to_dict(),
                              binding=binding, contract=contract.name, report=report,
                              source_bound=source_bound, model_coverage=coverage,
+                             selection=selection,
                              reasons=(str(exc),) + extra_reasons)
     except Exception as exc:  # noqa: BLE001
         return VerifiedModel(status="ERROR", attestation=att.to_dict(),
                              binding=binding, contract=contract.name, report=report,
                              source_bound=source_bound, model_coverage=coverage,
+                             selection=selection,
                              reasons=(f"certification failed: {exc}",) + extra_reasons)
 
     if certificate.proven:
@@ -349,7 +494,7 @@ def build_verified_model(
                          certificate=certificate.to_dict(),
                          reasons=reasons + extra_reasons,
                          target=target, source_bound=source_bound,
-                         model_coverage=coverage)
+                         model_coverage=coverage, selection=selection)
 
 
 def build_decompiled_model(text: str, *, name: str = "Decompiled") -> VerifiedModel:

@@ -28,9 +28,12 @@ is fabricated: every result is produced by the engine, and a case is only marked
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+
+from .invariants.registry import TARGET_SPECS
 from pathlib import Path
 
 from .invariants import FuzzConfig, StatefulFuzzer
+from .assurance.certify import CertifyConfig, certify
 from .invariants.engine import run_sequence
 from .invariants.registry import make_target
 
@@ -87,7 +90,7 @@ CASES: list[ResearchCase] = [
     ResearchCase(
         case_id="IDOR-01",
         attack_class="IDOR / cross-user access",
-        vulnerable="access-control", guarded="access-guarded",
+        vulnerable="idor-transfer", guarded="idor-transfer-guarded",
         objective="Obtain unauthorized access: act on another principal's object.",
         capabilities=["enumerate identifiers", "call object-scoped operations"],
         preconditions=["object-level authorization is missing"],
@@ -219,7 +222,7 @@ CASES: list[ResearchCase] = [
     ResearchCase(
         case_id="TOOL-01",
         attack_class="Agent/tool authorization failure",
-        vulnerable="access-guarded", guarded="access-guarded",
+        vulnerable="arbitrary-call", guarded="arbitrary-call-guarded",
         objective="Make a tool/agent perform an action the caller is not authorized "
                   "for.",
         capabilities=["invoke a tool/endpoint", "omit or forge credentials"],
@@ -229,13 +232,94 @@ CASES: list[ResearchCase] = [
         hypothesis="a tool performs a privileged action for an unauthorized caller "
                    "because it does not enforce the caller's authority",
         expected_secure="the guarded surface refuses the unauthorized tool call",
-        expected_vulnerable="(if the surface were unguarded) the tool would act",
+        expected_vulnerable="the tool acts on the unauthorized call",
         reproduction="drive the guarded surface with an unauthorized caller",
-        verification="this case is a NEGATIVE-only control: it asserts the guarded "
-                     "surface holds; there is no unguarded twin in the registry",
+        verification="run the minimal unauthorized-call sequence on the vulnerable "
+                     "target and confirm it acts; the guarded target must refuse",
         evidence=["guarded invariant result"],
     ),
 ]
+
+
+#: Target family -> the mission attack class it demonstrates.
+FAMILY_CLASS: dict[str, str] = {
+    "erc4626": "Asset / accounting invariant violation",
+    "portfolio-margin": "Asset / accounting invariant violation",
+    "silent-transfer": "Asset / accounting invariant violation",
+    "decimals": "Asset / accounting invariant violation",
+    "oracle": "Business logic abuse",
+    "governance": "Business logic abuse",
+    "reward": "Business logic abuse",
+    "timing": "Business logic abuse",
+    "outcome": "Business logic abuse",
+    "rounding": "Business logic abuse",
+    "amm": "Business logic abuse",
+    "reentrancy": "Input validation / trust boundary",
+    "griefing": "Input validation / trust boundary",
+    "permit": "Signature and replay validation",
+    "threshold": "Signature and replay validation",
+    "proxy": "Privilege escalation",
+    "storage-collision": "Privilege escalation",
+    "access-control": "Authorization bypass",
+    "settlement": "Cross-function / multi-operation chain",
+    "cross-chain": "Cross-function / multi-operation chain",
+    "cross-contract": "Cross-function / multi-operation chain",
+    "cross-protocol": "Cross-function / multi-operation chain",
+}
+
+
+def _registry_pairs():
+    """Adjacent (vulnerable, guarded) specs of one family, in registry order."""
+    pairs = []
+    pending = None
+    for spec in TARGET_SPECS:
+        if not spec.guarded:
+            pending = spec
+        elif pending is not None and pending.kind == spec.kind:
+            pairs.append((pending, spec))
+            pending = None
+    return pairs
+
+
+def pair_cases() -> list[ResearchCase]:
+    """One case per registered differential pair not already named above.
+
+    The metadata is derived from the pair's own declaration -- its family and
+    invariant -- so it cannot overstate what the pair demonstrates. A pair is
+    skipped when a named case already uses it, keeping evidence independent.
+    """
+    used = {(c.vulnerable, c.guarded) for c in CASES}
+    out: list[ResearchCase] = []
+    for vuln, guard in _registry_pairs():
+        if (vuln.name, guard.name) in used:
+            continue
+        attack_class = FAMILY_CLASS.get(vuln.kind)
+        if attack_class is None:
+            continue
+        out.append(ResearchCase(
+            case_id=f"REG-{vuln.name}",
+            attack_class=attack_class,
+            vulnerable=vuln.name,
+            guarded=guard.name,
+            objective=(f"Break the {vuln.kind} invariant of '{vuln.name}' as an "
+                       f"unprivileged caller."),
+            capabilities=["call public functions", "supply arbitrary calldata"],
+            preconditions=[f"the target exposes the {vuln.kind} surface"],
+            surface="the public entry points of the registered target",
+            hypothesis=(f"the vulnerable target violates its invariant where "
+                        f"'{guard.name}' holds"),
+            expected_secure=f"'{guard.name}' holds its invariant",
+            expected_vulnerable=f"'{vuln.name}' breaks its invariant",
+            reproduction="stateful fuzz for a sequence that breaks the invariant",
+            verification=("re-run the minimal sequence on the vulnerable target and "
+                          "confirm the same invariant still breaks; the guarded "
+                          "target must hold"),
+            evidence=["minimal_sequence", "observed state", "invariant id"],
+        ))
+    return out
+
+
+CASES.extend(pair_cases())
 
 
 # --------------------------------------------------------------------------- #
@@ -269,7 +353,8 @@ def _run_target(name: str, cfg: FuzzConfig):
 
 
 def evaluate_case(case: ResearchCase, *, runs: int = 400,
-                  steps_per_run: int = 12, seed: int = 0) -> CaseResult:
+                  steps_per_run: int = 12, seed: int = 0,
+                  cert_depth: int = 5) -> CaseResult:
     """Run one research case as a differential positive/negative control."""
     cfg = FuzzConfig(runs=runs, steps_per_run=steps_per_run, seed=seed)
     notes: list[str] = []
@@ -278,7 +363,7 @@ def evaluate_case(case: ResearchCase, *, runs: int = 400,
     # The negative control uses a different seed so it is a genuine independent
     # check, not a replay of the same sequence.
     guard_cfg = FuzzConfig(runs=runs, steps_per_run=steps_per_run, seed=seed + 1)
-    _, guard_report = _run_target(case.guarded, guard_cfg)
+    guard_target, guard_report = _run_target(case.guarded, guard_cfg)
 
     attacker_failures = [f for f in vuln_report.failures if f.reachable_by_attacker]
     vulnerable_breaks = len(vuln_report.failures)
@@ -300,15 +385,32 @@ def evaluate_case(case: ResearchCase, *, runs: int = 400,
             notes.append("counterexample did not reproduce on re-execution")
             positive = False
 
-    # TOOL-01 is explicitly a negative-only control (no unguarded twin exists).
-    if case.case_id == "TOOL-01":
-        status = "DETECTED" if negative else "CONTROL_FAILED"
-        if not negative:
-            notes.append("guarded surface broke an invariant; negative control failed")
-        return CaseResult(case.case_id, case.attack_class, case.vulnerable,
-                          case.guarded, vulnerable_breaks, guarded_breaks,
-                          positive, negative, positive, minimal_len, used_seed,
-                          status, notes)
+    if not positive:
+        # A stochastic miss is "not found within budget", never "unreachable".
+        # Escalate to the bounded-exhaustive certifier, which enumerates every
+        # sequence to a depth and is the only search allowed to say no
+        # counterexample exists -- up to that bound, which it reports.
+        cert = certify(vuln_target, CertifyConfig(max_depth=cert_depth,
+                                                  price_findings=False))
+        found = [v for v in cert.violations if v.get("reachable_by_attacker")]
+        if found:
+            positive = True
+            minimal_len = int(found[0].get("length", 0))
+            notes.append(
+                f"found by the bounded-exhaustive certifier to depth "
+                f"{cert.complete_to_depth} after {runs} random runs")
+            # The negative control must hold under the same exhaustive bound,
+            # otherwise the differential proves nothing.
+            guard_cert = certify(guard_target,
+                                 CertifyConfig(max_depth=cert_depth,
+                                               price_findings=False))
+            if guard_cert.violations:
+                negative = False
+                notes.append("guarded control also breaks under the certifier")
+        else:
+            notes.append(
+                f"neither random search nor the certifier to depth {cert_depth} "
+                "found an attacker-reachable break")
 
     if not positive:
         status = "NOT_DETECTED"
@@ -349,7 +451,7 @@ def run_evaluation(*, runs: int = 400, steps_per_run: int = 12, seed: int = 0,
             pair_counts.get(f"{r.vulnerable}/{r.guarded}", 0) + 1
     shared = {p: n for p, n in pair_counts.items() if n > 1}
 
-    return {
+    report = {
         "suite": "blackheart-research-quality",
         "scope": "local intentionally-vulnerable targets only; no network, no funds",
         "runs_per_case": runs,
@@ -370,6 +472,80 @@ def run_evaluation(*, runs: int = 400, steps_per_run: int = 12, seed: int = 0,
             "output. Cases sharing a differential pair (see "
             "pairs_shared_across_classes) are correlated, not independent "
             "confirmations."
+        ),
+    }
+    report["recall"] = recall_ledger(report)
+    return report
+
+
+def recall_ledger(report: dict, *, minimum: int = 10) -> dict:
+    """Per-class recall with its evidence, never averaged away.
+
+    A class whose cases share a differential pair with another class is
+    correlated evidence, not an independent detection. A class whose vulnerable
+    and guarded target are the same cannot be detected at all. A class below
+    ``minimum`` *independent* cases has not been sampled enough to claim a
+    recall figure. All three are named; none is averaged in.
+    """
+    results = report.get("results", [])
+    pair_counts: dict[str, int] = {}
+    for r in results:
+        pair = f"{r['vulnerable']}/{r['guarded']}"
+        pair_counts[pair] = pair_counts.get(pair, 0) + 1
+    classes: dict[str, list[dict]] = {}
+    for r in results:
+        classes.setdefault(r["attack_class"], []).append(r)
+
+    rows: list[dict] = []
+    for attack_class, items in sorted(classes.items()):
+        detected = sum(1 for r in items if r["status"] == "DETECTED")
+        # Only a case on a pair no other class uses is independent evidence.
+        independent = sum(
+            1 for r in items
+            if pair_counts[f"{r['vulnerable']}/{r['guarded']}"] == 1)
+        if any(r["vulnerable"] == r["guarded"] for r in items):
+            evidence = "DEGENERATE"
+        elif independent < len(items):
+            evidence = "SHARED_PAIR"
+        else:
+            evidence = "INDEPENDENT"
+        sampled = independent >= minimum and evidence != "DEGENERATE"
+        rows.append({
+            "attack_class": attack_class,
+            "cases": len(items),
+            "independent": independent,
+            "detected": detected,
+            "recall": (None if evidence == "DEGENERATE"
+                       else ((detected / len(items)) if items else None)),
+            "evidence": evidence,
+            "status": "SAMPLED" if sampled else "UNDER_SAMPLED",
+        })
+
+    measurable = [r for r in rows if r["recall"] is not None]
+    total_cases = sum(r["cases"] for r in measurable)
+    total_detected = sum(r["detected"] for r in measurable)
+    fully_detected = sum(1 for r in measurable if r["detected"] == r["cases"])
+    return {
+        "minimum_cases_per_class": minimum,
+        "classes": rows,
+        "under_sampled": [r["attack_class"] for r in rows if r["status"] != "SAMPLED"],
+        "micro_recall": {
+            "numerator": total_detected,
+            "denominator": total_cases,
+            "value": (total_detected / total_cases) if total_cases else None,
+        },
+        "macro_recall": {
+            "numerator": fully_detected,
+            "denominator": len(measurable),
+            "value": (fully_detected / len(measurable)) if measurable else None,
+        },
+        "note": (
+            "A class is SAMPLED only when it has at least minimum_cases_per_class "
+            "cases on pairs no other class uses. A shared pair is correlated "
+            "evidence; a degenerate pair (same vulnerable and guarded target) "
+            "cannot be detected at all. Neither is averaged in, so recall is "
+            "reported with the evidence it rests on. micro/macro recall exclude "
+            "DEGENERATE classes, which have no measurable recall."
         ),
     }
 

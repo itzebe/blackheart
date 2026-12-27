@@ -62,6 +62,9 @@ class DriveResult:
     steps: list[DriveStep] = field(default_factory=list)
     next_action: Optional[Action] = None
     trace: list[str] = field(default_factory=list)
+    #: Frontend (dApp) transaction/signature leads from ``blackheart.web3`` -- the
+    #: "alter transactions from connected wallets" class. A lead, never a finding.
+    web3_leads: list[dict] = field(default_factory=list)
 
     @property
     def findings(self) -> list[dict]:
@@ -75,6 +78,19 @@ class DriveResult:
             if step.probe:
                 seen.setdefault(step.probe.get("hypothesis_id", ""), step.probe)
         return list(seen.values())
+
+    @property
+    def residual(self) -> dict:
+        """What this run could not see, in the one vocabulary every layer shares.
+
+        ``drive`` already names its next action; this states the same thing as a
+        residual kind so a stopped drive is read the same way as a stopped hunt or
+        pursuit, and a caller cannot mistake it for a clean result.
+        """
+        from ..pursuit import residual_for_status
+
+        return residual_for_status(self.status, self.next_action,
+                                   notes=self.trace[-3:]).to_dict()
 
     @property
     def campaign(self) -> dict:
@@ -143,9 +159,11 @@ class DriveResult:
             "plan": [a.as_dict() for a in self.actions],
             "steps": [s.as_dict() for s in self.steps],
             "next_action": self.next_action.as_dict() if self.next_action else None,
+            "residual": self.residual,
             "findings": self.findings,
             "probes": self.probes,
             "campaign": self.campaign,
+            "web3": list(self.web3_leads),
             "trace": list(self.trace),
         }
 
@@ -188,6 +206,14 @@ class DriveResult:
                 lines.append(f"            run: {probe.get('command', '')}")
                 if probe.get("detail"):
                     lines.append(f"            {probe['detail']}")
+        if self.web3_leads:
+            lines.append("")
+            lines.append("## frontend leads (a lead is never a finding)")
+            for lead in self.web3_leads:
+                lines.append(f"  [{lead.get('severity', '')}] {lead.get('family', '')} "
+                             f"{lead.get('file', '')}:{lead.get('line', '')}")
+                if lead.get("reason"):
+                    lines.append(f"            {lead['reason']}")
         if self.next_action:
             lines.append("")
             lines.append(f"next: {self.next_action.kind} {self.next_action.target} -- "
@@ -202,6 +228,9 @@ class DriveResult:
 # Observe
 # --------------------------------------------------------------------------- #
 def _sol_files(path: str) -> dict[str, str]:
+    """The production Solidity surface: harness and vendored trees are skipped."""
+    from ..control import load_source_tree
+
     p = Path(path)
     if p.is_file():
         try:
@@ -209,11 +238,8 @@ def _sol_files(path: str) -> dict[str, str]:
         except OSError:
             return {}
     files: dict[str, str] = {}
-    for item in sorted(p.rglob("*.sol")):
-        try:
-            files[str(item)] = item.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+    for relative, text in load_source_tree(p).items():
+        files[str(p / relative)] = text
     return files
 
 
@@ -243,26 +269,24 @@ def _vyper_contracts(path: str):
     return contracts
 
 
+def _has_derived_model(language: str) -> bool:
+    """True when the registry says this language has a model and no surface scanner."""
+    from .. import languages
+
+    return languages.has_model(language) and not languages.SCANNERS.get(language)
+
+
 def _model_targets(path: str, language: str) -> dict[str, Any]:
     """Build executable Targets for a language whose model is not a ContractSurface."""
     targets: dict[str, Any] = {}
     if language == "rust":
         try:
-            from ..ingest.rust import ingest_rust
-            from ..ingest.rust_synth import synthesize_pallet
+            from ..ingest.source_model import derive_model_target
 
-            report = ingest_rust(str(path))
-            synthesis = synthesize_pallet(report)
+            derived = derive_model_target(str(path))
         except Exception:  # noqa: BLE001 -- reported, never hidden
             return targets
-        if synthesis.target is not None:
-            targets[synthesis.target.name] = synthesis.target
-        else:
-            from ..ingest.anchor_target import build_solana_target
-
-            anchor = build_solana_target(report)
-            if anchor is not None:
-                targets[anchor.name] = anchor
+        targets[derived.name] = derived.target
     return targets
 
 
@@ -279,17 +303,39 @@ def _is_anchor(path: str) -> bool:
     return False
 
 
-def _certify_models(targets: dict[str, Any], depth: int) -> list[dict]:
+def _conditioned_certify_config(target, depth: int, profile: str, actor: str,
+                                **extra):
+    """The certifier config, conditioned by an adversary profile when one is set.
+
+    The profile's capital and patience restrict the alphabet to a one-transaction
+    actor's own operations (``actor_filter``) and name the actor reachability is
+    computed against. ``depth`` is honoured as given so the drive loop can still
+    deepen with ``--iterate``; only the actor scope comes from the profile.
+    """
+    from ..assurance.certify import CertifyConfig
+
+    if not profile:
+        return CertifyConfig(max_depth=depth, actor=actor or "attacker", **extra)
+    from ..adversary import profile as get_profile
+    from ..adversary.search import conditioning_for, detect_actor
+
+    cond = conditioning_for(get_profile(profile), actor=actor or detect_actor(target))
+    return CertifyConfig(max_depth=depth, actor=cond.actor,
+                         actor_filter=cond.actor_filter, **extra)
+
+
+def _certify_models(targets: dict[str, Any], depth: int,
+                    profile: str = "", actor: str = "") -> list[dict]:
     """Certify each whole model and return its witnesses."""
-    from ..assurance.certify import CertifyConfig, certify
+    from ..assurance.certify import certify
     from ..toolchain.enforce import self_test_authority
 
     witnesses: list[dict] = []
     for name, target in targets.items():
         try:
             with self_test_authority("drive"):
-                cert = certify(target, CertifyConfig(
-                    max_depth=depth, price_findings=True))
+                cert = certify(target, _conditioned_certify_config(
+                    target, depth, profile, actor, price_findings=True))
         except Exception:  # noqa: BLE001
             continue
         for violation in cert.violations:
@@ -408,29 +454,32 @@ def _save_witnesses(result: DriveResult, evidence_root: str) -> None:
 _MISSING = object()
 
 
-def _certify_target(target, hint: str, depth: int):
+def _certify_target(target, hint: str = "", depth: int = 4,
+                    profile: str = "", actor: str = ""):
     """Certify a Target's ``hint``-family invariants.
 
     Returns every violation (possibly empty), or ``_MISSING`` when the model
     declares no invariant in that family. Every violation is priced, so the
     whole attack sequence is reported, not only the first.
     """
-    from ..assurance.certify import CertifyConfig, certify
+    from ..assurance.certify import certify
     from ..toolchain.enforce import self_test_authority
 
-    invs = [i for i in target.invariants() if i.inv_id.startswith(hint)]
+    invs = [i for i in target.invariants() if not hint or i.inv_id.startswith(hint)]
     if not invs:
         return _MISSING
     with self_test_authority("drive"):
-        cert = certify(target, CertifyConfig(
-            max_depth=depth, invariant_filter=tuple(i.inv_id for i in invs),
+        cert = certify(target, _conditioned_certify_config(
+            target, depth, profile, actor,
+            invariant_filter=tuple(i.inv_id for i in invs),
             max_sequences=50_000, price_findings=True))
     return list(cert.violations)
 
 
 def _certify_action(action: Action, contracts: tuple, depth: int,
                     cache: Optional[dict] = None,
-                    targets: Optional[dict] = None) -> list[DriveStep]:
+                    targets: Optional[dict] = None,
+                    profile: str = "", actor: str = "") -> list[DriveStep]:
     """Run the bounded-exhaustive certifier on the action's own invariant family.
 
     This is the difference between a scanner and an operator: a lead is not
@@ -446,7 +495,7 @@ def _certify_action(action: Action, contracts: tuple, depth: int,
     if not action.hint:
         return [DriveStep(action, "BLOCKED",
                           "no executable invariant for this lead; a fork probe is needed")]
-    key = (name, action.hint, depth)
+    key = (name, action.hint, depth, profile, actor)
     violations: Any = cache.get(key, _MISSING) if cache is not None else _MISSING
     if violations is _MISSING:
         target = (targets or {}).get(name)
@@ -464,7 +513,7 @@ def _certify_action(action: Action, contracts: tuple, depth: int,
             except Exception as exc:  # noqa: BLE001 -- reported, never hidden
                 return [DriveStep(action, "BLOCKED", f"synthesise {name}: {exc}")]
         try:
-            violations = _certify_target(target, action.hint, depth)
+            violations = _certify_target(target, action.hint, depth, profile, actor)
         except Exception as exc:  # noqa: BLE001
             return [DriveStep(action, "BLOCKED", f"certifier error: {exc}")]
         if cache is not None:
@@ -497,11 +546,115 @@ def _certify_action(action: Action, contracts: tuple, depth: int,
     return steps
 
 
+def _priced_suffix(step: "DriveStep") -> str:
+    """The price of a found witness, so a FOUND line is never a numberless claim."""
+    from ..value import impact_line
+
+    if step.status != "FOUND" or not isinstance(step.value, dict):
+        return ""
+    if not step.value.get("financial_impact_established"):
+        return ""
+    return f" ({impact_line(step.value)})"
+
+
+def _compose_action(action: Action, contracts: tuple, depth: int,
+                    cache: Optional[dict] = None,
+                    profile: str = "", actor: str = "") -> list[DriveStep]:
+    """Certify a declared link: compose the caller with the contract it calls.
+
+    A single-contract model cannot move the callee's state, so the coverage
+    ledger reports the call as ``LINKED`` rather than modelled. This runs the
+    composition that does move it, and reports a counterexample, a bounded
+    negative, or the gap that stopped the composition -- never a clean result
+    over a model that never left the caller.
+    """
+    from ..ingest.model_coverage import render_gap
+    from ..ingest.protocol import build_protocol
+    from ..toolchain.enforce import self_test_authority
+
+    caller, _, callee = action.target.partition(" -> ")
+    caller, callee = caller.strip(), callee.strip()
+    surfaces = {c.name: c for c in contracts}
+    if caller not in surfaces or callee not in surfaces:
+        return [DriveStep(action, "BLOCKED",
+                          f"no recovered surface for {action.target!r}")]
+    key = ("protocol", caller, callee, depth, profile, actor)
+    violations: Any = cache.get(key, _MISSING) if cache is not None else _MISSING
+    if violations is _MISSING:
+        try:
+            with self_test_authority("drive"):
+                target, report = build_protocol(
+                    surfaces, infer_links=True, roots=(caller,),
+                    name=f"{caller}+{callee}")
+        except Exception as exc:  # noqa: BLE001 -- reported, never hidden
+            return [DriveStep(action, "BLOCKED", f"compose {action.target}: {exc}")]
+        if callee not in report.contracts:
+            return [DriveStep(
+                action, "BLOCKED",
+                f"{callee} is declared but the call graph resolved no edge from "
+                f"{caller}; there is nothing to compose")]
+        coverage = report.model_coverage or {}
+        if not coverage.get("complete", True):
+            gaps = coverage.get("gaps") or []
+            first = render_gap(gaps[0]) if gaps else "no gap was recorded"
+            return [DriveStep(
+                action, "BLOCKED",
+                f"the composition is incomplete ({len(gaps)} gap(s)): {first}; "
+                "a clean search over it would not be a clean result")]
+        try:
+            violations = _certify_target(target, "", depth, profile, actor)
+        except Exception as exc:  # noqa: BLE001
+            return [DriveStep(action, "BLOCKED", f"certifier error: {exc}")]
+        if cache is not None:
+            cache[key] = violations
+    if violations is _MISSING:
+        return [DriveStep(action, "BLOCKED",
+                          f"the composition of {action.target} declares no invariant")]
+    if not violations:
+        return [DriveStep(
+            action, "BOUNDED",
+            f"no invariant of the {caller} + {callee} composition breaks to depth "
+            f"{depth}; the link is modelled and the composition held -- a bounded "
+            "negative, not safety")]
+    steps: list[DriveStep] = []
+    for violation in violations:
+        sequence = violation.get("minimal_sequence") or []
+        steps.append(DriveStep(
+            action, "FOUND",
+            f"{violation.get('invariant_id', '')} broken in {len(sequence)} step(s) "
+            f"across {caller} + {callee}: "
+            f"{[(s.get('actor'), s.get('action')) for s in sequence]}",
+            evidence=str(violation.get("invariant_id", "")),
+            value=violation.get("economic"), sequence=sequence))
+    return steps
+
+
+def _declared_compositions(contracts) -> list[dict]:
+    """``(caller, callee)`` pairs a contract's state declares, with receiver counts.
+
+    A call through a state variable of contract type is the one link a
+    single-contract search cannot follow and a composition can, so it is worth an
+    action on its own. The count is the number of receivers of that type, read
+    from the declaration, not guessed from the call text. A declaration-only
+    target (an interface) is not a link: there is no body to compose.
+    """
+    from ..ingest.model_coverage import receiver_contracts
+
+    tree = {c.name: c for c in contracts}
+    counts: dict[tuple[str, str], int] = {}
+    for contract in contracts:
+        for callee in receiver_contracts(contract, tree).values():
+            counts[(contract.name, callee)] = counts.get((contract.name, callee), 0) + 1
+    return [{"caller": caller, "callee": callee, "receivers": n}
+            for (caller, callee), n in sorted(counts.items())]
+
+
 def _execute(action: Action, *, certification: dict, pipeline_status: str,
              contracts: tuple = (), depth: int = 4,
              cache: Optional[dict] = None,
              targets: Optional[dict] = None,
-             model_witness_ids: Optional[dict] = None) -> list[DriveStep]:
+             model_witness_ids: Optional[dict] = None,
+             profile: str = "", actor: str = "") -> list[DriveStep]:
     if action.kind == "witness":
         if model_witness_ids and action.id in model_witness_ids:
             witness = model_witness_ids[action.id]
@@ -519,7 +672,9 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str,
                               certification.get("verdict", "certified lead"))]
         return [DriveStep(action, "LEAD", action.detail or "model witness recorded")]
     if action.kind in ("claim", "flow", "function"):
-        return _certify_action(action, contracts, depth, cache, targets)
+        return _certify_action(action, contracts, depth, cache, targets, profile, actor)
+    if action.kind == "protocol":
+        return _compose_action(action, contracts, depth, cache, profile, actor)
     if action.kind in ("chain", "primitive"):
         return [DriveStep(action, "BLOCKED",
                           "a fork probe is needed to test this lead; supply an RPC")]
@@ -529,17 +684,66 @@ def _execute(action: Action, *, certification: dict, pipeline_status: str,
 # --------------------------------------------------------------------------- #
 # The loop
 # --------------------------------------------------------------------------- #
+_FRONTEND_NAMES = ("src", "app", "web", "frontend", "dapp", "client", "ui", "site")
+_REPO_MARKERS = (".git", "package.json", "foundry.toml", "hardhat.config.js",
+                 "hardhat.config.ts", "pnpm-workspace.yaml", "yarn.lock", "brownie-config.yaml")
+
+
+def _discover_frontend(path: str) -> str:
+    """Find the frontend tree the contracts live beside.
+
+    The ``drive <path>`` target is usually the contracts; the frontend is a sibling
+    (``src/``, ``app/``...). Search the target itself, then each ancestor up to the
+    repository root (a dir carrying ``.git``/``package.json``/``foundry.toml``), for a
+    directory that actually holds frontend files. Returns ``path`` when nothing is
+    found -- a 0-file analysis reports no leads, never a clean result.
+    """
+    from ..web3 import analyze_tree
+
+    p = Path(path)
+    if analyze_tree(p).files_read:
+        return str(p)
+    root = p
+    while root.parent != root and not any((root / m).exists() for m in _REPO_MARKERS):
+        root = root.parent
+    bases: list[Path] = []
+    for base in (p.parent, *p.parent.parents):
+        bases.append(base)
+        if base == root or base == base.parent or len(bases) >= 5:
+            break
+    for base in bases:
+        for name in _FRONTEND_NAMES:
+            candidate = base / name
+            if candidate.is_dir() and analyze_tree(candidate).files_read:
+                return str(candidate)
+    return str(p)
+
+
 def drive(path: str, *, budget: int = 20, run_poc: bool = False,
           protocol: bool = False, max_depth: int = 4, iterate: int = 1,
           findings_root: str = "research/private/findings",
           evidence_root: str = "research/private/evidence",
-          compatibility: Any = None) -> DriveResult:
+          compatibility: Any = None,
+          profile: str = "", actor: str = "",
+          frontend: str = "") -> DriveResult:
     """Run the self-directed loop over ``path`` and return the operator log."""
     from ..ingest import detect_language
     from ..interrogate import interrogate
 
     result = DriveResult(path=str(path))
     trace = result.trace
+
+    # A profile sets the starting certifier depth; ``iterate`` still deepens from
+    # there, and the actor scope is applied by every certify call.
+    profile_depth = max_depth
+    if profile:
+        from ..adversary import profile as get_profile
+        from ..adversary.search import conditioning_for
+
+        profile_depth = conditioning_for(get_profile(profile),
+                                         actor=actor or "attacker").max_depth
+        trace.append(f"condition: profile={profile} depth={profile_depth}"
+                     + (f" actor={actor}" if actor else " actor=auto"))
 
     language = detect_language(str(path))
     result.language = language
@@ -552,6 +756,11 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     else:
         contracts = []
     model_targets = _model_targets(path, language)
+    compositions = _declared_compositions(contracts)
+    if compositions:
+        trace.append("links: " + ", ".join(
+            f"{c['caller']} -> {c['callee']}" for c in compositions)
+            + " (declared by state variable; only a composition moves that state)")
     functions = [fn for c in contracts for fn in c.functions]
     result.contracts = len(contracts)
     result.functions = len(functions)
@@ -576,6 +785,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     elif language == "go":
         trace.append("surface: go seen; modelled by interrogation only "
                      "(no certifier for this language yet)")
+    elif _has_derived_model(language):
+        trace.append(f"surface: {language} modelled by the derived-model certifier")
     else:
         trace.append(f"surface: {language} seen but not modelled -- BLIND, never 'clean'")
 
@@ -587,7 +798,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
             from ..pipeline import PipelineConfig, run_source_pipeline
 
             pipeline = run_source_pipeline(PipelineConfig(
-                source_path=str(path), protocol=protocol, max_depth=max_depth,
+                source_path=str(path), protocol=protocol, max_depth=profile_depth,
+                profile=profile, actor=actor,
                 run_poc=run_poc, write_finding=False,
                 findings_root=findings_root, evidence_root=evidence_root,
                 dataflow=True, manipulation=True, compatibility=compatibility))
@@ -601,6 +813,19 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     elif language == "vyper":
         result.coverage = {"complete": False,
                            "reason": "Vyper is certified per claim; no aggregated ledger"}
+    elif _has_derived_model(language):
+        try:
+            from ..derived import certify_source
+
+            outcome = certify_source(str(path), depth=profile_depth)
+            pipeline_status = outcome.status
+            certification = outcome.to_dict()
+            result.certification = certification
+            result.coverage = dict(outcome.model_coverage or {})
+            trace.append(f"certify: {outcome.status} on {outcome.target}"
+                         + (f" ({outcome.invariant_id})" if outcome.invariant_id else ""))
+        except Exception as exc:  # noqa: BLE001 -- reported, never hidden
+            trace.append(f"certify: ERROR {exc}")
     else:
         result.coverage = {"complete": False, "reason": "no certifier for this language"}
 
@@ -648,6 +873,21 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
         except Exception as exc:  # noqa: BLE001
             trace.append(f"dataflow: ERROR {exc}")
 
+    # web3 frontend ideation -- the "alter transactions from connected wallets" class.
+    # A frontend tree (JS/TS/HTML) is analysed for transaction/signature construction
+    # risks; the leads ride the same operator log, never a finding.
+    try:
+        from ..web3 import analyze_tree as _analyze_web3
+
+        web3_report = _analyze_web3(frontend or _discover_frontend(str(path)))
+        result.web3_leads = [lead.to_dict() for lead in web3_report.leads]
+        if web3_report.files_read:
+            fams = ", ".join(f"{k}={v}" for k, v in sorted(web3_report.by_family().items()))
+            trace.append(f"web3: {web3_report.verdict()} on {web3_report.files_read} "
+                         f"frontend file(s)" + (f" -- {fams}" if fams else ""))
+    except Exception as exc:  # noqa: BLE001 -- reported, never hidden
+        trace.append(f"web3: ERROR {exc}")
+
     # witnesses from the certifier, plus any whole-model witnesses (Rust pallet)
     witnesses: list[dict] = []
     if pipeline_status in ("REPRODUCED", "VERIFIED", "CERTIFIED_LEAD"):
@@ -657,7 +897,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
             "invariant_id": certification.get("invariant_id", ""),
             "steps": cert.get("minimal_sequence") or [],
         })
-    model_witnesses = _certify_models(model_targets, max_depth) if model_targets else []
+    model_witnesses = (_certify_models(model_targets, profile_depth, profile, actor)
+                       if model_targets else [])
     if model_witnesses:
         witnesses.extend(model_witnesses)
         trace.append(f"model: {len(model_witnesses)} witness(es) on "
@@ -667,7 +908,8 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
 
     # plan -- the driver decides the order, the operator does not
     actions = plan(witnesses=witnesses, claims=claims, flows=flows, leads=leads,
-                   chains=chains, functions=[_function_signal(fn) for fn in functions])
+                   chains=chains, functions=[_function_signal(fn) for fn in functions],
+                   compositions=compositions)
     result.actions = actions
     trace.append(f"plan: {len(actions)} action(s)"
                  + (f"; next = {actions[0].kind} {actions[0].target}" if actions else ""))
@@ -676,7 +918,12 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
     cert_cache: dict = {}
     settled: set[str] = set()    # FOUND or UNRELATED
     terminal: set[str] = set()   # never re-run: FOUND, UNRELATED or BLOCKED
-    current_depth = max_depth
+    current_depth = profile_depth
+    # A BLOCKED action is a routing decision -- the model has nothing to certify
+    # for that claim -- not an investigation, so it does not spend the budget.
+    # Charging for it let a handful of unroutable claims starve every action
+    # that could actually produce a finding.
+    budget_left = max(0, budget)
     for iteration in range(max(1, iterate)):
         open_actions = [a for a in actions if a.id not in terminal]
         if not open_actions:
@@ -684,23 +931,29 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
         if iteration:
             trace.append(f"iterate {iteration}: depth {current_depth}, "
                          f"{len(open_actions)} action(s) still open")
-        for action in open_actions[:max(0, budget)]:
+        for action in open_actions:
+            if budget_left <= 0:
+                break
             steps = _execute(action, certification=certification,
                              pipeline_status=pipeline_status,
                              contracts=tuple(contracts), depth=current_depth,
                              cache=cert_cache, targets=model_targets,
-                             model_witness_ids=model_witness_ids)
+                             model_witness_ids=model_witness_ids,
+                             profile=profile, actor=actor)
             result.steps.extend(steps)
             for step in steps:
                 if step.status in ("LEAD", "BLOCKED") and step.probe is None:
                     step.probe = probe_for_action(action, path=str(path)).as_dict()
                 trace.append(f"act: [{action.kind}] {action.target} -> {step.status}"
-                             + (f": {step.detail}" if step.detail else ""))
+                             + (f": {step.detail}" if step.detail else "")
+                             + _priced_suffix(step))
             status = _most_informative([s.status for s in steps])
+            if status == "BLOCKED":
+                terminal.add(action.id)
+                continue
+            budget_left -= 1
             if status in ("FOUND", "UNRELATED"):
                 settled.add(action.id)
-                terminal.add(action.id)
-            elif status == "BLOCKED":
                 terminal.add(action.id)
         current_depth += 1
 

@@ -198,6 +198,23 @@ EXTERNAL_TOOLS: dict[str, ExternalTool] = {
         "certora", "formal", "commercial", "https://docs.certora.com/",
         "CVL formal verification (SaaS; optional, never a hard dependency)",
         install="pip install certora-cli (needs an API key)"),
+    # CodeQL runs through a first-class adapter (``blackheart.engines.codeql``)
+    # that performs all three phases -- database create, database analyze,
+    # SARIF normalisation -- rather than guessing an argv. Two boundaries stay
+    # explicit: the CLI licence covers open-source code only, so the adapter
+    # refuses unless the target declares ``license="open-source"``; and the
+    # bundle is never auto-installed, because downloading it *is* the licence
+    # acceptance only a human can make.
+    "codeql": ExternalTool(
+        "codeql", "scanner", "CodeQL CLI licence (free for open-source code only)",
+        "https://github.com/github/codeql-cli-binaries",
+        "deep semantic queries over a compiled database: interprocedural data flow "
+        "across functions and modules (python, javascript, java, go, cpp, csharp, "
+        "ruby, swift)",
+        install="download the official bundle from github.com/github/codeql-cli-binaries "
+                "(accepting its licence) and put `codeql` on PATH or set "
+                "$BLACKHEART_CODEQL; query packs are fetched by the adapter with "
+                "`codeql pack download`"),
     "propertygpt": ExternalTool(
         "propertygpt", "llm", "research", "https://github.com/SphereEx/PropertyGPT",
         "LLM-assisted invariant generation (hypothesis seeds, noisy)",
@@ -371,9 +388,23 @@ def run_external(
         return ExternalOutcome(name, "BLOCKED", "no compatibility record; nothing was run")
     paths = resolve_tool(spec.name)
     if paths is None:
-        return ExternalOutcome(
-            name, "NOT_INSTALLED",
-            f"{name} is not installed on this host; install: {spec.install or 'see ' + spec.docs}")
+        # A missing binary is a setup fact, not a result. Install it through the
+        # toolchain's own recipe and carry on; only a tool no recipe can provide
+        # stays NOT_INSTALLED, with the reason.
+        from ..toolchain.ensure import ensure_tool
+
+        def _lookup(name: str):
+            found = resolve_tool(name)
+            return found.binary if found is not None else None
+
+        ensured = ensure_tool(spec.name, resolver=_lookup)
+        if ensured["present"]:
+            paths = resolve_tool(spec.name)
+        if paths is None:
+            return ExternalOutcome(
+                name, "NOT_INSTALLED",
+                (f"{name} is not installed and could not be installed: "
+                 f"{ensured['reason']}; install: {spec.install or 'see ' + spec.docs}"))
     decision = bind(compatibility, ExecutionTarget(
         name=target, repository=repository, commit=commit))
     if decision.decision != "ADMIT":

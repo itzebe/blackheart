@@ -14,6 +14,31 @@ stops rather than guesses.
 - **`SHA3` is computed** when the offset, size and memory words are concrete --
   which is what a mapping slot needs. Symbolic memory or a symbolic offset is
   reported as `unsupported`.
+- **A symbolic input to a concrete-only opcode halts, never guesses.** `BYTE`,
+  `SIGNEXTEND`, `EXP` and `SHA3` fold exactly on concrete operands and halt with
+  a **named** `unsupported` reason on a symbolic one (never a bare opcode).
+  `tests/test_symbolic_opcode_depth.py` pins both halves for every one of them.
+- **An external call is a bounded, sound over-approximation, not a wall.**
+  `CALL`/`CALLCODE`/`STATICCALL` return a fresh symbolic `0`/`1` success (so a
+  `JUMPI` on it forks and both branches are reachable) and fill the return window
+  with unconstrained symbolic words; the caller's storage is assumed unchanged
+  (a declared approximation: no reentrancy, no value flow). `CREATE`/`CREATE2`
+  return a fresh symbolic address. The approximation is recorded in
+  `EvmExploration.notes`, so a run never presents it as an exact model. A
+  symbolic return window, and `DELEGATECALL` (which runs in the caller's storage
+  and can rewrite it arbitrarily), stay `unsupported` -- sound, never guessed.
+  `tests/test_symbolic_evm.py` pins the fork, the symbolic-return halt, the
+  delegatecall halt and the create model.
+- **A bounded symbolic key or memory offset is enumerated, not guessed.**
+  `MLOAD`/`MSTORE`, `SLOAD`/`SSTORE` and `TLOAD`/`TSTORE` fork over a *small*
+  declared domain (at most 16 values, memory offsets restricted to multiples of
+  32), so every reachable slot is explored. A wide or unbounded symbolic key
+  (`keccak256(...)`, a large range) still halts as `unsupported` -- a bounded
+  over-approximation, never a single representative value.
+  `tests/test_symbolic_opcodes.py` proves the concrete opcodes on `evmworld`, the
+  bounded enumeration on a symbolic key/offset, the wide-domain halt, the named
+  external-call halt, and that a bounded witness renders a runnable PoC whose
+  calldata reproduces on `evmworld`.
 - **Symbolic ADD/SUB/MUL can wrap, on request.** `--wrap` forks a symbolic ADD
   into the non-overflow case (`a+b < 2**256`, result `a+b`) and the overflow case
   (`a+b >= 2**256`, result `a+b-2**256`); SUB and MUL fork the same way. Each
@@ -126,7 +151,8 @@ conversion between the profit asset and the gas asset.
 ## What is still absent
 
 - Symbolic EXP wrapping and symbolic `SHA3`.
-- External calls, symbolic memory offsets and symbolic storage keys.
+- External calls, symbolic memory offsets and symbolic storage keys (declared
+  `unsupported`, never a guessed value; see `tests/test_symbolic_opcode_depth.py`).
 - A recompiler shipped in-engine (the caller supplies one).
 - The semantics of a closed body.
 - Order-book, multi-venue and MEV-bundle simulation.

@@ -103,6 +103,8 @@ review can run under `INDEPENDENT_MODEL` with no other change.
   review remains outstanding until a verified reviewer credential exists.
 - The interpreter models a subset of the EVM. It is validated on dispatch
   discrimination, not on gas accuracy or every opcode.
-- Coverage of attack classes is *representative*, not exhaustive: 27 of 30 objective
-  categories have an executable vulnerable/guarded model; 3 are deliberately
-  prose-only because they require a live system, and they are reported as gaps.
+- Coverage of attack classes is *representative*, not exhaustive: 30 of 30 objective
+  categories have an executable vulnerable/guarded model. The three MCP classes are
+  authorization-logic models, and `blackheart mcp fixture` drives them over real
+  HTTP against a loopback server (vulnerable crosses all three, guarded none); a
+  third-party deployment is still not claimed.

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import textwrap
 
-from blackheart.solidity import propose_model, propose_model_from_files
+from blackheart.solidity import propose_model
 from blackheart.solidity import validate_against_operations
 
 

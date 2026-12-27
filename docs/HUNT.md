@@ -12,7 +12,83 @@ blackheart hunt --target vulnerable --control safe --in-scope --authorized \
 blackheart hunt --target vulnerable --memory            # recall + write back proven attacks
 blackheart hunt --target vulnerable --scenario sandwich # search the ordering space too
 blackheart hunt --target safe                            # a clean bounded negative
+
+# A source tree's own derived model: an Anchor program or a Substrate pallet.
+# The derived model is BLACKHEART's, so it runs under the repository-bound
+# self-test record; the guarded twin is the control.
+blackheart hunt --source ./anchor-program --control-source ./fixed \
+  --stages search,certify,verify --in-scope --authorized
+blackheart hunt --source ./pallets/bank --control-source ./pallets/bank-fixed
+
+# A Solidity tree: every contract is composed into one protocol target, so a
+# cross-contract call edge is part of the model instead of a declared blind spot.
+blackheart hunt --source ./src --control-source ./src-fixed \
+  --stages search,certify,verify --in-scope --authorized
+blackheart hunt --source ./src --contract Vault --control-source ./src-fixed
+# The control file holds only the patched twin, under its own name: it is
+# identified by interface overlap (or named explicitly when it is ambiguous).
+blackheart hunt --source ./src --contract Vault --control-source ./one-twin.sol
+blackheart hunt --source ./src --contract Vault --control-source ./one-twin.sol \
+  --control-contract SafeVault
 ```
+
+## Source-derived targets
+
+`--source` runs the same stages on a model derived from the tree, so a target no
+longer stops at `drive`. Three shapes have a model today
+(`blackheart/ingest/source_model.py`, the single derivation both `drive` and
+`hunt` use):
+
+| Shape | Model | Invariants |
+|---|---|---|
+| Anchor program (`#[program]` + `#[derive(Accounts)]`) | account-authorization model | `authorization` (a bare `mut` account is writable by anyone), `cpi-program-id` (unchecked CPI) |
+| Substrate pallet (`Total` + `Balances`) | balance-accounting model | `conservation`, `non-negative` |
+| Solidity tree (any number of contracts) | one *composed* protocol target | each contract's own, plus the cross-contract solvency invariant the composition derives |
+
+A Solidity tree is composed, never modelled one contract at a time: a per-contract
+model cannot see a call edge, so a cross-contract invariant would be missing from
+the model entirely. `--contract NAME` composes that contract's link closure only;
+without it every contract in the tree is composed. A call the composition cannot
+resolve stays a recorded gap, never a no-op.
+
+A tree that yields no model is refused with a message naming what was looked for
+(`ModelNotDerivable`) -- it is never guessed at or reported as clean. A local
+tree is identified by the tree itself (path plus a content digest), so the
+compatibility record says what was actually run instead of borrowing a repository
+name the target does not own. A `VERIFIED` result here is a **model-level**
+result, not a claim about a deployed program; the `--control-source` twin is what
+makes the witness discriminating.
+
+## The control is renamed to the target's own name
+
+A control is a *different implementation of the same interface*, so it is
+ordinarily called something else (`SafeBank` beside `Bank`). That name must not
+survive into the model. A composed source model namespaces its sub-targets **and
+its invariant ids** by contract name, so a `SafeBank`-namespaced control answers
+no `Bank.mint` step and declares no `Bank:conservation:...` invariant. The
+verifier then finds the invariant absent on the control and reports *"secure
+control holds the invariant"* — which turned a control that never ran the
+witness into a pass, the one direction a control must never fail in. Measured on
+the `Token` pair in `tests/test_hunt_source.py`: with the twin left under its own
+name, a *copy of the vulnerable body*, merely renamed, came back
+`VERIFIED ... and controlled`; with the rename it is `CERTIFIED LEAD` and
+`control_integrity.passed` is false.
+
+So `--control-contract NAME` (and an inferred twin) is renamed to the target's
+contract name before it is modelled, and the same witness replays on the patched
+body. When `--control-source` holds a tree whose twin is *not* named `--contract`
+and `--control-contract` was not given, the twin is identified by **interface
+overlap plus a guarded-name hint** (`assurance.control.find_guarded_twin`, the
+same rule `pipeline --control-source` uses): an unlabelled same-interface sibling
+is reported `AMBIGUOUS` and a body identical to the target's is `NOT_FOUND`, so
+the CLI refuses with the reason and the `--control-contract` remedy instead of
+guessing.
+
+A *deployed* control (`--control-address` on the pipeline) needs no rename: a
+contract synthesised from one address carries no contract prefix in its invariant
+ids, so a differently-named implementation at that address replays the same
+sequence and is compared on the same id. That is pinned by
+`tests/test_pipeline.py::test_a_renamed_deployed_control_still_discriminates`.
 
 ## Compatibility: the record must cover the comparison
 
@@ -58,9 +134,11 @@ not silently omitted.
 1. **VERIFIED** — at least one candidate was independently reproduced, found
    attacker-reachable, and held under a discriminating control. This is the only
    disposition that is a finding.
-2. **REPRODUCED, NOT YET CONTROLLED** — reproduced and attacker-reachable, but the
-   guarded twin was not established. Supply `--control` to reach VERIFIED. This is
-   *not* a finding.
+2. **REPRODUCED, NOT YET CONTROLLED** — reproduced and attacker-reachable, but
+   verification is not complete. The line names the check that actually failed
+   (`control_integrity`, `scope_and_authorization`, `independent_engine`), so an
+   operator fixes the real gap: supply `--control` for a missing twin, or
+   `--in-scope --authorized` for an unestablished scope. This is *not* a finding.
 3. **CERTIFIED LEAD** — proven to break an invariant with a reproducible witness,
    but not yet independently verified.
 4. **CANDIDATE LEADS ONLY** — counterexamples found, none certified. Leads, not

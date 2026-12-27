@@ -31,6 +31,13 @@ Three certifiers, each with an explicit and *recorded* limit:
     find a multi-contract witness inside a small budget, records
     ``exhaustive=False``, and never calls a miss a proof of safety.
 
+  * :func:`certify_planned` -- plan *backwards* from a goal operation. It reads
+    the guard the model refused on, finds the operations that write what that
+    guard reads, and chains them until the goal completes and an invariant
+    breaks; :func:`certify_path` then proves the resulting candidate. It is what
+    reaches a deep, ordered lifecycle no forward budget enumerates, and it claims
+    only the plan it proved.
+
 None of the certifiers is a general symbolic solver: the target's ``step`` is opaque
 Python, so there is no SMT model to solve. What is offered instead is an honest,
 bounded, *complete-within-the-bound* enumeration plus boundary-value analysis --
@@ -40,7 +47,11 @@ and where a bound limits the result, the bound is stated in the certificate.
 from __future__ import annotations
 
 import itertools
+import json
+import time
+import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from ..models import AttackStep
@@ -95,10 +106,31 @@ class Certificate:
     #: exhaustive over an incomplete alphabet, so ``exhausted`` is not a clean
     #: target result.
     model_coverage: dict = field(default_factory=dict)
+    #: Per-goal diagnosis of a planning miss (the refused guard and the flippers
+    #: that themselves refuse), so a "no plan" names *why* rather than only that
+    #: the budget ran out.
+    diagnostics: list[dict] = field(default_factory=list)
 
     @property
     def coverage_complete(self) -> bool:
         return bool(self.model_coverage.get("complete", True))
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Certificate":
+        return cls(
+            target=str(data.get("target", "")),
+            invariant_id=str(data.get("invariant_id", "")),
+            proven=bool(data.get("proven", False)),
+            witness=[AttackStep(**s) for s in data.get("witness", [])],
+            trace=[StepWitness(**w) for w in data.get("trace", [])],
+            reproducible=bool(data.get("reproducible", False)),
+            exhausted=bool(data.get("exhausted", False)),
+            bound=dict(data.get("bound") or {}),
+            explored=int(data.get("explored", 0) or 0),
+            reason=str(data.get("reason", "")),
+            model_coverage=dict(data.get("model_coverage") or {}),
+            diagnostics=list(data.get("diagnostics") or []),
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -111,9 +143,78 @@ class Certificate:
             "explored": self.explored,
             "reason": self.reason,
             "model_coverage": dict(self.model_coverage),
+            "diagnostics": list(self.diagnostics),
             "witness": [s.to_dict() for s in self.witness],
             "trace": [w.to_dict() for w in self.trace],
         }
+
+
+# --------------------------------------------------------------------------- #
+# Durable checkpoint: a crashed run resumes without losing or repeating work
+# --------------------------------------------------------------------------- #
+
+_CHECKPOINT_VERSION = 1
+
+
+def _step_from_dict(d: dict) -> AttackStep:
+    return AttackStep(
+        index=int(d.get("index", 0) or 0),
+        actor=str(d.get("actor", "")),
+        action=str(d.get("action", "")),
+        params=dict(d.get("params") or {}),
+        target_contract=str(d.get("target_contract", "")),
+        expected_effect=str(d.get("expected_effect", "")),
+    )
+
+
+def _checkpoint_paths(stack: list[tuple[Any, list[AttackStep]]]) -> list[list[dict]]:
+    """The frontier as replayable paths -- states are rebuilt, never serialised."""
+    return [[s.to_dict() for s in path] for _, path in stack]
+
+
+def _save_checkpoint(path: str | Path, *, target_name: str, bound: dict,
+                     visited: set[str], explored: int,
+                     stack_paths: list[list[dict]],
+                     certificate: Optional[dict] = None,
+                     complete: bool = False) -> None:
+    payload = {
+        "version": _CHECKPOINT_VERSION,
+        "target": target_name,
+        "bound": dict(bound),
+        "visited": sorted(visited),
+        "explored": explored,
+        "stack": stack_paths,
+        "certificate": certificate,
+        "complete": complete,
+    }
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def _load_checkpoint(path: str | Path, target_name: str,
+                     target: SequenceTarget) -> tuple[set[str], int,
+                                                      list[tuple[Any, list[AttackStep]]],
+                                                      Optional[dict], bool]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if data.get("version") != _CHECKPOINT_VERSION:
+        raise ValueError(f"unsupported checkpoint version {data.get('version')!r}")
+    if data.get("target") != target_name:
+        raise ValueError(f"checkpoint is for {data.get('target')!r}, not {target_name!r}")
+    visited = set(data.get("visited") or [])
+    explored = int(data.get("explored") or 0)
+    stack: list[tuple[Any, list[AttackStep]]] = []
+    for path_steps in data.get("stack") or []:
+        state = target.reset()
+        steps: list[AttackStep] = []
+        for raw in path_steps:
+            step = _step_from_dict(raw)
+            target.step(state, step.action, step.actor, dict(step.params))
+            steps.append(step)
+        stack.append((state, steps))
+    return visited, explored, stack, data.get("certificate"), bool(data.get("complete"))
 
 
 # --------------------------------------------------------------------------- #
@@ -352,6 +453,9 @@ def certify_exhaustive(
     *,
     max_depth: int = 4,
     max_states: int = 200_000,
+    checkpoint: Optional[str | Path] = None,
+    resume: bool = False,
+    checkpoint_every: int = 5000,
 ) -> Certificate:
     """Exhaustively search a bounded space; prove a violation or the bound.
 
@@ -360,6 +464,12 @@ def certify_exhaustive(
     bound*: if it returns ``exhausted=True`` and ``proven=False``, then no
     sequence up to ``max_depth`` steps over the boundary parameter set breaks an
     invariant -- and the certificate says exactly that, no more.
+
+    ``checkpoint`` makes the search durable: the frontier is saved as replayable
+    paths (states are rebuilt from them, never serialised), so a crashed worker
+    resumes with ``resume=True`` without losing a witness or exploring a state
+    twice. The checkpoint records the bound and the target name and refuses a
+    mismatch.
     """
     name = getattr(target, "name", "target")
     ops = target.ops()
@@ -377,14 +487,27 @@ def certify_exhaustive(
 
     visited: set[str] = set()
     explored = 0
-
-    # A work stack of (state, path). We snapshot states for de-duplication, so a
-    # state reached by a different order is not explored twice.
-    start = target.reset()
-    stack: list[tuple[Any, list[AttackStep]]] = [(start, [])]
-    visited.add(_state_key(target, start))
+    stack: list[tuple[Any, list[AttackStep]]] = []
+    if checkpoint and resume and Path(checkpoint).exists():
+        try:
+            visited, explored, stack, cert_data, _complete = _load_checkpoint(
+                checkpoint, name, target)
+            if cert_data is not None:
+                return Certificate.from_dict(cert_data)
+        except Exception:  # noqa: BLE001 -- a corrupt checkpoint is not a clean start
+            visited, explored, stack = set(), 0, []
+    if not stack:
+        start = target.reset()
+        stack = [(start, [])]
+        visited.add(_state_key(target, start))
+    last_ckpt = explored
 
     while stack:
+        if checkpoint and (explored - last_ckpt) >= checkpoint_every:
+            _save_checkpoint(checkpoint, target_name=name, bound=bound,
+                             visited=visited, explored=explored,
+                             stack_paths=_checkpoint_paths(stack))
+            last_ckpt = explored
         state, path = stack.pop()
         if len(path) >= max_depth:
             continue
@@ -393,11 +516,18 @@ def certify_exhaustive(
                 for params in _op_param_sets(op):
                     explored += 1
                     if explored > max_states:
-                        return Certificate(
+                        cert = Certificate(
                             name, "", proven=False, exhausted=False,
                             bound=bound, explored=explored,
                             model_coverage=coverage,
                             reason=f"state budget {max_states} reached before exhaustion")
+                        if checkpoint:
+                            _save_checkpoint(
+                                checkpoint, target_name=name, bound=bound,
+                                visited=visited, explored=explored,
+                                stack_paths=_checkpoint_paths(stack)
+                                + [[s.to_dict() for s in path]])
+                        return cert
                     # Step a copy of the state so siblings are independent.
                     new_state = _deepcopy_state(state)
                     target.step(new_state, op.name, actor, dict(params))
@@ -410,7 +540,7 @@ def certify_exhaustive(
                         witness = _prefix_minimize(target, path + [step], inv)
                         _, trace_again, _ = _first_violating_step(target, witness)
                         repro = any(inv in w.violated for w in trace_again)
-                        return Certificate(
+                        cert = Certificate(
                             name, inv, proven=repro, witness=witness,
                             trace=trace_again, reproducible=repro,
                             exhausted=False, bound=bound, explored=explored,
@@ -418,6 +548,12 @@ def certify_exhaustive(
                             reason="found within the bound and reproduced"
                                    if repro else "found but did not reproduce",
                         )
+                        if checkpoint:
+                            _save_checkpoint(checkpoint, target_name=name, bound=bound,
+                                             visited=visited, explored=explored,
+                                             stack_paths=[],
+                                             certificate=cert.to_dict(), complete=True)
+                        return cert
                     key = _state_key(target, new_state)
                     if key not in visited:
                         visited.add(key)
@@ -429,7 +565,7 @@ def certify_exhaustive(
         where = f"{first.get('path', '')}:{first.get('line', '')}"
         what = (first.get("statement") or first.get("callee_op")
                 or first.get("name") or "unknown")
-        return Certificate(
+        cert = Certificate(
             name, "", proven=False, exhausted=False, bound=bound,
             explored=explored, model_coverage=coverage,
             reason=(f"INCOMPLETE MODEL COVERAGE: the bound was exhausted, but "
@@ -437,12 +573,18 @@ def certify_exhaustive(
                     f"{where} ({first.get('kind', 'gap')}: {what}). A clean search "
                     f"is not a clean target"),
         )
-    return Certificate(
-        name, "", proven=False, exhausted=True, bound=bound,
-        explored=explored, model_coverage=coverage,
-        reason=(f"no invariant broke within depth {max_depth} over the boundary "
-                f"parameter set; this is a bounded result, not a proof of safety"),
-    )
+    else:
+        cert = Certificate(
+            name, "", proven=False, exhausted=True, bound=bound,
+            explored=explored, model_coverage=coverage,
+            reason=(f"no invariant broke within depth {max_depth} over the boundary "
+                    f"parameter set; this is a bounded result, not a proof of safety"),
+        )
+    if checkpoint:
+        _save_checkpoint(checkpoint, target_name=name, bound=bound,
+                         visited=visited, explored=explored, stack_paths=[],
+                         certificate=cert.to_dict(), complete=True)
+    return cert
 
 
 def _deepcopy_state(state: Any) -> Any:
@@ -487,7 +629,19 @@ def _directed_ops(target: SequenceTarget) -> list[Any]:
         if op.name.split(".")[-1] not in _VIEW_OPS
         and (op.name.split(".")[-1] in _VALUE_OPS
              or any(str(key) in _VALUE_PARAMS
-                    for key in (getattr(op, "param_domain", {}) or {})))
+                    for key in (getattr(op, "param_domain", {}) or {}))
+             # Two shapes are attack-shaped by construction even when no
+             # parameter is named like an amount. A payable entry is how the
+             # contract is funded at all (`__value__`), and an operation that
+             # calls back to the actor can run arbitrary code mid-operation
+             # (`__reenter__`) -- which is every reentrancy drain. Selecting
+             # only amount-named operations made the DAO's `splitDAO` invisible
+             # to the directed search: it has `_proposalID`, `_newCurator` and a
+             # callback, so the beam never tried the one operation the 2016
+             # attack uses.
+             or "__value__" in (getattr(op, "param_domain", {}) or {})
+             or len([v for v in (getattr(op, "param_domain", {}) or {}).get(
+                 "__reenter__", []) if v != "none"]) > 0)
     ]
     return selected or ops
 
@@ -528,11 +682,13 @@ def _directed_param_sets(op, contracts: tuple[str, ...]) -> list[dict[str, Any]]
                 seen.append(value)
         lists.append(seen)
     out: list[dict[str, Any]] = []
+    _seen: set[tuple[Any, ...]] = set()
 
     def add(values: tuple[Any, ...]) -> None:
-        params = dict(zip(keys, values))
-        if params not in out:
-            out.append(params)
+        if values in _seen:
+            return
+        _seen.add(values)
+        out.append(dict(zip(keys, values)))
 
     # Every address value against the top numeric values. The target contract
     # is often last in the declaration order, so a four-way product alone would
@@ -581,6 +737,7 @@ def certify_directed(
     beam_width: int = 2_000,
     param_sets: int = 64,
     invariant_id: str = "",
+    time_budget_s: float | None = None,
 ) -> Certificate:
     """Search attack-relevant paths first, with a bounded beam.
 
@@ -604,6 +761,13 @@ def certify_directed(
     visited = {_state_key(target, start)}
     frontier: list[tuple[Any, list[AttackStep]]] = [(start, [])]
     explored = 0
+    began = time.monotonic()
+    # The parameter sets depend on the operation, not the state, so build them
+    # once. Rebuilding them per (state, op) made a large model's fallback spend
+    # its whole budget hashing parameter dictionaries instead of exploring.
+    param_sets_by_op = {
+        id(op): _directed_param_sets(op, contracts)[:param_sets] for op in ops
+    }
 
     for depth in range(max_depth):
         next_frontier: list[tuple[Any, list[AttackStep]]] = []
@@ -611,8 +775,17 @@ def certify_directed(
             for op in ops:
                 actors = list(getattr(op, "actors", []) or [])
                 actor = "attacker" if "attacker" in actors else (actors[0] if actors else "attacker")
-                for params in _directed_param_sets(op, contracts)[:param_sets]:
+                for params in param_sets_by_op[id(op)]:
                     explored += 1
+                    if (time_budget_s is not None and not explored & 31
+                            and time.monotonic() - began >= time_budget_s):
+                        bound["time_budget_s"] = time_budget_s
+                        return Certificate(
+                            name, invariant_id, proven=False, exhausted=False,
+                            bound=bound, explored=explored,
+                            reason=(f"directed time budget {time_budget_s:.0f}s "
+                                    f"reached after {explored} states; this is "
+                                    "not a proof of safety"))
                     if explored > max_states:
                         return Certificate(
                             name, invariant_id, proven=False, exhausted=False,
@@ -720,6 +893,64 @@ def certify_concolic(
     return Certificate(name, invariant_id, proven=False, explored=tried,
                        bound={"max_rounds": max_rounds, "rounds": rounds},
                        reason="no in-domain perturbation of the seed produced a violation")
+
+
+def certify_planned(
+    target: SequenceTarget,
+    *,
+    goals: tuple[str, ...] = (),
+    invariants: Any = (),
+    max_depth: int = 6,
+    per_level: int = 3,
+    attempts_cap: int = 20_000,
+    time_budget: float = 0.0,
+    actor: str = "",
+) -> Certificate:
+    """Certify by *planning backwards* from a goal operation, then proving it.
+
+    The exhaustive certifier enumerates every sequence inside a bound; that is
+    what makes it complete, and what makes a four-step lifecycle
+    (``deposit -> open -> vote -> claim``) unreachable inside a benchmark budget,
+    because the alphabet is hundreds of branches per step and the chain is four
+    specific ones. This certifier runs the same model in the other direction:
+    :func:`blackheart.discovery.planner.plan_to_violation` reads the guard the
+    model refused on, works backwards to the operations that satisfy it, and
+    returns one candidate path. That path is then certified by
+    :func:`certify_path`, which re-runs it, records the first violated step and
+    reduces it to the shortest violating prefix.
+
+    A plan is a candidate until ``certify_path`` proves it, so a plan that does
+    not reproduce is reported as unproven -- never as a finding. A miss is a
+    bounded miss: the certificate carries the depth and attempt bound the
+    planner used.
+    """
+    from .planner import plan_to_violation
+
+    name = getattr(target, "name", "target")
+    plan = plan_to_violation(target, goals=goals, invariants=invariants,
+                             max_depth=max_depth, per_level=per_level,
+                             attempts_cap=attempts_cap,
+                             time_budget=time_budget, actor=actor)
+    bound = {"max_depth": max_depth, "per_level": per_level,
+             "attempts_cap": attempts_cap, "attempts": plan.attempts,
+             "goal": plan.goal, "planning": plan.reason,
+             "assumptions": list(plan.assumptions)}
+    if not plan.steps:
+        return Certificate(name, "", proven=False, explored=plan.attempts,
+                           bound=bound, reason=plan.reason,
+                           diagnostics=plan.diagnostics)
+    cert = certify_path(target, plan.steps, invariant_id=plan.invariant)
+    cert.explored = plan.attempts
+    cert.diagnostics = plan.diagnostics
+    cert.bound = dict(cert.bound, **bound)
+    if cert.proven:
+        cert.reason = (f"planned {len(plan.steps)} step(s) backwards from "
+                       f"{plan.goal}; {len(cert.witness)} certified step(s) "
+                       f"reproduce the violation: {cert.reason}")
+    else:
+        cert.reason = (f"planned {len(plan.steps)} step(s) from {plan.goal} but "
+                       f"the path did not reproduce: {cert.reason}")
+    return cert
 
 
 def _in_domain_candidates(param: str, current: Any, domain: dict[str, list[Any]]) -> list[Any]:

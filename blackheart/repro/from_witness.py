@@ -1,7 +1,10 @@
 """Derive a reproduction's attack calls from an engine witness.
 
 The engine already produces typed ``AttackStep``s and a ``ContractSurface``
-whose ``FunctionSurface.signature`` is ``name(types)``. This adapter turns those
+whose ``FunctionSurface.signature`` is ``name(types)`` in the *source* spelling.
+A call is encoded from the ABI-canonical signature (``canonical_signature``), so
+an enum parameter is ``uint8`` and a struct is its member tuple -- hashing the
+source spelling would select a function that does not exist. This adapter turns those
 into :class:`~blackheart.repro.spec.Call`s, so the witness -- the hard part --
 comes from the engine and the operator supplies only the control and the
 assertions.
@@ -12,6 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
+from ..ingest.solidity import is_abi_type
 from ..models import AttackStep
 from .spec import Assertion, Call, ReproCase, SpecError
 
@@ -57,10 +61,24 @@ def calls_from_steps(surface, steps: Iterable[AttackStep]) -> tuple[Call, ...]:
         caller = _ACTOR.get(step.actor, "")
         if step.actor and not caller:
             raise SpecError(f"actor {step.actor!r} has no rendered address")
+        signature = fn.canonical_signature or fn.signature
+        if not fn.canonical_signature:
+            types = signature.split("(", 1)[1].rstrip(")").split(",") if "(" in signature else []
+            if not all(is_abi_type(t) for t in types if t):
+                raise SpecError(
+                    f"cannot spell the ABI signature of {fn.name!r}: a parameter is a "
+                    "type this scan could not resolve (a struct or enum declared in a "
+                    "file it did not read); hashing the source spelling would select a "
+                    "function that does not exist")
+        if "(" in signature.split("(", 1)[1]:
+            raise SpecError(
+                f"{fn.name!r} takes a struct parameter "
+                f"({fn.canonical_signature}); the reproducer cannot ABI-encode a "
+                "tuple argument, so the witness is not rendered as calldata")
         calls.append(
             Call(
                 role="target",
-                signature=fn.signature,
+                signature=signature,
                 args=tuple(_param_literal(value) for value in step.params.values()),
                 caller=caller,
             )

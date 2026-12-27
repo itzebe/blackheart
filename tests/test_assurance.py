@@ -27,6 +27,7 @@ from blackheart.assurance import (
     run_portfolio,
 )
 from blackheart.discovery.corpus import corpus as historical_corpus
+from blackheart.invariants.engine import InvariantSpec, OpSpec, PureState
 from blackheart.invariants.registry import make_target
 from blackheart.statespace.hard import make_hard
 
@@ -233,6 +234,77 @@ def test_portfolio_subset_of_strategies_is_respected():
     assert [s.strategy for s in res.stages] == ["exhaustive"]
 
 
+def test_portfolio_conditions_every_strategy_to_the_actors_operations():
+    # The bug needs the attacker's `arm` and the victim's `fire` -- two actors,
+    # two transactions. A one-transaction actor may not compose it, and EVERY
+    # strategy must respect that, not only the bounded-exhaustive one.
+    class _CrossActorTarget:
+        name = "cross-actor"
+
+        def reset(self):
+            return {"armed": False, "broken": False}
+
+        def ops(self):
+            return [OpSpec("arm", ["attacker"], {}, weight=1),
+                    OpSpec("fire", ["victim"], {}, weight=1)]
+
+        def invariants(self):
+            return [InvariantSpec("safe", "safe", lambda st: not st["broken"])]
+
+        def step(self, st, op, actor, params):
+            if op == "arm":
+                st["armed"] = True
+            elif op == "fire" and st["armed"]:
+                st["broken"] = True
+
+        def snapshot(self, st):
+            return dict(st)
+
+    full = run_portfolio(_CrossActorTarget(), PortfolioConfig(
+        strategies=("exhaustive",), certify_depth=2))
+    assert "safe" in full.invariants_found
+
+    scoped = run_portfolio(_CrossActorTarget(), PortfolioConfig(
+        certify_depth=3, corpus_sequences=400, random_runs=200,
+        adaptive_sequences=200, guided_depth=3,
+        actor="attacker", actor_filter=("attacker",)))
+    assert scoped.invariants_found == []
+
+
+def test_portfolio_labels_reachability_against_the_conditioned_actor():
+    # A model whose unprivileged role is `liquidator` must be labelled reachable
+    # when the conditioning names that actor, and not when it assumes `attacker`.
+    class _LiquidatorTarget:
+        name = "liquidator"
+
+        def reset(self):
+            return {"liquidated": False}
+
+        def ops(self):
+            return [OpSpec("liquidate", ["liquidator"], {}, weight=1)]
+
+        def invariants(self):
+            return [InvariantSpec("healthy-not-liquidated", "h",
+                                  lambda st: not st["liquidated"])]
+
+        def step(self, st, op, actor, params):
+            st["liquidated"] = True
+
+        def snapshot(self, st):
+            return dict(st)
+
+    named = run_portfolio(_LiquidatorTarget(), PortfolioConfig(
+        strategies=("exhaustive",), certify_depth=1,
+        actor="liquidator", actor_filter=("liquidator",)))
+    assert named.violations
+    assert all(v["reachable_by_attacker"] for v in named.violations)
+
+    literal = run_portfolio(_LiquidatorTarget(), PortfolioConfig(
+        strategies=("exhaustive",), certify_depth=1, actor="attacker"))
+    assert literal.violations
+    assert not any(v["reachable_by_attacker"] for v in literal.violations)
+
+
 # --------------------------------------------------------------------------- #
 # Universal wiring: the doctrine reaches roles, agents and the skill
 # --------------------------------------------------------------------------- #
@@ -327,6 +399,18 @@ class _IsolatedWrapper:
         return self._iso
 
 
+def _is_prefix_minimal(target, violation: dict) -> bool:
+    """No proper prefix of the reported witness still breaks its invariant."""
+    from blackheart.statespace.explore import AttackStep, run_sequence
+
+    steps = [AttackStep(**s) for s in violation["minimal_sequence"]]
+    assert violation["length"] == len(steps), "length does not describe the witness"
+    for length in range(1, len(steps)):
+        if violation["invariant_id"] in run_sequence(target, steps[:length])[1]:
+            return False
+    return True
+
+
 @pytest.mark.parametrize("target_name", [
     "permit-replay", "callback-reentrancy", "vulnerable", "safe", "proxy-initializer",
 ])
@@ -339,10 +423,20 @@ def test_state_dedup_matches_full_enumeration(target_name):
     fast = certify(_IsolatedWrapper(base, True), cfg)
     assert fast.method == "state-dedup"
     assert full.method == "sequences"
-    assert sorted((v["invariant_id"], v["length"], v["reachable_by_attacker"])
+    # The semantic contract of a pure optimisation: the same counterexamples,
+    # at the same count, with the same reachability. The *representative*
+    # sequence may differ -- dedup reaches a state by one route where the full
+    # enumeration finds another -- so the comparison is on what was broken, and
+    # every reported witness is required to be prefix-minimal instead.
+    assert sorted((v["invariant_id"], v["reachable_by_attacker"])
                   for v in fast.violations) == \
-        sorted((v["invariant_id"], v["length"], v["reachable_by_attacker"])
+        sorted((v["invariant_id"], v["reachable_by_attacker"])
                for v in full.violations)
+    for cert in (fast, full):
+        for violation in cert.violations:
+            assert _is_prefix_minimal(_IsolatedWrapper(base, False), violation), (
+                f"{violation['invariant_id']} reports a witness whose own "
+                "prefix already breaks it")
     assert fast.complete_to_depth == full.complete_to_depth
     assert fast.exhaustive == full.exhaustive
     assert fast.sequences_in_space == full.sequences_in_space
@@ -549,3 +643,70 @@ def test_state_dedup_matches_full_enumeration_across_the_corpus(case):
                 fast_min.get(v["invariant_id"], v["length"]), v["length"])
         for inv, length in fast_min.items():
             assert length <= full_min[inv]  # shortest-path optimal, never worse
+
+
+def test_certifier_checkpoint_resumes_without_losing_or_duplicating(tmp_path):
+    """A resumed certifier continues from its checkpoint, not from zero.
+
+    The sequence enumeration is deterministic, so a checkpoint that records the
+    exact position lets a resumed run re-test no sequence (which could double a
+    witness) and skip none (which could lose one).
+    """
+    target = make_target("permit-replay")
+    full = certify(target, CertifyConfig(max_depth=5, max_sequences=200000,
+                                         price_findings=False))
+    assert full.broke, "the fixture must find a counterexample to compare against"
+
+    partial = certify(target, CertifyConfig(max_depth=5, max_sequences=20,
+                                            price_findings=False,
+                                            checkpoint_dir=str(tmp_path)))
+    assert partial.sequences_tested == 20 and partial.truncated_reason
+
+    resumed = certify(target, CertifyConfig(max_depth=5, max_sequences=200000,
+                                            price_findings=False,
+                                            checkpoint_dir=str(tmp_path)))
+    # No duplication: the resumed run continues from the checkpoint.
+    assert resumed.sequences_tested == full.sequences_tested
+    # No loss: the same witnesses, in the same order.
+    def key(cert):
+        return [(v["invariant_id"], v["minimal_sequence"]) for v in cert.violations]
+    assert key(resumed) == key(full)
+
+
+class _StartsBrokenThenHeals(PureState):
+    """The initial state violates conservation; a deposit makes it hold.
+
+    A zero-step violation is not an attacker action. The model's initial state
+    may not be the deployed state (a constructor allocation it does not apply),
+    so the certifier records it separately and never reports it as a
+    counterexample.
+    """
+
+    name = "starts-broken-then-heals"
+
+    def reset(self):
+        return {"total": 100, "balances": {}}
+
+    def ops(self):
+        return [OpSpec("deposit", ["attacker"], {"amount": [1]})]
+
+    def invariants(self):
+        return [InvariantSpec(
+            "conservation", "sum(balances) == total",
+            lambda st: sum(st["balances"].values()) == st["total"])]
+
+    def step(self, state, op_name, actor, params):
+        state["balances"][actor] = state["balances"].get(actor, 0) + params["amount"]
+        state["total"] = sum(state["balances"].values())
+
+    def snapshot(self, state):
+        return {"total": state["total"], "balances": dict(state["balances"])}
+
+
+def test_an_initial_state_violation_is_not_a_counterexample():
+    cert = certify(_StartsBrokenThenHeals(), CertifyConfig(max_depth=2))
+    assert cert.broke is False
+    assert cert.violations == []
+    assert [v["invariant_id"] for v in cert.initial_violations] == ["conservation"]
+    assert cert.initial_violations[0]["length"] == 0
+    assert any("initial state violates" in note for note in cert.notes)

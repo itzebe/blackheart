@@ -60,7 +60,9 @@ def record_reproduction(outcome: Any, poc: dict, *, target: str, findings_root: 
                         evidence_root: str, reviewer: str = "",
                         review_independence: str = "",
                         verification_result: str = "",
-                        authorizations: list[str] | None = None) -> FindingOutcome:
+                        authorizations: list[str] | None = None,
+                        deployment_truth: dict | None = None,
+                        deployment_status: str = "") -> FindingOutcome:
     """Record a PASS reproduction as a finding; refuse anything that did not run."""
     status = str((poc or {}).get("status", ""))
     if status != "PASS":
@@ -108,6 +110,8 @@ def record_reproduction(outcome: Any, poc: dict, *, target: str, findings_root: 
                              or ReviewIndependence.SAME_MODEL.value),
         verification_result=verification_result,
         authorizations=list(authorizations or []),
+        deployment_truth=dict(deployment_truth or {}),
+        deployment_status=deployment_status,
     )
     confirmed = record.confirm()
     if not confirmed:

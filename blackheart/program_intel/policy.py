@@ -25,6 +25,7 @@ The lowest payable class is derived from *this program's* policy
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -63,15 +64,19 @@ _BAND_SYNONYMS = {
 
 
 def coerce_band(text: str) -> Band:
-    """Map a program's severity word to a band, or ``UNKNOWN`` -- never guess."""
+    """Map a program's severity word to a band, or ``UNKNOWN`` -- never guess.
+
+    Matching is on whole words: ``"low" in "below are eligible"`` read a prose
+    sentence as a Low band, which then became a class rule and a severity floor.
+    """
     t = (text or "").strip().lower()
     if not t:
         return Band.UNKNOWN
     if t in _BAND_SYNONYMS:
         return _BAND_SYNONYMS[t]
-    for word, band in _BAND_SYNONYMS.items():
-        if word in t:
-            return band
+    for word in sorted(_BAND_SYNONYMS, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(word)}\b", t):
+            return _BAND_SYNONYMS[word]
     return Band.UNKNOWN
 
 
@@ -158,6 +163,9 @@ class NormalizedPolicy:
     #: Scope that begins later in the season, preserved as published.
     scope_effective_from: str = ""
     staged_components: list[str] = field(default_factory=list)
+    #: The policy's own headings that were actually read and used. A citation
+    #: must name a clause the text carries, never one a caller asserts.
+    sections: list[str] = field(default_factory=list)
     uncertainties: list[str] = field(default_factory=list)
 
     # -- provenance ----------------------------------------------------- #

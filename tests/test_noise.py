@@ -66,3 +66,59 @@ def test_hosts_are_independent():
 def test_profile_resolution_from_string():
     gov = NoiseGovernor("aggressive")
     assert gov.profile is NoiseProfile.AGGRESSIVE
+
+
+def test_the_global_pacer_is_opt_in(monkeypatch):
+    from contextlib import nullcontext
+
+    from blackheart.noise import default_governor, paced
+
+    monkeypatch.delenv("BLACKHEART_NOISE_PROFILE", raising=False)
+    assert default_governor() is None
+    assert isinstance(paced("example.test"), nullcontext)
+    monkeypatch.setenv("BLACKHEART_NOISE_PROFILE", "quiet")
+    governor = default_governor()
+    assert governor is not None and governor.profile.value == "quiet"
+    assert default_governor() is governor
+    assert not isinstance(paced("example.test"), nullcontext)
+
+
+def test_the_rpc_client_uses_the_pacer(monkeypatch):
+    from contextlib import contextmanager
+
+    import blackheart.deployed as deployed
+
+    seen: list = []
+
+    @contextmanager
+    def fake_paced(host):
+        seen.append(host)
+
+        class Slot:
+            def report(self, status):
+                seen.append(status)
+
+        yield Slot()
+
+    class Resp:
+        status = 200
+
+        def __init__(self, body):
+            self._body = body
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(deployed, "paced", fake_paced)
+    monkeypatch.setattr(
+        deployed.urllib.request, "urlopen",
+        lambda req, timeout=0: Resp(b'{"jsonrpc":"2.0","id":1,"result":"0x1"}'))
+    client = deployed.ChainClient("https://rpc.example")
+    assert client.call("eth_chainId", []) == "0x1"
+    assert seen[0] == "rpc.example" and 200 in seen

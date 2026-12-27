@@ -212,3 +212,17 @@ def test_new_attack_class_pairs_are_registered():
     pairs = {v for v, _g, _h in DIFFERENTIAL_PAIRS}
     assert "callback-reentrancy" in pairs
     assert "access-control" in pairs
+
+
+def test_finding_triage_skill_uses_the_verdict_set(repo_root: Path):
+    """The triage skill must not drift from the doctrine's verdict vocabulary."""
+    from blackheart.doctrine import FINDING_VERDICTS
+
+    skill = repo_root / "skills" / "finding-triage" / "SKILL.md"
+    text = skill.read_text(encoding="utf-8")
+    assert text.startswith("---"), "triage skill missing frontmatter"
+    missing = [v for v in FINDING_VERDICTS if v not in text]
+    assert not missing, f"triage skill omits verdicts: {missing}"
+    # The one forbidden move and the fail-closed default are both stated.
+    assert "never" in text.lower()
+    assert "a lead is never a finding" in text.lower()

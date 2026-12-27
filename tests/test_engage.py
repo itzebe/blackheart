@@ -20,19 +20,33 @@ from blackheart.engage.pdf import Block, PDF
 from blackheart.findings import FindingRecord
 
 
+def _live_truth() -> dict:
+    return {
+        "status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40, "chain_id": 1,
+        "source_status": "verified", "source_bound": True,
+        "runtime_binding": {"status": "EXACT", "bound": True},
+    }
+
+
 def _record() -> FindingRecord:
+    """A confirmed, evidence-gated record: the only verdict a report may render."""
     return FindingRecord(
         finding_id="F-1",
         title="Missing access control",
         target="demo",
         severity="high",
-        status="UNCONFIRMED",
+        status="CONFIRMED",
+        evidence_ids=["ev-1"],
+        verification_result="reproduced by an independent engine",
+        reviewer="reviewer-model",
+        review_independence="INDEPENDENT_MODEL",
         hypothesis="any unprivileged caller can invoke the function",
         consequences="loss of funds",
         root_cause_location="contracts/x.sol:42",
         vulnerable_implementation="the function has no onlyOwner",
         recommended_fix="add onlyOwner",
         reporting_channel="security@example.test",
+        deployment_truth=_live_truth(),
     )
 
 
@@ -74,6 +88,37 @@ def test_render_report_writes_markdown_email_pdf(tmp_path):
     assert "Subject: [Security Report] Missing access control" in email
     assert "add onlyOwner" in md
     assert pdf.startswith(b"%PDF-1.4") and pdf.rstrip().endswith(b"%%EOF")
+
+
+def test_render_report_refuses_a_source_only_finding(tmp_path):
+    record = _record()
+    record.deployment_truth = {}
+    record.deployment_status = "SOURCE_ONLY"
+    with pytest.raises(PermissionError, match="source-only"):
+        render_report(record, tmp_path, force=True)
+
+
+@pytest.mark.parametrize("verdict", ["STRONGLY_SUPPORTED", "UNCONFIRMED",
+                                     "FALSE_POSITIVE", "INFORMATIONAL"])
+def test_render_report_refuses_any_verdict_that_is_not_confirmed(tmp_path, verdict):
+    """The triage gate is the output filter: only CONFIRMED is a finding.
+
+    The record here carries live deployment truth, so the liveness check cannot
+    be what refuses it -- the verdict is.
+    """
+    record = _record()
+    record.status = verdict
+    with pytest.raises(PermissionError, match="not CONFIRMED"):
+        render_report(record, tmp_path, force=True)
+
+
+def test_render_report_refuses_a_confirmed_status_without_the_evidence_gate(tmp_path):
+    """A hand-edited status flag is not a confirmation."""
+    record = _record()
+    record.evidence_ids = []
+    record.verification_result = ""
+    with pytest.raises(PermissionError, match="evidence gate"):
+        render_report(record, tmp_path, force=True)
 
 
 def test_render_markdown_and_email_are_strings():

@@ -52,6 +52,13 @@ pub mod pallet {
             Ok(())
         }
 
+        #[pallet::call_index(9)]
+        #[pallet::weight(10_000)]
+        pub fn adds_member(origin: OriginFor<T>, who: u32) -> DispatchResult {
+            Self::add_member(who);
+            Ok(())
+        }
+
         #[pallet::call_index(2)]
         #[pallet::weight(10_000)]
         pub fn saturates(origin: OriginFor<T>, amount: u64) -> DispatchResult {
@@ -118,6 +125,26 @@ pub mod pallet {
         pub fn ignores_result(origin: OriginFor<T>, amount: u64) -> DispatchResult {
             ensure_signed(origin)?;
             let _ = T::Currency::transfer(&Self::a(), &Self::b(), amount.into(), ExistenceRequirement::AllowDeath);
+            Ok(())
+        }
+
+        #[pallet::call_index(10)]
+        #[pallet::weight(10_000)]
+        pub fn loops(origin: OriginFor<T>, n: u32) -> DispatchResult {
+            ensure_signed(origin)?;
+            let mut i = 0u32;
+            while i < n {
+                i += 1;
+            }
+            Ok(())
+        }
+
+        #[pallet::call_index(11)]
+        #[pallet::weight(10_000)]
+        pub fn writes_early(origin: OriginFor<T>, key: u32) -> DispatchResult {
+            ensure_signed(origin)?;
+            Items::<T>::insert(key, 1u64);
+            ensure!(key > 0u32, Error::<T>::BadInput);
             Ok(())
         }
     }
@@ -204,6 +231,9 @@ def test_dispatchables_are_recovered_from_the_weighted_attribute(tmp_path):
         ("event-before-state-change", "event_first"),
         ("time-window-comparison", "timed"),
         ("unchecked-transfer-result", "ignores_result"),
+        ("unbounded-loop-in-dispatchable", "loops"),
+        ("write-before-guard", "writes_early"),
+        ("anchor-multisig-unchecked", "adds_member"),
     ],
 )
 def test_each_rule_fires_on_its_shape(tmp_path, rule, function):
@@ -323,3 +353,153 @@ pub mod pallet {
 """
     flags = evaluate_rust(_scan(tmp_path, source))
     assert not [f for f in flags if f.rule == "missing-weight-annotation"], flags
+
+
+PALLET = """
+#[frame_support::pallet]
+pub mod pallet {
+    #[pallet::call]
+    impl<T: Config> Pallet<T> {
+        #[pallet::call_index(0)]
+        #[pallet::weight(10_000)]
+        pub fn panics(origin: OriginFor<T>, key: u32) -> DispatchResult {
+            ensure_signed(origin)?;
+            let value = Self::lookup(key).unwrap();
+            let _ = value;
+            Ok(())
+        }
+    }
+}
+"""
+
+
+def _workspace(tmp_path: Path, members: str) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "Cargo.toml").write_text(f"[workspace]\nmembers = {members}\n", encoding="utf-8")
+    return root
+
+
+def test_a_vendored_crate_is_not_the_workspace_surface(tmp_path):
+    root = _workspace(tmp_path, '["programs/*"]')
+    owned = root / "programs" / "pallet"
+    owned.mkdir(parents=True)
+    (owned / "Cargo.toml").write_text('[package]\nname = "pallet"\n', encoding="utf-8")
+    (owned / "lib.rs").write_text(PALLET, encoding="utf-8")
+    vendored = root / "ts" / "packages" / "spl" / "program"
+    vendored.mkdir(parents=True)
+    (vendored / "Cargo.toml").write_text('[package]\nname = "spl"\n', encoding="utf-8")
+    (vendored / "lib.rs").write_text(PALLET, encoding="utf-8")
+
+    report = ingest_rust(root)
+
+    assert [m.path for m in report.modules] == ["programs/pallet/lib.rs"]
+    assert report.skipped == ("ts/packages/spl/program/lib.rs",)
+    assert {f.rule for f in evaluate_rust(report)} == {"panic-in-dispatchable"}
+
+
+def test_naming_a_vendored_crate_directly_still_reads_it(tmp_path):
+    root = _workspace(tmp_path, '["programs/*"]')
+    vendored = root / "ts" / "packages" / "spl" / "program"
+    vendored.mkdir(parents=True)
+    (vendored / "Cargo.toml").write_text('[package]\nname = "spl"\n', encoding="utf-8")
+    (vendored / "lib.rs").write_text(PALLET, encoding="utf-8")
+
+    report = ingest_rust(vendored)
+
+    assert [m.path for m in report.modules] == ["lib.rs"]
+    assert report.skipped == ()
+
+
+def test_a_root_package_is_production_and_its_src_is_kept(tmp_path):
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "Cargo.toml").write_text(
+        '[package]\nname = "p"\n\n[workspace]\nmembers = []\n', encoding="utf-8"
+    )
+    (root / "src" / "lib.rs").write_text(PALLET, encoding="utf-8")
+
+    report = ingest_rust(root)
+
+    assert [m.path for m in report.modules] == ["src/lib.rs"]
+    assert report.skipped == ()
+
+
+def test_the_report_names_what_it_did_not_read_and_the_library_surface(tmp_path):
+    from blackheart.ingest.report import render_rust_markdown, rust_as_dict
+
+    root = _workspace(tmp_path, '["programs/*"]')
+    owned = root / "programs" / "lib"
+    owned.mkdir(parents=True)
+    (owned / "Cargo.toml").write_text('[package]\nname = "lib"\n', encoding="utf-8")
+    (owned / "lib.rs").write_text("pub fn helper() -> u32 { 1 }\n", encoding="utf-8")
+    vendored = root / "ts" / "spl"
+    vendored.mkdir(parents=True)
+    (vendored / "Cargo.toml").write_text('[package]\nname = "spl"\n', encoding="utf-8")
+    (vendored / "lib.rs").write_text(PALLET, encoding="utf-8")
+
+    report = ingest_rust(root)
+    flags = evaluate_rust(report)
+
+    payload = rust_as_dict(report, flags)
+    assert payload["skipped"] == ["ts/spl/lib.rs"]
+    text = render_rust_markdown(report, flags)
+    assert "`ts/spl/lib.rs`" in text
+    assert "library surface, not a clean target" in text
+
+
+def _anchor_crate(root: Path, lib: str) -> Path:
+    crate = root / "programs" / "amm" / "src"
+    crate.mkdir(parents=True)
+    (crate / "lib.rs").write_text(lib)
+    (root / "Cargo.toml").write_text('[workspace]\nmembers = ["programs/amm"]\n')
+    (root / "programs" / "amm" / "Cargo.toml").write_text(
+        '[package]\nname = "amm"\nversion = "0.1.0"\n')
+    return root
+
+
+_ANCHOR_BODY = '''
+#[program]
+pub mod amm {
+    use super::*;
+    pub fn open(ctx: Context<Open>) -> Result<()> { Ok(()) }
+}
+
+#[derive(Accounts)]
+pub struct Open<'info> {
+    /// CHECK:
+    pub vault: UncheckedAccount<'info>,
+}
+'''
+
+
+def test_the_production_program_id_wins_over_a_devnet_gated_one(tmp_path):
+    """Raydium's CLMM declares devnet first and mainnet under ``not(devnet)``.
+
+    Reading the first ``declare_id!`` named the devnet program, so the surface
+    reported an id the funds are not on. The production branch must win.
+    """
+    root = _anchor_crate(tmp_path, '''
+#[cfg(feature = "devnet")]
+declare_id!("DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH");
+#[cfg(not(feature = "devnet"))]
+declare_id!("CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK");
+''' + _ANCHOR_BODY)
+    ids = [m.program_id for m in ingest_rust(root).modules if m.program_id]
+    assert ids == ["CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK"], ids
+
+
+def test_a_single_ungated_program_id_is_read_as_before(tmp_path):
+    root = _anchor_crate(tmp_path, 'declare_id!("CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK");\n'
+                         + _ANCHOR_BODY)
+    ids = [m.program_id for m in ingest_rust(root).modules if m.program_id]
+    assert ids == ["CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK"], ids
+
+
+def test_a_devnet_only_crate_still_names_its_id(tmp_path):
+    """With no production branch the gated id is the only one there is; name it."""
+    root = _anchor_crate(tmp_path, '#[cfg(feature = "devnet")]\n'
+                         'declare_id!("DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH");\n'
+                         + _ANCHOR_BODY)
+    ids = [m.program_id for m in ingest_rust(root).modules if m.program_id]
+    assert ids == ["DRayAUgENGQBKVaX8owNhgzkEDyoHTGVEGHVJT1E9pfH"], ids

@@ -19,7 +19,6 @@ from blackheart.scan import (
     ALLOWED,
     DISPOSITIONS,
     RULES,
-    SCANNED,
     SUPPORTED_LANGUAGES,
     UNSUPPORTED,
     all_rules,
@@ -32,13 +31,53 @@ from blackheart.scan import (
 
 # (language, filename, vulnerable, guarded, vulnerable_rule, guarded_rule)
 TWINS = [
+    ("Solidity", "collateral.sol",
+     "contract C { mapping(address=>uint) collateral; function deposit(uint a) external { collateral[msg.sender] += a; } }\n",
+     "contract C { mapping(address=>uint) collateral; function deposit(uint a) external { token.transferFrom(msg.sender, address(this), a); collateral[msg.sender] += a; } }\n",
+     "sol-fabricated-collateral", "sol-fabricated-collateral"),
+    ("Solidity", "reward.sol",
+     "contract C { mapping(address=>uint) volume; function trade(uint a) external { volume[msg.sender] += a; } }\n",
+     "contract C { mapping(address=>uint) volume; function trade(uint a) external { uint fee = a * feeRate; volume[msg.sender] += a; } }\n",
+     "sol-wash-trade-reward", "sol-wash-trade-reward"),
     ("Solidity", "a.sol",
      "contract C { function f() public { require(tx.origin == owner); } }\n",
      "contract C { function f() public { require(msg.sender == owner); } }\n",
      "sol-tx-origin", "sol-tx-origin"),
+    ("Solidity", "mint.sol",
+     "contract C { uint256 s; function mint(address to, uint256 a) external { s += a; } }\n",
+     "contract C { uint256 s; function mint(address to, uint256 a) external onlyOwner { s += a; } }\n",
+     "sol-unguarded-mint", "sol-unguarded-mint"),
+    ("Solidity", "own.sol",
+     "contract C { address o; function setOwner(address n) external { o = n; } }\n",
+     "contract C { address o; function setOwner(address n) external onlyOwner { o = n; } }\n",
+     "sol-unguarded-owner-setter", "sol-unguarded-owner-setter"),
+    ("Solidity", "send.sol",
+     "contract C { function f(address payable x) external { x.send(1); } }\n",
+     "contract C { function f(address payable x) external { require(x.send(1)); } }\n",
+     "sol-unchecked-send", "sol-unchecked-send"),
+    ("Solidity", "init.sol",
+     "contract C { address o; function initialize() external { o = msg.sender; } }\n",
+     "contract C { address o; function initialize() external initializer { o = msg.sender; } }\n",
+     "sol-proxy-init", "sol-proxy-init"),
+    ("Solidity", "oracle.sol",
+     "contract C { function p() external { (,int a,,,) = feed.latestRoundData(); } }\n",
+     "contract C { function p() external { (,int a,,,uint updatedAt) = feed.latestRoundData(); require(updatedAt > 0); } }\n",
+     "sol-oracle-staleness", "sol-oracle-staleness"),
+    ("Solidity", "flash.sol",
+     "contract C { function onFlashLoan(address i, uint256 a) external returns (bool) { return true; } }\n",
+     "contract C { function onFlashLoan(address i, uint256 a) external returns (bool) { require(msg.sender == pool); return true; } }\n",
+     "sol-flashloan-callback", "sol-flashloan-callback"),
+    ("Solidity", "val.sol",
+     "contract C { function f(address payable x) external { x.call{value: 1}(\"\"); } }\n",
+     "contract C { function f(address payable x) external nonReentrant { x.call{value: 1}(\"\"); } }\n",
+     "sol-call-value-no-guard", "sol-call-value-no-guard"),
+    ("Solidity", "reenter.sol",
+     "contract C {\n    mapping(address=>uint) b;\n    function f() external\n    { msg.sender.call(\"\"); b[msg.sender] = 0; }\n}\n",
+     "contract C {\n    mapping(address=>uint) b;\n    function f() external nonReentrant\n    { msg.sender.call(\"\"); b[msg.sender] = 0; }\n}\n",
+     "sol-call-out-no-guard", "sol-call-out-no-guard"),
     ("Vyper", "a.vy",
-     "@external\ndef f():\n    self.x = 1\n",
-     "@external\n@nonreentrant\ndef f():\n    self.x = 1\n",
+     "@external\ndef f():\n    self.x = 1\n    tkn.transfer(msg.sender, 1)\n",
+     "@external\n@nonreentrant\ndef f():\n    self.x = 1\n    tkn.transfer(msg.sender, 1)\n",
      "vy-missing-nonreentrant", "vy-missing-nonreentrant"),
     ("Move", "a.move",
      "public(friend) fun f() {}\n",
@@ -101,6 +140,12 @@ TWINS = [
      "zig-child-process", "zig-child-process"),
     ("Objective-C", "a.m", "system(cmd);\n", 'NSLog(@"x");\n',
      "objc-system", "objc-system"),
+    ("Solidity", "agg.sol", "totalDebt = totalDebt > amount ? totalDebt - amount : 0;\n",
+     "if (totalDebt < amount) revert AccountingMismatch();\ntotalDebt -= amount;\n",
+     "sol-silent-aggregate-update", "sol-silent-aggregate-update"),
+    ("Solidity", "rate.sol", "interestRate = RATE_BASE * totalBorrows / totalDeposits;\n",
+     "interestRate = Math.min(RATE_BASE * totalBorrows / totalDeposits, MAX_RATE);\n",
+     "sol-uncapped-utilisation-rate", "sol-uncapped-utilisation-rate"),
 ]
 
 
@@ -118,6 +163,46 @@ def test_vulnerable_fires_and_guarded_twin_is_clean(
     assert not any(f.rule == guarded_rule for f in clean), (
         f"{guarded_rule} fired on the guarded twin: {[f.evidence for f in clean]}"
     )
+
+
+def test_an_unguarded_setter_beside_a_guarded_one_still_fires():
+    # Regression: the guard window reached back two lines and picked up a
+    # neighbouring function's `onlyOwner`, silently suppressing a real unguarded
+    # setter -- a false negative on a High rule, the dangerous direction.
+    src = (
+        "contract C {\n"
+        "    address o;\n"
+        "    function setAdmin(address n)\n"
+        "        external\n"
+        "        onlyOwner\n"
+        "    { o = n; }\n"
+        "    function transferOwnership(address n) external { o = n; }\n"
+        "}\n"
+    )
+    fired = scan_text(src, "adj.sol", "Solidity")
+    owner_lines = sorted(f.line for f in fired if f.rule == "sol-unguarded-owner-setter")
+    assert owner_lines == [7], (
+        "an unguarded transferOwnership two lines below a guarded setAdmin must "
+        f"still fire; got lines {owner_lines}"
+    )
+
+
+def test_a_call_out_function_beside_a_guarded_one_still_fires():
+    # Regression: the same ±2-line window reached back into the previous
+    # function's `nonReentrant`, suppressing an unguarded call-then-write (a
+    # false negative on a Medium reentrancy rule).
+    src = (
+        "contract C {\n"
+        "    mapping(address=>uint) b;\n"
+        "    function g() external nonReentrant\n"
+        "    { msg.sender.call(\"\"); b[msg.sender] = 0; }\n"
+        "    function f() external\n"
+        "    { msg.sender.call(\"\"); b[msg.sender] = 0; }\n"
+        "}\n"
+    )
+    fired = scan_text(src, "adj.sol", "Solidity")
+    lines = sorted(f.line for f in fired if f.rule == "sol-call-out-no-guard")
+    assert lines == [5], lines
 
 
 def test_every_rule_maps_to_a_known_category():
@@ -287,3 +372,127 @@ def test_cli_sarif_stdout(tmp_path: Path):
     data = json.loads(result.stdout)
     assert data["version"] == "2.1.0"
     assert data["runs"][0]["results"][0]["properties"]["lead"] is True
+
+
+def test_json_and_sarif_together_answer_in_json(tmp_path: Path):
+    """`--json --sarif FILE` printed the note and dropped the JSON entirely.
+
+    The SARIF branch returned before the `--json` branch ran, so a caller that
+    asked for both got a human sentence on stdout and no report at all. The note
+    belongs on stderr, and the JSON report must still be printed.
+    """
+    (tmp_path / "a.py").write_text(
+        "def handle(request):\n    os.system(request.args['cmd'])\n"
+    )
+    out = tmp_path / "out.sarif"
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "scan", str(tmp_path),
+         "--json", "--sarif", str(out)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["verdict"] == "SCANNED"
+    assert payload["flags"], payload
+    assert "wrote" in result.stderr and str(out) in result.stderr
+    assert json.loads(out.read_text())["version"] == "2.1.0"
+
+
+def test_sarif_stdout_and_json_are_refused_together(tmp_path: Path):
+    """Two answers cannot share stdout: name the conflict instead of picking one."""
+    (tmp_path / "a.py").write_text(
+        "def handle(request):\n    os.system(request.args['cmd'])\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "scan", str(tmp_path),
+         "--json", "--sarif", "-"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2
+    assert "--sarif -" in result.stderr and "--json" in result.stderr
+    assert result.stdout == ""
+
+
+def test_the_nonreentrant_rule_needs_an_outbound_call():
+    # A decorator alone says nothing: a getter or a plain setter cannot be
+    # re-entered into a state change. The rule fired on every ``@external``
+    # (842 leads on crvUSD, 270 in interfaces/) before the body was read.
+    text = (
+        "@external\ndef getter() -> uint256:\n    return self.x\n\n"
+        "@external\ndef mover():\n    self.x = 1\n\n"
+        "@external\ndef caller():\n    self.x = 1\n    tkn.transfer(msg.sender, 1)\n"
+    )
+    fired = [f for f in scan_text(text, "a.vy", "Vyper")
+             if f.rule == "vy-missing-nonreentrant"]
+    assert [f.function for f in fired] == ["caller"]
+
+
+def test_a_call_out_then_a_write_without_a_reentrancy_guard_is_a_lead():
+    vuln = ('contract C {\n    mapping(address => uint256) balance;\n'
+            '    function f(address t) external {\n'
+            '        t.call("");\n        balance[msg.sender] = 0;\n    }\n}\n')
+    guarded = ('contract C {\n    mapping(address => uint256) balance;\n'
+               '    function f(address t) external nonReentrant {\n'
+               '        t.call("");\n        balance[msg.sender] = 0;\n    }\n}\n')
+    assert any(f.rule == "sol-call-out-no-guard" for f in scan_text(vuln, "C.sol", "Solidity"))
+    assert not any(f.rule == "sol-call-out-no-guard"
+                   for f in scan_text(guarded, "C.sol", "Solidity"))
+
+
+def test_an_access_modifier_is_not_a_reentrancy_lead():
+    # The rule asks what an *unprivileged* attacker can do. A function only the
+    # owner (or a role, or the bridge) can call is not reachable by that actor,
+    # so it is not a lead. ``onlyWhenPaused`` is the named false negative.
+    guarded = ('contract C {\n    address public owner;\n    mapping(address => uint256) balance;\n'
+               '    function f(address t) external onlyOwner {\n'
+               '        t.call("");\n        balance[msg.sender] = 0;\n    }\n}\n')
+    assert not any(f.rule == "sol-call-out-no-guard"
+                   for f in scan_text(guarded, "C.sol", "Solidity"))
+
+
+def test_checks_effects_interactions_is_not_a_reentrancy_lead():
+    # The write happens before the call, so a re-entrant callee sees finished
+    # state: the safe pattern, and not a lead. A write *after* the call is.
+    cei = ('contract C {\n    mapping(address => uint256) balance;\n'
+           '    function f(address t) external {\n'
+           '        balance[msg.sender] = 0;\n        t.call("");\n    }\n}\n')
+    after = ('contract C {\n    mapping(address => uint256) balance;\n'
+             '    function f(address t) external {\n'
+             '        t.call("");\n        balance[msg.sender] -= 1;\n    }\n}\n')
+    assert not any(f.rule == "sol-call-out-no-guard" for f in scan_text(cei, "C.sol", "Solidity"))
+    assert any(f.rule == "sol-call-out-no-guard" for f in scan_text(after, "C.sol", "Solidity"))
+
+
+def test_a_missing_scan_path_is_refused_not_reported_clean(tmp_path):
+    from blackheart.cli import main
+
+    assert main(["scan", str(tmp_path / "gone")]) == 2
+
+
+def test_an_empty_tree_is_not_a_clean_scan(tmp_path):
+    from blackheart.cli import main
+
+    assert main(["scan", str(tmp_path)]) == 2
+
+
+def test_a_view_and_a_plain_getter_are_not_reentrancy_leads():
+    view = ('contract C {\n    function f(address t) external view returns (bool) {\n'
+            '        (bool ok,) = t.staticcall("");\n        return ok;\n    }\n}\n')
+    getter = "contract C {\n    uint256 public x;\n    function f() external returns (uint256) {\n        return x;\n    }\n}\n"
+    assert not any(f.rule == "sol-call-out-no-guard" for f in scan_text(view, "C.sol", "Solidity"))
+    assert not any(f.rule == "sol-call-out-no-guard" for f in scan_text(getter, "C.sol", "Solidity"))
+
+
+def test_the_body_check_reads_every_language():
+    # The mechanism is not Vyper-only: a brace language and an indented one get
+    # the same function-body filter, and a language with no reader is never
+    # filtered (a rule is not suppressed for a body nobody claimed to read).
+    from blackheart.scan.engine import _body_span
+
+    sol = 'contract C {\n    function f() external {\n        token.transfer(a, b);\n    }\n}\n'
+    assert "token.transfer" in _body_span(sol, sol.index("external"), "Solidity")
+    rs = "impl V {\n    fn f(&self) {\n        transfer(a);\n    }\n}\n"
+    assert "transfer" in _body_span(rs, rs.index("fn f"), "Rust/Substrate")
+    py = "class C:\n    def f(self):\n        transfer(a)\n"
+    assert "transfer" in _body_span(py, py.index("def f"), "Python")
+    assert _body_span(py, py.index("def f"), "Elixir") is None

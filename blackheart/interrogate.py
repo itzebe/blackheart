@@ -54,9 +54,32 @@ _AUTH_PATTERNS = (
 )
 
 
+#: Modifiers that gate *when* or *how often* a function runs, never *who* may
+#: call it. Counting any modifier as authorization marked a `whenNotPaused`
+#: function SURVIVED -- the same false negative a bare `msg.sender` used to cause.
+_NON_AUTH_MODIFIERS = frozenset({
+    "nonreentrant", "whennotpaused", "whenpaused", "initializer", "reinitializer",
+    "onlyinitializing", "whennotshutdown", "lock", "locked", "whennotlocked",
+    "notexpired", "cooldown", "once", "onlyonce",
+})
+
+#: A modifier whose name states an authorization rule. The rule is the *prefix*,
+#: not a noun allow-list: `onlySlasher`, `onlyKeeper`, `onlyCurator` are all
+#: authorization, and a noun list always misses the next one.
+_AUTH_MODIFIER = re.compile(
+    r"^(?:only|requires?|restricted|auth|guarded|guard|signature|validate)",
+    re.IGNORECASE,
+)
+
+
+def _auth_modifier(name: str) -> bool:
+    text = re.sub(r"[^a-z0-9]", "", (name or "").split("(")[0].lower())
+    return bool(text) and text not in _NON_AUTH_MODIFIERS and bool(_AUTH_MODIFIER.match(text))
+
+
 def _solidity_guard(func) -> bool:
     """Does this function actually check *who* is calling?"""
-    if func.modifiers:
+    if any(_auth_modifier(m) for m in func.modifiers or ()):
         return True
     body = func.body
     return any(re.search(pattern, body, re.IGNORECASE) for pattern in _AUTH_PATTERNS)
@@ -143,15 +166,111 @@ def _first_line(text: str, pattern: str, width: int = 120) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 # Solidity claims
 # --------------------------------------------------------------------------- #
+def _loop_condition(loop_text: str) -> str:
+    """The condition of a ``for``/``while`` header (``i < xs.length``)."""
+    match = re.search(r"(for|while)\s*\(", loop_text)
+    if not match:
+        return ""
+    keyword = match.group(1)
+    depth, index, start = 1, match.end(), match.end()
+    while index < len(loop_text) and depth:
+        char = loop_text[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        index += 1
+    inner = loop_text[start:index - 1]
+    if keyword == "for":
+        parts = inner.split(";")
+        return parts[1].strip() if len(parts) == 3 else inner.strip()
+    return inner.strip()
+
+
+_LOOP_ARRAY = re.compile(r"([A-Za-z_][\w.]*)\s*\.\s*length\b")
+_LOOP_IDENTIFIER = re.compile(r"([A-Za-z_][\w.]*)\s*(?:<|<=|>|>=|!=|==)")
+
+
+def _state_names(contract) -> set[str]:
+    return {str(getattr(var, "name", var)) for var in getattr(contract, "state_vars", ())}
+
+
+def _growers(contract, name: str) -> list:
+    """Functions that can add to or resize the state value ``name``."""
+    pattern = re.compile(rf"\b{re.escape(name)}\s*(\.\s*push\s*\(|\.\s*length\s*=|=)")
+    return [fn for fn in contract.functions
+            if fn.body and pattern.search(fn.body)]
+
+
+def _loop_growth_verdict(contract, func, loop_text: str):
+    """Answer "can I grow this loop's bound?" from what the surface shows.
+
+    The claim used to be ``UNTESTABLE`` for every loop, so one loop anywhere in
+    a tree made the whole belief ledger ``UNTESTED`` and no real protocol could
+    ever reach a clean verdict. The question is decidable in most cases: a
+    caller-supplied array is the caller's own gas, a literal bound is fixed, and
+    a storage array is only a third-party DoS when an unguarded function can
+    grow it. Only that last case, when the cost was not measured, stays
+    undecided -- and it keeps its named blind spot.
+    """
+    condition = _loop_condition(loop_text)
+    state = _state_names(contract)
+    if re.search(r"(?:<|<=|>|>=)\s*\d+\b", condition):
+        return (SURVIVED,
+                "static: literal loop bound",
+                "a fixed iteration count can still be expensive if each "
+                "iteration makes an external call")
+    array = _LOOP_ARRAY.search(condition)
+    name = ""
+    if array:
+        name = str(array.group(1)).split(".")[-1]
+    else:
+        identifier = _LOOP_IDENTIFIER.search(condition)
+        if identifier:
+            name = str(identifier.group(1)).split(".")[-1]
+    if name and name in state:
+        growers = [fn for fn in _growers(contract, name) if fn.name != func.name]
+        open_growers = [fn for fn in growers
+                        if fn.externally_callable and not _solidity_guard(fn)]
+        if open_growers:
+            return (UNTESTABLE,
+                    "static: loop over a storage value an unguarded function can grow",
+                    f"{open_growers[0].name} can grow `{name}` without a guard, and the "
+                    "resulting loop cost was not measured")
+        return (SURVIVED,
+                "static: loop over a storage value whose growth is gated",
+                "an owner-gated value is a trust assumption: a compromised or "
+                "self-granted role can still grow it")
+    if name:
+        return (SURVIVED,
+                "static: loop over a caller-supplied bound",
+                "the caller pays the gas for its own input; a keeper or relayer "
+                "forwarding attacker-supplied data bears that cost")
+    return (UNTESTABLE, "static: loop shape inspection",
+            "the loop bound could not be classified from the surface")
+
+
 def _solidity_claims(report) -> list[Verdict]:
+    from .ingest.deps import is_vendored_path
+
     verdicts: list[Verdict] = []
     for contract in report.contracts:
+        # A vendored dependency is a declaration source, not the target: its
+        # test helpers are never deployed, and a claim about one used to keep
+        # the whole ledger UNTESTED for every tree that vendors its deps.
+        if is_vendored_path(contract.path):
+            continue
         for func in contract.functions:
             if not (func.externally_callable and func.state_changing):
                 continue
             if not func.body.strip():
                 # an interface or abstract declaration reaches no sink; a claim
                 # about it is noise, not a lead
+                continue
+            if func.name in ("receive", "fallback"):
+                # receive/fallback are deliberately callable by anyone, so an
+                # authorization claim on them is noise. Their value path is
+                # covered by the function/flow plans.
                 continue
             location = f"{contract.path}:{func.line}"
             guarded = _solidity_guard(func)
@@ -165,7 +284,21 @@ def _solidity_claims(report) -> list[Verdict]:
                     "and changing state?"
                 ),
             )
-            if not guarded:
+            inherited = re.search(rf"\bsuper\.{re.escape(func.name)}\s*\(", func.body)
+            if inherited and not guarded:
+                verdicts.append(
+                    Verdict(
+                        claim=claim,
+                        status=SURVIVED,
+                        method="static: the override delegates to the base implementation",
+                        evidence=f"super.{func.name}(...)",
+                        blind_spot=(
+                            "the guard is in the base function, whose body this check "
+                            "did not read; confirm it there"
+                        ),
+                    )
+                )
+            elif not guarded:
                 verdicts.append(
                     Verdict(
                         claim=claim,
@@ -187,8 +320,10 @@ def _solidity_claims(report) -> list[Verdict]:
                     Verdict(
                         claim=claim,
                         status=SURVIVED,
-                        method="static: guard token present in modifiers or body",
-                        evidence=", ".join(func.modifiers) or "guard token in body",
+                        method="static: authorization-shaped guard in modifiers or body",
+                        evidence=(", ".join(m for m in (func.modifiers or ())
+                                            if _auth_modifier(m))
+                                  or "authorization check in body"),
                         blind_spot=(
                             "a guard that checks the wrong dimension (a role that can be "
                             "self-granted, a signature without a nonce) passes this check"
@@ -196,12 +331,20 @@ def _solidity_claims(report) -> list[Verdict]:
                     )
                 )
 
-            # Loop termination.
+            # Loop termination. A loop over a parameter array is paid for by the
+            # caller's own transaction, not a persistent DoS; only a loop whose
+            # bound is a storage array the attacker can grow, or an unbounded
+            # loop, is a claim -- otherwise every ordinary loop would make the
+            # belief ledger UNTESTED and block an otherwise modelled target.
             loop = _first_line(func.body, r"\b(while|for)\s*\(")
             if loop:
                 unbounded = re.search(r"while\s*\(\s*true\s*\)", func.body) or re.search(
                     r"for\s*\([^;]*;[^;]*;\s*[^)]*\.push\(", func.body
                 )
+                status, method, blind_spot = (
+                    (FALSIFIED, "static: loop shape inspection",
+                     "a loop whose bound grows inside its own body is unbounded")
+                    if unbounded else _loop_growth_verdict(contract, func, loop))
                 verdicts.append(
                     Verdict(
                         claim=Claim(
@@ -214,14 +357,11 @@ def _solidity_claims(report) -> list[Verdict]:
                                 "exceeds the block gas limit?"
                             ),
                         ),
-                        status=FALSIFIED if unbounded else UNTESTABLE,
-                        method="static: loop shape inspection",
+                        status=status,
+                        method=method,
                         evidence=loop,
                         counterexample="a loop whose bound grows inside its own body" if unbounded else "",
-                        blind_spot=(
-                            "a loop bounded by a storage array is only safe if the array "
-                            "cannot be grown by an attacker; that is a different check"
-                        ),
+                        blind_spot=blind_spot,
                     )
                 )
 
@@ -838,6 +978,37 @@ def _go_http_auth_claim(func, subject: str, location: str) -> Verdict:
     )
 
 
+def _scan_claims(report) -> list[Verdict]:
+    """Turn each scan lead into a falsified claim, with its honest blind spot.
+
+    A scan-only language has no executable model, but its rule pack already
+    names a concrete unsafe shape. Calling that a falsified claim is honest: the
+    code does not match the rule, and the blind spot says a rule match still has
+    to be confirmed on the call path.
+    """
+    verdicts: list[Verdict] = []
+    for flag in report.flags:
+        location = f"{flag.path}:{flag.line}"
+        subject = flag.function or flag.contract or flag.path
+        claim = Claim(
+            key=f"scan:{flag.rule}:{location}",
+            subject=subject,
+            statement=f"the code at {location} does not match {flag.rule}",
+            location=location,
+            question=flag.question or f"Does {flag.rule} hold at {location}?",
+        )
+        verdicts.append(Verdict(
+            claim=claim, status=FALSIFIED,
+            method=(f"static: scan rule {flag.rule} "
+                    f"({flag.category}, {flag.severity_hint})"),
+            evidence=flag.evidence,
+            counterexample=flag.evidence,
+            blind_spot=("a rule match is a lead, not a proof: confirm the call path, "
+                        "the input source and any guard outside the matched window"),
+        ))
+    return verdicts
+
+
 def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, tuple[str, ...]]:
     """Derive the claims a tree makes and attempt to falsify each one.
 
@@ -889,9 +1060,31 @@ def interrogate(path: str, language: str = "auto") -> tuple[list[Verdict], str, 
         report = SurfaceReport(root=str(p), files=tuple(files),
                                contracts=tuple(contracts), errors=tuple(errors))
         return _solidity_claims(report), "vyper", report.errors
+    from .scan.engine import scan_tree
+    from .scan.packs import SUPPORTED_LANGUAGES
+
+    normalized = resolved.casefold()
+    if (resolved == "unknown"
+            or normalized in {name.casefold() for name in SUPPORTED_LANGUAGES}):
+        report = scan_tree(path)
+        modelled = {"Solidity", "Rust/Substrate", "Go", "Vyper"}
+        if (report.scanned_languages
+                and not (set(report.scanned_languages) & modelled)):
+            note = ()
+            if len(report.scanned_languages) > 1:
+                note = ("mixed tree: scan-grade claims only; pass --language for "
+                        "the full model",)
+            return (_scan_claims(report),
+                    ",".join(report.scanned_languages), note)
+
     from .ingest import language_census
 
     census = language_census(path)
+    if len(census) == 1 and resolved in ("unknown", "auto"):
+        # A single-language tree is not ambiguous; resolve it instead of
+        # demanding --language. This is what makes a benchmark checkout under a
+        # vendor/ directory produce claims rather than "no scannable source".
+        return interrogate(path, language=next(iter(census)))
     if census:
         found = ", ".join(f"{n} {lang}" for lang, n in sorted(census.items()))
         return [], resolved, (

@@ -35,7 +35,7 @@ def target_view(target: Any) -> SimpleNamespace:
 
 def dedupe_target(target: Any, *, searcher: Any = None,
                   cache: Optional[Any] = None,
-                  allow_fallback: bool = False,
+                  allow_fallback: bool = True,
                   count: int = 8) -> DedupeResult:
     return check_duplicate(target_view(target), searcher=searcher, cache=cache,
                            count=count, allow_fallback=allow_fallback)

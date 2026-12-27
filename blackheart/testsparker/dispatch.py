@@ -64,6 +64,11 @@ def _hex(code: bytes) -> str:
     return code.hex()
 
 
+def _slug(name: str) -> str:
+    """A Solidity-identifier-safe fragment of a fixture name."""
+    return "".join(ch if ch.isalnum() else "_" for ch in name)
+
+
 def _unhex(text: str) -> bytes:
     body = text[2:] if text.startswith("0x") else text
     return bytes.fromhex(body)
@@ -294,6 +299,44 @@ class DispatchSparker:
                     f"{base['name']} was compiled without notImplementedInThisBuild(); "
                     "executing that selector takes the unknown-selector path, so a "
                     "dispatcher that routes it is a defect"
+                ),
+            })
+
+        # 5. The stale-ABI shape across every compiled fixture, so the recall
+        #    denominator is a real denominator rather than a single case. The
+        #    ground truth is execution, checked here at construction time: a
+        #    phantom signature was never compiled into the fixture, so a call
+        #    with its selector must behave exactly like an unknown selector. A
+        #    fixture whose interpreter run disagrees is skipped, never declared.
+        for case in self.default_corpus():
+            abi = case.get("abi") or []
+            if not abi:
+                continue
+            sig = f"ghostEntry{_slug(case['name'])}()"
+            try:
+                raw = _unhex(case["code"])
+                selector = function_selector(sig)
+                run = execute(raw, calldata=bytes.fromhex(selector) + b"\x00" * 32,
+                              gas=900_000)
+                control = execute(raw, calldata=bytes.fromhex(_CONTROL_SELECTOR)
+                                  + b"\x00" * 32, gas=900_000)
+            except Exception:  # noqa: BLE001 -- a fixture we cannot execute is skipped
+                continue
+            unrouted = (run.halt == control.halt
+                        and run.storage_writes == control.storage_writes
+                        and run.return_data == control.return_data)
+            if not unrouted:
+                continue
+            cases.append({
+                "name": f"stale-abi-{case['name']}",
+                "code": case["code"],
+                "abi": [sig],
+                "expect_defect": True,
+                "ground_truth": (
+                    f"{case['name']} was compiled by solc without {sig}; executing "
+                    f"0x{selector} halts {run.halt} with the same storage writes and "
+                    "return data as an unknown selector, so an ABI that declares it "
+                    "is a dispatch mismatch"
                 ),
             })
         return cases

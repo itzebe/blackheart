@@ -342,11 +342,30 @@ def test_branch_dimension_both_sided_vs_one_sided():
                              "exercised_ops": []}).status == NOT_ATTEMPTED
 
 
-def test_cli_branch_is_both_sided_when_reachable(tmp_path, capsys):
+def test_cli_guard_is_both_sided_when_reachable(tmp_path, capsys):
+    # ``if (v == 0) revert`` before any write is an operation-level
+    # precondition, so its refusal path is tracked by the guard dimension (the
+    # branch dimension covers conditional *effects*). The question is unchanged:
+    # an outcome side that was never explored is not a closed result.
     path = tmp_path / "B.sol"
     path.write_text(
         "contract B { uint256 public x; function set(uint256 v) external {"
         " if (v == 0) { revert(); } x = v; } }",
+        encoding="utf-8",
+    )
+    from blackheart.cli import main
+
+    main(["completeness", str(path), "--json", "--search", "--depth", "2"])
+    payload = json.loads(capsys.readouterr().out)
+    guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
+    assert guard["status"] == CLOSED
+
+
+def test_cli_branch_is_both_sided_when_reachable(tmp_path, capsys):
+    path = tmp_path / "B2.sol"
+    path.write_text(
+        "contract B2 { uint256 public x; function set(uint256 v) external {"
+        " if (v == 0) { x = 1; } else { x = 2; } } }",
         encoding="utf-8",
     )
     from blackheart.cli import main
@@ -368,8 +387,8 @@ def test_cli_branch_opens_when_one_side_is_unreachable(tmp_path, capsys):
 
     main(["completeness", str(path), "--json", "--search", "--depth", "2"])
     payload = json.loads(capsys.readouterr().out)
-    branch = next(d for d in payload["dimensions"] if d["key"] == "branch")
-    assert branch["status"] == OPEN
+    guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
+    assert guard["status"] == OPEN
 
 
 def test_branch_dimension_reports_depth_limited_vs_unreached():
@@ -426,9 +445,9 @@ def test_cli_deepen_classifies_an_unreached_branch(tmp_path, capsys):
     main(["completeness", str(path), "--json", "--search", "--depth", "2",
           "--deepen", "1"])
     payload = json.loads(capsys.readouterr().out)
-    branch = next(d for d in payload["dimensions"] if d["key"] == "branch")
-    assert branch["status"] == OPEN
-    assert "not reached even at the deeper bound" in branch["evidence"]
+    guard = next(d for d in payload["dimensions"] if d["key"] == "guard")
+    assert guard["status"] == OPEN
+    assert "one side only" in guard["evidence"]
 
 
 def test_state_dimension_distinguishes_closed_from_bounded():
@@ -899,8 +918,8 @@ VYPER_LOOP = """# @version ^0.3.0
 balanceOf: public(HashMap[address, uint256])
 
 @external
-def loop(n: uint256):
-    for i in range(n):
+def loop():
+    for i in range(10):
         self.balanceOf[msg.sender] += 1
 """
 
@@ -1133,3 +1152,20 @@ def test_cli_execution_opens_on_an_unreadable_record(tmp_path, capsys):
     assert payload["verdict"] == "INCOMPLETE"
     assert dims["execution"]["status"] == OPEN
     assert "unreadable-record" in dims["execution"]["evidence"]
+
+
+def test_a_missing_path_is_refused_not_reported_clean(tmp_path):
+    # A mistyped path used to produce a report whose model dimension read CLOSED
+    # on an empty model. A path that does not exist is a refusal, not a result.
+    from blackheart.cli import main
+
+    assert main(["completeness", str(tmp_path / "Controller.vy")]) == 2
+
+
+def test_an_empty_model_is_not_a_closed_model():
+    from blackheart.completeness import model_dimension
+
+    dim = model_dimension(
+        {"available": True, "gaps": [], "summary": {"reachable_functions": 0}})
+    assert dim.status == OPEN
+    assert "nothing to model" in dim.evidence

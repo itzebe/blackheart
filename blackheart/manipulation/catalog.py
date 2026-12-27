@@ -90,6 +90,55 @@ _BYPASS = OUTCOMES[1]
 _ABSORB = OUTCOMES[2]
 
 CATALOG: tuple[ManipulationPrimitive, ...] = (
+    ManipulationPrimitive(
+        id="fabricated-collateral",
+        name="Fabricated collateral",
+        family="accounting",
+        mechanism="An account's collateral is credited without the asset actually "
+                  "arriving (a phantom / attested / IOU deposit, or a deposit whose "
+                  "transfer moved nothing), so the account borrows real value against "
+                  "a position the market never received.",
+        impact="Borrow real assets against collateral that does not exist; the "
+               "market is left with unbacked debt.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "account state"),
+        preconditions=("a collateral-credit path",
+                       "a borrow that reads that collateral"),
+        signals=("collateral", "deposit", "borrow", "credit", "attestation", "iou",
+                 "voucher", "ltv"),
+        required_any=("collateral", "attestation", "iou"),
+        context_any=("borrow", "credit", "deposit"),
+        probe="Credit collateral with an asset the market does not hold (a phantom / "
+              "IOU deposit, or a transfer that moves nothing), then borrow against it; "
+              "check the market's real backing.",
+        evidence="the collateral credited versus the funds actually received, and the "
+                 "borrow drawn",
+        limitations="The off-chain attestation or admin path that feeds phantom "
+                    "collateral is not modelled; the probe must run on the real market.",
+        references=("Drift, 2026", "fabricated collateral"),
+    ),
+    ManipulationPrimitive(
+        id="wash-trade-reward",
+        name="Wash-trade reward farming",
+        family="accounting",
+        mechanism="A reward accrues on gross volume with no cost, so a wash trade (a "
+                  "round trip with net-zero exposure) inflates the metric and claims a "
+                  "reward no real activity backs.",
+        impact="Claim rewards funded by the program with no genuine economic activity; "
+               "drain the reward pool.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "timing"),
+        preconditions=("a volume-based reward", "no fee or cost tied to volume"),
+        signals=("volume", "reward", "rebate", "trade", "claim", "fee", "feerate"),
+        required_any=("volume", "rebate", "reward"),
+        context_any=("trade", "claim"),
+        probe="Wash-trade a round trip (buy then sell the same size) to inflate the "
+              "reward metric, then claim; compare the reward to the fees paid.",
+        evidence="the reward claimed versus the fees paid and the net exposure",
+        limitations="A deployment's exact volume formula is not modelled; the probe "
+                    "must run on the real program.",
+        references=("Drift, 2026", "artificial trading"),
+    ),
     # ------------------------------------------------------------------ #
     # fund_release: make a value-out path give more than it should
     # ------------------------------------------------------------------ #
@@ -716,6 +765,439 @@ CATALOG: tuple[ManipulationPrimitive, ...] = (
         evidence="the two orderings and the value delta",
         limitations="Commit-reveal and private mempools defeat it.",
         references=("front-running",),
+    ),
+    # ------------------------------------------------------------------ #
+    # market / accounting: move the number the code settles against
+    # ------------------------------------------------------------------ #
+    ManipulationPrimitive(
+        id="flash-loan-rate-gap",
+        name="Flash-move the live rate, settle at the stored one",
+        family="market",
+        mechanism="A protocol settles a deposit, redemption or claim at a rate "
+                  "it cached earlier (a stored price, a last-synced exchange "
+                  "rate, a checkpoint), while the live rate is derived from pool "
+                  "balances anyone can move. Move the live rate with a flash loan "
+                  "or a donation, transact at the stale rate, then unwind the "
+                  "move in the same block.",
+        impact="Receive more shares or assets than the deposit is worth; the "
+                "difference is paid by the holders already in the pool.",
+        outcome=_ABSORB,
+        levers=("market conditions", "transaction sequence", "timing"),
+        preconditions=("a stored/cached rate the settlement reads",
+                       "a live rate derived from movable pool balances",
+                       "a settlement path (deposit, redeem, claim)"),
+        signals=("storedprice", "stored_rate", "storedrate", "lastprice",
+                 "cachedprice", "cached_rate", "exchangerate", "exchange_rate",
+                 "lastsync", "checkpoint", "settle", "harvest", "accrue",
+                 "flashloan", "flash_loan", "flash", "twap", "deviation"),
+        required_any=("storedprice", "stored_rate", "storedrate", "lastprice",
+                      "cachedprice", "cached_rate", "exchangerate",
+                      "exchange_rate", "lastsync", "checkpoint"),
+        context_any=("settle", "harvest", "accrue", "deposit", "redeem",
+                     "claim", "withdraw"),
+        absent_any=("twapdeviation", "deviationbound", "deviation_bound"),
+        probe="Move the live rate (donate, large deposit, flash swap), then call "
+              "the settlement at the stored rate and unwind; compare the "
+              "attacker's value with a fair settlement at the live rate.",
+        evidence="the stored and live rate before and after the move, the credit "
+                 "the settlement issued, the share price before and after, and "
+                 "the other holders' claim value",
+        limitations="A settlement that reads the live rate, a TWAP with a "
+                    "deviation bound, or a rate that only governance can move "
+                    "defeats it. A model witness is not a deployment finding.",
+        references=("flash-loan price manipulation", "stale oracle/rate settlement",
+                    "hyUSD / Hylo, December 2025"),
+    ),
+    ManipulationPrimitive(
+        id="unbacked-native-mint",
+        name="Mint native supply no asset backs, then bridge it out",
+        family="accounting",
+        mechanism="A chain's native-yield or gas-token module increases supply for "
+                  "an accrued claim without proving a matching asset, and the "
+                  "bridge credits the destination for supply that was never "
+                  "locked or burned on the source. The minted supply leaves the "
+                  "chain before anyone reconciles the reserve.",
+        impact="Create tokens that never existed and move them off the chain, "
+                "draining the destination bridge's backing.",
+        outcome=_RECEIVE,
+        levers=("account state", "transaction sequence", "inputs"),
+        preconditions=("a supply-increase path (mint/accrue/distribute)",
+                       "a bridge that credits without a source-side lock or burn",
+                       "a reserve that is reconciled later, not per mint"),
+        signals=("nativeyield", "native_yield", "yield", "accrued", "accrue",
+                 "mint", "bridge", "bridged", "lock", "burn", "backing",
+                 "reserve", "totalsupply", "supply", "unbacked"),
+        required_any=("nativeyield", "native_yield", "accrued", "backing",
+                      "unbacked"),
+        context_any=("mint", "bridge", "burn", "lock"),
+        probe="Mint or accrue the maximum supply the path allows with no matching "
+              "deposit, then bridge it out; check whether supply exceeds backing "
+              "and whether the destination credit exceeds the source-side lock.",
+        evidence="supply and backing before and after each mint, the bridge "
+                 "credit and the source-side burn/lock, and the reserve "
+                 "reconciliation window",
+        limitations="A mint that requires a realised reserve surplus, a bridge "
+                    "that burns before crediting, and a per-mint reconciliation "
+                    "defeat it. The bridge's remote leg is not modelled here; "
+                    "only the source-side invariant is proved.",
+        references=("native yield accounting", "bridge mint/burn conservation",
+                    "ApeChain, December 2025"),
+    ),
+    ManipulationPrimitive(
+        id="paymaster-replay",
+        name="Replay a sponsored user operation",
+        family="accounting",
+        mechanism="A paymaster validates a user operation and pays its gas, but "
+                  "never consumes the operation's nonce or binds it to one "
+                  "settlement, so a bundler that includes the same operation "
+                  "again is paid again from the paymaster's deposit.",
+        impact="Drain the paymaster's deposit for operations that were never "
+               "executed once, and grief the sponsor out of service.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "inputs"),
+        preconditions=("a paymaster validation path that sponsors an operation",
+                       "no nonce/operation-hash consumption",
+                       "a deposit the paymaster pays from"),
+        signals=("paymaster", "validatepaymasteruserop", "userop", "useroperation",
+                 "entrypoint", "bundler", "nonce", "ophash", "validuntil",
+                 "sponsor"),
+        required_any=("paymaster", "validatepaymasteruserop", "userop"),
+        context_any=("nonce", "ophash", "validuntil", "sponsor"),
+        probe="Submit the same user operation twice with one nonce; check whether "
+              "the paymaster's deposit is debited once or twice.",
+        evidence="the operation hash, the nonce state before and after each "
+                 "submission, and the paymaster deposit delta",
+        limitations="The EntryPoint's own nonce is not modelled; only the "
+                    "paymaster's consumption of it is.",
+        references=("ERC-4337", "paymaster replay", "signed-intent replay"),
+    ),
+    ManipulationPrimitive(
+        id="delegation-drain",
+        name="Spend a delegated EOA's balance",
+        family="authorization",
+        mechanism="A delegation designator gives a contract code execution in an "
+                  "externally owned account's context. Any function that moves the "
+                  "account's balance without a per-transaction consent is a "
+                  "standing authority the owner never scoped.",
+        impact="Take the delegated account's entire balance in one call.",
+        outcome=_BYPASS,
+        levers=("account state", "inputs"),
+        preconditions=("a delegation installed on the account",
+                       "a delegate entry point that moves value",
+                       "no per-transaction consent or scoped allowance"),
+        signals=("delegate", "delegation", "designator", "7702", "execute",
+                 "eoa", "authorization", "consent", "nonce"),
+        required_any=("delegate", "delegation", "designator", "7702"),
+        context_any=("execute", "call", "transfer", "balance"),
+        probe="Install the delegation and call the delegate's value-moving entry "
+              "point with no consent record; check whether the EOA's balance moves.",
+        evidence="the delegation designator, the call, the balance delta, and "
+                 "whether any per-transaction grant was required",
+        limitations="A real wallet's signing UI is not modelled; the consent "
+                    "record is a declared value.",
+        references=("EIP-7702", "delegation drains, 2025"),
+    ),
+    ManipulationPrimitive(
+        id="transient-guard-bypass",
+        name="Re-enter past a transient-storage guard",
+        family="state_machine",
+        mechanism="A reentrancy guard written to transient storage is cleared at "
+                  "the end of the transaction. Releasing it before the external "
+                  "call returns re-opens the function, so the callback re-enters "
+                  "and repeats the effect.",
+        impact="Repeat a withdrawal or a credit within one transaction, taking "
+               "more than was deposited.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "timing", "account state"),
+        preconditions=("a guard implemented with tstore",
+                       "the guard released before the external call returns",
+                       "a callback the attacker controls"),
+        signals=("tstore", "tload", "transient", "nonreentrant", "guard",
+                 "callback", "reenter", "assembly"),
+        required_any=("tstore", "tload", "transient"),
+        context_any=("guard", "nonreentrant", "callback", "reenter"),
+        probe="Call the guarded function with a callback that re-enters; check "
+              "whether the second entry observes the guard held.",
+        evidence="the guard value before and after the external call, and the "
+                 "second entry's effect",
+        limitations="The callback is a declared input on the call; a real "
+                    "attacker contract is not executed.",
+        references=("EIP-1153", "transient-storage guards, 2024"),
+    ),
+    ManipulationPrimitive(
+        id="stale-sequencer-price",
+        name="Liquidate on a price from before a sequencer outage",
+        family="market",
+        mechanism="On an L2 the oracle keeps its last answer while the sequencer "
+                  "is down. A market that reads the price with no uptime feed "
+                  "liquidates a position at a value from before the outage, when "
+                  "the borrower could not have acted.",
+        impact="Seize collateral at a stale value, and take the liquidation "
+               "bonus from a position that was healthy.",
+        outcome=_RECEIVE,
+        levers=("timing", "market conditions"),
+        preconditions=("an L2 deployment",
+                       "a price read with no sequencer uptime feed",
+                       "a liquidation that acts on that price"),
+        signals=("latestrounddata", "sequencer", "uptime", "heartbeat",
+                 "graceperiod", "liquidation", "oracle", "updatedat"),
+        required_any=("latestrounddata", "sequencer", "uptime"),
+        context_any=("liquidation", "borrow", "collateral", "price"),
+        probe="Take the sequencer down, advance past the heartbeat, and liquidate; "
+              "check whether the market refuses or acts.",
+        evidence="the sequencer state, the price timestamp, the block time, and "
+                 "the liquidation that followed",
+        limitations="Uptime and heartbeat are declared values, not a live feed.",
+        references=("Chainlink L2 sequencer guidance", "L2 liquidations, 2022-2023"),
+    ),
+    ManipulationPrimitive(
+        id="tick-price-read",
+        name="Price collateral from a concentrated-liquidity spot",
+        family="market",
+        mechanism="A swap across tick ranges moves a concentrated-liquidity pool's "
+                  "spot far more per unit than a full-range pool. A consumer that "
+                  "values collateral at that spot borrows against a price it just "
+                  "set.",
+        impact="Borrow far more than the collateral is worth, leaving bad debt "
+               "for the protocol.",
+        outcome=_RECEIVE,
+        levers=("market conditions", "inputs"),
+        preconditions=("a consumer that reads the pool's spot",
+                       "a swap that can move it within one transaction",
+                       "a borrow or a valuation that trusts the spot"),
+        signals=("slot0", "tickbitmap", "tick", "sqrtprice", "concentrated",
+                 "liquidity", "observe", "twap", "swap"),
+        required_any=("slot0", "tickbitmap", "sqrtprice", "tick"),
+        context_any=("borrow", "collateral", "price", "liquidat"),
+        probe="Swap to move the spot, then borrow; check whether the borrow "
+              "capacity follows the spot or a lagging average.",
+        evidence="the spot before and after the swap, the borrow capacity, and "
+                 "the debt taken",
+        limitations="A constant-product stand-in for concentrated liquidity; the "
+                    "tick bitmap itself is not modelled.",
+        references=("KyberSwap Elastic, 2023", "CLMM price manipulation"),
+    ),
+    ManipulationPrimitive(
+        id="unverified-bridge-message",
+        name="Credit a bridge message that was never proved",
+        family="authorization",
+        mechanism="The destination credits a value for a message it did not bind "
+                  "to a real source-chain event (chain id, non-zero root, payload "
+                  "hash), so any caller can submit an arbitrary proof and be paid "
+                  "from the destination's reserve.",
+        impact="Drain the destination bridge's reserve with messages the source "
+               "chain never emitted.",
+        outcome=_BYPASS,
+        levers=("inputs", "account state"),
+        preconditions=("a destination claim path",
+                       "a verifier that accepts an unbound proof",
+                       "a reserve that pays the claim"),
+        signals=("bridge", "claim", "message", "proof", "root", "verify",
+                 "sourcechain", "destination", "guardian", "relay"),
+        required_any=("bridge", "message", "proof", "guardian"),
+        context_any=("claim", "root", "verify", "sourcechain"),
+        probe="Submit a proof with a zero root, a foreign chain id, or a payload "
+              "hash that does not match; check whether the destination credits it.",
+        evidence="the submitted proof, the verifier's decision, and the reserve "
+                 "delta",
+        limitations="The proof is a declared tuple; a real guardian set or light "
+                    "client is not modelled.",
+        references=("Nomad, 2022", "Wormhole, 2022", "Poly Network, 2021"),
+    ),
+    ManipulationPrimitive(
+        id="dual-valuation-loop",
+        name="Buy at the rate the protocol pays, redeem at the rate it books",
+        family="accounting",
+        mechanism="A protocol values the same asset two ways: one rate when it "
+                  "credits a claim, another when it pays one out. Neither rate "
+                  "has to be stale and no external price has to move. Deposit at "
+                  "the cheap valuation, redeem at the expensive one, repeat, and "
+                  "the difference is taken from the holders who were already in "
+                  "the pool.",
+        impact="Receive more of the asset than the deposit is worth on every "
+                "round trip; the loss lands on the existing depositors.",
+        outcome=_RECEIVE,
+        levers=("inputs", "transaction sequence"),
+        preconditions=("two valuations of the same asset in one protocol",
+                       "a deposit/credit path and a redeem/pay path",
+                       "a redeem that reads a different rate than the credit"),
+        signals=("exchangerate", "exchange_rate", "buyrate", "buy_rate",
+                 "payrate", "pay_rate", "payoutrate", "redemptionrate",
+                 "pricepershare", "price_per_share", "nav", "pps", "rate",
+                 "price", "deposit", "mint", "credit", "redeem", "withdraw",
+                 "claim", "payout"),
+        required_any=("buyrate", "buy_rate", "payrate", "pay_rate",
+                      "payoutrate", "redemptionrate", "pps", "nav",
+                      "pricepershare", "price_per_share"),
+        context_any=("deposit", "mint", "credit", "redeem", "withdraw", "claim",
+                     "payout"),
+        absent_any=("singlevaluation", "single_valuation"),
+        probe="Deposit a unit at the credit valuation, redeem it at the payout "
+              "valuation, and compare the asset returned with the asset "
+              "supplied, with the external price held constant.",
+        evidence="both rates as the code reads them, the asset supplied and "
+                 "returned per loop, the pool's holdings and its book value per "
+                 "share before and after, and the other holders' claim value.",
+        limitations="A pool that uses one valuation everywhere, a fee that "
+                    "exceeds the spread, or a redeem cap defeats it. The model "
+                    "fixes the pool's own accounting; a protocol that values "
+                    "through an external oracle needs its own reading of that "
+                    "oracle.",
+        references=("Hylo, December 2025 (hyloSOL paid and booked at different "
+                    "rates)", "financial-model inconsistency"),
+    ),
+    ManipulationPrimitive(
+        id="liquidation-feedback",
+        name="Liquidate into the pool that prices the collateral",
+        family="market",
+        mechanism="A liquidation values the collateral and executes the sale "
+                  "against the same reserves that price swaps. The mechanism "
+                  "therefore moves the price it settles at, and it can move the "
+                  "price that decides whether the next position is liquidatable: "
+                  "sell into the pool until a solvent position is under water, "
+                  "liquidate, and the LP is marked against a price the mechanism "
+                  "moved while the external market never moved.",
+        impact="A solvent position is liquidated and its collateral is sold at a "
+                "price the mechanism created; every LP's mark moves with it.",
+        outcome=_ABSORB,
+        levers=("market conditions", "transaction sequence", "timing"),
+        preconditions=("a liquidation that swaps into the pricing pool",
+                       "collateral valued from that pool's reserves",
+                       "no external venue, oracle price or slippage bound"),
+        signals=("liquidate", "liquidation", "seize", "auction", "swap",
+                 "getreserves", "slot0", "reserve", "pool", "amm", "collateral",
+                 "ltv", "healthfactor"),
+        required_any=("liquidate", "liquidation", "seize", "auction"),
+        context_any=("swap", "getreserves", "slot0", "reserve", "pool", "amm"),
+        absent_any=("oracle", "chainlink", "twap", "minamountout", "minout",
+                    "maxslippage", "slippage"),
+        probe="Sell into the pool until a position that is solvent at the "
+              "external price is under water at the pool's price, liquidate, and "
+              "compare the pool price and the LP claim with the external price "
+              "held constant.",
+        evidence="the pool price and the external price before and after, the "
+                 "collateral sold, the proceeds, the LP claim marked at the "
+                 "external price, and the position's health at each step.",
+        limitations="An oracle-valued liquidation, an external auction venue or "
+                    "a slippage bound defeats it. The model is one pool and one "
+                    "borrower; a venue with several pools or a TWAP needs its own "
+                    "reading.",
+        references=("Omnipair, 2026 (liquidations affect the reserves that price "
+                    "swaps)", "mechanism feedback"),
+    ),
+    ManipulationPrimitive(
+        id="univ4-hook-drain",
+        name="Untrusted hook drains the singleton",
+        family="fund_release",
+        mechanism="A v4 pool calls a hook the pool's creator chose. The hook runs "
+                  "inside the singleton's locked context, so it can take from the "
+                  "manager, re-enter another pool, or leave a delta the caller "
+                  "never settles before the lock is released.",
+        impact="Tokens leave the shared singleton against pooling positions the "
+               "hook's owner never funded.",
+        outcome=_RECEIVE,
+        levers=("transaction sequence", "account state", "market conditions"),
+        preconditions=("a pool whose hook is attacker-chosen or attacker-controlled",
+                       "a manager that does not verify the hook before dispatch"),
+        signals=("beforeSwap", "afterSwap", "beforeAddLiquidity", "afterAddLiquidity",
+                 "beforeRemoveLiquidity", "hook", "poolmanager", "unlock", "lock",
+                 "take", "settle", "delta", "modifyLiquidity"),
+        required_any=("beforeSwap", "afterSwap", "beforeRemoveLiquidity", "hook"),
+        context_any=("poolmanager", "unlock", "take", "settle", "delta"),
+        absent_any=("hookAllowlist", "trustedHook", "hookRegistry"),
+        probe="Deploy the pool with a hook you control, swap or remove liquidity so "
+              "the hook runs, and inside it take from the manager or leave an "
+              "unsettled delta; then release the lock without settling.",
+        evidence="the hook address and who registered it, the delta at unlock, the "
+                 "tokens taken, and the manager balance before and after.",
+        limitations="A manager that allow-lists hooks, or a pool whose hook is "
+                    "fixed at deployment, defeats it. The venue is priced in "
+                    "`manipulation.sandbox` (`univ4`); source detection of a "
+                    "hook's trust is not automatic.",
+        references=("Uniswap v4 hooks", "singleton lock/unlock"),
+    ),
+    ManipulationPrimitive(
+        id="intent-underfill",
+        name="Solver fills the intent below its limit",
+        family="fund_release",
+        mechanism="A solver fills a user's intent without enforcing the limit the "
+                  "intent carried, so the fill completes at a worse price than the "
+                  "user signed for and the solver keeps the difference.",
+        impact="The user's assets move at a price they never authorized; the "
+               "solver captures the shortfall.",
+        outcome=_ABSORB,
+        levers=("transaction sequence", "timing", "market conditions"),
+        preconditions=("an intent that carries a limit or minimum-out",
+                       "a fill path that reads the limit but does not enforce it"),
+        signals=("intent", "fill", "solver", "minOut", "limitPrice", "quote",
+                 "order", "signature", "deadline"),
+        required_any=("intent", "fill", "solver"),
+        context_any=("minOut", "limitPrice", "quote", "order"),
+        absent_any=("require(", "revert", "minOutEnforced"),
+        probe="Submit an intent with a limit, fill it at a price past the limit, "
+              "and check whether the fill completes and who keeps the difference.",
+        evidence="the signed limit, the fill price, the user's received amount and "
+                 "the solver's spread.",
+        limitations="An on-chain limit check, a keeper that verifies the quote, or "
+                    "an auction that enforces the best price defeats it. Priced in "
+                    "`manipulation.sandbox` (`intent`); source detection is not "
+                    "automatic.",
+        references=("intent-based execution", "solver underfill"),
+    ),
+    ManipulationPrimitive(
+        id="memory-offset-overwrite",
+        name="Caller-chosen memory offset overwrites the free memory pointer",
+        family="authorization",
+        mechanism="A router writes an amount at base+offset where offset comes from "
+                  "the caller and is only lower-bounded, so an offset that wraps "
+                  "rewrites Solidity's free memory pointer at 0x40; the next "
+                  "allocation then lands on a call the router already validated and "
+                  "the router executes the attacker's call instead.",
+        impact="Execute a call the contract never validated -- e.g. transferFrom on "
+               "real tokens from every approving victim -- and take the balances.",
+        outcome=_RECEIVE,
+        levers=("inputs",),
+        preconditions=("a caller-supplied memory offset",
+                       "a check with no upper bound, or a bound that can wrap"),
+        signals=("offset", "ptr", "mstore", "0x40", "swapAndCall", "callback",
+                 "assembly"),
+        required_any=("offset", "ptr"),
+        context_any=("mstore", "mload", "returndatacopy", "call(", "delegatecall"),
+        absent_any=("MAX_OFFSET", "withinBound", "_checkOffset"),
+        probe="Pass an offset whose base+offset wraps onto 0x40, then have the next "
+              "allocation (an approve or call payload) land on a slot the contract "
+              "already validated; check which call actually executes.",
+        evidence="the validated call, the executed call, and the word at 0x40 before "
+                 "and after the write",
+        limitations="The model proves the write and the executed call diverge; it does "
+                    "not reconstruct a specific router's storage layout or returndata "
+                    "copy, so the real target must be replayed.",
+        references=("Butter Network router exploit (Defimon advisory)",),
+    ),
+    ManipulationPrimitive(
+        id="multicall-msgvalue-reuse",
+        name="Multicall reuses one msg.value across its sub-calls",
+        family="accounting",
+        mechanism="A router delegatecalls each entry of a multicall in the caller's "
+                  "context, so every sub-call observes the full msg.value; a caller "
+                  "who pays once and lists N deposit entries is credited N times.",
+        impact="Receive several times the value paid and drain the contract's "
+               "accounting for the price of one payment.",
+        outcome=_RECEIVE,
+        levers=("inputs",),
+        preconditions=("a multicall that delegatecalls its entries",
+                       "a sub-call that credits msg.value"),
+        signals=("multicall", "delegatecall", "msg.value", "deposit", "payable"),
+        required_any=("multicall", "delegatecall"),
+        context_any=("msg.value", "deposit", "payable"),
+        absent_any=("valueUsed", "remainingValue", "msg.value -"),
+        probe="Call the multicall with one msg.value and two entries that each "
+              "credit msg.value; check the credited total against the value paid.",
+        evidence="the msg.value received, the number of entries, and the credit "
+                 "recorded for each",
+        limitations="The model proves the credit arithmetic; a real router's "
+                    "delegatecall loop and its accounting must be replayed.",
+        references=("multicall msg.value reuse", "router accounting"),
     ),
 )
 

@@ -70,6 +70,26 @@ claimable[1] = 167,856,223,497,068                     (untouched)
 
 The hypothesis is dead, and it died on evidence rather than on argument.
 
+## Static leads: the seven Anchor classes the executable model does not run
+
+`blackheart ingest --language rust` emits category-linked leads for the Anchor
+shapes the state model cannot execute, each with a guarded twin that stays
+silent (`tests/test_solana_depth.py`):
+
+| rule | class | the guarded twin |
+|---|---|---|
+| `anchor-close-unbound` | a `close` into a caller-supplied destination | `close = authority` |
+| `anchor-mint-unbound` | a token account whose `mint` is not constrained | `address = KNOWN_MINT` |
+| `anchor-sysvar-unchecked` | a Clock/Rent account typed as a raw account | `Sysvar<'info, Clock>` |
+| `anchor-init-if-needed` | `init_if_needed` on a one-shot security account | `init` |
+| `anchor-pda-unchecked` | a written vault/state with no seeds/address | `seeds`/`bump` |
+| `anchor-token2022-unvalidated` | a Token-2022 hook/extension with no validation | an extension check |
+| `anchor-multisig-unchecked` | a membership/threshold change with no signer consent | a signer `require!` |
+
+A `/// CHECK:` comment is stripped by the parser and never clears a field: an
+assertion is not a check. A lead is never a finding; it still needs a
+reproduction and an independent review.
+
 ## Honest limits
 
 - The study's offline checks can only refute a hypothesis whose evidence is

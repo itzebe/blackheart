@@ -6,7 +6,6 @@ import json
 import subprocess
 from types import SimpleNamespace
 
-import pytest
 
 from blackheart.cli import main
 from blackheart.engines import external

@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..findings import FindingVerdict
 from .pdf import Block, PDF
 
 __all__ = [
@@ -134,11 +135,26 @@ class EngageResult:
     surface: dict[str, int] = field(default_factory=dict)
     notes: tuple[str, ...] = ()
 
+    @property
+    def residual(self) -> dict:
+        """What the run could not see, and what would close it.
+
+        A run that ends with flags has leads, not findings, and a run that ends
+        with nothing has neither. The shared reader names the gap (no witness, no
+        control, no deployment) so an engagement never reports a bare status.
+        """
+        from ..pursuit import residual_for_status
+
+        status = self.status if self.status != "COMPLETE" else "LEADS_ONLY"
+        return residual_for_status(
+            status, notes=[f"{self.flag_count} lead(s), 0 finding(s)"]).to_dict()
+
     def to_dict(self) -> dict:
         return {"program": self.program.to_dict(), "status": self.status,
                 "tree_digest": self.tree_digest, "languages": self.languages,
                 "flag_count": self.flag_count, "flags": list(self.flags),
-                "surface": self.surface, "notes": list(self.notes)}
+                "surface": self.surface, "residual": self.residual,
+                "notes": list(self.notes)}
 
 
 # --------------------------------------------------------------------------- #
@@ -288,11 +304,22 @@ def disclosure_guard(out: str | Path, *, force: bool = False) -> tuple[bool, str
                    f"a live finding must not be committed. Add it to .gitignore or pass --force.")
 
 
+def _liveness(record) -> tuple[str, str]:
+    """The deployment liveness and reason, from a record or a plain dict."""
+    getter = getattr(record, "deployment_liveness", None)
+    if callable(getter):
+        return getter()
+    d = _as_dict(record)
+    return str(d.get("deployment_status") or "UNKNOWN"), "no liveness record"
+
+
 def render_markdown(record) -> str:
     d = _as_dict(record)
     out = [f"# {d.get('title', 'Untitled finding')}", ""]
     out.append(f"**{d.get('finding_id', '')}** | severity: **{d.get('severity', '')}** | "
                f"status: **{d.get('status', '')}**")
+    liveness, reason = _liveness(record)
+    out.append(f"**deployment**: {liveness} ({reason})")
     out.append("")
     for heading, keys in SECTION_ORDER:
         rows = [(k, _val(d.get(k))) for k in keys if _val(d.get(k))]
@@ -314,6 +341,7 @@ def render_email(record) -> str:
     impact = _val(d.get("consequences") or d.get("severity_justification"))
     poc = _val(d.get("execution_result") or d.get("repro_commands") or d.get("repro_steps"))
     fix = _val(d.get("recommended_fix"))
+    liveness, reason = _liveness(record)
     lines = [
         f"Subject: [Security Report] {d.get('title', 'Security finding')}",
         "",
@@ -322,6 +350,9 @@ def render_email(record) -> str:
         "Hello,",
         "",
         f"I am reporting a security issue in {d.get('target', 'the target')}.",
+        "",
+        "LIVENESS",
+        f"{liveness} ({reason})",
         "",
         "SUMMARY",
         summary,
@@ -353,6 +384,8 @@ def render_pdf(record) -> bytes:
     blocks = [Block("title", d.get("title", "Security finding")),
               Block("subtitle", f"{d.get('finding_id', '')} | severity: {d.get('severity', '')} | "
                                 f"status: {d.get('status', '')}")]
+    liveness, reason = _liveness(record)
+    blocks.append(Block("body", f"deployment: {liveness} ({reason})"))
     for heading, keys in SECTION_ORDER:
         rows = [(k, _val(d.get(k))) for k in keys if _val(d.get(k))]
         if not rows:
@@ -366,6 +399,25 @@ def render_pdf(record) -> bytes:
 
 
 def render_report(record, out_dir: str | Path = "report", *, force: bool = False) -> dict[str, str]:
+    verdict = str(_as_dict(record).get("status") or "")
+    if verdict != FindingVerdict.CONFIRMED.value:
+        raise PermissionError(
+            f"report refused: verdict is {verdict or 'missing'}, not CONFIRMED; the "
+            "triage gate reports only a confirmed, evidence-gated finding")
+    liveness, reason = _liveness(record)
+    if liveness != "LIVE" and not getattr(record, "source_only_authorized", False):
+        raise PermissionError(
+            f"report refused: deployment liveness is {liveness} ({reason}); "
+            "a source-only finding is not submittable")
+    # The status flag alone is not the gate: re-apply the evidence check so a
+    # hand-edited record cannot render a submission package.
+    missing = getattr(record, "missing_confirmation_fields", None)
+    if callable(missing):
+        absent = missing()
+        if absent:
+            raise PermissionError(
+                "report refused: the evidence gate is unsatisfied (missing "
+                + ", ".join(absent) + ")")
     out = Path(out_dir)
     ok, why = disclosure_guard(out, force=force)
     if not ok:

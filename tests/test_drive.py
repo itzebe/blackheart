@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from blackheart.drive import DriveResult, drive
 from blackheart.drive.planner import (
     P_CLAIM_FALSIFIED,
@@ -30,8 +32,10 @@ contract Vault {
 }
 """
 
-SAFE = ("contract Safe { uint256 public x; function set(uint256 v) external {"
-        " require(v < 10); x = v; } }")
+SAFE = ("contract Safe { uint256 public x; address public owner;"
+        " constructor() { owner = msg.sender; }"
+        " modifier onlyOwner() { require(msg.sender == owner); _; }"
+        " function set(uint256 v) external onlyOwner { require(v < 10); x = v; } }")
 
 
 def test_plan_ranks_a_witness_above_a_claim_above_a_flow():
@@ -83,6 +87,18 @@ def test_drive_reproduces_a_witness_and_names_the_next_step(tmp_path):
     # it decides the next thing itself, and says why
     assert result.next_action is not None
     assert result.next_action.reason
+
+
+def test_drive_applies_an_adversary_profile(tmp_path):
+    # The profile reaches the certifier through the same conditioning the
+    # standalone search and the pipeline use; the one-transaction actor still
+    # reproduces this single-actor takeover.
+    path = tmp_path / "Vault.sol"
+    path.write_text(VULNERABLE, encoding="utf-8")
+    result = drive(str(path), max_depth=4, profile="opportunist",
+                   evidence_root=str(tmp_path / "evidence"))
+    assert result.status == "FOUND", result.as_dict()
+    assert any("condition: profile=opportunist" in line for line in result.trace)
 
 
 def test_drive_reports_a_bounded_negative_honestly(tmp_path):
@@ -413,3 +429,39 @@ def test_frame_support_template_infers_config_types():
     assert "Balances: pallet_balances," in out
     assert "type WeightInfo = ();" in out
     assert "TODO: supply `type MaxVotes = ...;`" in out
+
+
+def test_blocked_actions_do_not_spend_the_budget(tmp_path):
+    """A claim the model cannot certify is a routing decision, not an investigation."""
+    corpus = Path(__file__).resolve().parents[1] / "harnesses" / "historical-corpus"
+    result = drive(str(corpus), budget=3, max_depth=3,
+                   evidence_root=str(tmp_path / "e"))
+    blocked = [step for step in result.steps if step.status == "BLOCKED"]
+    assert len(blocked) > 3, "the fixture must present more blocked claims than the budget"
+    assert result.status == "FOUND"
+
+
+def test_the_drive_composes_a_declared_link(tmp_path):
+    """An attacker contract's calls leave the contract: the drive must follow them.
+
+    The single-contract ledger reports ``bank.withdraw`` as LINKED, not modelled.
+    The drive turns that into a composition action, certifies it, and reports the
+    drain on the vulnerable twin while bounding the guarded one.
+    """
+    corpus = Path(__file__).resolve().parents[1] / "harnesses" / "historical-corpus"
+    result = drive(str(corpus), budget=10, max_depth=3,
+                   evidence_root=str(tmp_path / "e"))
+
+    composed = [step for step in result.steps if step.action.kind == "protocol"]
+    found = [step for step in composed if step.status == "FOUND"]
+    bounded = [step for step in composed if step.status == "BOUNDED"]
+    assert any("ReentrancyAttacker -> VulnerableBank" == step.action.target
+               for step in found), [s.action.target for s in composed]
+    assert any("SafeBankAttacker -> SafeBank" == step.action.target
+               for step in bounded), [s.action.target for s in composed]
+    # The witness is the drain, not a claim: the attacker deposits and re-enters.
+    witness = found[0]
+    actions = [str(s.get("action", "")) for s in witness.sequence]
+    assert any("deposit" in a for a in actions)
+    assert any("withdraw" in a for a in actions)
+    assert result.status == "FOUND"

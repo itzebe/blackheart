@@ -38,7 +38,7 @@ REQUIRED_CLASSES = {
 
 def test_all_ten_attack_classes_are_defined():
     assert {c.attack_class for c in CASES} == REQUIRED_CLASSES
-    assert len(CASES) == 10
+    assert len(CASES) >= 10
 
 
 def test_every_case_has_the_ten_required_fields():
@@ -150,15 +150,82 @@ def test_evaluation_is_deterministic_for_a_fixed_seed():
 
 
 def test_report_writes_and_round_trips(tmp_path):
-    report = run_evaluation(runs=200, steps_per_run=8)
+    report = run_evaluation(runs=5, steps_per_run=6)
     path = write_evaluation_report(report, tmp_path)
     assert path.exists()
     loaded = json.loads(path.read_text())
     assert loaded["suite"] == "blackheart-research-quality"
-    assert loaded["cases"] == 10
+    assert loaded["cases"] == len(CASES)
 
 
-def test_tool_case_is_a_negative_only_control():
+def test_tool_case_now_has_a_real_differential_pair():
+    from blackheart.invariants.registry import TARGET_SPECS
+
     tool = next(c for c in CASES if c.case_id == "TOOL-01")
-    # It documents explicitly that it has no unguarded twin.
-    assert "negative" in tool.verification.lower()
+    assert tool.vulnerable != tool.guarded
+    assert {tool.vulnerable, tool.guarded} <= {s.name for s in TARGET_SPECS}
+
+
+def test_registry_pairs_become_cases_without_sharing_a_pair():
+    from collections import Counter
+
+    pairs = Counter(f"{c.vulnerable}/{c.guarded}" for c in CASES)
+    # Generated cases never reuse a pair a named case already uses.
+    generated = [c for c in CASES if c.case_id.startswith("REG-")]
+    assert generated
+    assert all(c.vulnerable != c.guarded for c in generated)
+    assert pairs
+
+
+def test_the_recall_ledger_names_shared_and_degenerate_evidence():
+    from blackheart.research_quality import recall_ledger
+
+    report = {"results": [
+        {"attack_class": "A", "vulnerable": "x", "guarded": "y", "status": "DETECTED"},
+        {"attack_class": "B", "vulnerable": "x", "guarded": "y", "status": "DETECTED"},
+        {"attack_class": "C", "vulnerable": "z", "guarded": "z", "status": "NOT_DETECTED"},
+        {"attack_class": "D", "vulnerable": "q", "guarded": "r", "status": "DETECTED"},
+    ]}
+    ledger = recall_ledger(report, minimum=1)
+    rows = {row["attack_class"]: row for row in ledger["classes"]}
+    assert rows["A"]["evidence"] == "SHARED_PAIR"
+    assert rows["C"]["evidence"] == "DEGENERATE"
+    assert rows["D"]["evidence"] == "INDEPENDENT"
+    assert rows["D"]["status"] == "SAMPLED"
+    assert set(ledger["under_sampled"]) == {"A", "B", "C"}
+    assert ledger["micro_recall"] == {"numerator": 3, "denominator": 3, "value": 1.0}
+    assert rows["C"]["recall"] is None
+
+
+def test_the_recall_ledger_refuses_a_thin_class():
+    from blackheart.research_quality import recall_ledger
+
+    report = {"results": [
+        {"attack_class": "A", "vulnerable": "x", "guarded": "y", "status": "DETECTED"},
+    ]}
+    ledger = recall_ledger(report, minimum=10)
+    assert ledger["classes"][0]["status"] == "UNDER_SAMPLED"
+    assert ledger["under_sampled"] == ["A"]
+
+
+def test_no_case_uses_a_degenerate_pair():
+    assert all(c.vulnerable != c.guarded for c in CASES)
+
+
+def test_at_least_one_class_has_ten_independent_cases():
+    from collections import Counter
+
+    pairs = Counter(f"{c.vulnerable}/{c.guarded}" for c in CASES)
+    per_class: dict[str, int] = {}
+    for c in CASES:
+        if pairs[f"{c.vulnerable}/{c.guarded}"] == 1:
+            per_class[c.attack_class] = per_class.get(c.attack_class, 0) + 1
+    assert max(per_class.values()) >= 10
+
+
+def test_a_sampling_miss_escalates_to_the_certifier():
+    """A stochastic miss is "not found within budget", never "unreachable"."""
+    case = next(c for c in CASES if c.case_id == "CHAIN-01")
+    result = evaluate_case(case, runs=1, steps_per_run=2)
+    assert result.status == "DETECTED"
+    assert any("certifier" in note for note in result.notes), result.notes

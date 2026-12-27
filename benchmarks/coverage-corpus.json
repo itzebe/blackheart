@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "min_rate": 0.8,
+  "description": "Fixed corpus of real protocol trees used to ratchet the semantic model. A change in the measured rate must be a change in the model, not in this list. The corpus is every real source tree this repository carries; it grows only by adding a pinned tree with its kind and a reason. The 20-protocol target is reached by fetching more pinned historical sources, not by counting a test tree twice.",
+  "trees": [
+    {"path": "benchmarks/historical/vendor/compound-2021-distribution", "kind": "historical"},
+    {"path": "benchmarks/historical/vendor/cream-2021-reentrancy", "kind": "historical"},
+    {"path": "benchmarks/historical/vendor/euler-2023-donation", "kind": "historical"},
+    {"path": "benchmarks/historical/vendor/dao-2016-reentrancy", "kind": "historical"},
+    {"path": "harnesses/euler-v1", "kind": "protocol"},
+    {"path": "harnesses/adversarial", "kind": "protocol"},
+    {"path": "harnesses/erc4626", "kind": "fixture"},
+    {"path": "harnesses/dvdf", "kind": "fixture"},
+    {"path": "harnesses/dvdf-external", "kind": "fixture"},
+    {"path": "harnesses/ethernaut-external", "kind": "fixture"},
+    {"path": "harnesses/historical-corpus", "kind": "fixture"},
+    {"path": "tests/fixtures/token", "kind": "fixture"},
+    {"path": "tests/fixtures/solvency", "kind": "fixture"},
+    {"path": "tests/fixtures/governance", "kind": "fixture"},
+    {"path": "tests/fixtures/ownership", "kind": "fixture"},
+    {"path": "tests/fixtures/upgradeable", "kind": "fixture"}
+  ]
+}

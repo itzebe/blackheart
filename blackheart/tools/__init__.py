@@ -40,6 +40,18 @@ class ToolSpec:
     venv: str = ""
 
 
+#: Registered tools whose installation is a **licence acceptance**, not an
+#: install command: no script here may fetch them on the operator's behalf.
+#: ``install.sh`` prints each step and the tool-verification acceptance test
+#: requires that it does, so an exemption can never be silent.
+LICENCE_GATED_INSTALL: dict[str, str] = {
+    "codeql": ("download the official CLI bundle from "
+               "https://github.com/github/codeql-cli-binaries/releases after "
+               "accepting the CodeQL licence (free for open-source code only), "
+               "then put `codeql` on PATH or set $BLACKHEART_CODEQL"),
+}
+
+
 # The default toolchain. Commands are written so they work once PATH is set by
 # install.sh. Nothing requires a paid key.
 DEFAULT_TOOLCHAIN: list[ToolSpec] = [
@@ -50,7 +62,7 @@ DEFAULT_TOOLCHAIN: list[ToolSpec] = [
     ToolSpec("anvil", "solidity", ["anvil", "--version"], ["anvil", "--version"],
              "anvil", pinned="1.10.1"),
     ToolSpec("slither", "solidity", ["slither", "--version"],
-             ["slither", "--version"], "0.", pinned="0.11.6"),
+             ["slither", "--version"], "0.", pinned="0.11.3"),
     ToolSpec("echidna", "fuzzing", ["echidna", "--version"],
              ["echidna", "--version"], "Echidna", pinned="2.4.0"),
     ToolSpec("medusa", "fuzzing", ["medusa", "--version"],
@@ -61,7 +73,14 @@ DEFAULT_TOOLCHAIN: list[ToolSpec] = [
              ["wake", "config"], "compiler", pinned="4.22.2",
              notes="Python Solidity framework; static detectors + LSP"),
     ToolSpec("semgrep", "static", ["semgrep", "--version"],
-             ["semgrep", "--version"], "1.", pinned="1.185.0"),
+             ["semgrep", "--version"], "1.", pinned="1.189.0"),
+    # A version probe proves a binary exists; ``resolve languages`` proves the
+    # extractors and the bundled JVM are present, which is what "operational"
+    # means for CodeQL. Installed by hand (the bundle is a licence acceptance),
+    # so a host without it reports missing, never a silent skip.
+    ToolSpec("codeql", "static", ["codeql", "version"],
+             ["codeql", "resolve", "languages"], "python", pinned="2.27.7",
+             notes="deep semantic queries over a database (open-source licence only)"),
     ToolSpec("nmap", "infra", ["nmap", "--version"],
              ["nmap", "--version"], "Nmap", pinned="7.95"),
     ToolSpec("nuclei", "web", ["nuclei", "-version"],
@@ -73,7 +92,7 @@ DEFAULT_TOOLCHAIN: list[ToolSpec] = [
     ToolSpec("katana", "recon", ["katana", "-version"],
              ["katana", "-version"], "Current version", pinned="1.1.2"),
     ToolSpec("solc", "solidity", ["solc", "--version"],
-             ["solc", "--version"], "solc", pinned="0.8.23"),
+             ["solc", "--version"], "solc", pinned="0.8.26"),
 ]
 
 # Live-protocol toolchain: web application, API, reconnaissance, and
@@ -88,7 +107,7 @@ LIVE_TOOLCHAIN: list[ToolSpec] = [
     ToolSpec("dalfox", "web", ["dalfox", "version"], ["dalfox", "version"], "Dalfox",
              pinned="2.9.2", notes="XSS scanning (reflected/stored/DOM)"),
     ToolSpec("sqlmap", "web", ["sqlmap", "--version"], ["sqlmap", "--version"], "1.",
-             pinned="1.10", notes="SQL injection detection/exploitation"),
+             pinned="1.10.12", notes="SQL injection detection/exploitation"),
     ToolSpec("wafw00f", "web", ["wafw00f", "--version"], ["wafw00f", "--version"], "WAFW00F",
              pinned="2.4.2", notes="WAF fingerprinting"),
     ToolSpec("arjun", "api",
@@ -102,7 +121,7 @@ LIVE_TOOLCHAIN: list[ToolSpec] = [
     ToolSpec("naabu", "infra", ["naabu", "-version"], ["naabu", "-version"], "Current Version",
              pinned="2.3.1", notes="port scanning (needs libpcap)"),
     ToolSpec("gitleaks", "secrets", ["gitleaks", "version"], ["gitleaks", "version"], "8.",
-             pinned="8.21.2", notes="secret scanning (source, history, artifacts)"),
+             pinned="8.30.1", notes="secret scanning (source, history, artifacts)"),
     ToolSpec("trivy", "infra", ["trivy", "--version"], ["trivy", "--version"], "Version:",
              pinned="0.76.2", notes="dependency/config/container vulnerability scanning"),
 ]
@@ -113,9 +132,9 @@ LIVE_TOOLCHAIN: list[ToolSpec] = [
 # tools, so they are verified here like every other tool rather than assumed.
 RUST_TOOLCHAIN: list[ToolSpec] = [
     ToolSpec("rustc", "rust", ["rustc", "--version"], ["rustc", "--version"],
-             "rustc", pinned="1.100.0", notes="Rust compiler (stable)"),
+             "rustc", pinned="1.100.1", notes="Rust compiler (stable)"),
     ToolSpec("cargo", "rust", ["cargo", "--version"], ["cargo", "--version"],
-             "cargo", pinned="1.100.0", notes="Rust build/test driver"),
+             "cargo", pinned="1.100.1", notes="Rust build/test driver"),
     ToolSpec("cargo-fuzz", "rust", ["cargo-fuzz", "--version"],
              ["cargo-fuzz", "--version"], "cargo-fuzz", pinned="0.13.2",
              notes="libFuzzer harnesses; needs nightly"),
@@ -123,7 +142,7 @@ RUST_TOOLCHAIN: list[ToolSpec] = [
              ["cargo-audit", "--version"], "cargo-audit", pinned="0.23.0",
              notes="RustSec advisory scan of Cargo.lock"),
     ToolSpec("cargo-deny", "rust", ["cargo-deny", "--version"],
-             ["cargo-deny", "--version"], "cargo-deny", pinned="0.22.0",
+             ["cargo-deny", "--version"], "cargo-deny", pinned="0.22.3",
              notes="licence, ban, advisory and source policy for a crate graph"),
     ToolSpec("clippy", "rust", ["cargo", "clippy", "--version"],
              ["cargo", "clippy", "--version"], "clippy", pinned="0.1.100",
@@ -160,7 +179,7 @@ LANGUAGE_TOOLCHAIN: list[ToolSpec] = [
 ISOLATED_TOOLS: list[ToolSpec] = [
     ToolSpec("myth", "solidity",
              ["{venv}/bin/myth", "version"], ["{venv}/bin/myth", "version"],
-             "Mythril", pinned="0.24.x", venv="mythril",
+             "Mythril", pinned="0.24.8", venv="mythril",
              notes="isolated venv (dependency conflicts with global site-packages)"),
 ]
 

@@ -19,6 +19,7 @@ from typing import Any, Iterable, Mapping
 #: weight, so the ordering is auditable and stable.
 P_WITNESS = 100              # the certifier already found a model violation
 P_CLAIM_FALSIFIED = 85       # the code's own claim is broken
+P_COMPOSITION = 80           # a declared link: only the composition moves that state
 P_FLOW_UNGUARDED = 75        # unprivileged input reaches a sensitive sink
 P_CHAIN = 65                 # primitives compose into a value-release path
 P_CLAIM_SURVIVED = 55        # claim held only within a bound; attack the blind spot
@@ -36,7 +37,7 @@ class Action:
     """One thing to look at next, the engine that runs it, and the reason."""
 
     id: str
-    kind: str          # witness | claim | flow | chain | primitive | function
+    kind: str          # witness | claim | protocol | flow | chain | primitive | function
     target: str
     engine: str        # poc | examine | trace | compose | probe
     priority: int
@@ -68,7 +69,8 @@ def plan(*, witnesses: Iterable[Mapping[str, Any]] = (),
          flows: Iterable[Mapping[str, Any]] = (),
          leads: Iterable[Mapping[str, Any]] = (),
          chains: Iterable[Mapping[str, Any]] = (),
-         functions: Iterable[Mapping[str, Any]] = ()) -> list[Action]:
+         functions: Iterable[Mapping[str, Any]] = (),
+         compositions: Iterable[Mapping[str, Any]] = ()) -> list[Action]:
     """Rank the next actions, strongest first. Deterministic; no I/O, no input."""
     actions: list[Action] = []
     seen: set[str] = set()
@@ -117,6 +119,19 @@ def plan(*, witnesses: Iterable[Mapping[str, Any]] = (),
                 P_CLAIM_UNTESTABLE,
                 "the claim was never actually tested; design a probe",
                 str(claim.get("blind_spot") or status), hint=hint))
+
+    for composition in compositions:
+        caller = str(composition.get("caller") or "")
+        callee = str(composition.get("callee") or "")
+        if not caller or not callee:
+            continue
+        receivers = int(composition.get("receivers") or 0)
+        add(Action(
+            _id("protocol", f"{caller} -> {callee}"), "protocol",
+            f"{caller} -> {callee}", "compose", P_COMPOSITION,
+            "a call leaves this contract for a contract in the tree; only the "
+            "composition moves the callee's state, a single-contract search cannot",
+            f"{receivers} receiver(s) of this type" if receivers else ""))
 
     for flow in flows:
         if flow.get("guarded"):

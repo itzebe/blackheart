@@ -13,6 +13,10 @@ lead, or just a change?
 It is not a dashboard. It is a detector, a classifier and an evidence store. A
 change is a lead; a lead is not a vulnerability. A commit is not a deployment.
 
+To find a target **before** it is popular, use `blackheart watch discover`; see
+[`EARLY_DISCOVERY.md`](EARLY_DISCOVERY.md). The watchtower then monitors the
+targets discovery surfaces.
+
 ## Non-goals and safety floor
 
 - No transaction is sent, ever. The engine has no signing path and no write RPC.
@@ -54,26 +58,27 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-43 independent records, in four groups:
+67 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
-| B | 10 | DeFi and Web3 |
-| C | 15 | additional programs |
-| D | 11 | discovery platforms (policy monitoring only) |
+| B | 17 | DeFi and Web3 |
+| C | 31 | additional programs |
+| D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **52 policy URLs**, **30 repositories**, **32 contracts** across
-5 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1). Six records have a
-named known-issue exclusion. Six have **no public program** and say so rather
-than inventing one.
+Recorded sources: **89 policy URLs**, **50 repositories**, **64 contracts** across
+6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Seven records
+have a named known-issue exclusion. Eight have **no public program** and say so
+rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 37 of 43 have an official policy URL; the 6 without one are named in the
-  registry (`NO_PUBLIC_PROGRAM_FOUND`).
-- 18 of 43 have a verified repository; 25 are named gaps.
-- 5 of 43 have a verified contract inventory; 38 are named gaps. A target with no
+- 53 of 63 have an official policy URL; the 8 without one carry only unofficial
+  listings, and the 7 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
+  than inventing a program.
+- 24 of 63 have a verified repository; 39 are named gaps.
+- 6 of 58 have a verified contract inventory; 52 are named gaps. A target with no
   recorded address is not claimed to be covered.
 
 Every record carries its own `eligibility`, `restrictions`, `known_issues`,
@@ -177,6 +182,27 @@ eligibility 15, evidence quality 10, reproducibility 10, research-effort
 efficiency 5. The threshold for active investigation is **80**. The score is
 explained component by component in every lead; it is never inflated.
 
+## From change to action
+
+A cycle's leads are ranked into next actions with `blackheart watch cycle
+--actions` (`blackheart/watch/actions.py`). The ranking is by **payoff class**,
+not a second score:
+
+| action | when | next engine |
+| --- | --- | --- |
+| `REVERIFY` | a deployed contract changed | `blackheart pipeline --source` |
+| `RESCAN` | a security-relevant repository change | `blackheart scan` |
+| `REASSESS` | the official policy changed | `blackheart preflight` |
+| `NOTE` | a change that is not security-relevant, or an inaccessible source | — |
+| `BLOCKED` | the target's participation gates are closed | — |
+
+Order is `REVERIFY` → `RESCAN` → `REASSESS` → `NOTE` → `BLOCKED`, then by the
+program's declared value class (`high` before `medium` before `low`), then by
+slug. A policy change never outranks a deployment change: a policy is a
+permission, a deployment is a fact. `eligible` is decided by the participation
+gates, never by the action or the score. An inaccessible source is a `NOTE` with
+the reason "a blind spot, never a clean check".
+
 ## Eligibility gates (fail closed)
 
 A target is actionable only when **all** of these are recorded true:
@@ -186,10 +212,10 @@ A target is actionable only when **all** of these are recorded true:
 3. `eligibility.platform_participation_allowed` — the operator participates on
    the platform (HackerOne, Immunefi, HackenProof, Bugcrowd, …).
 
-Current state: **none of the 43 records is permitted**. HackerOne and Immunefi
+Current state: **none of the 65 records is permitted**. HackerOne and Immunefi
 platforms are excluded by the operator's standing preference; Safe is `CLOSED`
 (prior research recorded it closed until 2026-12-01); Ticko is `TESTNET_ONLY`;
-six records have no public program. A policy sentence that appears to allow AI
+seven records have no public program. A policy sentence that appears to allow AI
 agents is surfaced as a **review signal** and never flips a gate automatically.
 
 ## Known-issue exclusions
@@ -307,8 +333,8 @@ first observations, not changes.
 
 | # | requirement | evidence |
 | --- | --- | --- |
-| 1 | every target has an independent record | 43 records; `blackheart watch targets --write research/bounty-monitor/targets`; `tests/test_watch.py::test_packaged_registry_is_complete_and_independent` |
-| 2 | official policies and scope recorded | 52 policy URLs; snapshots under `state/snapshots/policy/`; `test_first_cycle_baselines_and_reports_failure` |
+| 1 | every target has an independent record | 54 records; `blackheart watch targets --write research/bounty-monitor/targets`; `tests/test_watch.py::test_packaged_registry_is_complete_and_independent` |
+| 2 | official policies and scope recorded | 63 policy URLs; snapshots under `state/snapshots/policy/`; `test_first_cycle_baselines_and_reports_failure` |
 | 3 | a real repository change is detected and deduplicated | real Spotify Backstage `HEAD moved` event in cycle 8; local test `test_repo_change_is_not_deployment_evidence`; dedupe `test_second_cycle_deduplicates_and_survives_restart` |
 | 4 | a deployed-contract observation is compared to a baseline | 32 contracts fingerprinted; 31 verified source bundles captured; Safe singleton matches the official `codeHash`; a real two-version source diff is archived (`research/bounty-monitor/evidence/2026-11-21-real-source-diff-demo.md`); `test_contract_bytecode_change_is_a_deployment_change` |
 | 5 | source changes distinguished from deployments | `deployment_evidence: false` on every repo event; `test_repo_change_is_not_deployment_evidence`; a deployment change carries a real Sourcify delta (`test_deployment_change_carries_a_verified_source_diff`), and unchanged code never re-fetches (`test_source_is_not_refetched_when_nothing_moved`) |
@@ -318,6 +344,7 @@ first observations, not changes.
 | 9 | state survives a restart | `test_second_cycle_deduplicates_and_survives_restart` reloads from disk; cache restore/save in the workflow |
 | 10 | a failed source is reported honestly | Open Bug Bounty 403 recorded as `SOURCE INACCESSIBLE`; `test_failed_source_is_reported_honestly` |
 | 11 | no paid services or unauthorized actions | stdlib only, public endpoints, read-only RPC; `test_hourly_workflow...` asserts no `pip install` and no `eth_sendRawTransaction` |
+| 12 | a cycle's leads become ranked actions | `tests/test_watch_actions.py`; `blackheart watch cycle --actions` (no score; gates decide `eligible`) |
 
 ## What was actually observed (2026-11-21)
 

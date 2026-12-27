@@ -6,7 +6,6 @@ rejected as a duplicate. These tests pin the behaviour that would have caught it
 
 from __future__ import annotations
 
-from pathlib import Path
 
 from blackheart.models import (
     Classification,

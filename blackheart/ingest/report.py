@@ -8,6 +8,7 @@ hypothesis and then a reproduction.
 from __future__ import annotations
 
 from .flags import CandidateFlag
+from .model_coverage import render_gap
 from .solidity import SurfaceReport
 
 DISCLAIMER = (
@@ -97,6 +98,8 @@ def synthesis_as_dict(results) -> list[dict]:
             "unmodelled_ops": list(srep.unmodelled_ops),
             "unmodelled_statements": list(srep.unmodelled_statements),
             "invariants": list(srep.invariants),
+            "wrap": bool(getattr(srep, "wrap", False)),
+            "pragma": getattr(srep, "pragma", ""),
             "notes": list(srep.notes),
             "model_coverage": dict(getattr(srep, "model_coverage", {}) or {}),
             "broke": cert.broke,
@@ -121,6 +124,12 @@ def render_synthesis(results) -> str:
         if srep.unmodelled_ops:
             lines.append(f"- Unmodelled operations (not simulated): {', '.join(srep.unmodelled_ops)}")
         lines.append(f"- Derived invariants: {', '.join(srep.invariants) or '(none)'}")
+        if getattr(srep, "wrap", False):
+            pragma = getattr(srep, "pragma", "")
+            lines.append(
+                "- Arithmetic: pre-0.8 wrapping semantics"
+                + (f" (pragma {pragma})" if pragma else "")
+                + "; overflow/underflow is a witness, not a revert")
         for note in srep.notes:
             lines.append(f"- Note: {note}")
         cov = getattr(srep, "model_coverage", {}) or {}
@@ -134,11 +143,7 @@ def render_synthesis(results) -> str:
                 f"{summary.get('unmodelled_call_edges', 0)} unresolved call edge(s))"
             )
             for gap in (cov.get("gaps") or [])[:5]:
-                lines.append(
-                    f"  - gap: {gap.get('path', '')}:{gap.get('line', '')} "
-                    f"{gap.get('function', '')} - "
-                    f"{gap.get('statement') or gap.get('reason', '')}"
-                )
+                lines.append(f"  - gap: {render_gap(gap)}")
         lines.append(f"- Verdict: {cert.verdict_line()}")
         lines.append("")
         for v in cert.violations[:3]:
@@ -166,6 +171,9 @@ def rust_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
         "leads": len(flags),
         "leads_by_rule": dict(sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0]))),
         "errors": list(report.errors),
+        "skipped": list(report.skipped),
+        "programs": [{"program_id": pid, "crate": crate}
+                     for pid, crate in report.programs],
         "disclaimer": DISCLAIMER,
         "surface": [
             {
@@ -188,7 +196,11 @@ def rust_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
     }
 
 
-def render_rust_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
+def render_rust_markdown(
+    report,
+    flags: tuple[CandidateFlag, ...],
+    excluded_programs: tuple[tuple[str, str], ...] = (),
+) -> str:
     """The human-readable form of a Rust surface scan."""
     lines: list[str] = []
     lines.append("# Attack-surface ingestion (Rust / Substrate)")
@@ -198,7 +210,30 @@ def render_rust_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
     lines.append(f"- modules: {len(report.modules)}")
     lines.append(f"- dispatchables (attacker-reachable): {len(report.dispatchables)}")
     lines.append(f"- leads: {len(flags)}")
+    if report.skipped:
+        lines.append(f"- skipped (vendored: no member of the root workspace): {len(report.skipped)}")
+    if excluded_programs:
+        lines.append(f"- excluded by --program-id: {len(excluded_programs)} program crate(s)")
     lines.append("")
+
+    if report.programs or excluded_programs:
+        lines.append("## Programs")
+        lines.append("")
+        lines.append("| program id | crate | status |")
+        lines.append("|---|---|---|")
+        for pid, crate in report.programs:
+            lines.append(f"| `{pid}` | `{crate}` | in scope |")
+        for pid, crate in excluded_programs:
+            lines.append(f"| `{pid}` | `{crate}` | excluded (--program-id) |")
+        lines.append("")
+
+    if not report.dispatchables:
+        lines.append(
+            "No dispatchable in the production surface. That is a **library surface, "
+            "not a clean target**: the lead model asks what an unprivileged account can "
+            "call, and a crate that exposes nothing to call is outside it."
+        )
+        lines.append("")
 
     if report.dispatchables:
         lines.append("## Dispatchables")
@@ -209,6 +244,15 @@ def render_rust_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
             for f in module.dispatchables:
                 weight = f.weight or "—"
                 lines.append(f"| {module.name} | `{f.name}` | `{weight}` | {module.path}:{f.line} |")
+        lines.append("")
+
+    if report.skipped:
+        lines.append("## Not the target")
+        lines.append("")
+        for path in report.skipped[:20]:
+            lines.append(f"- `{path}`")
+        if len(report.skipped) > 20:
+            lines.append(f"- ... and {len(report.skipped) - 20} more")
         lines.append("")
 
     if flags:
@@ -363,19 +407,20 @@ def render_go_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
     if flags:
         lines.append("## Candidate leads")
         lines.append("")
-        lines.append("| severity | rule | category | function | location | evidence |")
-        lines.append("|---|---|---|---|---|---|")
+        lines.append("| severity | reachability | rule | category | function | location | evidence |")
+        lines.append("|---|---|---|---|---|---|---|")
         for flag in flags:
             evidence = flag.evidence.replace("|", "\\|")
             lines.append(
-                f"| {flag.severity_hint} | `{flag.rule}` | {flag.category} | "
+                f"| {flag.severity_hint} | {flag.reachability or '—'} | `{flag.rule}` | {flag.category} | "
                 f"`{flag.contract}.{flag.function}` | {flag.path}:{flag.line} | `{evidence}` |"
             )
         lines.append("")
         lines.append("### The question each lead asks")
         lines.append("")
         for flag in flags:
-            lines.append(f"- **{flag.rule}** ({flag.path}:{flag.line}) — {flag.question}")
+            reach = f"[{flag.reachability}] " if flag.reachability else ""
+            lines.append(f"- **{flag.rule}** {reach}({flag.path}:{flag.line}) — {flag.question}")
         lines.append("")
 
     if report.errors:
@@ -388,3 +433,265 @@ def render_go_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
     lines.append("> " + DISCLAIMER)
     lines.append("")
     return "\n".join(lines)
+
+
+def java_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
+    """The machine-readable form of a Java surface scan."""
+    by_rule: dict[str, int] = {}
+    for flag in flags:
+        by_rule[flag.rule] = by_rule.get(flag.rule, 0) + 1
+    return {
+        "language": "java",
+        "root": report.root,
+        "files_scanned": len(report.files),
+        "classes": len(report.classes),
+        "methods": len(report.methods),
+        "entry_points": len(report.entries),
+        "handlers": len(report.handlers),
+        "leads": len(flags),
+        "leads_by_rule": dict(sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "errors": list(report.errors),
+        "disclaimer": DISCLAIMER,
+        "surface": [
+            {
+                "package": klass.package,
+                "path": klass.path,
+                "class": klass.name,
+                "kind": klass.kind,
+                "annotations": list(klass.annotation_names),
+                "fields": [
+                    {"name": f.name, "type": f.type, "line": f.line}
+                    for f in klass.fields
+                ],
+                "entry_points": [
+                    {"name": m.name, "line": m.line, "annotations": list(m.annotation_names),
+                     "visibility": m.visibility, "handler": m.is_handler,
+                     "state_changing": m.is_state_changing,
+                     "auth_guard": m.has_auth_guard}
+                    for m in klass.methods if m.is_entry
+                ],
+            }
+            for klass in report.classes
+        ],
+        "lead_details": [flag.as_dict() for flag in flags],
+    }
+
+
+def render_java_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
+    """The human-readable form of a Java surface scan."""
+    lines: list[str] = []
+    lines.append("# Attack-surface ingestion (Java)")
+    lines.append("")
+    lines.append(f"- root: `{report.root}`")
+    lines.append(f"- files scanned: {len(report.files)}")
+    lines.append(f"- classes: {len(report.classes)}")
+    lines.append(f"- methods: {len(report.methods)}")
+    lines.append(f"- entry points: {len(report.entries)}")
+    lines.append(f"- HTTP handlers: {len(report.handlers)}")
+    lines.append(f"- leads: {len(flags)}")
+    lines.append("")
+    if report.errors:
+        lines.append("## Read errors")
+        lines.append("")
+        for error in report.errors:
+            lines.append(f"- {error}")
+        lines.append("")
+    lines.append("## Entry points")
+    lines.append("")
+    if not report.entries:
+        lines.append("No reachable entry point was recovered.")
+        lines.append("")
+    for method in report.entries:
+        flags_here = [f.rule for f in flags
+                      if f.path == method.path and f.function == method.name]
+        lines.append(
+            f"- `{method.class_name}.{method.name}` `{method.path}:{method.line}` "
+            f"({method.visibility}"
+            + (f", {', '.join(method.annotation_names)}" if method.annotation_names else "")
+            + ")"
+            + (f" — leads: {', '.join(sorted(set(flags_here)))}" if flags_here else ""))
+    lines.append("")
+    if flags:
+        lines.append("## Leads")
+        lines.append("")
+        for flag in flags:
+            lines.append(
+                f"- **{flag.rule}** ({flag.severity_hint}, {flag.category}) "
+                f"`{flag.contract}.{flag.function}` `{flag.path}:{flag.line}`")
+            lines.append(f"  - {flag.evidence}")
+            lines.append(f"  - question: {flag.question}")
+        lines.append("")
+    lines.append(DISCLAIMER)
+    return "\n".join(lines) + "\n"
+
+
+def csharp_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
+    """The machine-readable form of a C# surface scan."""
+    by_rule: dict[str, int] = {}
+    for flag in flags:
+        by_rule[flag.rule] = by_rule.get(flag.rule, 0) + 1
+    return {
+        "language": "csharp",
+        "root": report.root,
+        "files_scanned": len(report.files),
+        "classes": len(report.classes),
+        "methods": len(report.methods),
+        "entry_points": len(report.entries),
+        "handlers": len(report.handlers),
+        "leads": len(flags),
+        "leads_by_rule": dict(sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "errors": list(report.errors),
+        "disclaimer": DISCLAIMER,
+        "surface": [
+            {
+                "namespace": klass.namespace,
+                "path": klass.path,
+                "class": klass.name,
+                "kind": klass.kind,
+                "attributes": list(klass.attribute_names),
+                "controller": klass.is_controller,
+                "fields": [
+                    {"name": f.name, "type": f.type, "line": f.line}
+                    for f in klass.fields
+                ],
+                "entry_points": [
+                    {"name": m.name, "line": m.line, "attributes": list(m.attribute_names),
+                     "visibility": m.visibility, "handler": m.is_handler,
+                     "state_changing": m.is_state_changing,
+                     "auth_guard": m.has_auth_guard}
+                    for m in klass.methods if m.is_entry
+                ],
+            }
+            for klass in report.classes
+        ],
+        "lead_details": [flag.as_dict() for flag in flags],
+    }
+
+
+def render_csharp_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
+    """The human-readable form of a C# surface scan."""
+    lines: list[str] = []
+    lines.append("# Attack-surface ingestion (C#)")
+    lines.append("")
+    lines.append(f"- root: `{report.root}`")
+    lines.append(f"- files scanned: {len(report.files)}")
+    lines.append(f"- classes: {len(report.classes)}")
+    lines.append(f"- methods: {len(report.methods)}")
+    lines.append(f"- entry points: {len(report.entries)}")
+    lines.append(f"- HTTP handlers: {len(report.handlers)}")
+    lines.append(f"- leads: {len(flags)}")
+    lines.append("")
+    if report.errors:
+        lines.append("## Read errors")
+        lines.append("")
+        for error in report.errors:
+            lines.append(f"- {error}")
+        lines.append("")
+    lines.append("## Entry points")
+    lines.append("")
+    if not report.entries:
+        lines.append("No reachable entry point was recovered.")
+        lines.append("")
+    for method in report.entries:
+        flags_here = [f.rule for f in flags
+                      if f.path == method.path and f.function == method.name]
+        lines.append(
+            f"- `{method.class_name}.{method.name}` `{method.path}:{method.line}` "
+            f"({method.visibility}"
+            + (f", {', '.join(method.attribute_names)}" if method.attribute_names else "")
+            + ")"
+            + (f" — leads: {', '.join(sorted(set(flags_here)))}" if flags_here else ""))
+    lines.append("")
+    if flags:
+        lines.append("## Leads")
+        lines.append("")
+        for flag in flags:
+            lines.append(
+                f"- **{flag.rule}** ({flag.severity_hint}, {flag.category}) "
+                f"`{flag.contract}.{flag.function}` `{flag.path}:{flag.line}`")
+            lines.append(f"  - {flag.evidence}")
+            lines.append(f"  - question: {flag.question}")
+        lines.append("")
+    lines.append(DISCLAIMER)
+    return "\n".join(lines) + "\n"
+
+
+def php_as_dict(report, flags: tuple[CandidateFlag, ...]) -> dict:
+    """The machine-readable form of a PHP surface scan."""
+    by_rule: dict[str, int] = {}
+    for flag in flags:
+        by_rule[flag.rule] = by_rule.get(flag.rule, 0) + 1
+    return {
+        "language": "php",
+        "root": report.root,
+        "files_scanned": len(report.files),
+        "classes": len(report.classes),
+        "methods": len(report.methods),
+        "entry_points": len(report.entries),
+        "leads": len(flags),
+        "leads_by_rule": dict(sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "errors": list(report.errors),
+        "disclaimer": DISCLAIMER,
+        "surface": [
+            {
+                "namespace": klass.namespace,
+                "path": klass.path,
+                "class": klass.name,
+                "kind": klass.kind,
+                "fields": [{"name": f.name, "line": f.line} for f in klass.fields],
+                "entry_points": [
+                    {"name": m.name, "line": m.line, "visibility": m.visibility,
+                     "state_changing": m.is_state_changing,
+                     "auth_guard": m.has_auth_guard}
+                    for m in klass.methods if m.is_entry
+                ],
+            }
+            for klass in report.classes
+        ],
+        "lead_details": [flag.as_dict() for flag in flags],
+    }
+
+
+def render_php_markdown(report, flags: tuple[CandidateFlag, ...]) -> str:
+    """The human-readable form of a PHP surface scan."""
+    lines: list[str] = []
+    lines.append("# Attack-surface ingestion (PHP)")
+    lines.append("")
+    lines.append(f"- root: `{report.root}`")
+    lines.append(f"- files scanned: {len(report.files)}")
+    lines.append(f"- classes: {len(report.classes)}")
+    lines.append(f"- methods: {len(report.methods)}")
+    lines.append(f"- entry points: {len(report.entries)}")
+    lines.append(f"- leads: {len(flags)}")
+    lines.append("")
+    if report.errors:
+        lines.append("## Read errors")
+        lines.append("")
+        for error in report.errors:
+            lines.append(f"- {error}")
+        lines.append("")
+    lines.append("## Entry points")
+    lines.append("")
+    if not report.entries:
+        lines.append("No reachable entry point was recovered.")
+        lines.append("")
+    for method in report.entries:
+        flags_here = [f.rule for f in flags
+                      if f.path == method.path and f.function == method.name]
+        lines.append(
+            f"- `{method.class_name}.{method.name}` `{method.path}:{method.line}` "
+            f"({method.visibility})"
+            + (f" — leads: {', '.join(sorted(set(flags_here)))}" if flags_here else ""))
+    lines.append("")
+    if flags:
+        lines.append("## Leads")
+        lines.append("")
+        for flag in flags:
+            lines.append(
+                f"- **{flag.rule}** ({flag.severity_hint}, {flag.category}) "
+                f"`{flag.contract}.{flag.function}` `{flag.path}:{flag.line}`")
+            lines.append(f"  - {flag.evidence}")
+            lines.append(f"  - question: {flag.question}")
+        lines.append("")
+    lines.append(DISCLAIMER)
+    return "\n".join(lines) + "\n"

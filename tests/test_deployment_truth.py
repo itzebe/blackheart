@@ -122,11 +122,28 @@ def test_an_address_finding_cannot_be_confirmed_without_deployment_truth():
     assert record.confirm() is True
     refused = replace(record, deployment_truth={}, status="UNCONFIRMED")
     assert refused.confirm() is False
-    assert any("deployment truth" in item
+    assert any("live deployment" in item
                for item in refused.missing_confirmation_fields())
     named = replace(record, target="reference-vault", deployment_truth={},
                     status="UNCONFIRMED")
-    assert named.confirm() is True
+    assert named.confirm() is False
+    assert any("live deployment" in item
+               for item in named.missing_confirmation_fields())
+
+
+def test_a_source_only_finding_needs_an_explicit_policy_exception():
+    from blackheart.findings import FindingRecord
+
+    base = FindingRecord(
+        finding_id="BH-SRC-1", title="source-only", target="reference-vault",
+        evidence_ids=["ev-1"], verification_result="reproduced",
+        reviewer="reviewer-2", deployment_status="SOURCE_ONLY")
+    assert base.confirm() is False
+    assert any("live deployment" in item for item in base.missing_confirmation_fields())
+    authorized = FindingRecord.from_dict({
+        **base.to_dict(), "source_only_authorized": True,
+        "source_only_policy": "policy covers undeployed source"})
+    assert authorized.confirm() is True
 
 
 def test_findings_confirm_requires_and_accepts_deployment_truth(tmp_path, capsys):
@@ -154,7 +171,7 @@ def test_findings_confirm_requires_and_accepts_deployment_truth(tmp_path, capsys
                      "--evidence", str(tmp_path / "evidence")]) == 1
     refused = json.loads(capsys.readouterr().out)
     assert refused["confirmed"] is False
-    assert "deployment truth" in refused["reason"]
+    assert "live deployment" in refused["reason"]
 
     assert cli_main([*base, "confirm", "--finding", "BH-ADDR-1",
                      "--evidence", str(tmp_path / "evidence"),
@@ -185,3 +202,44 @@ def test_deployment_truth_binds_the_source_to_the_runtime(monkeypatch):
     assert mismatch.source_bound is False
     assert mismatch.runtime_binding["status"] == "MISMATCH"
     assert truth_mod.validate_deployment_truth(mismatch.to_dict())[0] is False
+
+
+def test_the_tree_settings_are_a_first_guess_not_a_pin():
+    """A deployment built by a different pipeline than the tree's foundry.toml
+    still gets a chance to bind.
+
+    ``_inference_candidates`` returns nothing when every setting is known, which
+    made the recompile mismatch final for a pinned build. Measured on four Ethos
+    contracts on Base whose deployed runtime is 7-84% larger than the tree's
+    via-ir build: the tree's own settings are now the preferred candidate, and
+    the unpinned matrix follows.
+    """
+    from blackheart.ingest.truth import infer_compile_settings
+
+    tree = {"via_ir": True, "bytecode_hash": "none", "optimizer": True,
+            "optimizer_runs": 200, "evm_version": "cancun"}
+    tried: list[dict] = []
+
+    def never(candidate):
+        tried.append(dict(candidate))
+        return None
+
+    won, result = infer_compile_settings({"evm_version": "cancun"}, never, prefer=tree)
+    assert won is None and result is None
+    assert tried[0] == tree, "the tree's own settings are tried first"
+    assert any(not c["via_ir"] for c in tried[1:]), "a non-via-ir build is reachable"
+    assert any(c["optimizer"] is False for c in tried[1:])
+    assert all(c.get("evm_version") == "cancun" for c in tried), "evm_version stays pinned"
+
+
+def test_a_pinned_setting_is_never_varied():
+    from blackheart.ingest.truth import infer_compile_settings
+
+    tried: list[dict] = []
+
+    def never(candidate):
+        tried.append(dict(candidate))
+        return None
+
+    infer_compile_settings({"optimizer": False}, never)
+    assert tried and all(c["optimizer"] is False for c in tried)

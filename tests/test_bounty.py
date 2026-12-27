@@ -18,7 +18,6 @@ import pytest
 
 from blackheart.bounty import (
     BountyLedger,
-    Evaluation,
     Outcome,
     PolicySnapshot,
     ProgramPolicy,

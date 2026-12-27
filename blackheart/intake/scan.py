@@ -114,11 +114,89 @@ def _scan_go(root: str) -> tuple[int, list[str]]:
     return len(report.packages), list(report.errors)
 
 
+def _scan_js_ts(root: str) -> tuple[int, list[str]]:
+    from ..scan.engine import scan_tree
+
+    report = scan_tree(root, languages={"JavaScript/TypeScript"})
+    units = sum(
+        c.files for c in report.coverage if c.language == "JavaScript/TypeScript"
+    )
+    return units, []
+
+
+def _scan_python(root: str) -> tuple[int, list[str]]:
+    from ..scan.engine import scan_tree
+
+    report = scan_tree(root, languages={"Python"})
+    units = sum(c.files for c in report.coverage if c.language == "Python")
+    return units, []
+
+
+def _scan_c_cpp(root: str) -> tuple[int, list[str]]:
+    from ..scan.engine import scan_tree
+
+    report = scan_tree(root, languages={"C/C++"})
+    units = sum(c.files for c in report.coverage if c.language == "C/C++")
+    return units, []
+
+
+def _scan_java(root: str) -> tuple[int, list[str]]:
+    from ..ingest.java import ingest_java
+
+    report = ingest_java(root)
+    return len(report.classes), list(report.errors)
+
+
+def _scan_csharp(root: str) -> tuple[int, list[str]]:
+    from ..ingest.csharp import ingest_csharp
+
+    report = ingest_csharp(root)
+    return len(report.classes), list(report.errors)
+
+
+def _scan_php(root: str) -> tuple[int, list[str]]:
+    from ..ingest.php import ingest_php
+
+    report = ingest_php(root)
+    return len(report.classes), list(report.errors)
+
+
+def _scan_by_language(root: str, language: str) -> tuple[int, list[str]]:
+    from ..scan.engine import scan_tree
+
+    report = scan_tree(root, languages={language})
+    units = sum(c.files for c in report.coverage if c.language == language)
+    return units, []
+
+
+def _scan_shell(root: str) -> tuple[int, list[str]]:
+    return _scan_by_language(root, "Shell")
+
+
+def _scan_sql(root: str) -> tuple[int, list[str]]:
+    return _scan_by_language(root, "SQL")
+
+
+def _scan_protobuf(root: str) -> tuple[int, list[str]]:
+    return _scan_by_language(root, "Protobuf")
+
+
 _SCANNERS = {
     "solidity": ("scan_source", _scan_solidity),
     "vyper": ("scan_vyper", _scan_vyper),
     "rust": ("ingest_rust", _scan_rust),
     "go": ("ingest_go", _scan_go),
+    "javascript": ("scan_tree", _scan_js_ts),
+    "typescript": ("scan_tree", _scan_js_ts),
+    "python": ("scan_tree", _scan_python),
+    "c": ("scan_tree", _scan_c_cpp),
+    "cpp": ("scan_tree", _scan_c_cpp),
+    "java": ("ingest_java", _scan_java),
+    "csharp": ("ingest_csharp", _scan_csharp),
+    "php": ("ingest_php", _scan_php),
+    "shell": ("scan_tree", _scan_shell),
+    "sql": ("scan_tree", _scan_sql),
+    "protobuf": ("scan_tree", _scan_protobuf),
 }
 
 

@@ -75,6 +75,18 @@ install_python_pkg() {
     say "WARN: editable install failed; you can still run 'python3 -m blackheart' from the repo root"
 }
 
+install_solc() {
+  # The compiler the in-engine standard-JSON path needs, from the pinned
+  # manifest. It used to arrive only as a side effect of the slither venv, so a
+  # `--core` install left forge working and solc missing -- and the pin was never
+  # verified because the digest was keyed by the host arch while the lookup used
+  # the asset name. `engines bootstrap` verifies the digest and refuses an
+  # unpinned architecture.
+  say "installing pinned solc (blackheart engines bootstrap --engine solc)"
+  python3 -m blackheart engines bootstrap --engine solc >/dev/null 2>&1 || \
+    say "WARN: pinned solc install failed; run 'python3 -m blackheart engines bootstrap --engine solc'"
+}
+
 install_solidity_engines() {
   # The Solidity analysis engines are installed from the pinned manifest, into
   # isolated venvs. Installing slither-analyzer into the system interpreter
@@ -92,13 +104,17 @@ install_python_tools() {
   # system-wide install of semgrep also shadows this repository's `tests`
   # package. The tool registry resolves these venvs directly, so they never need
   # to be on PATH.
-  local tool
-  for tool in semgrep sqlmap wafw00f arjun bandit pip-audit njsscan; do
+  # Every pin here mirrors `blackheart/tools/__init__.py`; a test fails if the
+  # two drift, so the registry's `pinned` field is what actually gets installed.
+  local spec tool
+  for spec in semgrep==1.189.0 sqlmap==1.10.12 wafw00f==2.4.2 arjun==2.2.7 \
+              bandit==1.9.4 pip-audit==2.10.1 njsscan==1.0.2; do
+    tool="${spec%%==*}"
     if [ -x "$VENV_DIR/$tool/bin/$tool" ]; then say "$tool already present"; continue; fi
-    say "installing $tool in its own venv"
+    say "installing $spec in its own venv"
     python3 -m venv "$VENV_DIR/$tool" 2>/dev/null && \
-      "$VENV_DIR/$tool/bin/pip" install --quiet --disable-pip-version-check "$tool" 2>&1 | tail -1 || \
-      say "WARN: $tool install failed"
+      "$VENV_DIR/$tool/bin/pip" install --quiet --disable-pip-version-check "$spec" 2>&1 | tail -1 || \
+      say "WARN: $spec install failed"
   done
 
   install_solidity_engines
@@ -107,14 +123,15 @@ install_python_tools() {
   if [ ! -x "$VENV_DIR/mythril/bin/myth" ]; then
     say "installing mythril in an isolated venv"
     python3 -m venv "$VENV_DIR/mythril" 2>/dev/null && \
-      "$VENV_DIR/mythril/bin/pip" install --quiet mythril 'setuptools<81' 2>&1 | tail -2 || \
+      "$VENV_DIR/mythril/bin/pip" install --quiet 'mythril==0.24.8' 'setuptools<81' 2>&1 | tail -2 || \
       say "WARN: mythril install failed (optional)"
   fi
 
   # A default solc so slither/forge can compile without network per-run.
-  # solc-select ships inside the slither venv, not the system interpreter.
+  # solc-select ships inside the slither venv, not the system interpreter; it is
+  # only a fallback now that `install_solc` pins the compiler from the manifest.
   local solc_select="$VENV_DIR/slither/bin/solc-select"
-  if [ -x "$solc_select" ]; then
+  if [ -x "$solc_select" ] && [ ! -x "$BIN_DIR/solc" ]; then
     if "$solc_select" install 0.8.26 >/dev/null 2>&1 && \
        "$solc_select" use 0.8.26 >/dev/null 2>&1; then
       # The verifier resolves tools from ~/.blackheart/bin; expose the shim
@@ -204,6 +221,12 @@ install_rust() {
   rustup toolchain list 2>/dev/null | grep -q nightly || \
     rustup toolchain install nightly --profile minimal >/dev/null 2>&1 || \
     say "WARN: nightly toolchain install failed (cargo-fuzz will not run)"
+  # Legacy crates stop compiling on newer rustc: near-sdk 3.x pulls a `time`
+  # that needs 1.75. Install it so an old contract tree is testable instead of
+  # blocked; the version the target pins is still what its compatibility record states.
+  rustup toolchain list 2>/dev/null | grep -q '^1\.75\.0' || \
+    rustup toolchain install 1.75.0 --profile minimal >/dev/null 2>&1 || \
+    say "WARN: 1.75.0 toolchain install failed (legacy crates will not build)"
   rustup component add clippy rustfmt --toolchain stable >/dev/null 2>&1 || \
     say "WARN: clippy/rustfmt component install failed"
 }
@@ -212,11 +235,13 @@ install_cargo_tools() {
   [ "$CORE_ONLY" = 1 ] && return 0
   [ "$NO_RUST" = 1 ] && return 0
   have cargo || { say "cargo unavailable; skipping cargo-* tools"; return 0; }
-  local tool
-  for tool in cargo-fuzz cargo-audit cargo-deny; do
+  local spec tool
+  for spec in cargo-fuzz@0.13.2 cargo-audit@0.23.0 cargo-deny@0.22.3; do
+    tool="${spec%@*}"
     if [ -x "$HOME/.cargo/bin/$tool" ]; then say "$tool already present"; continue; fi
-    say "installing $tool (compiles from source; this takes a few minutes)"
-    cargo install "$tool" --locked >/dev/null 2>&1 || say "WARN: $tool install failed"
+    say "installing $spec (compiles from source; this takes a few minutes)"
+    cargo install "$tool" --version "${spec##*@}" --locked >/dev/null 2>&1 || \
+      say "WARN: $spec install failed"
   done
 }
 
@@ -260,15 +285,15 @@ install_go_tools() {
     "github.com/projectdiscovery/dnsx/cmd/dnsx@v1.2.1" \
     "github.com/hahwul/dalfox/v2@v2.9.2" \
     "github.com/lc/gau/v2/cmd/gau@v2.2.3" \
-    "github.com/tomnomnom/waybackurls@latest" \
+    "github.com/tomnomnom/waybackurls@v0.1.0" \
     "github.com/projectdiscovery/naabu/v2/cmd/naabu@v2.3.1" \
-    "github.com/securego/gosec/v2/cmd/gosec@latest" \
-    "golang.org/x/vuln/cmd/govulncheck@latest" \
-    "honnef.co/go/tools/cmd/staticcheck@latest" \
-    "github.com/google/osv-scanner/cmd/osv-scanner@latest" \
-    "github.com/anchore/grype/cmd/grype@latest" \
-    "github.com/anchore/syft/cmd/syft@latest" \
-    "github.com/aquasecurity/trivy/cmd/trivy@latest"; do
+    "github.com/securego/gosec/v2/cmd/gosec@v2.30.0" \
+    "golang.org/x/vuln/cmd/govulncheck@v1.11.0" \
+    "honnef.co/go/tools/cmd/staticcheck@v0.8.2" \
+    "github.com/google/osv-scanner/cmd/osv-scanner@v1.9.2" \
+    "github.com/anchore/grype/cmd/grype@v0.122.1" \
+    "github.com/anchore/syft/cmd/syft@v1.57.2" \
+    "github.com/aquasecurity/trivy/cmd/trivy@v0.76.2"; do
     module="${spec%@*}"
     name="$(basename "$module")"
     case "$name" in
@@ -293,8 +318,12 @@ install_system_pkgs() {
   dpkg -s libpcap-dev >/dev/null 2>&1 || pkgs+=(libpcap-dev)
   [ "${#pkgs[@]}" -eq 0 ] && { say "system packages already present"; return 0; }
   say "installing system packages: ${pkgs[*]}"
-  sudo apt-get update -qq >/dev/null 2>&1
-  sudo apt-get install -y -qq "${pkgs[@]}" >/dev/null 2>&1 || say "WARN: system package install failed"
+  # Bounded: an unreachable or slow mirror must not hang the whole install, which
+  # otherwise leaves every later tool uninstalled with no message. A timeout is a
+  # WARN and the script continues; `blackheart tools verify` names what is left.
+  timeout 300 sudo apt-get update -qq >/dev/null 2>&1 || say "WARN: apt-get update timed out or failed"
+  timeout 900 sudo apt-get install -y -qq "${pkgs[@]}" >/dev/null 2>&1 || \
+    say "WARN: system package install failed or timed out: ${pkgs[*]}"
 }
 
 install_npm_tools() {
@@ -302,7 +331,7 @@ install_npm_tools() {
   have npm || { say "npm unavailable; skipping retire"; return 0; }
   if have retire; then say "retire already present"; return 0; fi
   say "installing retire (JavaScript dependency scan)"
-  sudo npm install -g retire >/dev/null 2>&1 || npm install -g retire >/dev/null 2>&1 || \
+  sudo npm install -g retire@6.1.2 >/dev/null 2>&1 || npm install -g retire@6.1.2 >/dev/null 2>&1 || \
     say "WARN: retire install failed"
 }
 
@@ -350,6 +379,7 @@ verify_tools() {
 # --------------------------------------------------------------------------- #
 if [ "$VERIFY_ONLY" = 0 ]; then
   install_foundry
+  install_solc
   install_harness_deps
   install_go
   install_system_pkgs
@@ -393,6 +423,14 @@ python3 -m blackheart provision >/dev/null 2>&1 && \
 say "external intelligence: You.com primary (set YDC_API_KEY) + keyless fallbacks (duckduckgo, wikipedia)"
 python3 -m blackheart intel providers 2>/dev/null | sed 's/^/'"$LOG_PREFIX"'   /' || \
   say "WARN: could not read provider status; run 'python3 -m blackheart intel providers'"
+
+# Tools whose installation is a licence acceptance are never fetched here (see
+# LICENCE_GATED_INSTALL in blackheart/tools/__init__.py). Smoke testing requires
+# this block to name each one, so an exemption can never be silent.
+say "licence-gated tool (install by hand, and the engine reports it MISSING until then):"
+say "  codeql: download the official CLI bundle from https://github.com/github/codeql-cli-binaries/releases"
+say "          after accepting the CodeQL licence (free for open-source code only), then put"
+say "          codeql on PATH or set \$BLACKHEART_CODEQL"
 
 say "done. Add to PATH for future shells:"
 say "  export PATH=\"\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.cargo/bin:\$HOME/.local/bin:\$HOME/go/bin:\$HOME/.local/go/bin:/usr/local/go/bin\""

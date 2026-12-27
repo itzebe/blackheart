@@ -241,3 +241,41 @@ def test_a_same_model_claim_contradicting_an_independent_gate6_detail_is_refused
     blockers = submission_blockers(finding)
     assert any("inconsistent" in b for b in blockers)
     assert not any(b.startswith("claimed an independent-model review") for b in blockers)
+
+
+def test_write_report_refuses_a_finding_the_triage_gate_rejects(tmp_path):
+    """The report path is the output filter: an unconfirmed finding is not written."""
+    import pytest
+
+    finding = Finding(finding_id="t:3", title="Unproven hypothesis",
+                      target="example", classification=Classification.NEEDS_MORE_EVIDENCE)
+    assert not is_submission_ready(finding)
+    with pytest.raises(PermissionError, match="triage gate"):
+        write_report(finding, tmp_path / "reports")
+    assert not list((tmp_path / "reports").glob("*.md"))
+
+
+def test_an_explicit_draft_is_written_and_still_states_the_real_classification(tmp_path):
+    finding = Finding(finding_id="t:4", title="Draft hypothesis",
+                      target="example", classification=Classification.NEEDS_MORE_EVIDENCE)
+    path = write_report(finding, tmp_path / "reports", draft=True)
+    text = path.read_text(encoding="utf-8")
+    assert "**Classification:** NEEDS_MORE_EVIDENCE" in text
+    assert "**Classification:** CONFIRMED" not in text
+
+
+def test_the_report_cli_exits_two_when_the_gate_is_unsatisfied(tmp_path, capsys):
+    """`blackheart report` is a report path, so it fails closed, not open."""
+    import json
+
+    from blackheart.cli import main
+
+    src = tmp_path / "finding.json"
+    src.write_text(json.dumps(Finding(finding_id="t:5", title="Unproven",
+                                      target="example",
+                                      classification=Classification.NEEDS_MORE_EVIDENCE).to_dict()),
+                   encoding="utf-8")
+    code = main(["report", "--finding", str(src), "--out", str(tmp_path / "out")])
+    assert code == 2
+    assert "triage gate" in capsys.readouterr().err
+    assert not list((tmp_path / "out").glob("*.md"))

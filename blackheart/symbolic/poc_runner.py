@@ -53,6 +53,10 @@ class PocRunOutcome:
     test_name: str
     output: str = ""
     project_dir: str = ""
+    # The guarded twin's own run, when one was executed. It is kept so the
+    # record can show the rejection as evidence instead of only folding it into
+    # this outcome's status.
+    control: Optional["PocRunOutcome"] = None
 
     def as_dict(self) -> dict:
         return {
@@ -65,13 +69,27 @@ class PocRunOutcome:
         }
 
 
+def _with_extra(toml: str, extra: str) -> str:
+    """Insert ``extra`` profile settings before the ``[invariant]`` section."""
+    extra = extra.strip()
+    if not extra:
+        return toml
+    marker = "\n[invariant]"
+    if marker in toml:
+        return toml.replace(marker, "\n" + extra + marker, 1)
+    return toml + "\n" + extra + "\n"
+
+
 def write_poc_project(solidity: str, root: str | Path, *,
                       filename: str = "Poc.t.sol",
-                      sources: Optional[dict[str, str]] = None) -> Path:
+                      sources: Optional[dict[str, str]] = None,
+                      foundry_extra: str = "") -> Path:
     """Write a standalone Foundry project; the PoC needs no forge-std import.
 
     ``sources`` writes the target's verified files under ``src/`` so a
     source-level PoC can import the real contract instead of an etched blob.
+    ``foundry_extra`` adds profile settings (a harness that writes its snapshot
+    file needs ``fs_permissions``; a plain PoC does not).
     """
     project = Path(root)
     (project / "test").mkdir(parents=True, exist_ok=True)
@@ -87,7 +105,8 @@ def write_poc_project(solidity: str, root: str | Path, *,
         target = src / clean
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
-    (project / "foundry.toml").write_text(FOUNDRY_TOML, encoding="utf-8")
+    (project / "foundry.toml").write_text(_with_extra(FOUNDRY_TOML, foundry_extra),
+                                          encoding="utf-8")
     path = project / "test" / filename
     path.write_text(solidity, encoding="utf-8")
     return path
@@ -118,7 +137,9 @@ def interpret_forge_json(stdout: str, test_name: str) -> tuple[Optional[str], st
     if start > 0:
         text = text[start:]
     try:
-        payload = json.loads(text)
+        # ``forge test --json`` interleaves progress lines with the report, so
+        # decode the first complete JSON value and ignore whatever follows it.
+        payload, _end = json.JSONDecoder().raw_decode(text)
     except (ValueError, TypeError):
         return None, "forge output is not JSON"
     if not isinstance(payload, dict):
@@ -160,6 +181,15 @@ def _default_runner(command: list[str], cwd: str, timeout: int) -> subprocess.Co
     # that happens to omit it must not make an installed forge look absent.
     if command and command[0] == "forge":
         resolved = resolve_tool("forge")
+        if resolved is None:
+            from ..toolchain.ensure import ensure_tool
+
+            def _lookup(name: str):
+                found = resolve_tool(name)
+                return found.binary if found is not None else None
+
+            if ensure_tool("forge", resolver=_lookup)["present"]:
+                resolved = resolve_tool("forge")
         if resolved is not None:
             command = [resolved.binary, *command[1:]]
     return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
@@ -181,8 +211,22 @@ def run_poc_text(solidity: str, *, test_name: str = "test_witness",
         return PocRunOutcome("BLOCKED", "gate refused: " + "; ".join(decision.reasons),
                              test_name)
     if runner is None and resolve_tool("forge") is None:
-        return PocRunOutcome("BLOCKED", "forge is not installed on this host; nothing was run",
-                             test_name)
+        # A missing forge is a setup fact: install it through the pinned
+        # toolchain recipe and continue. Only a failure to install is BLOCKED.
+        # The lookup goes through this module's resolver, so a caller that
+        # declares forge absent is honoured rather than silently overridden.
+        from ..toolchain.ensure import ensure_tool
+
+        def _lookup(name: str):
+            found = resolve_tool(name)
+            return found.binary if found is not None else None
+
+        ensured = ensure_tool("forge", resolver=_lookup)
+        if not ensured["present"]:
+            return PocRunOutcome(
+                "BLOCKED",
+                f"forge is not installed and could not be installed: {ensured['reason']}",
+                test_name)
 
     project = Path(keep_dir) if keep_dir else Path(tempfile.mkdtemp(prefix="blackheart-poc-"))
     try:
@@ -205,6 +249,14 @@ def run_poc_text(solidity: str, *, test_name: str = "test_witness",
         status, detail = interpret_forge_json(proc.stdout, test_name)
         output = (proc.stdout or proc.stderr or "")[:4000]
         if status is None:
+            if "Compiler run failed" in output or "Error (" in output:
+                # A compiler diagnosis is not a failed reproduction: name it.
+                first = next((line.strip() for line in output.splitlines()
+                              if line.strip().startswith("Error")), "")
+                return PocRunOutcome(
+                    "COMPILE_FAILED",
+                    f"forge could not compile the PoC: {first or 'see output'}",
+                    test_name, output, str(project) if keep_dir else "")
             return PocRunOutcome("INCOMPLETE", detail, test_name, output,
                                  str(project) if keep_dir else "")
         return PocRunOutcome(status, detail, test_name, output,

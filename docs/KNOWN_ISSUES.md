@@ -24,7 +24,7 @@ was set only by an ad-hoc web search, late, after the work was done. The preflig
 reads the documents first and turns them into a corpus that both the hunt and the
 gate consult.
 
-Three consequences follow, and they are the point of the feature:
+Four consequences follow, and they are the point of the feature:
 
 1. **Nothing is worked on before the documents are read.** `preflight` exits `2`
    when it could not read them, and the hunt does not start.
@@ -33,6 +33,11 @@ Three consequences follow, and they are the point of the feature:
    reproduction effort is spent (`VALID_NOT_PAYABLE`, "already known").
 3. **"Novel" is never assumed.** An empty corpus answers `UNVERIFIED`, not `NOVEL`.
    Not reading the program's documents is not evidence that the bug is new.
+4. **No payable determination before the screen.** The gate now requires a recorded
+   screen verdict of `NOVEL` before it can return `B_POTENTIALLY_PAYABLE` or
+   `A_SUBMISSION_READY`. `KNOWN` is `C_VALID_NOT_PAYABLE`; `POSSIBLY_KNOWN`,
+   `UNVERIFIED` and an absent screen are `F_NOT_ASSESSED` (payment `UNRESOLVED`).
+   A policy-gated `blackheart mission` refuses to run without a corpus.
 
 ## What it reads
 
@@ -70,17 +75,43 @@ match.
 Matching is deterministic and token-based, never a model call:
 
 - an exact contiguous run of the issue's terms is a match (`score 1.00`);
-- otherwise the score is how much of the documented issue the candidate restates —
-  the longest common run, or the shared-term count when the wording is reordered;
+- otherwise the score is how much of the documented issue the candidate restates,
+  weighted by how *distinctive* each term is across the corpus (a term every entry
+  uses says almost nothing): the longest common run, or the shared-term mass when
+  the wording is reordered;
+- a compound and its spaced form are one term (`spending-limit` matches
+  `spending limit`), and a register id (`V4-18`) is matched by citation, never as
+  a term — left in, it dominates every score because only one entry carries it;
 - **narrow classes are excluded wholesale**: when both sides name `self-XSS`,
   `clickjacking`, `open-redirect`, `CORS`, `email-spoofing`, `TLS`, `gas`,
   `subdomain-takeover`, `dependency` or `admin-key`, a different page does not make
   it a new bug (`score ≥ 0.80`);
-- **broad classes alone need review**: a missing rate limit on a *different*
-  endpoint, or a different XSS sink, is `POSSIBLY_KNOWN`, because it may genuinely
-  be a separate finding;
+- **a shared broad class is not evidence**: a missing rate limit on a *different*
+  endpoint is `POSSIBLY_KNOWN` because the wording overlaps, never because both
+  name the class — a class alone does not lift a candidate;
 - status words ("fixed in v2.3", "reported 2024", "by design") are stripped before
   matching, so provenance prose cannot decide a duplicate.
+
+Extraction skips the page furniture: a lead-in that ends in `:` ("… are risks to
+understand and manage:") and a cross-reference ("See known risks →") are not
+issues.
+
+### Root-cause screening
+
+When a candidate carries structured fields — a vulnerability class, a component,
+an invariant family — `known-issues check --root-cause` and the bounty gate's
+`apply_known_issues` screen by **root cause**, not shared wording:
+
+- `KNOWN` needs the same class plus the same component or invariant (or the same
+  component and invariant); a class excluded wholesale is `KNOWN` on its own;
+- a shared class or component alone is `POSSIBLY_KNOWN` — a reason to read, not an
+  exclusion;
+- no overlap is `NOVEL`; an empty corpus or an empty signature is `UNVERIFIED`,
+  never `NOVEL`.
+
+The structured screen is preferred when the fields exist; the token matcher is the
+fallback for a candidate with no structured fields. Neither layer is a model call,
+and neither decides payability — the bounty gate does.
 
 ## States
 
@@ -101,17 +132,24 @@ existing corpus rather than replacing it.
 
 | Point | Call |
 |---|---|
-| before work | `blackheart known-issues … screen --file hypotheses.txt` — drop the excluded lines |
-| at the gate | `blackheart bounty gate --record cand.json --known-issues Acme` |
+| before work | `blackheart known-issues … screen --file hypotheses.txt` — drop the excluded lines; `… check --root-cause --category … --component …` for one structured candidate |
+| at the gate | `blackheart bounty gate --record cand.json --known-issues Acme` (the gate cannot reach B/A without a `NOVEL` screen) |
+| in a mission | `blackheart mission --policy policy.json --known-issues Acme` (or `--policy-url`; required whenever a policy is supplied) |
+| in autonomy | `"known_issues": "corpus.json"` in the mission spec |
 | in code | `apply_known_issues(record, corpus)` from `blackheart.bounty.known_gate` |
 
-`apply_known_issues` sets `known_or_fixed=True` **only** for a `KNOWN` verdict and
-never overwrites a `duplicate_check` the operator wrote by hand. A
-`POSSIBLY_KNOWN` verdict is recorded as evidence for a human, not as a verdict.
+`apply_known_issues` records the structured result on
+`record.known_issue_check` (verdict, score, reason, matched issue) and sets
+`known_or_fixed=True` **only** for a `KNOWN` verdict; it never overwrites a
+`duplicate_check` the operator wrote by hand. A `POSSIBLY_KNOWN` verdict is recorded
+as evidence for a human, not as a verdict.
 
 The gate then returns `VALID_NOT_PAYABLE` with the cited issue, whatever the
 reproduction status — there is no reason to reproduce what the program already
-documents.
+documents. It returns `F_NOT_ASSESSED` when the screen is `POSSIBLY_KNOWN`,
+`UNVERIFIED` or absent, so an unscreened candidate can never be called payable.
+`blackheart mission --policy` (and `--policy-url`) requires `--known-issues`; the autonomy mission spec
+accepts a `known_issues` corpus path or object.
 
 ## Limitations
 
@@ -120,6 +158,9 @@ documents.
   clean result. Add the missing issues with `--issue "…"`.
 - Matching is lexical. A documented issue paraphrased into completely different
   words can score `NOVEL`; that is why `POSSIBLY_KNOWN` exists as a review band and
-  why the corpus keeps the source text.
+  why the corpus keeps the source text. A candidate that restates an entry's
+  *explanation* rather than its headline is not `KNOWN` either — the headline is the
+  identity — but the best match travels with the verdict, so the entry is named
+  rather than silently missed.
 - No network call is made at match time. The corpus is a snapshot; re-run
   `preflight` when the program's documents change.

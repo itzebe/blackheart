@@ -23,6 +23,7 @@ import pytest
 import blackheart.intelligence.youcom as yc
 from blackheart.intelligence.providers import (
     DuckDuckGoProvider,
+    GitHubProvider,
     ProviderRegistry,
     SearchRouter,
     WikipediaProvider,
@@ -101,6 +102,7 @@ def mock_server(monkeypatch):
     monkeypatch.setattr(yc, "RESEARCH_URL", f"{base}/v1/research")
     monkeypatch.setattr(DuckDuckGoProvider, "BASE", f"{base}/ddg")
     monkeypatch.setattr(WikipediaProvider, "BASE", f"{base}/wiki")
+    monkeypatch.setattr(GitHubProvider, "BASE", f"{base}/gh")
     try:
         yield base
     finally:
@@ -253,15 +255,39 @@ def test_duckduckgo_server_error_is_a_failure(mock_server):
 # Registry + fallback (mission requirement: >=2 usable free providers)
 # --------------------------------------------------------------------------- #
 
-def test_registry_lists_three_providers(mock_server):
+def test_registry_lists_every_provider(mock_server):
     reg = ProviderRegistry()
-    assert set(reg.names()) == {"you.com", "duckduckgo", "wikipedia"}
+    assert set(reg.names()) == {"you.com", "github", "duckduckgo", "wikipedia"}
     statuses = {s.name: s for s in reg.status()}
     assert statuses["you.com"].requires_key is True
-    assert statuses["duckduckgo"].requires_key is False
-    assert statuses["wikipedia"].requires_key is False
-    # The two keyless providers are always available (no key needed).
-    assert statuses["duckduckgo"].available and statuses["wikipedia"].available
+    for name in ("github", "duckduckgo", "wikipedia"):
+        assert statuses[name].requires_key is False
+        assert statuses[name].available
+
+
+def test_github_provider_parses_issues_and_carries_a_token(mock_server, monkeypatch):
+    _Handler.routes["/gh"] = (200, {"items": [
+        {"html_url": "https://github.test/acme/vault/issues/7",
+         "title": "Reentrancy in withdraw", "body": "drains the balance"},
+    ]})
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-token")
+    r = GitHubProvider().search("ingest:Vault vulnerability")
+    assert r.ok and [s.url for s in r.sources] == ["https://github.test/acme/vault/issues/7"]
+    assert r.sources[0].provider == "github" and "drains" in r.sources[0].description
+    sent = [s for s in _Handler.seen if s["path"] == "/gh"][-1]
+    assert sent["headers"].get("Authorization") == "Bearer gh-token"
+    # The engine's ``name:`` separator must not reach GitHub as a qualifier.
+    from blackheart.intelligence.providers import _github_query
+
+    assert _github_query("ingest:Vault vulnerability") == \
+        "ingest Vault vulnerability is:issue"
+
+
+def test_github_provider_without_a_token_is_still_usable(mock_server, monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    _Handler.routes["/gh"] = (200, {"items": []})
+    r = GitHubProvider().search("Vault reentrancy")
+    assert r.ok and r.sources == [] and r.warnings
 
 
 def test_registry_youcom_unavailable_without_key(monkeypatch, mock_server):

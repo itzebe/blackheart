@@ -113,6 +113,13 @@ TOOLCHAINS: tuple[LanguageToolchain, ...] = (
             NativeTool("Foundry", "https://book.getfoundry.sh/",
                        ("business logic", "access control", "invariant violation",
                         "reentrancy", "arithmetic", "oracle manipulation")),
+            # The in-engine compiler path (ingest/solc.py) is a first-class
+            # tool: it is what emits the source-unit AST and the deployed
+            # runtime the binding is proved against. A gate that cannot admit
+            # the compiler the engine itself runs blocks its own execution.
+            NativeTool("solc", "https://docs.soliditylang.org/en/latest/using-the-compiler.html",
+                       ("compilation", "source-unit AST", "deployed runtime",
+                        "storage layout")),
             NativeTool("Slither", "https://github.com/crytic/slither",
                        ("static analysis", "reentrancy", "access control",
                         "dangerous constructs")),
@@ -388,6 +395,112 @@ TOOLCHAINS: tuple[LanguageToolchain, ...] = (
             "Node and browser runtimes differ; test the one the product ships",
         ),
     ),
+    LanguageToolchain(
+        language="Java",
+        versions="Java 17/21 LTS; the version the project's build pins",
+        frameworks=("Spring Boot", "Jakarta EE", "Micronaut", "Quarkus", "Android"),
+        runtime="JVM (OpenJDK)",
+        tools=(
+            NativeTool("JUnit 5", "https://junit.org/junit5/",
+                       ("unit tests", "integration tests", "parameterised tests")),
+            NativeTool("Maven", "https://maven.apache.org/",
+                       ("build", "test", "dependency resolution")),
+            NativeTool("Gradle", "https://gradle.org/",
+                       ("build", "test", "dependency resolution")),
+            NativeTool("SpotBugs", "https://spotbugs.github.io/",
+                       ("static analysis", "bug patterns", "null handling")),
+            NativeTool("Semgrep", "https://semgrep.dev/docs/",
+                       ("static analysis", "injection", "insecure defaults")),
+            NativeTool("OWASP Dependency-Check", "https://owasp.org/www-project-dependency-check/",
+                       ("dependency vulnerabilities", "known-CVE matching")),
+        ),
+        native_approaches=(
+            "the project's own runner (Maven Surefire / Gradle test) for reproductions",
+            "SpotBugs plus Semgrep as a first pass over the recovered surface",
+            "a Spring MockMvc or JUnit test that sends the attacker's value to the "
+            "real controller, not a mock of it",
+        ),
+        known_incompatibilities=(
+            "a Java analyser sees the source or bytecode, not the runtime value a "
+            "caller can actually send",
+            "Spring annotations are applied by runtime proxies; a static analyser "
+            "does not prove the guard is actually installed",
+            "Android and server JVM differ; test the runtime the product ships",
+        ),
+        verified_at="2026-12-10",
+    ),
+    LanguageToolchain(
+        language="PHP",
+        versions="PHP 8.1+; the version the project's composer.json pins",
+        frameworks=("Laravel", "Symfony", "WordPress", "Slim", "CodeIgniter"),
+        runtime="PHP-FPM / CLI",
+        tools=(
+            NativeTool("PHPUnit", "https://phpunit.de/",
+                       ("unit tests", "integration tests", "parameterised tests")),
+            NativeTool("Composer", "https://getcomposer.org/",
+                       ("build", "dependency resolution", "autoload")),
+            NativeTool("Psalm", "https://psalm.dev/",
+                       ("static analysis", "type errors", "taint analysis")),
+            NativeTool("PHPStan", "https://phpstan.org/",
+                       ("static analysis", "type errors")),
+            NativeTool("Semgrep", "https://semgrep.dev/docs/",
+                       ("static analysis", "injection", "insecure defaults")),
+            NativeTool("Composer Audit", "https://getcomposer.org/doc/03-cli.md#audit",
+                       ("dependency vulnerabilities", "known-CVE matching")),
+        ),
+        native_approaches=(
+            "the project's own runner (PHPUnit / Pest) for reproductions",
+            "Psalm's taint analysis plus Semgrep as a first pass over the recovered surface",
+            "a PHPUnit test that sends the attacker's value to the real controller, "
+            "not a mock of it",
+        ),
+        known_incompatibilities=(
+            "a PHP analyser sees the source, not the runtime value a caller can "
+            "actually send",
+            "framework routing is applied at runtime; a static scanner does not "
+            "prove a route is reachable",
+            "the PHP version differs between the CLI and the web SAPI; test the one "
+            "the product ships",
+        ),
+        verified_at="2026-12-10",
+    ),
+    LanguageToolchain(
+        language="C#",
+        versions=".NET 8 LTS; the version the project's csproj pins",
+        frameworks=("ASP.NET Core", "Blazor", "Entity Framework Core", "WCF"),
+        runtime=".NET (CoreCLR) / Mono",
+        tools=(
+            NativeTool("xUnit", "https://xunit.net/",
+                       ("unit tests", "integration tests", "theory data")),
+            NativeTool("NUnit", "https://nunit.org/",
+                       ("unit tests", "parameterised tests")),
+            NativeTool("MSTest", "https://learn.microsoft.com/dotnet/core/testing/unit-testing-with-mstest",
+                       ("unit tests", "integration tests")),
+            NativeTool(".NET CLI", "https://learn.microsoft.com/dotnet/core/tools/",
+                       ("build", "test", "dependency resolution")),
+            NativeTool("Roslyn analyzers", "https://learn.microsoft.com/dotnet/fundamentals/code-analysis/overview",
+                       ("static analysis", "bug patterns", "nullable flow")),
+            NativeTool("Semgrep", "https://semgrep.dev/docs/",
+                       ("static analysis", "injection", "insecure defaults")),
+            NativeTool("dotnet list package", "https://learn.microsoft.com/dotnet/core/tools/dotnet-list-package",
+                       ("dependency vulnerabilities", "known-CVE matching")),
+        ),
+        native_approaches=(
+            "the project's own runner (dotnet test / xUnit / NUnit) for reproductions",
+            "Roslyn analyzers plus Semgrep as a first pass over the recovered surface",
+            "an ASP.NET integration test (WebApplicationFactory) that sends the "
+            "attacker's value to the real controller, not a mock of it",
+        ),
+        known_incompatibilities=(
+            "a C# analyser sees the source or IL, not the runtime value a caller "
+            "can actually send",
+            "ASP.NET attributes are applied by the framework pipeline; a static "
+            "analyser does not prove the guard is actually installed",
+            "the framework version (.NET Framework vs .NET) differs; test the one "
+            "the product ships",
+        ),
+        verified_at="2026-12-10",
+    ),
 )
 
 TOOLCHAIN_BY_LANGUAGE: dict[str, LanguageToolchain] = {
@@ -462,6 +575,10 @@ FOREIGN_TOKENS: dict[str, tuple[str, ...]] = {
     "Move": ("Aptos Framework", "Sui Framework", "Move VM"),
     "Cairo": ("Scarb", "Starknet Foundry", "snforge", "sncast", "Cairo VM"),
     "JavaScript/TypeScript": ("React", "Next.js", "Express", "Node.js"),
+    "Java": ("Spring Boot", "Jakarta EE", "Micronaut", "Quarkus", "JUnit",
+             "Maven", "Gradle", "Android", "JVM"),
+    "C#": ("ASP.NET", "ASP.NET Core", ".NET", "dotnet", "xUnit", "NUnit",
+           "MSTest", "Roslyn", "Blazor", "CoreCLR"),
 }
 
 

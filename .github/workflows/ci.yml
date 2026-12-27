@@ -10,8 +10,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install
@@ -22,6 +22,15 @@ jobs:
         run: python -m mypy blackheart
       - name: Unit tests
         run: python -m pytest tests/ -m "not slow" -q
+      - name: Reviewer independence with every provider key stripped
+        run: |
+          # The reviewer model is optional. Strip every provider credential, then
+          # prove: a same-model review is recorded SAME_MODEL and refused at
+          # CONFIRMED, an invalid key is not read as independent, and no release
+          # check consults the reviewer at all.
+          for key in $(env | grep -oE '^[A-Z0-9_]+_API_KEY=' | tr -d '='); do unset "$key"; done
+          if env | grep -qE '^[A-Z0-9_]+_API_KEY='; then echo "a provider key survived the strip"; exit 1; fi
+          python -m pytest tests/test_reviewer_optional.py -q
       - name: Differential (vulnerable breaks, guarded holds)
         run: python -m blackheart differential
       - name: Probe benchmark (bug classes; fails on any regression)
@@ -59,11 +68,35 @@ jobs:
           fi
           echo "doctor correctly reported the toolchain as absent"
 
+  poc-live:
+    runs-on: ubuntu-latest
+    env:
+      BLACKHEART_REQUIRE_FORGE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Prove forge is present (a skip is not a pass)
+        run: forge --version
+      - name: Source witness runs as a real Foundry PoC
+        run: python -m pytest tests/test_poc_live.py -m live -q
+      - name: A relation lifts to BOUND on real Solidity
+        run: python -m pytest tests/test_relations_solidity.py -m live -q
+      - name: A numeric witness is bound to a real local deployment
+        run: python -m pytest tests/test_mathref_binding.py -m live -q
+
   cargo-repro:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
@@ -103,8 +136,8 @@ jobs:
   external-registry:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install
@@ -144,3 +177,67 @@ jobs:
           assert states <= {"installed", "missing", "manual"}, states
           print(f"external doctor ok: {len(rows)} tools, states={sorted(states)}")
           PY
+
+  toolchain-install:
+    # B6: the repository's own installer must bring the pinned toolchain to zero
+    # missing tools on a clean host. A registry entry that 404s or a tool that
+    # never installs is a failure here, not a warning.
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Every pinned release asset resolves (no 404)
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pytest tests/test_toolchain.py -q -m live
+      - name: Install the pinned toolchain from the repository installer
+        run: ./install.sh
+      - name: Engines doctor reports zero missing
+        run: |
+          set +e
+          python -m blackheart engines doctor > doctor.out 2>&1
+          rc=$?
+          set -e
+          cat doctor.out
+          if [ "$rc" -ne 0 ]; then echo "engines doctor: missing tools after install"; exit 1; fi
+      - name: Tools verify reports zero missing (licence-gated declared)
+        run: |
+          # Every tool this repository installs must be usable. A licence-gated
+          # tool (`tools.LICENCE_GATED_INSTALL`, currently codeql) cannot be
+          # installed by any script here -- accepting its licence is the
+          # operator's act -- so `tools verify` names it as *declared* with its
+          # manual step and exits 0. Any other absent tool still exits 1.
+          set +e
+          python -m blackheart tools verify > verify.out 2>&1
+          rc=$?
+          set -e
+          tail -40 verify.out
+          if [ "$rc" -ne 0 ]; then echo "tools verify: missing tools after install"; exit 1; fi
+          # The exemption must be visible in the log, never silent.
+          if grep -q "licence-gated (declared, not a broken install)" verify.out; then
+            grep -A 1 "licence-gated (declared" verify.out
+          else
+            echo "no licence-gated tool declared: every registered tool is installed"
+          fi
+      - name: Smoke test a real engine through the compatibility gate
+        run: |
+          # With every engine installed, an engine run without a compatibility
+          # record must still exit 2 before invoking the tool.
+          set +e
+          python -m blackheart engines run --target harnesses/historical-corpus/src \
+            --engines slither --allow-local > gate.out 2>&1
+          rc=$?
+          set -e
+          cat gate.out
+          if [ "$rc" -ne 2 ]; then echo "engine boundary admitted an unauthorised run (exit $rc)"; exit 1; fi
+          grep -qi "compatibility" gate.out
+          python -m blackheart scan harnesses/historical-corpus/src --sarif scan.sarif
+          python -c "import json; d=json.load(open('scan.sarif')); assert d['version']=='2.1.0'"
+          echo "engine boundary refused an unauthorised run; scan produced SARIF"
+      - name: Smoke test a real Foundry PoC (installing a tool is not running it)
+        env:
+          BLACKHEART_REQUIRE_FORGE: "1"
+        run: python -m pytest tests/test_poc_live.py -m live -q

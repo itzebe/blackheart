@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import source_tree
 from .ingest.solidity import scan_source
 from .ingest.synthesize import SynthesisReport, SynthesizedTarget, synthesize
 from .ingest.verified import best_contract
@@ -77,17 +78,46 @@ class DifferentialResult:
                 "specific": self.specific, "reason": self.reason}
 
 
-def load_source_tree(root: str | Path) -> dict[str, str]:
-    """Read every ``.sol`` file under ``root``, keyed by relative path."""
+#: Directories that hold a harness, not the deployed surface. A test file that
+#: calls a contract is not an unmodelled entry point of that contract, and
+#: counting one made every repository with a Foundry suite permanently
+#: INCOMPLETE. The same list governs :func:`blackheart.ingest.solidity.ingest`.
+#: The one tree-hygiene rule lives in :mod:`blackheart.source_tree`; these names
+#: are kept so this module's callers and tests do not change shape.
+_HARNESS_DIRS = source_tree.HARNESS_DIRS
+_BUILD_DIRS = source_tree.BUILD_DIRS
+_GENERATED_TEST_RE = source_tree.GENERATED_TEST_RE
+
+
+def load_source_tree(root: str | Path, *, include_tests: bool = False,
+                     suffixes: tuple[str, ...] = (".sol",)) -> dict[str, str]:
+    """Read every source file under ``root``, keyed by relative path.
+
+    Build output and vendored dependencies are skipped, and so are harness
+    trees unless ``include_tests`` asks for them: the paths are relative to
+    ``root``, so pointing the tool at a test directory still reads it.
+    ``suffixes`` defaults to Solidity; a caller that also reads Vyper asks for
+    ``(".sol", ".vy")`` explicitly, so no Solidity-only consumer changes shape.
+    """
     base = Path(root)
     if not base.exists():
         return {}
-    skip = ("/out/", "/lib/", "/cache/", "/node_modules/", "/.git/")
-    return {
-        str(path.relative_to(base)): path.read_text(encoding="utf-8", errors="replace")
-        for path in sorted(base.rglob("*.sol"))
-        if path.is_file() and not any(part in f"/{path.as_posix()}/" for part in skip)
-    }
+    files: dict[str, str] = {}
+    found = [path for suffix in suffixes for path in base.rglob(f"*{suffix}")]
+    for path in sorted(found):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(base)
+        directories = relative.parts[:-1]
+        if any(part in _BUILD_DIRS for part in directories):
+            continue
+        if not include_tests and (
+                any(part in _HARNESS_DIRS for part in directories)
+                or _GENERATED_TEST_RE.match(path.name)
+                or path.name.endswith((".t.sol", ".s.sol"))):
+            continue
+        files[str(relative)] = path.read_text(encoding="utf-8", errors="replace")
+    return files
 
 
 def fetch_patched_source(

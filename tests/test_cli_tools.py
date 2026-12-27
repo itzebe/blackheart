@@ -81,3 +81,65 @@ def test_demonstrate_every_pair_confirms(tmp_path):
         assert summary["status"] == "CONFIRMED", f"{vuln} did not confirm"
         assert summary["guarded_failures"] == 0
         assert summary["report_path"]
+
+
+def test_tools_verify_fails_closed_when_a_tool_is_missing(tmp_path, monkeypatch):
+    """A missing scanner must not read as a working toolchain.
+
+    The command printed a warning and exited 0, so CI's "Tools verify reports
+    zero missing" step could never fail and a host with half its scanners gone
+    looked healthy. The exit code is the contract; it now matches the words.
+    """
+    from blackheart.models import ToolRecord
+    from blackheart.tools import ToolRegistry
+
+    monkeypatch.setattr(
+        ToolRegistry, "verify_all",
+        lambda self: [ToolRecord(name="semgrep", status="missing")])
+    assert main(["tools", "verify", "--out", str(tmp_path / "r.json")]) == 1
+
+    monkeypatch.setattr(
+        ToolRegistry, "verify_all",
+        lambda self: [ToolRecord(name="forge", status="functional")])
+    assert main(["tools", "verify", "--out", str(tmp_path / "r.json")]) == 0
+
+
+def test_tools_verify_declares_a_licence_gated_tool_instead_of_failing(tmp_path, monkeypatch, capsys):
+    """CodeQL's absence is a licence decision, not a broken install.
+
+    No script in this repository may accept a licence on the operator's behalf,
+    so `install.sh` prints the manual step and the tool stays `missing`. The
+    command said so and exited 1 anyway, which made CI's "zero missing" claim
+    fail on a correctly configured host. The exemption is **declared in code**
+    (`tools.LICENCE_GATED_INSTALL`) and printed with its exact step; every other
+    absent tool still fails.
+    """
+    from blackheart.models import ToolRecord
+    from blackheart.tools import ToolRegistry
+
+    monkeypatch.setattr(
+        ToolRegistry, "verify_all",
+        lambda self: [ToolRecord(name="codeql", status="missing"),
+                      ToolRecord(name="forge", status="functional")])
+    assert main(["tools", "verify", "--out", str(tmp_path / "r.json")]) == 0
+    err = capsys.readouterr().err
+    assert "licence-gated (declared, not a broken install): codeql" in err
+    assert "codeql-cli-binaries" in err
+
+    # `--strict` refuses the exemption for a job that wants every binary present.
+    assert main(["tools", "verify", "--out", str(tmp_path / "r.json"),
+                 "--strict"]) == 1
+
+
+def test_tools_verify_still_fails_on_an_ordinary_tool_beside_a_gated_one(tmp_path, monkeypatch, capsys):
+    from blackheart.models import ToolRecord
+    from blackheart.tools import ToolRegistry
+
+    monkeypatch.setattr(
+        ToolRegistry, "verify_all",
+        lambda self: [ToolRecord(name="codeql", status="missing"),
+                      ToolRecord(name="semgrep", status="missing")])
+    assert main(["tools", "verify", "--out", str(tmp_path / "r.json")]) == 1
+    err = capsys.readouterr().err
+    assert "tools not usable: semgrep" in err
+    assert "tools not usable: semgrep, codeql" not in err

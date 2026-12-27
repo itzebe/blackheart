@@ -56,6 +56,14 @@ class ToolPaths:
         return {"binary": self.binary, "bin_dir": self.bin_dir,
                 "solc": self.solc, "source": self.source}
 
+    def __str__(self) -> str:
+        # A resolver result is used as a command path in many call sites; str()
+        # must be the executable, not the dataclass repr.
+        return self.binary
+
+    def __fspath__(self) -> str:
+        return self.binary
+
 
 #: Extra directories the bootstrap populates. Order matters: an isolated venv
 #: wins over a stray global install, because the global one is what breaks tests.
@@ -95,7 +103,9 @@ _EXTRA_BIN_DIRS: tuple[Path, ...] = (
 def _candidate_dirs(tool: str) -> list[tuple[Path, str]]:
     return [
         (_VENV_ROOT / _VENV_ALIASES.get(tool, tool) / "bin", "venv"),
-        (_BIN_ROOT, "venv"),
+        # A shared bin directory, not a venv: health reports this string as the
+        # tool's provenance, so a CodeQL binary there must not read as a venv.
+        (_BIN_ROOT, "blackheart-bin"),
         *((d, "toolchain") for d in _EXTRA_BIN_DIRS),
     ]
 
@@ -125,6 +135,41 @@ def toolchain_bin_dirs() -> list[str]:
     if crytic.is_dir():
         dirs.append(str(crytic))
     return dirs
+
+
+def _versioned_solc(tool: str) -> Optional[ToolPaths]:
+    """Resolve a version-named ``solc-<x.y.z>`` when no bare ``solc`` exists.
+
+    A compiler installed by ``solc-select``, ``svm`` or this repository's own
+    bootstrap is named ``solc-0.8.26``; without this, ``resolve_tool("solc")``
+    would report the compiler missing on a host that has several installed.
+    Newest first, so the resolution is deterministic rather than directory-order
+    dependent.
+    """
+    if tool != "solc":
+        return None
+    candidates: list[tuple[tuple[int, int, int], Path]] = []
+    for directory in (
+        Path.home() / ".blackheart" / "bin",
+        Path.home() / ".local" / "bin",
+        Path.home() / ".svm",
+        Path.home() / ".solc-select" / "artifacts",
+    ):
+        if not directory.is_dir():
+            continue
+        for pattern in ("solc-*", "*/solc-*"):
+            for path in directory.glob(pattern):
+                if not path.is_file() or not os.access(path, os.X_OK):
+                    continue
+                match = re.search(r"(\d+)\.(\d+)\.(\d+)", path.name)
+                if not match:
+                    continue
+                candidates.append(((int(match.group(1)), int(match.group(2)),
+                                    int(match.group(3))), path))
+    if not candidates:
+        return None
+    _, best = max(candidates, key=lambda item: item[0])
+    return ToolPaths(str(best), str(best.parent), source="toolchain")
 
 
 def resolve_tool(
@@ -164,7 +209,12 @@ def resolve_tool(
         if p.is_file() and os.access(p, os.X_OK):
             return ToolPaths(str(p), str(directory), source=origin)
 
-    # 4. Whatever is on PATH.
+    # 4. A version-named compiler (solc-0.8.26) the layouts above install.
+    versioned = _versioned_solc(tool)
+    if versioned is not None:
+        return versioned
+
+    # 5. Whatever is on PATH.
     found = shutil.which(tool)
     if found:
         return ToolPaths(found, str(Path(found).parent), source="path")
@@ -333,6 +383,14 @@ class SolidityEngineAdapter(EngineAdapter):
         artifacts, records = self._collect(Path(meta.cwd), out.stdout, out.stderr)
         meta.state, meta.note = self._classify_exit(
             out.returncode, out.timed_out, out.cancelled, parsed=records is not None)
+        if meta.state is EngineState.FAILED and records is None:
+            # "exit 1 (no parseable artifact)" hides the compiler's own
+            # diagnostic, which is the whole answer on a legacy tree: the
+            # operator needs "Definition of base has to precede definition of
+            # derived contract", not that the run was opaque.
+            hint = _error_line(out.stderr) or _error_line(out.stdout)
+            if hint:
+                meta.note = f"{meta.note}: {hint}"
 
         return ExecutionResult(
             metadata=meta,
@@ -433,6 +491,17 @@ class SolidityEngineAdapter(EngineAdapter):
 
 
 _VERSION_RE = re.compile(r"\b(\d+\.\d+(?:\.\d+)?)\b")
+
+
+def _error_line(text: str, *, limit: int = 240) -> str:
+    """The first compiler/tool error line in an engine's output, or ``""``."""
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if "error:" in stripped.casefold():
+            return stripped[:limit]
+    return ""
 
 
 def _first_version(text: str) -> str:

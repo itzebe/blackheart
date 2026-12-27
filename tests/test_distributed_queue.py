@@ -53,6 +53,6 @@ def test_duplicate_keys_are_claimed_once(tmp_path):
 def test_pending_and_integrity(tmp_path):
     q = LeaseQueue(tmp_path / "queue.jsonl")
     assert q.pending(["a", "b"]) == ["a", "b"]
-    lease = q.claim("w1", ["a"], now=0)[0]
+    q.claim("w1", ["a"], now=0)[0]
     assert q.pending(["a", "b"], now=1) == ["b"]
     assert q.verify_integrity()["ok"]

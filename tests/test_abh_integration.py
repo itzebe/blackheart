@@ -382,7 +382,6 @@ def test_same_model_review_is_never_submission_ready():
 
 def test_an_unrecognised_provenance_is_never_submission_ready():
     """A bogus provenance string must fail closed, not slip past the SAME_MODEL check."""
-    from blackheart.models import ReviewIndependence
     from blackheart.report import submission_blockers
 
     f = _confirmed_finding("idor", _STRONG + [Evidence.CROSS_IDENTITY])

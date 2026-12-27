@@ -46,6 +46,7 @@ from .preflight import (
     READY_NO_KNOWN_ISSUES,
     PreflightReport,
     corpus_path_for,
+    html_to_text,
     load_corpus,
 )
 from .preflight import preflight as run_preflight
@@ -59,6 +60,7 @@ from .policy import (
     ScopeEntry,
     coerce_band,
 )
+from .scope_binding import ScopeBinding, bind_policy
 
 __all__ = [
     "AssetClass",
@@ -71,6 +73,8 @@ __all__ = [
     "PolicyVersionLog",
     "ScopeEntry",
     "coerce_band",
+    "ScopeBinding",
+    "bind_policy",
     "KnownIssue",
     "KnownIssueCorpus",
     "KnownMatch",

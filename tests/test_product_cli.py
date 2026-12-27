@@ -122,7 +122,7 @@ def test_demo_runs_the_pipeline_offline(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["ok"] is True
-    assert payload["verdict"] == "CONFIRMED"
+    assert payload["verdict"] == "STRONGLY_SUPPORTED"
     assert payload["guarded_failures"] == 0
     assert payload["sequence"]
     assert payload["diff"] == {"new": 0, "resolved": 0, "changed": 0, "unchanged": 1}
@@ -130,8 +130,8 @@ def test_demo_runs_the_pipeline_offline(tmp_path: Path) -> None:
     document = json.loads(Path(payload["sarif"]).read_text(encoding="utf-8"))
     assert validate_sarif(document) == []
     sarif_result = document["runs"][0]["results"][0]
-    assert sarif_result["level"] == "error"
-    assert sarif_result["properties"]["confirmed"] is True
+    assert sarif_result["level"] == "warning"
+    assert sarif_result["properties"]["confirmed"] is False
     assert sarif_result["partialFingerprints"]["blackheart/v1"]
 
 

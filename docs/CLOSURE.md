@@ -32,6 +32,17 @@ module and carries that module's verdict.
 blackheart deployment bind 0x... --chain 1 --repository owner/repo --commit <sha> \
   --rpc https://... --out deployment.json
 
+# The same, with the operator's own tree instead of an explorer-verified bundle:
+# the recompilation still has to reproduce the deployed runtime, and the record
+# says source_origin=local-source rather than claiming an explorer published it
+blackheart deployment bind 0x... --chain 31337 --rpc http://127.0.0.1:8545 \
+  --repository local/tree --commit <sha> --source ./src --component Vault \
+  --out deployment.json
+
+# Is a witness worth chasing on the live deployment? Pinned block, read-only.
+blackheart feasibility --chain-id 1 --address 0x... --at-block 21000000 \
+  --asset USDC:0xA0b8... --selector 'withdraw(uint256)' --rpc https://... --json
+
 # Compile verified source and bind it to the deployed runtime (needs solc/forge)
 blackheart pipeline --chain-id 1 --address 0x... --rpc https://... --block 19000000
 
@@ -42,6 +53,14 @@ blackheart pipeline --source ./src --contract Vault --max-depth 4 \
 # The operator-facing wrapper: same pipeline, plus mission.json and MISSION.md
 blackheart mission --source ./src --contract Vault --depth 4 --poc --dataflow \
   --control-source ./fixed --control-contract VaultGuarded --no-finding
+
+# The whole chain to a bounty determination: a bound deployment (explorer or
+# --deployment-source), the program's policy and known-issue corpus, and an
+# independent reviewer that must answer VERDICT: CONFIRM for PAYABLE
+blackheart mission --source ./src --contract Vault --poc --control-source ./fixed \
+  --policy program.json --known-issues corpus.json --severity high \
+  --deployment-address 0x... --deployment-chain 1 --repository owner/repo \
+  --commit <sha> --review --authorized --in-scope --scope-reference <url>
 
 # Read the model-coverage contract before trusting any clean result
 blackheart closure coverage --source ./src --contract Vault
@@ -55,6 +74,18 @@ blackheart closure protocol --source ./src \
   --link-return Caller.go=Callee.bump:seen=answer \
   --certify
 blackheart closure protocol --source ./src --infer --certify
+
+# A named --contract composes only its link closure (the target, the contracts it
+# calls, and their bases), so unrelated siblings do not inflate the search. The
+# composition derives a cross-contract solvency invariant for a contract that
+# holds a linked ERC20 and records an asset-denominated claim mapping -- a token's
+# own sum(balanceOf)==totalSupply cannot see a double-paid withdrawal. A
+# differently-named guarded twin works as the control: --control-contract SafeBank
+# is renamed onto the target so the witness and the invariant id replay on the
+# patched body. Raise --certify-budget when a deeper bound truncates (mission
+# defaults to 1,000,000; pipeline to 200,000).
+blackheart mission --source ./src --contract VulnerableBank \
+  --control-source ./src --control-contract SafeBank --depth 4 --no-finding
 
 # Directed certification: spend the budget on value-moving paths first
 blackheart closure certify --source ./src --contract Vault --asset Token \
@@ -187,6 +218,40 @@ blackheart closure control --target-source ./src --repo https://github.com/owner
 blackheart closure review --prompt review.md
 ```
 
+## The mission stops at a bounty determination
+
+`blackheart mission` is the one command from a local tree to the official
+program's own answer. With `--policy program.json` it carries the certified
+witness through the bounty gate and stops at the determination:
+
+```bash
+blackheart mission --source ./src --contract Vault --depth 4 --poc \
+  --policy program.json --dedupe --known-issues Acme --no-finding
+# payable: POTENTIALLY PAYABLE (B_POTENTIALLY_PAYABLE)
+#   blocker: reproduction status 'MODEL' is not CONFIRMED
+#   blocker: affected deployment is not verified
+```
+
+The program file is the same shape `bounty evaluate` accepts -- `policy_text`
+(the official text), `policy_url`, `retrieved_at`, `policy_revision`, plus the
+operator's `component`, `severity`, `reward_available`, `policy_sections` and,
+after a search, `duplicate_check`. The record is built only from what the run
+produced: the witness status, the verification's own `review_independence`, a
+deployment truth only when `result.deployment` is bound and validates, and the
+policy text as written. Everything else stays empty and is treated as unverified.
+
+Honesty rules:
+
+- A source-level witness with no bound deployment is `POTENTIALLY PAYABLE`. It
+  cannot reach `PAYABLE` (`A_SUBMISSION_READY`) without a verified deployment.
+- A missing or `UNKNOWN` duplicate check is not `NO_MATCH`; the gate blocks it
+  with a blocker naming the check (`duplicate_check_established`).
+- `--known-issues PROGRAM` applies the program's corpus first; a `KNOWN` verdict
+  makes the candidate `VALID_NOT_PAYABLE` whatever the reproduction status.
+- The mission writes `mission.json` and `MISSION.md` and stops. It does not
+  render a submission package; `engage report --gate-record` does that, and only
+  after the gate clears it.
+
 ## The model-coverage contract
 
 A clean search used to mean "the alphabet the engine chose had no
@@ -203,7 +268,19 @@ Every item is classified as one of:
 - `UNREACHABLE` -- not reachable from an external entry point, so its absence
   does not weaken a clean result;
 - `EXTERNAL` -- an external call a single-contract model cannot apply; a
-  protocol link may resolve it to `MODELLED`.
+  protocol link may resolve it to `MODELLED`;
+- `MODELLED` (assumed token) -- the receiver's declared type is an ERC20-shaped
+  interface with no implementation in the tree, so the composition substitutes a
+  canonical standard ERC20 under the interface's name and the edge resolves to a
+  modelled operation. The assumption is named in `ProtocolReport.notes` and in
+  the pipeline's model line; it is never silent, and a tree that ships its own
+  implementation is never overridden;
+- `LINKED` -- the receiver's declared type is a contract in the same tree, so the
+  edge is *resolvable* rather than unknown: a single-contract search cannot move
+  the callee's state, and the protocol composition can. The edge names the
+  contract that resolves it, and the ledger note names the pair. `LINKED` is not
+  `MODELLED`, so a single-contract negative stays `INCOMPLETE`; the drive turns
+  each declared link into a composition action and certifies it.
 
 The ledger is attached to `SynthesisReport.model_coverage`,
 `ProtocolReport.model_coverage`, `CoverageCertificate.model_coverage`,
@@ -218,16 +295,34 @@ found is still reported; the ledger only limits what a *negative* may claim.
 `UNREACHABLE` items do not block, because an unprivileged attacker cannot call
 them.
 
+Two ledger rules stop a *phantom* gap from making a modelled protocol
+permanently incomplete:
+
+- **A public state variable's getter is modelled.** The compiler generates it,
+  the surface carries it as a declaration, and it reads state the model already
+  exposes -- so `distributor()`, `isMigrationOver()` and every other getter is a
+  read, never "interface declaration has no body".
+- **A base contract is measured where its modifiers resolve.** A base is
+  composed because a derived contract inherits it, and the derived surface
+  carries the same function with every modifier resolvable. `UUPSUpgradeable
+  .upgradeTo` is `onlyOwner`, and `onlyOwner` is defined in
+  `OwnableUpgradeable`, which the derived `DepositPool` also inherits: measured
+  alone the base reports an unresolvable guard, measured in the derived
+  contract it is modelled. The base copy and its statements become
+  `UNREACHABLE` with the derived contract named, and the gap stays whenever the
+  derived copy is *not* modelled.
+
 ## Honest limits
 
 | Area | What it does | What it still lacks |
 |---|---|---|
 | Solidity semantics | Compound assignment, unary inc/dec, `delete`, function-local scalar declarations (never leaked into contract state), nested `if`/`else if`/`else`, source-ordered `require`/direct `revert`, an early `return` that halts later writes, mapping and struct-field writes, arrays with `push`/`length`, array-of-struct member writes, inherited functions/state, literal-bound loops, statement-level external calls in source order, and unconditional callee return values, including tuple returns assigned with `(x, y) = callee()` into locals or state, with atomic rollback; symbolic execution splits conditional effects into true/false paths | A general Solidity interpreter: array-of-struct member writes are modelled by the source certifier but deliberately refused by the symbolic executor; mapping-to-struct field writes, conditional return arity outside the declared tuple, cross-contract reads, single-contract virtual dispatch, inline assembly and unbounded loops stay unmodelled, conditional paths are capped at 256 branches per operation, and unmodelled statements do not move state |
 | Compilation | Real `solc`/`forge` compile of verified source; runtime compared after metadata stripping | Compiler and imports must be available; a metadata match is not semantic equivalence |
-| Source PoC | Foundry test importing the real source and asserting conservation, authorization, solvency or a bounded field; supplied constructor args, helper deployments, a minimal delegatecall proxy, a deployed-address target and fork flags; with `--protocol`, a multi-contract test that deploys each called contract and routes each step to its owner | Four invariant forms only; single-contract constructor args/helpers must be supplied; the proxy has no admin semantics; a protocol PoC deploys no-arg contracts and cannot supply per-contract constructor wiring |
-| Protocol composition | Multiple contracts, namespaced state, explicit links with `param_map`/`return_map`, unambiguous inferred links, and nested statement-level external calls executed in source order against the receiver's synthesized model; a reverting callee rolls back the caller, a return value (including a named tuple component) can be assigned in the caller, an interface/base-typed receiver resolves to the one concrete implementation, a `nonReentrant` guard refuses recursive entry, and an unguarded recursion stops at a named depth limit. `pipeline --source --protocol` runs the whole certify/price/verify/finding loop over the composition. | Every call has an explicit `RETURNED`/`REVERTED`/`UNMODELLED` outcome; `UNMODELLED` aborts the path and names the gap. The default inference is source-regex; `--compiler-callgraph` uses Slither when installed, but an interface with no supplied implementation, single-contract virtual dispatch and inline assembly still stay unresolved; two concrete candidates are ambiguous. Cross-contract reads beyond the modelled return expression, mixed tuple-declaration forms and arbitrary callback ordering are not modelled. |
+| Source PoC | Foundry test importing the real source and asserting conservation, authorization, solvency or a bounded field; supplied constructor args, helper deployments, a minimal delegatecall proxy, a deployed-address target and fork flags; with `--protocol`, a multi-contract test that deploys each called contract and routes each step to its owner | Four invariant forms only; single-contract constructor args/helpers must be supplied; the proxy has no admin semantics; a protocol PoC has no proxy | A protocol PoC that names a guarded twin renders `test_control_rejects` beside the witness test: the same steps and the same violation assertion against the control, which **must fail**. `poc-control FAIL` is that rejection (the control's invariant held, so the PoC is specific); `poc-control PASS` means the control reproduced too and the PoC is not specific; a run only claims the distinct `foundry` engine when the witness passed *and* the control rejected it. |
+| Protocol composition | Multiple contracts, namespaced state, explicit links with `param_map`/`return_map`, unambiguous inferred links, and nested statement-level external calls executed in source order against the receiver's synthesized model; a reverting callee rolls back the caller, a return value (including a named tuple component) can be assigned in the caller, an interface/base-typed receiver resolves to the one concrete implementation, a `nonReentrant` guard refuses recursive entry, an unguarded recursion stops at a named depth limit, and a call back to the actor (`msg.sender.call...`) is a callback the actor may use to re-enter any operation whose parameters the caller already carries, executed at the call point against the caller's live state (`__reenter__` in the alphabet; `if (!x.call(...)) throw;` is lowered to a require on the call; only a low-level `call` is offered a re-entry, because `transfer`/`send` forward 2300 gas). Value is modelled: `msg.value` is a bounded input credited to the contract's ether, `address(this).balance` reads it, a value-carrying call debits it before the callee runs, an insufficient balance means no transfer (`transfer` reverts, `call`/`send` return false), a native `transfer`/`send` payout (one argument) is a payment credited to the address the receiver names while `token.transfer(to, amount)` (two arguments) stays an external token call, and `ether:solvency:<mapping>` asserts the ether covers the claims -- derived for `rewards`/`owed` as well as the balance-style names, so a `claim()` that never zeroes what it pays is caught. A token-holding contract that records **no** per-actor claim gets `token:outflow:<token>` instead: it has nothing that could owe a payout, so a step that lowers its token balance -- read from the token's own balances, so a pull executed inside another contract's frame counts -- is a gift to the caller (the flash-loan receiver drained by anyone calling the lender). A cast receiver (`IERC20(token).transfer(...)`) resolves to the type, and a rooted composition also pulls in the roots' direct callers so the lender's entry point is in the alphabet. A proxy delegator (a body that is `delegateAndReturn()`, i.e. `implementation.delegatecall(msg.data)` on an `address` slot) is composed too: its delegate resolves by the `<X>Delegator`->`<X>Delegate` convention or the unique contract implementing its whole interface, and the forwarder runs the implementation's body against the delegator's storage -- an ambiguous delegate stays a named gap. `pipeline --source --protocol` runs the whole certify/price/verify/finding loop over the composition. The protocol PoC renders the cross-contract solvency assertion (`token.balanceOf(address(target)) >= target.claim(attacker)`) and fills a contract-typed constructor parameter from the deployed contract, refusing any argument it cannot fill. | Every call has an explicit `RETURNED`/`REVERTED`/`UNMODELLED` outcome; `UNMODELLED` aborts the path and names the gap. The default inference is source-regex; `--compiler-callgraph` uses Slither when installed, but an interface with no supplied implementation, single-contract virtual dispatch and inline assembly still stay unresolved; two concrete candidates are ambiguous. Cross-contract reads beyond the modelled return expression, mixed tuple-declaration forms and arbitrary callback ordering are not modelled; a callback into a receiver that is neither the actor nor a contract in the tree stays a gap, and re-entry depth is bounded (at the limit the branch continues on "the actor declines" and the gap is recorded). The ether ledger exists only when a payable operation funds it; a contract that pays out `address(this).balance` without a payable entry starts from a nominal balance, is reported as such, and carries no solvency claim. `receive()`/`fallback()` are modelled as payable operations. Not modelled: `hex"..."` byte literals as call arguments, calldata built with `abi.encode*` (the callee's selector is not decoded), Foundry `vm.*` cheatcodes, and `assembly` blocks. A protocol PoC has no proxy and no rendered control twin. |
 | Foundry backend | Arbitrary source tree + caller-supplied test or `--auto` generated test, real compile/run, fork URL/block, gate first; declarative multi-call fork scenarios with funded callers, value, expected reverts and balance-delta assertions | A test runner, not a semantics engine: the generated test is only as good as the renderable witness; a scenario is low-level calldata, asserts call success/revert and balance deltas, and runs at one pinned block |
 | Control | Verified address, pinned shallow-fetched commit, or a discovered descendant commit touching named paths; model replay | Discovery is bounded by depth and does not prove the commit is the security fix; model-level unless also run as a PoC |
+| Live feasibility | `blackheart feasibility` binds a certified witness to one deployment at a pinned block: chain id, runtime code, dispatch-reachable selectors (`analyse_selectors`: a PUSH4 compared and guarding a JUMPI to a real JUMPDEST), verified-source binding, and the target's live balance of each declared asset. Returns FEASIBLE / INFEASIBLE / UNKNOWN with value at risk in raw units. | Read-only; the operator supplies the target and asset addresses. FEASIBLE means the preconditions hold at that block, not that the exploit succeeds; a balance can change after the block, no price oracle is consulted, and an unverified source or an unavailable read is UNKNOWN, never FEASIBLE. |
 | Mutation audit | Generic and class-specific families (accounting, arithmetic, access-control, oracle, governance, reentrancy), CAUGHT/SURVIVED | Operators are state mutations, not guard removal or source edits; a survivor warns about the oracle, not a bug |
 | Market | Constant-product sandwich, static order-book sandwich, utilisation-driven lending curve, best-venue quote, builder-bundle auction with failure/capital costs and competitor outbid, competitive order-flow bid ladder with win probability and optimal threshold bid, live V2 reserves with cross-pair quoting, exact single- or multi-range Uniswap-V3 swaps with tick crossing, read-only live V3 `slot0`/`liquidity`/tick-bitmap reconstruction with a geometric attacker-size search, operator-supplied gas/bribe/inclusion/failure/capital/competition economics, and a generated Foundry fork test that executes the candidate and compares measured attacker profit and victim loss | A V3 snapshot is bounded by the scanned bitmap window (`--max-words`, marked `INCOMPLETE` when the boundary word has initialized bits); gas, inclusion, failure cost, capital cost and competitor bids are inputs, not measurements, and an unconvertible gas cost is left `unpriced`; the order-flow ladder is declared, not observed, and a competitor's response, private order flow and builder policy are not modelled; fork validation is one candidate at one pinned block. Live mempool dynamics, queue position, latency, competing-searcher strategy, cross-venue routing and live bundle inclusion remain unmodelled |
 | Policy planning | Three-valued class eligibility from a normalized policy | Does not fetch or verify the policy; unverified policy is advisory |
@@ -276,3 +371,83 @@ them.
 - A clean bounded search is "not found within budget", never "clean" -- and a
   clean search over an incomplete model is `INCOMPLETE MODEL COVERAGE`, never a
   clean target.
+
+### The composition reaches the protocol, and it is bounded
+
+A rooted protocol composition (`pipeline --source --contract NAME --protocol`)
+reads the **whole recovered tree**, not only the target's import closure: a
+contract the target calls is part of its attack surface even when the compiler
+never opened its file. Two bounds keep the search honest and finite, and both
+are named in `ProtocolReport.notes`:
+
+* **`_MAX_PROTOCOL_COMPOSITION` (16)** caps the *searchable* contracts -- the
+  ones that bring operations into the alphabet -- keeping the contracts closest
+  to the target (a true breadth-first walk; iterative relaxation over a flat edge
+  list let a far dependency in before a direct callee). Inherited bases are kept
+  past the cap: they add state and modifiers, not entry points.
+* **A vendored dependency implementation is not composed.** `_is_vendored_path`
+  decides; an attacker calls the target, not the pool it deposits into, and
+  composing `vendor/npm/@aave/.../Pool.sol` both explodes the alphabet and
+  misstates the scope. A call into it stays an unresolved link, named.
+
+`_ast_contracts_from_artifacts` hands each artifact its **own** file's text
+(`surfaces_from_ast` trusts `ast["absolutePath"]`). Resolving the AST against a
+guessed global source order emptied every `FunctionSurface.body`, so
+`infer_calls` saw a contract that calls nothing and the composition collapsed to
+the target and its bases -- 11 contracts and 32 operations instead of 21 and 82.
+The surface's `path` stays the tree-relative name the evidence and the control
+match on; only the text comes from the unit.
+
+## A delegation slot resolved by its calldata
+
+A proxy stores its implementation as an `address`, so the slot's *name* names
+nothing and `_delegate_target` (which matches `comptrollerImplementation` ->
+`Comptroller`) has no match for the most common spelling, a bare
+`implementation`. The delegatecall then stayed an unresolved external edge, and
+**every proxy was permanently `INCOMPLETE`** -- including a correctly guarded
+one, which is the shape the guard should make clean.
+
+The calldata does name the target, and `_delegate_by_interface` reads it:
+
+* `abi.encodeCall(Logic.setValue, (v))` names the contract outright (the scanner
+  blanks string literals but never identifiers, so this resolves on both fronts);
+* `abi.encodeWithSignature("setValue(uint256)", v)` names the entry point (the
+  AST front keeps the literal);
+* `abi.encodeWithSelector(0x12345678, ...)` is matched against a declared
+  selector when the surface carries one.
+
+Exactly one contract in the tree exposing that entry point resolves. Two
+candidates, or none, stay a named gap -- a guessed delegate is never invented,
+and a delegate to an address that is not in the tree is still a gap.
+
+Measured on `tests/fixtures/proxy_trust` (`tests/test_proxy_trust_root.py`):
+
+| contract | before | after |
+| --- | --- | --- |
+| `UnguardedProxy` (any caller writes the slot) | `REPRODUCED`, 1 gap | `REPRODUCED` on `authorization:implementation`, coverage `COMPLETE` |
+| `GuardedProxy` (one method different) | `INCOMPLETE` (delegatecall gap) | `NO_VIOLATION`, coverage `COMPLETE` |
+
+## The search is bounded by work, not by sequence count
+
+`certify_max_sequences` counts sequences, and each sequence applies one alphabet
+symbol per step -- so the same budget costs more the wider the model is. A
+200-contract tree ran for more than ten minutes with no output: the composition
+root cap (`_MAX_PROTOCOL_COMPOSITION = 16`) held, but 200,000 sequences over a
+256-symbol alphabet did not finish, and the truncation then started a portfolio
+whose strategies each carried their own full budget.
+
+Three bounds now hold, and each is printed:
+
+* `_scaled_sequence_budget` caps the *applications* at
+  `_MAX_OPERATION_APPLICATIONS` (4,000,000): a 256-symbol composition gets 15,625
+  sequences, a 20-symbol one keeps the full 200,000.
+* the portfolio takes the same scaled budget and a wall-clock `time_budget`, and
+  a strategy it cannot start is `SKIPPED` with the reason, not silently dropped;
+* the composition names the contracts its root cap left out (`composition rooted
+  at 16 contract(s), 184 more left out`), so the model line carries the bound.
+
+Measured: `pipeline --source /tmp/bigtree --protocol` (200 contracts) went from
+>10 min (killed) to **10.8 s**, verdict `INCOMPLETE` naming the sequence budget
+and the composition cap. `recruit run` carries a default `--time-budget` (900 s)
+because it is the unattended path, and a run that spends it reports `INCOMPLETE`
+rather than a clean result (`tests/test_protocol_termination.py`).

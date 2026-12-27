@@ -506,7 +506,7 @@ def _render_token_conservation(files: dict[str, str], contract: str,
     contract_import = _import_path(files, contract)
     actions: list[str] = []
     skipped: list[str] = []
-    for index, fn in enumerate(surface.functions):
+    for fn in surface.functions:
         if not fn.externally_callable or not fn.state_changing:
             continue
         if fn.name in ("constructor", "receive", "fallback"):
@@ -537,7 +537,7 @@ def _render_token_conservation(files: dict[str, str], contract: str,
             continue
         arg_suffix = f", {', '.join(args)}" if args else ""
         actions.append(
-            f"    function action_{fn.name}_{index}({', '.join(params)}) public {{\n"
+            f"    function action_{fn.name}_{len(actions)}({', '.join(params)}) public {{\n"
             f"        caller.call(address(token), abi.encodeWithSelector(\n"
             f"            token.{fn.name}.selector{arg_suffix}));\n"
             f"    }}")
@@ -1757,7 +1757,58 @@ def write_harness(plan: HarnessPlan, root: str | Path, *,
     return test
 
 
+#: Every attack shape the generator knows, in preference order. ``generate_harness``
+#: returns the first that fits a target; ``generate_harnesses`` uses this list to
+#: emit a *portfolio* (one plan per attack type the surface can support).
+TEMPLATE_ORDER: tuple[str, ...] = (
+    "aave:stata-wrapper",
+    "lending:oracle-manipulation",
+    "denial-of-service:donation-breaks-flashloan",
+    "erc4626:attacker-profit",
+    "reentrancy:balance-conservation",
+    "permit:replay",
+    "solvency:withdraw-reuse",
+    "governance:vote-double-count",
+    "generic:token-conservation",
+    "authorization:protected-state",
+    "authorization:owner-unchanged",
+)
+
+
+def generate_harnesses(files: dict[str, str], contract: str = "", *,
+                       asset: str = "", engine: str = "echidna",
+                       project_root: str | Path = "", control: str = "",
+                       oracle: str = "", control_oracle: str = "",
+                       ast: dict | None = None,
+                       templates: tuple[str, ...] = TEMPLATE_ORDER
+                       ) -> list[HarnessPlan]:
+    """Every applicable attack harness for the target, one per attack type.
+
+    ``generate_harness`` returns the first template that fits; this returns a
+    *portfolio* -- one plan per template label any candidate contract can render
+    -- so the caller sees the distinct attack shapes the surface supports (erc4626
+    profit, reentrancy, permit replay, solvency, governance, donation DoS, oracle
+    manipulation, token conservation, protected state, owner unchanged, ...),
+    not just the first. A template that cannot fit is skipped, never raised.
+    """
+    plans: list[HarnessPlan] = []
+    seen: set[str] = set()
+    for name in templates:
+        if name in seen:
+            continue
+        try:
+            plan = generate_harness(
+                files, contract, asset=asset, engine=engine, template=name,
+                project_root=project_root, control=control, oracle=oracle,
+                control_oracle=control_oracle, ast=ast)
+        except (HarnessError, ValueError):
+            continue
+        seen.add(name)
+        plans.append(plan)
+    return plans
+
+
 __all__ = [
-    "HarnessError", "HarnessPlan", "PROPERTY_ENGINES",
-    "generate_harness", "write_harness",
+    "HarnessError", "HarnessPlan", "PROPERTY_ENGINES", "TEMPLATE_ORDER",
+    "generate_harness", "generate_harnesses", "write_harness",
 ]

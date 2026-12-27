@@ -14,7 +14,6 @@ pin the behaviour that the network tests would otherwise be the only evidence fo
 
 from __future__ import annotations
 
-import json
 
 import pytest
 

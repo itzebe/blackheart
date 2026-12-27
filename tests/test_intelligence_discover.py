@@ -15,7 +15,6 @@ import pytest
 
 import blackheart.intelligence.discover as disc
 from blackheart.intelligence.discover import (
-    DiscoveryResult,
     _extract_urls,
     _rpc_like,
     discover_chain,

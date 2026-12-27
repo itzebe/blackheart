@@ -68,6 +68,9 @@ _BLOCK_TAGS = frozenset({
     "hr", "form", "fieldset", "figure", "figcaption",
 })
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "template", "svg", "head"})
+#: Table cells are separated, not glued: a scope or reward table published as
+#: ``<td>www.example.com</td><td>In scope</td>`` must not read as one token.
+_CELL_TAGS = frozenset({"td", "th"})
 
 
 class _TextExtractor(HTMLParser):
@@ -87,6 +90,9 @@ class _TextExtractor(HTMLParser):
         if re.fullmatch(r"h[1-6]", tag):
             self._heading_level = int(tag[1])
             self._heading_buf = []
+            return
+        if tag in _CELL_TAGS:
+            self.parts.append(" | ")
             return
         if tag in _BLOCK_TAGS:
             self.parts.append("\n")
@@ -116,7 +122,14 @@ class _TextExtractor(HTMLParser):
     def text(self) -> str:
         joined = "".join(self.parts)
         lines = [" ".join(line.split()) for line in joined.splitlines()]
-        return "\n".join(line for line in lines if line)
+        out: list[str] = []
+        for line in lines:
+            # A row ends with its last cell's separator; an empty cell leaves two.
+            line = re.sub(r"(?:\s*\|\s*)+", " | ", line).strip()
+            line = re.sub(r"^\|\s*", "", line)
+            if line:
+                out.append(line)
+        return "\n".join(out)
 
 
 def html_to_text(markup: str) -> str:
@@ -206,6 +219,16 @@ def read_document(source: str, *, kind: str = "policy",
                   timeout: float = 25.0) -> Document:
     """Read one URL or file. Never raises: a failure becomes ``Document.error``."""
     return _read(source, kind=kind, timeout=timeout)[0]
+
+
+def read_policy(source: str, *, timeout: float = 25.0) -> tuple[Document, str]:
+    """Read the official policy itself: its record and its text.
+
+    This is the provenance the eligibility gate needs. The caller gets the
+    document's retrieval time and content hash with the text, so a program record
+    built from a fetched policy names what it read instead of restating it.
+    """
+    return _read(source, kind="policy", timeout=timeout)
 
 
 def slugify(program: str) -> str:

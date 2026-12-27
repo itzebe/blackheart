@@ -46,7 +46,9 @@ def target_fingerprint(target: Any, config: Any) -> str:
     from .. import __version__
     from .certify import build_alphabet
 
-    alphabet = [e.to_dict() for e in build_alphabet(target, config.max_assignments)]
+    alphabet = [e.to_dict() for e in build_alphabet(
+        target, config.max_assignments,
+        actor_filter=getattr(config, "actor_filter", ()))]
     invariants = sorted(i.inv_id for i in target.invariants())
     payload = {
         "schema": SCHEMA,

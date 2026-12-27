@@ -79,6 +79,14 @@ def test_markdown_carries_the_same_answer():
     assert "Can it find a payable bug unaided? **No.**" in md
 
 
+def test_the_language_count_matches_the_scan_packs():
+    """A capability summary that undercounts its own packs is a false limit."""
+    from blackheart.scan.packs import SUPPORTED_LANGUAGES
+
+    text = capability.as_dict()["verdict"] + capability.render_markdown()
+    assert f"{len(SUPPORTED_LANGUAGES)} languages" in text
+
+
 def test_cli_capability_matches_the_module():
     proc = subprocess.run(
         [sys.executable, "-m", "blackheart", "capability", "--json"],
@@ -206,3 +214,167 @@ def test_distinct_engine_verification_is_claimed_with_its_opt_in_limit():
     assert cap.status == "partial"
     assert "opt-in" in cap.limitation
     assert "REPRODUCED" in cap.limitation
+
+
+def test_in_engine_compile_and_completed_harness_are_claimed():
+    """B1/B2: the statement may not keep claiming a human compiles and completes."""
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    execution = by_name["solidity-execution"]
+    assert "standard-JSON" in execution.what_it_does
+    assert "skeleton a human completes" not in execution.limitation
+    assert "NO_COMPILER" in execution.limitation
+    poc = by_name["source-level-foundry-poc"].limitation
+    assert "never inferred" not in poc
+    assert "INCOMPLETE" in poc
+
+
+def test_the_widened_statement_forms_are_claimed_as_modelled():
+    """B3: the three forms are modelled; the two-implementation ambiguity stays named."""
+    limitation = next(c for c in capability.CAPABILITIES
+                      if c.name == "model-synthesis-from-source").limitation
+    for form in ("mapping-to-struct", "arrays of structs", "base-typed receiver"):
+        assert form in limitation
+    assert "two concrete implementations" in limitation
+
+
+def test_the_report_triage_gate_is_claimed_with_its_limit():
+    """A report path is output; the gate is the filter, and it is stated as one."""
+    by_name = {c.name: c for c in capability.CAPABILITIES}
+    cap = by_name["report-triage-gate"]
+    assert cap.status == "yes"
+    assert "CONFIRMED" in cap.what_it_does
+    assert "--draft" in cap.limitation
+    assert "cannot make an unconfirmed lead true" in cap.limitation
+
+
+def test_the_measured_benchmark_sentence_matches_the_recorded_scorecard():
+    """The one-line recall claim is bound to the committed scorecard, not prose.
+
+    ``MEASUREMENT[0]`` is the number a reader takes as "what it scored on code it
+    did not write". If it can drift from the artifact the benchmark wrote, the
+    honest answer becomes a claim again. So: recompute the split from the recorded
+    per-case rows and require the sentence to state exactly those figures.
+    """
+    import json
+    from pathlib import Path
+
+    from blackheart.capability import MEASUREMENT
+
+    # The scorecard itself is run output and git-ignored; `results.json` is the
+    # committed projection of the same run, so this check works on a clean
+    # checkout instead of silently passing because the file is absent.
+    evidence = json.loads(
+        (Path(__file__).resolve().parents[1] / "benchmarks/historical/results.json")
+        .read_text(encoding="utf-8"))
+    rows = evidence["cases"]
+
+    def recall(rows):
+        vul = [r for r in rows if not r.get("expect_safe")]
+        return sum(1 for r in vul if r["outcome"] == "HIT"), len(vul)
+
+    hits, vulnerable = recall(rows)
+    controls = [r for r in rows if r.get("expect_safe")]
+    clean = sum(1 for r in controls if r["outcome"] == "CONTROL_CLEAN")
+    false_positives = sum(1 for r in controls if r["outcome"] == "FALSE_POSITIVE")
+    by_kind = {}
+    for kind in sorted({r["kind"] for r in rows}):
+        by_kind[kind] = recall([r for r in rows if r["kind"] == kind])
+
+    sentence = MEASUREMENT[0]
+    assert f"{hits} of {vulnerable} vulnerable cases reproduced" in sentence
+    for kind, (khits, kvul) in by_kind.items():
+        assert f"{kind} {khits} of {kvul}" in sentence, (kind, sentence)
+    assert f"{clean} of {len(controls)} patched controls clean" in sentence
+    assert f"{false_positives} false positive" in sentence
+    assert len(rows) == 15, "the evidence covers the whole pinned corpus"
+
+
+def test_the_modelled_category_count_is_read_from_the_ledger():
+    """`30 of 30` is a claim about the registry, so it must be computed from it.
+
+    A hand-written count survives the change that invalidates it: add an objective
+    category with no vulnerable/guarded model and the sentence would still say the
+    engine models all of them. Derived from `coverage_summary()`, the sentence
+    moves with the ledger, and the two can be compared.
+    """
+    from blackheart.capability import _model_coverage_sentence, as_dict
+    from blackheart.invariants.coverage import coverage_summary
+
+    summary = coverage_summary()
+    sentence = _model_coverage_sentence()
+    assert (f"{summary['modelled']} of {summary['categories']} objective "
+            "categories") in sentence
+    assert sentence in as_dict()["verdict"]
+    # The ledger's own honesty rule: modelled means an executable pair exists,
+    # so the count can never exceed the categories it claims.
+    assert summary["modelled"] <= summary["categories"]
+    assert summary["modelled"] + summary["unmodelled"] + summary["prose_only"] \
+        == summary["categories"]
+
+
+def test_metamorphic_is_claimed_with_its_measured_recall():
+    """A new engine that is not in the honest answer is a missing answer.
+
+    The metamorphic engine shipped without a capability entry, so the statement
+    understated what the tool does. The claim is only honest if its measured
+    numbers are the ones the registry actually produces, so the sweep is re-run
+    here and compared with the text.
+    """
+    from blackheart.capability import CAPABILITIES
+    from blackheart.invariants.registry import differential_pairs, make_target
+    from blackheart.metamorphic import LEAD, run_metamorphic
+    from blackheart.toolchain.enforce import self_test_authority
+
+    claim = [c for c in CAPABILITIES if c.name == "metamorphic-equivalence"]
+    assert claim, "the metamorphic engine is not in the capability statement"
+    entry = claim[0]
+    assert entry.status == "yes"
+
+    pairs = differential_pairs()
+    leads, guarded_leads = [], 0
+    for vulnerable, guarded in pairs:
+        with self_test_authority(vulnerable):
+            if run_metamorphic(make_target(vulnerable)).verdict == LEAD:
+                leads.append(vulnerable)
+        with self_test_authority(guarded):
+            if run_metamorphic(make_target(guarded)).verdict == LEAD:
+                guarded_leads += 1
+    assert set(leads) == {"rounding-precision", "threshold-signing",
+                          "valuation-inconsistency"}
+    assert guarded_leads == 0
+    assert guarded_leads == 0
+    assert f"{len(leads)} of {len(pairs)}" in entry.limitation
+    assert f"0 of {len(pairs)}" in entry.limitation
+    assert "never a finding" in entry.limitation
+
+
+def test_the_dao_gap_count_in_the_sentence_matches_the_recorded_run():
+    """The named gap is a measurement too, so it is read from the same run.
+
+    The sentence says how many reachable items the DAO leaves outside the model.
+    That number moves every time a receiver is resolved, and a stale figure is a
+    claim about work that was not done. The per-case row in ``results.json``
+    carries the count the run actually produced, so the two are compared -- and
+    when the model is complete the sentence must say so and name what is left.
+    """
+    import json
+    import re
+    from pathlib import Path
+
+    from blackheart.capability import MEASUREMENT
+
+    rows = json.loads(
+        (Path(__file__).resolve().parents[1] / "benchmarks/historical/results.json")
+        .read_text(encoding="utf-8"))["cases"]
+    dao = next(r for r in rows if r["id"] == "dao-2016-reentrancy")
+    if dao["model_complete"]:
+        count = 0
+    else:
+        match = re.search(r"(\d+) reachable item\(s\)", dao.get("reason") or "")
+        assert match is not None, dao.get("reason")
+        count = match.group(1)
+    assert f"DAO: {count} reachable items outside the model" in MEASUREMENT[0]
+    assert dao["outcome"] in MEASUREMENT[0]
+    # A complete model that still misses must name the wall in the same breath.
+    if dao["model_complete"] and dao["outcome"] != "HIT":
+        assert "constructor" in MEASUREMENT[0]

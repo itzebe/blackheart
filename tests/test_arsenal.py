@@ -34,6 +34,8 @@ def test_plan_maps_languages_to_tools(tmp_path: Path):
     assert "cppcheck" in target.tools and "njsscan" in target.tools
     assert target.tools.count("semgrep") == 1
     assert "slither" in target.engine_hints
+    assert "halmos" in target.engine_hints
+    assert any(hint.startswith("blackheart ") for hint in target.engine_hints)
 
 
 def test_run_plan_calls_each_tool_behind_the_gate(monkeypatch, tmp_path: Path):

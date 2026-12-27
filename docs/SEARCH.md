@@ -52,6 +52,17 @@ fixed), `2` (unknown).
 - `bounty gate --dedupe` fills `duplicate_check` from the search and, with the
   explicit `--assume-known`, sets `known_or_fixed` when a strong match exists.
   The gate remains the authority; a lead never decides a disposition.
+- **The gate requires a recorded check.** `A_SUBMISSION_READY` is refused unless
+  `duplicate_check` records a completed search: an absent value, `not searched`,
+  `UNKNOWN`, `unverified` or a `possible known issue` band is
+  `B_POTENTIALLY_PAYABLE` with a blocker naming the missing check
+  (`duplicate_check_established`). A strong match is handled earlier by
+  `known_or_fixed`, so the novelty gate only has to clear the remaining states.
+- `scoreboard record --event SUBMITTED --record cand.json [--dedupe]` runs the
+  gate before counting a submission; a candidate the gate did not clear is
+  refused, so the funnel cannot include an unready candidate.
+- `engage report --gate-record cand.json [--dedupe]` refuses to render a
+  submission package unless the gate says `A_SUBMISSION_READY`.
 - `watch cycle --dedupe` runs the lookup for each target that changed this cycle
   and records `known_issue` on the target report.
 
@@ -72,3 +83,6 @@ fixed), `2` (unknown).
 `tests/test_search_dedupe.py` covers query building, URL identity, scoring,
 every status, cache hits / TTL / corruption, key redaction, and `--apply`
 idempotence. It runs entirely against a fake searcher: no network and no key.
+`tests/test_bounty_gate.py` covers the novelty gate itself (absent, `not
+searched`, `UNKNOWN`, `unverified`, `possible known issue` are never
+submission-ready) and the `scoreboard` / `engage report` refusals.

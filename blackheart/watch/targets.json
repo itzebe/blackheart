@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21",
+  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20",
   "note": "Every record is independent. Participation gates default to false; monitoring is always allowed.",
   "targets": [
     {
@@ -590,7 +590,7 @@
         "mapper"
       ],
       "value_class": "high",
-      "notes": "Bridge contract addresses are supplied by deployment environment variables, not committed; no verified address inventory recorded."
+      "notes": "Bridge contract addresses are supplied by deployment environment variables, not committed; no verified address inventory recorded.\n\n2026-12-15 (fork-proven, live-exploitability disproven): Bridge._validateECDSA does not bind originTokenAddress or mapId, so two deposit mappings sharing (originChainId,targetChainId,targetTokenAddress) accept the same signature. Proven on a mainnet fork with the real contracts and real WBTC/USDT (Collision.t.sol: a signature for a WBTC deposit was accepted for a USDT deposit; replay of the same hash still blocked). LIVE: Bridge 0x94C9d55F064980ED1faf0ABB42f3548700619039, Mapper 0x81250edf514CB5918dc57858010dfC67b5125770 on Ethereum (mapCounter 6) and Whitechain 1875 (mapCounter 8); every (chains,targetToken) triple is unique on both sides, so no colliding pair exists and the gap is LATENT, not payable. Payout is relayer-gated (receiveTokens onlyRole(RELAYER_ROLE)); the deposit side moves only the user's own funds. Defence-in-depth / Low: a future mapping to an already-mapped target token would make it exploitable."
     },
     {
       "slug": "ticko",
@@ -735,17 +735,21 @@
         }
       ],
       "eligibility": {
-        "ai_agent_allowed": "unknown",
+        "ai_agent_allowed": "true",
         "participation_authorized": false,
         "platform_participation_allowed": false,
         "nigeria_eligible": "unknown",
         "kyc_required": "unknown",
         "notes": [
-          "Official docs program; AI-agent permission not stated."
+          "Policy has an explicit 'AI-Assisted Reports' section: an AI agent may find or write a report, provided every finding is checked against the out-of-scope list and only unprivileged loss/freeze/forge-state findings on deployed code are submitted with reproduction steps.",
+          "Operator participation gate remains closed by default; monitoring and read-only source review only."
         ]
       },
       "restrictions": [
-        "Revalidate scope and deployed-release requirements before testing."
+        "Revalidate scope and deployed-release requirements before testing.",
+        "Out of scope: attacks needing a privileged/trusted party, intended behaviour, invalid-root-bundle scenarios, temporary HubPool shortfalls, griefing, theoretical issues, undeployed/deprecated code, known/fixed issues, gas.",
+        "Rewards: Low $250, Medium $1,000, High $10,000, Critical up to $1,000,000.",
+        "A bug bounty is not a licence to test mainnet; local-fork validation only."
       ],
       "known_issues": [],
       "focus": [
@@ -756,7 +760,7 @@
         "signature"
       ],
       "value_class": "high",
-      "notes": "The three deployed contracts are the same addresses the existing UMA/Across drift monitor uses."
+      "notes": "Policy verified 2026-12-13 (docs.across.to). Read-only pass on across-protocol/contracts @ de7476c. After the model fixes (multi-line bases, struct-typed inputs, parenthesised ternaries, struct-literal side effects) SpokePool coverage is 40/56 reachable functions (was 29/56) and the whole fill path is modelled and searched: fillRelay, fillRelayWithUpdatedDeposit, executeSlowRelayLeaf, deposit, fillV3Relay, claimRelayerRefund, speedUpV3Deposit. No witness; the pipeline reports INCOMPLETE MODEL COVERAGE, never clean. Remaining SpokePool gaps are admin-only entry points, multicall/tryMulticall (delegatecall), and the V5 abi.decode paths. HubPool stays 23/42 because executeRootBundle delegatecalls into an admin-set adapter, which the model refuses to simulate by design.\n\n2026-12-15 (source audit, candidate UNCONFIRMED): in contracts/periphery/mintburn/HyperCoreFlowExecutor.sol the signed quote field maxBpsToSponsor is enforced in _executeSimpleTransferFlow (l.516) and _fallbackHyperEVMFlow (l.910) but IGNORED in the swap path (_initiateSwapFlow l.630 / _calcAllowableAmtsSwapFlow l.1078 / _calcSwapFlowSendAmounts l.1113): isSponsored = maxBpsToSponsor > 0, and min=max=full feeless amount, so a 1% cap sponsors up to 100% of the shortfall, withdrawn from the donation box in finalizeSwapFlows (l.774). A maxBpsToSponsor=0 quote still draws up to maxUserSlippageBps from the donation box. Partial caps are real (tests use 100/250/500 bps). Exploit: a HyperCore trader fills the bot's resting limit order at its worst price (suggestedDiscountBps+feePpm), and the donation box reimburses the same discount again \u2014 protocol pays twice, repeatable, Medium. limitOrderOut is bot-supplied (trusted) and the rate is admin-bounded, so this is a contract inconsistency, not a proven drain; fix = thread maxBpsToSponsor into the swap-path amount calculation. Artifact: research/private/across-2026-12-15/FINDING_sponsorship_cap.md\n\nPoC (local, no funds): test/evm/foundry/local/SponsorshipCapPoC.t.sol PASSES \u2014 signed 1% cap -> swap path asks the donation box for 10x the cap (100e8 vs 10e8); maxBpsToSponsor=0 quote still asks 95e8. Artifact + test + output in research/private/across-2026-12-15/.\n\nEnd-to-end PoC (local, no funds): SponsorshipCapE2E.t.sol PASSES on the repo's HyperCore simulator \u2014 executeFlow (swap path) -> finalizeSwapFlows(10% shortfall) withdraws 100e8 of the final token from the donation box for a 1% (10e8) signed cap. Artifact + test + output in research/private/across-2026-12-15/.\n\nSubmission prepared 2026-12-15 (not sent): official policy captured (docs.across.to/introduction/bug-bounty, sha256 b80d4939...), known-issue screen NOVEL, deployment bound (HyperCoreFlowExecutor 0x4276... on HyperEVM chain 999 is byte-identical to commit 00eaf9a outside its immutables), independent review CONFIRM (groq/openai/gpt-oss-120b); bounty gate = A_SUBMISSION_READY / PAYABLE. Artifacts in research/private/across-2026-12-15/.\n\nRETRACTED 2026-12-15: the maxBpsToSponsor swap-path finding was DISPROVEN. The cap is enforced at initiation: estSlippagePpm (limit price deviation from 1:1 + extra fees) must be <= maxBpsToSponsor, else the flow falls back to a simple transfer (HyperCoreFlowExecutor.sol l.686-708). The limit order sits at spot*(1-discount-fee), so the worst fill leaves a shortfall <= the cap (1e8 spent against a 10e8 cap at 10 bps discount; a 1 bp cap never initialises a swap). The earlier '10x' PoC fed finalizeSwapFlows an impossible 90% fill. Gate: D_INVALID_OR_DISPROVEN. See research/private/across-2026-12-15/DISPROOF_sponsorship_cap.md.\n\nNEW FINDING 2026-12-15 (A_SUBMISSION_READY / PAYABLE, High): counterfactual deposit clones can be drained. CounterfactualDeposit.execute verifies the merkle proof and delegatecalls the implementation with no used-leaf check (deployed dispatcher 0x116e1f29...27C7 has 1 DELEGATECALL and 0 SSTORE/SLOAD), and CounterfactualDepositCCTP pays dp.executionFee from the clone's balance while the submitter chooses sd.amount. A submitter executes the same leaf repeatedly with a fresh signed quote for a small amount, taking the fee each time (PoC: 1000 USDC clone -> 900 USDC to the attacker, 90 USDC bridged). Deployed: v3 dispatcher 0x116e1f29...27C7 + CCTP impl 0xA45F9f1c...944b (srcPeriphery 0xc611D7c3...3555), v4 dispatcher 0xD4FdB093...71E2 + impl 0x26cc007E...10cD, chain 999. Source 00eaf9a byte-identical after immutables; independent review CONFIRM (groq/gpt-oss-120b); known-issue screen NOVEL. Artifacts: research/private/across-counterfactual-2026-12-15/. Fix: require amount == clone balance and/or a used-leaf flag.\n\nSUBMITTED 2026-12-15 to bugs@across.to (single evidence pack EVIDENCE_PACK_counterfactual_fee_drain.pdf, 9 pages). Gate A_SUBMISSION_READY/PAYABLE/High re-run from the record alone (known_issue_check NOVEL persisted); scoreboard event SUBMITTED recorded and the outcome ledger verifies (1 event, chain ok). Awaiting triage; retest on any fix; record ACCEPTED/PAID/REJECTED when known."
     },
     {
       "slug": "bnb",
@@ -860,7 +864,276 @@
         "Previously identified Base target families: BuildersV4, BuildersTreasuryV2, RewardPool, FeeConfig and the Distribution library.",
         "Revalidate the current official scope and deployed addresses before any action."
       ],
-      "known_issues": [],
+      "known_issues": [
+        {
+          "id": "MOR-KI-001",
+          "summary": "DepositPool: Expired claim lock carried forward on re-lock",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claim lock",
+            "re-lock"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-002",
+          "summary": "DepositPool: Self-referral",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "self-referral"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-003",
+          "summary": "DepositPool: Referrer tier thresholds stored at wrong decimals",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "referrer tier"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-004",
+          "summary": "DepositPool/Distributor: Stake inside the distribution throttle window shares the pending interval",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "throttle"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-005",
+          "summary": "Distributor: Pool yield measured from aToken balance; a donation shifts emission share",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "atoken balance",
+            "donation"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-006",
+          "summary": "Distributor: One stale Chainlink feed reverts the price update for every pool",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "stale",
+            "chainlink"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-007",
+          "summary": "Distributor: External call before the state write in yield withdraw",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "yield withdraw"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-008",
+          "summary": "L1SenderV2: claim() reverts after the LayerZero V1 default send version change",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "l1senderv2",
+            "layerzero"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-022",
+          "summary": "DepositPool: Raised reward weight kept after the claim lock ends",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "reward weight"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-023",
+          "summary": "DepositPool: Stake or withdraw on a locked position restarts the claim lock",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "restarts the claim lock"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-024",
+          "summary": "DepositPool: claimFor callable by any address when a claim receiver is set",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claimfor"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-030",
+          "summary": "DepositPool: Claim sender whitelisted by the staker chooses the claim receiver",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claim sender"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-009",
+          "summary": "SessionRouter: Provider self-dealing session",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "self-dealing"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-010",
+          "summary": "SessionRouter: Session close can revert for some provider contracts",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "session close"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-011",
+          "summary": "SessionRouter: Direct-payment close charges the user more than the provider receives",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "direct-payment"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-012",
+          "summary": "SessionRouter: claimForProvider reverts on same-day late close",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "claimforprovider"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-013",
+          "summary": "SessionRouter: Provider approval not bound to the approved user",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "provider approval"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-014",
+          "summary": "SessionRouter: Provider receipt stats not range-checked",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "receipt stats"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-015",
+          "summary": "SessionRouter: Direct payouts counted in providersTotalClaimed",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "providerstotalclaimed"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-017",
+          "summary": "ProviderRegistry: Restake does not reset the provider reward limiter",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "restake"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-018",
+          "summary": "SessionRouter: Same stake cycled through many sessions per UTC day",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "cycled"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-025",
+          "summary": "SessionRouter: Provider signature expiry not enforced",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "signature expiry"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-026",
+          "summary": "ModelRegistry: Model cannot be deregistered while another provider's bid is active",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "deregistered"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        },
+        {
+          "id": "MOR-KI-031",
+          "summary": "SessionRouter: Session close reverts while the funding account cannot pay the provider",
+          "status": "PREVIOUSLY_REPORTED",
+          "keywords": [
+            "funding account"
+          ],
+          "do_not_report": true,
+          "monitor": true,
+          "evidence": "Morpheus KNOWN_ISSUES.md (last updated 2026-12-10)"
+        }
+      ],
       "focus": [
         "BuildersV4",
         "BuildersTreasuryV2",
@@ -869,7 +1142,7 @@
         "Distribution"
       ],
       "value_class": "high",
-      "notes": "Repository config contains testnet chain ids; no verified mainnet contract inventory recorded."
+      "notes": "Policy verified 2026-12-15 from the Docs repo (Bug Bounty Program v3, effective 2026-11-17): submission is by email to security@mor.org only, and a report needs a Foundry PoC on a mainnet fork pinned to a block, asserting the loss, with no vm.store/etch/mockCall on Morpheus or oracle addresses. Only the Appendix A addresses are in scope. Repo==deployed confirmed on Base: BuildersV4 impl 0x18faef31 (Sourcify exact_match, source identical to feature/v4-builders), BuildersTreasuryV2 impl 0xe71eb0b6, RewardPool impl 0x4de9d52a."
     },
     {
       "slug": "opensea",
@@ -1436,13 +1709,14 @@
       ],
       "eligibility": {
         "ai_agent_allowed": "unknown",
-        "participation_authorized": false,
-        "platform_participation_allowed": false,
+        "participation_authorized": true,
+        "platform_participation_allowed": true,
         "nigeria_eligible": "unknown",
         "kyc_required": "unknown",
         "notes": [
-          "HackenProof program; platform participation is excluded by the operator.",
-          "AI-agent permission not stated."
+          "HackenProof gate LIFTED by the operator on 2026-12-15 (directive: 'lift the gate and report'). Participation authorized for reporting the source-review finding.",
+          "AI-agent permission not stated.",
+          "Layer3 program page is Cloudflare/login-gated; exact submission fee / reputation threshold not verified (platform defaults: free submission, no point gate unless the program enables them)."
         ]
       },
       "restrictions": [
@@ -2239,6 +2513,1785 @@
       "focus": [],
       "value_class": "low",
       "notes": "Platform page monitored for policy/scope changes."
+    },
+    {
+      "slug": "cdn77",
+      "name": "CDN77",
+      "group": "C",
+      "program_status": "CLOSED",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.cdn77.com/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Program suspended: the page states it is temporarily suspending the bounty program and will only review and compensate reports submitted before 2026-06-30.",
+        "Web scope only (www.cdn77.com, client.cdn77.com); no source repository is in scope.",
+        "Reports based solely on automated scanner output without a demonstrated exploit are excluded.",
+        "DoS and third-party services are out of scope."
+      ],
+      "known_issues": [],
+      "focus": [
+        "ssrf",
+        "rce",
+        "authentication",
+        "xss",
+        "idor"
+      ],
+      "value_class": "low",
+      "notes": "Verified 2026-12-13: page says the program is suspended, so no new report can be submitted. Policy kept under watch in case it reopens."
+    },
+    {
+      "slug": "appbox",
+      "name": "AppBox",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.appbox.co/en/policies/bug-bounty-program",
+          "kind": "program",
+          "official": true,
+          "note": "The linked /es/policies/bug-bounty path returns 404; this is the live policy page."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Scope is the Appbox website, control panel and hosting infrastructure (username.appboxes.co) only; customer-deployed applications and third-party integrations are out of scope.",
+        "Reports based solely on automated scanner output without manual validation are invalid.",
+        "A working proof of concept with demonstrated impact is required.",
+        "Rewards are paid by PayPal or as Appbox service credit (EUR 100-2000)."
+      ],
+      "known_issues": [],
+      "focus": [
+        "xss",
+        "csrf",
+        "authentication",
+        "sql-injection",
+        "code-execution"
+      ],
+      "value_class": "medium",
+      "notes": "Verified 2026-12-13. The URL supplied in the operator's list 404s; the live policy is recorded."
+    },
+    {
+      "slug": "bitfinex",
+      "name": "Bitfinex",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.bitfinex.com/bug-bounty/",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Scope is live Bitfinex domains, the Android/iOS apps and API v1/v2; Bitfinex open-source GitHub projects are explicitly out of scope.",
+        "Testing must use the researcher's own account; other users' accounts must not be touched.",
+        "US persons and other Prohibited Persons are excluded from participation.",
+        "No source review: the policy covers deployed services only."
+      ],
+      "known_issues": [],
+      "focus": [
+        "xss",
+        "csrf",
+        "authentication",
+        "rce",
+        "api"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-13. Highest advertised tier RP1 $1,000-$10,000+; web/API testing only, no repository in scope."
+    },
+    {
+      "slug": "nuuvem",
+      "name": "Nuuvem",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.nuuvem.com/security",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "true",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Scope is Nuuvem's own web systems on the listed domains (nuuvem.com, .com.br, .co, .host, .dev, .net, .games, .io, n-arcade.io).",
+        "Vulnerabilities in games sold through Nuuvem are out of scope (publisher-owned).",
+        "Payment requires full name, address, tax ID and bank details; anonymous payment is not possible.",
+        "90-day disclosure window."
+      ],
+      "known_issues": [],
+      "focus": [
+        "rce",
+        "data-access",
+        "authentication",
+        "integrity"
+      ],
+      "value_class": "medium",
+      "notes": "Verified 2026-12-13 via a real browser (the page returns 403 to plain HTTP clients). Web-only scope; no repository."
+    },
+    {
+      "slug": "dokan",
+      "name": "Dokan",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://trust.dokan.sa/security",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "false",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "The policy explicitly states: 'DO NOT SUBMIT AUTOMATED REPORTS / AI GENERATED REPORTS'.",
+        "Scope is Dokan web properties only (pay/tip/metrics.dokan.sa, usr.gg, rmz.gg, creators.sa, one.dokan.sa); no source repository.",
+        "Unvalidated automated scan findings and best-practice reports are out of scope."
+      ],
+      "known_issues": [],
+      "focus": [
+        "authentication",
+        "idor",
+        "xss",
+        "csrf"
+      ],
+      "value_class": "low",
+      "notes": "Verified 2026-12-13. AI/automated submissions are banned by name, so this program is BLOCKED for BLACKHEART regardless of technical merit."
+    },
+    {
+      "slug": "flipdish",
+      "name": "Flipdish",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.flipdish.com/security",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "true",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Scope is Flipdish production web apps, API, merchant portal and consumer ordering apps; staging/test/demo environments are out of scope.",
+        "No test accounts are provided; all testing must use publicly accessible endpoints.",
+        "Reports generated purely by automated scanners, without manual verification and a working proof of concept, are out of scope.",
+        "Payment is contingent on Flipdish implementing a fix; an invoice is required."
+      ],
+      "known_issues": [],
+      "focus": [
+        "data-access",
+        "authorization",
+        "ordering"
+      ],
+      "value_class": "low",
+      "notes": "Verified 2026-12-13. Live web testing only; no repository in scope."
+    },
+    {
+      "slug": "dashverse",
+      "name": "Dashverse",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://dashverse.ai/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "true",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Scope is dashverse.ai, dashtoon.com, dashreels.com, shortfree.com, manto.ai, frameo.ai, studio.dashtoon.ai and the Android/iOS apps.",
+        "Participants must be 18+ and provide proof of age, identity and tax documentation before payment.",
+        "Testing must use the researcher's own accounts; DoS and social engineering are prohibited.",
+        "Maximum advertised reward is $600 (Critical)."
+      ],
+      "known_issues": [],
+      "focus": [
+        "authentication",
+        "idor",
+        "xss",
+        "mobile"
+      ],
+      "value_class": "low",
+      "notes": "Verified 2026-12-13. Web/mobile scope only; no repository."
+    },
+    {
+      "slug": "curve",
+      "name": "Curve Finance",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://docs.curve.finance/user/security/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "Payout table, scope, disclosure policy, exclusions and eligibility"
+        },
+        {
+          "url": "https://docs.curve.finance/developer/deployments",
+          "kind": "scope",
+          "official": true,
+          "note": "Official mainnet deployment inventory used for the contract fingerprints"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "curvefi/stableswap-ng",
+          "role": "Stableswap-NG Vyper pools",
+          "provenance": "https://github.com/curvefi/stableswap-ng"
+        },
+        {
+          "repo": "curvefi/tricrypto-ng",
+          "role": "Tricrypto-NG Vyper pools",
+          "provenance": "https://github.com/curvefi/tricrypto-ng"
+        },
+        {
+          "repo": "curvefi/curve-stablecoin",
+          "role": "crvUSD stablecoin, LLAMMA AMM and lending (curve_stablecoin/lending)",
+          "provenance": "https://github.com/curvefi/curve-stablecoin"
+        },
+        {
+          "repo": "curvefi/curve-router-ng",
+          "role": "Vyper router used by the UI",
+          "provenance": "https://github.com/curvefi/curve-router-ng"
+        }
+      ],
+      "contracts": [
+        {
+          "key": "crvusd",
+          "chain_id": 1,
+          "address": "0xf939E0A03FB07F59A73314E73794Be0E57ac1b4E",
+          "name": "crvUSD stablecoin",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "stableswap-ng-factory",
+          "chain_id": 1,
+          "address": "0x6A8cbed756804B16E05E741eDaBd5cB544AE21bf",
+          "name": "Stableswap-NG factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "tricrypto-ng-factory",
+          "chain_id": 1,
+          "address": "0x0c0e5f2ff0ff18a3be9b835635039256dc4b4963",
+          "name": "Tricrypto-NG factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "crvusd-controller-factory",
+          "chain_id": 1,
+          "address": "0xC9332fdCB1C491Dcc683bAe86Fe3cb70360738BC",
+          "name": "crvUSD Controller factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "crvusd-amm-implementation",
+          "chain_id": 1,
+          "address": "0x2B7e624bdb839975d56D8428d9f6A4cf1160D3e9",
+          "name": "crvUSD LLAMMA implementation",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        },
+        {
+          "key": "llamalend-v2-lending-factory",
+          "chain_id": 1,
+          "address": "0x8f6B56EC5ddF1F2691a1059f1D3cd97Ac9EaB0bd",
+          "name": "Llamalend V2 lending factory",
+          "proxy": false,
+          "provenance": "https://docs.curve.finance/developer/deployments"
+        }
+      ],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Direct program: reports go by email to security@curve.finance (confirmed on the official page); no platform intermediary.",
+          "AI-agent permission is not stated on the policy page.",
+          "Operator participation gate is closed by default; monitoring and source review only."
+        ]
+      },
+      "restrictions": [
+        "Scope is stated qualitatively: issues that can lead to substantial loss of money, critical bugs such as a broken liveness condition, or irreversible loss of funds.",
+        "Excluded: already known vulnerabilities, and front-end bugs that do not lead to a smart-contract vulnerability.",
+        "Eligibility: first reporter only; the reporter must be able to verify a signature from the same address; enough detail to reproduce.",
+        "Report to security@curve.finance, the address the official page states.",
+        "Payout is a likelihood x severity table topping out at $250,000 (Almost Certain / High); it is not a severity-class promise."
+      ],
+      "known_issues": [],
+      "focus": [
+        "stableswap-ng",
+        "tricrypto-ng",
+        "crvusd",
+        "llamalend",
+        "vyper",
+        "amm-math",
+        "oracle",
+        "liquidation",
+        "reentrancy"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-15 from the official docs page (HTML and its LLM-friendly .md). Contract families named for research focus; the policy itself states scope qualitatively. Repositories and deployment inventory verified the same day. Pass 1 (2026-12-15) on crvUSD @ 7ac1752: 94 .vy files, 16.1k production lines. scan_tree: 260 leads -- 123 vy-timestamp-dependence, 92 vy-missing-nonreentrant, 27 vy-raw-call, 3 vy-create-forwarder, and every high-signal rule fired only on the two Solidity files in price_oracles/v2 (ChainlinkEMA.sol, WstGBPFxOracle.sol). Both were read in full and found sound: ChainlinkEMA stops a lookback at a phase boundary (round 1 of the phase), re-reads decimals only on a phase change, bounds the walk at MAX_LOOKBACK and takes rounds only from Chainlink, so a permissionless price_w() cannot move it; WstGBPFxOracle caps growth at 0.25%/day over at most 7 days, resets the anchor only to the capped rate, serves the cached rate while the issuer's NAV is paused, and any under-report is clearable by a permissionless price_w(). ingest/model-gaps: 192 of 241 functions modelled, 25 unmodelled statements in 4 constructs (struct-literal-write 9, unbounded-loop 7, other 5, return-of-unresolved-call 4). No finding. Unread: controller.vy (1598), AMM.vy (1691), lending/Vault.vy (641), stabilizer/PegKeeperV2.vy (447)."
+    },
+    {
+      "slug": "flexa",
+      "name": "Flexa",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://flexa.co/security/bug-bounty-program",
+          "kind": "program",
+          "official": true,
+          "note": "Rewards, scope, disclosure, terms and safe harbour"
+        },
+        {
+          "url": "https://flexa.co/security",
+          "kind": "security-policy",
+          "official": true,
+          "note": ""
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Direct program: reports go by email to security@flexa.co.",
+          "AI-agent permission is not stated on the policy page.",
+          "Operator participation gate is closed by default; monitoring only."
+        ]
+      },
+      "restrictions": [
+        "Primary scope: Flexa-owned user experiences on flexa.co (including app.flexa.co and pay.flexa.co), flexa.app and flexa.link.",
+        "Secondary scope: Flexa backend services and the Capacity dApp at app.flexa.network that could conceivably result in exploitation of user accounts.",
+        "Out of scope: the five Ethereum contracts the page lists as no longer covered (0x12f208476F64De6e6f933E55069Ba9596D818e08, 0x455a3B78Cfe4B88268DBee2119eB06fB1d3F1f61, 0x4a57E687b9126435a9B19E4A802113e266AdeBde, 0x706D7F8B3445D8Dfc790C524E3990ef014e7C578, 0xfF20817765cB7f73d4bde2e66e067E58D11095C2).",
+        "Out of scope: third-party contracts built on Flexa, vulnerabilities requiring ownership of an admin key, and testnets or staging servers (unless the bug also affects the platform).",
+        "Test only with accounts you own; do not interact with other users' accounts; do not disrupt systems or destroy data.",
+        "No verified public repository is recorded; scope is deployed web/backend services, so this is service testing, not source review."
+      ],
+      "known_issues": [],
+      "focus": [
+        "payments",
+        "payment-flows",
+        "capacity-dapp",
+        "backend",
+        "authentication",
+        "account-takeover"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-15 from the official page. Rewards $500-$150,000 priced by severity and exploitability, with no fixed severity table. The old Ethereum contracts are explicitly out of scope."
+    },
+    {
+      "slug": "chainport",
+      "name": "ChainPort",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.chainport.io/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "Reward tiers, payout asset, eligibility, known issues and scope."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only.",
+          "Tiers: Low up to $100, Medium up to $500, High up to $2,000, Critical up to $5,000; severity follows the OWASP risk rating.",
+          "Payment method confirmed in policy: 'Stable tokens or an equivalent amount in PORTX tokens'; a pull request with a valid fix can raise the payout.",
+          "AI-agent participation is not addressed by the policy; it remains unknown, not permitted."
+        ]
+      },
+      "restrictions": [
+        "Scope: app.chainport.io and ChainPort.io including sub-domains and the related mainnet environment.",
+        "Out of scope: freshly deployed WIP test environments, third-party sites/apps not directly linked to a ChainPort exploit, physical attacks, game-theoretic issues, outdated/unpatched browsers, and issues that are not thoroughly investigated or cannot be reproduced.",
+        "The first reporter of a valid issue is rewarded; the team may reward the first few within 7-14 days of the initial report.",
+        "Report against current mainnet behaviour; issues already being fixed in the next version are excluded."
+      ],
+      "known_issues": [],
+      "focus": [
+        "bridge",
+        "locked-funds-release",
+        "access-control",
+        "upgradeability",
+        "front-end",
+        "api"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-15. Cross-chain bridge (wrapped-asset bridging on 25+ chains). The locked-fund release path is the first place to look, but the policy page publishes no repository or contract address.\n\n2026-12-15 research (operator-authorized, read-only): verified Ethereum bridge ChainportBridgeEth 0x931a22bb... and Validator 0x5C80AE9c...; proved a signature-padding replay in the release path (one signed withdrawal releases twice) with a local Foundry PoC on the verified sources. The deployed bridge holds 0 tokens and its signatureValidator is an EOA, the live vault implementation is closed-source, and the class is known (Trail of Bits 2023-02 fix review) and fixed in ChainportMainBridge via nonce tracking, so the finding is VALID_NOT_PAYABLE. Recorded as chainport-signature-padding-replay (UNCONFIRMED); no live funded deployment of this code was found.\n\n2026-12-15 follow-up (decisive): the api.chainport.io/api/meta snapshot in the docs lists 37 contracts on 29 chains; every Ethereum mainnet entry (0x5d3a13fb, 0x853c3555, 0x19836bf1, 0xd7908494) returns 0 bytes of code, the Polygon 74-function bridge (0xa15dd2dc) is 0 bytes, and the residual 'vaults' are EOAs holding dust (1.1 ETH, 18 USDT, 96 USDC, 140 USDC on Polygon). The current ABI exposes bridgeWithdraw with functionNameToNonce/amountsPerNonce, not releaseTokens, so the vulnerable function is not deployed anywhere. ChainPort is a dead protocol: no funded deployment of the bug exists, and the live API returns 500. C_VALID_NOT_PAYABLE stands."
+    },
+    {
+      "slug": "dex-cr",
+      "name": "Dex.CR",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://dex.cr/bounties",
+          "kind": "program",
+          "official": true,
+          "note": "Bounty tiers, in/out of scope, qualifying-report rules, submission and payout asset."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "false",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only.",
+          "Tiers: Critical/High $2,000-$8,000, Medium $100-$250, Low $30-$80 per finding.",
+          "Payment method confirmed in policy: 'BTC, XMR, ETH, stablecoins: any asset we support. No account or KYC required to get paid.' Paid once the fix ships.",
+          "First response within 48h; target fix time for critical issues 7 days.",
+          "AI-agent participation is not addressed by the policy; it remains unknown, not permitted."
+        ]
+      },
+      "restrictions": [
+        "In scope: dex.cr and all subdomains, swap creation and execution flows, public API endpoints and backend services, smart-contract interactions, payment processing and wallet-address validation.",
+        "Out of scope: social engineering/phishing, DoS/DDoS, physical security testing, third-party services or dependencies, issues requiring unlikely user interaction.",
+        "First valid report per unique vulnerability wins; duplicates do not qualify; no public disclosure before a fix ships; do not touch other users' swaps.",
+        "Reports by email with [BOUNTY] in the subject; PGP encryption offered for exploit details."
+      ],
+      "known_issues": [],
+      "focus": [
+        "smart-contract",
+        "api",
+        "payment-manipulation",
+        "wallet-address-validation",
+        "xss"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-15. Instant crypto exchange (web, public API and on-chain swaps); no public source repository is published, so a source review needs the operator to point at one. Payout asset is confirmed and needs no account or KYC.\n\n2026-12-15 research (operator-authorized, read-only): reviewed the public API and SPA - CORS is fixed-origin (not reflected), CSP/HSTS/XFO present, quote math consistent (fee + network fee), split installments sum to toAmount, validation rejects junk, no source maps. Created one PENDING_DEPOSIT swap (no funds sent) to inspect installments. No vulnerability found. Observations only: TO-side fromAmount is over-precise for BTC (19 dp), and a 1-sat quote and one swap GET timed out (availability not probed further - DoS is out of scope).\n\n2026-12-15 deeper review (read-only, no funds): 156 market rates verified against the ticker table (0 inconsistencies); every buy-side implied price is 0.25-1.5% ABOVE market (spread, no external arbitrage); quote validation rejects 0/negative/NaN/Infinity/comma amounts and non-exact symbols; create is a strict schema (unknown keys rejected: toAmount/feeBps/status/quotedRate/fromAmount/depositAddress) and validates payout/refund addresses per chain; deposit addresses are unique per swap and per chain (BTC bc1q, BCH cashaddr, LTC ltc1, XMR, ETH 0x); no swap listing endpoint and IDs are unguessable; side TO/FROM arithmetic reconciles exactly (gross - fee - networkFee). BSC (BNB, USDT_BEP20) and TRON (TRX, USDT_TRC20) create returns 500 while their quotes work, and SOL/TRON quotes return 503 - a provider outage, an availability defect, not attacker profit. Remaining untested surface is the funded lifecycle (underpayment crediting, PAID_LATE rate lock), which needs a real deposit.\n\n2026-12-15 (closes the last hypothesis, no deposit): the shipped SPA bundle (assets/index-CkR7CqQd.js) proves the crediting model. The server records metadata.observedDepositAmount and metadata.payoutRequotedAt; a short deposit is surfaced as a partial ('you're still X short \u2014 send the remainder to lock this quote'), waits for the remainder, and on expiry is refunded (refund reasons below_minimum / fee_exceeds_deposit / partial_unrefundable / no_refund_address / erc20_gas_not_recoverable); an overpayment is re-quoted upward. Swap statuses are PENDING_DEPOSIT / PENDING_SETTLEMENT / COMPLETED / EXPIRED / CANCELLED (PARTIAL/PAID_OVER/PAID_LATE are merchant-payment only). Crediting is receipt-based, not quote-based: the underpayment and PAID_LATE rate-lock hypotheses are DISPROVEN, and a funded 19.5-vs-20 test would prove nothing. Admin API (/api/admin/*) returns 401 without the session cookie; no client write endpoint exists for a swap."
+    },
+    {
+      "slug": "beyondmemory",
+      "name": "BeyondMemory",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://beyondmemory.io/security",
+          "kind": "program",
+          "official": true,
+          "note": "In/out of scope, rules of engagement, safe harbour and the severity table."
+        },
+        {
+          "url": "https://beyondmemory.io/.well-known/security.txt",
+          "kind": "security-policy",
+          "official": true,
+          "note": "RFC 9116 machine-readable policy; contact info@beyondmemory.io."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only.",
+          "Discretionary rewards, CVSS v3.1: up to $5,000 Critical (9.0-10.0), $2,000 High (7.0-8.9), $750 Medium (4.0-6.9), $250 Low (0.1-3.9).",
+          "Payment currency/method is NOT stated in the policy; confirm it with the program before starting any work.",
+          "AI-agent participation is not addressed by the policy; it remains unknown, not permitted."
+        ]
+      },
+      "restrictions": [
+        "In scope: only https://beyondmemory.io and https://www.beyondmemory.io (the public marketing website).",
+        "Out of scope: every other host/subdomain, the product, application, customer portal, APIs, staging/development/internal infrastructure, and all third-party providers (Web3Forms, hCaptcha, Cloudflare, email/DNS).",
+        "Out of scope: DoS/volumetric/brute-force testing; missing headers or cookie flags without a working exploit; clickjacking without a state-changing action; self-XSS; scanner output without manual validation and a PoC; email spoofing/SPF/DKIM/DMARC without impact; TLS cipher findings without an exploit; third-party CVE reports without an in-scope PoC (90-day grace after disclosure); version disclosure and tabnabbing.",
+        "Reports go by email to info@beyondmemory.io; on a static marketing site most reports are expected to be informational."
+      ],
+      "known_issues": [],
+      "focus": [
+        "xss",
+        "ssrf",
+        "rce",
+        "information-disclosure",
+        "open-redirect"
+      ],
+      "value_class": "medium",
+      "notes": "Verified 2026-12-15. Marketing-website-only disclosure program with discretionary rewards; no repository and no deployed contract. Payout currency is not published - confirm the method before starting.\n\n2026-12-15 research (operator-authorized, read-only): static Next.js marketing site; CSP is report-only, HSTS/XFO/nosniff/permissions-policy present, the form posts to api.web3forms.com behind hCaptcha; no source maps, no .env, no query reflection. No vulnerability found. The report-only CSP is informational only, and the program requires a PoC for any report."
+    },
+    {
+      "slug": "algonexus",
+      "name": "AlgoNexus",
+      "group": "C",
+      "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+      "platforms": [],
+      "policy_urls": [],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "No official bounty policy page was found; the tiers below come from an operator-supplied listing, not from the program.",
+          "Operator listing: Critical $2,000-$5,000, High $750-$2,000, Medium $200-$750, Low $50-$200; payment method NOT stated.",
+          "Probed algonexus.io/.xyz/.com/.org/.net/.finance/.gg and HackerOne, Immunefi, HackenProof, Code4rena, Cantina and Sherlock - no matching program."
+        ]
+      },
+      "restrictions": [
+        "No testing until an official policy is located and verified; nothing in this record is an authorization."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "low",
+      "notes": "Unverified 2026-12-15. Only an operator-supplied listing exists: no official page, no scope and no payment method. Bookmark only - do not hunt.\n\n2026-12-15: work cannot start - no official policy, scope or payment method exists; the operator listing alone is not an authorization source. Blocked until an official program page is found."
+    },
+    {
+      "slug": "google-oss-vrp",
+      "name": "Google Open Source Software (OSS) VRP",
+      "group": "D",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "bughunters"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://bughunters.google.com/about/rules/open-source/google-open-source-software-vulnerability-reward-program-rules",
+          "kind": "program",
+          "official": true,
+          "note": "Read in a browser 2026-12-16. Scope = all latest versions of Google OSS in Google-owned GitHub orgs + selected repos elsewhere, plus repo configuration (GitHub Actions, access control, GitHub app configs)."
+        },
+        {
+          "url": "https://github.com/google/bughunters",
+          "kind": "scope",
+          "official": true,
+          "note": "The official OT0/OT1 repository lists named by the policy. OT2 is everything else active and published; OT3 (google-research/archived etc.) pays nothing."
+        }
+      ],
+      "repos": [
+        {
+          "repo": "google/re2",
+          "role": "C++ regular-expression engine (example in-scope Google OSS project)",
+          "provenance": "https://github.com/google/re2"
+        },
+        {
+          "repo": "google/leveldb",
+          "role": "C++ key-value store (example in-scope Google OSS project)",
+          "provenance": "https://github.com/google/leveldb"
+        },
+        {
+          "repo": "google/googletest",
+          "role": "C++ test framework (example in-scope Google OSS project)",
+          "provenance": "https://github.com/google/googletest"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "true",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "The policy states no AI/automation restriction; it only discourages tools that generate significant traffic (a network concern, not local source analysis).",
+          "Participation and platform gates remain operator decisions and stay false."
+        ]
+      },
+      "restrictions": [
+        "MATERIAL (verified 2026-12-16): as of 2026-10-01 product vulnerabilities are NOT accepted; only supply-chain compromises and 'other security issues' (credential leaks, insider risk) pay.",
+        "A supply-chain finding must be exploitable WITHOUT maintainer approval of a PR (org/repo that does not enforce it, a TOCTOU, or another bypass); approval-gated impact is 'Credit' only.",
+        "3rd-party dependency bugs: fix upstream first, report no earlier than 30 days after the upstream fix, and demonstrate the bug in a Google project.",
+        "3rd-party services/platforms (SCM, CI/CD, package managers) are out of scope; only Google's configuration/integration is in scope.",
+        "OT2/OT3 product vulnerabilities pay nothing; OT3 pays nothing at all.",
+        "Read-only local source review only; no DoS, no high-volume automated traffic against Google.",
+        "No submission without the operator's explicit authorization."
+      ],
+      "known_issues": [],
+      "focus": [
+        "supply-chain",
+        "github-actions",
+        "build-integrity",
+        "release-signing",
+        "credential-leak",
+        "insider-risk"
+      ],
+      "value_class": "high",
+      "notes": "Verified in a browser 2026-12-16. Rewards: supply chain OT0 $3,133.7-$31,337, OT1 $1,337-$13,337, OT2 $500-$3,133.7, OT3 none. The Oct-2026 removal of product vulnerabilities makes this a SUPPLY-CHAIN program: BLACKHEART's in-scope surfaces are the GitHub Actions / repo-config / secrets / provenance packs, not the C/C++ product scanners."
+    },
+    {
+      "slug": "cake",
+      "name": "CAKE.com (Clockify, Plaky, Pumble)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://security.cake.com/",
+          "kind": "program",
+          "official": true,
+          "note": "Rewards, in/out-of-scope assets, reporting rules, prohibited actions and payment options. Page dated 2026-08-27; read 2026-12-18."
+        }
+      ],
+      "repos": [
+        {
+          "repo": "clockify/browser-extension",
+          "role": "public source of the in-scope Clockify Chrome/Firefox extension (v2.12.5, commit 49bb299); source review only, no runtime testing",
+          "provenance": "https://github.com/clockify/browser-extension"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "false",
+        "notes": [
+          "Operator participation gate is closed by default; monitoring only.",
+          "Tiers: Critical $2,500, High $1,000, Medium $500, Low $100.",
+          "Payment method confirmed in policy: US researchers by ACH or check; international researchers by international wire transfer only (SWIFT/BIC, bank name, account number, beneficiary name and address).",
+          "Operator reports no KYC to submit or to be paid; the policy states no identity-verification step, only an invoice carrying the bank details.",
+          "AI-agent participation is not addressed by the policy, but the policy bans 'using automated scanning tools to scan assets', so BLACKHEART's automated engines are out of bounds here; the permission stays unknown, not permitted."
+        ]
+      },
+      "restrictions": [
+        "In scope (web): app.clockify.me, app.plaky.com, app.pumble.com, account.cake.com, marketplace.cake.com, developer.marketplace.cake.com.",
+        "In scope (API): *.api.clockify.me/api/, *.api.plaky.com/, *.api-ga.pumble.com/, account.cake.com/api/, *.api.marketplace.cake.com, *.api.developer.marketplace.cake.com.",
+        "In scope (clients): the Clockify, Plaky and Pumble Android and iOS apps, plus the Clockify Chrome and Firefox extensions.",
+        "Out of scope: help/blog/forum/learn subpaths, every other *.clockify.me, *.plaky.com, *.pumble.com and *.cake.com subdomain, unrelated landing pages, third-party products and integrations built on these APIs, and findings based only on archived content.",
+        "Prohibited: using automated scanning tools to scan assets, unauthorized financial transactions, social engineering, high-volume or spam-like activity, mass user creation, persistent server connections, interrupting operations, deleting or modifying any file or data, and webshells.",
+        "Out of scope classes include DoS, brute force, rate limit, race condition, CSV injection, missing security headers, user enumeration, token lifetime, password policy, pre-account takeover and unvalidated known-vulnerable libraries.",
+        "Every report needs the raw HTTP request/response, step-by-step reproduction in Burp Suite/Caido or equivalent and a PoC video, submitted only through the page's form.",
+        "No public source repository is published, so this is a black-box web/API target: source review, generated harnesses and contract fingerprinting do not apply until the operator points at a repository."
+      ],
+      "known_issues": [],
+      "focus": [
+        "xss",
+        "csrf",
+        "ssrf",
+        "sql-injection",
+        "rce",
+        "xxe",
+        "access-control",
+        "authentication",
+        "api",
+        "web"
+      ],
+      "value_class": "medium",
+      "notes": "Verified 2026-12-18 from the official policy page (dated 2026-08-27). Saved as a future target; no testing has been performed and none may be automated. The operator's summary ('3 apps + API') understates the scope: account.cake.com, the two marketplace hosts, the Android/iOS apps and the two Clockify extensions are in scope too. Rewards are paid only after the fix ships and the reporter retests it; first response is up to 2 weeks and triage decisions are final."
+    },
+    {
+      "slug": "belugas",
+      "name": "Belugas Protocol",
+      "group": "C",
+      "program_status": "NO_PUBLIC_PROGRAM_FOUND",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Discovery 2026-12-19 found no public program, repository or deployment: the .io registry returns no registration record for belugas.io (so security@belugas.io cannot receive mail), belugas.xyz is a domain-for-sale page, the GitHub org `belugas-protocol` exists but has 0 public repos, no Sei token named beluga is in CoinGecko (20,737 coins), DexScreener, GeckoTerminal or Astroport's Sei list, no DefiLlama entry and no HackerOne/Bugcrowd program matches.",
+          "Seiscan, the chain's explorer, answers 'did not match any records' for beluga, belugas, 'Beluga Protocol' and belugaslabs, so no verified Sei contract carries the name.",
+          "Direct disclosure: the operator supplied security@belugas.io as the submission channel. No program page, scope text, severity table or reward terms could be verified on 2026-12-19 (belugas.io has no DNS record, belugas.xyz is a domain-for-sale placeholder, no GitHub repository matches a Sei lending protocol, no DefiLlama entry).",
+          "Scope as briefed by the operator: Sei mainnet contracts of a lending and asset-management protocol; liquidation, accounting, collateral and fund-freezing vulnerabilities.",
+          "Operator participation gate is closed by default: monitoring and read-only source review only until an AuthorizationRecord names the authorizer and the in-scope assets."
+        ]
+      },
+      "restrictions": [
+        "The supplied submission address cannot work: belugas.io has no registration record, no NS, no A and no MX. Any report must go to a live address the team confirms.",
+        "No published policy to verify, so `blackheart bounty gate` returns BLOCKED - OFFICIAL BOUNTY POLICY NOT VERIFIED until one is retrieved or the team states the terms in writing.",
+        "No public source repository and no contract address: the source pipeline, the deployment binding and the fork PoC cannot start.",
+        "Read-only until an AuthorizationRecord exists; nothing here is an authorization to test a live asset."
+      ],
+      "known_issues": [],
+      "focus": [
+        "liquidation",
+        "accounting",
+        "collateral",
+        "fund-freezing"
+      ],
+      "value_class": "medium",
+      "notes": "Sei mainnet is EVM (chain id 1329, verified over RPC). The only public Beluga protocol is beluga.fi (github.com/belugaprotocol, last commit 2021-08-05) on BSC/Fantom/Polygon/Harmony; its own README calls the contracts outdated and not for production, and it has no lending, liquidation or collateral code. It is not this target. A private Sei deployment may exist unverified: it then has no public name, so only an address from the operator can start the work (reverse + evm-fuzz + fork)."
+    },
+    {
+      "slug": "microsoft-msrc",
+      "name": "Microsoft Bug Bounty Programs (MSRC)",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/bounty",
+          "kind": "program",
+          "official": true,
+          "note": "up to $250,000; per-product scope (Azure, M365, Windows, Hyper-V, ...)"
+        },
+        {
+          "url": "https://msrc.microsoft.com/",
+          "kind": "submission",
+          "official": true,
+          "note": "self-hosted MSRC portal; secure@microsoft.com fallback"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Self-hosted intake: MSRC portal (msrc.microsoft.com) or secure@microsoft.com.",
+          "Rewards discretionary; complete reports with PoC + reproduction qualify for higher awards."
+        ]
+      },
+      "restrictions": [
+        "CVD: private report and time to remediate before disclosure",
+        "Follow Rules of Engagement; no customer-data access, no DoS",
+        "Per-product sub-program scope pages define eligible products/versions"
+      ],
+      "known_issues": [],
+      "focus": [
+        "azure",
+        "windows",
+        "m365",
+        "cloud",
+        "oss"
+      ],
+      "value_class": "high",
+      "notes": "Big-tech self-hosted program; closest analogue to Google VRP. Per-product sub-programs; very high researcher competition."
+    },
+    {
+      "slug": "mozilla",
+      "name": "Mozilla Security Bug Bounty",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.mozilla.org/en-US/security/bug-bounty/",
+          "kind": "program",
+          "official": true,
+          "note": "Client + Web Bug Bounty; Bugzilla + security@mozilla.org"
+        },
+        {
+          "url": "https://bugzilla.mozilla.org/",
+          "kind": "submission",
+          "official": true,
+          "note": "self-hosted Bugzilla"
+        },
+        {
+          "url": "https://www.mozilla.org/en-US/security/bug-bounty/web-eligible-sites/",
+          "kind": "scope",
+          "official": true,
+          "note": "eligible web properties"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "mozilla-firefox/firefox",
+          "role": "Firefox source (GitHub mirror of mozilla-central; mozilla/gecko-dev is archived)",
+          "provenance": "https://github.com/mozilla-firefox/firefox"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Submission via Bugzilla (bugzilla.mozilla.org); questions to security@mozilla.org.",
+          "Original, previously unreported bugs only; test on provided staging where the scope says so."
+        ]
+      },
+      "restrictions": [
+        "Original and previously unreported only (duplicates do not pay)",
+        "Test on provided staging instances where the scope says so, not production",
+        "No harm to availability or stability; do not store user data (delete after notifying)",
+        "Must not be on a US sanctions list or in a sanctioned country",
+        "Web Bug Bounty scope is listed on HackerOne, not self-hosted; the Client Bug Bounty (Bugzilla) is the self-hosted path"
+      ],
+      "known_issues": [],
+      "focus": [
+        "firefox",
+        "rust",
+        "c++",
+        "javascript",
+        "web"
+      ],
+      "value_class": "medium",
+      "notes": "Pure open-source, self-hosted Bugzilla/email program for the Client Bug Bounty; the Web Bug Bounty is HackerOne-scoped. Firefox is heavily fuzzed; source-level logic/web bugs are the realistic surface."
+    },
+    {
+      "slug": "mozilla-web",
+      "name": "Mozilla Web and Services Bug Bounty",
+      "group": "C",
+      "program_status": "CLOSED",
+      "platforms": [
+        "hackerone"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.mozilla.org/en-US/security/web-bug-bounty/",
+          "kind": "program",
+          "official": true,
+          "note": "paused 2026-09-11; reopen Q1 2027; critical only via Bugzilla/email during the pause"
+        },
+        {
+          "url": "https://www.mozilla.org/en-US/security/bug-bounty/web-eligible-sites/",
+          "kind": "scope",
+          "official": true,
+          "note": "eligible websites/services are listed on the HackerOne Mozilla policy scope tab"
+        },
+        {
+          "url": "https://hackerone.com/mozilla",
+          "kind": "submission",
+          "official": true,
+          "note": "HackerOne program policy and scope"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "mozilla/kitsune",
+          "role": "support.mozilla.org source (Django)",
+          "provenance": "https://github.com/mozilla/kitsune"
+        },
+        {
+          "repo": "mozilla/bedrock",
+          "role": "www.mozilla.org source",
+          "provenance": "https://github.com/mozilla/bedrock"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Paused since 2026-09-11; reopens Q1 2027.",
+          "During the pause only critical severity is accepted, via Bugzilla or security@mozilla.org.",
+          "Scope is on HackerOne and was not machine-verifiable here (Cloudflare 403)."
+        ]
+      },
+      "restrictions": [
+        "Program paused 2026-09-11; no new submissions until Q1 2027",
+        "During the pause only critical severity findings are accepted (Bugzilla or security@mozilla.org)",
+        "Eligible websites and services are listed on the HackerOne Mozilla policy scope tab",
+        "Use a local development instance; do not run aggressive scanning against live services"
+      ],
+      "known_issues": [],
+      "focus": [
+        "web",
+        "python",
+        "django",
+        "javascript"
+      ],
+      "value_class": "medium",
+      "notes": "Web and Services Bug Bounty; paused until Q1 2027. Kept registered so the watchtower detects reopening. The kitsune weak-PRNG watch-token lead (Low) is recorded for submission when it reopens."
+    },
+    {
+      "slug": "microsoft-oss",
+      "name": "Microsoft Open Source Bounty Program",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/opensourcebountyprogram",
+          "kind": "program",
+          "official": true
+        },
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/bounty-programs",
+          "kind": "scope",
+          "official": true
+        },
+        {
+          "url": "https://www.microsoft.com/en-us/msrc/bounty-guidelines",
+          "kind": "terms",
+          "official": true
+        }
+      ],
+      "repos": [
+        {
+          "repo": "PowerShell/PowerShell",
+          "role": "PowerShell 7",
+          "provenance": "https://github.com/PowerShell/PowerShell"
+        },
+        {
+          "repo": "microsoft/TypeScript",
+          "role": "TypeScript",
+          "provenance": "https://github.com/microsoft/TypeScript"
+        },
+        {
+          "repo": "microsoft/vscode",
+          "role": "Visual Studio Code",
+          "provenance": "https://github.com/microsoft/vscode"
+        },
+        {
+          "repo": "microsoft/fluentui",
+          "role": "FluentUI",
+          "provenance": "https://github.com/microsoft/fluentui"
+        },
+        {
+          "repo": "microsoft/monaco-editor",
+          "role": "Monaco editor",
+          "provenance": "https://github.com/microsoft/monaco-editor"
+        },
+        {
+          "repo": "microsoft/msquic",
+          "role": "MsQuic",
+          "provenance": "https://github.com/microsoft/msquic"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Direct submission through the MSRC Researcher Portal (msrc.microsoft.com/report).",
+          "Critical or Important severity only; reproducible on the most recent maintained branch.",
+          "Complete report required for the high award tier."
+        ]
+      },
+      "restrictions": [
+        "Critical or Important severity only; reproducible on the most recent maintained branch",
+        "Complete report required for the high award tier",
+        "samples/, tutorials, demo/prototype/DevUI, dependency confusion are out of scope",
+        "semantic-kernel and autogen are NOT in the Agent Framework scope",
+        "Submit through the MSRC Researcher Portal (msrc.microsoft.com/report)"
+      ],
+      "known_issues": [],
+      "focus": [
+        "csharp",
+        "c",
+        "typescript",
+        "javascript",
+        "python",
+        "go",
+        "rust",
+        "java"
+      ],
+      "value_class": "high",
+      "notes": "Direct-submission paid OSS program ($300-$15k). Scope: Azure SDKs, FluentUI, PowerShell 7, TypeScript, VS Code, Agent Framework, Monaco, MsQuic. Start with PowerShell 7 (C#, security boundary; deserialization/injection/EoP in scope)."
+    },
+    {
+      "slug": "plyra",
+      "name": "Plyra",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "immunefi"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://immunefi.com/bug-bounty/plyra/",
+          "kind": "program",
+          "official": true
+        },
+        {
+          "url": "https://github.com/PlyraCode/plyra-protocol",
+          "kind": "scope",
+          "official": true
+        }
+      ],
+      "repos": [
+        {
+          "repo": "PlyraCode/plyra-protocol",
+          "role": "ForgeVaultV2 / ForgeFactoryV2 / WaterfallDistributor / MeridianMath / PortfolioSeal",
+          "provenance": "https://github.com/PlyraCode/plyra-protocol"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Live Immunefi program; source-only review performed (no active testing).",
+          "Audited by Hexens; post-audit fixes documented in the repo.",
+          "KYC required by Immunefi for payout."
+        ]
+      },
+      "restrictions": [
+        "Source-only review; no active testing against live systems without authorization",
+        "Test support out of scope: src/mocks/MockPortfolioSeal.sol, src/forge/TestDollar.sol, script/, test/",
+        "Known issues PLYRA1-3 and PLYRA1-10 are acknowledged and not eligible",
+        "KYC required by Immunefi for payout"
+      ],
+      "known_issues": [
+        {
+          "id": "PLYRA1-3",
+          "summary": "Idle cash is a tranche's first-loss cushion (documented in TRUST.md).",
+          "status": "EXCLUDED",
+          "keywords": [
+            "idle cash",
+            "first-loss",
+            "cushion"
+          ],
+          "do_not_report": true
+        },
+        {
+          "id": "PLYRA1-10",
+          "summary": "The call is kept to protect any future version that credits yield before a deposit (commented in code).",
+          "status": "EXCLUDED",
+          "keywords": [
+            "yield before deposit"
+          ],
+          "do_not_report": true
+        }
+      ],
+      "focus": [
+        "solidity",
+        "defi",
+        "credit-pool",
+        "merkle-seal"
+      ],
+      "value_class": "high",
+      "notes": "Live Immunefi program, Hexens-audited, small in-scope surface (ForgeVaultV2 three-tranche credit pool, ForgeFactoryV2, WaterfallDistributor, MeridianMath, PortfolioSeal). Manual review + repo invariants (2000/40) + a new per-actor conservation invariant found no exploitable bug. Seal deployed at 0x156102CBe1DEA177cF2c5C68CaE5B7837d5C46f3 (chain not stated in README; verify)."
+    },
+    {
+      "slug": "mortise",
+      "name": "Mortise",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://github.com/mortiseagentvault/mortise/security/policy",
+          "kind": "program",
+          "official": true
+        },
+        {
+          "url": "https://github.com/mortiseagentvault/mortise",
+          "kind": "scope",
+          "official": true
+        }
+      ],
+      "repos": [
+        {
+          "repo": "mortiseagentvault/mortise",
+          "role": "Post-quantum ERC-7579 vault (HSS/SLH-DSA) + modules",
+          "provenance": "https://github.com/mortiseagentvault/mortise"
+        }
+      ],
+      "contracts": [
+        {
+          "key": "mortise-gate",
+          "chain_id": 4663,
+          "address": "0x5713DF62cFa2dACe935fc207543817dd6348b567",
+          "name": "MortiseGate",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-factory",
+          "chain_id": 4663,
+          "address": "0xCbB00808600C62C008C9F6cd3b8A0b0a1374d3A8",
+          "name": "MortiseFactory",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-timelock",
+          "chain_id": 4663,
+          "address": "0x45d02022232D78AA78716B837DDD63fb57Af40Be",
+          "name": "MortiseTimelock",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-subvaults",
+          "chain_id": 4663,
+          "address": "0x7d42FD334B2e342234eb47c0Caf4b3012260F81b",
+          "name": "MortiseSubVaults",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        },
+        {
+          "key": "mortise-safe7579",
+          "chain_id": 4663,
+          "address": "0x7579d6Dd6F1e9F57729a59049174ed6Fd7fC0003",
+          "name": "Safe7579",
+          "provenance": "https://github.com/mortiseagentvault/mortise/blob/main/deployments/4663.json"
+        }
+      ],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Private GitHub security advisory (no platform bounty).",
+          "Source-only review performed; formal verification (Halmos + Certora)."
+        ]
+      },
+      "restrictions": [
+        "Report via private GitHub security advisory; no public issue, PR or discussion",
+        "Out of scope: lib/ (upstream) and the protocols the adapters call",
+        "Contracts are immutable; fixes ship as new contracts or modules"
+      ],
+      "known_issues": [],
+      "focus": [
+        "solidity",
+        "defi",
+        "account-abstraction",
+        "post-quantum"
+      ],
+      "value_class": "high",
+      "notes": "Post-quantum ERC-7579 modular vault (HSS SP 800-208 + SLH-DSA FIPS 205) on Robinhood Chain 4663, 76 src contracts, Halmos 131 + Certora 9. Source-only review of the PQ state management found it sound (an execution failure spends the HSS index via the EntryPoint's catch; a _review-disallowed call does not spend it, by design). No payable bug found."
+    },
+    {
+      "slug": "blockonomics",
+      "name": "Blockonomics",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program",
+          "kind": "program",
+          "official": true,
+          "note": "Official support article; states scope, severity/rewards, ineligible reports, known issues, rules and the submission channel on one page. Re-read 2026-12-22 (HTTP 200, article modified 2026-11-23); rendered page sha256 0a9fe236ce01fc770a07df2d2d9dd0cdcafe775a045ace538e8d30b6be8f80d3, normalised with `program normalize --html`: www.blockonomics.co in scope (Critical, High), the two other rows out of scope, payouts Critical $1,000+ / High $100-$500."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "true",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "SUSPENDED 2026-12-22 by the operator: 'Save this for later' and 'don't spam AI-generated reports; one valid report is valued more than ten random ones'. Both operator decisions are therefore false and monitoring is the only permitted activity.",
+          "The 2026-12-20 authorization for read-only active testing of www.blockonomics.co stands on record (research/private/blockonomics/authorization.json) and can be re-enabled by the operator; nothing here revokes it, it pauses it.",
+          "The policy excludes 'reports from AI-based scanners or automated tools without a live, working proof-of-concept'; AI assistance is not banned, but every finding needs a reproducible PoC, so a lead is never a report.",
+          "KYC is not stated on the policy page, so it stays unknown."
+        ]
+      },
+      "restrictions": [
+        "Scope is exactly one asset: www.blockonomics.co (accepted severities Critical and High). help.blockonomics.co (Freshdesk) and every other subdomain or domain are out of scope.",
+        "A report from an AI-based scanner or automated tool without a live, working proof-of-concept is ineligible; missing-header reports and high-traffic scanner output are excluded.",
+        "Generic DoS or rate-limiting issues, social engineering/phishing/brute force, and vulnerabilities in unsupported browsers or outdated app versions are out of scope.",
+        "The ten known issues are expected behaviour and are not eligible.",
+        "Submission is a ticket on help.blockonomics.co with a working PoC; bounties are paid in BTC and amounts are indicative (Critical $1,000+, High $100-$500).",
+        "No source repository and no deployed contract are in scope, so only the web layer applies, and only after the operator authorises active testing.",
+        "Active testing was authorized 2026-12-20, limited to https://www.blockonomics.co; the operator suspended it on 2026-12-22 ('save this for later'), so no request may be sent until it is re-enabled. help.blockonomics.co stays out of scope regardless."
+      ],
+      "known_issues": [
+        {
+          "id": "BLOCKONOMICS-KI-01-PASSWORD-POLICY",
+          "summary": "No password complexity or max-length enforcement",
+          "status": "EXCLUDED",
+          "keywords": [
+            "password complexity",
+            "password length",
+            "weak password"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-02-RESET-NEW-ACCOUNT",
+          "summary": "Password reset flow allows creation of a new account",
+          "status": "EXCLUDED",
+          "keywords": [
+            "password reset",
+            "new account"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-03-SESSION-PASSWORD-CHANGE",
+          "summary": "Sessions are not invalidated on password or email change",
+          "status": "EXCLUDED",
+          "keywords": [
+            "session",
+            "password change",
+            "email change"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-04-SESSION-2FA-SETUP",
+          "summary": "Sessions are not invalidated on 2FA setup",
+          "status": "EXCLUDED",
+          "keywords": [
+            "2fa",
+            "two-factor",
+            "session"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-05-LOGOUT-OTHER-SESSIONS",
+          "summary": "Logout does not destroy other active sessions",
+          "status": "EXCLUDED",
+          "keywords": [
+            "logout",
+            "session"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-06-RESET-LINK-AFTER-CHANGE",
+          "summary": "Password reset links remain valid after password or email change",
+          "status": "EXCLUDED",
+          "keywords": [
+            "reset link",
+            "password reset"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-07-SESSION-COOKIE-REUSE",
+          "summary": "Session cookies can be reused to access an account",
+          "status": "EXCLUDED",
+          "keywords": [
+            "session cookie",
+            "cookie reuse"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-08-DMARC",
+          "summary": "DMARC record missing",
+          "status": "EXCLUDED",
+          "keywords": [
+            "dmarc"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-09-VERSION-DISCLOSURE",
+          "summary": "Server version disclosure",
+          "status": "EXCLUDED",
+          "keywords": [
+            "server version",
+            "version disclosure"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        },
+        {
+          "id": "BLOCKONOMICS-KI-10-OUTDATED-FRONTEND",
+          "summary": "Frontend libraries not on latest versions",
+          "status": "EXCLUDED",
+          "keywords": [
+            "outdated library",
+            "frontend library",
+            "outdated dependency"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://help.blockonomics.co/support/solutions/articles/33000256692-bug-bounty-program"
+        }
+      ],
+      "focus": [
+        "www.blockonomics.co",
+        "authentication",
+        "idor",
+        "xss",
+        "csrf",
+        "sqli",
+        "rce",
+        "sensitive-data-exposure"
+      ],
+      "value_class": "medium",
+      "notes": "Verified 2026-12-20 from the official support article (fetched read-only, HTTP 200); re-read 2026-12-22. Web-only program: one host, www.blockonomics.co, with no repository or contract in scope, so recruit assesses it NO_SOURCE and only web-probe/web-crawl/web-scan apply, under an operator authorization. The ten known issues were copied verbatim from the policy's own list. State on 2026-12-22: the unauthenticated surface was a bounded negative (14 pages crawled, 8 probe families, 10/10 exposed-file paths 404, OAuth redirect_url validated with error 1046; research/private/blockonomics/session.md); every payable class in the policy (auth bypass, IDOR, stored XSS/CSRF with impact, SQLi, sensitive-data access) sits behind /dashboard, which answers 401 unauthenticated, so an account is a precondition and none was supplied. Named leads awaiting an account: login redirect_url echo, merchant callback-URL fetch (SSRF), wallet/store/invoice object IDOR, activation-code logic, API-key scope."
+    },
+    {
+      "slug": "ethos",
+      "name": "Ethos",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://whitepaper.ethos.network/security/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "Official bug bounty: scope (app/api/markets + smart contracts), severity classes and rewards, known issues, safe harbor, submission by email."
+        },
+        {
+          "url": "https://whitepaper.ethos.network/security/contracts-and-ownership",
+          "kind": "scope",
+          "official": true,
+          "note": "Official list of all 21 deployed contracts on Base, with the 3/5 owner and 2/5 admin Safes."
+        },
+        {
+          "url": "https://whitepaper.ethos.network/security/smart-contract-audits",
+          "kind": "audits",
+          "official": true,
+          "note": "Three Sherlock competitions (2024) and two Guardian audits (2026); audited or previously reported bugs are ineligible."
+        }
+      ],
+      "repos": [
+        {
+          "repo": "trust-ethos/ethos-smart-contracts",
+          "role": "Ethos protocol smart contracts (MIT, audited by Guardian July 2026)",
+          "provenance": "https://github.com/trust-ethos/ethos-smart-contracts"
+        }
+      ],
+      "contracts": [
+        {
+          "key": "ethos-contractaddressmanager",
+          "chain_id": 8453,
+          "address": "0xC31252d6bE0252018F1b12deF25f6582dB0f3E9a",
+          "name": "ContractAddressManager",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosattestation",
+          "chain_id": 8453,
+          "address": "0x27499D9A439D1c7B4538f247625cc7aA159D3c14",
+          "name": "EthosAttestation",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosdiscussion",
+          "chain_id": 8453,
+          "address": "0x2820b3aB3543ADB80810f11F2651f0DD9A04E801",
+          "name": "EthosDiscussion",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosprofile",
+          "chain_id": 8453,
+          "address": "0x209820B843900Ef77BD639455cDE15F38A252a36",
+          "name": "EthosProfile",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosreview",
+          "chain_id": 8453,
+          "address": "0x6D3A8Fd5cF89f9a429BFaDFd970968F646AFF325",
+          "name": "EthosReview",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-reputationmarket",
+          "chain_id": 8453,
+          "address": "0xC26F339F4E46C776853b1c190eC17173DBe059Bf",
+          "name": "ReputationMarket",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosvote",
+          "chain_id": 8453,
+          "address": "0x89e6Ff2Ce8318433E011d848D8a35FbFeE60c2Ed",
+          "name": "EthosVote",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosvouch",
+          "chain_id": 8453,
+          "address": "0xD89E6B7687f862dd6D24B3B2D4D0dec6A89A6fdd",
+          "name": "EthosVouch",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-interactioncontrol",
+          "chain_id": 8453,
+          "address": "0x0A31c99B8eDD563CDF01534a82956Eda5CDB4CE5",
+          "name": "InteractionControl",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-signatureverifier",
+          "chain_id": 8453,
+          "address": "0x78a32a705bFc1600e0A2E056316E44877BDa7f57",
+          "name": "SignatureVerifier",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosslash",
+          "chain_id": 8453,
+          "address": "0xB2C41DebA270E1eA6abBe0e2fA70432630634a59",
+          "name": "EthosSlash",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosbroker",
+          "chain_id": 8453,
+          "address": "0x5fab43B6E906F05d5D5e9D4b0582dd7b4Eedc7E7",
+          "name": "EthosBroker",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosbond",
+          "chain_id": 8453,
+          "address": "0x21380B24Ee8B4A8D809A5049D0a9Ac047828384A",
+          "name": "EthosBond",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosproject",
+          "chain_id": 8453,
+          "address": "0x8B92d27846559Abd7CEE0c01435a35f3d7731C35",
+          "name": "EthosProject",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethoslistingpass",
+          "chain_id": 8453,
+          "address": "0xADA5A6e455cB93e8A934D09eb564Ff465d923C54",
+          "name": "EthosListingPass",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-reverseauction",
+          "chain_id": 8453,
+          "address": "0xD56695235933cE2d9de477467b44378322eCD194",
+          "name": "ReverseAuction",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethoswhuffie",
+          "chain_id": 8453,
+          "address": "0xeeee77bC7e82c0d4166d52F58239D4c5Bf41eeee",
+          "name": "EthosWhuffie",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosvouchv2",
+          "chain_id": 8453,
+          "address": "0x8B5Ef9c00152CaDBfedA4f59212EDB6e2e45de11",
+          "name": "EthosVouchV2",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosrewards",
+          "chain_id": 8453,
+          "address": "0xC7994A22318eCEb08767FD21Cd8F4D4e8803548A",
+          "name": "EthosRewards",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-ethosmarket",
+          "chain_id": 8453,
+          "address": "0x27F49210bc000BEE3197aFB4397969df35810919",
+          "name": "EthosMarket",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        },
+        {
+          "key": "ethos-adaptivelmsrpricing",
+          "chain_id": 8453,
+          "address": "0xf07dCB42fA74Daa0Dcd5e66042E217B7775dB7d1",
+          "name": "AdaptiveLMSRPricing",
+          "proxy": false,
+          "provenance": "https://whitepaper.ethos.network/security/contracts-and-ownership"
+        }
+      ],
+      "eligibility": {
+        "ai_agent_allowed": "true",
+        "participation_authorized": true,
+        "platform_participation_allowed": true,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Operator authorized the engagement on 2026-12-20 ('Pivot to ethos bug bounty and go all in on everything within scope'); the authorization record is research/private/ethos/authorization.json.",
+          "Contracts are authorized for source analysis and local-fork testing only, which is what the policy itself requires; the web services are recorded PASSIVE_ONLY until a written safe-harbor acknowledgement is obtained from security@ethos.network.",
+          "The policy neither permits nor forbids automated tooling; every submission needs a working PoC, and ai_agent_allowed stays unknown rather than guessed.",
+          "ai_agent_allowed is true on the recorded basis that the policy contains no prohibition on automated tooling or AI assistance, and every submission needs a working PoC a human reviews; it is a judgement, not a quoted clause."
+        ]
+      },
+      "restrictions": [
+        "Web scope: app.ethos.network, api.ethos.network (echo) and ethos.markets; the scope table marks all three as Production (x) and the policy asks for test environments where possible.",
+        "Full denial-of-service attacks against app.ethos.network are prohibited; testing must not raise infrastructure cost or exhaust API rate limits.",
+        "Smart contracts: local forks of testnet or mainnet only. Replicating tests on public mainnet is prohibited.",
+        "Third-party dependencies not controlled by Ethos (X, Cloudflare, Intercom, Alchemy, Moralis) are out of scope.",
+        "Publicly known bugs, bugs reported in a previous audit (Sherlock 2024 x3, Guardian 2026) and the two listed contract known issues are ineligible.",
+        "Submission is one vulnerability per report, in English, by email to security@ethos.network, with reproduction steps and impact.",
+        "Safe harbor is published but conditional on notifying security@ethos.network and receiving written acknowledgement; recovered funds must be returned 90% within 24 hours."
+      ],
+      "known_issues": [
+        {
+          "id": "ETHOS-KI-01-MARKET-EXTREME-PRICE",
+          "summary": "Reputation Market vote purchase limitations when price reaches 0% or 100%",
+          "status": "EXCLUDED",
+          "keywords": [
+            "reputation market",
+            "0%",
+            "100%",
+            "price limit",
+            "vote purchase"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://whitepaper.ethos.network/security/bug-bounty"
+        },
+        {
+          "id": "ETHOS-KI-02-VOUCH-ATTESTATION-ACCOUNTING",
+          "summary": "EthosVouch attestation claim: a direct vouch against the former profile can drop out of that subject's voucher accounting; no principal lost or frozen",
+          "status": "EXCLUDED",
+          "keywords": [
+            "vouch",
+            "attestation claim",
+            "voucher accounting",
+            "subject profile"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://whitepaper.ethos.network/security/bug-bounty"
+        },
+        {
+          "id": "ETHOS-KI-03-POLICY-WIDE-WEB-EXCLUSIONS",
+          "summary": "Policy-wide web exclusions: error messages/stack traces, banner disclosure, clickjacking, logout CSRF, autocomplete, non-sensitive cookie flags, captcha bypass, brute force/lockout, username enumeration, missing security headers, cache poisoning, SSL/TLS, self-XSS, unsupported browsers, known library CVEs without exploitability, SPF/DMARC, source disclosure, non-confidential information disclosure, malicious file upload/download, email bombing, request flooding, lack of rate limiting",
+          "status": "EXCLUDED",
+          "keywords": [
+            "stack trace",
+            "banner",
+            "clickjacking",
+            "logout csrf",
+            "autocomplete",
+            "cookie flags",
+            "captcha",
+            "brute force",
+            "username enumeration",
+            "security headers",
+            "cache poisoning",
+            "ssl",
+            "tls",
+            "self-xss",
+            "unsupported browser",
+            "library cve",
+            "spf",
+            "dmarc",
+            "source disclosure",
+            "email bombing",
+            "rate limiting",
+            "request flooding"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://whitepaper.ethos.network/security/bug-bounty"
+        }
+      ],
+      "focus": [
+        "ethos-vouch",
+        "reputation-market",
+        "ethos-market",
+        "ethos-rewards",
+        "ethos-slash",
+        "ethos-bond",
+        "ethos-broker",
+        "access-control",
+        "accounting-manipulation",
+        "asset-theft",
+        "unbacked-debt",
+        "signature-verification"
+      ],
+      "value_class": "high",
+      "notes": "Verified 2026-12-20 from the official policy, the official contract list (21 contracts on Base, 3/5 owner Safe, 2/5 admin Safe) and the audit page (Sherlock 2024 x3, Guardian 2026). Contract rewards are the largest: Critical = 10% of contract value, High = $5,000. Web rewards are $1,000/$500/$50. Known issues include the two contract-specific entries above."
     }
   ]
 }

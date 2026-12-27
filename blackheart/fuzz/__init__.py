@@ -430,7 +430,7 @@ class CoverageGuidedFuzzer:
                 f"--strategy corpus --seed {cfg.seed}"
             ),
             reproducible=inv_id in behaviour_features(self.target, minimal)[2],
-            reachable_by_attacker=_reachable_by_attacker(minimal),
+            reachable_by_attacker=_reachable_by_attacker(minimal, self.target),
         )
         report.failures.append(failure)
         report.detection_at.append(executed)

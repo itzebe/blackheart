@@ -435,8 +435,20 @@ def minimize(target: SequenceTarget, seq: list[AttackStep], inv_id: str, budget:
     return seq
 
 
-def _reachable_by_attacker(seq: Sequence[AttackStep]) -> bool:
-    return any(s.actor in {"attacker", "user", "anonymous"} for s in seq)
+def _reachable_by_attacker(seq: Sequence[AttackStep], target: Any = None) -> bool:
+    """True when an unprivileged actor could have driven ``seq``.
+
+    Delegates to the one implementation in ``invariants.engine`` so the explorer,
+    the fuzzer, the corpus search and the adversary profiler cannot disagree
+    about the same sequence again.
+    """
+    from ..invariants.engine import _reachable_by_attacker as engine_rule
+
+    if target is not None:
+        from ..invariants.engine import sequence_reachable_by_attacker
+
+        return sequence_reachable_by_attacker(target, seq)
+    return engine_rule(seq)
 
 
 # --------------------------------------------------------------------------- #
@@ -516,7 +528,7 @@ class StateSpaceExplorer:
                     hypothesis_id=hyp.hyp_id if hyp else "",
                     strategy_id=hyp.strategy_id if hyp else "",
                     reproducible=True,
-                    reachable_by_attacker=_reachable_by_attacker(minimal),
+                    reachable_by_attacker=_reachable_by_attacker(minimal, self.target),
                     steps_evaluated=report.steps_evaluated,
                 ))
         report.elapsed_seconds = round(time.monotonic() - start, 4)
@@ -570,7 +582,7 @@ class StateSpaceExplorer:
                     invariant_id=inv_id, sequence=steps, minimal_sequence=minimal,
                     seed=cfg.seed + i, actor_roles=[s.actor for s in minimal],
                     observed=self.target.snapshot(min_state), reproducible=True,
-                    reachable_by_attacker=_reachable_by_attacker(minimal),
+                    reachable_by_attacker=_reachable_by_attacker(minimal, self.target),
                     steps_evaluated=report.steps_evaluated,
                 ))
         report.elapsed_seconds = round(time.monotonic() - start, 4)

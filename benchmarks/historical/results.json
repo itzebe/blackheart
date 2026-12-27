@@ -1,0 +1,140 @@
+{
+  "generated": "2026-12-19",
+  "cases": [
+    {
+      "id": "dao-2016-reentrancy",
+      "kind": "historical",
+      "expect_safe": false,
+      "outcome": "BUDGET_EXHAUSTED",
+      "invariant_id": "",
+      "model_complete": true,
+      "reason": "search truncated before the requested depth 4: sequence budget 200000 reached at depth 4. A clean result over an incomplete search is not a clean target"
+    },
+    {
+      "id": "euler-2023-donation",
+      "kind": "historical",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "EToken:euler-solvency",
+      "model_complete": true,
+      "reason": ""
+    },
+    {
+      "id": "cream-2021-reentrancy",
+      "kind": "historical",
+      "expect_safe": false,
+      "outcome": "UNMODELLED",
+      "invariant_id": "",
+      "model_complete": false,
+      "reason": "model coverage incomplete: 12 reachable item(s) are outside the model; first at : (external: initialize). A clean search is not a clean target"
+    },
+    {
+      "id": "compound-2021-distribution",
+      "kind": "historical",
+      "expect_safe": false,
+      "outcome": "UNMODELLED",
+      "invariant_id": "",
+      "model_complete": false,
+      "reason": "model coverage incomplete: 6 reachable item(s) are outside the model; first at Comptroller.sol:1323 (function: claimComp). A clean search is not a clean target"
+    },
+    {
+      "id": "dvdf-unstoppable",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "UnstoppableVault:erc4626:nonzero-shares",
+      "model_complete": true,
+      "reason": ""
+    },
+    {
+      "id": "dvdf-erc4626-vulnerable",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "VulnerableVault:erc4626:nonzero-shares",
+      "model_complete": true,
+      "reason": ""
+    },
+    {
+      "id": "dvdf-erc4626-safe",
+      "kind": "training",
+      "expect_safe": true,
+      "outcome": "CONTROL_CLEAN",
+      "invariant_id": "",
+      "model_complete": true,
+      "reason": "the patched twin stayed clean"
+    },
+    {
+      "id": "corpus-reentrancy-bank",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "VulnerableBank:ether:solvency:balanceOf",
+      "model_complete": true,
+      "reason": ""
+    },
+    {
+      "id": "corpus-reentrancy-safe",
+      "kind": "training",
+      "expect_safe": true,
+      "outcome": "CONTROL_CLEAN",
+      "invariant_id": "",
+      "model_complete": true,
+      "reason": "the patched twin stayed clean"
+    },
+    {
+      "id": "corpus-access-control",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "VulnerableRegistry:authorization:owner",
+      "model_complete": true,
+      "reason": ""
+    },
+    {
+      "id": "training-solvency-double-pay",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "VulnerableBank:solvency:balanceOf-SolvencyToken",
+      "model_complete": true,
+      "reason": ""
+    },
+    {
+      "id": "training-solvency-safe",
+      "kind": "training",
+      "expect_safe": true,
+      "outcome": "CONTROL_CLEAN",
+      "invariant_id": "",
+      "model_complete": true,
+      "reason": "the patched twin stayed clean"
+    },
+    {
+      "id": "rubixi-2016-constructor",
+      "kind": "historical",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "authorization:creator",
+      "model_complete": false,
+      "reason": ""
+    },
+    {
+      "id": "corpus-struct-queue",
+      "kind": "training",
+      "expect_safe": false,
+      "outcome": "HIT",
+      "invariant_id": "VulnerableQueue:ether:solvency:items",
+      "model_complete": true,
+      "reason": ""
+    },
+    {
+      "id": "corpus-struct-queue-safe",
+      "kind": "training",
+      "expect_safe": true,
+      "outcome": "CONTROL_CLEAN",
+      "invariant_id": "",
+      "model_complete": true,
+      "reason": "the patched twin stayed clean"
+    }
+  ]
+}

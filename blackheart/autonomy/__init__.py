@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+
+from .. import store_paths
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from ..bounty.gate import CandidateRecord, gate
+from ..bounty.known_gate import apply_known_issues
 from ..drive import drive
 from ..evidence import EvidenceStore
 from ..ingest.truth import validate_deployment_truth
@@ -38,6 +41,18 @@ class TargetSpec:
                    asset=str(data.get("asset") or ""))
 
 
+def _coerce_known_issues(value: Any) -> Any:
+    if isinstance(value, dict):
+        from ..program_intel.known import KnownIssueCorpus
+
+        return KnownIssueCorpus.from_dict(value)
+    if isinstance(value, str) and value:
+        from ..program_intel.known import KnownIssueCorpus
+
+        return KnownIssueCorpus.load(value)
+    return value
+
+
 @dataclass
 class MissionSpec:
     name: str
@@ -47,19 +62,46 @@ class MissionSpec:
     #: Optional program policy. When present, its scope authorizes the targets
     #: and every FOUND witness is assessed against it by the bounty gate.
     program: dict = field(default_factory=dict)
-    evidence_root: str = "research/private/evidence"
+    #: The program's own known-issue corpus. A path, an inline dict, or a
+    #: ``KnownIssueCorpus``. It is required for a payable determination: with
+    #: none, the gate records UNVERIFIED and stops at NOT_ASSESSED.
+    known_issues: Any = None
+    evidence_root: str = field(default_factory=store_paths.evidence_root)
     poc_runner: Any = None
     review: Any = None
     deployment: Any = None
 
+    def __post_init__(self) -> None:
+        self.known_issues = _coerce_known_issues(self.known_issues)
+
     @classmethod
     def from_dict(cls, data: dict) -> "MissionSpec":
+        known = data.get("known_issues") or data.get("known_issue_corpus")
+        if isinstance(known, dict):
+            from ..program_intel.known import KnownIssueCorpus
+
+            known = KnownIssueCorpus.from_dict(known)
+        elif isinstance(known, str) and known:
+            from ..program_intel.known import KnownIssueCorpus
+
+            known = KnownIssueCorpus.load(known)
+        name = str(data.get("name") or "mission")
+        program = dict(data.get("program") or {})
+        policy_url = str(data.get("policy_url") or "")
+        if policy_url and not program:
+            from ..mission import program_from_policy_source
+
+            program = program_from_policy_source(
+                policy_url,
+                program=(str(data.get("program_name") or "") or name),
+                severity=str(data.get("severity") or ""))
         return cls(
-            name=str(data.get("name") or "mission"),
+            name=name,
             authorization=dict(data.get("authorization") or {}),
             targets=[TargetSpec.from_dict(t) for t in (data.get("targets") or [])],
             budget=int(data.get("budget") or 20),
-            program=dict(data.get("program") or {}),
+            program=program,
+            known_issues=known,
             evidence_root=str(data.get("evidence_root") or "research/private/evidence"),
         )
 
@@ -257,9 +299,13 @@ def _gate_findings(spec: MissionSpec, report: "MissionReport") -> None:
             deployment_truth=deployment_truth,
             program_severity=str(finding.get("severity") or ""),
             asset_scope="in_scope",
-            known_or_fixed=False,
+            known_or_fixed=None,
+            duplicate_check=str(program.get("duplicate_check") or ""),
             reward_available=True,
         )
+        # The program's own known-issue corpus is read before any payable
+        # determination. No corpus is recorded UNVERIFIED, never "novel".
+        apply_known_issues(record, spec.known_issues)
         outcome = gate(record)
         report.payable.append({
             "target": entry["target"],

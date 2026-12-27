@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 
+from ..jsonio import dumps as _json_dumps
 from ..models import Evidence, utcnow
 
 
@@ -86,7 +87,7 @@ class EvidenceStore:
         return self.put_bytes(text.encode("utf-8"), **kwargs)
 
     def put_json(self, obj: object, **kwargs) -> Evidence:
-        data = json.dumps(obj, indent=2, sort_keys=True, default=str).encode("utf-8")
+        data = _json_dumps(obj, indent=2, sort_keys=True).encode("utf-8")
         return self.put_bytes(data, **kwargs)
 
     def put_file(self, path: str | os.PathLike, **kwargs) -> Evidence:

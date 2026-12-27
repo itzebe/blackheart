@@ -26,6 +26,11 @@ FORGE_STD_PIN = "v1.9.7"
 
 def _forge() -> str | None:
     found = resolve_tool("forge")
+    if found is None:
+        from ..toolchain.ensure import ensure_tool
+
+        if ensure_tool("forge")["present"]:
+            found = resolve_tool("forge")
     return found.binary if found is not None else None
 
 

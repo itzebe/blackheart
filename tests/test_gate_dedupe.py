@@ -60,12 +60,16 @@ def test_view_maps_candidate_fields():
     assert view.category.startswith("denial-of-service")
 
 
-def test_strong_match_fills_duplicate_check_only():
+def test_strong_match_blocks_the_novelty_gate_but_is_not_a_known_claim():
+    from blackheart.bounty.gate import duplicate_check_established
+
     record = _record()
     result = dedupe_candidate(record, searcher=FakeSearcher([MATCH]))
     assert result.status == "LIKELY_DUPLICATE"
-    assert record.duplicate_check == MATCH.url
+    assert record.duplicate_check == f"possible known issue: {MATCH.url}"
     assert record.known_or_fixed is None      # a lead is not a verdict
+    # ...and a strong match cannot be read as a cleared novelty check.
+    assert duplicate_check_established(record.duplicate_check)[0] is False
 
 
 def test_assume_known_is_explicit():

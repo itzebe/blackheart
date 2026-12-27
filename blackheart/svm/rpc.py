@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+
+from ..noise import paced
 
 DEFAULT_TIMEOUT = 40
 
@@ -31,8 +34,9 @@ class SvmRpc:
                            "params": params}).encode()
         request = urllib.request.Request(
             self.url, data=body, headers={"Content-Type": "application/json"})
+        host = urllib.parse.urlparse(self.url).netloc or self.url
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with paced(host), urllib.request.urlopen(request, timeout=self.timeout) as response:
                 payload = json.load(response)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise SvmRpcError(f"{self.url}: {exc}") from exc

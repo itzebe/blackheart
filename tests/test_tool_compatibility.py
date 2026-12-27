@@ -28,7 +28,6 @@ from blackheart.doctrine import (
     COMPATIBILITY_GATE_FIELDS,
     COMPLETION_ACCEPTANCE,
     EXECUTION_STATUSES,
-    LANGUAGE_AWARE_POLICY,
     LANGUAGE_AWARE_PRINCIPLE,
     NATIVE_TESTING_METHODS,
     RECONNAISSANCE_REQUIREMENTS,
@@ -338,6 +337,46 @@ def test_roles_separate_production_tests_docs_and_frontend(tmp_path: Path):
     assert by_language["JavaScript/TypeScript"].by_role == {"frontend": 1}
 
 
+def test_a_project_s_own_tooling_is_not_production_source(tmp_path: Path):
+    """A Hardhat repo's ignition, scripts and config are not protocol logic.
+
+    Counting them as production JavaScript made the language-coverage gate
+    refuse the whole repository forever: whitechain-labs/bridge-contracts has 65
+    Solidity files and 18 JS/TS ones, every one of them under `ignition/`,
+    `scripts/`, `test/` or a `*.config.ts`. The gate is right to be fail-closed;
+    the classifier was wrong about what those files are.
+    """
+    _write(tmp_path / "foundry.toml")
+    _write(tmp_path / "package.json", "{}")
+    _write(tmp_path / "ether" / "src" / "Bridge.sol")
+    _write(tmp_path / "ether" / "hardhat.config.ts")
+    _write(tmp_path / "ether" / "ignition" / "deploy.ts")
+    _write(tmp_path / "ether" / "scripts" / "setup.ts")
+    _write(tmp_path / "ether" / "test" / "Bridge.ts")
+    _write(tmp_path / "ether" / ".solcover.js")
+    _write(tmp_path / "tron" / "tronbox-config.js")
+    _write(tmp_path / "tron" / "tronbox.js")
+    report = detect_stack(tmp_path)
+    by_language = {e.language: e for e in report.languages}
+    assert by_language["Solidity"].production_files == 1
+    assert by_language["JavaScript/TypeScript"].production_files == 0
+    # `hardhat.config.ts` is a Solidity manifest, so it confirms the language
+    # rather than counting as a JS/TS file; the rest is tooling or a test.
+    assert by_language["JavaScript/TypeScript"].by_role == {
+        "tooling": 5, "test": 1}
+    assert "ether/hardhat.config.ts" in by_language["Solidity"].manifests
+
+
+def test_protocol_typescript_is_still_production(tmp_path: Path):
+    """The tooling exemption must not excuse a protocol written in TypeScript."""
+    _write(tmp_path / "package.json", "{}")
+    _write(tmp_path / "src" / "config.ts")
+    _write(tmp_path / "src" / "index.ts")
+    report = detect_stack(tmp_path)
+    by_language = {e.language: e for e in report.languages}
+    assert by_language["JavaScript/TypeScript"].production_files == 2
+
+
 def test_mixed_language_is_flagged_and_scoped_per_component(tmp_path: Path):
     _write(tmp_path / "foundry.toml")
     _write(tmp_path / "src" / "Vault.sol")
@@ -512,3 +551,22 @@ def test_the_template_a_mission_writes_is_a_record_the_gate_can_read(tmp_path):
         CompatibilityRecord.from_dict({"langauge": "Rust"})
     # Commentary keys are ignored, not fatal.
     assert CompatibilityRecord.from_dict({"_policy": "x"}).language == ""
+
+
+def test_the_engine_compiler_is_a_verified_solidity_tool():
+    """The gate must admit the compiler the engine itself runs.
+
+    ``ingest/solc.py`` compiles a source tree with ``solc`` to the source-unit
+    AST and the deployed runtime the binding is proved against. While ``solc``
+    was absent from the registry, ``compat check`` refused every solc-based
+    execution with "not a verified tool", so the engine could not authorise its
+    own compiler path -- a gate that blocks the tool it ships. The entry carries
+    official documentation like every other, so the proof is the registry.
+    """
+    solidity = resolve_language("Solidity")
+    assert solidity is not None
+    names = [tool.name for tool in solidity.tools]
+    assert "solc" in names
+    assert evidence_is_official("registry:Solidity/solc", solidity, "solc")
+    assert admit(_complete_record(tool="solc",
+                                  compatibility_evidence="registry:Solidity/solc")).admitted

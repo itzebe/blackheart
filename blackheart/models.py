@@ -244,6 +244,14 @@ class AuthorizationRecord:
     retrieved_scope: dict[str, Any] = field(default_factory=dict)
     evidence: list[str] = field(default_factory=list)
     notes: str = ""
+    # An EXPLICIT operator decision to accept a program's *stated* legal risk
+    # when the program publishes no safe-harbor clause (e.g. it warns of "legal
+    # risks" for PoC-rule violations). This is the operator's declaration, never
+    # a claim about the program. It satisfies the safe-harbor gate only when
+    # ``safe_harbor`` is not set AND ``operator_declaration`` is non-empty, and
+    # the record's notes must say so. Defaults to None, so the gate stays closed.
+    operator_risk_accepted: Optional[bool] = None
+    operator_declaration: str = ""
     verified: bool = False
 
     def to_dict(self) -> dict:
@@ -433,6 +441,16 @@ class Finding:
     #: independent model reviewed it or only the same model in a fresh context.
     #: Declared last so it can never shift an existing positional field.
     review_independence: ReviewIndependence = ReviewIndependence.UNRECORDED
+    #: The runtime-bound deployment truth this finding depends on, when the
+    #: caller established one. Empty means no live-deployment proof: the record
+    #: is a lead, never a confirmed live vulnerability.
+    deployment_truth: dict = field(default_factory=dict)
+    deployment_status: str = ""
+    #: Explicit exception for a source-only target. Both the flag and a policy
+    #: citation are required; a bare flag cannot turn a source witness into a
+    #: live vulnerability. Declared last for positional safety.
+    source_only_authorized: bool = False
+    source_only_policy: str = ""
 
     def to_dict(self) -> dict:
         d = asdict(self)

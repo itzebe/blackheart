@@ -34,6 +34,46 @@ def repo_root() -> Path:
     return ROOT
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _offline_toolchain_installs(tmp_path_factory):
+    """Keep the suite hermetic: no compiler download, no shared RPC cache.
+
+    ``deployment bind`` may fetch a pinned solc from the official registry, which
+    is right for an operator and wrong for a test (it would make the suite depend
+    on a third party's uptime and would install binaries during a run). The
+    installer's own tests inject a fake downloader instead.
+    """
+    import os
+
+    os.environ["BLACKHEART_SOLC_INSTALL"] = "off"
+    os.environ["BLACKHEART_RPC_CACHE"] = str(tmp_path_factory.mktemp("rpc") / "cache.json")
+    # Automatic toolchain installation is on for an operator and off for the
+    # suite: a test that needs the install path injects a runner/resolver
+    # (``tests/test_auto_ensure.py``) instead of touching the host.
+    os.environ["BLACKHEART_AUTO_INSTALL"] = "off"
+    yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _isolated_durable_stores(tmp_path_factory):
+    """Point the durable stores at a temporary tree for the whole session.
+
+    A fixture run reproduces the same witness as an operator's run, so a
+    content-addressed finding id is shared. Without this, running the suite
+    rewrote a live finding's status in ``research/private`` with the unconfirmed
+    state of the fixture -- a test silently editing the operator's evidence.
+    """
+    import os
+
+    root = tmp_path_factory.mktemp("stores")
+    for kind in ("findings", "evidence", "reports"):
+        os.environ[f"BLACKHEART_{kind.upper()}_ROOT"] = str(root / kind)
+    # A learned bounty order on the developer's machine must not reorder a
+    # fixture run: the suite reads its own (absent) lesson file.
+    os.environ["BLACKHEART_BOUNTY_LESSONS"] = str(root / "bounty-lessons.json")
+    yield root
+
+
 @pytest.fixture(autouse=True)
 def _repository_self_test_authority():
     """Run the suite under the repository's own compatibility record.
@@ -59,6 +99,21 @@ def _repository_self_test_authority():
         yield
 
 
+def tool_path(name: str) -> str | None:
+    """Resolve an external binary the way every engine does, not through ``PATH``.
+
+    ``blackheart engines bootstrap`` installs into ``~/.blackheart/bin`` and its own
+    venvs, neither of which is on ``PATH``. A ``shutil.which`` gate therefore
+    skipped every fork and external-target test on a host where the repository had
+    just installed the toolchain it needs -- the same defect the resolver exists to
+    remove. One helper, so a gate cannot drift back to ``PATH``.
+    """
+    from blackheart.engines.solidity.base import resolve_tool
+
+    found = resolve_tool(name)
+    return found.binary if found is not None else None
+
+
 def _ensure_forge_std(harness: Path) -> bool:
     """Best-effort bootstrap of a harness's forge-std dependency.
 
@@ -68,14 +123,15 @@ def _ensure_forge_std(harness: Path) -> bool:
     """
     if (harness / "lib" / "forge-std").is_dir():
         return True
-    if shutil.which("forge") is None:
+    forge = tool_path("forge")
+    if forge is None:
         return False
     try:
         subprocess.run(
             ["git", "init", "-q"], cwd=harness, capture_output=True, timeout=60
         )
         subprocess.run(
-            ["forge", "install", "foundry-rs/forge-std"],
+            [forge, "install", "foundry-rs/forge-std"],
             cwd=harness, capture_output=True, timeout=300,
         )
         for junk in (".git", ".gitmodules", "foundry.lock"):
@@ -118,9 +174,7 @@ def dvdf_ready() -> bool:
     ``harnesses/dvdf-external/fetch.sh``; on a fresh checkout this returns False and
     the external-EVM tests skip (a skip is not a pass).
     """
-    foundry_bin = Path("/home/openhands/.foundry/bin")
-    have_tools = ((shutil.which("anvil") is not None and shutil.which("cast") is not None)
-                  or ((foundry_bin / "anvil").exists() and (foundry_bin / "cast").exists()))
+    have_tools = tool_path("anvil") is not None and tool_path("cast") is not None
     if not have_tools:
         return False
     return _dvdf_artifacts_present()
@@ -152,9 +206,7 @@ def ethernaut_ready() -> bool:
     fresh checkout this returns False and the Ethernaut tests skip (a skip is not a
     pass).
     """
-    foundry_bin = Path("/home/openhands/.foundry/bin")
-    have_tools = ((shutil.which("anvil") is not None and shutil.which("cast") is not None)
-                  or ((foundry_bin / "anvil").exists() and (foundry_bin / "cast").exists()))
+    have_tools = tool_path("anvil") is not None and tool_path("cast") is not None
     if not have_tools:
         return False
     return _ethernaut_artifacts_present()
@@ -188,9 +240,7 @@ def euler_ready() -> bool:
     on a fresh checkout this returns False and the Euler tests skip (a skip is not
     a pass).
     """
-    foundry_bin = Path("/home/openhands/.foundry/bin")
-    have_tools = ((shutil.which("anvil") is not None and shutil.which("cast") is not None)
-                  or ((foundry_bin / "anvil").exists() and (foundry_bin / "cast").exists()))
+    have_tools = tool_path("anvil") is not None and tool_path("cast") is not None
     if not have_tools:
         return False
     return _euler_artifacts_present()

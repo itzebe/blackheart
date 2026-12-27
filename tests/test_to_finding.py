@@ -17,6 +17,12 @@ contract C {
 PASS = {"status": "PASS", "invariant_id": "authorization:owner",
         "detail": "forge test passed", "command": "forge test"}
 
+_LIVE_TRUTH = {
+    "status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40, "chain_id": 1,
+    "source_status": "verified", "source_bound": True,
+    "runtime_binding": {"status": "EXACT", "bound": True},
+}
+
 
 def _out(tmp_path):
     (tmp_path / "C.sol").write_text(VULN)
@@ -47,7 +53,8 @@ def test_genuine_independent_review_confirms(tmp_path):
         _out(tmp_path), PASS, target="C", findings_root=str(tmp_path / "f"),
         evidence_root=str(tmp_path / "e"), reviewer="reviewer-2",
         review_independence=ReviewIndependence.INDEPENDENT_MODEL.value,
-        verification_result="independently reproduced and confirmed")
+        verification_result="independently reproduced and confirmed",
+        deployment_truth=_LIVE_TRUTH)
     assert r.verdict == "CONFIRMED" and r.missing_confirmation_fields == []
 
 

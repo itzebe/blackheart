@@ -10,7 +10,6 @@ clean project roots.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 from blackheart.intelligence.bootstrap import bootstrap_project, load_project_config
@@ -121,7 +120,6 @@ def test_corrupt_mcp_json_is_repaired(tmp_path):
 
 
 def test_recovery_after_a_failed_bootstrap(tmp_path, monkeypatch):
-    import blackheart.intelligence.bootstrap as bs
 
     real_write = Path.write_text
     calls = {"n": 0}

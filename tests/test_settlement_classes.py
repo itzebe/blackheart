@@ -141,5 +141,6 @@ def test_the_objective_category_ledger_is_unchanged():
     """These models add capability without inventing objective categories."""
     summary = coverage_summary()
     assert summary["categories"] == 30
-    assert summary["modelled"] == 27
+    assert summary["modelled"] == 30
+    assert summary["prose_only"] == 0
     assert summary["unmodelled"] == 0

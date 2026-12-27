@@ -18,6 +18,14 @@ from blackheart.baseline import compare, create, load
 from blackheart.findings import FindingRecord, FindingRepository
 
 
+def _live_truth() -> dict:
+    return {
+        "status": "SOURCE_VERIFIED", "address": "0x" + "1" * 40, "chain_id": 1,
+        "source_status": "verified", "source_bound": True,
+        "runtime_binding": {"status": "EXACT", "bound": True},
+    }
+
+
 def _record(**overrides) -> FindingRecord:
     base = FindingRecord(
         finding_id="F-001",
@@ -29,6 +37,7 @@ def _record(**overrides) -> FindingRecord:
         root_cause_file="src/Bank.sol",
         root_cause_location="L42",
         design_mistake="state written after the external call",
+        deployment_truth=_live_truth(),
     )
     return dataclasses.replace(base, **overrides)
 

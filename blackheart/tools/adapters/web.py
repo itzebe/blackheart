@@ -365,3 +365,215 @@ def _parse_gitleaks(run: ToolRun) -> None:
         ))
     if not run.findings:
         run.parse_notes.append("gitleaks reported no secrets")
+
+
+# --------------------------------------------------------------------------- #
+# httpx -- live-host probe (status, title, technology)
+# --------------------------------------------------------------------------- #
+
+def run_httpx(
+    target: str,
+    *,
+    record: AuthorizationRecord,
+    asset: str = "",
+    timeout: int = 300,
+    extra_args: Optional[list[str]] = None,
+) -> ToolRun:
+    """Probe a URL (or a file of URLs) and parse httpx's JSONL."""
+    asset = asset or target
+
+    def build(path: str) -> list[str]:
+        cmd = [path, "-u", target, "-json", "-silent", "-no-color",
+               "-status-code", "-title", "-tech-detect"]
+        cmd += extra_args or []
+        return cmd
+
+    run = authorized_run(tool="httpx", asset=asset, target=target, record=record,
+                         build_cmd=build, timeout=timeout)
+    if not run.available:
+        return run
+    _parse_httpx(run)
+    return run
+
+
+def _parse_httpx(run: ToolRun) -> None:
+    for line in run.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            run.parse_notes.append("an httpx line was not valid JSON and was skipped")
+            continue
+        tech = obj.get("tech") or obj.get("technologies") or []
+        if isinstance(tech, str):
+            tech = [tech]
+        run.findings.append(ToolFinding(
+            tool="httpx",
+            kind="endpoint",
+            target=str(obj.get("url") or obj.get("input") or ""),
+            severity="info",
+            detail=(f"HTTP {obj.get('status_code', '?')}; title={obj.get('title', '')!r}; "
+                    f"tech={', '.join(map(str, tech))}"),
+            evidence=line[:500],
+            raw=obj,
+        ))
+    if not run.findings:
+        run.parse_notes.append("httpx produced no JSONL result (no live host)")
+
+
+# --------------------------------------------------------------------------- #
+# katana -- crawl (the JS-rendered surface, when the tool is present)
+# --------------------------------------------------------------------------- #
+
+def run_katana(
+    target: str,
+    *,
+    record: AuthorizationRecord,
+    asset: str = "",
+    depth: int = 2,
+    timeout: int = 600,
+    extra_args: Optional[list[str]] = None,
+) -> ToolRun:
+    asset = asset or target
+
+    def build(path: str) -> list[str]:
+        cmd = [path, "-u", target, "-jsonl", "-silent", "-no-color",
+               "-d", str(depth), "-jc"]
+        cmd += extra_args or []
+        return cmd
+
+    run = authorized_run(tool="katana", asset=asset, target=target, record=record,
+                         build_cmd=build, timeout=timeout)
+    if not run.available:
+        return run
+    _parse_katana(run)
+    return run
+
+
+def _parse_katana(run: ToolRun) -> None:
+    for line in run.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            run.parse_notes.append("a katana line was not valid JSON and was skipped")
+            continue
+        request = obj.get("request") or {}
+        endpoint = (request.get("endpoint") if isinstance(request, dict) else "") \
+            or obj.get("endpoint") or obj.get("url") or ""
+        run.findings.append(ToolFinding(
+            tool="katana",
+            kind="endpoint",
+            target=str(endpoint),
+            severity="info",
+            detail="discovered endpoint",
+            evidence=line[:500],
+            raw=obj,
+        ))
+    if not run.findings:
+        run.parse_notes.append("katana produced no JSONL result")
+
+
+# --------------------------------------------------------------------------- #
+# wafw00f -- WAF fingerprinting
+# --------------------------------------------------------------------------- #
+
+def run_wafw00f(
+    target: str,
+    *,
+    record: AuthorizationRecord,
+    asset: str = "",
+    timeout: int = 300,
+    extra_args: Optional[list[str]] = None,
+) -> ToolRun:
+    asset = asset or target
+
+    def build(path: str) -> list[str]:
+        cmd = [path, "-a", target]
+        cmd += extra_args or []
+        return cmd
+
+    run = authorized_run(tool="wafw00f", asset=asset, target=target, record=record,
+                         build_cmd=build, timeout=timeout)
+    if not run.available:
+        return run
+    _parse_wafw00f(run)
+    return run
+
+
+def _parse_wafw00f(run: ToolRun) -> None:
+    import re
+
+    for line in run.stdout.splitlines():
+        low = line.lower()
+        m = re.search(r"is behind (.+)$", line, re.I)
+        if m:
+            run.findings.append(ToolFinding(
+                tool="wafw00f", kind="waf", target=run.target, severity="info",
+                detail=f"WAF detected: {m.group(1).strip()}", evidence=line.strip()))
+            continue
+        if "no waf detected" in low:
+            run.parse_notes.append("wafw00f detected no WAF")
+    if not run.findings and not run.parse_notes:
+        run.parse_notes.append("wafw00f output had no recognisable verdict")
+
+
+# --------------------------------------------------------------------------- #
+# arjun -- HTTP parameter discovery
+# --------------------------------------------------------------------------- #
+
+def run_arjun(
+    target: str,
+    *,
+    record: AuthorizationRecord,
+    asset: str = "",
+    timeout: int = 600,
+    extra_args: Optional[list[str]] = None,
+) -> ToolRun:
+    asset = asset or target
+
+    def build(path: str) -> list[str]:
+        cmd = [path, "-u", target, "-oJ", "/dev/stdout", "-q"]
+        cmd += extra_args or []
+        return cmd
+
+    run = authorized_run(tool="arjun", asset=asset, target=target, record=record,
+                         build_cmd=build, timeout=timeout)
+    if not run.available:
+        return run
+    _parse_arjun(run)
+    return run
+
+
+def _parse_arjun(run: ToolRun) -> None:
+    text = run.stdout.strip()
+    if not text:
+        run.parse_notes.append("arjun produced no output (no parameters found)")
+        return
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        run.parse_notes.append("arjun output was not JSON; raw output captured, not parsed")
+        return
+    # arjun -oJ emits {url: [param, ...]} (older releases) or
+    # {"url": ..., "parameters": [...]}.
+    if isinstance(data, dict) and "parameters" in data:
+        entries = [(data.get("url", run.target), data.get("parameters") or [])]
+    elif isinstance(data, dict):
+        entries = list(data.items())
+    else:
+        entries = []
+    for url, params in entries:
+        if not params:
+            continue
+        run.findings.append(ToolFinding(
+            tool="arjun", kind="parameter", target=str(url), severity="info",
+            detail="parameters: " + ", ".join(map(str, params)),
+            evidence=json.dumps({str(url): params}, sort_keys=True)[:500],
+            raw={"url": url, "parameters": params}))
+    if not run.findings:
+        run.parse_notes.append("arjun reported no hidden parameters")

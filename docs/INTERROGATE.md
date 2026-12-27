@@ -42,7 +42,7 @@ That third state is the whole point. The same discipline `blackheart assure`
 applies to searches — a stochastic negative is "not found within budget", never
 "clean" — is applied here to assumptions.
 
-## Two precision bugs it caught in its own first run
+## Precision rules
 
 The engine was first run against `pallet-assets` and `SafeVault`, and both runs
 found a false positive that had to be fixed before the output could be trusted:
@@ -57,7 +57,14 @@ found a false positive that had to be fixed before the output could be trusted:
    counts. Treating it as a guard reported a public, unguarded `withdraw()` as
    safe.
 
-Both are pinned by `tests/test_interrogate.py`.
+3. **`receive`/`fallback` are entry points, not authorization claims.** They are
+   deliberately callable by anyone, so an "only an authorized caller" claim on
+   them is noise; the value path is still carried by the function/flow plans.
+   The scanner still recovers them as functions, and `tests/test_entry_points.py`
+   pins both facts.
+
+All three are pinned by `tests/test_interrogate.py` and
+`tests/test_entry_points.py`.
 
 ## What it is not
 

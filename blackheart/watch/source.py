@@ -78,6 +78,9 @@ class SourceBundle:
     optimizer: Optional[bool] = None
     optimizer_runs: Optional[int] = None
     evm_version: str = ""
+    via_ir: Optional[bool] = None
+    bytecode_hash: str = ""
+    remappings: tuple[str, ...] = ()
 
     def manifest(self) -> dict[str, str]:
         """Per-file SHA-256, the stable identity of a verified source bundle."""
@@ -218,6 +221,18 @@ class SourceClient:
             evm_version = settings.get("evmVersion")
             if isinstance(evm_version, str):
                 bundle.evm_version = evm_version
+            via_ir = settings.get("viaIR")
+            if isinstance(via_ir, bool):
+                bundle.via_ir = via_ir
+            metadata = settings.get("metadata")
+            if isinstance(metadata, dict):
+                bytecode_hash = metadata.get("bytecodeHash")
+                if isinstance(bytecode_hash, str):
+                    bundle.bytecode_hash = bytecode_hash
+            remappings = settings.get("remappings")
+            if isinstance(remappings, list):
+                bundle.remappings = tuple(
+                    str(r) for r in remappings if isinstance(r, str))
         return bundle
 
 

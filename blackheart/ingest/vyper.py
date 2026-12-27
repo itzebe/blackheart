@@ -14,15 +14,27 @@ from dataclasses import dataclass, field
 from typing import Iterable
 
 from ..objectives import _OBJECTIVE_CATALOG
+from ..reachability import annotate_flags, callables_from_vyper
 
 SEVERITIES = ("info", "low", "medium")
 
 _COMMENT_RE = re.compile(r"#[^\n]*")
-_STRING_RE = re.compile(r'"""(?:.|\n)*?"""|\'\'\'(?:.|\n)*?\'\'\'|"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
+_STRING_RE = re.compile(
+    r'"""(?:.|\n)*?"""|\'\'\'(?:.|\n)*?\'\'\''
+    r'|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'')
 _FUNCTION_RE = re.compile(r"^def\s+([A-Za-z_]\w*)\s*\((.*?)\)", re.S)
 _STATE_RE = re.compile(r"^([A-Za-z_]\w*)\s*:\s*(.+)$")
 _NON_DECL = ("def ", "@", "from ", "import ", "struct ", "event ", "interface ",
              "implements ", "enum ", "flag ", "pass")
+
+# A real external call in Vyper: a low-level ``raw_call``/``send``, an
+# ``extcall``/``staticcall``, or an interface call ``SomeInterface(addr).method(``.
+# A state write alone is not a reentrancy lead — there is no callee to re-enter.
+_EXTERNAL_CALL_RE = re.compile(
+    r"\b(?:raw_call|send)\s*\("
+    r"|\bextcall\b|\bstaticcall\b"
+    r"|\b[A-Z]\w*\s*\([^)]*\)\s*\.\w+\s*\("
+)
 
 
 @dataclass(frozen=True)
@@ -47,6 +59,9 @@ class VyperFunction:
 
     def writes_state(self) -> bool:
         return re.search(r"\bself\.[A-Za-z_]\w*\s*(?:\[[^\]]*\])?\s*(?:=|\+=|-=)", self.body) is not None
+
+    def has_external_call(self) -> bool:
+        return _EXTERNAL_CALL_RE.search(self.body) is not None
 
 
 @dataclass
@@ -79,13 +94,14 @@ class VyperFlag:
     line: int
     evidence: str
     rationale: str
+    reachability: str = ""
 
     def as_dict(self) -> dict:
         return {
             "rule": self.rule, "category": self.category,
             "severity_hint": self.severity_hint, "function": self.function,
             "location": f"{self.path}:{self.line}", "evidence": self.evidence,
-            "rationale": self.rationale,
+            "rationale": self.rationale, "reachability": self.reachability,
         }
 
 
@@ -94,7 +110,14 @@ def strip_vyper_noise(source: str) -> str:
     def blank(match: re.Match) -> str:
         return "".join("\n" if c == "\n" else " " for c in match.group(0))
 
-    return _COMMENT_RE.sub(blank, _STRING_RE.sub(blank, source))
+    # Blank comments before strings: an apostrophe in a ``# ...`` comment must
+    # not start a "string" that swallows the following code. Quotes never cross
+    # a newline (see _STRING_RE), so a stray quote cannot blank a function.
+    return _STRING_RE.sub(blank, _COMMENT_RE.sub(blank, source))
+
+
+def _balanced_parens(text: str) -> bool:
+    return text.count("(") > 0 and text.count("(") == text.count(")")
 
 
 def scan_vyper(source: str, path: str = "<memory>") -> VyperSurfaceReport:
@@ -121,23 +144,37 @@ def scan_vyper(source: str, path: str = "<memory>") -> VyperSurfaceReport:
             decorators.append(stripped)
             i += 1
             continue
-        match = _FUNCTION_RE.match(stripped)
-        if match:
-            name, params = match.group(1), match.group(2)
-            body_lines: list[str] = []
-            j = i + 1
-            while j < len(lines):
-                nxt = lines[j]
-                if nxt and not nxt[0].isspace():
-                    break
-                body_lines.append(nxt)
-                j += 1
-            report.functions.append(
-                VyperFunction(name, tuple(decorators), params,
-                              "\n".join(body_lines), i + 1))
-            decorators = []
-            i = j
+        if line and line[0].isspace():
+            # An indented ``def`` is an interface stub (``interface X:``) or a
+            # struct/flag body, not a function of this module. Treating it as a
+            # function mis-scoped the real ones and lost the pool surface.
+            i += 1
             continue
+        if stripped.startswith("def "):
+            # A signature may span lines (``def exchange(\n  i: int128,\n ...``).
+            # Reading only the first line loses the whole function silently.
+            signature = [stripped]
+            j = i + 1
+            while j < len(lines) and not _balanced_parens("\n".join(signature)):
+                signature.append(lines[j].strip())
+                j += 1
+            match = _FUNCTION_RE.match("\n".join(signature))
+            if match:
+                name, params = match.group(1), match.group(2)
+                body_lines: list[str] = []
+                k = j
+                while k < len(lines):
+                    nxt = lines[k]
+                    if nxt and not nxt[0].isspace():
+                        break
+                    body_lines.append(nxt)
+                    k += 1
+                report.functions.append(
+                    VyperFunction(name, tuple(decorators), params,
+                                  "\n".join(body_lines), i + 1))
+                decorators = []
+                i = k
+                continue
         if stripped and not stripped.startswith("#"):
             decorators = []
         i += 1
@@ -158,9 +195,9 @@ def evaluate_vyper(report: VyperSurfaceReport) -> list[VyperFlag]:
     for fn in report.functions:
         if not fn.external:
             continue
-        if fn.writes_state() and not fn.nonreentrant:
+        if fn.writes_state() and fn.has_external_call() and not fn.nonreentrant:
             add("vyper-missing-nonreentrant", "callback-reentrancy", "medium", fn,
-                f"@external {fn.name} writes self.* without @nonreentrant",
+                f"@external {fn.name} writes self.* and makes an external call without @nonreentrant",
                 "an external call during the write can re-enter the same state")
         if "raw_call(" in fn.body:
             add("vyper-raw-call", "callback-reentrancy", "medium", fn,
@@ -169,7 +206,9 @@ def evaluate_vyper(report: VyperSurfaceReport) -> list[VyperFlag]:
             add("vyper-payable-without-guard", "unbacked-debt", "low", fn,
                 f"@payable {fn.name} has no assert",
                 "value is accepted with no guard on how it is credited")
-        if re.search(r"\bself\.(owner|admin)\s*=", fn.body) and "msg.sender" not in fn.body:
+        if (fn.name != "__init__"
+                and re.search(r"\bself\.(owner|admin)\s*=", fn.body)
+                and "msg.sender" not in fn.body):
             add("vyper-unguarded-privileged-write", "access-control", "medium", fn,
                 f"{fn.name} writes self.owner/admin without msg.sender",
                 "any caller may take the privileged slot")
@@ -182,7 +221,7 @@ def evaluate_vyper(report: VyperSurfaceReport) -> list[VyperFlag]:
         add("vyper-ownerless-init", "access-control", "info", first,
             "self.owner is used but no __init__ assigns it",
             "the owner slot may never be set, or set by an unexpected path")
-    return flags
+    return list(annotate_flags(flags, callables_from_vyper(report)))
 
 
 def vyper_as_dict(report: VyperSurfaceReport, flags: Iterable[VyperFlag]) -> dict:

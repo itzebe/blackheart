@@ -41,7 +41,10 @@ objective category and carrying `file:line`:
 - unchecked integer cast (`int64(amount)`, `uint64(...)`, `math.MaxInt64`);
 - wall-clock time in consensus or a handler (`time.Now`, `time.Since`);
 - unbounded state iteration (`GetAll…`, `Iterate…`, `range k.GetAll…`);
-- missing authority check on a reachable message that writes state.
+- missing authority check on a reachable message that writes state;
+- an HTTP handler that reads an unbounded request body (`io.ReadAll(r.Body)`)
+  with no `http.MaxBytesReader`/`LimitReader`/`ContentLength` cap -- a
+  Slowloris-style memory exhaustion any caller can repeat (`go-unbounded-body-read`).
 
 A flag is a lead, never a finding. The guarded twin must not fire; that is
 pinned by `tests/test_golang_ingest.py`.

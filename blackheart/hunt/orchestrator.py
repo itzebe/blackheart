@@ -44,6 +44,12 @@ class HuntConfig:
     corpus_sequences: int = 4000
     random_runs: int = 400
     strategies: tuple[str, ...] = ()
+    #: Condition the whole portfolio with an adversary profile (empty = off). The
+    #: profile's capital and patience set the depth and, for a one-transaction
+    #: actor, restrict every strategy to that actor's own operations.
+    profile: str = ""
+    #: The adversary's name; empty auto-detects (``attacker``, else the sole actor).
+    actor: str = ""
     #: Certification: how hard to try to turn a candidate into a proof.
     concolic_rounds: int = 3
     #: Ordering search: the named mempool scenario, or "" to skip unless the
@@ -62,6 +68,11 @@ class HuntConfig:
     #: A control factory for the verifier's discriminating check (the guarded
     #: twin). ``None`` leaves control integrity UNKNOWN -- never assumed-pass.
     control_factory: Optional[Callable[[], Any]] = None
+    #: The control-discovery outcome (``assurance.control.AutoControl`` as a dict)
+    #: when the guarded twin was inferred from the target's own tree rather than
+    #: declared. Empty means no inference ran; the verifier still reports a missing
+    #: control as UNKNOWN, never as passed.
+    auto_control: dict = field(default_factory=dict)
     #: The control's *declared* name (``--control``). It lets the hunt resolve the
     #: name the factory's target actually reports (a registry alias and its
     #: canonical name are one component), so a record that authorises the control
@@ -83,6 +94,8 @@ class HuntConfig:
             "corpus_sequences": self.corpus_sequences,
             "random_runs": self.random_runs,
             "strategies": list(self.strategies),
+            "profile": self.profile,
+            "actor": self.actor,
             "concolic_rounds": self.concolic_rounds,
             "scenario": self.scenario,
             "max_attacker_steps": self.max_attacker_steps,
@@ -144,6 +157,13 @@ class HuntResult:
     unevaluable: list[str] = field(default_factory=list)
     #: The model-coverage ledger for the hunted target.
     model_coverage: dict = field(default_factory=dict)
+    #: The relation engine's report when ``--unnamed`` was set: a property
+    #: the target's own state algebra breaks that no declared invariant
+    #: covers. A relation is a lead, never a finding.
+    relations: dict = field(default_factory=dict)
+    #: How the guarded control was established: declared, discovered in the tree,
+    #: or not at all (with the reason).
+    auto_control: dict = field(default_factory=dict)
 
     # -- derived verdicts ------------------------------------------------ #
 
@@ -177,6 +197,25 @@ class HuntResult:
                 if v.get("disposition") == "INDEPENDENTLY_VERIFIED"]
 
     @property
+    def residual(self) -> dict:
+        """What the hunt could not see, and the ranked actions that would close it.
+
+        A hunt that ends without a reproduction still knows *why*, and the same
+        reader every other engine uses turns that into next actions. An empty
+        residual on a stopped hunt would be a claim of completeness it has not
+        earned.
+        """
+        if self.verified or self.reproduced:
+            return {}
+        from ..pursuit import residual_for
+
+        payload = {
+            "model_coverage": self.model_coverage,
+            "verification": {"control": bool(self.verified)},
+        }
+        return residual_for(payload).to_dict()
+
+    @property
     def reproduced(self) -> list[dict]:
         """Reproduced and reachable, but the discriminating control was not proven."""
         return [v for v in self.verifications if v.get("disposition") == "REPRODUCED"]
@@ -190,6 +229,27 @@ class HuntResult:
         return [f["inv_id"] for f in audit.get("findings", [])
                 if not f.get("trustworthy", True)]
 
+    def _unverified_reason(self) -> str:
+        """Why a reproduced candidate is not yet an independent verification.
+
+        The verdict must name the check that actually failed. A missing control
+        and an unestablished scope are both blockers, and reporting the wrong one
+        sends the operator to fix the wrong thing.
+        """
+        missing: list[str] = []
+        for v in self.reproduced:
+            for name, check in (v.get("checks") or {}).items():
+                if isinstance(check, dict) and check.get("passed") is not True:
+                    detail = " ".join(str(check.get("detail") or "").split())
+                    missing.append(f"{name}: {detail}" if detail else name)
+        unique = list(dict.fromkeys(missing))
+        if not unique:
+            return "verification is incomplete"
+        if unique == ["control_integrity"] or all(
+                u.startswith("control_integrity") for u in unique):
+            return "the discriminating control was not established"
+        return "verification is not complete (" + "; ".join(unique) + ")"
+
     def verdict_line(self) -> str:
         """The one honest sentence for the whole hunt."""
         if self.verified:
@@ -202,8 +262,8 @@ class HuntResult:
             invs = sorted({v["invariant_id"] for v in self.reproduced})
             line = (f"REPRODUCED, NOT YET CONTROLLED: {len(self.reproduced)} "
                     f"candidate(s) reproduced and attacker-reachable "
-                    f"({', '.join(invs)}), but the discriminating control was not "
-                    f"established -- supply the guarded twin before calling it a finding.")
+                    f"({', '.join(invs)}), but {self._unverified_reason()}. "
+                    f"Supply the missing evidence before calling it a finding.")
             return line + self._weak_note()
         if self.certified:
             invs = sorted({c["invariant_id"] for c in self.certified})
@@ -298,9 +358,12 @@ class HuntResult:
             "oracle_audit": self.oracle_audit,
             "unevaluable": list(self.unevaluable),
             "model_coverage": dict(self.model_coverage),
+            "relations": self.relations,
+            "auto_control": dict(self.auto_control),
             "blind_spots": self.blind_spots().to_dict(),
             "completeness": self.completeness,
             "verdict": self.verdict_line(),
+            "residual": self.residual,
         }
 
 
@@ -345,11 +408,24 @@ def _search(target: Any, cfg: HuntConfig) -> tuple[StageOutcome, dict]:
         certify_max_sequences=cfg.certify_max_sequences,
         corpus_sequences=cfg.corpus_sequences,
         random_runs=cfg.random_runs,
+        actor=cfg.actor or "attacker",
     )
     if cfg.strategies:
         kwargs["strategies"] = cfg.strategies
+    conditioning = None
+    if cfg.profile:
+        from ..adversary import profile as get_profile
+        from ..adversary.search import conditioning_for, detect_actor
+
+        actor = cfg.actor or detect_actor(target)
+        conditioning = conditioning_for(get_profile(cfg.profile), actor=actor)
+        kwargs.update(certify_depth=conditioning.max_depth,
+                      actor=conditioning.actor,
+                      actor_filter=conditioning.actor_filter)
     res = run_portfolio(target, PortfolioConfig(**kwargs))
     payload = res.to_dict()
+    if conditioning is not None:
+        payload["conditioning"] = conditioning.to_dict()
     found = res.invariants_found
     summary = (f"{len(res.violations)} counterexample(s) across "
                f"{sum(1 for s in res.stages if s.ran)} strateg(ies); "
@@ -401,9 +477,13 @@ def _certify(target: Any, cfg: HuntConfig,
 
 def _verify(target: Any, target_factory: Callable[[], Any], cfg: HuntConfig,
             certified: list[dict]) -> tuple[StageOutcome, list[dict]]:
+    from ..adversary.search import resolve_actor
+    from ..invariants.engine import attacker_reachable
     from ..statespace.explore import Violation
     from ..statespace.verify import IndependentSequenceVerifier, VerifyConfig
 
+    # Reachability is computed against the model's real adversary, not assumed.
+    actor = resolve_actor(target, cfg.actor)
     vcfg = VerifyConfig(
         control_factory=cfg.control_factory,
         in_scope=cfg.in_scope,
@@ -417,7 +497,8 @@ def _verify(target: Any, target_factory: Callable[[], Any], cfg: HuntConfig,
         viol = Violation(
             invariant_id=c["invariant_id"], sequence=steps, minimal_sequence=steps,
             seed=cfg.seed, actor_roles=sorted({s.actor for s in steps}),
-            observed={}, reachable_by_attacker=True,
+            observed={},
+            reachable_by_attacker=attacker_reachable(target, steps, actor),
         )
         try:
             # A certified witness uses only parameters the operation declares it
@@ -590,7 +671,8 @@ def _hunt(target: Any, config: Optional[HuntConfig] = None) -> HuntResult:
         target = make_target(target)
 
     name = getattr(target, "name", "target")
-    result = HuntResult(target=name, config=cfg)
+    result = HuntResult(target=name, config=cfg,
+                        auto_control=dict(cfg.auto_control or {}))
     try:
         from ..ingest.model_coverage import coverage_for_target
 

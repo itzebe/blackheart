@@ -38,6 +38,7 @@ from blackheart.watch.fetch import (
 )
 from blackheart.watch.notify import EmailConfig, send_email
 from blackheart.watch.registry import (
+    KNOWN_ISSUE_STATUSES,
     ContractRef,
     Eligibility,
     KnownIssue,
@@ -324,14 +325,47 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 43
+    assert len(targets) == 67
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
     # Every record is separate and no two share a slug.
     assert len({t.slug for t in targets}) == len(targets)
-    # The mission's participation restrictions are enforced by default.
-    assert [t.slug for t in targets if t.submission_permitted] == []
+    # The mission's participation restrictions are enforced by default. Blockonomics
+    # was suspended by the operator on 2026-12-22 ("save this for later"), so only
+    # Ethos still carries every participation gate.
+    assert [t.slug for t in targets if t.submission_permitted] == ["ethos"]
+    google = next(t for t in targets if t.slug == "google-oss-vrp")
+    assert google.program_status == "ACTIVE"  # verified from the official rules page
+    assert google.eligibility.ai_agent_allowed == "true"
+    # Operator gates are decisions and stay false, so it is research-only.
+    assert google.research_only
+    assert any("2026-10-01" in r for r in google.restrictions)
+    # Two self-hosted / email programs registered on operator request: the
+    # closest Google-VRP analogue (MSRC) and the pure open-source Bugzilla one.
+    msrc = next(t for t in targets if t.slug == "microsoft-msrc")
+    assert msrc.platforms == ("direct",)
+    assert msrc.program_status == "ACTIVE"
+    assert msrc.research_only  # operator gates stay false
+    assert any(p.url == "https://www.microsoft.com/en-us/msrc/bounty" for p in msrc.policy_urls)
+    mozilla = next(t for t in targets if t.slug == "mozilla")
+    assert mozilla.platforms == ("direct",)
+    assert any(r.repo == "mozilla-firefox/firefox" for r in mozilla.repos)
+    assert mozilla.research_only
+    mweb = next(t for t in targets if t.slug == "mozilla-web")
+    assert mweb.program_status == "CLOSED"
+    assert mweb.research_only
+    moss = next(t for t in targets if t.slug == "microsoft-oss")
+    assert moss.program_status == "ACTIVE"
+    assert moss.platforms == ("direct",)
+    plyra = next(t for t in targets if t.slug == "plyra")
+    assert plyra.program_status == "ACTIVE"
+    assert plyra.platforms == ("immunefi",)
+    assert any(k.id == "PLYRA1-3" for k in plyra.known_issues)
+    mortise = next(t for t in targets if t.slug == "mortise")
+    assert mortise.program_status == "ACTIVE"
+    assert mortise.platforms == ("direct",)
+    assert any(c.name == "MortiseGate" for c in mortise.contracts)
     ticko = next(t for t in targets if t.slug == "ticko")
     assert ticko.program_status == "TESTNET_ONLY"
     assert any("Testnet only" in r for r in ticko.restrictions)
@@ -342,6 +376,53 @@ def test_packaged_registry_is_complete_and_independent():
     assert any(k.id == "PHALA-001-KMS-KEY-SUBSTITUTION" and k.monitor for k in phala.known_issues)
     # Verified contract inventory is non-trivial.
     assert sum(len(t.contracts) for t in targets) >= 25
+    # The web-program intake is recorded, and a program that bans AI reports
+    # is refused at the eligibility gate rather than at submission time.
+    dokan = next(t for t in targets if t.slug == "dokan")
+    assert dokan.eligibility.ai_agent_allowed == "false"
+    assert dokan.research_only
+    cdn77 = next(t for t in targets if t.slug == "cdn77")
+    assert cdn77.program_status == "CLOSED"
+    # A direct-email program is recorded with its verified repository and
+    # deployment inventory, not with an invented platform.
+    curve = next(t for t in targets if t.slug == "curve")
+    assert curve.platforms == ("direct",)
+    assert any(r.repo == "curvefi/curve-stablecoin" for r in curve.repos)
+    assert len(curve.contracts) == 6
+    # A program whose old contracts are out of scope records them as a
+    # restriction and does not fingerprint them as monitored deployments.
+    flexa = next(t for t in targets if t.slug == "flexa")
+    assert flexa.contracts == ()
+    assert any("no longer covered" in r for r in flexa.restrictions)
+    # Operator-supplied programs keep their payout facts, and an unverified
+    # listing is a named gap rather than an invented program.
+    dex_cr = next(t for t in targets if t.slug == "dex-cr")
+    assert dex_cr.program_status == "ACTIVE"
+    assert dex_cr.eligibility.kyc_required == "false"
+    assert any("No account or KYC" in n for n in dex_cr.eligibility.notes)
+    chainport = next(t for t in targets if t.slug == "chainport")
+    assert any("PORTX" in n for n in chainport.eligibility.notes)
+    beyondmemory = next(t for t in targets if t.slug == "beyondmemory")
+    assert {p.url for p in beyondmemory.policy_urls} >= {
+        "https://beyondmemory.io/security",
+        "https://beyondmemory.io/.well-known/security.txt",
+    }
+    algonexus = next(t for t in targets if t.slug == "algonexus")
+    assert algonexus.program_status == "NO_PUBLIC_PROGRAM_FOUND"
+    assert algonexus.policy_urls == () and algonexus.research_only
+    # A black-box SaaS program keeps its verified scope, its payout facts and
+    # the automation ban that makes it research-only for this tool.
+    cake = next(t for t in targets if t.slug == "cake")
+    assert cake.program_status == "ACTIVE"
+    assert cake.eligibility.kyc_required == "false"
+    assert any("SWIFT" in n for n in cake.eligibility.notes)
+    assert any("automated scanning" in r for r in cake.restrictions)
+    assert any("app.clockify.me" in r for r in cake.restrictions)
+    # The in-scope extension's public source is tracked so a change to it is
+    # detected read-only; the automation ban still keeps the target research-only.
+    assert [r.repo for r in cake.repos] == ["clockify/browser-extension"]
+    assert "source review only" in cake.repos[0].role
+    assert cake.research_only
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):
@@ -938,3 +1019,56 @@ def test_source_bundle_parses_compiler_settings():
     assert bundle.optimizer is True
     assert bundle.optimizer_runs == 200
     assert bundle.evm_version == "paris"
+
+
+def test_the_morpheus_known_issue_corpus_is_encoded():
+    # The program's own known-issue list is a mandatory input: a candidate that
+    # restates an entry is closed with its ID. The corpus lives with the target
+    # so the watch cycle and the gate read the same list.
+    targets = load_registry()
+    target = next(t for t in targets if t.slug == "morpheus")
+    ids = {k.id for k in target.known_issues}
+    assert {"MOR-KI-001", "MOR-KI-005", "MOR-KI-024", "MOR-KI-031"} <= ids
+    assert len(ids) >= 24
+    for issue in target.known_issues:
+        assert issue.do_not_report is True
+        assert issue.status in KNOWN_ISSUE_STATUSES
+        assert issue.keywords
+
+
+def test_source_client_parses_via_ir_bytecode_hash_and_remappings():
+    from blackheart.watch.source import SourceClient
+
+    payload = {
+        "sources": {"src/A.sol": {"content": "contract A {}"}},
+        "match": "exact_match",
+        "compilation": {
+            "compilerVersion": "0.8.17+commit.8df45f5f",
+            "compilerSettings": {
+                "viaIR": True,
+                "metadata": {"bytecodeHash": "none"},
+                "optimizer": {"enabled": True, "runs": 1000000},
+                "evmVersion": "london",
+                "remappings": [":solmate/=lib/solmate/"],
+            },
+        },
+    }
+
+    class _Result:
+        ok = True
+        status = 200
+        body = json.dumps(payload).encode("utf-8")
+        error = ""
+        error_kind = "ok"
+
+    class _Fetcher:
+        def fetch(self, url, *, accept=None):
+            return _Result()
+
+    bundle = SourceClient(fetcher=_Fetcher()).fetch(1, "0xabc")
+    assert bundle.ok and bundle.status == "verified"
+    assert bundle.via_ir is True
+    assert bundle.bytecode_hash == "none"
+    assert bundle.optimizer is True and bundle.optimizer_runs == 1000000
+    assert bundle.evm_version == "london"
+    assert bundle.remappings == (":solmate/=lib/solmate/",)

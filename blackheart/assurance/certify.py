@@ -50,11 +50,14 @@ from __future__ import annotations
 import copy
 import dataclasses
 import itertools
+import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
-from ..invariants.engine import partition
+from ..invariants.engine import attacker_reachable, partition
 from ..models import AttackStep
+from .checkpoint import CertifyCheckpoint
 from ..value import analyse
 
 #: Cap on distinct parameter assignments kept per operation. A domain can be
@@ -77,11 +80,28 @@ class CertifyConfig:
     price_findings: bool = True
     #: Restrict to these invariant ids (empty = every declared invariant).
     invariant_filter: tuple[str, ...] = ()
+    #: Restrict the alphabet to these actors (empty = every actor). A
+    #: one-transaction actor passes ``("attacker",)``: it can compose only its own
+    #: operations, because another actor's top-level call is a separate
+    #: transaction.
+    actor_filter: tuple[str, ...] = ()
+    #: The adversary ``reachable_by_attacker`` is computed against. The filter
+    #: above restricts the alphabet; this names the actor the restriction is for,
+    #: so a model whose unprivileged role is ``liquidator`` is labelled reachable.
+    actor: str = "attacker"
     #: Per-invariant counterexample cap (shortest first).
     max_failures_per_invariant: int = 3
+    #: Wall-clock cap in seconds (0 = none). A truncated search is reported with
+    #: its reason, never as a clean certificate; the clock is checked every 256
+    #: sequences so the bound is not a per-sequence syscall.
+    time_budget: float = 0.0
     #: When set, reuse a certificate whose fingerprint matches. Not a search
     #: budget, so it is deliberately absent from :meth:`to_dict`.
     cache_dir: str = ""
+    #: When set, write a resumable checkpoint after every sequence and resume
+    #: from it on the next run. Only the deterministic sequence path is
+    #: checkpointed; the state-dedup path restarts.
+    checkpoint_dir: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -90,7 +110,10 @@ class CertifyConfig:
             "max_sequences": self.max_sequences,
             "price_findings": self.price_findings,
             "invariant_filter": list(self.invariant_filter),
+            "actor_filter": list(self.actor_filter),
+            "actor": self.actor,
             "max_failures_per_invariant": self.max_failures_per_invariant,
+            "time_budget": self.time_budget,
         }
 
 
@@ -140,6 +163,12 @@ class CoverageCertificate:
     #: be evaluated over it, so "no counterexample exists" was never established.
     unevaluable: list[str] = field(default_factory=list)
     violations: list[dict] = field(default_factory=list)
+    #: Invariants the *initial* state violates. A zero-step "sequence" is not an
+    #: attacker action, so it is recorded here and never as a counterexample:
+    #: the model's initial state may not be the deployed state (a constructor
+    #: allocation the model does not apply), and a deployment that starts broken
+    #: is not the unprivileged attacker's finding.
+    initial_violations: list[dict] = field(default_factory=list)
     economic: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     #: The source/model coverage ledger. ``complete=False`` means the alphabet
@@ -167,6 +196,7 @@ class CoverageCertificate:
             "per_invariant": self.per_invariant,
             "unevaluable": list(self.unevaluable),
             "violations": self.violations,
+            "initial_violations": self.initial_violations,
             "economic": self.economic,
             "notes": self.notes,
             "model_coverage": dict(self.model_coverage),
@@ -185,6 +215,15 @@ class CoverageCertificate:
             return (
                 f"BROKEN: {n} length-optimal counterexample(s) found within "
                 f"{self.sequences_tested} sequences (depth <= {self.complete_to_depth})."
+            )
+        if self.initial_violations:
+            names = ", ".join(v["invariant_id"] for v in self.initial_violations)
+            return (
+                f"INITIAL STATE: {len(self.initial_violations)} declared "
+                f"invariant(s) are violated before any attacker step ({names}). "
+                "A zero-step violation is not an attacker action, and the model's "
+                "initial state may not be the deployed state. This is not a clean "
+                "result."
             )
         if self.unevaluable:
             return (
@@ -262,33 +301,267 @@ def _boundary_values(domain: list[Any], cap: int) -> list[Any]:
     return out[:cap]
 
 
-def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS
+def _freeze(value: Any) -> Any:
+    """A hashable, order-stable image of a parameter value.
+
+    An array parameter (``enterMarkets(address[])``) takes a list as its value,
+    so a tuple of values is not hashable and deduplicating assignments crashed on
+    any contract with one. Freezing keeps the dedupe exact for the scalars the
+    domain normally holds and still works for the containers.
+    """
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(v) for v in value)
+    if isinstance(value, dict):
+        return tuple(sorted((str(k), _freeze(v)) for k, v in value.items()))
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_freeze(v) for v in value)
+    return value
+
+
+def _cap_assignments(names: list[str], value_lists: list[list[Any]],
+                     cap: int) -> list[dict[str, Any]]:
+    """At most ``cap`` assignments that still cover every value of every parameter.
+
+    Taking a lexicographic prefix of the cartesian product silently drops later
+    values -- and an address-typed domain puts the contract names first, so the
+    ``attacker`` value (the one that matters) never appeared in the alphabet and
+    an attacker-funded sequence was unreachable. A round-robin over the values
+    keeps a covering set: every declared value appears at least once while the
+    alphabet stays finite.
+    """
+    if not names:
+        return [{}]
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    width = max(len(values) for values in value_lists)
+    step = 0
+    while len(out) < cap and step < cap * width:
+        combo = tuple(values[step % len(values)]
+                      for values in value_lists)
+        key = tuple(_freeze(v) for v in combo)
+        if key not in seen:
+            seen.add(key)
+            out.append(dict(zip(names, combo)))
+        step += 1
+    return out
+
+
+_INPUT_DIMENSIONS = ("__value__", "__block_timestamp__", "__deploy__",
+                     "__fork_cond_")
+
+
+def _input_cross(names: list[str], value_lists: list[list[Any]],
+                 actor: str) -> list[dict[str, Any]]:
+    """Open a gate that is a relation among the model's own inputs.
+
+    The diagonal covering set pins every other parameter to its minimum, so a
+    guard like ``require(now < deadline && msg.value > 0)`` -- a value, a clock
+    reading and a deployment value together -- is never satisfiable and the
+    operation reads as unreachable. The input dimensions (``__value__``,
+    ``__block_timestamp__``, ``__deploy__*``, ``__fork_cond_*``) are crossed at
+    their opening corner first: the largest declared value of each, with the
+    actor in every address parameter, and once with the other parameters at
+    their minimum.
+    """
+    dims = {i for i, name in enumerate(names) if name.startswith(_INPUT_DIMENSIONS)}
+    if len(dims) < 2:
+        return []
+
+    def numbers(values: list[Any]) -> list[int]:
+        return [v for v in values if isinstance(v, int) and not isinstance(v, bool)]
+
+    def extreme(name: str, values: list[Any], high: bool) -> Any:
+        pool = numbers(values)
+        if not pool:
+            return values[-1] if high else values[0]
+        if high:
+            return max(pool)
+        positives = [v for v in pool if v > 0]
+        # A value the gate tests against zero (``msg.value > 0``) must stay
+        # positive at the low corner, or the corner closes the gate it opens.
+        return min(positives) if name == "__value__" and positives else min(pool)
+
+    # A guard relates the clock to a deployment value in one direction or the
+    # other, so both corners are offered: the deadline ahead of the clock and the
+    # clock past the deadline. Everything else at its minimum.
+    corners: list[dict[str, Any]] = []
+    for deploy_high in (True, False):
+        combo: dict[str, Any] = {}
+        for i, (name, values) in enumerate(zip(names, value_lists)):
+            if i in dims:
+                high = deploy_high if not name.startswith("__block_timestamp__") \
+                    else not deploy_high
+                if name.startswith("__value__"):
+                    high = True
+                combo[name] = extreme(name, values, high)
+            elif actor in values:
+                combo[name] = actor
+            else:
+                combo[name] = extreme(name, values, False)
+        corners.append(combo)
+    return corners
+
+
+def _self_directed(names: list[str], value_lists: list[list[Any]],
+                   actor: str) -> Optional[dict[str, Any]]:
+    """One assignment where the actor acts on itself with the smallest amount.
+
+    The covering set only ever produces *diagonal* tuples (index i of every
+    parameter), so ``(recipient, amount)`` is always paired arbitrarily: on the
+    canonical re-entrancy target the alphabet held ``(to=attacker, value=100)``
+    and ``(to=victim, value=1)`` but never ``(to=attacker, value=1)``. The single
+    most common attack shape -- deposit to yourself, then exploit -- was therefore
+    unreachable, and the only witnesses the certifier could report had *another*
+    account doing the withdrawing.
+
+    A parameter whose domain names the actors is an address; it is set to the
+    acting account, and every other parameter takes its smallest positive value.
+    """
+    combo: dict[str, Any] = {}
+    addressed = False
+    for name, values in zip(names, value_lists):
+        if actor in values:
+            combo[name] = actor
+            addressed = True
+            continue
+        positives = [v for v in values if isinstance(v, int) and not isinstance(v, bool) and v > 0]
+        combo[name] = min(positives) if positives else values[0]
+    return combo if addressed else None
+
+
+def _actor_min_probe(names: list[str], value_lists: list[list[Any]],
+                     actor: str) -> Optional[dict[str, Any]]:
+    """The acting account with every other input at its minimum.
+
+    ``_self_directed`` sets every numeric parameter to its smallest *positive*
+    value, so on a 28-parameter operation it drives ``subAccountId`` to 1 and a
+    bounded helper-fork input to its non-zero branch -- and the exploit needs
+    ``subAccountId=0`` and the fork's zero branch. This probe keeps the actor in
+    every address parameter, sets the amount-like parameter to the smallest
+    positive value (so a value-moving step actually moves value), and leaves
+    every other parameter at its minimum, which is the shape an attacker uses
+    against a configured market (Euler's ``donateToReserves(subAccountId=0)``).
+    """
+    amount_names = {"amount", "value", "assets", "shares", "wad", "amt", "fee",
+                    "deposit", "tokens", "quantity", "qty", "assetsamount"}
+    combo: dict[str, Any] = {}
+    addressed = False
+    for name, values in zip(names, value_lists):
+        if actor in values:
+            combo[name] = actor
+            addressed = True
+            continue
+        lowered = name.lower()
+        is_amount = (lowered in amount_names or lowered.endswith("amount")
+                     or lowered.endswith("value"))
+        if is_amount:
+            positives = [v for v in values
+                         if isinstance(v, int) and not isinstance(v, bool) and v > 0]
+            combo[name] = min(positives) if positives else values[0]
+        else:
+            combo[name] = values[0]
+    return combo if addressed else None
+
+
+def _value_directed(names: list[str], value_lists: list[list[Any]],
+                    actor: str, actors: frozenset[str]) -> list[dict[str, Any]]:
+    """One assignment per *contract* pointer value, other parameters minimal.
+
+    The covering set pairs parameters diagonally, so a pointer parameter's values
+    are paired arbitrarily with the amounts: on a flash-loan target the alphabet
+    held ``(receiver=victim, amount=0)`` and ``(receiver=NaiveReceiver, amount=2)``
+    but never ``(receiver=NaiveReceiver, amount=0)``, so the zero-amount probe of
+    the contract that is actually drained was unreachable and the drain was never
+    found. A pointer parameter is a *target* choice, not a quantity, so each of
+    the contracts it can name is exercised once with the smallest amount.
+
+    Actor values are skipped: ``_self_directed`` covers the acting account and
+    the round-robin covers the others, so probing them only inflates the
+    alphabet -- which is what the search budget pays for.
+    """
+    out: list[dict[str, Any]] = []
+    for name, values in zip(names, value_lists):
+        probes = [v for v in values
+                  if isinstance(v, str) and v not in actors]
+        for value in probes:
+            combo: dict[str, Any] = {}
+            for other_name, other_values in zip(names, value_lists):
+                if other_name == name:
+                    combo[name] = value
+                    continue
+                numeric = [v for v in other_values
+                           if isinstance(v, int) and not isinstance(v, bool)]
+                combo[other_name] = min(numeric) if numeric else other_values[0]
+            out.append(combo)
+    return out
+
+
+def build_alphabet(target: Any, max_assignments: int = DEFAULT_MAX_ASSIGNMENTS,
+                   *, actor_filter: tuple[str, ...] = ()
                    ) -> list[AlphabetEntry]:
     """The declared attack alphabet: every reachable (actor, op, params) symbol.
 
     A symbol is an operation invoked by an actor *allowed* to invoke it (per the
     op's declared ``actors``; an op with no declared actors is assumed invokable
     by the unprivileged ``attacker``, matching the rest of the engine). Each
-    parameter takes its boundary values, and the per-symbol assignments are the
-    cartesian product, capped. The result is a finite, deterministic alphabet.
+    parameter takes its boundary values, and the per-symbol assignments are a
+    covering set of the cartesian product, capped, plus one assignment where the
+    actor acts on itself with the smallest amount (the deposit-to-self shape every
+    value-handling exploit needs). The result is a finite, deterministic alphabet.
+
+    ``actor_filter`` (empty = every actor) keeps only symbols whose actor is in
+    the set. It is how a one-transaction adversary is modelled: it can compose
+    only its own operations, so it passes ``("attacker",)`` and never sees another
+    actor's top-level call -- which is a separate transaction.
     """
-    alphabet: list[AlphabetEntry] = []
-    for op in target.ops():
+    ranked: list[tuple[int, AlphabetEntry]] = []
+    keep_actors = set(actor_filter)
+    ops = target.ops()
+    known_actors = frozenset(a for op in ops for a in (getattr(op, "actors", []) or []))
+    for op in ops:
         actors = list(getattr(op, "actors", []) or ["attacker"])
+        if keep_actors:
+            actors = [a for a in actors if a in keep_actors]
         domain = getattr(op, "param_domain", {}) or {}
         names = list(domain.keys())
         value_lists = [_boundary_values(domain[n], max_assignments) for n in names]
-        if not names:
-            combos: list[dict[str, Any]] = [{}]
-        else:
-            combos = [dict(zip(names, vals)) for vals in itertools.product(*value_lists)]
-            combos = combos[:max_assignments]
         for actor in actors:
-            for params in combos:
-                alphabet.append(AlphabetEntry(actor=actor, op=op.name, params=params))
-    # Deterministic order (stable, so a run is reproducible and diffable).
-    alphabet.sort(key=lambda e: (e.actor, e.op, tuple(sorted(e.params.items(), key=str))))
-    return alphabet
+            directed = _self_directed(names, value_lists, actor)
+            actor_min = _actor_min_probe(names, value_lists, actor)
+            cross = _input_cross(names, value_lists, actor)
+            probes = _value_directed(names, value_lists, actor, known_actors)
+            combos = _cap_assignments(names, value_lists, max_assignments)
+            # The probes are the assignments the diagonal cannot produce, so they
+            # take the budget first and the diagonal fills what is left. Adding
+            # them on top of a full covering set grew the alphabet by a third and
+            # the search pays for every symbol at every depth.
+            limit = (max_assignments + len(cross) + (1 if directed else 0)
+                     + (1 if actor_min else 0))
+            seen: set[tuple] = set()
+            lead = (cross + ([actor_min] if actor_min else [])
+                    + ([directed] if directed else []))
+            # Rank 0: the value-directed probes (act on self, smallest amount).
+            # Rank 1: the per-contract pointer probes. Rank 2: the diagonal
+            # covering filler. A truncated search must spend its budget on the
+            # shapes an exploit needs before the filler, so the order carries the
+            # rank -- the set is unchanged, only the truncation order improves.
+            ranked_params = ([(0, p) for p in lead]
+                             + [(1, p) for p in probes]
+                             + [(2, p) for p in combos])
+            for rank, params in ranked_params:
+                if len(seen) >= limit:
+                    break
+                key = tuple((k, _freeze(v)) for k, v in sorted(params.items()))
+                if key in seen:
+                    continue
+                seen.add(key)
+                ranked.append((rank, AlphabetEntry(actor=actor, op=op.name, params=params)))
+    # Deterministic order, value-directed first (stable, so a run is reproducible
+    # and diffable), then lexicographic so identical runs diff to nothing.
+    ranked.sort(key=lambda pair: (
+        pair[0], pair[1].actor, pair[1].op,
+        tuple((k, repr(v)) for k, v in sorted(pair[1].params.items()))))
+    return [entry for _rank, entry in ranked]
 
 
 def _sequence_of(symbols: list[AlphabetEntry], target_name: str) -> list[AttackStep]:
@@ -418,7 +691,8 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
                                          "reason": "model coverage could not be read"}],
                                "notes": ["model coverage could not be read"]}
 
-    alphabet = build_alphabet(target, cfg.max_assignments)
+    alphabet = build_alphabet(target, cfg.max_assignments,
+                              actor_filter=cfg.actor_filter)
     cert.alphabet = [e.to_dict() for e in alphabet]
     cert.alphabet_size = len(alphabet)
 
@@ -433,6 +707,36 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
     if cfg.invariant_filter:
         keep = set(cfg.invariant_filter)
         invs = [i for i in invs if i.inv_id in keep]
+
+    # An invariant the *initial* state already violates is not a property of the
+    # model: every later state stays broken, so every step would "break" it. The
+    # model's initial state may not be the deployed state (a constructor
+    # allocation it does not apply), and a deployment that starts broken is not
+    # the unprivileged attacker's finding. Record it and leave it out of the
+    # search.
+    initial = target.reset()
+    kept = []
+    for inv in invs:
+        try:
+            ok = inv.evaluate(initial)
+        except Exception:  # noqa: BLE001 -- an unevaluable claim is not a pass
+            ok = None
+        if ok is False:
+            cert.initial_violations.append({
+                "invariant_id": inv.inv_id,
+                "minimal_sequence": [],
+                "length": 0,
+                "observed": target.snapshot(initial),
+                "reachable_by_attacker": False,
+            })
+            cert.notes.append(
+                f"the initial state violates {inv.inv_id}; recorded as an "
+                "initial-state observation, not a counterexample")
+        elif ok is None:
+            cert.unevaluable.append(inv.inv_id)
+        else:
+            kept.append(inv)
+    invs = kept
 
     if _supports_state_dedup(target):
         cert.method = "state-dedup"
@@ -460,6 +764,30 @@ def certify(target: Any, config: Optional[CertifyConfig] = None) -> CoverageCert
     return cert
 
 
+def _invs_of(target: Any, inv_id: str) -> list[Any]:
+    return [spec for spec in target.invariants() if spec.inv_id == inv_id]
+
+
+def _prefix_breaking(target: Any, symbols: list[AlphabetEntry],
+                     inv_id: str) -> list[AlphabetEntry]:
+    """The shortest prefix of ``symbols`` that still breaks ``inv_id``.
+
+    A witness the certificate calls ``minimal_sequence`` has to be prefix-minimal.
+    Breadth-first enumeration makes the *first* hit shortest; a later, longer
+    witness for the same invariant carries steps that take no part in the
+    mechanism, and reporting them makes a reader reason about operations the
+    break does not need.
+    """
+    specs = _invs_of(target, inv_id)
+    if not specs:
+        return list(symbols)
+    for length in range(1, len(symbols) + 1):
+        _state, bad, _unknown = _replay(target, symbols[:length], specs)
+        if inv_id in bad:
+            return symbols[:length]
+    return list(symbols)
+
+
 def _record_violation(cert: CoverageCertificate, cfg: CertifyConfig, target: Any,
                       inv_id: str, symbols: list[AlphabetEntry], state: Any,
                       seen_failures: set[tuple], name: str) -> None:
@@ -467,20 +795,33 @@ def _record_violation(cert: CoverageCertificate, cfg: CertifyConfig, target: Any
     if len([v for v in cert.violations if v["invariant_id"] == inv_id]) \
             >= cfg.max_failures_per_invariant:
         return
+    if symbols:
+        # `minimal_sequence` is a claim, so it is computed rather than assumed:
+        # only the first hit per invariant is guaranteed shortest by enumeration.
+        symbols = _prefix_breaking(target, symbols, inv_id)
+        state, _bad, _unknown = _replay(target, symbols, _invs_of(target, inv_id))
     key = (inv_id, tuple((s.actor, s.op) for s in symbols))
     if key in seen_failures:
         return
     seen_failures.add(key)
-    # Breadth-first: the first time we see this invariant, this is the shortest
-    # sequence that breaks it, so it is already length-optimal.
     steps = _sequence_of(symbols, name)
     entry: dict[str, Any] = {
         "invariant_id": inv_id,
         "minimal_sequence": [s.to_dict() for s in steps],
         "length": len(steps),
         "observed": target.snapshot(state),
-        "reachable_by_attacker": any(s.actor == "attacker" for s in steps),
+        "reachable_by_attacker": attacker_reachable(target, steps, cfg.actor),
     }
+    if not steps:
+        # A zero-step "sequence" is not an attacker action: the model's initial
+        # state may not be the deployed state (a constructor allocation the model
+        # does not apply), and a deployment that starts broken is not the
+        # unprivileged attacker's finding.
+        cert.initial_violations.append(entry)
+        cert.notes.append(
+            f"the initial state violates {inv_id}; recorded as an "
+            "initial-state observation, not a counterexample")
+        return
     if cfg.price_findings:
         acct = analyse(target, steps, inv_id, name)
         entry["economic"] = acct.to_dict()
@@ -501,6 +842,7 @@ def _certify_states(target: Any, cert: CoverageCertificate, cfg: CertifyConfig,
     """
     name = getattr(target, "name", "target")
     seen_failures: set[tuple] = set()
+    deadline = (time.monotonic() + cfg.time_budget) if cfg.time_budget > 0 else None
     start = target.reset()
     seen = {_state_key(start)}
     frontier: list[tuple[Any, list[AlphabetEntry]]] = [(start, [])]
@@ -518,6 +860,12 @@ def _certify_states(target: Any, cert: CoverageCertificate, cfg: CertifyConfig,
         budget_hit = False
         for state, seq in frontier:
             for entry in alphabet:
+                if (deadline is not None and cert.sequences_tested % 256 == 0
+                        and time.monotonic() >= deadline):
+                    cert.truncated_reason = (
+                        f"time budget {cfg.time_budget}s reached at depth {depth} "
+                        f"after {cert.sequences_tested} sequence(s)")
+                    return
                 if cert.sequences_tested >= cfg.max_sequences:
                     budget_hit = True
                     break
@@ -572,9 +920,27 @@ def _certify_sequences(target: Any, cert: CoverageCertificate, cfg: CertifyConfi
     """
     name = getattr(target, "name", "target")
     seen_failures: set[tuple] = set()
-    for depth in range(1, cfg.max_depth + 1):
+    deadline = (time.monotonic() + cfg.time_budget) if cfg.time_budget > 0 else None
+    ckpt_path = (os.path.join(cfg.checkpoint_dir, "certify.checkpoint.json")
+                 if cfg.checkpoint_dir else "")
+    ckpt = CertifyCheckpoint.load(ckpt_path) if ckpt_path else None
+    resume_depth = ckpt.depth if ckpt else 1
+    resume_index = ckpt.index_in_depth if ckpt else 0
+    if ckpt is not None:
+        ckpt.apply_to(cert)
+        cert.notes.append(
+            f"resumed from checkpoint at depth {ckpt.depth}, sequence {ckpt.index_in_depth}")
+    for depth in range(resume_depth, cfg.max_depth + 1):
         budget_hit = False
-        for symbols in _enumerate(alphabet, depth):
+        for idx, symbols in enumerate(_enumerate(alphabet, depth)):
+            if depth == resume_depth and idx < resume_index:
+                continue
+            if (deadline is not None and cert.sequences_tested % 256 == 0
+                    and time.monotonic() >= deadline):
+                cert.truncated_reason = (
+                    f"time budget {cfg.time_budget}s reached at depth {depth} "
+                    f"after {cert.sequences_tested} sequence(s)")
+                return
             if cert.sequences_tested >= cfg.max_sequences:
                 budget_hit = True
                 break
@@ -586,8 +952,47 @@ def _certify_sequences(target: Any, cert: CoverageCertificate, cfg: CertifyConfi
             for inv_id in sorted(violated):
                 _record_violation(cert, cfg, target, inv_id, symbols, state,
                                   seen_failures, name)
+            if ckpt_path:
+                ckpt = ckpt or CertifyCheckpoint()
+                ckpt.capture(cert, depth, idx + 1)
+                ckpt.save(ckpt_path)
         if budget_hit:
             cert.truncated_reason = (
                 f"sequence budget {cfg.max_sequences} reached at depth {depth}")
             return
         cert.complete_to_depth = depth
+
+
+def certify_array_lengths(target: Any, config: Optional["CertifyConfig"] = None) -> Any:
+    """Certify across every bounded state-array length (1..MAX_ARRAY).
+
+    A loop over a state array is bounded to the seeded length, so a boundary that
+    only manifests at a shorter array is invisible to a single run. Each length is
+    searched; the first certificate with a counterexample is returned (its witness
+    is real), else the last with a note. A target with no looped state array runs
+    exactly once.
+    """
+    if not getattr(target, "_array_vars", None):
+        return certify(target, config)
+    from ..ingest.synthesize import MAX_ARRAY
+
+    lengths = tuple(range(1, MAX_ARRAY + 1))
+    fallback = None
+    import copy
+
+    for length in lengths:
+        fresh = copy.deepcopy(target)
+        fresh.array_length = length
+        cert = certify(fresh, config)
+        if cert.violations:
+            return _with_note(cert, f"state arrays explored at length {length}")
+        fallback = cert
+    return _with_note(fallback, f"state arrays explored at lengths {list(lengths)}")
+
+
+def _with_note(cert: Any, note: str) -> Any:
+    import dataclasses
+
+    if dataclasses.is_dataclass(cert) and not isinstance(cert, type):
+        return dataclasses.replace(cert, notes=tuple(getattr(cert, "notes", ())) + (note,))
+    return cert

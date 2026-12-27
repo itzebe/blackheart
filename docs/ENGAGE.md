@@ -55,6 +55,25 @@ blackheart engage report --finding F-1 --out report/
 the repository has no runtime dependencies. A4, Helvetica / Helvetica-Bold /
 Courier, paginated, with a page footer.
 
+## The report gate
+
+`render_report` is a submission package, so it runs the triage gate before it
+writes anything. Three checks, in order, each refusing with the reason:
+
+1. **verdict** -- the record must be `CONFIRMED`; a `STRONGLY_SUPPORTED`,
+   `UNCONFIRMED`, `FALSE_POSITIVE` or `INFORMATIONAL` record is refused
+   (`... verdict is X, not CONFIRMED`). A live deployment does not make a lead a
+   finding.
+2. **deployment liveness** -- `LIVE`, or a recorded `source_only_authorized`
+   program policy (`skills/finding-triage`).
+3. **evidence gate** -- `FindingRecord.missing_confirmation_fields()` must be
+   empty, so a hand-edited `CONFIRMED` flag cannot render a package.
+
+`blackheart pipeline --report` and `blackheart report` apply the same gate: the
+pipeline records a `REFUSED` stage (never a silent skip) and the `report` command
+exits 2, naming the blocker. `--draft` is the explicit operator override for an
+internal draft, and the rendered text always states the real classification.
+
 ## The disclosure guard
 
 `disclosure_guard(out)` finds the nearest existing ancestor of `out`, resolves
@@ -65,7 +84,8 @@ ignored is refused with a message naming the remedy.
 ## Acceptance bar
 
 `tests/test_engage.py`: plan determinism and completeness, plan round-trip, PDF
-validity, report rendering, the guard (refuses a tracked path, allows an ignored
+validity, report rendering, the report gate (a non-`CONFIRMED` verdict and an
+unsatisfied evidence gate are both refused), the guard (refuses a tracked path, allows an ignored
 one and one outside the repository), a blocked run without a repo or git, and an
 end-to-end `run` against a local git repository.
 

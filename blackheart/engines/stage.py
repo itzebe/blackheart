@@ -139,6 +139,7 @@ def run_engine_stage(
     target_component: str = "",
     repository: str = "",
     commit: str = "",
+    aliases: tuple[str, ...] = (),
 ) -> EngineStageReport:
     """Run ``engines`` over ``source`` behind the compatibility gate.
 
@@ -239,6 +240,7 @@ def run_engine_stage(
                                   or harness_entry.get("contract", "")),
                 repository=repository,
                 commit=commit,
+                aliases=tuple(aliases),
                 **opts,
             )
         except EngineUnavailable as exc:
@@ -263,7 +265,10 @@ def run_engine_stage(
             detail = health.detail
 
         findings: list[dict] = []
-        for finding in normalized:
+        # An adapter is duck-typed at this seam: the contract says schema objects,
+        # a third-party adapter may still hand back dicts.
+        rows: list[Any] = list(normalized)
+        for finding in rows:
             if isinstance(finding, dict):
                 findings.append(dict(finding))
             elif hasattr(finding, "to_dict"):

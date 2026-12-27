@@ -36,11 +36,14 @@ A technical finding may stay documented while its bounty eligibility is blocked.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Any, Optional
 
-from ..doctrine import BOUNTY_GATES, BOUNTY_POLICY_UNVERIFIED
-from ..ingest.truth import validate_deployment_truth
+from ..doctrine import (BOUNTY_GATES, BOUNTY_KNOWN_ISSUE_UNVERIFIED,
+                        BOUNTY_POLICY_UNVERIFIED)
+from ..ingest.truth import validate_target_truth
 from . import Severity, sha256_text
+from .known_gate import known_issue_screen
 
 __all__ = [
     "Disposition",
@@ -48,18 +51,97 @@ __all__ = [
     "MANDATORY_GATES",
     "classification_for",
     "POLICY_UNVERIFIED_BLOCKER",
+    "KNOWN_ISSUE_UNVERIFIED_BLOCKER",
     "CandidateRecord",
     "GateOutcome",
     "gate",
     "assert_submission_ready",
     "disposition_for",
     "SUBMISSION_READY_REQUIRES",
+    "duplicate_check_established",
 ]
 
 
 #: The exact string required when the official policy is unavailable. Defined
 #: once in :mod:`blackheart.doctrine` so the doctrine and the gate cannot drift.
 POLICY_UNVERIFIED_BLOCKER = BOUNTY_POLICY_UNVERIFIED
+
+#: The exact blocker when the program's own known-issue corpus was not read or
+#: is empty. A payable determination requires a ``NOVEL`` screen; an unverified
+#: corpus is never "novel".
+KNOWN_ISSUE_UNVERIFIED_BLOCKER = BOUNTY_KNOWN_ISSUE_UNVERIFIED
+
+
+#: ``duplicate_check`` values that mean "no search happened" or "the answer is
+#: unknown". A search result is a lead, not a verdict, and ``UNKNOWN`` is never
+#: ``NO_MATCH``; neither may stand in for a completed check.
+_DUPLICATE_UNCHECKED = (
+    "not searched", "unknown", "unverified", "not checked", "possible known issue",
+    "searched only by thin providers",
+)
+
+#: A duplicate check older than this is stale and must be re-run at submission.
+DUPLICATE_CHECK_MAX_AGE_DAYS = 30
+
+
+def _age_days(timestamp: str) -> Optional[int]:
+    try:
+        then = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - then).days
+
+
+def duplicate_check_unchecked(value: str | Any) -> bool:
+    """Whether the recorded text is an *unchecked* marker (never a result).
+
+    ``"not searched"``, ``"unknown"`` and ``"searched only by thin providers"``
+    record an attempt that established nothing. A later completed search may
+    replace one; a completed check never may.
+    """
+    text = str(value or "").strip().lower()
+    return (not text) or any(marker in text for marker in _DUPLICATE_UNCHECKED)
+
+
+def duplicate_check_established(value: str | Any) -> tuple[bool, str]:
+    """Whether ``duplicate_check`` records a completed, non-duplicate search.
+
+    The gate reads this field only as *evidence that a check ran*. A missing
+    value, a check that did not search, or an ``UNKNOWN`` answer is not
+    ``NO_MATCH`` and cannot support ``A_SUBMISSION_READY``. A strong match is
+    handled earlier by ``known_or_fixed``; this helper clears only the remaining
+    states, so the novelty gate is satisfied on its own evidence.
+
+    A check is progressive: an early triage may record ``UNKNOWN`` and stay
+    ``B_POTENTIALLY_PAYABLE``. When the value carries a ``duplicate_check_at``
+    timestamp, a check older than :data:`DUPLICATE_CHECK_MAX_AGE_DAYS` is stale
+    and must be re-run at submission, not reused from triage.
+    """
+    if isinstance(value, dict):
+        text = str(value.get("duplicate_check", "") or "").strip()
+        checked_at = str(value.get("duplicate_check_at", "") or "")
+    elif isinstance(value, str):
+        text = value.strip()
+        checked_at = ""
+    else:
+        text = str(getattr(value, "duplicate_check", "") or "").strip()
+        checked_at = str(getattr(value, "duplicate_check_at", "") or "")
+    if not text:
+        return False, "no duplicate check recorded"
+    lowered = text.lower()
+    for marker in _DUPLICATE_UNCHECKED:
+        if marker in lowered:
+            return False, f"the duplicate check is {text!r}, not NO_MATCH"
+    if checked_at:
+        days = _age_days(checked_at)
+        if days is None:
+            return False, f"the duplicate check timestamp {checked_at!r} is not ISO-8601"
+        if days > DUPLICATE_CHECK_MAX_AGE_DAYS:
+            return False, (f"the duplicate check is {days} days old; re-run it at "
+                           "submission")
+    return True, text
 
 
 class Disposition:
@@ -134,7 +216,10 @@ def classification_for(disposition: str) -> str:
 SUBMISSION_READY_REQUIRES = (
     "a verified official policy snapshot (URL, retrieval date, matching SHA-256)",
     "the affected asset verified in scope",
-    "no applicable exclusion, known issue or duplicate",
+    "the program's own known-issue corpus read and screened to NOVEL (an empty "
+    "or unread corpus is not NOVEL)",
+    "no applicable exclusion, known issue or duplicate (a recorded search, "
+    "not an UNKNOWN answer)",
     "a reproduced technical finding with attached evidence",
     "a demonstrated impact inside a published severity definition",
     "the affected deployment verified (or the policy covers undeployed source)",
@@ -206,6 +291,12 @@ class CandidateRecord:
     reward_conditions: str = ""
     # ---- Gate B: technical validation ----
     demonstrated_impact: str = ""
+    #: The priced witness's own answer to "is the attacker's gain unbacked value
+    #: creation (a mint)?". ``None`` = not recorded (a manual record: not
+    #: enforced); ``True`` = the "gain" is minted, not a transfer from a victim --
+    #: the gate refuses it. A bare state change (an unguarded ``setOwner``) is a
+    #: real authorization finding, not unbacked value creation, and is not refused.
+    unbacked_value_creation: Optional[bool] = None
     attacker_prerequisites: list[str] = field(default_factory=list)
     reproduction_status: str = ""
     evidence_refs: list[str] = field(default_factory=list)
@@ -225,9 +316,24 @@ class CandidateRecord:
     component_status: str = ""      # active | staged | under_remediation | not_public
     vulnerability_class: str = ""
     program_severity: str = ""
+    #: What the program's own published table says about ``program_severity``,
+    #: as :func:`blackheart.bounty.pricing.price_severity` read it. The table
+    #: outranks an operator's reward claim; an empty dict keeps the older
+    #: operator-stated behaviour for records written before the table was read.
+    policy_pricing: dict = field(default_factory=dict)
     impact_meets_policy: Optional[bool] = None
     known_or_fixed: Optional[bool] = None
+    #: The program's own known-issue screen, as
+    #: :func:`blackheart.bounty.known_gate.apply_known_issues` recorded it:
+    #: ``{"verdict": KNOWN|POSSIBLY_KNOWN|NOVEL|UNVERIFIED, ...}``. Only ``NOVEL``
+    #: can support a payable determination; absent, unverified or possibly-known
+    #: is not payable.
+    known_issue_check: dict = field(default_factory=dict)
     duplicate_check: str = ""
+    #: When and how the check was made, so a triage check can be re-run at
+    #: submission instead of being reused as if it were fresh.
+    duplicate_check_at: str = ""
+    duplicate_check_source: str = ""
     remediation_check: str = ""
     reward_available: Optional[bool] = None
     expected_payout: str = ""
@@ -358,6 +464,11 @@ def gate(record: CandidateRecord) -> GateOutcome:
 
     # -- Gate B: is this a real, reproduced finding? -------------------------
     status = (record.reproduction_status or "").strip().upper()
+    if not status:
+        out.disposition = Disposition.NOT_ASSESSED
+        out.blockers.append(
+            "no reproduction: the run produced no witness to assess")
+        return out
     if status in _DISPROVEN:
         out.disposition = Disposition.INVALID
         out.reasons.append("reproduction disproved the claim")
@@ -365,6 +476,20 @@ def gate(record: CandidateRecord) -> GateOutcome:
     if status == _INFORMATIONAL:
         out.disposition = Disposition.INFORMATIONAL
         out.reasons.append("informational observation without a qualifying impact")
+        return out
+
+    # The priced witness's "gain" is unbacked value creation (a mint), not a
+    # transfer from a victim: the attacker creates the tokens it gains. That is a
+    # lead, not a demonstrated financial impact -- a false Critical was reported off
+    # exactly this shape, so the gate refuses it. A bare state change (an unguarded
+    # setOwner) is a real authorization finding and is NOT refused here.
+    if record.unbacked_value_creation is True:
+        out.disposition = Disposition.VALID_NOT_PAYABLE
+        out.blockers.append(
+            "no demonstrated financial impact: the priced witness is unbacked "
+            "value creation (minting), not a transfer from a victim; verify the "
+            "impact and that the mint is an unprivileged capability in production "
+            "before submitting")
         return out
 
     # An impact that provably cannot qualify under the published rules disqualifies
@@ -388,17 +513,40 @@ def gate(record: CandidateRecord) -> GateOutcome:
     # :mod:`blackheart.bounty.known_gate`), so a restated known issue never reaches
     # a submission.
     if record.known_or_fixed:
+        known_verdict, known_reason = known_issue_screen(record)
+        detail = (known_reason if known_verdict == "KNOWN" else
+                  record.duplicate_check or record.remediation_check or "established")
         out.disposition = Disposition.VALID_NOT_PAYABLE
         out.blockers.append(
-            "already known, fixed or disclosed: "
-            f"{record.duplicate_check or record.remediation_check or 'established'}"
-        )
+            "already known, fixed or disclosed: " + detail)
         if status != _REPRODUCED:
             out.reasons.append(
                 f"reproduction status {record.reproduction_status!r} is moot: the "
                 "program documents this issue already"
             )
         return out
+
+    # The program's own documents are read before any payable determination. A
+    # candidate with no screen, an unread/empty corpus, or a possible match is not
+    # "novel": it is NOT_ASSESSED until the corpus is read and the candidate is
+    # cleared. This runs before the reproduction branch, so a non-CONFIRMED
+    # candidate cannot be called POTENTIALLY PAYABLE on an unscreened claim.
+    known_verdict, known_reason = known_issue_screen(record)
+    if known_verdict == "KNOWN":
+        out.disposition = Disposition.VALID_NOT_PAYABLE
+        out.blockers.append(
+            "already known or documented: " + known_reason)
+        return out
+    if known_verdict != "NOVEL":
+        out.disposition = Disposition.NOT_ASSESSED
+        out.blockers.append(KNOWN_ISSUE_UNVERIFIED_BLOCKER)
+        out.blockers.append(
+            "known-issue screen not established: " + known_reason
+            + "; run `blackheart preflight --program <program> --doc <url|file> "
+              "...` and `blackheart known-issues screen` before any payable "
+              "determination")
+        return out
+    out.reasons.append("known-issue screen: NOVEL (" + known_reason + ")")
 
     if status != _REPRODUCED:
         if not record.evidence_refs:
@@ -474,7 +622,7 @@ def gate(record: CandidateRecord) -> GateOutcome:
                 "affected deployment not verified: source-level defect only so far"
             )
         return out
-    truth_ok, truth_reason = validate_deployment_truth(record.deployment_truth)
+    truth_ok, truth_reason = validate_target_truth(record.deployment_truth)
     if not truth_ok:
         out.disposition = Disposition.POTENTIALLY_PAYABLE
         out.blockers.append(
@@ -496,19 +644,46 @@ def gate(record: CandidateRecord) -> GateOutcome:
         return out
     out.reasons.append(f"program severity: {severity}")
 
-    if record.reward_available is False:
+    # The program's own table outranks anyone's claim about it. A severity the
+    # table does not name cannot be treated as recognised, and one it says it does
+    # not pay cannot be made payable by asserting a reward.
+    pricing = dict(record.policy_pricing or {})
+    if pricing:
+        if pricing.get("recognised") is False:
+            out.disposition = Disposition.POTENTIALLY_PAYABLE
+            out.blockers.append(
+                f"the program's published table does not name severity {severity!r}"
+                + (f": {pricing.get('reason')}" if pricing.get("reason") else "")
+            )
+            return out
+        if pricing.get("reward_available") is False:
+            out.disposition = Disposition.VALID_NOT_PAYABLE
+            out.blockers.append(
+                f"the program's own table does not pay severity {severity!r}"
+                + (f": {pricing.get('evidence')}" if pricing.get("evidence") else "")
+            )
+            return out
+        if pricing.get("reward_available") is True and record.reward_available is False:
+            out.reasons.append(
+                "the record states no reward but the program's table pays this "
+                "severity; the conservative determination stands")
+
+    reward = record.reward_available
+    if reward is None and pricing.get("reward_available") is True:
+        reward = True
+    if reward is False:
         out.disposition = Disposition.VALID_NOT_PAYABLE
         out.blockers.append(
             f"program pays no reward for severity {severity!r}"
             + (f" ({record.expected_payout})" if record.expected_payout else "")
         )
         return out
-    if record.reward_available is None:
+    if reward is None:
         out.disposition = Disposition.POTENTIALLY_PAYABLE
         out.blockers.append(f"reward availability for severity {severity!r} not established")
         return out
 
-    if record.expected_payout and record.reward_available is not True:
+    if record.expected_payout and reward is not True:
         out.disposition = Disposition.POTENTIALLY_PAYABLE
         out.blockers.append("payout stated but reward eligibility not established")
         return out
@@ -523,6 +698,20 @@ def gate(record: CandidateRecord) -> GateOutcome:
     out.reasons.append(
         f"cites {len(record.policy_sections)} official policy section(s)"
     )
+
+    # A missing or unknown duplicate check is not "no duplicate": the novelty
+    # gate is independent and non-compensating, so it must be satisfied on its
+    # own evidence before anything is called submission-ready.
+    dup_ok, dup_reason = duplicate_check_established(record)
+    if not dup_ok:
+        out.disposition = Disposition.POTENTIALLY_PAYABLE
+        out.blockers.append(
+            f"duplicate check not established: {dup_reason}; run "
+            "`blackheart dedupe --finding ID` (or `bounty gate --dedupe`) and "
+            "attach the result"
+        )
+        return out
+    out.reasons.append(f"duplicate check recorded: {dup_reason}")
 
     # -- Gate D: every requirement met. --------------------------------------
     out.disposition = Disposition.SUBMISSION_READY

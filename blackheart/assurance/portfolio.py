@@ -36,11 +36,12 @@ Nothing here touches a network or a real system: every stage drives a local
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from ..fuzz import CorpusConfig, CoverageGuidedFuzzer
-from ..invariants.engine import FuzzConfig, StatefulFuzzer
+from ..invariants.engine import sequence_reachable_by_attacker, FuzzConfig, StatefulFuzzer
 from ..models import AttackStep
 from ..statespace.adaptive import AdaptiveConfig, AdaptiveExplorer
 from ..statespace.hypotheses import HypothesisGenerator
@@ -53,6 +54,48 @@ from .oracles import OracleAudit, OracleAuditConfig, audit_oracles
 #: ``oracles`` is not a search: it audits whether the declared invariants can
 #: catch anything at all, because every other stage is bounded by them.
 STRATEGIES: tuple[str, ...] = ("oracles", "exhaustive", "adaptive", "guided", "corpus", "random")
+#: The directed beam is opt-in: it is the one strategy that reaches a witness
+#: the exhaustive enumeration cannot inside its sequence budget (a four-step
+#: attack over a large alphabet), and it costs real time, so a caller asks for it
+#: by name rather than paying for it on every target.
+DIRECTED = "directed"
+
+
+class _ActorScopedTarget:
+    """A target view that exposes only the operations of the allowed actors.
+
+    The one-transaction conditioning is an alphabet restriction: the actor may
+    compose only its own operations. Wrapping the target means *every* strategy
+    (exhaustive, adaptive, guided, corpus, random) inherits the restriction
+    without each one growing its own filter -- and without a strategy that
+    ignores the filter quietly finding a cross-actor sequence the profile says
+    the actor cannot run.
+    """
+
+    def __init__(self, target: Any, actors: tuple[str, ...]) -> None:
+        self._target = target
+        self._actors = frozenset(actors)
+        self.name = getattr(target, "name", "target")
+
+    def ops(self) -> list[Any]:
+        from dataclasses import replace
+
+        scoped = []
+        for op in self._target.ops():
+            # An operation with no declared actor is the attacker's (the same
+            # default ``build_alphabet`` applies).
+            declared = list(op.actors or ["attacker"])
+            kept = [a for a in declared if a in self._actors]
+            if kept:
+                scoped.append(replace(op, actors=kept) if kept != declared else op)
+        return scoped
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "model":
+            # A strategy must derive its model from the scoped surface, not
+            # inherit an unscoped one that still lists the other actors' ops.
+            raise AttributeError(name)
+        return getattr(self._target, name)
 
 
 @dataclass
@@ -63,8 +106,15 @@ class PortfolioConfig:
     #: Bounded-exhaustive depth (the certificate bound).
     certify_depth: int = 3
     certify_max_sequences: int = 100_000
+    #: Wall-clock bound for the whole portfolio. Each strategy is bounded on its
+    #: own, but an open-ended set of them over a wide alphabet does not finish:
+    #: a 256-symbol composition ran for ten minutes. Zero means no clock.
+    time_budget: float = 0.0
     #: Which stages to run (default: all).
     strategies: tuple[str, ...] = STRATEGIES
+    #: The order to run them in. A learned ordering may move a productive
+    #: strategy first; it can never remove one, and an unknown name is ignored.
+    strategy_order: tuple[str, ...] = ()
     #: Adaptive / guided depth and budget.
     adaptive_depth: int = 4
     adaptive_sequences: int = 2000
@@ -75,19 +125,36 @@ class PortfolioConfig:
     #: Random baseline budget.
     random_runs: int = 400
     random_depth: int = 12
+    #: Directed beam budget (only used when the ``directed`` strategy is
+    #: configured). A small beam with few parameter corners per operation
+    #: reaches depth where the exhaustive enumeration runs out of sequences.
+    directed_depth: int = 4
+    directed_time_budget: float | None = None
+    directed_states: int = 60_000
+    directed_beam: int = 300
+    directed_param_sets: int = 8
     #: Price every counterexample once with the universal value engine.
     price_findings: bool = True
     #: Run the strategies concurrently. Only honoured for a target that declares
     #: an isolated state; otherwise the portfolio stays sequential (see
     #: :func:`_target_thread_safe`). Threads are GIL-bound for pure-Python work.
     workers: int = 1
+    #: The adversary the ``reachable_by_attacker`` flag is computed against.
+    actor: str = "attacker"
+    #: Restrict every strategy's alphabet to these actors (empty = every actor).
+    #: A one-transaction actor passes ``("attacker",)``; this is the same
+    #: conditioning ``adversary search`` applies, made universal by scoping the
+    #: target once instead of teaching each strategy to filter.
+    actor_filter: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {
             "seed": self.seed,
             "certify_depth": self.certify_depth,
             "certify_max_sequences": self.certify_max_sequences,
+            "time_budget": self.time_budget,
             "strategies": list(self.strategies),
+            "strategy_order": list(self.strategy_order),
             "adaptive_depth": self.adaptive_depth,
             "adaptive_sequences": self.adaptive_sequences,
             "guided_depth": self.guided_depth,
@@ -97,6 +164,8 @@ class PortfolioConfig:
             "random_depth": self.random_depth,
             "price_findings": self.price_findings,
             "workers": self.workers,
+            "actor": self.actor,
+            "actor_filter": list(self.actor_filter),
         }
 
 
@@ -279,8 +348,8 @@ def _target_thread_safe(target: Any) -> bool:
         return False
 
 
-def _execute_strategy(target: Any, cfg: PortfolioConfig,
-                      strategy: str) -> tuple[StageResult, list[dict], dict]:
+def _execute_strategy(target: Any, cfg: PortfolioConfig, strategy: str,
+                      deadline: float | None = None) -> tuple[StageResult, list[dict], dict]:
     """Run one strategy in isolation; return its stage, raw hits and extras.
 
     The caller owns normalisation, pricing and the union, so a parallel run
@@ -305,6 +374,9 @@ def _execute_strategy(target: Any, cfg: PortfolioConfig,
                 max_depth=cfg.certify_depth,
                 max_sequences=cfg.certify_max_sequences,
                 price_findings=False,
+                actor=cfg.actor,
+                actor_filter=cfg.actor_filter,
+                time_budget=cfg.time_budget,
             ))
             extras["certificate"] = cert
             stage.ran = True
@@ -314,13 +386,36 @@ def _execute_strategy(target: Any, cfg: PortfolioConfig,
                 f"exhaustive to depth {cert.complete_to_depth} "
                 f"(space={cert.sequences_in_space}, exhaustive={cert.exhaustive})"
             )
+        elif strategy == DIRECTED:
+            from ..discovery.certify import certify_directed
+
+            cert = certify_directed(
+                target, max_depth=cfg.directed_depth,
+                time_budget_s=cfg.directed_time_budget,
+                max_states=cfg.directed_states, beam_width=cfg.directed_beam,
+                param_sets=cfg.directed_param_sets,
+            )
+            extras["directed_certificate"] = cert
+            stage.ran = True
+            stage.sequences = cert.explored
+            stage.note = cert.reason
+            if cert.witness:
+                steps = [s.to_dict() for s in cert.witness]
+                violations = [{
+                    "invariant_id": cert.invariant_id,
+                    "minimal_sequence": steps,
+                    "reachable_by_attacker": bool(steps) and
+                    steps[-1].get("actor") == cfg.actor,
+                }]
         elif strategy == "adaptive":
             rep = AdaptiveExplorer(target, AdaptiveConfig(
                 seed=cfg.seed, max_steps=cfg.adaptive_depth,
                 max_sequences=cfg.adaptive_sequences,
-            )).explore()
+            )).explore(deadline=deadline)
             stage.ran = True
             stage.sequences = rep.sequences_tried
+            if rep.truncated_reason:
+                stage.note = f"stopped early: {rep.truncated_reason}"
             violations = [v.to_dict() for v in rep.violations]
         elif strategy == "guided":
             from ..statespace.explore import ExploreConfig, StateSpaceExplorer
@@ -370,6 +465,21 @@ def _execute_strategy(target: Any, cfg: PortfolioConfig,
     return stage, violations, extras
 
 
+def _execution_order(config: PortfolioConfig) -> list[str]:
+    """Every configured strategy, in the requested order.
+
+    A name in ``strategy_order`` that is not configured is ignored, and a
+    configured strategy missing from the order still runs (appended). Ordering
+    is a prior over where to spend work; it never changes which work happens.
+    """
+    configured = list(config.strategies)
+    if not config.strategy_order:
+        return configured
+    ordered = [name for name in config.strategy_order if name in configured]
+    ordered.extend(name for name in configured if name not in ordered)
+    return ordered
+
+
 def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> PortfolioResult:
     """Run every strategy on ``target``, union the results, report the ledger.
 
@@ -391,11 +501,23 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
                                            "reason": "model coverage could not be read"}]}
 
     union: dict[tuple, dict] = {}
+    # Every strategy runs against the scoped view, so the alphabet restriction is
+    # applied uniformly; pricing and coverage still use the full target.
+    search_target = (_ActorScopedTarget(target, cfg.actor_filter)
+                     if cfg.actor_filter else target)
 
     def add(violations: list[dict], strategy: str) -> list[str]:
         found: list[str] = []
         for v in violations:
             norm = _normalise(v, strategy)
+            # Recompute against the conditioned actor through the one shared
+            # rule, so a model that names its unprivileged role differently is
+            # labelled correctly and a public-only sequence is never called
+            # privileged just because the search labelled it "victim".
+            norm["reachable_by_attacker"] = sequence_reachable_by_attacker(
+                target,
+                [AttackStep(**s) for s in norm["minimal_sequence"]],
+                cfg.actor)
             _price_once(target, norm, cfg.price_findings)
             key = _dedup_key(norm)
             found.append(norm["invariant_id"])
@@ -420,9 +542,11 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
         # seam for a process backend later; correctness is order-preserving.
         from ..parallel import map_parallel
 
+        parallel_deadline = (time.monotonic() + cfg.time_budget
+                             if cfg.time_budget > 0 else None)
         outcomes = map_parallel(
-            list(cfg.strategies),
-            lambda s: _execute_strategy(target, cfg, s),
+            _execution_order(cfg),
+            lambda s: _execute_strategy(search_target, cfg, s, parallel_deadline),
             workers=cfg.workers,
         )
         for outcome in outcomes:
@@ -432,8 +556,15 @@ def run_portfolio(target: Any, config: Optional[PortfolioConfig] = None) -> Port
                 result.stages.append(StageResult(strategy="unknown",
                                                  error=outcome.error))
     else:
-        for strategy in cfg.strategies:
-            merge(_execute_strategy(target, cfg, strategy))
+        deadline = (time.monotonic() + cfg.time_budget) if cfg.time_budget > 0 else None
+        for strategy in _execution_order(cfg):
+            if deadline is not None and time.monotonic() >= deadline:
+                result.stages.append(StageResult(
+                    strategy=strategy,
+                    note=(f"not run: the {cfg.time_budget}s portfolio budget was "
+                          "spent by the earlier strategies")))
+                continue
+            merge(_execute_strategy(search_target, cfg, strategy, deadline))
 
     # A stable, useful order: shortest first, then by invariant id.
     result.violations = sorted(

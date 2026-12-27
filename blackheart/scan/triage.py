@@ -128,6 +128,11 @@ _TAINT: tuple[str, ...] = (
     r"\bdata\b|\bcalldata\b|\binput\b",
 )
 
+#: Categories whose input is the caller's identity, so taint is inherent.
+_CALLER_IS_THE_INPUT: frozenset[str] = frozenset({
+    "access-control", "auth-bypass", "privilege-escalation",
+})
+
 
 @dataclass(frozen=True)
 class Triage:
@@ -193,6 +198,11 @@ def triage_flag(flag: CandidateFlag, text: str, language: str) -> Triage:
     guard_match = next((g for g in _GUARDS if re.search(g, body, re.I)), "")
     guard = "yes" if guard_match else "no"
     taint_match = next((t for t in _TAINT if re.search(t, context, re.I)), "")
+    # An access-control defect needs no tainted argument: the caller's identity
+    # is the input, and it is always attacker-controlled. Treating these as
+    # NOT_TAINTED buried the most dangerous leads (an unguarded mint).
+    if flag.category in _CALLER_IS_THE_INPUT:
+        taint_match = taint_match or "the caller is the input"
     taint = "yes" if taint_match else "no"
 
     if start < 0:

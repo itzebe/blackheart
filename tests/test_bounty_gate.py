@@ -39,7 +39,8 @@ from blackheart.bounty import (
     reevaluate,
     sha256_text,
 )
-from blackheart.bounty.gate import SUBMISSION_READY_REQUIRES
+from blackheart.bounty.gate import (KNOWN_ISSUE_UNVERIFIED_BLOCKER,
+                                   SUBMISSION_READY_REQUIRES)
 from blackheart.cli import main as cli_main
 from blackheart.models import Classification, Finding
 
@@ -93,6 +94,8 @@ def _record(**kw) -> CandidateRecord:
         program_severity="medium",
         impact_meets_policy=True,
         known_or_fixed=False,
+        known_issue_check={"verdict": "NOVEL", "score": 0.0,
+                           "reason": "screened; no documented issue matched"},
         duplicate_check="no public report",
         remediation_check="unfixed",
         reward_available=True,
@@ -113,6 +116,25 @@ def test_a_candidate_scoring_65_can_be_submission_ready():
     assert out.disposition == Disposition.SUBMISSION_READY
     assert out.submission_ready is True
     assert out.blockers == []
+
+
+def test_an_unbacked_gain_is_not_submission_ready():
+    """The DVDF false positive: the attacker *mints* the tokens it "gains".
+
+    ``unbacked_value_creation=True`` -- the priced witness is unbacked value
+    creation, not a transfer from a victim -- so the gate refuses it however clean
+    every other field is.
+    """
+    out = gate_candidate(_record(unbacked_value_creation=True))
+    assert out.disposition == Disposition.VALID_NOT_PAYABLE
+    assert out.submission_ready is False
+    assert any("no demonstrated financial impact" in b for b in out.blockers)
+
+
+def test_a_record_without_the_economic_field_is_unchanged():
+    """``None`` (not recorded, e.g. a manual record) does not trip the guard."""
+    out = gate_candidate(_record())
+    assert out.disposition == Disposition.SUBMISSION_READY
 
 
 def test_a_candidate_scoring_95_is_rejected_when_the_policy_excludes_the_class():
@@ -522,6 +544,18 @@ def test_cli_gate_exits_two_when_the_policy_is_unverified(tmp_path, capsys):
     assert out["blockers"][0] == POLICY_UNVERIFIED_BLOCKER
 
 
+def test_cli_gate_blocks_a_record_with_no_known_issue_screen(tmp_path, capsys):
+    rec = _write(tmp_path, "known.json", _record(known_issue_check={}).to_dict())
+    rc = cli_main(["bounty", "--dir", str(tmp_path / "ledger"),
+                   "gate", "--record", str(rec)])
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+    assert rc == 2
+    assert out["disposition"] == Disposition.NOT_ASSESSED
+    assert out["blockers"][0] == KNOWN_ISSUE_UNVERIFIED_BLOCKER
+    assert "known-issue" in captured.err
+
+
 def test_cli_gate_require_submission_ready_exits_one(tmp_path, capsys):
     rec = _write(tmp_path, "c.json", _record(asset_scope="out_of_scope").to_dict())
     rc = cli_main(["bounty", "--dir", str(tmp_path / "ledger"),
@@ -744,3 +778,135 @@ def test_verified_deployment_without_a_truth_record_is_potentially_payable():
     out = gate_candidate(_record(deployment_truth={}))
     assert out.determination == "POTENTIALLY PAYABLE"
     assert any("deployment truth" in b for b in out.blockers)
+
+
+# --------------------------------------------------------------------------- #
+# The novelty gate: a duplicate check must have actually searched, and UNKNOWN
+# is never NO_MATCH. No candidate is submission-ready on an absent answer.
+# --------------------------------------------------------------------------- #
+
+def test_a_missing_duplicate_check_is_not_submission_ready():
+    out = gate_candidate(_record(duplicate_check=""))
+    assert out.disposition == Disposition.POTENTIALLY_PAYABLE
+    assert out.submission_ready is False
+    assert any("duplicate check not established" in b for b in out.blockers)
+
+
+def test_an_unsearched_or_unknown_check_is_not_no_match():
+    for value in ("not searched", "UNKNOWN", "unverified", "possible known issue: X"):
+        out = gate_candidate(_record(duplicate_check=value))
+        assert out.disposition == Disposition.POTENTIALLY_PAYABLE, value
+        assert any("duplicate check" in b for b in out.blockers), value
+
+
+def test_a_recorded_search_clears_the_novelty_gate():
+    out = gate_candidate(_record(duplicate_check="searched, no strong match"))
+    assert out.disposition == Disposition.SUBMISSION_READY
+    assert any("duplicate check recorded" in r for r in out.reasons)
+
+
+# --------------------------------------------------------------------------- #
+# The known-issue screen: the program's own documents are read before payable
+# --------------------------------------------------------------------------- #
+
+def test_a_payable_determination_requires_a_known_issue_screen():
+    out = gate_candidate(_record(known_issue_check={}))
+    assert out.disposition == Disposition.NOT_ASSESSED
+    assert out.blockers[0] == KNOWN_ISSUE_UNVERIFIED_BLOCKER
+    assert any("known-issue screen" in b for b in out.blockers)
+
+
+def test_an_unverified_known_issue_corpus_is_not_payable():
+    out = gate_candidate(_record(
+        known_issue_check={"verdict": "UNVERIFIED", "reason": "empty corpus"}))
+    assert out.disposition == Disposition.NOT_ASSESSED
+    assert out.determination == "UNRESOLVED"
+
+
+def test_a_possibly_known_issue_is_not_payable():
+    out = gate_candidate(_record(
+        known_issue_check={"verdict": "POSSIBLY_KNOWN", "reason": "close to issue 7"}))
+    assert out.disposition == Disposition.NOT_ASSESSED
+    assert out.determination == "UNRESOLVED"
+    assert any("POSSIBLY_KNOWN" in b or "possible" in b for b in out.blockers)
+
+
+def test_a_documented_known_issue_is_c_without_the_bool():
+    out = gate_candidate(_record(
+        known_issue_check={"verdict": "KNOWN", "reason": "issue 7"}))
+    assert out.disposition == Disposition.VALID_NOT_PAYABLE
+    assert out.determination == "NOT PAYABLE"
+    assert any("already known or documented" in b for b in out.blockers)
+
+
+def test_an_unscreened_non_confirmed_candidate_is_not_potentially_payable():
+    out = gate_candidate(_record(reproduction_status="", known_issue_check={}))
+    assert out.disposition == Disposition.NOT_ASSESSED
+    assert out.determination == "UNRESOLVED"
+
+
+def test_a_duplicate_check_that_found_a_match_is_still_known_or_fixed():
+    out = gate_candidate(_record(known_or_fixed=True,
+                                 duplicate_check="https://example.test/issue/1"))
+    assert out.disposition == Disposition.VALID_NOT_PAYABLE
+    assert any("already known" in b for b in out.blockers)
+
+
+def test_the_duplicate_helper_reads_the_check_not_the_verdict():
+    from blackheart.bounty.gate import duplicate_check_established
+
+    assert duplicate_check_established("searched, no strong match")[0] is True
+    assert duplicate_check_established("https://example.test/issue/1")[0] is True
+    for value in ("", "  ", "not searched", "UNKNOWN", "unverified",
+                  "not checked", "possible known issue (0.62), needs review"):
+        assert duplicate_check_established(value)[0] is False, value
+
+
+def test_cli_scoreboard_refuses_a_candidate_with_no_duplicate_check(tmp_path, capsys):
+    rec = _write(tmp_path, "d.json", _record(duplicate_check="").to_dict())
+    rc = cli_main(["scoreboard", "--root", str(tmp_path / "s"),
+                   "--bounty", str(tmp_path / "b"), "record",
+                   "--finding", "C-1", "--program", "Acme", "--event", "SUBMITTED",
+                   "--record", str(rec)])
+    assert rc == 2
+    assert "duplicate check not established" in capsys.readouterr().err
+
+
+def test_cli_scoreboard_records_a_candidate_the_gate_cleared(tmp_path, capsys):
+    rec = _write(tmp_path, "e.json", _record().to_dict())
+    rc = cli_main(["scoreboard", "--root", str(tmp_path / "s"),
+                   "--bounty", str(tmp_path / "b"), "record",
+                   "--finding", "C-1", "--program", "Acme", "--event", "SUBMITTED",
+                   "--record", str(rec)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "A_SUBMISSION_READY" in out
+    assert "recorded SUBMITTED" in out
+
+
+def test_cli_engage_report_refuses_an_ungated_candidate(tmp_path, capsys):
+    rec = _write(tmp_path, "f.json", _record(duplicate_check="").to_dict())
+    rc = cli_main(["engage", "report", "--finding", "missing",
+                   "--out", str(tmp_path / "report"),
+                   "--gate-record", str(rec)])
+    assert rc == 1
+    assert "not submission-ready" in capsys.readouterr().err
+
+
+def test_a_stale_duplicate_check_must_be_rerun_at_submission():
+    from blackheart.bounty.gate import CandidateRecord, duplicate_check_established
+    from blackheart.models import utcnow
+
+    stale = CandidateRecord(candidate_id="C1", target="T",
+                            duplicate_check="searched, no strong match",
+                            duplicate_check_at="2020-01-01T00:00:00+00:00")
+    ok, why = duplicate_check_established(stale)
+    assert not ok and "re-run" in why
+    fresh = CandidateRecord(candidate_id="C2", target="T",
+                            duplicate_check="searched, no strong match",
+                            duplicate_check_at=utcnow())
+    assert duplicate_check_established(fresh)[0] is True
+    bad = CandidateRecord(candidate_id="C3", target="T",
+                          duplicate_check="searched, no strong match",
+                          duplicate_check_at="not-a-date")
+    assert duplicate_check_established(bad)[0] is False

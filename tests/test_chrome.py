@@ -16,6 +16,7 @@ import pytest
 
 from blackheart.chrome import (
     HYPOTHESES,
+    deeper_controls,
     positive_control,
     run_engagement,
     smoke_test,
@@ -147,10 +148,16 @@ class _FakeChromium:
             {"type": "GPU", "id": 3},
         ]}
 
-    def run_probe(self, url, virtual_time_ms=6000):
+    def run_probe(self, url, virtual_time_ms=6000, extra_flags=None):
         key = ("isolated" if "isolated.html" in url else
                "plain" if "plain.html" in url else
-               "postmessage" if "pm_top" in url else "sop")
+               "postmessage" if "pm_top" in url else
+               "sandbox" if "sandbox_top" in url else
+               "corp" if "corp_top" in url else
+               "target" if "target_top" in url else
+               "timer" if "timer.html" in url else
+               "coop" if "coop_top" in url else
+               "domain" if "domain_top" in url else "sop")
         return _FakeRun(self._results.get(key, {"violations": [], "details": {}}))
 
 
@@ -178,9 +185,24 @@ def test_run_engagement_only_runs_selected(tmp_path):
     assert [r["id"] for r in summary["results"]] == ["H1"]
 
 
+def test_hypotheses_cover_the_deeper_boundaries():
+    ids = {h.id for h in HYPOTHESES}
+    assert {"H5", "H6", "H7", "H8", "H9", "H10"} <= ids
+
+
+def test_a_deeper_probe_violation_is_a_candidate_not_a_finding(tmp_path):
+    fake = _FakeChromium(
+        {"corp": {"violations": ["cross-origin script executed"], "details": {}}}
+    )
+    summary = run_engagement(tmp_path, chromium=fake)
+    assert "H6" in summary["candidates"]
+    assert "H6" not in summary["disproven"]
+    assert "H1" not in summary["candidates"]
+
+
 def test_run_engagement_survives_a_harness_error(tmp_path):
     class _Broken(_FakeChromium):
-        def run_probe(self, url, virtual_time_ms=6000):
+        def run_probe(self, url, virtual_time_ms=6000, extra_flags=None):
             raise ChromeError("browser crashed")
 
         def process_info(self):
@@ -218,6 +240,18 @@ def test_real_browser_positive_control_detects_a_breach():
     control = positive_control(binary)
     assert control["detected"] is True
     assert any("contentDocument readable" in v for v in control["violations"])
+
+
+def test_real_browser_deeper_controls_detect_breaches():
+    """H5-H10 must be able to see a breach, or their clean result is meaningless."""
+    binary = _browser_or_skip()
+    controls = deeper_controls(binary)
+    assert controls["H5"]["detected"] is True
+    assert controls["H6"]["detected"] is True
+    assert controls["H7"]["detected"] is True
+    assert controls["H8"]["detected"] is True
+    assert controls["H9"]["detected"] is True
+    assert controls["H10"]["detected"] is True
 
 
 def test_real_browser_engagement_runs_all_hypotheses(tmp_path):

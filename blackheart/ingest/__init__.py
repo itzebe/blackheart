@@ -55,6 +55,14 @@ from .golang_calls import (
     GoCallSummary,
 )
 from .golang_flags import GO_RULES, GoRule, evaluate_go
+from .java import JavaClass, JavaField, JavaMethod, JavaSurfaceReport, ingest_java
+from .java_flags import JAVA_RULES, JavaRule, evaluate_java
+from .csharp import (
+    CSharpClass, CSharpField, CSharpMethod, CSharpSurfaceReport, ingest_csharp,
+)
+from .csharp_flags import CSHARP_RULES, CSharpRule, evaluate_csharp
+from .php import PhpClass, PhpField, PhpMethod, PhpSurfaceReport, ingest_php
+from .php_flags import PHP_RULES, PhpRule, evaluate_php
 from .report import DISCLAIMER, as_dict, render_markdown, render_synthesis, synthesis_as_dict
 from .runner import (
     RunOutcome,
@@ -102,28 +110,68 @@ def detect_language(path: str) -> str:
     pallet directory may hold more markdown than Rust, and a Foundry project may
     vendor a ``.rs`` file. Ties are reported honestly as ``unknown`` rather than
     guessed, because the wrong scanner produces a confident, empty surface.
+
+    Only *production* files count (see :mod:`blackheart.source_tree`): a tree's
+    language is a claim about its own code, and a test harness is written in
+    whatever the tests are written in. Curve's ``stableswap-ng`` holds 21 Vyper
+    contracts and 60 Python test files, and counting both decided the tree was a
+    Python project -- so a Vyper target was refused by the Solidity pipeline as
+    "its language is Python". When nothing production is left (a tree that is
+    only a suite), the count falls back to every file rather than answering
+    ``unknown`` about a tree it can see.
     """
     from pathlib import Path
 
+    from .. import source_tree
+
     root = Path(path).expanduser()
     if root.is_file():
-        return {"rs": "rust", "sol": "solidity", "vy": "vyper", "go": "go"}.get(
-            root.suffix.lstrip("."), "unknown")
+        return {"rs": "rust", "sol": "solidity", "vy": "vyper", "go": "go",
+                "js": "javascript", "mjs": "javascript", "cjs": "javascript",
+                "jsx": "javascript", "ts": "typescript", "tsx": "typescript",
+                "py": "python", "java": "java", "cs": "csharp", "php": "php",
+                "rb": "ruby", "move": "move", "cairo": "cairo", "tact": "tact",
+                }.get(root.suffix.lstrip("."), "unknown")
     if not root.is_dir():
         return "unknown"
 
     skip = {"target", "vendor", "node_modules", ".git", "lib", "out", "cache"}
-    counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0}
+    counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0,
+              "javascript": 0, "typescript": 0, "python": 0,
+              "java": 0, "csharp": 0, "php": 0, "ruby": 0,
+              "move": 0, "cairo": 0, "tact": 0}
     if (root / "Cargo.toml").is_file():
         counts["rust"] += 100
     if (root / "go.mod").is_file():
         counts["go"] += 100
+    if (root / "package.json").is_file():
+        counts["javascript"] += 100
+    if (root / "tsconfig.json").is_file():
+        counts["typescript"] += 100
+    suffix_language = {
+        ".rs": "rust", ".sol": "solidity", ".vy": "vyper", ".go": "go",
+        ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+        ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
+        ".py": "python", ".java": "java", ".cs": "csharp", ".php": "php",
+        ".rb": "ruby", ".move": "move", ".cairo": "cairo", ".tact": "tact",
+    }
+    production: dict[str, int] = {}
+    every_file: dict[str, int] = {}
     for candidate in root.rglob("*"):
-        if any(part in skip for part in candidate.parts):
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:
             continue
-        language = {".rs": "rust", ".sol": "solidity", ".vy": "vyper", ".go": "go"}.get(candidate.suffix)
+        if any(part in skip for part in relative.parts):
+            continue
+        language = suffix_language.get(candidate.suffix)
         if language:
-            counts[language] += 1
+            every_file[language] = every_file.get(language, 0) + 1
+            if source_tree.is_production_path(relative):
+                production[language] = production.get(language, 0) + 1
+    # A tree's own code decides; a suite-only tree still answers for itself.
+    for language, count in (production or every_file).items():
+        counts[language] += count
     present = {k: v for k, v in counts.items() if v > 0}
     if not present:
         return "unknown"
@@ -133,7 +181,8 @@ def detect_language(path: str) -> str:
     return winners[0] if len(winners) == 1 else "unknown"
 
 
-_SCANNABLE = {".sol": "solidity", ".rs": "rust", ".vy": "vyper", ".go": "go"}
+_SCANNABLE = {".sol": "solidity", ".rs": "rust", ".vy": "vyper", ".go": "go",
+              ".java": "java", ".cs": "csharp", ".php": "php", ".rb": "ruby"}
 _UNREAD_SKIP = {
     "target", "vendor", "node_modules", ".git", "lib", "out", "cache",
     "benches", "tests", "test", "examples", "mocks", "mock",
@@ -156,7 +205,11 @@ def language_census(path: str) -> dict[str, int]:
         return {}
     counts: dict[str, int] = {}
     for candidate in root.rglob("*"):
-        if any(part in _UNREAD_SKIP for part in candidate.parts):
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:
+            continue
+        if any(part in _UNREAD_SKIP for part in relative.parts):
             continue
         language = _SCANNABLE.get(candidate.suffix)
         if language:
@@ -178,7 +231,11 @@ def unread_sources(path: str, language: str) -> tuple[str, ...]:
         return ()
     counts: dict[str, int] = {}
     for candidate in root.rglob("*"):
-        if any(part in _UNREAD_SKIP for part in candidate.parts):
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:
+            continue
+        if any(part in _UNREAD_SKIP for part in relative.parts):
             continue
         other = _SCANNABLE.get(candidate.suffix)
         if other and other != language:
@@ -229,11 +286,35 @@ __all__ = [
     "detect_language",
     "language_census",
     "evaluate",
+    "evaluate_csharp",
     "evaluate_go",
+    "evaluate_java",
+    "evaluate_php",
     "evaluate_rust",
     "ingest",
+    "ingest_csharp",
     "ingest_go",
+    "ingest_java",
+    "ingest_php",
     "ingest_rust",
+    "CSharpClass",
+    "CSharpField",
+    "CSharpMethod",
+    "CSharpSurfaceReport",
+    "CSHARP_RULES",
+    "CSharpRule",
+    "JavaClass",
+    "JavaField",
+    "JavaMethod",
+    "JavaSurfaceReport",
+    "JAVA_RULES",
+    "JavaRule",
+    "PhpClass",
+    "PhpField",
+    "PhpMethod",
+    "PhpSurfaceReport",
+    "PHP_RULES",
+    "PhpRule",
     "render_markdown",
     "render_synthesis",
     "run_foundry",

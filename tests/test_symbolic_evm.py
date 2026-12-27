@@ -105,6 +105,55 @@ def test_shifts_byte_signextend_and_modular_ops_fold():
     assert _final(bytes([0x60, 0x03, 0x60, 0x02, 0x0A, 0x00])) == Const(8)      # 2 ** 3
 
 
+def test_symbolic_byte_and_signextend_are_reported_not_guessed():
+    # BYTE with a concrete index and a symbolic value: the executor must not
+    # guess a byte -- it reports the opcode unsupported (sound, never wrong).
+    byte = explore(bytes([0x60, 0x00, 0x35, 0x60, 0x1F, 0x1A, 0x00]),
+                   inputs={"cd0": (0, 255)})
+    assert any("0x1a" in item for item in byte.unsupported)
+    assert byte.paths and byte.paths[0].halt.startswith("unsupported")
+    # SIGNEXTEND with a symbolic value is the same: unsupported, not a constant.
+    sx = explore(bytes([0x60, 0x00, 0x35, 0x60, 0x00, 0x0B, 0x00]),
+                 inputs={"cd0": (0, 255)})
+    assert any("0x0b" in item for item in sx.unsupported)
+    assert sx.paths and sx.paths[0].halt.startswith("unsupported")
+
+
+def test_a_call_is_a_symbolic_success_with_both_branches_reachable():
+    # CALL with a concrete return window: the success is a fresh symbolic 0/1,
+    # so a JUMPI on it forks and both the success and failure branches are
+    # reachable (a bounded over-approximation, recorded in ``notes``).
+    code = bytes([0x60, 0x00] * 7 + [0xF1, 0x60, 0x13, 0x57, 0x00, 0x5B, 0x00])
+    result = explore(code)
+    assert not result.unsupported
+    assert any("external-call:call" in n for n in result.notes)
+    assert len(result.paths) == 2
+    assert all(p.halt == "stop" for p in result.paths)
+
+
+def test_a_call_with_a_symbolic_return_window_is_unsupported():
+    # A symbolic retLength cannot be modelled soundly -> unsupported, never a
+    # guessed return value.
+    code = bytes([0x60, 0x00, 0x35] + [0x60, 0x00] * 6 + [0xF1, 0x00])
+    result = explore(code, inputs={"cd0": (0, 1000)})
+    assert "call(symbolic return window)" in result.unsupported
+
+
+def test_delegatecall_is_unsupported():
+    # DELEGATECALL runs in the caller's storage and can rewrite it arbitrarily;
+    # it is reported unsupported, never treated as clean.
+    result = explore(bytes([0x60, 0x00] * 6 + [0xF4, 0x00]))
+    assert "delegatecall(external)" in result.unsupported
+
+
+def test_create_returns_a_symbolic_address():
+    # CREATE returns a fresh symbolic address (0/1); the path continues.
+    code = bytes([0x60, 0x00, 0x60, 0x00, 0x60, 0x00, 0xF0, 0x00])
+    result = explore(code)
+    assert not result.unsupported
+    assert any("external-call:create" in n for n in result.notes)
+
+
 def test_sha3_of_concrete_memory_matches_keccak():
     empty = _final(bytes([0x60, 0x00, 0x60, 0x00, 0x20, 0x00]))
     assert empty == Const(int.from_bytes(keccak256(b""), "big"))
@@ -114,11 +163,15 @@ def test_sha3_of_concrete_memory_matches_keccak():
     assert _final(code) == Const(expected)
 
 
-def test_sha3_with_symbolic_memory_is_reported_not_guessed():
-    # MSTORE calldata word, then SHA3(0, 32)
+def test_sha3_with_bounded_symbolic_memory_is_enumerated_not_guessed():
+    # MSTORE calldata word, then SHA3(0, 32): a bounded domain is enumerated to
+    # concrete keys (the mapping-key fix); an unbounded one is still reported.
     code = bytes([0x60, 0x00, 0x35, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0x20, 0x00])
-    result = explore(code, inputs={"cd0": (0, 10)})
-    assert "sha3(symbolic memory)" in result.unsupported
+    bounded = explore(code, inputs={"cd0": (0, 10)})
+    assert "sha3(symbolic memory)" not in bounded.unsupported
+    assert any(p.halt == "stop" for p in bounded.paths)
+    wide = explore(code, inputs={"cd0": (0, 2**200)})
+    assert "sha3(symbolic memory)" in wide.unsupported
 
 
 def test_constant_bitwise_folds_and_symbolic_masks_are_carried():
@@ -249,3 +302,32 @@ def test_wrap_symbolic_reaches_the_multiplication_overflow_path():
 def test_default_arithmetic_has_no_multiplication_overflow_witness():
     result = explore(_overflow_mul_code(), inputs={"cd0": (0, 10)})
     assert find_witness(result, reverted=True) == []
+
+
+def _dispatcher_code() -> bytes:
+    """STOP iff selector == 0xaabbccdd, else REVERT."""
+    return bytes([
+        0x60, 0x00,                    # PUSH1 0
+        0x35,                          # CALLDATALOAD
+        0x60, 0xE0,                    # PUSH1 224
+        0x1C,                          # SHR
+        0x63, 0xAA, 0xBB, 0xCC, 0xDD,  # PUSH4 0xaabbccdd
+        0x14,                          # EQ
+        0x60, 0x14,                    # PUSH1 20 (JUMPDEST)
+        0x57,                          # JUMPI
+        0x60, 0x00, 0x60, 0x00, 0xFD,  # REVERT
+        0x5B,                          # JUMPDEST (20)
+        0x00,                          # STOP
+    ])
+
+
+def test_a_fixed_selector_reaches_the_function_and_prunes_the_revert():
+    code = _dispatcher_code()
+    top = 0xAABBCCDD << 224
+    fixed = explore(code, inputs={"cd0": (top, top)})
+    assert find_witness(fixed, reverted=False)      # the function is reachable
+    assert find_witness(fixed, reverted=True) == []  # the wrong-selector revert is infeasible
+
+    loose = explore(code, inputs={"cd0": (0, 1_000)})
+    assert find_witness(loose, reverted=True)        # selector 0 reverts
+    assert find_witness(loose, reverted=False) == []

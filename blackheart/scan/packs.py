@@ -25,6 +25,7 @@ def _r(
     pattern: str,
     guard: str = "",
     guard_lines: int = 0,
+    body_requires: str = "",
     rationale: str = "",
     question: str = "",
 ) -> ScanRule:
@@ -36,6 +37,7 @@ def _r(
         pattern=pattern,
         guard=guard,
         guard_lines=guard_lines,
+        body_requires=body_requires,
         rationale=rationale,
         question=question,
     )
@@ -47,6 +49,24 @@ def _r(
 # ---------------------------------------------------------------------------
 
 _SOLIDITY: tuple[ScanRule, ...] = (
+    _r("sol-fabricated-collateral", "unbacked-debt", "high", ("Solidity",),
+       r"collateral\s*\[[^\]]*\]\s*\+=",
+       guard=r"transferFrom|safeTransferFrom|\.transfer\s*\(|balanceOf",
+       guard_lines=3,
+       rationale="A collateral credit that does not move the asset in lets an account "
+                 "borrow against collateral the market never received (a phantom / "
+                 "attested / IOU deposit); the debt is real and the backing is not.",
+       question="Does this collateral write require the asset to actually arrive, or "
+                "can I credit collateral from nothing and borrow against it?"),
+    _r("sol-wash-trade-reward", "reward-manipulation", "medium", ("Solidity",),
+       r"\bvolume\s*\[[^\]]*\]\s*\+=",
+       guard=r"fee|feeRate|fee_rate|feeBps|fee_bps|\.fee\b",
+       guard_lines=3,
+       rationale="A reward accrued on gross volume with no cost lets a wash trade "
+                 "(net-zero exposure) farm a reward that no real activity backs; the "
+                 "reward exceeds the fees paid.",
+       question="Is the reward based on volume a round trip can inflate for free, or "
+                "on cost/exposure I actually bear?"),
     _r("sol-tx-origin", "auth-bypass", "medium", ("Solidity",),
        r"\btx\.origin\b",
        rationale="tx.origin authorizes the transaction's origin, not the caller; a phishing contract can relay the call.",
@@ -60,7 +80,8 @@ _SOLIDITY: tuple[ScanRule, ...] = (
        rationale="selfdestruct can permanently disable a contract and change its balance semantics.",
        question="Can an unprivileged caller reach selfdestruct, directly or through an upgrade?"),
     _r("sol-low-level-call", "state-inconsistency", "low", ("Solidity",),
-       r"\.call\s*(?:\{[^}]*\})?\s*\(",
+       r"\.(?:call|callcode)\s*(?:\.\s*(?:gas|value)\s*\([^)]*\)\s*)*"
+       r"(?:\{[^}]*\}\s*)?\(",
        rationale="A low-level call returns a bool that is easy to ignore; a failed call then looks like success.",
        question="Is the return value checked, and can the callee reenter or fail silently?"),
     _r("sol-unlimited-approval", "asset-theft", "medium", ("Solidity",),
@@ -79,6 +100,176 @@ _SOLIDITY: tuple[ScanRule, ...] = (
        r"\bblock\.(?:difficulty|prevrandao|blockhash)\b",
        rationale="Block fields are public and miner-influenced; a value derived from them is predictable.",
        question="Can an attacker predict or bias the derived value before acting?"),
+    _r("sol-unguarded-mint", "access-control", "high", ("Solidity",),
+       r"function\s+mint\s*\(",
+       guard=r"onlyOwner|onlyMinter|onlyRole|hasRole|_checkRole|_checkOwner|require\s*\(\s*msg\.sender",
+       guard_lines=2,
+       rationale="A mint reachable by any caller inflates supply at will, a direct loss to holders.",
+       question="Can I call mint directly and create tokens for myself?"),
+    _r("sol-unguarded-owner-setter", "access-control", "high", ("Solidity",),
+       r"function\s+(?:setOwner|transferOwnership|setAdmin|changeOwner|updateOwner|setOperator)\s*\(",
+       guard=r"onlyOwner|onlyAdmin|onlyRole|hasRole|_checkOwner|require\s*\(\s*msg\.sender",
+       guard_lines=2,
+       rationale="An ownership transfer reachable by any caller is a takeover of every privileged path.",
+       question="Can I call this setter directly and become the owner?"),
+    _r("sol-stored-rate-settlement", "oracle-manipulation", "high", ("Solidity",),
+       r"(?<!\bpublic )\b(?:stored|last|cached|saved)[A-Za-z]*(?:Price|Rate|price|rate)\b",
+       guard=r"deviation|maxDeviation|twap|chainlink|latestRoundData|heartbeat"
+             r"|=\s*[A-Za-z_]*[Ll]ive[A-Za-z_]*\s*\(",
+       guard_lines=1,
+       rationale="A rate cached earlier and read at settlement can be stale while a "
+                 "flash loan moves the live rate; the depositor buys the claim at the "
+                 "old price and the existing holders absorb the difference.",
+       question="Can I move the live rate and settle at this stored one before it is "
+                "refreshed, and is there a deviation bound?"),
+    _r("sol-silent-aggregate-update", "accounting-manipulation", "high", ("Solidity",),
+       r"\b(?:total|pool|aggregate|global)[A-Za-z]*(?:Debt|Deposits?|Supply|Borrows?|Balance)"
+       r"\b[^;\n]*=[^;\n]*\?[^;\n]*-[^;\n]*:\s*0",
+       guard=r"revert|require\s*\(|throw",
+       guard_lines=1,
+       rationale="An aggregate that would go negative is clamped to zero instead of "
+                 "reverting, so the per-account ledger and the pool's total diverge; "
+                 "a rate that divides by the aggregate then explodes and the inflated "
+                 "claim is accepted as collateral (the EVAA Main Pool, December 2026).",
+       question="When this aggregate update cannot be applied, does the whole "
+                "operation revert, or does the caller keep its own write?"),
+    _r("sol-uncapped-utilisation-rate", "accounting-manipulation", "high", ("Solidity",),
+       r"\b(?:interestRate|borrowRate|rate|apr|apy)[A-Za-z]*\s*=\s*[^;\n]*"
+       r"(?:totalBorrows|totalDebt|borrowed|utilization|utilisation|debt)[^;\n]*"
+       r"/[^;\n]*(?:totalDeposits|deposits|totalSupply|cash|liquidity)",
+       guard=r"Math\.min|\bmin\s*\(|MAX_RATE|maxRate|RATE_CAP|\bcap\b",
+       guard_lines=1,
+       rationale="A rate derived from utilisation with no ceiling returns an unbounded "
+                 "value when the deposit total is driven near zero, so a small claim is "
+                 "valued as enormous collateral.",
+       question="Is this rate bounded above, and is the denominator bounded below?"),
+    _r("sol-paymaster-nonce", "replay-forgery", "high", ("Solidity",),
+       r"function\s+validatePaymasterUserOp\s*\(",
+       guard=r"usedNonce|consumed|usedOp|opHash\s*\]|_validateAndUpdateNonce"
+             r"|nonces\s*\[|validUntil",
+       guard_lines=25,
+       rationale="A paymaster that validates a user operation without consuming its "
+                 "nonce pays for the same operation every time a bundler includes it.",
+       question="Does this paymaster consume the operation nonce, and is the "
+                "operation hash bound to one settlement?"),
+    _r("sol-7702-delegate-execute", "auth-bypass", "high", ("Solidity",),
+       r"function\s+execute\s*\(\s*address\s+\w+\s*,\s*uint256\s+\w+\s*,"
+       r"\s*bytes\s+(?:calldata|memory)\s+\w+",
+       guard=r"msg\.sender\s*==\s*address\s*\(\s*this\s*\)|onlyOwner|onlyAdmin"
+             r"|_checkOwner|isValidSignature|_isAuthorized",
+       guard_lines=8,
+       rationale="Under EIP-7702 this code runs in an EOA's context, so an execute() "
+                 "with no caller binding lets any delegate spend the account's balance.",
+       question="Can a delegate reach this execute() without the account owner's "
+                "per-transaction consent?"),
+    _r("sol-transient-guard", "callback-reentrancy", "high", ("Solidity",),
+       r"\btstore\s*\(",
+       guard=r"nonReentrant|_nonReentrantBefore|ReentrancyGuard",
+       guard_lines=12,
+       rationale="A reentrancy guard written with tstore is cleared at the end of the "
+                 "transaction, so releasing it before the external call returns re-opens "
+                 "the function to a callback.",
+       question="Is the transient guard held for the whole call, or released before the "
+                "external call returns?"),
+    _r("sol-sequencer-uptime", "oracle-manipulation", "high", ("Solidity",),
+       r"latestRoundData\s*\(",
+       guard=r"sequencerUptime|uptimeFeed|sequencerUp|gracePeriod",
+       guard_lines=12,
+       rationale="On an L2 the oracle's answer can be stale because the sequencer was "
+                 "down; a read with no uptime feed liquidates on a value from before "
+                 "the outage.",
+       question="Does this read check the sequencer uptime feed and the grace period "
+                "after it comes back?"),
+    _r("sol-tick-oracle", "oracle-manipulation", "high", ("Solidity",),
+       r"\bslot0\s*\(|\btickBitmap\b",
+       guard=r"twap|observe\s*\(|secondsAgo|consult\s*\(",
+       guard_lines=6,
+       rationale="A concentrated-liquidity spot price is moved cheaply by a swap "
+                 "across tick ranges, so a consumer that reads it values collateral at "
+                 "a price the attacker set.",
+       question="Is the price a lagging average, or the spot a single swap can move?"),
+    _r("sol-bridge-proof", "cross-chain-replay", "high", ("Solidity",),
+       r"function\s+(?:claim|process|execute|receive)[A-Za-z0-9_]*\s*\([^)]*"
+       r"bytes32\s+\w*[Rr]oot",
+       guard=r"sourceChain|chainId\s*==|root\s*!=\s*0|verify|isValidProof"
+             r"|_verifyMessage",
+       guard_lines=10,
+       rationale="A destination that credits a message without binding it to a source "
+                 "chain, a non-zero root and the payload hash pays for messages that "
+                 "were never proved (the Nomad shape).",
+       question="Is the credited message bound to a real source-chain event, or can any "
+                "caller submit an arbitrary proof?"),
+    _r("sol-native-yield-mint", "unbacked-debt", "high", ("Solidity",),
+       r"function\s+(?:accrue|harvest|mintYield|claimYield|distributeYield|accrueYield)"
+       r"[A-Za-z0-9_]*\s*\(",
+       guard=r"(?:require|assert|if)\s*\([^;]{0,120}(?:backing|reserve|surplus|collateral)",
+       guard_lines=10,
+       rationale="A native-yield module that raises supply without checking a realised "
+                 "reserve surplus creates tokens no asset backs; if the bridge credits "
+                 "them they leave the chain.",
+       question="Does this mint require backing, and does the bridge burn or lock the "
+                "supply before crediting the destination?"),
+    _r("sol-unchecked-send", "silent-transfer-failure", "medium", ("Solidity",),
+       r"\.send\s*\(",
+       guard=r"(?:require\s*\(\s*[^;]*\.send|if\s*\(\s*!\s*[^;]*\.send|=\s*[^;]*\.send)",
+       guard_lines=2,
+       rationale="send returns a bool; ignoring it makes a failed transfer look like success.",
+       question="Is the send's return value checked, and can the recipient force it to fail?"),
+    _r("sol-proxy-init", "privilege-escalation", "high", ("Solidity",),
+       r"function\s+(?:initialize|init)\s*\(",
+       guard=r"initializer|reinitializer|onlyOwner|onlyAdmin|_disableInitializers|require\s*\(\s*msg\.sender",
+       guard_lines=2,
+       rationale="A public initializer with no initializer guard can be front-run to take the proxy.",
+       question="Can I initialize this contract first and become its admin?"),
+    _r("sol-oracle-staleness", "oracle-manipulation", "medium", ("Solidity",),
+       r"latestRoundData\s*\(",
+       guard=r"updatedAt|answeredInRound|heartbeat|staleness|maxDelay|maxAge",
+       guard_lines=2,
+       rationale="A price read with no freshness check accepts a stale or incomplete round.",
+       question="Can I act while the feed is stale or the round is incomplete?"),
+    _r("sol-flashloan-callback", "cross-contract", "high", ("Solidity",),
+       r"function\s+(?:executeOperation|onFlashLoan|uniswapV2Call|uniswapV3FlashCallback|receiveFlashLoan|flashLoanCallback)\s*\(",
+       guard=r"msg\.sender\s*==|onlyLender|onlyPool|require\s*\(\s*msg\.sender",
+       guard_lines=3,
+       rationale="A flash-loan callback with no caller check lets anyone invoke the lender's logic directly.",
+       question="Can I call this callback directly, without taking a loan?"),
+    _r("sol-call-out-no-guard", "callback-reentrancy", "medium", ("Solidity",),
+       r"\b(?:external|public)\b(?=[^;\n]*$)",
+       # A reentrancy guard, a read-only function, or an access modifier: a
+       # function only an owner/role/bridge can call is not reachable by the
+       # unprivileged attacker this rule asks about. The trade-off is named in
+       # docs/SCAN.md: a modifier named ``only*`` that gates a *state condition*
+       # (``onlyWhenPaused``) is a declared false negative.
+       guard=(r"nonReentrant|ReentrancyGuard|_status\b|_entered\b|_locked\b|mutex"
+              r"|\bview\b|\bpure\b|\bonly[A-Z]\w*|\binitializer\b|\breinitializer\b"),
+       guard_lines=2,
+       # The header says nothing about whether the function hands control to a
+       # callee *and then* keeps writing, which is the shape a re-entrant callee
+       # exploits. The body must call out and a write must follow the call --
+       # checks-effects-interactions is the safe pattern and is not a lead.
+       body_requires=(
+           r"(?:\.\s*(?:call|delegatecall|staticcall|send|transfer|transferFrom)\s*[\{(]"
+           r"|\b(?!(?:abi|msg|block|tx|type|super|address|payable|"
+           r"string|bytes|uint\d*|int\d*|bool)\b\.)"
+           r"[A-Za-z_]\w*\.[A-Za-z_]\w*\s*\()"
+           r"[\s\S]*?"
+           r"(?:[;{}\s](?:self\.)?[A-Za-z_]\w*(?:\s*\[[^\]]*\])?\s*"
+           r"(?:\+|-|\*|/|\||&|<<|>>)?=(?!=)"
+           r"|(?:\+\+|--)\s*(?:self\.)?[A-Za-z_]\w*"
+           r"|\b(?:self\.)?[A-Za-z_]\w*(?:\s*\[[^\]]*\])?\s*(?:\+\+|--)"
+           r"|\bdelete\s+"
+           r"|\.(?:push|pop)\s*\("
+           r"|\b_?(?:mint|burn|set|update|write|store|credit|debit|transferOwnership)"
+           r"[A-Za-z_]*\s*\()"
+       ),
+       rationale="An external function that calls out and keeps writing state without a reentrancy guard can be re-entered between the call and the write.",
+       question="Can the callee re-enter this function and observe or corrupt the state it has not finished writing?"),
+    _r("sol-call-value-no-guard", "callback-reentrancy", "high", ("Solidity",),
+       r"\.call\s*\{\s*value\s*:",
+       guard=r"nonReentrant|ReentrancyGuard",
+       guard_lines=4,
+       rationale="A value-carrying low-level call hands control to the recipient before state settles.",
+       question="Can the recipient re-enter before this call's state changes are written?"),
 )
 
 # ---------------------------------------------------------------------------
@@ -88,9 +279,17 @@ _SOLIDITY: tuple[ScanRule, ...] = (
 _VYPER: tuple[ScanRule, ...] = (
     _r("vy-missing-nonreentrant", "callback-reentrancy", "medium", ("Vyper",),
        r"^\s*@external\b",
-       guard=r"@nonreentrant",
+       # A view cannot be re-entered into a state change, and a guarded function
+       # already says so.
+       guard=r"@nonreentrant|@view|@pure",
        guard_lines=3,
-       rationale="An external function without @nonreentrant can be re-entered before state settles.",
+       # Only a function that hands control to something it does not own can be
+       # re-entered; an interface stub or a pure setter cannot. Without this the
+       # rule fired on every ``@external`` (842 leads on crvUSD, 270 of them in
+       # ``interfaces/``).
+       body_requires=(r"raw_call\s*\(|\bsend\s*\(|\bextcall\b|\bstaticcall\b"
+                      r"|(?<![\w.])(?!self\.)[A-Za-z_]\w*\.[A-Za-z_]\w*\s*\("),
+       rationale="An external function that calls out without @nonreentrant can be re-entered before state settles.",
        question="Can the callee re-enter this external function and observe stale state?"),
     _r("vy-raw-call", "cross-contract", "medium", ("Vyper",),
        r"\braw_call\s*\(",
@@ -938,9 +1137,74 @@ _GENERIC: tuple[ScanRule, ...] = (
 )
 
 
+# ---------------------------------------------------------------------------
+# Shell / SQL / Protobuf: a tree's deployment scripts, database queries and
+# message schemas, opened by the same scan (and the same static triage) as its
+# code, so the languages a deployment actually runs are read, not skipped.
+# ---------------------------------------------------------------------------
+
+_SHELL: tuple[ScanRule, ...] = (
+    _r("sh-curl-pipe-shell", "privilege-escalation", "high", ("Shell",),
+       r"(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|da|z)?sh\b",
+       rationale="Piping a downloaded script into a shell runs whatever the "
+                 "server sends today, with no review between fetch and execute.",
+       question="Can the fetched content change after it was reviewed?"),
+    _r("sh-eval", "privilege-escalation", "medium", ("Shell",),
+       r"(?<![\w.])eval\s+[\"$`]",
+       rationale="eval of a value from input or the environment executes "
+                 "attacker-controlled code in the caller's context.",
+       question="Is the eval argument ever influenced by an untrusted source?"),
+    _r("sh-chmod-world", "privilege-escalation", "medium", ("Shell",),
+       r"\bchmod\s+(?:-\w+\s+)*0?777\b",
+       rationale="A world-writable file lets any local user replace its "
+                 "contents and run code as the service that executes it.",
+       question="Could a less-privileged local user rewrite this path?"),
+    _r("sh-hardcoded-secret", "info-disclosure", "medium", ("Shell",),
+       r"(?i)\b(?:api[_-]?key|password|passwd|secret|token)\s*=\s*[\"'][^\"'$]{6,}[\"']",
+       rationale="A literal credential in a script is committed and leaks "
+                 "wherever the script is copied or logged.",
+       question="Is this a live credential (rotate it) or a placeholder?"),
+)
+
+_SQL: tuple[ScanRule, ...] = (
+    _r("sql-grant-all", "privilege-escalation", "high", ("SQL",),
+       r"(?i)\bGRANT\s+ALL\b[^;]*\bTO\b",
+       rationale="GRANT ALL hands a role every privilege on every object, far "
+                 "beyond the least privilege the role needs.",
+       question="Does this role need every privilege on every object?"),
+    _r("sql-drop", "denial-of-service", "medium", ("SQL",),
+       r"(?i)\bDROP\s+(?:TABLE|DATABASE|SCHEMA)\b",
+       rationale="A DROP in a migration or script destroys data with no undo "
+                 "if it runs against the wrong database.",
+       question="Is this DROP guarded by a backup or an existence check?"),
+    _r("sql-unbounded-write", "state-inconsistency", "medium", ("SQL",),
+       r"(?i)\b(?:UPDATE|DELETE)\s+(?:FROM\s+)?\w+[^;]*;",
+       guard=r"(?i)\bWHERE\b|\bLIMIT\b",
+       rationale="An UPDATE/DELETE with no WHERE rewrites or erases every row "
+                 "in the table; the guard suppresses the intended full-table write.",
+       question="Is the missing WHERE a deliberate full-table write?"),
+)
+
+_PROTOBUF: tuple[ScanRule, ...] = (
+    _r("proto-float-amount", "rounding-precision", "medium", ("Protobuf",),
+       r"(?m)^\s*(?:float|double)\s+\w+\s*=\s*\d+\s*;",
+       guard=r"(?i)(lat|lon|latitude|longitude|ratio|weight|score|percent|rate)",
+       rationale="A float/double cannot represent money or balances exactly; a "
+                 "wire amount must be an integer minor unit.",
+       question="Does this field carry a quantity that must be exact?"),
+    _r("proto-any-field", "state-inconsistency", "low", ("Protobuf",),
+       r"\bgoogle\.protobuf\.Any\b",
+       rationale="An Any field is an untyped payload: the consumer cannot tell "
+                 "which message it holds without an explicit allow-list.",
+       question="Is the Any type restricted to a known set before it is acted on?"),
+)
+
 #: The rule packs by canonical language name. ``Generic`` runs on every file.
 RULES: dict[str, tuple[ScanRule, ...]] = {
     "Solidity": _SOLIDITY,
+    "Shell": _SHELL,
+    "SQL": _SQL,
+    "Protobuf": _PROTOBUF,
     "Vyper": _VYPER,
     "Move": _MOVE,
     "Cairo": _CAIRO,
@@ -967,9 +1231,44 @@ RULES: dict[str, tuple[ScanRule, ...]] = {
 }
 
 #: Languages with an in-engine rule pack (the Generic pack is not a language).
+#: The infrastructure packs share this registry, this taxonomy and this triage:
+#: a tree's deployment surface is opened by the same scan that opens its code.
+from .infra import INFRA_RULES  # noqa: E402  (import after ScanRule is defined)
+
+RULES.update(INFRA_RULES)
+
+# Web-application packs are *appended* to the existing language packs (never
+# replacing them), so a web tree is opened for the XSS / XXE / CRLF / CORS /
+# JWT / prototype-pollution classes a web bounty pays for, on top of the
+# per-language shapes already present.
+from .web_packs import WEB_RULES  # noqa: E402  (import after ScanRule is defined)
+
+for _web_lang, _web_rules in WEB_RULES.items():
+    RULES[_web_lang] = RULES.get(_web_lang, ()) + _web_rules
+
+# The wider web-application classes (injection, deserialisation, SSRF, the
+# template engines) are appended the same way, so a web tree is opened for the
+# bugs a web program pays for and never for one the packs do not name.
+from .web_app_packs import EXTRA_WEB_RULES  # noqa: E402
+
+for _web_lang, _web_rules in EXTRA_WEB_RULES.items():
+    RULES[_web_lang] = RULES.get(_web_lang, ()) + _web_rules
+
+from .defi_packs import SOLIDITY_RULES  # noqa: E402
+
+RULES["Solidity"] = RULES.get("Solidity", ()) + SOLIDITY_RULES
+
+#: The languages with a pack come from the one registry
+#: (:mod:`blackheart.languages`), which also states each language's tier; the
+#: registry is validated *against these keys* right here, so a pack without a
+#: registry entry (or an entry without a pack) cannot be imported at all.
 SUPPORTED_LANGUAGES: tuple[str, ...] = tuple(
     sorted(name for name in RULES if name != GENERIC)
 )
+
+from ..languages import validate as _validate_languages  # noqa: E402
+
+_validate_languages(packs=SUPPORTED_LANGUAGES)
 
 
 def rules_for(language: str) -> tuple[ScanRule, ...]:

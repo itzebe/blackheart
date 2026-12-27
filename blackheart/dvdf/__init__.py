@@ -26,11 +26,23 @@ DEFAULT_HARNESS = Path(__file__).resolve().parents[2] / "harnesses" / "dvdf"
 
 
 def forge_env() -> dict:
-    """The environment a forge invocation needs, with the standard install on PATH."""
+    """The environment a forge invocation needs, with the toolchain on PATH.
+
+    The directories come from :func:`toolchain_bin_dirs`, the same list the engine
+    resolver searches. Hardcoding ``~/.foundry/bin`` alone missed
+    ``~/.blackheart/bin``, where ``blackheart engines bootstrap`` installs forge
+    and solc -- so a forge subprocess started from here could not find its own
+    compiler, and a caller's ``shutil.which("forge", path=forge_env()["PATH"])``
+    reported "forge not available" on a host where it was installed.
+    """
+    from ..engines.solidity.base import toolchain_bin_dirs
+
     env = dict(os.environ)
-    foundry = str(Path.home() / ".foundry" / "bin")
-    if foundry not in env.get("PATH", ""):
-        env["PATH"] = env.get("PATH", "") + os.pathsep + foundry
+    path = env.get("PATH", "")
+    for directory in toolchain_bin_dirs():
+        if directory and directory not in path.split(os.pathsep):
+            path = path + os.pathsep + directory if path else directory
+    env["PATH"] = path
     return env
 
 
@@ -119,11 +131,16 @@ class DVDFHarness:
         forge = self.forge_bin
         if not forge:
             from ..engines.solidity.base import resolve_tool
+            from ..toolchain.ensure import ensure_tool
+
             found = resolve_tool("forge")
+            if found is None and ensure_tool("forge")["present"]:
+                found = resolve_tool("forge")
             forge = found.binary if found is not None else ""
         if not forge:
             raise FileNotFoundError(
-                "forge not found; run ./install.sh (or add ~/.foundry/bin to PATH)"
+                "forge could not be installed; run `blackheart engines bootstrap` "
+                "and read the reason it reports"
             )
         cmd = [forge, *args]
         proc = subprocess.run(

@@ -37,7 +37,6 @@ invariants, and the snapshot to read. A concrete case is *data*, not code.
 from __future__ import annotations
 
 import json
-import shutil
 import socket
 import subprocess
 import time
@@ -172,16 +171,18 @@ class EthRpc:
 
 
 def _foundry_bin(name: str) -> Optional[str]:
-    """Locate a foundry binary on PATH, or in the standard install location.
+    """Locate a foundry binary through the engine resolver, not by guessing.
 
-    The sandbox installs foundry at ``~/.foundry/bin`` which is not always on the
-    non-interactive PATH; fall back to it so the adapter works without a shell.
+    ``blackheart engines bootstrap`` installs Foundry into ``~/.blackheart/bin``,
+    and a non-interactive PATH does not have it. A ``which``-plus-one-hardcoded-
+    directory lookup reported "anvil not found on PATH" on a host where the
+    repository had just installed it, and every external-target test then skipped
+    as if the toolchain were absent.
     """
-    found = shutil.which(name)
-    if found:
-        return found
-    candidate = Path.home() / ".foundry" / "bin" / name
-    return str(candidate) if candidate.exists() else None
+    from ...engines.solidity.base import resolve_tool
+
+    found = resolve_tool(name)
+    return found.binary if found is not None else None
 
 
 def _free_port() -> int:

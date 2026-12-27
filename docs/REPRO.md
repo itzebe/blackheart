@@ -143,9 +143,14 @@ contract, or an actor with no rendered address is refused, never guessed.
 `spec_from_certificate(certificate, surface, steps, ...)` also derives the
 **assertion** from the certificate's invariant id: `conservation:<mapping>-<total>`
 becomes `mapping(attacker) + mapping(victim) != total`, `solvency:<asset>-<liability>`
-becomes `asset() < liability()`, and `bounded:<field>-<bound>` becomes
-`field() > bound`. An `authorization:<field>` invariant needs the pre-attack
-owner, which the id does not carry, so it is refused rather than guessed.
+becomes `asset() < liability()`, `ether:solvency:<mapping>` becomes
+`address(target).balance < mapping(attacker) + mapping(victim)` (with a callback
+harness when the witness re-enters), `bounded:<field>-<bound>` becomes
+`field() > bound`, and `round-trip:share-issuance` becomes "the supply grew by
+fewer shares than the witness has positive-amount deposits" -- the equivalent of
+"a deposit that issued 0 shares", which a test can only observe at its two ends.
+An `authorization:<field>` invariant needs the pre-attack owner, which the id does
+not carry, so it is refused rather than guessed.
 
 ## External specs
 

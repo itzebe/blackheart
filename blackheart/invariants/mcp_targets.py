@@ -204,3 +204,238 @@ class GuardedAudienceVerifier(AudienceConfusedVerifier):
 
     def _token_valid(self, audience: str, tenant: str) -> bool:
         return audience == self.RESOURCE_AUDIENCE and tenant in self.reset().entitled
+
+
+# --------------------------------------------------------------------------- #
+# 3. Consent bypass -- an authorization code exchanged by the wrong client
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class ConsentState:
+    #: code -> the client, redirect and subject the user consented to.
+    codes: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: client -> the subject whose token was issued.
+    tokens: dict[str, str] = field(default_factory=dict)
+    #: A token reached a client/redirect the user did not consent to.
+    consent_bypass: bool = False
+
+
+class ConsentBypass(PureState, Target):
+    """An authorization server that does not bind a code to its client/redirect.
+
+    The victim consented to the legitimate client. The code was delivered to an
+    attacker-controlled redirect (an open redirect, or a leaked code), and the
+    token endpoint accepts it from a different client. The guarded twin binds the
+    exchange to ``(client, redirect)`` and refuses it.
+    """
+
+    name = "mcp-consent"
+    ACTORS = ["attacker", "victim"]
+    CLIENTS = ["legit-client", "attacker-client"]
+    REDIRECTS = ["https://legit.example/cb", "https://evil.example/cb"]
+    ALLOWED = {"legit-client": {"https://legit.example/cb"}}
+
+    def reset(self) -> ConsentState:
+        return ConsentState(codes={
+            "c0": {"client": "legit-client",
+                   "redirect": "https://evil.example/cb",
+                   "subject": "victim"},
+        })
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("exchange", ["attacker"],
+                   {"code": ["c0"], "client": self.CLIENTS}, weight=6,
+                   description="exchange an authorization code for a token"),
+        ]
+
+    # -- the single control the guarded twin restores -- #
+    def _exchange_allowed(self, code: dict[str, str], client: str) -> bool:
+        """Vulnerable: the code is not bound to the client or the redirect."""
+        return True
+
+    def step(self, st: ConsentState, op_name: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op_name != "exchange":
+            return
+        code = st.codes.get(str(params["code"]))
+        if code is None:
+            return
+        client = str(params["client"])
+        if not self._exchange_allowed(code, client):
+            return
+        st.tokens[client] = code["subject"]
+        if (client != code["client"]
+                or code["redirect"] not in self.ALLOWED.get(code["client"], set())):
+            st.consent_bypass = True
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [
+            InvariantSpec(
+                "no-token-to-unconsented-client",
+                "a token is only issued to the client and redirect the user consented to",
+                lambda st: not st.consent_bypass,
+                severity_if_broken="critical",
+            ),
+        ]
+
+    def snapshot(self, st: ConsentState) -> dict[str, Any]:
+        return {"tokens": dict(st.tokens), "consent_bypass": st.consent_bypass}
+
+
+class GuardedConsentBypass(ConsentBypass):
+    """The binding restored: the code only works for its own client and redirect."""
+
+    name = "mcp-consent-guarded"
+
+    def _exchange_allowed(self, code: dict[str, str], client: str) -> bool:
+        return (client == code["client"]
+                and code["redirect"] in self.ALLOWED.get(code["client"], set()))
+
+
+# --------------------------------------------------------------------------- #
+# 4. Cross-tenant disclosure -- the requested tenant is trusted over the token
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class TenantState:
+    #: Tenants the caller's token is actually entitled to.
+    entitled: set[str] = field(default_factory=lambda: {"site-a"})
+    #: Tenants whose data was returned.
+    disclosed: set[str] = field(default_factory=set)
+
+
+class TenantDisclosure(PureState, Target):
+    """A tool that trusts a ``tenant`` parameter instead of the token's claim.
+
+    A token minted for site-a is presented with ``requested_tenant=site-b``; the
+    vulnerable tool returns site-b data because it reads the parameter. The
+    guarded twin returns only the token's tenant and refuses a mismatch.
+    """
+
+    name = "mcp-tenant"
+    ACTORS = ["attacker"]
+    TENANTS = ["site-a", "site-b"]
+
+    def reset(self) -> TenantState:
+        return TenantState()
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("call_tool", ["attacker"],
+                   {"token_tenant": self.TENANTS, "requested_tenant": self.TENANTS},
+                   weight=6, description="call a tenant-scoped tool with a bearer token"),
+        ]
+
+    # -- the single control the guarded twin restores -- #
+    def _tenant_allowed(self, token_tenant: str, requested_tenant: str) -> bool:
+        """Vulnerable: the requested tenant is trusted; the token claim is ignored."""
+        return True
+
+    def step(self, st: TenantState, op_name: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op_name != "call_tool":
+            return
+        token_tenant = str(params["token_tenant"])
+        requested = str(params["requested_tenant"])
+        if not self._tenant_allowed(token_tenant, requested):
+            return
+        st.disclosed.add(requested)
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [
+            InvariantSpec(
+                "no-cross-tenant-disclosure",
+                "no caller receives data from a tenant they hold no grant for",
+                lambda st: not (st.disclosed - st.entitled),
+                severity_if_broken="critical",
+            ),
+        ]
+
+    def snapshot(self, st: TenantState) -> dict[str, Any]:
+        return {"disclosed": sorted(st.disclosed)}
+
+
+class GuardedTenantDisclosure(TenantDisclosure):
+    """The token claim is authoritative, and it must match the request."""
+
+    name = "mcp-tenant-guarded"
+
+    def _tenant_allowed(self, token_tenant: str, requested_tenant: str) -> bool:
+        return (token_tenant in self.reset().entitled
+                and requested_tenant == token_tenant)
+
+
+# --------------------------------------------------------------------------- #
+# 5. Scope overreach -- the OAuth scope is honoured, the source permission is not
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class ScopeState:
+    #: OAuth scopes the caller's token carries.
+    granted: set[str] = field(default_factory=lambda: {"read:jira-work"})
+    #: Projects the source-of-truth permission allows.
+    permitted_projects: set[str] = field(default_factory=lambda: {"A"})
+    #: Projects the tool actually read.
+    accessed: set[str] = field(default_factory=set)
+
+
+class ScopeOverreach(PureState, Target):
+    """A tool that treats an OAuth scope as the whole authorization decision.
+
+    The caller holds ``read:jira-work`` and can read project A. The vulnerable
+    tool lets the scope read project B, where the source-of-truth permission
+    denies the user. The guarded twin re-checks the source permission.
+    """
+
+    name = "mcp-scope"
+    ACTORS = ["attacker"]
+    SCOPES = ["read:jira-work", "write:jira-work"]
+    PROJECTS = ["A", "B"]
+
+    def reset(self) -> ScopeState:
+        return ScopeState()
+
+    def ops(self) -> list[OpSpec]:
+        return [
+            OpSpec("call_tool", ["attacker"],
+                   {"scope": self.SCOPES, "project": self.PROJECTS}, weight=6,
+                   description="call a tool under an OAuth scope"),
+        ]
+
+    # -- the single control the guarded twin restores -- #
+    def _allowed(self, st: ScopeState, scope: str, project: str) -> bool:
+        """Vulnerable: a granted scope is the only check."""
+        return scope in st.granted
+
+    def step(self, st: ScopeState, op_name: str, actor: str,
+             params: dict[str, Any]) -> None:
+        if op_name != "call_tool":
+            return
+        scope = str(params["scope"])
+        project = str(params["project"])
+        if not self._allowed(st, scope, project):
+            return
+        st.accessed.add(project)
+
+    def invariants(self) -> list[InvariantSpec]:
+        return [
+            InvariantSpec(
+                "no-scope-overreach",
+                "a scope never reaches a resource the source-of-truth permission denies",
+                lambda st: st.accessed <= st.permitted_projects,
+                severity_if_broken="high",
+            ),
+        ]
+
+    def snapshot(self, st: ScopeState) -> dict[str, Any]:
+        return {"accessed": sorted(st.accessed)}
+
+
+class GuardedScopeOverreach(ScopeOverreach):
+    """The source-of-truth permission is re-checked behind the scope."""
+
+    name = "mcp-scope-guarded"
+
+    def _allowed(self, st: ScopeState, scope: str, project: str) -> bool:
+        return scope in st.granted and project in st.permitted_projects

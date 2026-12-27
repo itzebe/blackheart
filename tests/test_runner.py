@@ -12,7 +12,6 @@ import os
 import stat
 from pathlib import Path
 
-import pytest
 
 from blackheart.ingest.runner import (
     detect,

@@ -137,8 +137,15 @@ def run_foundry(
                           "gate refused: " + "; ".join(decision.reasons))
     forge = resolve_tool("forge")
     if forge is None:
-        return RunOutcome("forge", "BLOCKED",
-                          "forge is not installed on this host; nothing was run")
+        from ..toolchain.ensure import ensure_tool
+
+        ensured = ensure_tool("forge")
+        if ensured["present"]:
+            forge = resolve_tool("forge")
+        if forge is None:
+            return RunOutcome(
+                "forge", "BLOCKED",
+                f"forge is not installed and could not be installed: {ensured['reason']}")
 
     try:
         proc = subprocess.run(

@@ -16,6 +16,7 @@ or a program. Every request is a GET or a read-only JSON-RPC call.
 
 from __future__ import annotations
 
+import builtins
 import gzip
 import hashlib
 import html as html_mod
@@ -26,6 +27,7 @@ import socket
 import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -37,6 +39,7 @@ from ..deployed import (
     verify_contract,
 )
 from ..models import utcnow
+from ..noise import paced
 from .registry import ContractRef
 
 __all__ = [
@@ -97,8 +100,9 @@ class FetchResult:
     raw_sha256: str = ""
     bytes: int = 0
     # Raw response body, kept for callers that need the exact bytes (JSON source
-    # bundles must not go through the HTML text normaliser).
-    body: bytes = b""
+    # bundles must not go through the HTML text normaliser). `builtins.bytes`
+    # because the `bytes` counter above shadows the type name in this class body.
+    body: builtins.bytes = b""
     etag: str = ""
     last_modified: str = ""
     not_modified: bool = False
@@ -278,7 +282,9 @@ class HttpFetcher:
         for attempt in range(self.retries + 1):
             try:
                 req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                host = urllib.parse.urlsplit(url).hostname or url
+                with paced(host), urllib.request.urlopen(
+                        req, timeout=self.timeout) as resp:
                     result.status = resp.status
                     result.final_url = resp.geturl()
                     result.etag = resp.headers.get("ETag", "") or ""
@@ -399,7 +405,9 @@ class GitHubClient:
         for attempt in range(self.retries + 1):
             try:
                 req = urllib.request.Request(url, headers=headers)
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                host = urllib.parse.urlsplit(url).hostname or url
+                with paced(host), urllib.request.urlopen(
+                        req, timeout=self.timeout) as resp:
                     result.status = resp.status
                     result.etag = resp.headers.get("ETag", "") or ""
                     result.remaining = _int_or_none(resp.headers.get("X-RateLimit-Remaining"))

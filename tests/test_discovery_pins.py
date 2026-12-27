@@ -8,7 +8,6 @@ pin verification when the network is unavailable.
 
 from __future__ import annotations
 
-import pytest
 
 from blackheart.discovery import corpus as corpus_mod
 from blackheart.discovery import heldout as heldout_mod

@@ -21,11 +21,13 @@ from __future__ import annotations
 import hashlib
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .models import utcnow
+from .noise import paced
 
 __all__ = [
     "PROXY_SLOTS",
@@ -50,7 +52,10 @@ PROXY_SLOTS: dict[str, str] = {
     "eip1967_admin": "0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103",
     # EIP-1822 UUPS proxiable slot (keccak256("PROXIABLE") - 1)
     "eip1822": "0xc5f16f0fcc639fa48a6947836d9850f504798523bf8c9a3a87d5876cf622bcf7",
-    # OpenZeppelin legacy/unstructured slot used by some older proxies.
+    # ZeppelinOS OwnedUpgradeabilityProxy / AdminUpgradeabilityProxy.
+    "zeppelinos_implementation": "0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3",
+    "zeppelinos_admin": "0x10d6a54a4754c8869d6886b5f5d7fbfa5b4522237ea5c60d11bc4e7a1ff9390b",
+    # Deprecated alias for the same ZeppelinOS implementation slot.
     "oz_legacy": "0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3",
 }
 
@@ -295,9 +300,13 @@ class ChainClient:
             self.url, data=payload,
             headers={"content-type": "application/json", "user-agent": "blackheart/1"},
         )
+        host = urllib.parse.urlsplit(self.url).hostname or self.url
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+            with paced(host) as slot:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    if hasattr(slot, "report"):
+                        slot.report(getattr(resp, "status", 200))
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise RpcUnavailable(f"{self.url}: {exc}") from exc
         if not isinstance(body, dict):
@@ -328,9 +337,13 @@ class ChainClient:
             self.url, data=payload,
             headers={"content-type": "application/json", "user-agent": "blackheart/1"},
         )
+        host = urllib.parse.urlsplit(self.url).hostname or self.url
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+            with paced(host) as slot:
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    if hasattr(slot, "report"):
+                        slot.report(getattr(resp, "status", 200))
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise RpcUnavailable(f"{self.url}: {exc}") from exc
         if not isinstance(body, list):
@@ -419,14 +432,15 @@ def verify_contract(
             addr = _address_from_word(word or "")
             if not addr:
                 continue
-            if kind in ("eip1967", "eip1822", "oz_legacy"):
+            if kind in ("eip1967", "eip1822", "zeppelinos_implementation",
+                        "oz_legacy"):
                 out.proxy = True
-                out.proxy_kind = kind
+                out.proxy_kind = out.proxy_kind or kind
                 out.implementation = addr
             elif kind == "eip1967_beacon":
                 out.proxy = True
                 out.proxy_kind = out.proxy_kind or "eip1967_beacon"
                 out.beacon = addr
-            elif kind == "eip1967_admin":
+            elif kind in ("eip1967_admin", "zeppelinos_admin"):
                 out.admin = addr
     return out

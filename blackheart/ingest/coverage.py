@@ -18,16 +18,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .. import languages
 from ..toolchain.detect import detect_stack
 
 #: Scanner names (as the CLI spells them) mapped to the canonical stack names
-#: used by :mod:`blackheart.toolchain.detect`.
-SCANNER_FOR_LANGUAGE: dict[str, str] = {
-    "Solidity": "solidity",
-    "Rust/Substrate": "rust",
-    "Vyper": "vyper",
-    "Go": "go",
-}
+#: used by :mod:`blackheart.toolchain.detect`. Read from the one language
+#: registry, so a surface scanner cannot exist without a registry entry.
+SCANNER_FOR_LANGUAGE: dict[str, str] = dict(languages.SCANNERS)
 LANGUAGE_FOR_SCANNER: dict[str, str] = {v: k for k, v in SCANNER_FOR_LANGUAGE.items()}
 
 
@@ -37,6 +34,36 @@ class CoverageError(RuntimeError):
     def __init__(self, message: str, coverage: "LanguageCoverage") -> None:
         super().__init__(message)
         self.coverage = coverage
+
+
+def has_rule_pack(language: str) -> bool:
+    """True when the in-engine scanner ships a rule pack for this language.
+
+    Imported here rather than at module level: ``blackheart.scan`` reads
+    ``ingest.flags``, and ``ingest/__init__`` imports this module, so a
+    top-level import would close the cycle.
+    """
+    from ..scan.packs import RULES
+
+    canonical = languages.canonical(language) or language
+    return bool(RULES.get(canonical))
+
+
+def modelled_languages(path: str | Path) -> tuple[str, ...]:
+    """Detected production languages the engine can model without a surface scanner.
+
+    A JS/TS or Python tree has no ``ContractSurface``, so the source pipeline
+    refuses it -- but ``derive_model_target`` builds an executable model. This
+    answers that question from the registry, so no caller matches on a message.
+    """
+    report = detect_stack(path)
+    found: list[str] = []
+    for entry in report.languages:
+        if entry.production_files <= 0:
+            continue
+        if languages.has_model(entry.language) and not languages.SCANNERS.get(entry.language):
+            found.append(entry.language)
+    return tuple(sorted(found))
 
 
 @dataclass(frozen=True)
@@ -95,8 +122,9 @@ class LanguageCoverage:
             lines.append(f"- {reason}")
         lines.append(
             "A scan that did not open the language carrying production code is not "
-            "a clean result. Add a scanner for it, or pass --allow-unscanned LANG "
-            "to record an explicit, partial exception."
+            "a clean result. Run `blackheart scan PATH` for leads where a rule pack "
+            "exists, add a model, or pass --allow-unscanned LANG to record an "
+            "explicit, partial exception."
         )
         return "\n".join(lines)
 
@@ -126,7 +154,12 @@ def assess_coverage(
     covered: list[str] = []
     unscanned: list[str] = []
     reasons: list[str] = []
+    # An operator names a language the obvious way (``javascript``), which is
+    # an alias, not the display name or the scanner id; resolve every spelling
+    # through the language registry so the exception is not silently ignored.
     allowed = {a.casefold() for a in allow_unscanned}
+    allowed |= {languages.canonical(a).casefold() for a in allow_unscanned
+                if languages.canonical(a)}
     for language, count in sorted(detected.items()):
         canonical = SCANNER_FOR_LANGUAGE.get(language, language).casefold()
         if canonical == scanned_canonical:
@@ -144,10 +177,29 @@ def assess_coverage(
                 f"{language}: {count} production file(s); scanner '{SCANNER_FOR_LANGUAGE[language]}' "
                 f"exists but was not the scanner used"
             )
+        elif languages.derivable(language):
+            reasons.append(
+                f"{language}: {count} production file(s); no surface scanner, but the "
+                f"engine models it ({'/'.join(languages.models_for(language))} via "
+                f"{languages.MODEL_MODULES.get(language, '?')}) -- run `blackheart hunt "
+                f"--source PATH` or `blackheart pursue --source PATH`"
+            )
+        elif languages.models_for(language):
+            reasons.append(
+                f"{language}: {count} production file(s); a model exists "
+                f"({'/'.join(languages.models_for(language))}) but not behind the "
+                f"source seam -- run `{languages.model_via(language)}`"
+            )
+        elif has_rule_pack(language):
+            reasons.append(
+                f"{language}: {count} production file(s); no model exists for this "
+                f"language, only the in-engine rule pack -- `blackheart scan PATH` "
+                f"produces leads, and a lead is never a finding"
+            )
         else:
             reasons.append(
-                f"{language}: {count} production file(s); no scanner exists for this "
-                f"language in BLACKHEART"
+                f"{language}: {count} production file(s); no scanner and no model exist "
+                f"for this language in BLACKHEART"
             )
     return LanguageCoverage(
         root=root,

@@ -200,19 +200,37 @@ def _novelty(category: str, target: str, memory: Optional[ResearchMemory]) -> fl
     return max(0.05, 1.0 - penalty)
 
 
+def _bounty_prior(category: str) -> float:
+    """Bounded multiplier from accepted bounty outcomes for this class.
+
+    A class a program has actually paid for is worth attacking sooner than one
+    nobody has; `learning.bounty` derives the multiplier from decided outcomes
+    only, and returns 1.0 when there is no lesson file or too little evidence.
+    The prior can raise a class but never lift a score above its ceiling, so it
+    reorders work without inflating the ranking.
+    """
+    from ..learning.bounty import load_lessons
+
+    return load_lessons().class_prior().get(category, 1.0)
+
+
 def _evidence_quality(category: str, target: str, memory: Optional[ResearchMemory]) -> float:
     """Higher when prior work in this class produced strong evidence.
 
     A class where prior attempts reached reproduction is more promising than one
-    where every attempt ended with no evidence at all.
+    where every attempt ended with no evidence at all. A class with accepted
+    bounty outcomes is more promising still, up to the same ceiling.
     """
     if memory is None:
-        return 0.5
-    same = memory.search(target=target, vulnerability_class=category, limit=100)
-    if not same:
-        return 0.5  # neutral: untried
-    with_evidence = sum(1 for r in same if r.evidence_hashes)
-    return 0.3 + 0.7 * (with_evidence / len(same))
+        base = 0.5
+    else:
+        same = memory.search(target=target, vulnerability_class=category, limit=100)
+        if not same:
+            base = 0.5  # neutral: untried
+        else:
+            with_evidence = sum(1 for r in same if r.evidence_hashes)
+            base = 0.3 + 0.7 * (with_evidence / len(same))
+    return min(1.0, max(0.05, base * _bounty_prior(category)))
 
 
 def _feasibility(category: str, tools_available: Optional[set[str]]) -> float:

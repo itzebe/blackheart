@@ -7,6 +7,11 @@ missing tool must be reported `missing`, never `functional`.
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
+import pytest
+
 from blackheart.engines.solidity.base import _candidate_dirs
 from blackheart.tools import (
     DEFAULT_TOOLCHAIN,
@@ -158,3 +163,419 @@ def test_resolver_searches_the_language_install_roots() -> None:
     assert any(d.endswith("/.cargo/bin") for d in dirs)
     assert any(d.endswith("/go/bin") for d in dirs)
     assert any(d.endswith("/.foundry/bin") for d in dirs)
+
+
+def test_bootstrap_check_reports_the_gap_without_installing(capsys):
+    import json
+
+    from blackheart.cli import main
+
+    code = main(["engines", "bootstrap", "--check", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert "required" in payload and "missing" in payload
+    assert payload["install"] == ("./install.sh --core" if payload["missing"] else "")
+    assert code == (0 if payload["ready"] else 2)
+
+
+def test_a_pinned_binary_is_not_shadowed_by_a_path_binary(monkeypatch, tmp_path):
+    """A newer tool on PATH must not hide the pinned ``~/.blackheart/bin`` copy.
+
+    ``solc-select``'s current-version ``solc`` on PATH once made a pinned 0.8.26
+    install read as a 0.9.0 mismatch. Explicit install locations win over PATH.
+    """
+    from blackheart.engines import toolchain as tc
+
+    bin_root = tmp_path / "bin"
+    bin_root.mkdir()
+    pinned = bin_root / "solc"
+    pinned.write_text("#!/bin/sh\n")
+    pinned.chmod(0o755)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(tc, "BIN_ROOT", bin_root)
+    monkeypatch.setattr(tc, "VENV_ROOT", empty)
+    monkeypatch.setattr(tc.Path, "home", classmethod(lambda cls: empty))
+    path_solc = tmp_path / "path-solc"
+    path_solc.write_text("#!/bin/sh\n")
+    path_solc.chmod(0o755)
+    monkeypatch.setattr(
+        tc.shutil, "which", lambda name: str(path_solc) if name == "solc" else None)
+
+    assert tc._resolve("solc", "") == pinned
+
+
+# --- pinned download URLs -------------------------------------------------- #
+#
+# A registry entry nobody can install is a lie about the toolchain. These tests
+# check the manifest itself (offline) and, with `-m live`, that every pinned
+# asset actually resolves. A 404 is a failure; a network outage is a skip with
+# its reason, never a pass.
+
+def _pinned_releases():
+    import json
+    from pathlib import Path
+
+    from blackheart.engines.toolchain import release_url
+
+    manifest = json.loads(
+        (Path(__file__).resolve().parents[1]
+         / "blackheart" / "engines" / "toolchain.json").read_text(encoding="utf-8"))
+    for group in ("engines", "toolchain", "bytecode_tools"):
+        for name, spec in (manifest.get(group) or {}).items():
+            if not isinstance(spec, dict) or spec.get("kind") != "github-release":
+                continue
+            yield group, name, spec, release_url(spec)
+
+
+def test_every_pinned_release_url_is_well_formed() -> None:
+    seen = set()
+    for group, name, spec, url in _pinned_releases():
+        assert url.startswith("https://github.com/"), (group, name, url)
+        assert "{" not in url and "}" not in url, (group, name, url)
+        assert str(spec.get("version") or "").strip(), (group, name)
+        digest = str(spec.get("sha256") or "")
+        per_arch = spec.get("sha256_by_arch") or {}
+        if digest:
+            assert len(digest) == 64, (group, name, digest)
+        for arch, value in per_arch.items():
+            assert value == "" or len(value) == 64, (group, name, arch, value)
+        seen.add((group, name))
+    assert ("toolchain", "solc") in seen
+
+
+def test_the_solc_pin_names_the_asset_that_exists() -> None:
+    # 0.8.26 ships one bare `solc-static-linux`, not the older versioned
+    # tarball; the wrong template 404s and every fresh install fails.
+    for group, name, spec, url in _pinned_releases():
+        if name != "solc":
+            continue
+        assert url.endswith("/v0.8.26/solc-static-linux"), url
+        assert spec.get("asset_is_binary") is True
+        return
+    raise AssertionError("solc is not pinned")
+
+
+@pytest.mark.live
+def test_every_pinned_release_asset_resolves() -> None:
+    import urllib.error
+    import urllib.request
+
+    failures = []
+    for group, name, spec, url in _pinned_releases():
+        request = urllib.request.Request(url, method="HEAD")
+        try:
+            with urllib.request.urlopen(request, timeout=25) as response:
+                if response.status >= 400:
+                    failures.append(f"{name}: HTTP {response.status} {url}")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                failures.append(f"{name}: 404 {url}")
+            else:
+                pytest.skip(f"{name}: HTTP {exc.code} (not a missing asset)")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            pytest.skip(f"network unavailable while checking {name}: {exc}")
+    assert not failures, "pinned assets that do not exist:\n" + "\n".join(failures)
+
+
+
+def test_every_registry_pin_is_a_concrete_version() -> None:
+    """A pin of `0.24.x` is not a pin: it cannot be installed reproducibly."""
+    concrete = re.compile(r"^\d+(\.\d+)+")
+    for spec in ToolRegistry.specs():
+        assert concrete.match(spec.pinned), (
+            f"{spec.name} pin {spec.pinned!r} is not a concrete version")
+
+
+def test_install_sh_pins_what_it_installs() -> None:
+    """The installer must install the versions the registry claims it pins.
+
+    Every scanner used to be installed from `@latest` or an unpinned package
+    name, so `tools verify` could report a version the registry never named.
+    """
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "install.sh").read_text(encoding="utf-8")
+    assert "@latest" not in script
+    by_name = {s.name: s for s in ToolRegistry.specs()}
+    for name in ("semgrep", "sqlmap", "wafw00f", "arjun", "bandit",
+                 "pip-audit", "njsscan"):
+        assert f"{name}=={by_name[name].pinned}" in script, name
+    assert f"mythril=={by_name['myth'].pinned}" in script
+    assert f"retire@{by_name['retire'].pinned}" in script
+    for name in ("cargo-fuzz", "cargo-audit", "cargo-deny"):
+        assert f"{name}@{by_name[name].pinned}" in script, name
+
+
+def test_the_installer_covers_every_registered_tool() -> None:
+    """A registered tool with no installer step is missing on a clean host.
+
+    There are two legitimate installation routes: ``install.sh`` names the tool
+    directly (pip venv, Go module, release tarball, npm), or
+    ``blackheart engines bootstrap`` installs it from the pinned engine manifest.
+    A tool on neither route would make ``tools verify`` fail on a clean machine
+    while passing on the machine where it was installed by hand, which is the
+    defect this test exists to prevent.
+    """
+    import json
+
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "install.sh").read_text(encoding="utf-8")
+    manifest = json.loads(
+        (root / "blackheart" / "engines" / "toolchain.json").read_text(encoding="utf-8"))
+    bootstrapped = set(manifest.get("engines", {}))
+    specs = {s.name: s for s in ToolRegistry.specs()}
+
+    # Every bootstrapped engine must be a registered tool, so its pin is checked
+    # by ``tools verify`` and never drifts into an unchecked install.
+    assert bootstrapped <= set(specs), sorted(bootstrapped - set(specs))
+    from blackheart.tools import LICENCE_GATED_INSTALL
+
+    orphan = [name for name in specs
+              if name not in script and name not in bootstrapped
+              and name not in LICENCE_GATED_INSTALL]
+    assert orphan == [], (
+        "registered tools no installer installs: " + ", ".join(sorted(orphan)))
+    # A licence-gated tool is exempt from installation only because fetching it
+    # *is* accepting a licence. That is legitimate only when the installer says
+    # so: the tool and its download location must both be printed, so a
+    # hand-installed tool can never become an undocumented gap on a clean host.
+    for name, reason in LICENCE_GATED_INSTALL.items():
+        assert name in specs, f"{name} is exempt but not registered"
+        assert name in script, f"install.sh never names {name} ({reason})"
+        url = reason.split("https://", 1)[-1].split()[0]
+        assert url.split("/")[0] in script, (
+            f"install.sh names {name} but never its download location {url}")
+
+
+def test_the_installer_bounds_every_network_step_that_can_hang() -> None:
+    """A slow mirror must not hang the install with no message.
+
+    Observed on a clean host: `sudo apt-get install` sat waiting on an
+    unreachable mirror for the whole timeout window, so every later tool was
+    never installed and nothing said why. Each apt call is bounded now and a
+    timeout is a named WARN that leaves `tools verify` to report what is left.
+    """
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "install.sh").read_text(encoding="utf-8")
+    for call in ("sudo apt-get update", "sudo apt-get install"):
+        lines = [line for line in script.splitlines() if call in line]
+        assert lines, call
+        assert all(line.lstrip().startswith("timeout ") for line in lines), lines
+
+
+def test_every_pinned_release_resolves_a_digest_for_this_host() -> None:
+    """A pin keyed in one arch namespace must be found from the other.
+
+    solc's digest was keyed ``x86_64`` while the asset is named ``amd64``, so the
+    lookup missed it and the download was installed **unverified** -- the pin
+    looked present and did nothing. Every release must resolve a digest here.
+    """
+    from blackheart.engines.toolchain import host_arch, pinned_sha256
+
+    missing = []
+    for group, name, spec, _url in _pinned_releases():
+        digest = pinned_sha256(spec, host_arch())
+        if len(digest) != 64:
+            missing.append((group, name, host_arch(), digest))
+    assert missing == [], missing
+
+
+def test_no_pinned_digest_is_declared_empty() -> None:
+    """An empty entry is not a pin; it is a pin-shaped hole."""
+    empties = []
+    for group, name, spec, _url in _pinned_releases():
+        per_arch = spec.get("sha256_by_arch") or {}
+        for arch, value in per_arch.items():
+            if not value:
+                empties.append((group, name, arch))
+        if not str(spec.get("sha256") or "") and not per_arch:
+            empties.append((group, name, "no digest at all"))
+    assert empties == [], empties
+
+
+def test_an_unpinned_arch_is_refused_before_any_download(monkeypatch) -> None:
+    """Fail closed: refuse, and do not even fetch, when the arch has no digest."""
+    from blackheart.engines import toolchain as tc
+
+    spec = {
+        "version": "1.2.3",
+        "kind": "github-release",
+        "repo": "example/thing",
+        "asset_template": "thing-{version}-{arch}",
+        "asset_arch": {"x86_64": "amd64"},
+        "sha256_by_arch": {"aarch64": "0" * 64},
+        "asset_is_binary": True,
+        "binary": "thing",
+    }
+
+    def _no_network(*_a, **_k):
+        raise AssertionError("an unpinned asset must not be downloaded")
+
+    monkeypatch.setattr(tc.urllib.request, "urlopen", _no_network)
+    monkeypatch.setattr(tc, "host_arch", lambda: "x86_64")
+    with pytest.raises(RuntimeError) as excinfo:
+        tc._download_release(spec, Path("/tmp/blackheart-unpinned"))
+    assert "no pinned sha256" in str(excinfo.value)
+
+
+def test_a_download_with_no_digest_is_refused_not_trusted(tmp_path) -> None:
+    from blackheart.engines import toolchain as tc
+
+    asset = tmp_path / "thing"
+    asset.write_bytes(b"unverified")
+    with pytest.raises(RuntimeError) as excinfo:
+        tc._verify_sha256(asset, "", "thing")
+    assert "refusing to install an unverified binary" in str(excinfo.value)
+
+
+def test_a_mismatched_digest_is_refused(tmp_path) -> None:
+    from blackheart.engines import toolchain as tc
+
+    asset = tmp_path / "thing"
+    asset.write_bytes(b"tampered")
+    with pytest.raises(RuntimeError) as excinfo:
+        tc._verify_sha256(asset, "0" * 64, "thing")
+    assert "does not match" in str(excinfo.value)
+
+
+def test_a_transient_download_failure_is_retried(monkeypatch) -> None:
+    """One lost TLS handshake must not cost a pinned tool.
+
+    CI lost a release download to `_ssl.c:994: The handshake operation timed
+    out`, and that single failure aborted every tool installed after it.
+    """
+    import urllib.error
+
+    from blackheart.engines import toolchain as tc
+
+    calls: list[str] = []
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    def _flaky(url, timeout=120):
+        calls.append(url)
+        if len(calls) < 3:
+            raise urllib.error.URLError(TimeoutError("handshake operation timed out"))
+        return _Response()
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(tc.urllib.request, "urlopen", _flaky)
+    with tc._fetch("https://example.invalid/thing.tar.gz",
+                   sleep=lambda s: sleeps.append(s)):
+        pass
+    assert len(calls) == 3
+    assert sleeps == [1.0, 2.0]          # bounded, doubling, no sleep on success
+
+
+def test_a_withdrawn_release_is_not_retried(monkeypatch) -> None:
+    """A 404 stays 404: retrying it would only delay the honest failure."""
+    import urllib.error
+
+    from blackheart.engines import toolchain as tc
+
+    calls: list[str] = []
+
+    def _gone(url, timeout=120):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(tc.urllib.request, "urlopen", _gone)
+    with pytest.raises(RuntimeError) as excinfo:
+        tc._fetch("https://example.invalid/thing.tar.gz", sleep=lambda _s: None)
+    assert len(calls) == 1
+    assert "404" in str(excinfo.value)
+
+
+def test_a_server_error_is_retried_and_then_reported(monkeypatch) -> None:
+    import urllib.error
+
+    from blackheart.engines import toolchain as tc
+
+    calls: list[str] = []
+
+    def _down(url, timeout=120):
+        calls.append(url)
+        raise urllib.error.HTTPError(url, 503, "Service Unavailable", {}, None)
+
+    monkeypatch.setattr(tc.urllib.request, "urlopen", _down)
+    with pytest.raises(RuntimeError) as excinfo:
+        tc._fetch("https://example.invalid/thing.tar.gz",
+                  sleep=lambda _s: None, attempts=2)
+    assert len(calls) == 2
+    assert "503" in str(excinfo.value)
+
+
+def test_one_failed_tool_does_not_stop_the_rest(monkeypatch) -> None:
+    """`bootstrap` reports the failed tool and installs the others."""
+    from blackheart.engines import toolchain as tc
+
+    manifest = {
+        "engines": {
+            "broken": {"version": "1", "kind": "github-release",
+                       "repo": "example/broken", "asset_template": "b",
+                       "sha256_by_arch": {"x86_64": "0" * 64},
+                       "asset_is_binary": True, "binary": "broken"},
+            "fine": {"version": "1", "kind": "github-release",
+                     "repo": "example/fine", "asset_template": "f",
+                     "sha256_by_arch": {"x86_64": "0" * 64},
+                     "asset_is_binary": True, "binary": "fine"},
+        },
+        "toolchain": {},
+    }
+    installed: list[str] = []
+
+    def _fake_download(spec, _dest):
+        if "broken" in str(spec.get("repo")):
+            raise RuntimeError("could not download https://example.invalid/b: timed out")
+        installed.append(str(spec["repo"]))
+
+    monkeypatch.setattr(tc, "_download_release", _fake_download)
+    monkeypatch.setattr(tc, "host_arch", lambda: "x86_64")
+    logs: list[str] = []
+    tc.bootstrap(manifest=manifest, log=logs.append)
+    assert installed == ["example/fine"]
+    assert any("broken: install failed" in line for line in logs)
+
+
+# --------------------------------------------------------------------------- #
+# Every consumer of the toolchain resolves it the same way
+# --------------------------------------------------------------------------- #
+
+def test_the_forge_environment_carries_every_toolchain_directory():
+    """A forge subprocess must find forge *and* solc, wherever they were installed.
+
+    ``forge_env`` hardcoded ``~/.foundry/bin``, which is not where
+    ``engines bootstrap`` installs, so ``shutil.which("forge", path=...)``
+    reported "forge not available" on a host where it had just been installed and
+    every DVDF/external-harness test skipped. The PATH now comes from the same
+    list the engine resolver searches.
+    """
+    import os
+
+    from blackheart.dvdf import forge_env
+    from blackheart.engines.solidity.base import toolchain_bin_dirs
+
+    path_entries = forge_env()["PATH"].split(os.pathsep)
+    for directory in toolchain_bin_dirs():
+        assert directory in path_entries
+
+
+def test_the_statespace_evm_resolves_foundry_through_the_engine_resolver(monkeypatch):
+    """``_foundry_bin`` must not be a ``which``-plus-one-guess lookup."""
+    from blackheart.engines.solidity.base import ToolPaths
+    from blackheart.statespace.runtime import evm
+
+    calls: list[str] = []
+
+    def resolve(name: str):
+        calls.append(name)
+        return ToolPaths(f"/opt/toolchain/{name}", "/opt/toolchain", source="venv")
+
+    monkeypatch.setattr("blackheart.engines.solidity.base.resolve_tool", resolve)
+    monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
+    assert evm._foundry_bin("anvil") == "/opt/toolchain/anvil"
+    assert calls == ["anvil"]

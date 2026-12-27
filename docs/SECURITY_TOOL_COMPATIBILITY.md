@@ -79,7 +79,7 @@ native approaches, and the known incompatibilities.
 
 | Language | Native tooling (examples, not exhaustive) |
 |---|---|
-| Solidity | Foundry, Slither, Echidna, Medusa |
+| Solidity | Foundry, solc, Slither, Echidna, Medusa |
 | Rust/Substrate | Cargo, FRAME tests, Rust integration harnesses, proptest, cargo-fuzz |
 | Python | pytest, Hypothesis, Bandit |
 | Go | go test, native fuzzing, govulncheck |
@@ -304,6 +304,7 @@ that is `python3 -m blackheart tools verify`.
 | Native tool | Official documentation | Vulnerability classes |
 |---|---|---|
 | Foundry | https://book.getfoundry.sh/ | business logic, access control, invariant violation, reentrancy, arithmetic, oracle manipulation |
+| solc | https://docs.soliditylang.org/en/latest/using-the-compiler.html | compilation, source-unit AST, deployed runtime, storage layout |
 | Slither | https://github.com/crytic/slither | static analysis, reentrancy, access control, dangerous constructs |
 | Echidna | https://github.com/crytic/echidna | property-based fuzzing, invariant violation, stateful sequences |
 | Medusa | https://github.com/crytic/medusa | stateful fuzzing, invariant violation, coverage |
@@ -361,7 +362,10 @@ Known incompatibilities:
 
 ### Rust/Substrate
 
-- **Versions:** stable Rust for host tests; the runtime's pinned nightly for WASM builds
+- **Versions:** stable Rust for host tests; the runtime's pinned nightly for WASM builds;
+  a pinned 1.75.0 for legacy crates that no longer build on newer rustc (near-sdk 3.x
+  pulls a `time` that needs it). The version a target pins is what its compatibility
+  record states; the installer provides 1.75.0 alongside stable and nightly.
 - **Frameworks:** Substrate FRAME, ink!, Solana programs (cargo-build-sbf)
 - **Runtime:** native host tests + wasm32-unknown-unknown runtime
 - **Verified:** 2026-11-20
@@ -550,6 +554,104 @@ Known incompatibilities:
   actually send
 - Node and browser runtimes differ; test the one the product ships
 
+### Java
+
+- **Versions:** Java 17/21 LTS; the version the project's build pins
+- **Frameworks:** Spring Boot, Jakarta EE, Micronaut, Quarkus, Android
+- **Runtime:** JVM (OpenJDK)
+- **Verified:** 2026-12-10
+
+| Native tool | Official documentation | Vulnerability classes |
+|---|---|---|
+| JUnit 5 | https://junit.org/junit5/ | unit tests, integration tests, parameterised tests |
+| Maven | https://maven.apache.org/ | build, test, dependency resolution |
+| Gradle | https://gradle.org/ | build, test, dependency resolution |
+| SpotBugs | https://spotbugs.github.io/ | static analysis, bug patterns, null handling |
+| Semgrep | https://semgrep.dev/docs/ | static analysis, injection, insecure defaults |
+| OWASP Dependency-Check | https://owasp.org/www-project-dependency-check/ | dependency vulnerabilities, known-CVE matching |
+
+Native approaches:
+
+- the project's own runner (Maven Surefire / Gradle test) for reproductions
+- SpotBugs plus Semgrep as a first pass over the recovered surface
+- a Spring MockMvc or JUnit test that sends the attacker's value to the real
+  controller, not a mock of it
+
+Known incompatibilities:
+
+- a Java analyser sees the source or bytecode, not the runtime value a caller
+  can actually send
+- Spring annotations are applied by runtime proxies; a static analyser does not
+  prove the guard is actually installed
+- Android and server JVM differ; test the runtime the product ships
+
+### PHP
+
+- **Versions:** PHP 8.1+; the version the project's composer.json pins
+- **Frameworks:** Laravel, Symfony, WordPress, Slim, CodeIgniter
+- **Runtime:** PHP-FPM / CLI
+- **Verified:** 2026-12-10
+
+| Native tool | Official documentation | Vulnerability classes |
+|---|---|---|
+| PHPUnit | https://phpunit.de/ | unit tests, integration tests, parameterised tests |
+| Composer | https://getcomposer.org/ | build, dependency resolution, autoload |
+| Psalm | https://psalm.dev/ | static analysis, type errors, taint analysis |
+| PHPStan | https://phpstan.org/ | static analysis, type errors |
+| Semgrep | https://semgrep.dev/docs/ | static analysis, injection, insecure defaults |
+| Composer Audit | https://getcomposer.org/doc/03-cli.md#audit | dependency vulnerabilities, known-CVE matching |
+
+Native approaches:
+
+- the project's own runner (PHPUnit / Pest) for reproductions
+- Psalm's taint analysis plus Semgrep as a first pass over the recovered surface
+- a PHPUnit test that sends the attacker's value to the real controller, not a
+  mock of it
+
+Known incompatibilities:
+
+- a PHP analyser sees the source, not the runtime value a caller can actually
+  send
+- framework routing is applied at runtime; a static scanner does not prove a
+  route is reachable
+- the PHP version differs between the CLI and the web SAPI; test the one the
+  product ships
+
+---
+
+### C#
+
+- **Versions:** .NET 8 LTS; the version the project's csproj pins
+- **Frameworks:** ASP.NET Core, Blazor, Entity Framework Core, WCF
+- **Runtime:** .NET (CoreCLR) / Mono
+- **Verified:** 2026-12-10
+
+| Native tool | Official documentation | Vulnerability classes |
+|---|---|---|
+| xUnit | https://xunit.net/ | unit tests, integration tests, theory data |
+| NUnit | https://nunit.org/ | unit tests, parameterised tests |
+| MSTest | https://learn.microsoft.com/dotnet/core/testing/unit-testing-with-mstest | unit tests, integration tests |
+| .NET CLI | https://learn.microsoft.com/dotnet/core/tools/ | build, test, dependency resolution |
+| Roslyn analyzers | https://learn.microsoft.com/dotnet/fundamentals/code-analysis/overview | static analysis, bug patterns, nullable flow |
+| Semgrep | https://semgrep.dev/docs/ | static analysis, injection, insecure defaults |
+| dotnet list package | https://learn.microsoft.com/dotnet/core/tools/dotnet-list-package | dependency vulnerabilities, known-CVE matching |
+
+Native approaches:
+
+- the project's own runner (dotnet test / xUnit / NUnit) for reproductions
+- Roslyn analyzers plus Semgrep as a first pass over the recovered surface
+- an ASP.NET integration test (WebApplicationFactory) that sends the attacker's
+  value to the real controller, not a mock of it
+
+Known incompatibilities:
+
+- a C# analyser sees the source or IL, not the runtime value a caller can
+  actually send
+- ASP.NET attributes are applied by the framework pipeline; a static analyser
+  does not prove the guard is actually installed
+- the framework version (.NET Framework vs .NET) differs; test the one the
+  product ships
+
 ---
 
 ## How future missions inherit this policy
@@ -571,12 +673,60 @@ mission already reads.
 | `templates/tool-compatibility.json` | the record a mission fills in | every mission artefact |
 | `blackheart/toolchain/` + `blackheart compat check` | the fail-closed gate | the command line |
 | `blackheart/toolchain/enforce.py` | the gate at the engine boundary | every engine, Python API and CLI |
+| `blackheart/toolchain/ensure.py` | installing a missing tool at the moment a run needs it | `run_external`, the PoC/fork/repro paths, the source pipeline |
 | `docs/HUNT.md`, `docs/STATESPACE.md`, `docs/ENGINES.md` | `--compatibility` at the entry points | the hunt, the explorer, engine dispatch |
 | `tests/test_tool_compatibility.py` | the acceptance bar for the record | CI |
 | `tests/test_engine_enforcement.py` | the acceptance bar for enforcement | CI |
 
 Changing the policy means changing `blackheart/doctrine.py` and this document
 together; the test fails otherwise.
+
+## Installing a missing tool (not a negative result)
+
+A verified record says what *may* run; it does not install anything. The layer
+that does is `blackheart/toolchain/ensure.py`:
+
+| state | what happens |
+|---|---|
+| the binary resolves | nothing; the run continues |
+| it is missing, and a recipe exists | the recipe runs, then the binary is **re-resolved**; the run continues |
+| the installer exits 0 but the binary still does not resolve | not installed; the reason is reported |
+| no recipe (a rustup component, a tool needing a remote installer) | reported with the exact command and the consent variable |
+| `BLACKHEART_AUTO_INSTALL=off` | nothing is installed; the old fail-closed path |
+| another process is installing the same tool | this run waits, then re-resolves inside the lock and reports "installed by another process while this run waited for the install lock" |
+| the lock is held past the deadline | not installed: `InstallLockTimeout` names how long it was held and the limit (default 1800 s) |
+
+Installs are **single-flight per tool, across processes**
+(`toolchain/lockfile.py`; `single_flight` on
+`~/.blackheart/locks/<tool>.lock`, and one global `apt.lock` for `apt`/`dpkg`,
+which cannot run concurrently). Mission 03 measured why: a `pipeline` run
+overlapping `engines bootstrap`/`tools install` reported four tools that another
+process was in the middle of installing as unresolvable — the resolver answered
+"absent" for the whole install, the install then *succeeded*, and the run recorded
+a race as a missing tool. The decision and the recipe are one critical section
+now, and the caller re-resolves inside it. Two honesty rules: a lock that cannot
+be taken is **reported** (`InstallLockTimeout` carries the duration and the
+limit), and a host without `fcntl` degrades to a no-op that says
+`supported=False`, because failing every install on an exotic platform would be
+worse than the race.
+
+Recipes, in order of preference: `engines bootstrap --only <name>` (pinned
+version from the manifest), a pinned `pip`/`npm`/`cargo`/`go` package, an `apt`
+package (with one index refresh on a fresh host), and — only with
+`BLACKHEART_ALLOW_REMOTE_INSTALLER=1` — the repository's own `install.sh` or a
+tool's official shell installer. A shell pipe is never run implicitly. A pip
+tool installs into `~/.blackheart/venvs/<tool>` and its console scripts are
+linked into `~/.blackheart/bin`, the two roots `resolve_tool` searches, so an
+installed tool is found by the next process rather than only by the shell that
+installed it.
+
+The source pipeline calls `ensure_stack(path)`: the languages the tree actually
+contains decide the tools, and the `toolchain` stage records `READY` (all
+present), what it installed, or `MISSING` with each tool's reason. A clean
+verdict over a host missing a stack tool names that tool in its verdict line, so
+"clean" is never read as "every engine ran".
+
+Acceptance bar: `tests/test_auto_ensure.py`.
 
 ## Limits (honest)
 

@@ -51,6 +51,8 @@ class VerificationIndependence(str, Enum):
 
     INDEPENDENT_ENGINE = "INDEPENDENT_ENGINE"
     SAME_ENGINE = "SAME_ENGINE"
+    #: Different names, one semantics: two instances of the same way of deciding.
+    SAME_SEMANTICS = "SAME_SEMANTICS"
     UNRECORDED = "UNRECORDED"
 
     @classmethod
@@ -85,6 +87,9 @@ class VerifyConfig:
     #: When true, a same-engine or unrecorded re-run cannot be
     #: INDEPENDENTLY_VERIFIED. The sequence can still be REPRODUCED.
     require_distinct_engine: bool = False
+    #: When true, the verifier must also *decide* differently: a distinct name in
+    #: the same semantics family does not count.
+    require_distinct_semantics: bool = False
 
 
 @dataclass
@@ -118,6 +123,10 @@ def _engine_independence(producer: str, verifier: str) -> VerificationIndependen
         return VerificationIndependence.UNRECORDED
     if producer == verifier:
         return VerificationIndependence.SAME_ENGINE
+    from ..semantics import distinct_semantics
+
+    if distinct_semantics(producer, verifier) is False:
+        return VerificationIndependence.SAME_SEMANTICS
     return VerificationIndependence.INDEPENDENT_ENGINE
 
 
@@ -188,8 +197,13 @@ class IndependentSequenceVerifier:
         independence_pass: Optional[bool] = {
             VerificationIndependence.INDEPENDENT_ENGINE: True,
             VerificationIndependence.SAME_ENGINE: False,
+            VerificationIndependence.SAME_SEMANTICS: False,
             VerificationIndependence.UNRECORDED: None,
         }[independence]
+        from ..semantics import semantics_of
+
+        families = (f"{semantics_of(cfg.producer_engine)} vs "
+                    f"{semantics_of(cfg.verifier_engine)}")
         checks["independent_engine"] = (
             independence_pass,
             {
@@ -198,6 +212,9 @@ class IndependentSequenceVerifier:
                     f"{cfg.verifier_engine!r} are distinct engines",
                 VerificationIndependence.SAME_ENGINE:
                     f"producer and verifier both report {cfg.producer_engine!r}",
+                VerificationIndependence.SAME_SEMANTICS:
+                    f"{cfg.producer_engine!r} and {cfg.verifier_engine!r} are "
+                    f"different names for one semantics ({families})",
                 VerificationIndependence.UNRECORDED:
                     "engine provenance was not recorded; a fresh instance is a "
                     "re-run, not a distinct engine",
@@ -207,6 +224,21 @@ class IndependentSequenceVerifier:
             reasons.append(
                 "a distinct verifier engine was required but not established"
             )
+        if cfg.require_distinct_semantics:
+            from ..semantics import distinct_semantics, semantics_of
+
+            verdict = distinct_semantics(cfg.producer_engine, cfg.verifier_engine)
+            checks["distinct_semantics"] = (
+                verdict,
+                f"{cfg.producer_engine!r} is {semantics_of(cfg.producer_engine)}, "
+                f"{cfg.verifier_engine!r} is {semantics_of(cfg.verifier_engine)}",
+            )
+            if verdict is not True:
+                reasons.append(
+                    "a distinct verifier semantics was required but "
+                    f"{semantics_of(cfg.producer_engine)} / "
+                    f"{semantics_of(cfg.verifier_engine)} is not a distinct pair"
+                )
 
         # -- 2. Attacker reachability ------------------------------------ #
         reachable = violation.reachable_by_attacker
@@ -343,6 +375,9 @@ class IndependentSequenceVerifier:
         # instance of the producer. The witness is still reproduced; it is not
         # independently verified.
         if require_distinct_engine and independence != VerificationIndependence.INDEPENDENT_ENGINE:
+            return "REPRODUCED"
+        if "distinct_semantics" in checks and checks["distinct_semantics"][0] is not True:
+            # An unclassified pair is not a distinct pair: None is never a pass.
             return "REPRODUCED"
         return "INDEPENDENTLY_VERIFIED"
 

@@ -238,6 +238,9 @@ Use official tool documentation and verify compatibility against the actual targ
 | Move | native Move testing, framework-specific Move tooling |
 | Cairo | Cairo testing, Starknet-specific tooling |
 | JavaScript/TypeScript | native test frameworks, property-based testing, compatible static analysis |
+| Java | JUnit 5, Maven, Gradle, SpotBugs, Semgrep, OWASP Dependency-Check |
+| PHP | PHPUnit, Composer, Psalm, PHPStan, Semgrep, Composer Audit |
+| C# | xUnit, NUnit, MSTest, .NET CLI, Roslyn analyzers, Semgrep, dotnet list package |
 
 Research additional languages and specialised frameworks whenever encountered; this table is a starting point, not a ceiling.
 
@@ -292,6 +295,38 @@ No investigation can be marked complete until:
 - appropriate native tests have been performed
 - vulnerability hypotheses have been independently assessed
 - coverage gaps and untested components are disclosed
+
+## The same quantity kept twice
+
+The same quantity kept twice is an attack surface. When a protocol records a total beside a per-account ledger -- pool debt beside debt[user], total deposits beside deposit[user], a module balance beside a delegator balance -- the two must agree after every operation, including the ones that fail. Ask of every path that moves value: if this aggregate update cannot be applied, does the whole operation revert, or does the caller keep its own write and learn nothing? A clamp (x > y ? x - y : 0), a skipped branch, a swallowed try/catch, an error code returned instead of reverted, or a partial commit is an asymmetric rollback, and the ledgers diverge. A rate, a share price or a collateral value derived from the aggregate then inherits a false number: a denominator driven to zero explodes an interest rate, and the inflated claim is accepted as collateral. Read the failure path, not only the happy one, and ask what is bounded -- the rate, the utilisation, the denominator.
+
+- **pair** -- which quantity is recorded twice -- an aggregate and a per-account ledger?
+- **atomicity** -- does every path update both, or revert the whole operation -- clamp, skip, try/catch, error code and partial commit included?
+- **derivation** -- what rate, price, share value or health factor reads the aggregate?
+- **bound** -- is that derived value capped, and is its denominator bounded below?
+
+`blackheart incidents show evaa-2026-ledger-desync` names the reference incident; the executable pair is `ledger-desync` / `ledger-desync-guarded` in `blackheart/invariants/accounting_targets.py`, and `sol-silent-aggregate-update` / `sol-uncapped-utilisation-rate` find the shape in source. The skill is `skills/ledger-desync/`.
+
+## The class list is measured, never assumed
+
+The class list is a claim, so it is measured. Every known bug type is placed against a live incident corpus -- modelled, led, a named gap, or declared out of scope by kind -- and a technique the corpus names and the ledger does not place is a MISSING CLASS: a gap with exit 2, never a blank. A declared out-of-scope class is counted, not hidden: a stolen key signs a valid transaction, so every guard the source has is satisfied, and no source-level invariant expresses it -- saying so is honest where silence would be a lie. A model is a representative of its class, never proof the class is absent, and a class that is modelled but unmodelled in the *shape* the target is written in is still a gap the coverage ledger must name.
+
+`blackheart taxonomy` is the ledger; `blackheart taxonomy --reconcile` places every technique a live incident corpus names against it and exits 2 on a missing class; `blackheart lessons incidents` shows the same corpus with its dispositions. The shipped snapshot (`blackheart/taxonomy/data/incidents_techniques.json`) is the denominator CI enforces offline.
+
+## A shape the model cannot read is a hand-off
+
+A shape the model cannot read is not a footnote, it is a hand-off. Every construct the model refuses -- a value array it will not hold, an internal call it cannot follow, inline assembly -- names the reader that can: an engine the verified toolchain documents for that stack, or a front end the repository already has. The remedy is planned on every run, so no operator is ever told "unmodelled" without being told what reads it, and it is language-aware, so a Vyper tree is never handed a Solidity-only engine. Escalation installs what can be installed through the pinned installers and runs the rest behind the compatibility gate; an engine that did not run leaves its construct open, and an engine that ran and found nothing is not clean. Trying is not closing: the gap stays a gap until a model covers the shape or the engine reports on it.
+
+`blackheart model-gaps` names every construct and the reader for it; `--escalate` installs what can be installed and runs the mapped engines behind the gate; `blackheart doctor` fails if a construct has no remedy at all.
+
+## The financial model is part of the attack surface
+
+The financial model is part of the attack surface. Before asking whether the code has a defect, ask whether the model it implements can be arbitraged: does the protocol value the same asset two ways (pay at one rate, book at another), does a mechanism trade in the pool whose reserves price the asset (a liquidation that moves the price it settles at), does a payout depend on a number the recipient can move? A correct implementation of an inconsistent model is still an exploit: no guard is missing, no line is wrong, and every round trip returns more than it brought while the external price never moves. Hold the market price constant and quantify the extraction -- who gains, who absorbs it, and how many loops it survives -- before reading the code for a bug. A model defect is still only a lead: it becomes a finding through the same reproduction, evidence and policy gate as any other, and whether it is mechanical arbitrage or market manipulation does not change whether the loss is real.
+
+- **valuation-inconsistency** -- the same asset is valued two ways: one rate credits a claim, another pays it out, so a round trip returns more than it brought (Hylo, December 2025)
+- **mechanism-feedback** -- a mechanism trades in the pool whose reserves price the asset, so it moves the price it settles at and can liquidate a position the external price never made unsafe (Omnipair, 2026)
+
+`blackheart financial classes|detect|stress` names the class, finds the shape in source, and prices a declared model with the market price held constant; the executable pairs live in `blackheart/financial/targets.py`.
 
 ## Validation and verdicts
 
@@ -355,7 +390,7 @@ Deliberately not factors: advertised bounty size, program popularity, ease of re
 
 ## Bounty eligibility gate (the official policy is the sole authority)
 
-> The official, program-specific bug bounty policy is the sole authority on whether a vulnerability is eligible for submission. It decides the eligible assets, the exclusions, the qualifying classes, the required impact, the severity, the attacker prerequisites, the evidence bar, duplicate treatment, disclosure and reward conditions. No internal score, generic numeric threshold, or universal severity-to-payout assumption decides eligibility; internal scoring ranks research only. If the official policy cannot be retrieved or verified the answer is BLOCKED, never an invented decision.
+> The official, program-specific bug bounty policy is the sole authority on whether a vulnerability is eligible for submission. It decides the eligible assets, the exclusions, the qualifying classes, the required impact, the severity, the attacker prerequisites, the evidence bar, duplicate treatment, disclosure and reward conditions. No internal score, generic numeric threshold, or universal severity-to-payout assumption decides eligibility; internal scoring ranks research only. If the official policy cannot be retrieved or verified the answer is BLOCKED, never an invented decision. Before any payable determination, the program's own known-issue documents must have been read and the candidate screened against them; an unread, empty or unverified corpus is not 'novel' and cannot support a payable determination.
 
 The priority score above orders research. It never decides eligibility, and no candidate needs a minimum score to be submitted.
 
@@ -425,10 +460,11 @@ Every candidate passes these seven mandatory gates. They are independent and non
 - audit comparison
 - existing issue and PR comparison
 - known-fix comparison
+- program's own known-issue corpus, screened to NOVEL
 - previously acknowledged behaviour excluded
 - closest prior disclosure and the material difference
 
-*If it fails:* known or already fixed -> D
+*If it fails:* known or already fixed -> C; unscreened or possibly known -> F
 
 ### Gate 7 -- Reportability
 
@@ -466,6 +502,8 @@ A reassessment reports one of four payment determinations, derived from the disp
 - **UNRESOLVED** -- from F: the official rules are ambiguous or the evidence is absent
 
 If the official policy cannot be retrieved or verified the disposition is `BLOCKED — OFFICIAL BOUNTY POLICY NOT VERIFIED`; the technical finding may stay documented while its bounty eligibility is blocked or unassessed.
+
+Before any payable determination, the program's own known-issue documents must have been read and screened. Only a `NOVEL` screen supports B or A; an unread, empty or unverified corpus is `BLOCKED — PROGRAM KNOWN-ISSUE CORPUS NOT VERIFIED`.
 
 Implemented by `blackheart/bounty/gate.py` (`blackheart bounty gate --record <candidate.json>`), and `blackheart.bounty.prepare_submission` carries the disposition in every package.
 

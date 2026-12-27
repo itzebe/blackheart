@@ -214,9 +214,13 @@ def run_demo(root: str | Path, *, runs: int = 300, steps: int = 10) -> dict:
         remaining_uncertainty="This is a reference fixture, not a third-party deployment.",
         recommended_fix="Use virtual shares/assets (or a minimum-liquidity offset) so the first deposit cannot be diluted.",
         retest_result="guarded twin clean",
+        deployment_status="SOURCE_ONLY",
     )
     if not record.confirm():
-        return {"ok": False, "reason": "the finding did not satisfy the evidence gate"}
+        # The demo is a reference fixture, not a deployed target: record it as a
+        # strongly supported lead, never as a live vulnerability.
+        record.status = "STRONGLY_SUPPORTED"
+        record.report_status = "not-submittable"
 
     repo = FindingRepository(root / "findings")
     repo.add(record)
@@ -253,42 +257,50 @@ def run_demo(root: str | Path, *, runs: int = 300, steps: int = 10) -> dict:
 
 COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
     "Start here": (
-        "version", "info", "init", "demo", "guide", "doctor", "capability",
-        "limits", "completeness", "mindset", "doctrine",
+        "version", "info", "init", "demo", "guide", "doctor", "readiness",
+        "capability", "scorecard", "lift", "spec", "proof", "semantics", "artifact",
+        "provenance", "limits", "restrictions", "completeness", "taxonomy", "check",
+        "mindset", "doctrine",
     ),
     "Research": (
         "objectives", "chains", "chain", "hypothesize", "hypothesis", "threatmodel",
-        "investigate", "adversary", "campaign", "hunt", "autohunt", "agent", "drive", "ton",
+        "investigate", "adversary", "campaign", "hunt", "autohunt", "agent", "drive", "crew", "ton",
         "statespace", "discovery",
         "fuzz", "fuzz-bench", "reproduce", "fork-repro", "cargo-repro", "assure",
         "differential",
         "coverage",
         "coverage-engine", "graph", "targets", "value", "interrogate", "explore",
         "evaluate", "evmbench", "symbolic-harness", "differential-fuzz", "properties",
-        "search", "dedupe", "manipulation", "falsify", "semantic", "plan",
+        "search", "dedupe", "manipulation", "financial", "metamorphic", "market", "incidents", "falsify", "semantic", "plan", "solve",
+        "chain-matrix", "pqc", "logic-review", "relations", "unnamed", "assumption", "guard-trace", "flash",
+        "code-query",
+        "formulate", "aede", "poison",
+        "web-probe", "web-crawl", "web-scan", "web-congruence", "web-setup", "web3", "oob",
     ),
     "Ingest & model": (
-        "ingest", "synthesis-metric", "scan", "dossier", "dataflow", "verified-model", "pipeline", "mission", "autonomy", "cosmos", "pallet", "closure",
-        "deployed", "deployment", "live-state", "intake", "belief", "ast-synth", "svm",
+        "ingest", "model-gaps", "funnel", "depth-scan", "selfimprove", "blindspot", "synthesis-metric", "scan", "reachability", "siblings", "selector-clash", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "delta-audit", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure", "math", "vfmath",
+        "deployed", "deployment", "select-contract", "feasibility", "live-state", "intake", "belief", "ast-synth", "ir", "mine", "svm", "mcp",
         "symbolic-evm", "evm-diff", "evm-fuzz", "evm-exec", "debug", "probe", "poc", "layout", "dvdf",
-        "forge-gen",
+        "forge-gen", "lang-repro",
     ),
     "Evidence & findings": (
-        "findings", "baseline", "retest", "audit", "report", "verify", "triage",
+        "findings", "baseline", "retest", "export", "audit", "report", "verify", "triage",
         "impact", "novelty",
-        "integrity", "engagement", "engage", "demonstrate",
+        "integrity", "engagement", "engage", "demonstrate", "repro",
     ),
     "Bounty & intelligence": (
-        "preflight", "known-issues", "bounty", "watch", "monitor", "intel", "program",
+        "preflight", "known-issues", "bounty", "recruit", "watch", "monitor", "scoreboard",
+        "intel", "program",
         "mail", "eligibility", "scope", "ingress", "threatintel",
     ),
     "Engines & tools": (
-        "tools", "engines", "external", "arsenal", "compat", "fork", "gha-analyze", "gha-bench",
+        "tools", "engines", "external", "arsenal", "compat", "rpc", "fork", "fork-harness", "gha-analyze", "gha-bench",
         "cloud", "chrome", "testsparker",
     ),
     "Operations": (
         "queue", "schedule", "trigger", "research", "learn", "continuous",
-        "improve", "provision", "agents", "agents-verify", "models", "environment",
+        "tactics", "pursue", "patch", "forge",
+        "improve", "lessons", "provision", "agents", "agents-verify", "models", "environment",
         "conformance", "regress", "adversarial",
     ),
 }
