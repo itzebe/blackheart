@@ -10,6 +10,7 @@ error.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -450,8 +451,14 @@ def test_the_cli_runs_a_scripted_plan_and_reports_json(
 
 
 def test_the_cli_without_a_provider_returns_no_provider(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # "no provider" is a claim about the environment, so the test states the
+    # environment: an operator (or this sandbox) with an API key exported made
+    # the assertion depend on their shell.
+    monkeypatch.setenv("BLACKHEART_PROVIDERS", "local")
+    for key in [name for name in os.environ if name.upper().endswith("API_KEY")]:
+        monkeypatch.delenv(key, raising=False)
     code = main(["loop"])
     assert code == 2
     assert "NO_PROVIDER" in capsys.readouterr().err
