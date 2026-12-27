@@ -64,16 +64,20 @@ no invariant because an unprivileged actor cannot reach a write (a fail‑closed
    the vault is now modelled further, not yet certified.
 ## Remaining ledger, measured after construct 2 (ForgeVaultV2, API compose)
 
-**29 gaps total** (77 after construct 1): **1 `unresolved`**, 8 `call`,
-6 `internal`, 5 `statement`, 9 `function`.
+**27 gaps total** (77 after construct 1): **1 `unresolved`**, 6 `call`,
+6 `internal`, 5 `statement`, 9 `function`. Two struct‑literal **false links**
+(`ForgeVaultV2.Config`, `WaterfallDistributor.TrancheState`) are no longer counted
+— a `Type({...})` literal is not a call (`_link_names_a_struct`).
 
 - **1 `unresolved` — `deployer.deploy`**: a real external deployer contract, kept
   as a gap (construct 4). The other 48 (`Math.mulDiv/min/max` ×44,
   `MerkleProof.verifyCalldata` ×4) are covered by the model and are no longer
   counted (construct 2).
-- **8 `call` — "is not modelled"**: link targets in `WaterfallDistributor`
-  (an in‑tree library skipped for having no externally callable function) and the
-  factory's own `ForgeVaultV2` self‑calls.
+- **6 `call` — `WaterfallDistributor`**: real calls to an in-tree **pure** library
+  (`allocateLoss`, `distributeYield`, `calculateYieldPerShareDelta`) whose
+  struct-returning, `TrancheState[3]` array-of-struct-parameter bodies are not yet
+  modelled (construct 3). These also cascade into most `internal`/`statement`/
+  `function` gaps below (`_realizeLoss`, `_distribute`, `_queueIfDue`).
 - **6 `internal` + 4 `function` — internal callees not in the alphabet**
   (`_realizeLoss`, `_queueIfDue`, `_provenRoot`, …), where the target function is
   reachable but not a modelled operation.

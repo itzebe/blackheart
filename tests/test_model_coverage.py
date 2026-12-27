@@ -1192,3 +1192,20 @@ def test_canonical_pure_library_calls_are_covered_not_gaps():
     assert not _canonical_pure_library("deployer", "deploy")
     assert not _canonical_pure_library("Math", "deposit")
     assert not _canonical_pure_library("IERC20", "transfer")
+
+
+def test_a_struct_literal_link_is_not_a_coverage_gap():
+    # `ForgeVaultV2.Config({...})` / `TrancheState(...)` parses as a link named
+    # Config/TrancheState, but those are struct type names, not functions of the
+    # callee -- a false link the ledger must not count as a gap.
+    from types import SimpleNamespace
+    from blackheart.ingest.model_coverage import _link_names_a_struct
+
+    surf = SimpleNamespace(structs=(("Config", ()),), file_structs=(("Helper", ()),))
+    tree = {"Vault": surf}
+    assert _link_names_a_struct(SimpleNamespace(callee="Vault", callee_op="Config"), tree)
+    assert _link_names_a_struct(SimpleNamespace(callee="Vault", callee_op="Helper"), tree)
+    # A real function of the callee is not a struct literal.
+    assert not _link_names_a_struct(SimpleNamespace(callee="Vault", callee_op="deposit"), tree)
+    # An unknown callee is left alone rather than claimed to be a struct.
+    assert not _link_names_a_struct(SimpleNamespace(callee="X", callee_op="Config"), tree)
