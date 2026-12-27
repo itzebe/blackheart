@@ -295,13 +295,18 @@ def test_a_harness_dir_inside_the_tree_is_still_skipped(tmp_path):
     assert "needs a balances map" in report.blocked() or "no model" in report.blocked()
 
 
-def test_two_class_bearing_files_are_not_reported_as_one_of_one(tmp_path):
-    """The ledger models read one class per tree, so the denominator must count them."""
+def test_every_class_in_a_tree_is_measured(tmp_path):
+    """A tree with two ledger classes is two contracts, not one.
+
+    It used to be read once (`1 of 2`, blocked); each class is now its own row, so
+    the denominator and the measurement agree.
+    """
     root = tmp_path / "two_tokens"
     root.mkdir()
     (root / "a_token.js").write_text(JS_TOKEN, encoding="utf-8")
     (root / "b_token.js").write_text(JS_TOKEN.replace("Token", "Vault"), encoding="utf-8")
     report = run_funnel(str(root))
-    assert "1 of 2" in report.verdict_line()
-    assert report.blocked(), "reading one of two classes is a partial profile"
-    assert report.skipped == ("b_token.js",)
+    assert "2 of 2" in report.verdict_line()
+    assert report.blocked() == ""
+    assert {row.name for row in report.rows} == {"Token", "Vault"}
+    assert all(row.properties for row in report.rows)
