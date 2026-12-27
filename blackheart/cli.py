@@ -14000,6 +14000,101 @@ def cmd_flash(args: argparse.Namespace) -> int:
     return 0 if report.status == PROFITABLE else 1
 
 
+def _load_assumption_target(name: str, source: str, contract: str):
+    """A target from a registered name or a local source tree/file (composed)."""
+    if name:
+        from .invariants.registry import make_target
+
+        return make_target(name)
+    from pathlib import Path
+
+    from .ingest.protocol import build_protocol
+    from .ingest.solidity import scan_source
+
+    root = Path(source)
+    if not root.exists():
+        raise SystemExit(f"assumption: source {source!r} does not exist")
+    files = ([root] if root.is_file() else sorted(root.rglob("*.sol")))
+    surfaces: dict = {}
+    for path in files:
+        try:
+            for surface in scan_source(path.read_text(encoding="utf-8", errors="replace"),
+                                       str(path)):
+                surfaces[surface.name] = surface
+        except OSError:
+            continue
+    if not surfaces:
+        raise SystemExit(f"assumption: no Solidity contracts found under {source!r}")
+    roots = (contract,) if contract else tuple(surfaces)
+    target, _ = build_protocol(surfaces, infer_links=True, roots=roots)
+    return target
+
+
+def cmd_assumption(args: argparse.Namespace) -> int:
+    """Falsify the environmental assumptions a protocol relies on."""
+    import json
+
+    from .assumption import ASSUMPTIONS, VARIANTS, render, screen
+
+    sub = getattr(args, "assumption_cmd", "") or "list"
+    if sub == "list":
+        rows = [{"poison": pid, "assumption": ASSUMPTIONS.get(pid, "")}
+                for pid in VARIANTS]
+        if getattr(args, "json", False):
+            print(json.dumps(rows, indent=2, sort_keys=True))
+        else:
+            for row in rows:
+                print(f"{row['poison']:20} {row['assumption']}")
+        return 0
+
+    target = _load_assumption_target(args.target or "", args.source or "",
+                                     args.contract or "")
+    control = None
+    if (args.control or args.control_source):
+        control = _load_assumption_target(args.control or "", args.control_source or "",
+                                          args.control_contract or "")
+    report = screen(target, control=control, poison=args.poison,
+                    depth=args.depth, sequences=args.budget,
+                    relations=args.relations)
+    print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+          if args.json else render(report))
+    if report.validated:
+        return 0
+    if all(row.verdict == "INAPPLICABLE" for row in report.rows):
+        return 2
+    return 1
+
+
+def cmd_vfmath(args: argparse.Namespace) -> int:
+    """Falsify the arithmetic of a contract's value map against a control twin."""
+    import json
+
+    from .vfmath import DEFAULT_GRID, render, screen
+
+    target = _load_assumption_target(args.target or "", args.source or "",
+                                     args.contract or "")
+    control = None
+    if (args.control or args.control_source):
+        control = _load_assumption_target(args.control or "", args.control_source or "",
+                                          args.control_contract or "")
+    grid = DEFAULT_GRID
+    if getattr(args, "grid", ""):
+        try:
+            grid = tuple(int(part) for part in args.grid.split(",") if part.strip())
+        except ValueError:
+            print("vfmath: --grid must be comma-separated integers")
+            return 2
+    report = screen(target, op=args.op, param=args.param, output=args.output,
+                    control=control, actor=args.actor, grid=grid)
+    print(json.dumps(report.to_dict(), indent=2, sort_keys=True, default=str)
+          if args.json else render(report))
+    if report.validated:
+        return 0
+    if all(row.verdict == "UNEVALUABLE" for row in report.rows):
+        return 2
+    return 1
+
+
 def cmd_unnamed(args: argparse.Namespace) -> int:
     """Derive what the code does not name: a relation, its oracle, its verdict."""
     from .relations import investigate, render_unnamed
@@ -14052,6 +14147,14 @@ def cmd_unnamed(args: argparse.Namespace) -> int:
         for record in to_finding_records(report):
             repo.save(record)
         print(f"recorded {len(to_finding_records(report))} lead(s) in {args.record}")
+    if getattr(args, "promote", ""):
+        from .relations.promote import promote as promote_relations
+
+        written = promote_relations(report, args.promote,
+                                    target=getattr(report, "target", ""))
+        print(f"promoted {len(written)} UNNAMED relation(s) as a class record + "
+              f"failing-first scaffold in {args.promote} "
+              "(a plan; a model is registered by a human, never generated)")
     unverified_gap = [v for v in report.unverified if v.execution != "BOUND"]
     if args.fail_on_gap and (not report.model_complete or report.truncated
                              or unverified_gap):
@@ -16645,6 +16748,10 @@ def build_parser() -> argparse.ArgumentParser:
     unnamed.add_argument("--record", default="",
                          help="write UNNAMED/UNVERIFIED relations as UNCONFIRMED finding "
                               "leads into this findings directory")
+    unnamed.add_argument("--promote", default="",
+                         help="write each UNNAMED relation as a class record + a "
+                              "failing-first test scaffold into this directory (a plan; "
+                              "a model is registered by a human, never generated)")
     unnamed.add_argument("--fail-on-gap", dest="fail_on_gap", action="store_true",
                          help="exit 2 when the model is incomplete, the search truncated, "
                               "or a broken relation has no oracle")
@@ -16715,6 +16822,65 @@ def build_parser() -> argparse.ArgumentParser:
                                help="the commit the record is bound to")
     poison_parser.add_argument("--json", action="store_true", help="render as JSON")
     poison_parser.set_defaults(func=cmd_poison)
+
+    assumption = sub.add_parser(
+        "assumption",
+        help="falsify the environmental assumptions a protocol relies on: poison "
+             "its token counterparty (fee/rebasing/silent-transfer) and re-certify, "
+             "VALIDATED only when a control twin survives the same poison")
+    asub2 = assumption.add_subparsers(dest="assumption_cmd")
+    assum_list = asub2.add_parser(
+        "list", help="list the poisonable assumptions (the counterparty variants)")
+    assum_list.add_argument("--json", action="store_true", help="render as JSON")
+    assum_screen = asub2.add_parser(
+        "screen", help="poison a target's token and judge the break against a control")
+    assum_screen.add_argument("--target", default="",
+                              help="a registered target name (see `blackheart differential --list`)")
+    assum_screen.add_argument("--source", default="",
+                              help="a local .sol tree or file to compose")
+    assum_screen.add_argument("--contract", default="",
+                              help="with --source: one root contract")
+    assum_screen.add_argument("--control", default="",
+                              help="a registered control (guarded twin) target name")
+    assum_screen.add_argument("--control-source", default="",
+                              help="a guarded twin tree or file")
+    assum_screen.add_argument("--control-contract", default="",
+                              help="with --control-source: one root contract")
+    assum_screen.add_argument("--poison", default="fee-on-transfer",
+                              help="a variant id (see `blackheart assumption list`)")
+    assum_screen.add_argument("--depth", type=int, default=3,
+                              help="max sequence length enumerated (default: 3)")
+    assum_screen.add_argument("--budget", type=int, default=60000,
+                              help="sequence budget (default: 60000)")
+    assum_screen.add_argument("--relations", dest="relations", action="store_true",
+                              default=True,
+                              help="also diff the target's derived relations (default on)")
+    assum_screen.add_argument("--no-relations", dest="relations", action="store_false",
+                              help="skip the relation pass (faster)")
+    assum_screen.add_argument("--json", action="store_true", help="render as JSON")
+    assumption.set_defaults(func=cmd_assumption)
+
+    vf = sub.add_parser(
+        "vfmath",
+        help="falsify the arithmetic of a contract's value map (monotone, positive, "
+             "homogeneous, subadditive) by sampling f(input) and judging a break "
+             "against a control twin")
+    vf.add_argument("--target", default="", help="a registered target name")
+    vf.add_argument("--source", default="", help="a local .sol tree or file to compose")
+    vf.add_argument("--contract", default="", help="with --source: one root contract")
+    vf.add_argument("--control", default="", help="a registered control target name")
+    vf.add_argument("--control-source", default="", help="a guarded twin tree or file")
+    vf.add_argument("--control-contract", default="",
+                    help="with --control-source: one root contract")
+    vf.add_argument("--op", required=True, help="the operation to sample (e.g. deposit)")
+    vf.add_argument("--param", required=True, help="its input parameter (e.g. amount)")
+    vf.add_argument("--output", required=True,
+                    help="dotted snapshot path to the result (e.g. shares.attacker)")
+    vf.add_argument("--actor", default="attacker", help="the acting account")
+    vf.add_argument("--grid", default="",
+                    help="comma-separated input grid (default: the built-in grid)")
+    vf.add_argument("--json", action="store_true", help="render as JSON")
+    vf.set_defaults(func=cmd_vfmath)
 
     aede = sub.add_parser(
         "aede",
