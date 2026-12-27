@@ -45,3 +45,21 @@ def test_a_wide_protocol_terminates_and_names_its_bound(tmp_path):
     assert "left out" in model.summary, model.summary
     certify = next(s for s in result.stages if s.stage == "certify")
     assert "sequence budget" in certify.summary, certify.summary
+
+
+def test_the_composition_cap_is_configurable():
+    """The cap is a search-budget trade-off, so the operator can widen it.
+
+    It was a module constant with no way to change it: a run whose gap reason
+    said "the composition did not include the callee" named a remedy the CLI
+    did not have.
+    """
+    assert PipelineConfig().protocol_max_contracts == _MAX_PROTOCOL_COMPOSITION
+    from blackheart.cli import build_parser
+
+    parser = build_parser()
+    args = parser.parse_args(["pipeline", "--source", "/tmp", "--protocol",
+                              "--protocol-max-contracts", "24"])
+    assert args.protocol_max_contracts == 24
+    default = parser.parse_args(["pipeline", "--source", "/tmp", "--protocol"])
+    assert default.protocol_max_contracts == _MAX_PROTOCOL_COMPOSITION

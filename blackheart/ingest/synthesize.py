@@ -12064,19 +12064,27 @@ def _qualify_array_member_calls(contract: ContractSurface,
         replace(func, body=rewrite(func)) for func in contract.functions))
 
 
-def _super_override_functions(contract: ContractSurface,
-                              registry: dict) -> tuple[FunctionSurface, ...]:
-    """The nearest base definition of every function this contract overrides.
+def _super_override_functions(
+        contract: ContractSurface,
+        registry: dict) -> tuple[tuple[FunctionSurface, ContractSurface], ...]:
+    """The nearest base definition of every function a ``super.`` call runs.
 
     ``super.f()`` runs that body, not the override that shadows it. Bases are
     walked depth-first in declaration order, which is the linearisation of the
     single-inheritance chains this resolves; a diamond whose ``super`` lands on
     a different base keeps the override's own model, which is a declared gap.
+
+    A name the contract does **not** override is collected too, because
+    ``super._pause()`` still runs the base's code: OZ's `PausableUpgradeable`
+    lives in a dependency, so the derived surface never carries `_pause` at all
+    and every `pause()`/`unpause()` was an external gap. The declaring surface
+    travels with the function: the body writes *its* state (`_paused`), and the
+    model's fail-closed identifier audit needs those names in scope.
     """
     if not registry or not contract.bases:
         return ()
     own = {f.name for f in contract.functions if not f.declaration_only}
-    found: dict[str, FunctionSurface] = {}
+    bases: list[ContractSurface] = []
     queue = list(contract.bases)
     seen: set[str] = set()
     while queue:
@@ -12087,11 +12095,54 @@ def _super_override_functions(contract: ContractSurface,
         base = registry.get(name)
         if base is None:
             continue
-        for func in base.functions:
-            if func.declaration_only or func.name not in own:
-                continue
-            found.setdefault(func.name, func)
+        bases.append(base)
         queue.extend(base.bases)
+    texts = [f.body for f in contract.functions]
+    texts.extend(body for _name, body in contract.modifier_bodies)
+    # A ``super.`` call inside an *inherited* body is still a call this target
+    # makes: `EthosVouchV2` never declares `pause`, but the `pause` it inherits
+    # from `AccessControlV2` is `super._pause()`, and the callgraph attributes
+    # that body to `EthosVouchV2`. The base bodies are read for their own
+    # ``super.`` names so the model carries `super._pause` for the derived
+    # contract too -- a superset of the linearisation, and an extra model no
+    # call names is inert.
+    for base in bases:
+        texts.extend(f.body for f in base.functions)
+        texts.extend(body for _name, body in base.modifier_bodies)
+    wanted = set(own)
+    for text in texts:
+        wanted.update(re.findall(r"\bsuper\s*\.\s*([A-Za-z_]\w*)\s*\(", text or ""))
+    found: dict[str, tuple[FunctionSurface, ContractSurface]] = {}
+    for base in bases:
+        for func in base.functions:
+            if func.declaration_only or func.name not in wanted:
+                continue
+            found.setdefault(func.name, (func, base))
+    # A base body calls the base's *own* helpers: OZ's `pause()` is
+    # `_pause()`, and the derived contract never declares `_pause`, so the
+    # helper was neither in the contract's internal names nor in ``wanted``
+    # and `super.pause()` modelled only as far as its first statement. Pull in
+    # every base function the collected bodies name, to a fixpoint over the
+    # bases' own functions (bounded by how many the bases declare).
+    by_name: dict[str, tuple[FunctionSurface, ContractSurface]] = {}
+    for base in bases:
+        for func in base.functions:
+            if not func.declaration_only:
+                by_name.setdefault(func.name, (func, base))
+    changed = True
+    while changed:
+        changed = False
+        for func, base in list(found.values()):
+            for callee in re.findall(r"\b([A-Za-z_]\w*)\s*\(", func.body or ""):
+                if callee in found or callee not in by_name:
+                    continue
+                if callee in own:
+                    # A virtual call from a base body dispatches to the
+                    # contract's own override, never to the base's copy.
+                    continue
+                candidate, owner = by_name[callee]
+                found[callee] = (candidate, owner)
+                changed = True
     return tuple(found.values())
 
 
@@ -12367,21 +12418,28 @@ def synthesize(contract: ContractSurface, *,
     super_models: list[OpModel] = []
     super_funcs = _super_override_functions(contract, registry or {})
     if super_funcs:
-        super_funcs = tuple(replace(f, body=normalise_function(f))
-                            for f in super_funcs)
-        super_internal = internal_names | frozenset(f.name for f in super_funcs)
-        super_models = [replace(model, name=f"super.{model.name}")
-                        for model in (
-                            interpret(f, owner_var, super_internal, structs_index,
-                                      state_names, events,
-                                      bare_call_names={
-                                          n: callee_params.get(n, ())
-                                          for n in super_internal},
-                                      modifier_bodies=modifier_bodies,
-                                      modifier_params=modifier_param_map,
-                                      loop_notes=loop_notes)
-                            for f in super_funcs)
-                        if model.modelled]
+        super_funcs = tuple((replace(f, body=normalise_function(f)), base)
+                            for f, base in super_funcs)
+        super_internal = internal_names | frozenset(f.name for f, _base in super_funcs)
+        for func, base in super_funcs:
+            # The base body writes the base's own state (``_paused``), so its
+            # declarations join the identifier scope for this one model. Without
+            # that the fail-closed audit marked the body unmodelled and every
+            # ``super._pause()`` stayed a gap.
+            base_state = (state_names
+                          | frozenset(var for var, _typ in base.state_types)
+                          | frozenset(_state_shape(base)[0])
+                          | frozenset(_state_shape(base)[1]))
+            model = interpret(func, owner_var, super_internal, structs_index,
+                              base_state, events,
+                              bare_call_names={
+                                  n: callee_params.get(n, ())
+                                  for n in super_internal},
+                              modifier_bodies=modifier_bodies,
+                              modifier_params=modifier_param_map,
+                              loop_notes=loop_notes)
+            if model.modelled:
+                super_models.append(replace(model, name=f"super.{model.name}"))
     bare_names = {name: callee_params.get(name, ())
                   for name in internal_names | public_names | hooks}
     for func in contract.functions:

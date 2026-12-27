@@ -12641,6 +12641,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         contract_name=getattr(args, "contract", "") or "",
         protocol=getattr(args, "protocol", False),
         protocol_infer_links=getattr(args, "protocol_infer_links", True),
+        protocol_max_contracts=getattr(args, "protocol_max_contracts", 16),
         ast_path=getattr(args, "ast", "") or "",
         compiler_ast=getattr(args, "compiler_ast", False),
         compiler=getattr(args, "compiler", "") or "",
@@ -19175,7 +19176,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help=argparse.SUPPRESS)
     ms.set_defaults(allow_fallback=True)
     ms.add_argument("--assume-known", action="store_true")
-    ms.add_argument("--out", default="")
+    ms.add_argument("--out", default="", metavar="DIR",
+                    help="directory the mission writes mission.json and "
+                         "MISSION.md into")
     ms.add_argument("--json", action="store_true")
     ms.set_defaults(func=cmd_mission)
 
@@ -19238,6 +19241,12 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--no-infer-links", dest="protocol_infer_links",
                     action="store_false", default=True,
                     help="with --protocol, do not infer links from source calls")
+    pl.add_argument("--protocol-max-contracts", type=int, default=16,
+                    dest="protocol_max_contracts",
+                    help="with --protocol, how many contracts the composition may "
+                         "enter (default 16). A wider closure covers calls into "
+                         "more contracts at a super-linear search cost; a call "
+                         "into a dropped contract is a named gap")
     pl.add_argument("--ast", default="",
                     help="with --source, a solc source-unit AST or combined-json file "
                          "to build the surface from instead of the lexer")

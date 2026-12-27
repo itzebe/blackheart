@@ -58,9 +58,29 @@ def _full_receiver(text: str, match: "re.Match[str]") -> tuple[str, str]:
         prefix = prefix[:-1].rstrip()
     tail = _PATH_TAIL.search(prefix)
     path = tail.group(1) if tail else ""
+    # A statement keyword is never a receiver, and it reaches the receiver here:
+    # ``return super.paused()`` read as a call on ``return.super``, ``return
+    # Math.mulDiv(..)`` on ``return.Math``, ``try IERC1822Proxiable(x).f()`` on
+    # ``try.IERC1822Proxiable(x)`` and ``revert ERC1967Utils.E(..)`` on
+    # ``revert.ERC1967Utils``. Four real constructs on one live protocol were
+    # reported as unresolved receivers invented by the parser, not by the code.
+    receiver = (path + "." if path else "") + g1 + cast
+    keyword = ""
+    while True:
+        stripped = re.sub(r"^(%s)\s*\.\s*" % "|".join(sorted(_STATEMENT_KEYWORDS)),
+                          "", receiver)
+        if stripped == receiver:
+            break
+        keyword = keyword or receiver.split(".")[0].strip()
+        receiver = stripped
+    if keyword == "revert":
+        # ``revert Lib.Err(x)`` is an abort, not a call: the model already
+        # reverts there and no callee code runs.
+        return "", ""
     if g1 in _LOW_LEVEL_MEMBERS:
-        return (path, g1) if path else ("", op)
-    return (path + "." if path else "") + g1 + cast, op
+        return (receiver.rsplit(".", 1)[0] if "." in receiver else "", g1) \
+            if receiver else ("", op)
+    return receiver, op
 
 
 _LOCAL_DECL_TYPE = re.compile(
@@ -288,6 +308,25 @@ def _param_types(func: object) -> dict[str, str]:
     return out
 
 
+def _declared_return(surface: ContractSurface, name: str,
+                     contracts: Mapping[str, ContractSurface],
+                     seen: set[str]) -> str:
+    """The bare declared return type of ``name``, walking the base chain."""
+    if surface.name in seen:
+        return ""
+    seen.add(surface.name)
+    for func in surface.functions:
+        if func.name == name and func.returns:
+            return _bare_type(str(func.returns[0]).strip())
+    for base in getattr(surface, "bases", ()) or ():
+        parent = contracts.get(_bare_type(base))
+        if parent is not None:
+            found = _declared_return(parent, name, contracts, seen)
+            if found:
+                return found
+    return ""
+
+
 def declared_receiver_type(receiver: str, surface: ContractSurface,
                            contracts: Mapping[str, ContractSurface],
                            params: Optional[Mapping[str, str]] = None) -> str:
@@ -304,6 +343,14 @@ def declared_receiver_type(receiver: str, surface: ContractSurface,
     def state_type(owner: ContractSurface, name: str) -> str:
         return _element_type(str(_inherited(owner, contracts, "state_types").get(name, "")))
 
+    call = re.match(r"^([A-Za-z_]\w*)\s*\(\s*\)$", (receiver or "").strip())
+    if call:
+        # ``_getEthosAttestation().getServiceAndAccountHash(...)`` runs the code
+        # of the helper's *declared return*: an interface here, whose read-only
+        # member is a bounded input once the receiver is typed.
+        declared = _declared_return(surface, call.group(1), contracts, set())
+        if declared:
+            return declared
     segments = [seg for seg in _split_path(receiver) if seg]
     if not segments:
         return ""
@@ -511,25 +558,31 @@ def _resolve_delegate(caller: str, op: str,
     return "", f"no implementation in the tree forwards {caller}'s interface"
 
 
-def _transitive_bodies(body: str, bodies: dict[str, str]) -> list[str]:
-    """The function body plus the bodies of the internal helpers it calls.
+def _transitive_bodies(body: str,
+                       bodies: dict[str, str]) -> list[tuple[str, str]]:
+    """``(body text, the function that body belongs to)`` for a body and its helpers.
 
     ``splitDAO`` calls ``withdrawRewardFor``, which calls ``rewardAccount.payOut``;
     the receiver call is in the helper, so a body-only scan misses the link. A
     helper is followed only when the name is a function of the same contract and
     it has not been visited, so a cycle cannot loop.
+
+    The owner name travels with the text because a helper's receiver types come
+    from *its* parameters, not the entry function's: ``_addReview(..., IEthosProfile
+    ethosProfile)`` calls ``ethosProfile.incrementProfileCount()``, and binding the
+    entry function's parameter types to that body left the receiver untyped.
     """
     seen: set[str] = set()
-    out = [body]
-    frontier = [body]
+    out = [(body, "")]
+    frontier = [(body, "")]
     while frontier:
-        text = frontier.pop()
+        text, _owner = frontier.pop()
         for match in _BARE_CALL.finditer(text):
             name = match.group(1)
             if name in bodies and name not in seen:
                 seen.add(name)
-                out.append(bodies[name])
-                frontier.append(bodies[name])
+                out.append((bodies[name], name))
+                frontier.append((bodies[name], name))
     return out
 
 
@@ -621,20 +674,30 @@ def infer_calls(contracts: dict[str, ContractSurface], *,
         bodies = {f.name: f.body for f in surface.functions
                   if f.body and not f.declaration_only
                   and f.mutability not in ("view", "pure", "constant")}
+        by_name = {f.name: f for f in surface.functions}
         for func in surface.functions:
             if not func.externally_callable:
                 continue
             params = _param_types(func)
-            for index, text in enumerate(_transitive_bodies(func.body, bodies)):
-                # A comment is whitespace: ``// ... safety check.`` followed by
-                # ``if (`` on the next line read as the call ``check.if(...)``.
-                text = normalise_safe_erc20_positional(
-                    _strip_comments(text), surface, type_registry,
-                    params if index == 0 else {})
+            for index, (text, owner) in enumerate(
+                    _transitive_bodies(func.body, bodies)):
                 # A helper's body has the helper's parameters, not the entry
                 # function's: binding the wrong type could hide a real call.
                 scoped = dict(params) if index == 0 else {}
+                if index and owner in by_name:
+                    scoped = _param_types(by_name[owner])
+                # A comment is whitespace: ``// ... safety check.`` followed by
+                # ``if (`` on the next line read as the call ``check.if(...)``.
+                text = _strip_comments(text)
+                # The positional SafeERC20 rewrite needs the same receiver types
+                # as the resolution below -- parameters *and* locals -- so it
+                # runs after the scope is built. With an empty scope,
+                # ``IERC20 token = IERC20(x); token.safeTransferFrom(..)`` in an
+                # inlined helper stayed an unresolved ``IERC20.safeTransferFrom``
+                # link and the whole transfer edge was a gap.
                 scoped.update(_local_decl_types(text))
+                text = normalise_safe_erc20_positional(
+                    text, surface, type_registry, scoped)
                 for match in _RECEIVER_CALL.finditer(text):
                     if match.group(1) in _STATEMENT_KEYWORDS:
                         continue

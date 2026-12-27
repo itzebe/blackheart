@@ -983,6 +983,48 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   guard is `PROVEN`. Acceptance bar: `tests/test_unique_binding.py`; see
   `docs/UNIQUE_BINDING.md`.
 
+- **A composition gap says what it could not resolve, and a `super.` call is not a gap.**
+  Measured on the live Ethos tree (`EthosVouchV2 --protocol`, 50 contracts): **28
+  gaps -> 11**, `modelled 467/467`, zero unmodelled statements and functions in
+  the target's own surface. Four fixes, each structural rather than cosmetic.
+  (1) A receiver is typed from its **declarations**, not only from state: the
+  call `ethosProfile.incrementProfileCount()` lives inside an inlined helper
+  whose receiver is that helper's own parameter, and the composition resolved
+  the type through the contract's signature (`_parameter_type`); one declared
+  type resolves, two are ambiguity. (2) A `super._pause()` names no composed
+  contract, so the ledger read every OZ-derived `pause()` as an *external* gap
+  -- twelve of them. The synthesiser already builds the base body as a super
+  model, so the edge is `MODELLED` (`kind=super-call`) when
+  `target._super_helpers` carries the name; the collection also reads the
+  **inherited** bodies for their own `super.` names (the `pause` a derived
+  contract never declares), and pulls in the base's own helpers to a fixpoint
+  (`Pause -> _pause`), because a base body calls helpers the derived surface
+  does not carry. (3) A callee that is in the tree but **outside the composed
+  set** -- or dropped by the cap -- is named in the gap with its remedy
+  (`--contract NAME`, `--protocol-max-contracts`), because "receiver cannot be
+  resolved" sent the operator hunting a typing bug that did not exist; the cap
+  itself is configurable (`PipelineConfig.protocol_max_contracts`). (4) The
+  rooted closure includes a root's **callers' own callees**, so a truncated
+  closure cannot silently drop the contract a root's entry point depends on.
+  The remainder is honest: five `ERC1967Utils.upgradeToAndCall` (assembly,
+  privileged), three `permit` links into OZ's ECDSA path, three calls into
+  `EthosProfile`, a legacy sibling the closure deliberately does not enter.
+  Two defects this found in the *ledger*: a loop variable named `name` clobbered
+  the composition's own name (the target reported the last sibling's name), and
+  a `super` edge had no coverage kind at all. A third was a **false gap**: a
+  `LINKED` edge names the receiver's *declared type*, and the ledger kept the
+  single-contract status even when that type resolved to exactly one composed
+  implementation -- three `permit` calls were counted as gaps whose own reason
+  said the composition models them. Measured, not assumed: with no link at all
+  the composition runs `token.transfer` (`Token.balanceOf` moves, the step
+  `COMPLETED`, nothing unmodelled), so the edge is `MODELLED`
+  (`kind=composed-link`); a type naming two implementations, or an unmodelled
+  body, stays a gap (`_composed_implementation`). Acceptance bars:
+  `tests/test_composition_gaps.py` (the false gap, and the ambiguity that stays
+  one), `tests/test_model_coverage.py` (a declared type that resolves needs no
+  link), `tests/test_protocol_termination.py` (the configurable cap),
+  `tests/test_hunt_source.py` (the composition name), `tests/test_mission.py`
+  (`--out` names a directory, and a file path says so instead of raising EEXIST).
 - **An infinite mint is a cap break, and it is executable** (`cap:<supply>-<cap>`
   in `ingest/synthesize.py`, shared by `ast_synth`). The taxonomy listed "Token
   mint without cap / infinite mint" as a lead only; `synthesize` now derives the
