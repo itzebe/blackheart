@@ -2533,12 +2533,14 @@ def _portfolio_fallback(target, config, identity, cert, started=None):
     return _PortfolioCertificate(list(res.violations))
 
 
-def _best_violation(cert, target) -> tuple[dict, list[AttackStep], dict]:
+def _best_violation(cert, target, *,
+                    prefer_renderable: bool = False) -> tuple[dict, list[AttackStep], dict]:
     """Pick the violation with the strongest priced consequence, deterministically.
 
-    Ordered by: financial impact, an authorization break, whether the attacker
-    triggers the break, the attacker's profit, the victim's loss, and finally the
-    shortest sequence.
+    Ordered by: whether a PoC will render an impact-bearing witness (only when
+    ``prefer_renderable``), financial impact, an authorization break, whether the
+    attacker triggers the break, the attacker's profit, the victim's loss, and
+    finally the shortest sequence.
     """
     best = None
     for violation in cert.violations:
@@ -2554,9 +2556,27 @@ def _best_violation(cert, target) -> tuple[dict, list[AttackStep], dict]:
         # another account's is a true bug but not the attack, and it used to win
         # on a higher ``victim_loss``.
         triggered = 1 if steps[-1].actor == "attacker" else 0
+        invariant_id = str(violation.get("invariant_id", ""))
+        impact = 1 if priced.get("financial_impact_established") else 0
+        # When a PoC will be rendered, prefer a witness whose invariant pocgen can
+        # actually render *and* that carries impact (or an authorization break): an
+        # unrenderable invariant (`share-price-never-falls`) yields `UNSUPPORTED`,
+        # so the reviewer gets no real guarded-control run and must reject, while a
+        # renderable impact witness (`ether:solvency:<mapping>`) is reproducible with
+        # a control. It is a preference, never a gate: a non-impact or unrenderable
+        # witness still wins when no better one exists.
+        renderable_impact = 0
+        if prefer_renderable and (impact or "authorization:" in invariant_id):
+            try:
+                from .pocgen import is_renderable
+
+                renderable_impact = 1 if is_renderable(invariant_id) else 0
+            except Exception:  # noqa: BLE001 -- a preference must not sink the run
+                renderable_impact = 0
         score = (
-            1 if priced.get("financial_impact_established") else 0,
-            1 if str(violation.get("invariant_id", "")).startswith("authorization:") else 0,
+            renderable_impact,
+            impact,
+            1 if invariant_id.startswith("authorization:") else 0,
             triggered,
             int(priced.get("attacker_profit", 0) or 0),
             int(priced.get("victim_loss", 0) or 0),
@@ -2962,7 +2982,7 @@ def _run_protocol_source_pipeline(
         _stage(result, "certify", "NO_VIOLATION", result.reasons[0])
         return result
 
-    violation, steps, economic = _best_violation(cert, target)
+    violation, steps, economic = _best_violation(cert, target, prefer_renderable=config.run_poc)
     steps = _protocol_steps(steps, surfaces)
     invariant_id = str(violation.get("invariant_id", ""))
     if not invariant_id or not steps:
@@ -3960,7 +3980,7 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         _stage(result, "certify", "NO_VIOLATION", result.reasons[0])
         return result
 
-    violation, steps, economic = _best_violation(cert, target)
+    violation, steps, economic = _best_violation(cert, target, prefer_renderable=config.run_poc)
     invariant_id = str(violation.get("invariant_id", ""))
     if not invariant_id or not steps:
         result.status = "ERROR"
