@@ -910,3 +910,32 @@ def test_a_stale_duplicate_check_must_be_rerun_at_submission():
                           duplicate_check="searched, no strong match",
                           duplicate_check_at="not-a-date")
     assert duplicate_check_established(bad)[0] is False
+
+
+# --------------------------------------------------------------------------- #
+# A value-extraction claim must show a measured transfer, not just insolvency
+# --------------------------------------------------------------------------- #
+
+def test_a_net_zero_solvency_break_is_not_a_payable_extraction():
+    out = gate_candidate(_record(
+        vulnerability_class="RecipientBank:ether:solvency:balances",
+        attacker_profit=0, victim_loss=0,
+        duplicate_check="searched, no strong match"))
+    assert out.disposition == Disposition.VALID_NOT_PAYABLE, out.blockers
+    assert any("net-zero solvency break" in b for b in out.blockers)
+
+
+def test_a_solvency_break_with_a_measured_gain_clears_the_extraction_gate():
+    out = gate_candidate(_record(
+        vulnerability_class="RecipientBank:ether:solvency:balances",
+        attacker_profit=3, victim_loss=3,
+        duplicate_check="searched, no strong match"))
+    assert out.disposition == Disposition.SUBMISSION_READY, out.blockers
+
+
+def test_a_solvency_record_without_a_ledger_is_not_newly_refused():
+    """A manual record that never recorded a ledger is left to the other gates."""
+    out = gate_candidate(_record(
+        vulnerability_class="RecipientBank:ether:solvency:balances",
+        duplicate_check="searched, no strong match"))
+    assert out.disposition == Disposition.SUBMISSION_READY, out.blockers
