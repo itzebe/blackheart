@@ -1,0 +1,51 @@
+{
+  "name": "starknet-cairo",
+  "label": "Starknet (Cairo)",
+  "kind": "non-evm",
+  "vm": "Cairo VM (Starknet OS)",
+  "languages": [
+    "Cairo"
+  ],
+  "extensions": [
+    ".cairo"
+  ],
+  "manifests": [
+    "Scarb.toml"
+  ],
+  "content_signals": [
+    "#\\[starknet::contract\\]",
+    "starknet::",
+    "get_caller_address"
+  ],
+  "storage_model": "a flat storage address space per contract, addressed by Pedersen hashes",
+  "account_model": "contracts at 252-bit addresses; the caller is read from the execution context",
+  "crypto": [
+    "Stark curve",
+    "Pedersen hash",
+    "Poseidon hash"
+  ],
+  "cross_chain": [
+    "StarkGate",
+    "LayerZero"
+  ],
+  "proxy": [
+    "upgradeable via replace_class",
+    "SNIP-5 proxy"
+  ],
+  "local_env": [
+    "scarb"
+  ],
+  "tools": [
+    "scarb",
+    "starknet-devnet",
+    "cairo-lint"
+  ],
+  "docs": [
+    "https://book.cairo-lang.org/",
+    "https://docs.starknet.io/"
+  ],
+  "limitations": [
+    "The shared ledger model covers balance/supply movement; Starknet syscalls beyond storage read/write are a named gap."
+  ],
+  "verified_at": "2026-12-25"
+}

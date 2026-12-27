@@ -19,6 +19,7 @@ from blackheart.doctrine import (
     FORBIDDEN_OPERATIONS,
     HYPOTHESIS_REQUIRED_FIELDS,
     INVESTIGATION_METHODS,
+    INVESTIGATION_DEPTH,
     LIFECYCLE,
     OPERATIONAL_IDENTITY,
     PHASE_BY_KEY,
@@ -169,6 +170,17 @@ def test_investigation_methods_are_offered():
         assert needle in joined, needle
 
 
+def test_investigation_depth_is_a_siege_not_a_survey():
+    """The posture is depth over breadth, with the tools that find subtle defects."""
+    joined = " ".join(INVESTIGATION_DEPTH).lower()
+    assert "siege" in joined and "survey" in joined
+    for tool in ("echidna", "medusa", "halmos", "differential"):
+        assert tool in joined, tool
+    assert doctrine_dict()["investigation_depth"] == list(INVESTIGATION_DEPTH)
+    assert "siege" in doctrine_prompt_block().lower()
+    assert "Investigation depth" in doctrine_document()
+
+
 # --------------------------------------------------------------------------- #
 # Finding record sections (mission section 4)
 # --------------------------------------------------------------------------- #
@@ -246,7 +258,7 @@ def test_security_invariants_are_non_negotiable_and_cover_the_mission():
 def test_module_exports_are_stable():
     for name in ("OPERATIONAL_IDENTITY", "LIFECYCLE", "PHASE_BY_KEY", "phase",
                  "ATTACK_SURFACES", "HYPOTHESIS_REQUIRED_FIELDS",
-                 "INVESTIGATION_METHODS", "VALIDATION_REQUIREMENTS",
+                 "INVESTIGATION_METHODS", "INVESTIGATION_DEPTH", "VALIDATION_REQUIREMENTS",
                  "FINDING_VERDICTS", "REVIEW_QUESTIONS", "FINDING_SECTIONS",
                  "PRIORITY_FACTORS", "priority_score", "prioritize",
                  "RESPONSIBILITIES", "SECURITY_INVARIANTS", "doctrine_dict",

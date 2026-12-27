@@ -1753,6 +1753,33 @@ def _dedupe_creations(creations: list[CreationCoverage]
     return out
 
 
+_CANONICAL_MATH_OPS = frozenset({
+    "mulDiv", "mulDivRoundingUp", "min", "max", "sqrt", "sqrtRoundingUp",
+    "average", "abs", "add", "sub", "mul", "div",
+})
+_CANONICAL_MERKLE_OPS = frozenset({
+    "verify", "verifyCalldata", "processProof", "processProofCalldata",
+    "multiProofVerify", "multiProofVerifyCalldata",
+})
+
+
+def _canonical_pure_library(receiver: str, op: str) -> bool:
+    """A call to a canonical, pure library function the model already covers.
+
+    ``Math.mulDiv``/``min``/``max`` are computed exactly by ``synthesize`` and
+    ``MerkleProof.verify`` returns a boolean the model binds as a bounded input.
+    Counting either as an unresolved call edge under-reports coverage -- the
+    ledger said "gap" for a call the model handles. ``deployer.deploy`` names a
+    real external contract and is deliberately not matched, so it stays a gap.
+    """
+    base = receiver[7:] if receiver.startswith("return.") else receiver
+    if base == "Math":
+        return op in _CANONICAL_MATH_OPS
+    if base == "MerkleProof":
+        return op in _CANONICAL_MERKLE_OPS
+    return False
+
+
 def _composed_implementation(targets: Mapping[str, Any], declared: str,
                              op: str) -> Optional[str]:
     """The one composed contract a declared-type receiver runs, or ``None``.
@@ -1777,6 +1804,22 @@ def _composed_implementation(targets: Mapping[str, Any], declared: str,
         if model is not None and getattr(model, "modelled", False):
             matches.append(name)
     return matches[0] if len(matches) == 1 else None
+
+
+def _link_names_a_struct(link: Any, tree: Optional[Mapping[str, ContractSurface]]) -> bool:
+    """Whether a call link's ``callee_op`` is a struct type (a struct literal).
+
+    ``ForgeVaultV2.Config({...})`` / ``TrancheState(...)`` parses as a call to a
+    link named ``Config``/``TrancheState``, but those are struct type names, not
+    functions of the callee -- a false link the ledger must not count as a gap.
+    """
+    surface = (tree or {}).get(getattr(link, "callee", ""))
+    if surface is None:
+        return False
+    names = {s[0] for s in (getattr(surface, "structs", ()) or ())}
+    names |= {s[0] for s in (getattr(surface, "file_structs", ()) or ())}
+    return getattr(link, "callee_op", None) in names
+
 
 def protocol_coverage(targets: dict[str, Any],
                       links: Iterable[Any] = (),
@@ -1983,6 +2026,10 @@ def protocol_coverage(targets: dict[str, Any],
 
     link_by_key: dict[tuple[str, str, str], Any] = {}
     for link in links:
+        if _link_names_a_struct(link, tree):
+            # ``Type({...})`` / ``Type(...)`` is a struct literal, not a call to
+            # a function of ``link.callee`` -- a false link, not a gap.
+            continue
         link_by_key[(link.caller, link.caller_op, link.callee_op)] = link
         callee = targets.get(link.callee)
         model = callee.op_model(link.callee_op) if callee is not None else None
@@ -2236,6 +2283,22 @@ def protocol_coverage(targets: dict[str, Any],
                             "state-search gap"),
                     evidence="callgraph unresolved (read-only)",
                     kind="external-read"))
+                continue
+            if _canonical_pure_library(receiver, op):
+                # ``Math.mulDiv``/``min``/``max`` are computed exactly by the
+                # synthesiser and ``MerkleProof.verify`` returns a boolean the
+                # model binds as a bounded input. Both ARE covered, so counting
+                # them as unresolved call edges under-reported coverage -- the
+                # ledger said "gap" for a call the model handles. ``deployer.deploy``
+                # (a real external contract) is deliberately not matched.
+                resolved.append(CallEdgeCoverage(
+                    caller=caller, caller_op=str(item.get("caller_op", "")),
+                    callee=receiver, callee_op=op, status=MODELLED, reachable=True,
+                    reason=("canonical pure library call: a Math helper is "
+                            "computed exactly and MerkleProof returns a bounded "
+                            "boolean -- covered by the model, not a gap"),
+                    evidence="callgraph unresolved (canonical pure library)",
+                    kind="library-pure"))
                 continue
             resolved.append(CallEdgeCoverage(
                 caller=caller,

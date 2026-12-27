@@ -1,0 +1,50 @@
+{
+  "name": "ton",
+  "label": "TON (FunC / Tact)",
+  "kind": "non-evm",
+  "vm": "TVM",
+  "languages": [
+    "TON FunC/Tact"
+  ],
+  "extensions": [
+    ".fc",
+    ".func",
+    ".tact",
+    ".tolk"
+  ],
+  "manifests": [
+    "package.json"
+  ],
+  "content_signals": [
+    "recv_internal",
+    "recv_external",
+    "load_data\\(",
+    "tact\\s+contract"
+  ],
+  "storage_model": "a single contract data cell (TL-B) persisted as one register",
+  "account_model": "contracts at 256-bit addresses; messages carry a sender address",
+  "crypto": [
+    "ed25519",
+    "sha256"
+  ],
+  "cross_chain": [
+    "TON bridge",
+    "LayerZero"
+  ],
+  "proxy": [],
+  "local_env": [
+    "node",
+    "npm"
+  ],
+  "tools": [
+    "blueprint",
+    "sandbox"
+  ],
+  "docs": [
+    "https://docs.ton.org/"
+  ],
+  "limitations": [
+    "The scanner recovers contract surface and leads; TVM execution is not modelled."
+  ],
+  "verified_at": "2026-12-25"
+}

@@ -1,0 +1,20 @@
+{
+  "name": "web",
+  "label": "Web application / dApp frontend",
+  "kind": "web",
+  "vm": "JavaScript/TypeScript runtime and HTTP",
+  "languages": ["JavaScript/TypeScript"],
+  "extensions": [".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".html"],
+  "manifests": ["package.json"],
+  "content_signals": ["ethers", "viem", "wagmi", "@solana/web3.js", "window.ethereum", "fetch\\(", "express\\("],
+  "storage_model": "application state in a database or browser storage",
+  "account_model": "sessions, wallets and API credentials",
+  "crypto": ["wallet signatures (EIP-191 / EIP-712)", "TLS"],
+  "cross_chain": ["RPC providers", "indexers"],
+  "proxy": ["reverse proxy", "CDN"],
+  "local_env": ["node", "npm"],
+  "tools": ["njsscan", "retire", "gitleaks"],
+  "docs": ["https://developer.mozilla.org/en-US/docs/Web"],
+  "limitations": ["Only read-only HTTP probing and source inspection; no authentication or account creation is performed."],
+  "verified_at": "2026-12-25"
+}

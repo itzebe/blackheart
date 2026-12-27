@@ -62,21 +62,22 @@ no invariant because an unprivileged actor cannot reach a write (a fail‑closed
    `tests/fixtures/math_ternary` + `tests/test_math_ternary.py` pin the shape,
    the builtin's exactness and condition‑preservation. The rung stays BOUND (4):
    the vault is now modelled further, not yet certified.
-## Remaining ledger, measured after construct 1 (ForgeVaultV2, API compose)
+## Remaining ledger, measured after construct 2 (ForgeVaultV2, API compose)
 
-77 gaps total: **49 `unresolved`**, 8 `call`, 6 `internal`, 5 `statement`,
-9 `function`. The reasons are exact:
+**27 gaps total** (77 after construct 1): **1 `unresolved`**, 6 `call`,
+6 `internal`, 5 `statement`, 9 `function`. Two struct‑literal **false links**
+(`ForgeVaultV2.Config`, `WaterfallDistributor.TrancheState`) are no longer counted
+— a `Type({...})` literal is not a call (`_link_names_a_struct`).
 
-- **49 `unresolved` — "receiver cannot be resolved to one known contract".** The
-  receivers are `Math`, `MerkleProof`, `deployer` and the `return.Math` /
-  `return.MerkleProof` produced by a `return Lib.f(...)` in a view. These are
-  **static library calls** (`Math.*`, `MerkleProof.*`) and one **external
-  deployer** (`deployer.deploy`); the callgraph models each as an instance
-  receiver it cannot pin to a single contract. This is the next construct, not a
-  body‑composition problem.
-- **8 `call` — "is not modelled"**: link targets in `WaterfallDistributor`
-  (an in‑tree library skipped for having no externally callable function) and the
-  factory's own `ForgeVaultV2` self‑calls.
+- **1 `unresolved` — `deployer.deploy`**: a real external deployer contract, kept
+  as a gap (construct 4). The other 48 (`Math.mulDiv/min/max` ×44,
+  `MerkleProof.verifyCalldata` ×4) are covered by the model and are no longer
+  counted (construct 2).
+- **6 `call` — `WaterfallDistributor`**: real calls to an in-tree **pure** library
+  (`allocateLoss`, `distributeYield`, `calculateYieldPerShareDelta`) whose
+  struct-returning, `TrancheState[3]` array-of-struct-parameter bodies are not yet
+  modelled (construct 3). These also cascade into most `internal`/`statement`/
+  `function` gaps below (`_realizeLoss`, `_distribute`, `_queueIfDue`).
 - **6 `internal` + 4 `function` — internal callees not in the alphabet**
   (`_realizeLoss`, `_queueIfDue`, `_provenRoot`, …), where the target function is
   reachable but not a modelled operation.
@@ -86,17 +87,16 @@ no invariant because an unprivileged actor cannot reach a write (a fail‑closed
 
 ## Next constructs (corrected, in priority order)
 
-2. **Static library call resolution.** Teach the callgraph/synthesiser that a
-   call named `Lib.func(...)` where `Lib` is a declared library is a **static
-   call to `func`**, not an unresolved instance receiver — so `Math.mulDiv` and
-   `MerkleProof.*` resolve (and `Math.*` then uses the exact builtin from
-   construct 1). This is the biggest single bucket (the `Math`/`MerkleProof`
-   share of the 49). Verified while scoping: a **relative** `import
-   "../lib/Math.sol"` keeps the library in‑tree and it already models (0 gaps); the
-   vault reaches `Math` through a **remapping**, so it is a *declaration that is
-   not composed*, and that is exactly where the unresolved receiver comes from.
-   Acceptance: those `unresolved` gaps disappear on Plyra and a **remapped**‑
-   dependency fixture, and the crate/suite stays green.
+2. **Static library call resolution — CLOSED (measured).** The 49 `unresolved`
+   were, exactly: `Math.mulDiv/min/max` (44), `MerkleProof.verifyCalldata` (4),
+   `deployer.deploy` (1). The model *already covers* the pure ones — construct 1
+   computes Math exactly, and `MerkleProof.verify` is a boolean bound as a
+   bounded input — so the **coverage ledger under-reported coverage**: it counted
+   a handled call as a gap. `model_coverage._canonical_pure_library` now marks a
+   `Math.<pure-op>` / `MerkleProof.<verify*>` call‑edge MODELLED (never
+   `deployer.deploy`, a real external). Measured on Plyra: **unresolved 49 → 1**,
+   **gaps 77 → 29**; the verdict stays `INCOMPLETE` (function/statement/internal/
+   call gaps remain), so no false clean. No rung bump.
 3. **In‑tree libraries as readable callees.** Feed `src/libraries/*.sol`
    (`WaterfallDistributor`) to the model as readable **internal‑callee**
    surfaces (never composed as standalone targets), so their link targets model.

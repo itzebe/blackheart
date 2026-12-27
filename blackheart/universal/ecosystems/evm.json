@@ -1,0 +1,68 @@
+{
+  "name": "evm",
+  "label": "EVM (Ethereum and EVM-compatible chains)",
+  "kind": "evm",
+  "vm": "EVM",
+  "languages": [
+    "Solidity",
+    "Vyper"
+  ],
+  "extensions": [
+    ".sol",
+    ".vy",
+    ".vyi"
+  ],
+  "manifests": [
+    "foundry.toml",
+    "hardhat.config.ts",
+    "hardhat.config.js",
+    "truffle-config.js",
+    "brownie-config.yaml",
+    "ape-config.yaml",
+    "vyproject.toml"
+  ],
+  "content_signals": [
+    "pragma\\s+solidity",
+    "^#\\s*@version",
+    "contract\\s+\\w+\\s*(is\\s+\\w+)?\\s*\\{"
+  ],
+  "storage_model": "256-bit storage slots; mapping and dynamic-array slots derived by keccak256",
+  "account_model": "externally-owned accounts and contracts at 20-byte addresses; balances in wei",
+  "crypto": [
+    "secp256k1 ECDSA",
+    "keccak256",
+    "RLP encoding"
+  ],
+  "cross_chain": [
+    "message-passing bridges",
+    "light clients",
+    "rollup sequencers"
+  ],
+  "proxy": [
+    "EIP-1967",
+    "EIP-1822 UUPS",
+    "transparent proxy",
+    "beacon proxy",
+    "EIP-1167 minimal proxy"
+  ],
+  "local_env": [
+    "forge",
+    "anvil"
+  ],
+  "tools": [
+    "slither",
+    "echidna",
+    "medusa",
+    "halmos",
+    "mythril",
+    "solc",
+    "hardhat",
+    "ganache"
+  ],
+  "docs": [
+    "https://ethereum.org/en/developers/docs/evm/",
+    "https://docs.soliditylang.org/"
+  ],
+  "limitations": [],
+  "verified_at": "2026-12-25"
+}

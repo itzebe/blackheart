@@ -1223,3 +1223,39 @@ def test_an_interface_implemented_two_hops_down_is_not_a_function_gap():
     gaps = [gap for gap in protocol.model_coverage["gaps"]
             if gap.get("name") == "totalSupply"]
     assert not gaps, gaps
+
+
+def test_canonical_pure_library_calls_are_covered_not_gaps():
+    # Math.mulDiv/min/max are computed exactly by the synthesiser and
+    # MerkleProof.verify returns a bounded boolean, so an unresolved callgraph
+    # edge to them is NOT a coverage gap. deployer.deploy (a real external) stays.
+    from blackheart.ingest.model_coverage import _canonical_pure_library
+
+    assert _canonical_pure_library("Math", "mulDiv")
+    assert _canonical_pure_library("Math", "min")
+    assert _canonical_pure_library("Math", "max")
+    assert _canonical_pure_library("return.Math", "mulDiv")
+    assert _canonical_pure_library("MerkleProof", "verifyCalldata")
+    assert _canonical_pure_library("return.MerkleProof", "verifyCalldata")
+    # A real external contract, and a non-pure op, are not claimed.
+    assert not _canonical_pure_library("deployer", "deploy")
+    assert not _canonical_pure_library("Math", "deposit")
+    assert not _canonical_pure_library("IERC20", "transfer")
+
+
+def test_a_struct_literal_link_is_not_a_coverage_gap():
+    # `ForgeVaultV2.Config({...})` / `TrancheState(...)` parses as a link named
+    # Config/TrancheState, but those are struct type names, not functions of the
+    # callee -- a false link the ledger must not count as a gap.
+    from types import SimpleNamespace
+    from blackheart.ingest.model_coverage import _link_names_a_struct
+
+    surf = SimpleNamespace(structs=(("Config", ()),), file_structs=(("Helper", ()),))
+    tree = {"Vault": surf}
+    assert _link_names_a_struct(SimpleNamespace(callee="Vault", callee_op="Config"), tree)
+    assert _link_names_a_struct(SimpleNamespace(callee="Vault", callee_op="Helper"), tree)
+    # A real function of the callee is not a struct literal.
+    assert not _link_names_a_struct(SimpleNamespace(callee="Vault", callee_op="deposit"), tree)
+    # An unknown callee is left alone rather than claimed to be a struct.
+    assert not _link_names_a_struct(SimpleNamespace(callee="X", callee_op="Config"), tree)
+

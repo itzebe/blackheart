@@ -1,0 +1,7 @@
+{
+  "program": "Python Ledger Service",
+  "policy_urls": ["https://example.org/python-ledger/security"],
+  "policy_text": "# Python Ledger Service\n\n## Scope\n\n- ledger.py\n- https://github.com/example/python-ledger\n\n## Out of scope\n\n- Deployment infrastructure\n\n## Rewards\n\n| Severity | Reward |\n|---|---|\n| Critical | 3000 |\n| High | 1000 |\n\n## Submission\n\nReport privately to security@example.org with a proof of concept.\n",
+  "repositories": ["https://github.com/example/python-ledger"],
+  "authorization": {"ledger.py": "authorized"}
+}

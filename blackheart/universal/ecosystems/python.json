@@ -1,0 +1,20 @@
+{
+  "name": "python",
+  "label": "Python runtime (ledger or library)",
+  "kind": "non-evm",
+  "vm": "CPython",
+  "languages": ["Python"],
+  "extensions": [".py"],
+  "manifests": ["pyproject.toml", "requirements.txt", "setup.py"],
+  "content_signals": ["class\\s+\\w+", "self\\.balances", "def\\s+\\w+\\(", "self\\.total"],
+  "storage_model": "in-memory objects and application state",
+  "account_model": "class instances; actors are method arguments",
+  "crypto": ["hashlib", "ecdsa/coincurve when present"],
+  "cross_chain": ["RPC clients"],
+  "proxy": [],
+  "local_env": ["python3", "pip"],
+  "tools": ["bandit", "pip-audit"],
+  "docs": ["https://docs.python.org/3/"],
+  "limitations": ["The shared ledger model covers balance/supply movement and unauthenticated minting; other Python logic is read as source, not executed."],
+  "verified_at": "2026-12-25"
+}

@@ -62,11 +62,12 @@ The mindset is *who we are and what we ask*. The **operational doctrine**
 mission definition, the six-phase research lifecycle (target intelligence →
 attack-surface discovery → hypothesis development → adversarial investigation →
 exploit validation → independent adversarial review), the attack surfaces, the
-shape a hypothesis must take, the investigation methods, the validation
-requirements and the seven finding verdicts, the independent-review questions, the
-A–J finding record, the transparent prioritisation model, the nine logical
-research responsibilities, and the non-negotiable security invariants — each
-mapped to the module that already implements it.
+shape a hypothesis must take, the investigation methods and the investigation
+depth (a siege, not a survey, with the tools that find subtle defects), the
+validation requirements and the seven finding verdicts, the independent-review
+questions, the A–J finding record, the transparent prioritisation model, the nine
+logical research responsibilities, and the non-negotiable security invariants —
+each mapped to the module that already implements it.
 
 It introduces **no new engine**. Every phase and rule points at code that exists
 and is tested. Render it with `python3 -m blackheart doctrine` (or `--json` for
@@ -380,6 +381,40 @@ confirmed/reproduced/verified result, else `NOT_FOUND`/`UNMODELLED`/
 `NO_DECISION`). It adds no engine. Acceptance bar: `tests/test_driver.py`; see
 `docs/DRIVER.md`.
 
+**One layer composes every ecosystem, and it adds no engine.**
+`blackheart/universal/` (`blackheart universal {ingest,discover,plan,adapters,
+run,status,verify,export-store,import-store,runtimes,tools}`) turns one bounty
+programme into a bounded research run on any stack the repository can model. It
+honours the **one name boundary** (`blackheart/languages.py`): a language's tier
+(`EXECUTABLE`/`REPRO_ONLY`/`LEADS_ONLY`/`INFRA`), its earning module and its
+mandatory limitation are read from that registry, never restated. Every phase
+calls a tested module and keeps its verdict — ingestion normalises a policy with
+`program_intel`, discovery reads `source_tree` + the ecosystem descriptors, gaps
+reuse `toolchain.plan_provision`, research calls the source pipeline and the
+hunt, control replay uses `repro/*`, verification is the pipeline's own. The
+refusals are load-bearing: an unreadable policy is `BLOCKED_POLICY`, a scope with
+no repository is `NO_SOURCE`, a test that needs a runtime this host lacks is
+`ABSENT`/`UNUSABLE`/`NO_REPLAY` with the docs, and a witness on an excluded asset
+(or excluded *function*) is a lead, never a finding.
+
+Four rules keep it honest. **A missing tool is found, then the operator decides**
+(`toolsearch.py`: keyless GitHub/PyPI/crates/npm, a name-based relevance rule, a
+pinned recipe or none, `tools accept` → overlay registry, `tools install` through
+the isolated builder — a search that ends in an unusable tool reports `UNUSABLE`
+with the tool's words). **A documentation-derived adapter stops at `PROBE_ONLY`**
+(`propose.py`): it states by name what it did not model and never registers.
+**A runtime is `READY` only when its resolved binary answers** (`runtimes.py`),
+which is how `aptos` became a real replay (`aptos move test`, REPRODUCED) and how
+the TON CLI was reported unusable instead of assumed working. **A record verifies
+or it is not a record** (`record.py`: content-addressed over a *canonical*
+serialisation, because the store writes `sort_keys=True`; `verify`/`export-store`
+/`import-store` re-walk the chains and re-resolve the tools a transferred store
+names, so provenance is never read as availability). Acceptance bars:
+`tests/test_universal.py`, `tests/test_universal_persist.py`,
+`tests/test_universal_toolsearch.py`, `tests/test_universal_runtime.py`; see
+`docs/universal/` (ten reports, each separating implemented / tested / partial /
+not implemented).
+
 ## The operating restrictions are a floor, not a checklist
 
 `blackheart/mandate.py` (`blackheart restrictions`) states the ten limits this
@@ -403,7 +438,10 @@ word cannot override. A run that would cross one stops and reports the boundary.
 2. **Run the doctrine.** `python3 -m blackheart doctrine` — follow the six-phase
    lifecycle; do not skip a gate.
 3. **Be an operator, not a summariser.** Prove how a system breaks; do not list
-   what might be weak.
+   what might be weak. Run a siege, not a survey: commit to one target, go where
+   the audits stopped looking, and use the tools that find subtle defects
+   (invariant fuzzing, symbolic execution, differential testing) rather than only
+   reading code.
 4. **Stay unprivileged.** An attack that needs a role, a key, or a trusted-peer
    position is not this attacker's attack. Say so and move on.
 5. **Assume nothing is proved until it runs.** A chain is a hypothesis until it
