@@ -6312,20 +6312,32 @@ def cmd_loop(args: argparse.Namespace) -> int:
             print(f"error: cannot read authorization record: {exc}", file=sys.stderr)
             return 2
 
+    provider = getattr(args, "provider", "auto")
     router = None
-    if script is None and getattr(args, "provider", "auto") == "auto":
+    host_path = ""
+    if script is None and provider == "auto":
         from .providers.router import build_router
 
         router = build_router()
         if not router.available():
             print(
                 "NO_PROVIDER: no model provider is configured (set a provider key "
-                "and BLACKHEART_PROVIDERS, or pass --script); nothing ran",
+                "and BLACKHEART_PROVIDERS, pass --script, or drive it from the "
+                "connected agent with --provider host); nothing ran",
                 file=sys.stderr,
             )
             return 2
+    if script is None and provider == "host":
+        host_path = getattr(args, "actions", "") or ""
+        if not host_path:
+            print("error: --provider host needs --actions PATH (a JSONL mailbox)",
+                  file=sys.stderr)
+            return 2
 
-    proposer, provider_reason = build_proposer(router=router, script=script)
+    proposer, provider_reason = build_proposer(
+        router=router, script=script, host_path=host_path,
+        host_timeout=float(getattr(args, "host_timeout", 0.0) or 0.0),
+    )
     if proposer is None:
         print(provider_reason, file=sys.stderr)
         return 2
@@ -6339,6 +6351,7 @@ def cmd_loop(args: argparse.Namespace) -> int:
         max_steps=max(1, args.max_steps),
         allow_active_writes=bool(args.allow_active_writes),
         audit_path=args.audit or "",
+        belief_path=(args.belief or (host_path + ".belief.json" if host_path else "")),
     )
     result = run_loop(proposer, default_executor(), config=config,
                       tools=list(registry().values()))
@@ -16304,9 +16317,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="provider-driven agent loop: one guarded tool action at a time")
     lp.add_argument("--goal", default="", help="what the loop is trying to learn")
     lp.add_argument("--script", help="JSON list of actions to replay (deterministic run)")
-    lp.add_argument("--provider", choices=("auto", "none"), default="auto",
-                    help="auto uses a configured model provider; none runs nothing "
-                         "without --script")
+    lp.add_argument("--provider", choices=("auto", "host", "none"), default="auto",
+                    help="auto uses a configured model provider; host lets the "
+                         "connected agent drive it through --actions; none runs "
+                         "nothing without --script")
+    lp.add_argument("--actions",
+                    help="with --provider host: a JSONL mailbox the agent appends "
+                         "one action to per line")
+    lp.add_argument("--host-timeout", type=float, default=0.0,
+                    help="with --provider host: seconds to wait for the next action")
+    lp.add_argument("--belief",
+                    help="write the belief state here after every step (default: "
+                         "the actions path + .belief.json for a host run)")
     lp.add_argument("--scope", default="",
                     help="the asset a target tool may act on")
     lp.add_argument("--authorization",

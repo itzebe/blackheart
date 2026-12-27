@@ -529,13 +529,19 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   attempt -- allowed or refused -- is appended to a hash-chained audit log with
   the output's SHA-256 (not the output). `--script FILE` replays a deterministic
   plan with no model; `--provider auto` uses a configured router and refuses
-  before any work when none is configured. The default executor is read-only
+  before any work when none is configured. **The connected agent is the model:**
+  `--provider host --actions FILE` reads one JSON action per line from a JSONL
+  mailbox the hosting agent (OpenHands, an editor, a shell) appends to, publishes
+  its belief to `--belief FILE` after every step so the agent can decide the next
+  one, and waits `--host-timeout` seconds between actions -- so no separate API
+  key is required, and an unreadable host action is `BLOCKED`, never a stop.
+  The default executor is read-only
   introspection only (`version`, `limits`, `taxonomy`, `languages`, `capability`,
   `doctrine`, `mindset`); any other tool is `UNAVAILABLE`, so a run cannot reach a
-  live target by accident. Acceptance bar: `tests/test_agent_loop.py` (26 tests:
+  live target by accident. Acceptance bar: `tests/test_agent_loop.py` (31 tests:
   refusal leaves the executor's invocation ledger **empty**, an injection is
   framed and not executed, the audit detects a tampered line, the budget is a hard
-  stop, and a fabricated status is refused).
+  stop, a fabricated status is refused, and a host mailbox drives the loop live).
 
 - **Self-directed loop** lives in `blackheart/drive/` and is driven by
   `blackheart drive <path>`. It answers "what next" itself: observe → certify →
