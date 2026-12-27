@@ -1888,14 +1888,20 @@ def _with_declaration_surfaces(contracts, files: dict[str, str]):
 
     names = {c.name for c in contracts}
     extra = []
+    seen: set[str] = set()
     for path, text in files.items():
         if not isinstance(text, str):
             continue
         for surface in scan_source(text, path):
-            if surface.kind != "file" or surface.name in names:
+            # Two files are two sources even when the stem is the same: a
+            # Foundry tree has a ``Constants.sol`` per vendored library, and
+            # deduplicating on the stem dropped the target's own constants.
+            if surface.kind != "file" or surface.path in seen:
+                continue
+            if surface.name in names:
                 continue
             if surface.file_constants or surface.file_structs:
-                names.add(surface.name)
+                seen.add(surface.path)
                 extra.append(surface)
     return tuple(contracts) + tuple(extra)
 
