@@ -17,11 +17,11 @@ The result is a lead about the model, never a finding.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from ..assurance.certify import CertifyConfig, CoverageCertificate, certify
 from .inject import ApplicabilityError, inject_token_variants
-from .variants import VARIANTS, CounterpartyVariant
+from .variants import VARIANTS
 
 #: Verdicts, strongest first.
 VERDICTS = ("VALIDATED", "CONTROL_ALSO_BREAKS", "UNVALIDATED", "SURVIVED",

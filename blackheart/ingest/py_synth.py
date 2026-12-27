@@ -137,13 +137,15 @@ def _iter_source_files(root: Path) -> Iterator[Path]:
     if root.is_file():
         yield root
         return
-    for path in root.rglob("*.py"):
+    # Sorted for the same reason as the JS/TS front end: the model, and the
+    # composed target's name, must not depend on the host's directory order.
+    for path in sorted(root.rglob("*.py")):
         if not relative_skipped(root, path, _SKIP_DIRS):
             yield path
 
 
 def synthesize_python_all(root: str | Path) -> tuple[PySynthesis, ...]:
-    """One synthesis per class in the tree, in walk order."""
+    """One synthesis per class in the tree, in sorted-path order."""
     syntheses: list[PySynthesis] = []
     names: dict[str, int] = {}
     for path in _iter_source_files(Path(root).expanduser()):

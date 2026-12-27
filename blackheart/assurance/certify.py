@@ -242,11 +242,18 @@ class CoverageCertificate:
             stopped = ("the search exhausted its bound"
                        if self.exhaustive else
                        "the search stopped without a counterexample")
+            constructs = self.model_coverage.get("gap_summary") or []
+            next_to_model = ""
+            if constructs:
+                next_to_model = " Next to model: " + ", ".join(
+                    f"{row.get('gaps', 0)}x {row.get('construct', '')}"
+                    for row in constructs[:3]) + "."
             return (
                 f"INCOMPLETE MODEL COVERAGE: {stopped}, but "
                 f"{len(gaps)} reachable item(s) are outside the model; first at "
-                f"{where} ({first.get('kind', 'gap')}: {what}). A clean search is "
-                f"not a clean target -- model the gap before trusting a negative."
+                f"{where} ({first.get('kind', 'gap')}: {what}).{next_to_model} "
+                f"A clean search is not a clean target -- model the gap before "
+                f"trusting a negative."
             )
         if self.exhaustive:
             if self.complete_for_all_depths:

@@ -105,3 +105,39 @@ def test_a_renderable_impact_witness_is_preferred_for_a_poc():
     assert steps
     assert is_renderable(chosen["invariant_id"]), chosen["invariant_id"]
     assert chosen["invariant_id"].endswith("ether:solvency:balances"), chosen["invariant_id"]
+
+
+def test_a_zero_gain_solvency_witness_is_extended_to_a_profit_that_prices():
+    """A self-funded solvency break is not a theft; the pipeline extends it to one.
+
+    The raw `ether:solvency:balances` witness breaks the invariant with the actor
+    breaking even (deposit 1, a value-out `pay` that never debits). When a PoC is
+    being rendered the selection extends it -- a distinct actor funds the contract,
+    the attacker repeats the value-out step -- and keeps it only because the value
+    engine *replays it and prices a real gain*. The PoC still runs on the target and
+    the guarded control, so this cannot fabricate a witness.
+    """
+    from blackheart.models import AttackStep
+    from blackheart.pipeline import _best_violation, _profit_extension
+    from blackheart.pocgen import is_renderable
+    from blackheart.value import analyse
+
+    target = _compose("RecipientBank")
+    cert = certify(target, CertifyConfig(max_depth=4, max_sequences=20000))
+    raw = next(v for v in cert.violations
+               if v.get("invariant_id", "").endswith("ether:solvency:balances"))
+    inv = raw["invariant_id"]
+    raw_steps = [AttackStep(**s) for s in raw["minimal_sequence"]]
+    raw_eco = analyse(target, raw_steps, invariant_id=inv).to_dict()
+    assert raw_eco.get("attacker_profit", 0) == 0, raw_eco.get("attacker_profit")
+    assert raw_eco.get("victim_loss", 0) == 0, raw_eco.get("victim_loss")
+    extension = _profit_extension(target, raw, raw_steps, raw_eco)
+    assert extension is not None
+    ext_steps, ext_eco = extension
+    assert ext_eco.get("attacker_profit", 0) > 0, ext_eco.get("attacker_profit")
+    assert ext_eco.get("victim_loss", 0) > 0, ext_eco.get("victim_loss")
+    assert ext_steps[0].actor != "attacker", ext_steps[0].actor
+    # and the pipeline selects that renderable, profit-bearing witness for a PoC
+    chosen, _steps, eco = _best_violation(cert, target, prefer_renderable=True)
+    assert is_renderable(chosen["invariant_id"]), chosen["invariant_id"]
+    assert eco.get("attacker_profit", 0) > 0, eco.get("attacker_profit")

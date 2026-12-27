@@ -62,11 +62,12 @@ The mindset is *who we are and what we ask*. The **operational doctrine**
 mission definition, the six-phase research lifecycle (target intelligence →
 attack-surface discovery → hypothesis development → adversarial investigation →
 exploit validation → independent adversarial review), the attack surfaces, the
-shape a hypothesis must take, the investigation methods, the validation
-requirements and the seven finding verdicts, the independent-review questions, the
-A–J finding record, the transparent prioritisation model, the nine logical
-research responsibilities, and the non-negotiable security invariants — each
-mapped to the module that already implements it.
+shape a hypothesis must take, the investigation methods and the investigation
+depth (a siege, not a survey, with the tools that find subtle defects), the
+validation requirements and the seven finding verdicts, the independent-review
+questions, the A–J finding record, the transparent prioritisation model, the nine
+logical research responsibilities, and the non-negotiable security invariants —
+each mapped to the module that already implements it.
 
 It introduces **no new engine**. Every phase and rule points at code that exists
 and is tested. Render it with `python3 -m blackheart doctrine` (or `--json` for
@@ -437,7 +438,10 @@ word cannot override. A run that would cross one stops and reports the boundary.
 2. **Run the doctrine.** `python3 -m blackheart doctrine` — follow the six-phase
    lifecycle; do not skip a gate.
 3. **Be an operator, not a summariser.** Prove how a system breaks; do not list
-   what might be weak.
+   what might be weak. Run a siege, not a survey: commit to one target, go where
+   the audits stopped looking, and use the tools that find subtle defects
+   (invariant fuzzing, symbolic execution, differential testing) rather than only
+   reading code.
 4. **Stay unprivileged.** An attack that needs a role, a key, or a trusted-peer
    position is not this attacker's attack. Say so and move on.
 5. **Assume nothing is proved until it runs.** A chain is a hypothesis until it
@@ -546,6 +550,37 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   gate refuses a same-model `CONFIRMED`); `PAYABLE` still requires a verified
   deployment, so a source-only fixture is `CONFIRMED` but `NOT PAYABLE`.
   Acceptance bar: `tests/test_autonomy.py`; see `docs/AUTONOMY.md`.
+- **The agent loop** lives in `blackheart/loop/` and is driven by
+  `blackheart loop`. It is the one *provider-driven* controller: it asks a
+  proposer for **one action at a time**, guards it, runs it, frames the output as
+  untrusted data, and re-plans. It adds no engine and no tool -- the registry is
+  derived from `product.COMMAND_GROUPS`, so every action is a command the repo
+  already ships -- and it **cannot confirm a finding** (`STATUSES` has no
+  `CONFIRMED`; a reproduction still passes the evidence gate and an independent
+  reviewer). Four guards are load-bearing and each is an enforcement point, not a
+  print: an unregistered tool is refused; a tool that reaches an external asset
+  needs a verified `AuthorizationRecord` (`authz.assert_authorized`); a *write* to
+  that asset also needs `--allow-active-writes`; and every tool result is framed
+  with `untrusted.frame_untrusted` so an injected instruction cannot become a
+  call. Every step charges `budget.Budget`, a repeated step stops on
+  `NO_PROGRESS`, no proposer is `NO_PROVIDER` (never an empty success), and every
+  attempt -- allowed or refused -- is appended to a hash-chained audit log with
+  the output's SHA-256 (not the output). `--script FILE` replays a deterministic
+  plan with no model; `--provider auto` uses a configured router and refuses
+  before any work when none is configured. **The connected agent is the model:**
+  `--provider host --actions FILE` reads one JSON action per line from a JSONL
+  mailbox the hosting agent (OpenHands, an editor, a shell) appends to, publishes
+  its belief to `--belief FILE` after every step so the agent can decide the next
+  one, and waits `--host-timeout` seconds between actions -- so no separate API
+  key is required, and an unreadable host action is `BLOCKED`, never a stop.
+  The default executor is read-only
+  introspection only (`version`, `limits`, `taxonomy`, `languages`, `capability`,
+  `doctrine`, `mindset`); any other tool is `UNAVAILABLE`, so a run cannot reach a
+  live target by accident. Acceptance bar: `tests/test_agent_loop.py` (31 tests:
+  refusal leaves the executor's invocation ledger **empty**, an injection is
+  framed and not executed, the audit detects a tampered line, the budget is a hard
+  stop, a fabricated status is refused, and a host mailbox drives the loop live).
+
 - **Self-directed loop** lives in `blackheart/drive/` and is driven by
   `blackheart drive <path>`. It answers "what next" itself: observe → certify →
   interrogate → ideate → plan → act, and reports an operator log with a concrete
@@ -986,6 +1021,50 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   guard is `PROVEN`. Acceptance bar: `tests/test_unique_binding.py`; see
   `docs/UNIQUE_BINDING.md`.
 
+- **A composition gap says what it could not resolve, and a `super.` call is not a gap.**
+  Measured on the live Ethos tree (`EthosVouchV2 --protocol`, 50 contracts): **28
+  gaps -> 8**, `modelled 467/467`, zero unmodelled statements and functions in
+  the target's own surface. Five fixes, each structural rather than cosmetic.
+  (1) A receiver is typed from its **declarations**, not only from state: the
+  call `ethosProfile.incrementProfileCount()` lives inside an inlined helper
+  whose receiver is that helper's own parameter, and the composition resolved
+  the type through the contract's signature (`_parameter_type`); one declared
+  type resolves, two are ambiguity. (2) A `super._pause()` names no composed
+  contract, so the ledger read every OZ-derived `pause()` as an *external* gap
+  -- twelve of them. The synthesiser already builds the base body as a super
+  model, so the edge is `MODELLED` (`kind=super-call`) when
+  `target._super_helpers` carries the name; the collection also reads the
+  **inherited** bodies for their own `super.` names (the `pause` a derived
+  contract never declares), and pulls in the base's own helpers to a fixpoint
+  (`Pause -> _pause`), because a base body calls helpers the derived surface
+  does not carry. (3) A callee that is in the tree but **outside the composed
+  set** -- or dropped by the cap -- is named in the gap with its remedy
+  (`--contract NAME`, `--protocol-max-contracts`), because "receiver cannot be
+  resolved" sent the operator hunting a typing bug that did not exist; the cap
+  itself is configurable (`PipelineConfig.protocol_max_contracts`). (4) The
+  rooted closure includes a root's **callers' own callees**, so a truncated
+  closure cannot silently drop the contract a root's entry point depends on.
+  The remainder is honest: five `ERC1967Utils.upgradeToAndCall` (an OZ library
+  whose body is assembly, on the `onlyProxy`/`onlyOwner` upgrade path) and three
+  calls into `EthosProfile`, whose receiver is declared `IEthosProfile` so the
+  closure never enters its one concrete implementation (remedy: `--contract
+  EthosProfile`).
+  Two defects this found in the *ledger*: a loop variable named `name` clobbered
+  the composition's own name (the target reported the last sibling's name), and
+  a `super` edge had no coverage kind at all. A third was a **false gap**: a
+  `LINKED` edge names the receiver's *declared type*, and the ledger kept the
+  single-contract status even when that type resolved to exactly one composed
+  implementation -- three `permit` calls were counted as gaps whose own reason
+  said the composition models them. Measured, not assumed: with no link at all
+  the composition runs `token.transfer` (`Token.balanceOf` moves, the step
+  `COMPLETED`, nothing unmodelled), so the edge is `MODELLED`
+  (`kind=composed-link`); a type naming two implementations, or an unmodelled
+  body, stays a gap (`_composed_implementation`). Acceptance bars:
+  `tests/test_composition_gaps.py` (the false gap, and the ambiguity that stays
+  one), `tests/test_model_coverage.py` (a declared type that resolves needs no
+  link), `tests/test_protocol_termination.py` (the configurable cap),
+  `tests/test_hunt_source.py` (the composition name), `tests/test_mission.py`
+  (`--out` names a directory, and a file path says so instead of raising EEXIST).
 - **An infinite mint is a cap break, and it is executable** (`cap:<supply>-<cap>`
   in `ingest/synthesize.py`, shared by `ast_synth`). The taxonomy listed "Token
   mint without cap / infinite mint" as a lead only; `synthesize` now derives the
@@ -1163,6 +1242,84 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   not which declarations are readable. `Bridge` went 13 of 20 operations to 18
   of 20 (the two left are the admin-only UUPS upgrade path). Acceptance bar:
   `tests/test_enum_and_library_calls.py`.
+
+- **A call site lives in a modifier body too, and an overload is chosen by its
+  arguments.** Four defects on the live Ethos tree were one mistake in different
+  clothes. The library normaliser rewrote **function** bodies only, so
+  `modifier updateReward { lastUpdateTime = SafeCast.toUint48(block.timestamp);
+  totalAccruedNotPaid += Math.mulDiv(a, b, WAD, Math.Rounding.Ceil); }` kept
+  `Lib.f(...)` and was read as an unknown identifier — which took `credit`,
+  `debit` and `claim` down with it; the merge that makes a helper callable scanned
+  function bodies only, so a helper named *only* in a modifier body was never
+  merged; an overload is selected by its argument types, so the enum member
+  argument (`Math.Rounding.Ceil`) had to be folded to its ordinal first; and a
+  merged library body spells its own enum bare (`Rounding.Ceil`), which the
+  unscoped enum table did not fold. Measured on `EthosVouchV2 --protocol`
+  (ethos/Base): **158 → 145** reachable items outside the model, unmodelled
+  statements **38 → 28**, and `EthosRewards.claim` models with no opaque input.
+  Acceptance bar: `tests/test_library_in_modifier.py` — the model must *run* the
+  modifier (`lastUpdateTime` advances), and the 4-argument overload must be the
+  one that rounds up.
+
+- **A file-level constant keeps its value, and its file keeps its identity.**
+  Every access guard in the live Ethos tree reads
+  `contractAddressManager.getContractAddressForName(ETHOS_VOUCH_V2)` and compares
+  the answer to `msg.sender`, with the tags declared as `string constant` in
+  `src/utils/Constants.sol`. Two defects made each one an unknown identifier: the
+  lexer captured the *value* from the noise-stripped text, so
+  `string constant TAG = "TAG"` read as `" "` (the quotes survived, the contents
+  did not) — positions come from the stripped text and the value from the source,
+  which the stripper's length-preservation makes safe; and `tree_registry` keys
+  one surface per **name**, while a file that declares only constants is named
+  after its stem — a Foundry tree has six `Constants.sol`, so the target's
+  constants lost to a vendored library's by implementation score. A `kind="file"`
+  surface is keyed by its path now, in the lexer path and in the AST path's merge
+  (`pipeline._merge_file_surfaces`, which deduplicated on the stem too). A
+  `string` constant is evaluated and seeded, never swept: it is the argument of a
+  registry read, not a quantity. Measured on `EthosVouchV2 --protocol`: reachable
+  items outside the model **145 → 50**, unmodelled statements **28 → 4**,
+  unmodelled functions **27 → 4**. Acceptance bar: `tests/test_file_constants.py`.
+
+- **An inherited empty-body initialiser is a hook, and a tie is not a tie.** The
+  last four unmodelled functions on the live Ethos tree were all `initialize()`,
+  refused on `__UUPSUpgradeable_init()` — "statement outside the modelled
+  subset" — for two reasons unrelated to their code. The helper is inherited from
+  a vendored base, so the bare call bound to nothing; an internal function with
+  an **empty** body moves no state, which is exactly the assumption a declared
+  hook already carries, so it is modelled as a no-op and named in the notes
+  (only the names the contract calls are carried; a helper with a body is still
+  refused — a test pins both directions). And OZ ships `UUPSUpgradeable` twice:
+  the two copies **tie** on `implementation_score`, because the upgradeable
+  copy's extra members are its empty initialisers, so the plain copy won on file
+  order and the initialiser did not exist at all. The copy that declares *more*
+  of a name now breaks the tie in `tree_registry` and in `resolve_dependencies`
+  (a declaration reached twice), and `callee_params` takes an inherited name's
+  parameter order from its declaration instead of raising `KeyError` on it.
+  Measured on `EthosVouchV2 --protocol`: reachable items outside the model
+  **50 → 42**, unmodelled statements **4 → 0**, unmodelled functions **4 → 0**,
+  every reachable function of the composition modelled (**467/467**). Session
+  total: **158 → 42** gaps, **38 → 0** statements, **30 → 0** unmodelled
+  functions. What is left is 28 unresolved receivers (`super.<fn>()` into a
+  dependency base, which needs the base composed as a target) and 12 externals
+  a single-contract ledger cannot apply — the next named wall, not a clean
+  result. Acceptance bar: `tests/test_inherited_hook.py`.
+
+- **A model driver must be told its schema, or it proposes nothing.** The
+  oracle-free logic review asked for "a real file, a symbol in it, an invariant,
+  a category id, and a disproof" while `validate_proposals` requires exactly
+  `(file, symbol, claim, invariant, disproof, category)`; a live model answered
+  with a `title`, every proposal was dropped as `missing ['claim']`, and the
+  report read as the model having nothing to say. The prompt now states the exact
+  JSON shape from the same tuple the validator reads, and a test pins the
+  contract. A **refusal** is named as one too (`gemini-3.5-flash` answers this
+  prompt with "Sorry, I cannot …"), instead of "the model reply was not a JSON
+  object". Measured live on `tests/fixtures/solvency`: groq
+  (`openai/gpt-oss-120b`) returns `PROPOSED` with two falsifiable leads and real
+  disproofs — previously `NO_HYPOTHESES`. Reviewer resolution with gemini primary
+  + groq distinct verifies as `INDEPENDENT_MODEL`, so a connected agent drives
+  the analysis and a second one reviews it. Acceptance bar:
+  `tests/test_logic_review.py` (the prompt names every required field; a refusal
+  is not a parse bug).
 
 - **The Compound family is fully modelled, and two silent wrong models are gone.**
   Every lending market in the Compound/Cream lineage computes interest in one
@@ -1778,8 +1935,21 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   analysed as the attacker instead of being a permanent gap. A receiver whose
   type is unknown, or `delegatecall` to a receiver the actor chooses, stays a
   gap. `UNREACHABLE` items do not block. Path coverage is function-level;
-  branch enumeration remains the certifier's bounded job. Acceptance bar:
-  `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
+  branch enumeration remains the certifier's bounded job. **A gap count is not a
+  work list:** `ModelCoverage.gap_summary` classifies every gap into the construct
+  to model next -- a statement through `model_gap.classify_statement` (an unknown
+  identifier grouped by its own name), a call edge by its reason -- ranked by how
+  many gaps the construct accounts for, with one `file:line`/edge example and the
+  objective categories it blinds. The `INCOMPLETE MODEL COVERAGE` verdict (the
+  certifier and both source pipeline paths) names the top three, so 158 items read
+  as "10x unknown-identifier:ETHOS_INTERACTION_CONTROL, 28x unresolved receiver,
+  15x unresolved-internal-call, ..." instead of a number. Measured on the live
+  Ethos `EthosVouchV2` composition: 158 gaps resolve to a short named work list --
+  38 statement gaps in four constructs (a string-constant registry guard, OZ
+  `SafeCast`/`Math` library calls, an empty `__UUPSUpgradeable_init()`, OZ ERC20
+  `_update`) plus the 30 function and ~90 call-edge cascades those cause -- which
+  is the model backlog, not 158 unknowns.
+  Acceptance bar: `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
 - **Every bug class is counted, and a gap is never silent** (`blackheart/taxonomy/`,
   `blackheart taxonomy`). 144 attack classes across nine sections (**110
   modelled, 30 lead, 0 named gaps, 4 out of scope**), each `MODELLED`

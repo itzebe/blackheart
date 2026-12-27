@@ -169,9 +169,21 @@ Have a separate agent try to break the conclusion, not approve it.
 - malicious-input testing
 - boundary-condition testing
 - property-based testing
+- stateful invariant fuzzing
+- symbolic execution
 - differential testing
+- storage-layout and upgrade review
+- off-chain oracle and keeper review
+- economic game-theoretic analysis
 - regression testing
 - reproducible proof-of-concept development
+
+## Investigation depth: a siege, not a survey
+
+- Run a siege, not a survey. Commit to one target and stay with it: read the whole in-scope surface, stand up a fork or test harness, and keep going until the money path is either broken or proven sound. Do not skim many targets and move on when the first pass looks clean.
+- Go where the audits already stopped looking: cross-contract composition, upgrade and storage layout, deployment scripts, the off-chain oracle and keeper logic, and the economic game theory. The obvious classes (reentrancy, access control, rounding) are the first thing an auditor checks and the first thing a fix removes.
+- Use the tools that find subtle defects, not just the ones that read code: stateful invariant fuzzing (Echidna, Medusa), symbolic execution (Halmos), differential testing against a patched control, property-based and boundary fuzzing, and an executable fork that reproduces the witness. A manual read confirms; these tools discover.
+- A clean first pass is not a clean target. Absence of a finding after a survey is 'not found within the effort spent', never 'secure'. Report the depth actually reached and what remains unread.
 
 ### Forbidden operations
 

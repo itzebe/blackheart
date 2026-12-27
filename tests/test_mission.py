@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from blackheart.mission import run_mission
 from blackheart.pipeline import PipelineConfig
 
@@ -970,3 +972,14 @@ def test_a_real_source_witness_bound_and_reviewed_reaches_payable(tmp_path):
     assert artifacts.payable is not None
     assert artifacts.payable.determination == "PAYABLE", artifacts.payable.blockers
     assert artifacts.payable.disposition == "A_SUBMISSION_READY"
+
+
+def test_out_that_names_a_file_is_refused_clearly(tmp_path):
+    """``--out`` takes a directory; a file path must say so, not raise EEXIST."""
+    blocker = tmp_path / "mission.json"
+    blocker.write_text("{}", encoding="utf-8")
+    config = PipelineConfig(source_path=str(tmp_path / "absent"))
+    with pytest.raises(ValueError) as excinfo:
+        run_mission(config, directory=str(blocker))
+    assert "--out takes a directory" in str(excinfo.value)
+    assert "mission.json" in str(excinfo.value)

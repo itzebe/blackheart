@@ -35,6 +35,7 @@ from typing import Any, Iterable, Mapping, Optional
 
 from .solidity import ContractSurface, FunctionSurface, strip_noise
 from .callgraph import declared_receiver_type, _split_cast, _param_types
+from .model_gap import CONSTRUCT_BLINDS, classify_statement, unknown_identifier
 from .synthesize import (_actor_chosen_slots, is_native_transfer,
                          is_value_only_call)
 
@@ -230,6 +231,46 @@ class ModelCoverage:
         return out
 
     @property
+    def gap_summary(self) -> list[dict]:
+        """The gaps as a ranked work list -- what to model next, not how many.
+
+        A count is not actionable: every statement gap is classified into the
+        construct it uses (and, when the model could not bind a symbol, into the
+        symbol itself), so 38 statements read as four things to model rather
+        than 38 unknowns. A call edge is grouped by its own reason.
+        """
+        groups: dict[tuple[str, str], dict] = {}
+        for gap in self.gaps:
+            kind = str(gap.get("kind", ""))
+            if kind == "statement":
+                text = str(gap.get("statement", ""))
+                construct = classify_statement(text)
+                symbol = unknown_identifier(text)
+                if construct == "unknown-identifier" and symbol:
+                    construct = f"{construct}:{symbol}"
+            else:
+                # A function gap and its statement gap are the same cause; the
+                # kind prefix keeps them distinct without merging the counts.
+                construct = f"{kind}: {gap.get('reason') or kind}"
+            key = (kind, construct)
+            row = groups.setdefault(key, {
+                "kind": kind,
+                "construct": construct,
+                "gaps": 0,
+                "example": "",
+                "blinds": list(CONSTRUCT_BLINDS.get(construct.split(":")[0], ())),
+            })
+            row["gaps"] += 1
+            if not row["example"]:
+                row["example"] = (
+                    f"{gap.get('path', '')}:{gap.get('line', '')}"
+                    if gap.get("path") else
+                    str(gap.get("evidence") or gap.get("callee_op")
+                        or gap.get("name") or "")
+                )
+        return sorted(groups.values(), key=lambda r: (-r["gaps"], r["construct"]))
+
+    @property
     def summary(self) -> dict:
         reachable = [f for f in self.functions if f.reachable]
         return {
@@ -273,8 +314,13 @@ class ModelCoverage:
         where = f"{first.get('path', '')}:{first.get('line', '')}"
         what = (first.get("statement") or first.get("callee_op")
                 or first.get("name") or "unknown")
-        return (f"model coverage incomplete: {len(gaps)} reachable gap(s); "
-                f"first at {where} ({first.get('kind')}: {what})")
+        message = (f"model coverage incomplete: {len(gaps)} reachable gap(s); "
+                   f"first at {where} ({first.get('kind')}: {what})")
+        top = self.gap_summary[:3]
+        if top:
+            message += "; next to model: " + ", ".join(
+                f"{row['gaps']}x {row['construct']}" for row in top)
+        return message
 
     def to_dict(self) -> dict:
         return {
@@ -289,6 +335,7 @@ class ModelCoverage:
             "paths": [p.to_dict() for p in self.paths],
             "creations": [c.to_dict() for c in self.creations],
             "gaps": self.gaps,
+            "gap_summary": self.gap_summary,
             "notes": list(self.notes),
         }
 
@@ -795,6 +842,18 @@ def _coverage_for_contract(
                         reason=(f"proxy delegatecall to {delegate_target} (in the "
                                 "tree): the forward is modelled and the target's "
                                 "code is covered by its own contract's ledger"))
+                elif (getattr(call, "receiver", "") == "super"
+                      and getattr(call, "op", "") in
+                      (getattr(target, "_super_helpers", None) or {})):
+                    # ``super._pause()`` runs the base's body against *this*
+                    # contract's storage, and the synthesiser built exactly that
+                    # model (``_super_helpers``). The receiver names no composed
+                    # contract, so the ledger used to read the call as an
+                    # external gap on every OZ-derived contract.
+                    edge = replace(
+                        edge, status=MODELLED, kind="super-call",
+                        reason=("super call: the base body is modelled and runs "
+                                "against this contract's storage"))
                 elif _is_native_transfer(call, tree, receivers):
                     # ``payable(x).transfer(v)`` / ``x.send(v)`` to an address that
                     # holds no contract in the tree runs no code the model could
@@ -1671,6 +1730,31 @@ def _dedupe_creations(creations: list[CreationCoverage]
     return out
 
 
+def _composed_implementation(targets: Mapping[str, Any], declared: str,
+                             op: str) -> Optional[str]:
+    """The one composed contract a declared-type receiver runs, or ``None``.
+
+    A ``LINKED`` edge names the receiver's *declared type* (``IOracle``,
+    ``ERC20BurnableUpgradeable``), while the composition runs the concrete
+    implementation. Exactly one composed contract that is (or inherits) the type
+    and models ``op`` is the executor's own resolution; two is ambiguity, and an
+    unmodelled body is a gap -- neither may be read as covered.
+    """
+    matches: list[str] = []
+    for name, target in targets.items():
+        surface = getattr(target, "contract", None)
+        if surface is None:
+            continue
+        bases = tuple(getattr(surface, "bases", ()) or ())
+        if name != declared and declared not in bases:
+            continue
+        if not any(not f.declaration_only for f in surface.functions):
+            continue
+        model = target.op_model(op) if hasattr(target, "op_model") else None
+        if model is not None and getattr(model, "modelled", False):
+            matches.append(name)
+    return matches[0] if len(matches) == 1 else None
+
 def protocol_coverage(targets: dict[str, Any],
                       links: Iterable[Any] = (),
                       graph: Optional[Any] = None,
@@ -1938,6 +2022,26 @@ def protocol_coverage(targets: dict[str, Any],
                 ))
                 continue
             link = link_for(edge)
+            implementation = (_composed_implementation(
+                targets, edge.callee, edge.callee_op)
+                if link is None and edge.status == LINKED else None)
+            if implementation is not None:
+                # The composition resolves the receiver the way the executor
+                # does -- from its live state, else from its *declared type* --
+                # so a ``LINKED`` edge whose type names exactly one composed
+                # contract runs that contract's operation and is measured by
+                # that contract's own ledger. A type naming two implementations
+                # is ambiguity and stays a gap, and so does an unmodelled body.
+                resolved.append(CallEdgeCoverage(
+                    caller=edge.caller, caller_op=edge.caller_op,
+                    callee=implementation, callee_op=edge.callee_op,
+                    status=MODELLED, reachable=edge.reachable,
+                    reason=(f"composed contract {implementation} runs this call "
+                            "(declared type resolved to one implementation); "
+                            "its code is measured by its own ledger"),
+                    evidence=edge.evidence, kind="composed-link",
+                ))
+                continue
             if (link is None and edge.status == LINKED
                     and edge.callee_op in ("fallback", "receive")):
                 # A creation (``new T(...)``) names its type and runs its

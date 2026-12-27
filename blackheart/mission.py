@@ -761,6 +761,12 @@ def assess_payability(result: PipelineResult, config: PipelineConfig, *,
         unbacked_value_creation=(
             (getattr(result, "economic", None) or {}).get("unbacked_value_creation")
             if getattr(result, "economic", None) else None),
+        attacker_profit=(
+            (getattr(result, "economic", None) or {}).get("attacker_profit")
+            if getattr(result, "economic", None) else None),
+        victim_loss=(
+            (getattr(result, "economic", None) or {}).get("victim_loss")
+            if getattr(result, "economic", None) else None),
         attacker_prerequisites=["unprivileged caller"],
         reproduction_status=_reproduction_status(result),
         evidence_refs=_evidence_refs(result, evidence_root),
@@ -885,6 +891,12 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
     root = Path(directory) if directory else (
         Path("research/private/missions") / _slug(
             config.contract_name or Path(config.source_path).stem or "mission"))
+    if root.exists() and not root.is_dir():
+        # ``--out`` takes a directory; a file path here made ``mkdir`` raise a
+        # bare ``FileExistsError``, which reads as a permissions problem.
+        raise ValueError(
+            f"the mission artifact path {str(root)!r} is a file; --out takes a "
+            "directory, and the run writes mission.json and MISSION.md into it")
     root.mkdir(parents=True, exist_ok=True)
     json_path = root / "mission.json"
     markdown_path = root / "MISSION.md"

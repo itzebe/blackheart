@@ -376,6 +376,14 @@ def test_skill_files_are_written(tmp_path: Path):
         assert "adversarial-" in Path(p).parent.name
 
 
+def test_skill_document_carries_the_depth_bar():
+    """A regenerated adversarial skill keeps the siege-not-survey rule."""
+    from blackheart.statespace.skills import SKILLS, skill_document
+    doc = skill_document(SKILLS[0])
+    assert "## The depth bar" in doc
+    assert "siege, not a survey" in doc.lower()
+
+
 def test_skill_writer_never_clobbers_a_handwritten_file(tmp_path: Path):
     # a foreign skill with the same directory name as a generated one must survive
     foreign = tmp_path / "adversarial-exploit-verification"
