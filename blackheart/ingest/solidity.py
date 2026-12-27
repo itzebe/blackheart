@@ -552,14 +552,22 @@ def _scan_file_structs(
     return tuple(out)
 
 
-def _scan_file_constants(stripped: str, spans: list[tuple[int, int]]
+def _scan_file_constants(src: str, stripped: str, spans: list[tuple[int, int]]
                          ) -> tuple[tuple[str, str], ...]:
-    """``constant`` declarations outside every contract body."""
+    """``constant`` declarations outside every contract body.
+
+    The *positions* come from the noise-stripped text and the *value* from the
+    source: stripping blanks a string literal's contents, so
+    ``string constant TAG = "ETHOS_VOUCH_V2"`` read as ``" "`` -- a value the
+    model would then use in place of the real one. Offsets are preserved by the
+    stripper, which is what lets the two texts share a span.
+    """
     out: list[tuple[str, str]] = []
     for match in _FILE_CONST_RE.finditer(stripped):
         if any(start <= match.start() <= end for start, end in spans):
             continue
-        out.append((match.group(1), " ".join(match.group(2).split())))
+        value = src[match.start(2):match.end(2)]
+        out.append((match.group(1), " ".join(value.split())))
     return tuple(out)
 
 
@@ -703,6 +711,13 @@ def implementation_score(contract: "ContractSurface") -> tuple:
     return (
         not is_harness_path(getattr(contract, "path", "")),
         len(bodies),
+        # A tie in bodies is not a tie in what the name declares: OZ ships
+        # ``UUPSUpgradeable`` twice, and the upgradeable copy's extra members are
+        # its *empty* initialisers -- so the plain copy tied, won on file order,
+        # and ``__UUPSUpgradeable_init()`` became an unknown identifier in every
+        # ``initialize``. The copy that declares more of the name is the one a
+        # derived contract inherits from.
+        len(contract.functions),
         sum(1 for f in bodies if f.externally_callable),
         len(contract.state_vars),
     )
@@ -722,10 +737,17 @@ def tree_registry(contracts) -> dict:
     """
     registry: dict = {}
     for contract in contracts or ():
-        current = registry.get(contract.name)
+        # A file that declares only constants has no contract to name it, so its
+        # stem collides with every other ``Constants.sol`` in the tree (a
+        # Foundry project with six vendored libraries has six) and one of them
+        # won by implementation score -- losing the target's own constants, which
+        # then read as unknown identifiers in every guard that uses one.
+        key = (f"@{contract.path}"
+               if getattr(contract, "kind", "") == "file" else contract.name)
+        current = registry.get(key)
         if (current is None
                 or implementation_score(contract) > implementation_score(current)):
-            registry[contract.name] = contract
+            registry[key] = contract
     return registry
 
 
@@ -758,7 +780,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
     matches = list(_CONTRACT_RE.finditer(stripped))
     spans = [(m.start(), _match_brace(stripped, m.end() - 1)) for m in matches]
     file_structs = _scan_file_structs(stripped, spans)
-    file_constants = _scan_file_constants(stripped, spans)
+    file_constants = _scan_file_constants(src, stripped, spans)
     file_enums = _file_level_enums(stripped, spans)
     for m in matches:
         kind = re.sub(r"\s+", " ", m.group(1))

@@ -212,13 +212,50 @@ contract Vault {
     assert report.model_coverage["complete"] is True
     assert target.fresh_instance().model_coverage["complete"] is True
 
-    unresolved, _report = build_protocol(contracts, links=(), name="protocol")
-    assert unresolved.model_coverage["complete"] is False
-    # The receiver's declared type is a contract in the tree, so the edge is a
-    # declared link the composition *could* model -- but with no link supplied
-    # it stays a named gap, never a clean model.
-    assert any(edge["status"] == "LINKED"
-               for edge in unresolved.model_coverage["call_edges"])
+    # With no link supplied the composition still runs the call: ``token`` is
+    # declared ``Token`` and ``Token`` is composed, so the executor resolves the
+    # receiver from its declared type (measured: ``Vault.deposit`` moves
+    # ``Token.balanceOf`` and completes with nothing unmodelled). A ledger that
+    # called that a gap was a *false* gap -- as wrong as a silent one -- so the
+    # edge is modelled and the model is complete.
+    unlinked, _report = build_protocol(contracts, links=(), name="protocol")
+    assert unlinked.model_coverage["complete"] is True, unlinked.model_coverage
+    edge = [edge for edge in unlinked.model_coverage["call_edges"]
+            if edge.get("caller_op") == "deposit"][0]
+    assert edge["status"] == "MODELLED", edge
+    assert edge["kind"] == "composed-link", edge
+    # A link is still load-bearing where the type does *not* resolve: an
+    # interface with two implementations is ambiguity, never a guess
+    # (tests/test_composition_gaps.py pins that direction).
+
+
+def test_the_gap_summary_names_each_missing_symbol_as_its_own_work_item():
+    from blackheart.ingest.model_coverage import (
+        FunctionCoverage, ModelCoverage, StatementCoverage,
+    )
+
+    fn = FunctionCoverage("Ctl", "pause", "pause()", "a.sol", 1, "external",
+                          True, "UNMODELLED", "rejected")
+    cov = ModelCoverage(
+        contracts=("Ctl",),
+        functions=(fn,),
+        statements=(
+            StatementCoverage("Ctl", "pause", "a.sol", 10,
+                              "assign x: unknown identifier(s) TAG_A", "UNMODELLED"),
+            StatementCoverage("Ctl", "pause", "a.sol", 11,
+                              "assign y: unknown identifier(s) TAG_A", "UNMODELLED"),
+            StatementCoverage("Ctl", "pause", "a.sol", 12,
+                              "assign z: unknown identifier(s) TAG_B", "UNMODELLED"),
+        ),
+    )
+    summary = cov.gap_summary
+    assert sum(row["gaps"] for row in summary) == len(cov.gaps)
+    named = {row["construct"]: row["gaps"] for row in summary}
+    assert named["unknown-identifier:TAG_A"] == 2
+    assert named["unknown-identifier:TAG_B"] == 1
+    top = summary[0]
+    assert top["blinds"] == ["*"] and top["example"] == "a.sol:10"
+    assert "2x unknown-identifier:TAG_A" in cov.block_message()
 
 
 def test_source_pipeline_returns_incomplete_not_no_violation_for_a_gap(tmp_path):
@@ -231,6 +268,9 @@ def test_source_pipeline_returns_incomplete_not_no_violation_for_a_gap(tmp_path)
     assert result.status == "INCOMPLETE", result.to_dict()
     assert "model coverage incomplete" in result.verdict_line().lower()
     assert result.model_coverage["complete"] is False
+    # The verdict names what to model next, not only how many gaps there are.
+    assert "next to model:" in result.verdict_line()
+    assert result.model_coverage["gap_summary"]
 
 
 def test_source_pipeline_guarded_twin_stays_clean(tmp_path):

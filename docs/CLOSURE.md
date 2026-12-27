@@ -384,11 +384,40 @@ are named in `ProtocolReport.notes`:
   ones that bring operations into the alphabet -- keeping the contracts closest
   to the target (a true breadth-first walk; iterative relaxation over a flat edge
   list let a far dependency in before a direct callee). Inherited bases are kept
-  past the cap: they add state and modifiers, not entry points.
+  past the cap: they add state and modifiers, not entry points. The cap is a
+  search-budget trade-off, so it is configurable: `--protocol-max-contracts N`
+  on `pipeline` (`PipelineConfig.protocol_max_contracts`). A call into a
+  contract the cap dropped names the cap in its gap reason, so the operator is
+  never told "receiver cannot be resolved" when the truth is "not composed".
 * **A vendored dependency implementation is not composed.** `_is_vendored_path`
   decides; an attacker calls the target, not the pool it deposits into, and
   composing `vendor/npm/@aave/.../Pool.sol` both explodes the alphabet and
   misstates the scope. A call into it stays an unresolved link, named.
+
+A receiver is typed from its **declarations**, not only from state: a call made
+inside an inlined helper whose receiver is that helper's own parameter
+(`_addReview(..., IEthosProfile ethosProfile)` calling
+`ethosProfile.incrementProfileCount()`) resolves through the contract's own
+signature, so the edge is modelled instead of reading as an unknown receiver.
+One declared type is a resolution, two are ambiguity. And a callee that is in
+the tree but outside the composed set is named in the gap with its remedy
+(`--contract NAME`), because "cannot be resolved" was a misleading sentence:
+measured on the live Ethos tree, `EthosVouchV2 --protocol` goes from 28 gaps to
+**8, `modelled 467/467`, zero unmodelled statements and zero unmodelled
+functions** in the target's own surface -- the remainder being five
+`ERC1967Utils.upgradeToAndCall` (an OZ library whose body is assembly, on the
+`onlyProxy`/`onlyOwner` upgrade path) and three calls into `EthosProfile`,
+whose receiver is declared `IEthosProfile` and whose one concrete implementation
+the closure does not enter (named, with the remedy `--contract EthosProfile`).
+
+A call the composition *runs* is never a gap. A `LINKED` edge names the
+receiver's declared **type**, and the ledger kept the single-contract status
+even when that type resolved to exactly one composed implementation -- three
+`permit` calls were counted as gaps whose own reason said the composition models
+them. Measured, not assumed: with no declared link at all the composition runs
+`token.transfer` (`Token.balanceOf` moves, the step `COMPLETED`, nothing
+unmodelled), so the edge is `MODELLED` (`kind=composed-link`). A type naming two
+implementations, or a callee whose body is unmodelled, still stays a gap.
 
 `_ast_contracts_from_artifacts` hands each artifact its **own** file's text
 (`surfaces_from_ast` trusts `ast["absolutePath"]`). Resolving the AST against a

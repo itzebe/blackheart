@@ -891,6 +891,12 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
     root = Path(directory) if directory else (
         Path("research/private/missions") / _slug(
             config.contract_name or Path(config.source_path).stem or "mission"))
+    if root.exists() and not root.is_dir():
+        # ``--out`` takes a directory; a file path here made ``mkdir`` raise a
+        # bare ``FileExistsError``, which reads as a permissions problem.
+        raise ValueError(
+            f"the mission artifact path {str(root)!r} is a file; --out takes a "
+            "directory, and the run writes mission.json and MISSION.md into it")
     root.mkdir(parents=True, exist_ok=True)
     json_path = root / "mission.json"
     markdown_path = root / "MISSION.md"

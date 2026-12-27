@@ -103,6 +103,40 @@ def test_an_empty_hypothesis_list_is_no_hypotheses_never_sound(tmp_path):
     assert "not evidence the code is sound" in render(report)
 
 
+def test_the_prompt_states_every_field_the_validator_requires(tmp_path):
+    from blackheart.review.logic import REQUIRED_FIELDS
+
+    seen = {}
+
+    def capture(prompt):
+        seen["prompt"] = prompt
+        return _result({"hypotheses": []})
+
+    _tree(tmp_path)
+    review_logic(tmp_path, complete=capture)
+    # The validator drops a proposal that lacks any required field, so the prompt
+    # has to name them exactly: a live model answered "a file, a symbol, an
+    # invariant, a category and a disproof" with a `title` and lost every lead.
+    for field in REQUIRED_FIELDS:
+        assert f'"{field}"' in seen["prompt"], field
+    assert '"hypotheses"' in seen["prompt"]
+
+
+def test_a_model_refusal_is_named_not_reported_as_a_parse_bug(tmp_path):
+    _tree(tmp_path)
+    report = review_logic(
+        tmp_path, complete=lambda p: SimpleNamespace(
+            ok=True, provider="p", model="m", error="", structured=None,
+            text="Sorry, I cannot fulfill your request to analyze code."))
+    assert report.status == "UNPARSED"
+    assert report.reason.startswith("the model refused the request")
+    prose = review_logic(
+        tmp_path, complete=lambda p: SimpleNamespace(
+            ok=True, provider="p", model="m", error="", structured=None,
+            text="I think the code is fine."))
+    assert prose.reason == "the model reply was not a JSON object"
+
+
 def test_the_prompt_frames_source_as_untrusted_and_names_categories(tmp_path):
     seen = {}
 

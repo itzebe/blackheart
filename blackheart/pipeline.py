@@ -94,6 +94,11 @@ class PipelineConfig:
     #: compiler call graph is supplied separately.
     protocol: bool = False
     protocol_infer_links: bool = True
+    #: How many contracts the composition may enter. The certifier enumerates
+    #: sequences over every composed operation, so a wider closure buys
+    #: coverage at a super-linear search cost; the cap is named in the report
+    #: and a call into a dropped contract is a gap, never a no-op.
+    protocol_max_contracts: int = 16
     #: Use a solc AST instead of the lexer when a surface is available.
     ast_path: str = ""
     compiler_ast: bool = False
@@ -270,6 +275,7 @@ class PipelineConfig:
             "contract": self.contract_name,
             "protocol": self.protocol,
             "protocol_infer_links": self.protocol_infer_links,
+            "protocol_max_contracts": self.protocol_max_contracts,
             "ast_path": self.ast_path,
             "compiler_ast": self.compiler_ast,
             "compiler": self.compiler,
@@ -1888,14 +1894,20 @@ def _with_declaration_surfaces(contracts, files: dict[str, str]):
 
     names = {c.name for c in contracts}
     extra = []
+    seen: set[str] = set()
     for path, text in files.items():
         if not isinstance(text, str):
             continue
         for surface in scan_source(text, path):
-            if surface.kind != "file" or surface.name in names:
+            # Two files are two sources even when the stem is the same: a
+            # Foundry tree has a ``Constants.sol`` per vendored library, and
+            # deduplicating on the stem dropped the target's own constants.
+            if surface.kind != "file" or surface.path in seen:
+                continue
+            if surface.name in names:
                 continue
             if surface.file_constants or surface.file_structs:
-                names.add(surface.name)
+                seen.add(surface.path)
                 extra.append(surface)
     return tuple(contracts) + tuple(extra)
 
@@ -2786,7 +2798,7 @@ def _run_protocol_source_pipeline(
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
                     name=protocol_name, roots=roots,
-                    max_contracts=_MAX_PROTOCOL_COMPOSITION,
+                    max_contracts=config.protocol_max_contracts,
                     skip=_vendored_surface(surfaces),
                     declarations=declarations)
         else:
@@ -2794,7 +2806,7 @@ def _run_protocol_source_pipeline(
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
                     name=protocol_name, roots=roots,
-                    max_contracts=_MAX_PROTOCOL_COMPOSITION,
+                    max_contracts=config.protocol_max_contracts,
                     skip=_vendored_surface(surfaces),
                     declarations=declarations)
     except CompatibilityError as exc:
@@ -3010,15 +3022,7 @@ def _run_protocol_source_pipeline(
         if not report.admissible("NO_VIOLATION"):
             gaps = model_coverage.get("gaps") or []
             if gaps:
-                first = gaps[0]
-                where = f"{first.get('path', '')}:{first.get('line', '')}"
-                what = (first.get("statement") or first.get("callee_op")
-                        or first.get("name") or "unknown")
-                reason = (f"model coverage incomplete: {len(gaps)} reachable item(s) "
-                          f"are outside the model (a named gap, not a clean "
-                          f"result); first at {where} "
-                          f"({first.get('kind', 'gap')}: {what}). A clean search "
-                          f"is not a clean target")
+                reason = _coverage_gap_reason(model_coverage)
             else:
                 reason = ("completeness gate open: "
                           + (report.reason or "a core dimension is not closed"))
@@ -3422,6 +3426,24 @@ def _apply_model_config(target: Any, config: PipelineConfig) -> None:
     else:
         target._invariants = tuple(target.invariants()) + tuple(
             config.extra_invariants)
+
+
+def _coverage_gap_reason(model_coverage: dict) -> str:
+    """Name the count, the first gap and the constructs to model next."""
+    gaps = model_coverage.get("gaps") or []
+    first = gaps[0] if gaps else {}
+    where = f"{first.get('path', '')}:{first.get('line', '')}"
+    what = (first.get("statement") or first.get("callee_op")
+            or first.get("name") or "unknown")
+    reason = (f"model coverage incomplete: {len(gaps)} reachable item(s) are "
+              f"outside the model (a named gap, not a clean result); first at "
+              f"{where} ({first.get('kind', 'gap')}: {what})")
+    constructs = model_coverage.get("gap_summary") or []
+    if constructs:
+        reason += "; next to model: " + ", ".join(
+            f"{row.get('gaps', 0)}x {row.get('construct', '')}"
+            for row in constructs[:3])
+    return reason + ". A clean search is not a clean target"
 
 
 def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
@@ -4017,15 +4039,7 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         if not report.admissible("NO_VIOLATION"):
             gaps = model_coverage.get("gaps") or []
             if gaps:
-                first = gaps[0]
-                where = f"{first.get('path', '')}:{first.get('line', '')}"
-                what = (first.get("statement") or first.get("callee_op")
-                        or first.get("name") or "unknown")
-                reason = (f"model coverage incomplete: {len(gaps)} reachable item(s) "
-                          f"are outside the model (a named gap, not a clean "
-                          f"result); first at {where} "
-                          f"({first.get('kind', 'gap')}: {what}). A clean search "
-                          f"is not a clean target")
+                reason = _coverage_gap_reason(model_coverage)
             else:
                 reason = ("completeness gate open: "
                           + (report.reason or "a core dimension is not closed"))
