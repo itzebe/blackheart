@@ -786,30 +786,32 @@ RANKING: tuple[CapabilityRank, ...] = (
         "One command to a determination",
         4, 5,
         (),
-        "`mission`, `driver` and `autonomy` reach a determination under one "
-        "authorization; a source-only witness is `POTENTIALLY PAYABLE`, never "
-        "`PAYABLE`. The source-level PoC now runs end to end with the pinned "
-        "Foundry toolchain installed: `mission --source tests/fixtures/solvency "
-        "--contract VulnerableBank --poc` yields PoC `PASS` and the guarded "
-        "control `FAIL` (`test_control_rejects`), a fresh-model re-run and the "
-        "distinct `foundry` engine, verdict `REPRODUCED` -- so the human "
-        "*control* input is removable (`--derive-control`). The verified "
-        "independent reviewer is now exercised end to end: `models reviewer` "
-        "resolves groq `openai/gpt-oss-120b` (`INDEPENDENT_MODEL`, "
-        "liveness-verified) and `mission --review` calls `independent_review`, "
-        "stores the verdict as evidence, and refused it -- REJECT on the "
-        "solvency witness ('no attacker gain or loss shift') and REJECT on the "
-        "timelock witness ('no real guarded-control run; `control_integrity` "
-        "passed=True is unfalsifiable'). A REJECT never upgrades the record.",
-        "a `CONFIRM`/`PAYABLE` needs a witness the independent reviewer will "
-        "accept -- attacker gain plus a real guarded-control run -- and a "
-        "deployment binding (or a real local anvil binding); the reviewer is "
-        "verified and live, so the remaining gap is witness strength and "
-        "deployment, not a human reviewer step.",
-        "supply a witness the reviewer will confirm (attacker gain plus a real "
-        "guarded-control run) and a deployment binding; the reviewer is verified "
-        "and live (groq, `INDEPENDENT_MODEL`), so a human reviewer step is no "
-        "longer the gap -- and never upgrade a REJECT.",
+        "`mission`, `driver`, `autonomy` and `recruit` reach a determination "
+        "under one authorization. End to end on a supplied fixture plus a real "
+        "local deployment the machinery reaches `PAYABLE` (2026-12-27): "
+        "`RecipientBank` gets a profit-bearing witness (the value engine prices "
+        "attacker profit 3 / victim loss 3), a local anvil deployment binds "
+        "`METADATA_ONLY` (`source_bound`), the verified reviewer (groq "
+        "`openai/gpt-oss-120b`, `INDEPENDENT_MODEL`) answers `CONFIRM`, and the "
+        "gate returns `PAYABLE` / `A_SUBMISSION_READY` with no blockers -- PoC "
+        "`PASS` + guarded control `FAIL`. On a REAL program, `recruit run --slug "
+        "plyra` ran unattended (read the program's own official immunefi policy, "
+        "sha256-recorded; cloned the 35-file in-scope repository read-only; built "
+        "the corpus; screened 5 contracts) and reached a determination "
+        "(`UNRESOLVED`, `INCOMPLETE MODEL COVERAGE`, 81 gaps) with no human step "
+        "beyond naming the program / authorizing. A REJECT or an `UNRESOLVED` "
+        "never upgrades the record.",
+        "the machinery now reaches `PAYABLE` on a supplied fixture plus a local "
+        "deployment (witness strength and deployment are closed) and a "
+        "determination unattended on a real program (`recruit` -> `UNRESOLVED`). "
+        "The remaining reason it is not the `PAYABLE` rung is that a REAL target's "
+        "unattended determination is `UNRESOLVED` because model coverage on real "
+        "code is incomplete (81 gaps on Plyra) -- that is the `source-model` gap, "
+        "not the autonomy machinery.",
+        "close `source-model` so a real target's coverage is complete enough to "
+        "certify a witness; the autonomy machinery already reaches `PAYABLE` on a "
+        "supplied fixture plus deployment and a determination unattended on a real "
+        "program -- never upgrade a `REJECT` or an `UNRESOLVED`.",
         ("tests/test_mission.py", "tests/test_driver.py", "tests/test_autonomy.py",
          "docs/AUTONOMY.md"),
         "a determination reached with no human step beyond authorization",
