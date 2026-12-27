@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Iterable, Optional
 
 #: Kinds that are declarations or pure code: an interface has no implementation
@@ -380,7 +381,16 @@ def _model_rows(source: str) -> Optional[FunnelReport]:
         entry_points=len(ops), modelled=modelled, unmodelled=len(ops) - modelled,
         single=properties, complete=modelled == len(ops), reason=reason,
     )
-    return FunnelReport(source=source, rows=(row,), total_contracts=1,
+    # These models read one class per tree, so the denominator is the number of
+    # files carrying that shape -- not 1 by assumption.
+    from .ingest.source_model import model_candidates
+
+    candidates = model_candidates(source)
+    # The walk is sorted and the model takes the first class it can read, so the
+    # candidates after it are the code this measurement did not open.
+    remainder = tuple(Path(c).name for c in candidates[1:])
+    return FunnelReport(source=source, rows=(row,),
+                        total_contracts=max(1, len(candidates)), skipped=remainder,
                         notes=(f"{derived.kind} model: {len(ops)} operation(s), "
                                f"{len(properties)} propert(ies)",))
 

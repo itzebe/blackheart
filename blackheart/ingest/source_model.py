@@ -128,6 +128,30 @@ def derive_model_target(path: str, *, contract: str = "", rename_to: str = "") -
         + ". Nothing is guessed here")
 
 
+def model_candidates(path: str | Path) -> tuple[str, ...]:
+    """Files under ``path`` that carry the shape a ledger model is derived from.
+
+    The JS/TS, Python and ledger models derive **one** class per tree, so a tree
+    holding two of them is read once and the rest is unopened code. The command
+    that reports a denominator has to count these files, or "1 of 1" is a clean
+    over a contract nobody measured.
+    """
+    from .js_ts_synth import _find_class, _iter_source_files as js_files
+    from .py_synth import _iter_source_files as py_files
+
+    root = Path(path).expanduser()
+    files = [root] if root.is_file() else [*js_files(root), *py_files(root)]
+    found: list[str] = []
+    for candidate in files:
+        try:
+            text = candidate.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if "balances" in text and _find_class(text):
+            found.append(str(candidate))
+    return tuple(found)
+
+
 def _js_ts_model(path: str, contract: str = "", detected: str = "javascript",
                  rename_to: str = "") -> DerivedModel:
     from .js_ts_synth import synthesize_js_ts
@@ -135,8 +159,8 @@ def _js_ts_model(path: str, contract: str = "", detected: str = "javascript",
     synthesis = synthesize_js_ts(path)
     if synthesis.target is None:
         raise ModelNotDerivable(
-            "no model: a JavaScript/TypeScript class needs a balances map and a "
-            "value-moving method")
+            "no model: no JavaScript/TypeScript class with a balances map and a "
+            f"value-moving method among {len(model_candidates(path))} file(s) read")
     return DerivedModel(synthesis.target, synthesis.target.name, detected)
 
 
@@ -147,7 +171,8 @@ def _python_model(path: str, contract: str = "", detected: str = "python",
     synthesis = synthesize_python(path)
     if synthesis.target is None:
         raise ModelNotDerivable(
-            "no model: a Python class needs a balances map and a value-moving method")
+            "no model: no Python class with a balances map and a value-moving "
+            f"method among {len(model_candidates(path))} file(s) read")
     return DerivedModel(synthesis.target, synthesis.target.name, "python")
 
 
