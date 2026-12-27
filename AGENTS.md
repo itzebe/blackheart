@@ -1775,8 +1775,21 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   analysed as the attacker instead of being a permanent gap. A receiver whose
   type is unknown, or `delegatecall` to a receiver the actor chooses, stays a
   gap. `UNREACHABLE` items do not block. Path coverage is function-level;
-  branch enumeration remains the certifier's bounded job. Acceptance bar:
-  `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
+  branch enumeration remains the certifier's bounded job. **A gap count is not a
+  work list:** `ModelCoverage.gap_summary` classifies every gap into the construct
+  to model next -- a statement through `model_gap.classify_statement` (an unknown
+  identifier grouped by its own name), a call edge by its reason -- ranked by how
+  many gaps the construct accounts for, with one `file:line`/edge example and the
+  objective categories it blinds. The `INCOMPLETE MODEL COVERAGE` verdict (the
+  certifier and both source pipeline paths) names the top three, so 158 items read
+  as "10x unknown-identifier:ETHOS_INTERACTION_CONTROL, 28x unresolved receiver,
+  15x unresolved-internal-call, ..." instead of a number. Measured on the live
+  Ethos `EthosVouchV2` composition: 158 gaps resolve to a short named work list --
+  38 statement gaps in four constructs (a string-constant registry guard, OZ
+  `SafeCast`/`Math` library calls, an empty `__UUPSUpgradeable_init()`, OZ ERC20
+  `_update`) plus the 30 function and ~90 call-edge cascades those cause -- which
+  is the model backlog, not 158 unknowns.
+  Acceptance bar: `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
 - **Every bug class is counted, and a gap is never silent** (`blackheart/taxonomy/`,
   `blackheart taxonomy`). 144 attack classes across nine sections (**110
   modelled, 30 lead, 0 named gaps, 4 out of scope**), each `MODELLED`

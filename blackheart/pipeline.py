@@ -2913,15 +2913,7 @@ def _run_protocol_source_pipeline(
         if not report.admissible("NO_VIOLATION"):
             gaps = model_coverage.get("gaps") or []
             if gaps:
-                first = gaps[0]
-                where = f"{first.get('path', '')}:{first.get('line', '')}"
-                what = (first.get("statement") or first.get("callee_op")
-                        or first.get("name") or "unknown")
-                reason = (f"model coverage incomplete: {len(gaps)} reachable item(s) "
-                          f"are outside the model (a named gap, not a clean "
-                          f"result); first at {where} "
-                          f"({first.get('kind', 'gap')}: {what}). A clean search "
-                          f"is not a clean target")
+                reason = _coverage_gap_reason(model_coverage)
             else:
                 reason = ("completeness gate open: "
                           + (report.reason or "a core dimension is not closed"))
@@ -3325,6 +3317,24 @@ def _apply_model_config(target: Any, config: PipelineConfig) -> None:
     else:
         target._invariants = tuple(target.invariants()) + tuple(
             config.extra_invariants)
+
+
+def _coverage_gap_reason(model_coverage: dict) -> str:
+    """Name the count, the first gap and the constructs to model next."""
+    gaps = model_coverage.get("gaps") or []
+    first = gaps[0] if gaps else {}
+    where = f"{first.get('path', '')}:{first.get('line', '')}"
+    what = (first.get("statement") or first.get("callee_op")
+            or first.get("name") or "unknown")
+    reason = (f"model coverage incomplete: {len(gaps)} reachable item(s) are "
+              f"outside the model (a named gap, not a clean result); first at "
+              f"{where} ({first.get('kind', 'gap')}: {what})")
+    constructs = model_coverage.get("gap_summary") or []
+    if constructs:
+        reason += "; next to model: " + ", ".join(
+            f"{row.get('gaps', 0)}x {row.get('construct', '')}"
+            for row in constructs[:3])
+    return reason + ". A clean search is not a clean target"
 
 
 def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
@@ -3920,15 +3930,7 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         if not report.admissible("NO_VIOLATION"):
             gaps = model_coverage.get("gaps") or []
             if gaps:
-                first = gaps[0]
-                where = f"{first.get('path', '')}:{first.get('line', '')}"
-                what = (first.get("statement") or first.get("callee_op")
-                        or first.get("name") or "unknown")
-                reason = (f"model coverage incomplete: {len(gaps)} reachable item(s) "
-                          f"are outside the model (a named gap, not a clean "
-                          f"result); first at {where} "
-                          f"({first.get('kind', 'gap')}: {what}). A clean search "
-                          f"is not a clean target")
+                reason = _coverage_gap_reason(model_coverage)
             else:
                 reason = ("completeness gate open: "
                           + (report.reason or "a core dimension is not closed"))
