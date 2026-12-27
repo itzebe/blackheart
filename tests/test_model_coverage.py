@@ -1134,3 +1134,21 @@ def test_a_call_to_an_unknown_state_variable_stays_a_gap():
     assert edges, protocol.model_coverage["call_edges"]
     assert all(edge["status"] != MODELLED for edge in edges), edges
     assert all(edge["kind"] == "external" for edge in edges), edges
+
+
+def test_canonical_pure_library_calls_are_covered_not_gaps():
+    # Math.mulDiv/min/max are computed exactly by the synthesiser and
+    # MerkleProof.verify returns a bounded boolean, so an unresolved callgraph
+    # edge to them is NOT a coverage gap. deployer.deploy (a real external) stays.
+    from blackheart.ingest.model_coverage import _canonical_pure_library
+
+    assert _canonical_pure_library("Math", "mulDiv")
+    assert _canonical_pure_library("Math", "min")
+    assert _canonical_pure_library("Math", "max")
+    assert _canonical_pure_library("return.Math", "mulDiv")
+    assert _canonical_pure_library("MerkleProof", "verifyCalldata")
+    assert _canonical_pure_library("return.MerkleProof", "verifyCalldata")
+    # A real external contract, and a non-pure op, are not claimed.
+    assert not _canonical_pure_library("deployer", "deploy")
+    assert not _canonical_pure_library("Math", "deposit")
+    assert not _canonical_pure_library("IERC20", "transfer")
