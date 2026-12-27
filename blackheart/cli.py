@@ -1273,6 +1273,20 @@ def cmd_assure(args: argparse.Namespace) -> int:
     return 2
 
 
+def _repro_witness(result: object) -> object:
+    """The first candidate that carries a sequence a replay can execute.
+
+    ``None`` means the hunt certified nothing -- a real outcome for a guarded
+    target. The caller must not invent a witness, and must not crash on the
+    absence of one.
+    """
+    for item in (*getattr(result, "certified", ()), *getattr(result, "reproduced", ()),
+                 *getattr(result, "verified", ())):
+        if isinstance(item, dict) and (item.get("minimal_sequence") or item.get("witness")):
+            return item
+    return None
+
+
 def cmd_hunt(args: argparse.Namespace) -> int:
     """The universal hunt: one command that runs every engine, in order.
 
@@ -1366,23 +1380,21 @@ def cmd_hunt(args: argparse.Namespace) -> int:
             and derived.kind in ("javascript", "typescript")):
         from .ingest.js_ts_repro import run_js_ts_repro
 
-        witness = None
-        for item in (*result.certified, *result.reproduced, *result.verified):
-            if item.get("minimal_sequence") or item.get("witness"):
-                witness = item
-                break
-        repro = run_js_ts_repro(derived, witness, source_path=source)
+        witness = _repro_witness(result)
+        # A hunt that certified nothing has nothing to replay; passing ``None``
+        # into the replay used to be tolerated here and crashed in the Python
+        # branch. "No witness" is a fact, not an error.
+        repro = (run_js_ts_repro(derived, witness, source_path=source)
+                 if witness is not None else None)
     elif (source and getattr(args, "repro", False) and derived
             and derived.kind == "python"):
         from .ingest.js_ts_repro import _ops_payload, _steps
         from .repro.lang import LanguageReproSpec, run_language_repro
 
-        witness = None
-        for item in (*result.certified, *result.reproduced, *result.verified):
-            if item.get("minimal_sequence") or item.get("witness"):
-                witness = item
-                break
+        witness = _repro_witness(result)
         try:
+            if witness is None:
+                raise ValueError("no certified witness to replay")
             ops = _ops_payload(derived, _steps(witness))
             repro = run_language_repro(LanguageReproSpec(
                 language="python",
@@ -5153,6 +5165,78 @@ def cmd_capability(args: argparse.Namespace) -> int:
     else:
         print(render_markdown())
     return 0
+
+
+def cmd_apparatus(args: argparse.Namespace) -> int:
+    """Measure every technology family's vulnerable/guarded pair, and report."""
+    from . import apparatus
+
+    families = apparatus.FAMILIES
+    wanted = tuple(getattr(args, "family", ()) or ())
+    if wanted:
+        chosen = tuple(f for f in families if f.family in wanted)
+        missing = sorted(set(wanted) - {f.family for f in chosen})
+        if missing:
+            print(f"apparatus: unknown family {', '.join(missing)}; "
+                  f"known: {', '.join(f.family for f in families)}", file=sys.stderr)
+            return 2
+        families = chosen
+    report = apparatus.benchmark(families=families)
+    out = getattr(args, "out", "")
+    if out:
+        target = Path(out)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "benchmark.json").write_text(apparatus.dumps(report), encoding="utf-8")
+        (target / "benchmark.md").write_text(apparatus.render_markdown(report), encoding="utf-8")
+    if getattr(args, "json", False):
+        print(apparatus.dumps(report))
+    else:
+        print(apparatus.render_markdown(report), end="")
+    # Exit 0 only when every measured family is VERIFIED; a partial family is a
+    # capability gap, not a success.
+    states = report.by_state()
+    return 0 if states.get("VERIFIED", 0) == len(report.families) else 1
+
+
+def cmd_vrp(args: argparse.Namespace) -> int:
+    """Route an asset to its official Google program, or refuse to guess."""
+    from . import vrp
+
+    if getattr(args, "programs", False):
+        if getattr(args, "json", False):
+            print(json.dumps([
+                {"id": p.id, "title": p.title, "policy": p.policy_url,
+                 "kinds": list(p.kinds), "proof": list(p.proof),
+                 "exclusions": list(p.exclusions)}
+                for p in vrp.programs()], indent=2))
+        else:
+            for p in vrp.programs():
+                print(f"{p.id:20} {p.title}\n{'':20} {p.policy_url}")
+        return 0
+    asset = getattr(args, "asset", "")
+    if not asset:
+        print("vrp: name an asset, or pass --programs", file=sys.stderr)
+        return 2
+    routing = vrp.classify(
+        asset,
+        kind=getattr(args, "kind", None) or None,
+        policy_verified=bool(getattr(args, "policy_ref", "")),
+        policy_reference=getattr(args, "policy_ref", "") or "",
+    )
+    if getattr(args, "json", False):
+        print(vrp.dumps(routing))
+    else:
+        print(f"asset      : {routing.asset}")
+        print(f"kind       : {routing.kind or '-'}")
+        print(f"program    : {routing.program_id or 'NONE (not in scope)'}")
+        print(f"authorized : {routing.authorized}")
+        for reason in routing.reasons:
+            print(f"  - {reason}")
+        if routing.evidence_required:
+            print("evidence   :")
+            for item in routing.evidence_required:
+                print(f"  * {item}")
+    return 0 if routing.authorized else (1 if routing.program_id else 2)
 
 
 def cmd_languages(args: argparse.Namespace) -> int:
@@ -15315,6 +15399,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="show only the languages at one tier",
     )
     lang.set_defaults(func=cmd_languages)
+
+    ap = sub.add_parser(
+        "apparatus",
+        help="measure each technology family's vulnerable/guarded pair and report",
+    )
+    ap.add_argument("--family", action="append", default=[],
+                    help="limit to a family (repeatable); default: every published family")
+    ap.add_argument("--out", default="", help="write benchmark.json and benchmark.md here")
+    ap.add_argument("--json", action="store_true", help="emit the registry as JSON")
+    ap.set_defaults(func=cmd_apparatus)
+
+    vr = sub.add_parser(
+        "vrp",
+        help="route an asset to its official Google program, or refuse to guess",
+    )
+    vr.add_argument("asset", nargs="?", default="", help="host, package id, or repository")
+    vr.add_argument("--kind", default="",
+                    help="browser|android|cloud|oss|web|extensions|chromeos|mobile|ai")
+    vr.add_argument("--policy-ref", default="",
+                    help="a verified policy snapshot reference; without it the routing is passive-only")
+    vr.add_argument("--programs", action="store_true", help="list the program table")
+    vr.add_argument("--json", action="store_true", help="emit the routing as JSON")
+    vr.set_defaults(func=cmd_vrp)
 
     tx = sub.add_parser(
         "taxonomy",

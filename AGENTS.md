@@ -4065,3 +4065,36 @@ total: a `balanceOf(this)` **view** total is itself the vulnerable shape, and th
 depth 5 as an unbacked DoS lead. Both fronts model `convertToShares`/`totalAssets`
 and agree; the lexer resolves `asset.balanceOf(this)` through the immutable declared
 type in `state_types`.
+
+## Measured capability, and the Google VRP layer (2026-12-27)
+
+Two subsystems were added, and neither is a new search engine.
+
+**`blackheart/apparatus/`** (`blackheart apparatus`) answers, per technology
+family, whether the *whole chain* works on this host today: ingest → model →
+hypothesis → search → certified witness → guarded control. Each family declares a
+vulnerable fixture **and its guarded twin**; every case runs through the real
+`hunt` over `derive_model_target`, and the family's state is *derived* from those
+runs — `VERIFIED` / `EXPERIMENTAL` / `PARTIAL` / `UNSUPPORTED` / `BLOCKED`. A
+family that flags its own control is `EXPERIMENTAL` (it cannot discriminate), a
+family that misses a known-vulnerable fixture is `PARTIAL` (a bounded miss, never
+a clean pass), and a missing fixture is `UNSUPPORTED` with the path. `VERIFIED` is
+the only state readable as "this family works". Measured baseline at commit
+`2ceec4d`: **5 families (Solidity bank, JavaScript/Python/Move/Cairo ledger), 5/5
+vulnerable fixtures reproduced, 0/5 controls flagged, 24.4 s.** Those are the
+repository's *own* fixtures, so this measures that the chain runs and discriminates
+— not generalisation; that claim belongs to `blackheart benchmark` on pinned
+third-party sources. Do not add a family without a control; do not raise a state
+without a run. Acceptance bar: `tests/test_apparatus.py`; see `docs/APPARATUS.md`.
+
+**`blackheart/vrp/`** (`blackheart vrp`) routes an asset to its official Google
+program (Chrome, extensions, Android, ChromeOS, Cloud, OSS, Alphabet, Mobile, AI)
+and fails closed on two rules: a routing is `authorized` only with a *verified
+policy snapshot reference*, and an asset no declared pattern covers is
+`program=None` (exit 2) — "it is a Google domain" is never an authorization.
+Exclusions are enforced (`support.google.com` matches the Alphabet pattern and is
+still refused), and the program's proof bar travels with the decision. Nothing in
+the universal engine knows the word "Google": this layer only decides whether
+research is authorised and what evidence a report must carry. It complements, and
+does not replace, the local browser harness in `blackheart/chrome/`. Acceptance
+bar: `tests/test_vrp.py`; see `docs/VRP.md`.
