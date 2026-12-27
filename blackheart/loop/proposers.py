@@ -18,6 +18,7 @@ become an action.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional, Protocol
 
@@ -97,6 +98,73 @@ def _extract_json(text: str) -> Optional[dict[str, Any]]:
     return value if isinstance(value, dict) else None
 
 
+def parse_action(text: str) -> tuple[Optional[Action], str, bool]:
+    """Parse one action strictly: ``(action, reason, stopped)``.
+
+    ``stopped`` separates "the proposer chose to stop" from "the reply could not
+    be read", so a caller never reports an unreadable reply as a clean stop.
+    """
+    payload = _extract_json(text)
+    if payload is None:
+        return None, "the reply was not a JSON action", False
+    tool = payload.get("tool")
+    if tool == "":
+        return None, str(payload.get("why", "")) or "the proposer stopped", True
+    if not isinstance(tool, str):
+        return None, "the reply named no tool", False
+    args = payload.get("args")
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        return None, "the reply had non-object args", False
+    return Action(tool=tool, args=args, why=str(payload.get("why", ""))), "", False
+
+
+@dataclass
+class HostProposer:
+    """Read one action per line from a mailbox the hosting agent writes.
+
+    This is how "whatever agent is connected" becomes the model: the loop prints
+    its belief and waits, and an agent (OpenHands, an editor, a shell) appends a
+    JSON action. Lines are consumed exactly once, so a host can act adaptively.
+    With no new line it waits up to ``timeout`` seconds, then stops. A malformed
+    line sets ``failed`` and the loop reports ``BLOCKED`` rather than guessing.
+    """
+
+    path: str
+    timeout: float = 0.0
+    poll: float = 0.25
+    consumed: int = 0
+    last_reason: str = ""
+    failed: bool = False
+
+    def _lines(self) -> list[str]:
+        try:
+            with open(self.path, "r", encoding="utf-8") as fh:
+                return [line for line in fh.read().splitlines() if line.strip()]
+        except FileNotFoundError:
+            return []
+
+    def propose(self, belief: Belief, tools: list[ToolSpec]) -> Optional[Action]:
+        self.last_reason, self.failed = "", False
+        deadline = time.monotonic() + max(0.0, self.timeout)
+        while True:
+            lines = self._lines()
+            if len(lines) > self.consumed:
+                action, reason, stopped = parse_action(lines[self.consumed])
+                self.consumed += 1
+                if action is None and not stopped:
+                    self.failed = True
+                    self.last_reason = f"the host action is invalid: {reason}"
+                else:
+                    self.last_reason = reason
+                return action
+            if time.monotonic() >= deadline:
+                self.last_reason = "the host provided no further action"
+                return None
+            time.sleep(self.poll)
+
+
 @dataclass
 class LLMProposer:
     """Ask a configured router for one JSON action per step."""
@@ -129,33 +197,22 @@ class LLMProposer:
         if text is None:
             text = result if isinstance(result, str) else str(result)
 
-        payload = _extract_json(str(text))
-        if payload is None:
-            self.last_reason = "provider reply was not a JSON action"
-            return None
-        tool = payload.get("tool")
-        if tool == "":
-            self.last_reason = str(payload.get("why", "")) or "provider stopped"
-            return None
-        if not isinstance(tool, str):
-            self.last_reason = "provider reply named no tool"
-            return None
-        args = payload.get("args")
-        if args is None:
-            args = {}
-        if not isinstance(args, dict):
-            self.last_reason = "provider reply had non-object args"
-            return None
-        return Action(tool=tool, args=args, why=str(payload.get("why", "")))
+        action, reason, _stopped = parse_action(str(text))
+        self.last_reason = "" if action is not None else reason
+        return action
 
 
 def build_proposer(
     router: Any = None,
     script: Iterable[dict[str, Any]] | None = None,
+    host_path: str = "",
+    host_timeout: float = 0.0,
 ) -> tuple[Optional[Proposer], str]:
     """Return ``(proposer, reason)``; ``(None, reason)`` means no provider."""
     if script is not None:
         return ScriptedProposer.from_dicts(script), "scripted"
+    if host_path:
+        return HostProposer(host_path, timeout=host_timeout), "host"
     if router is not None:
         return LLMProposer(router), "provider"
     return None, (
@@ -166,8 +223,10 @@ def build_proposer(
 
 __all__ = [
     "Action",
+    "HostProposer",
     "LLMProposer",
     "Proposer",
     "ScriptedProposer",
     "build_proposer",
+    "parse_action",
 ]

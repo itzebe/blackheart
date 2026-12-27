@@ -37,6 +37,7 @@ from .executors import (
 from .policy import Decision, decide
 from .proposers import (
     Action,
+    HostProposer,
     LLMProposer,
     Proposer,
     ScriptedProposer,
@@ -65,6 +66,7 @@ __all__ = [
     "Effect",
     "Executor",
     "FunctionExecutor",
+    "HostProposer",
     "LLMProposer",
     "LoopConfig",
     "LoopResult",

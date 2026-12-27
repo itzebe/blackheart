@@ -10,6 +10,8 @@ error.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,7 @@ from blackheart.loop import (
     STATUSES,
     Action,
     Belief,
+    HostProposer,
     LLMProposer,
     LoopConfig,
     LoopResult,
@@ -369,6 +372,67 @@ def test_a_provider_that_cannot_answer_before_any_work_is_no_provider() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# The connected agent as the model (host mailbox)
+# --------------------------------------------------------------------------- #
+
+def test_the_connected_agent_drives_the_loop_through_a_mailbox(tmp_path: Path) -> None:
+    mailbox = tmp_path / "actions.jsonl"
+    mailbox.write_text('{"tool":"version"}\n{"tool":"limits"}\n', encoding="utf-8")
+    result = run_loop(
+        HostProposer(str(mailbox)),
+        ScriptedExecutor({"version": "v", "limits": "g"}),
+        config=LoopConfig(max_steps=5),
+    )
+    assert result.status == "COMPLETED"
+    assert [step.tool for step in result.steps] == ["version", "limits"]
+
+
+def test_the_loop_waits_for_the_host_to_append_the_next_action(tmp_path: Path) -> None:
+    mailbox = tmp_path / "actions.jsonl"
+    mailbox.write_text('{"tool":"version"}\n', encoding="utf-8")
+
+    def later() -> None:
+        time.sleep(0.4)
+        with open(mailbox, "a", encoding="utf-8") as fh:
+            fh.write('{"tool":"","why":"done by the host"}\n')
+
+    threading.Thread(target=later).start()
+    result = run_loop(
+        HostProposer(str(mailbox), timeout=3.0),
+        ScriptedExecutor({"version": "v"}),
+        config=LoopConfig(max_steps=5),
+    )
+    assert result.status == "COMPLETED"
+    assert [step.tool for step in result.steps] == ["version"]
+    assert result.reason == "done by the host"
+
+
+def test_an_unreadable_host_action_blocks_and_runs_nothing(tmp_path: Path) -> None:
+    mailbox = tmp_path / "actions.jsonl"
+    mailbox.write_text("this is not json\n", encoding="utf-8")
+    executor = ScriptedExecutor({})
+    result = run_loop(
+        HostProposer(str(mailbox)), executor, config=LoopConfig(max_steps=3)
+    )
+    assert result.status == "BLOCKED"
+    assert executor.calls == []
+
+
+def test_the_belief_is_published_for_the_host_to_read(tmp_path: Path) -> None:
+    mailbox = tmp_path / "actions.jsonl"
+    mailbox.write_text('{"tool":"version"}\n', encoding="utf-8")
+    belief_file = tmp_path / "belief.json"
+    run_loop(
+        HostProposer(str(mailbox)),
+        ScriptedExecutor({"version": "v"}),
+        config=LoopConfig(belief_path=str(belief_file)),
+    )
+    data = json.loads(belief_file.read_text(encoding="utf-8"))
+    assert data["status"] == "COMPLETED"
+    assert [step["tool"] for step in data["steps"]] == ["version"]
+
+
+# --------------------------------------------------------------------------- #
 # The CLI
 # --------------------------------------------------------------------------- #
 
@@ -404,3 +468,19 @@ def test_the_cli_refuses_a_target_action_without_authorization(
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "REFUSED"
     assert payload["steps"][0]["allowed"] is False
+
+
+def test_the_cli_lets_the_connected_agent_drive_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mailbox = tmp_path / "actions.jsonl"
+    mailbox.write_text('{"tool":"version"}\n', encoding="utf-8")
+    belief = tmp_path / "belief.json"
+    code = main([
+        "loop", "--provider", "host", "--actions", str(mailbox),
+        "--belief", str(belief), "--json",
+    ])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert [step["tool"] for step in payload["steps"]] == ["version"]
+    assert json.loads(belief.read_text(encoding="utf-8"))["status"] == "COMPLETED"

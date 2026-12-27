@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 from ..budget import Budget
@@ -55,6 +56,7 @@ class LoopConfig:
     max_steps: int = 25
     allow_active_writes: bool = False
     audit_path: str = ""
+    belief_path: str = ""
     no_progress_limit: int = 3
 
 
@@ -140,8 +142,10 @@ def run_loop(
         action = proposer.propose(belief, specs)
         if action is None:
             provider_reason = getattr(proposer, "last_reason", "")
-            refused = provider_reason and "provider" in provider_reason
-            if not belief.steps and refused:
+            if getattr(proposer, "failed", False):
+                # An unreadable host action is a boundary failure, never a stop.
+                status, reason = "BLOCKED", provider_reason
+            elif not belief.steps and provider_reason and "provider" in provider_reason:
                 # A provider that could not answer before any work was done is
                 # not a completed run: no provider is not success.
                 status, reason = "NO_PROVIDER", provider_reason
@@ -160,6 +164,7 @@ def run_loop(
         if not decision.allowed:
             step = Step(index, action.tool, dict(action.args), False, decision.reason)
             belief.observe(step)
+            _write_belief(cfg.belief_path, belief)
             if log is not None:
                 logged = _audit_append(log, step, authorization=cfg.authorization, logged=logged)
             status, reason = "REFUSED", decision.reason
@@ -178,6 +183,7 @@ def run_loop(
             ok=result.ok, output=result.text(), framed=framed, stop=result.stop,
         )
         belief.observe(step)
+        _write_belief(cfg.belief_path, belief)
         if result.ok:
             belief.learn(action.tool, result.text()[:500])
         if log is not None:
@@ -209,7 +215,20 @@ def run_loop(
             "head": [seq, head],
             "integrity": log.verify_integrity(),
         }
+    _write_belief(cfg.belief_path, belief, status, reason)
     return LoopResult(status, reason, list(belief.steps), dict(belief.facts), audit)
+
+
+def _write_belief(path: str, belief: Belief, status: str = "", reason: str = "") -> None:
+    """Publish the belief for a hosting agent to read between actions."""
+    if not path:
+        return
+    payload = belief.to_dict()
+    payload["status"] = status
+    payload["reason"] = reason
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
 __all__ = [
