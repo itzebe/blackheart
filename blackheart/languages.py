@@ -236,7 +236,7 @@ _TABLE: tuple[Language, ...] = (
     Language(
         "TON FunC/Tact", aliases=("ton", "func", "tact"),
         extensions=(".fc", ".func", ".tact"),
-        models=("ton-derive",), model_module="blackheart.ton.derive",
+        models=("ton-derive", "ledger"), model_module="blackheart.ton.derive",
         engine_hints=("blackheart ton scan", "blackheart ton hunt",
                       "blackheart scan <tree>"),
         command="blackheart ton hunt <tree>",

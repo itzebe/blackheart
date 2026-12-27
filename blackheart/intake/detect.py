@@ -18,6 +18,7 @@ LANGUAGE_BY_EXT: dict[str, str] = {
     ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp",
     ".hpp": "cpp", ".hxx": "cpp",
     ".move": "move", ".cairo": "cairo",
+    ".fc": "ton", ".func": "ton", ".tact": "ton",
     ".java": "java", ".kt": "kotlin", ".kts": "kotlin",
     ".rb": "ruby", ".php": "php", ".cs": "csharp", ".swift": "swift",
     ".sh": "shell", ".bash": "shell", ".zsh": "shell",
@@ -33,7 +34,7 @@ LANGUAGE_BY_EXT: dict[str, str] = {
 PRODUCTION: frozenset[str] = frozenset({
     "solidity", "vyper", "rust", "go", "python", "javascript", "typescript",
     "c", "cpp", "move", "cairo", "java", "kotlin", "ruby", "php", "csharp",
-    "swift", "shell", "sql", "protobuf",
+    "swift", "shell", "sql", "protobuf", "ton",
 })
 
 #: Languages this build can open with a scanner. Kept in step with

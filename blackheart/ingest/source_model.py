@@ -203,9 +203,11 @@ def _ledger_model(language_name: str):
 
         syntheses = synthesize_ledger_all(path, language_name)
         if not syntheses:
+            guidance = (" (for the Tact authorization surface, run "
+                        "`blackheart ton hunt`)" if language_name == "tact" else "")
             raise ModelNotDerivable(
                 f"no model: no {language_name} class with a balances map and a "
-                "value-moving method was found")
+                "value-moving method was found" + guidance)
         if len(syntheses) == 1:
             single = syntheses[0]
             assert single.target is not None
@@ -448,7 +450,7 @@ def _ledger_model_for(path: str, contract: str = "", detected: str = "",
     language = _ledger_language(path)
     if not language:
         raise ModelNotDerivable(
-            "no model: no Java, C#, PHP, Ruby, Move or Cairo source found at "
+            "no model: no Java, C#, PHP, Ruby, Move, Cairo or Tact source found at "
             f"{path!r}")
     return _ledger_model(language)(path, contract)
 
@@ -477,6 +479,6 @@ DERIVERS: dict[str, Deriver] = {
     "ledger": _ledger_model_for,
 }
 
-#: Suffix -> ledger language (the same four :mod:`ingest.ledger_synth` reads).
+#: Suffix -> ledger language (the same ones :mod:`ingest.ledger_synth` reads).
 _LEDGER_SUFFIX = {".java": "java", ".cs": "csharp", ".php": "php", ".rb": "ruby",
-                  ".move": "move", ".cairo": "cairo"}
+                  ".move": "move", ".cairo": "cairo", ".tact": "tact"}
