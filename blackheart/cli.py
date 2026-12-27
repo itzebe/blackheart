@@ -5511,7 +5511,8 @@ def cmd_apparatus(args: argparse.Namespace) -> int:
                   f"known: {', '.join(f.family for f in families)}", file=sys.stderr)
             return 2
         families = chosen
-    report = apparatus.benchmark(families=families)
+    report = apparatus.benchmark(families=families,
+                                execute=bool(getattr(args, "exec", False)))
     out = getattr(args, "out", "")
     if out:
         target = Path(out)
@@ -5543,15 +5544,44 @@ def cmd_vrp(args: argparse.Namespace) -> int:
             for p in vrp.programs():
                 print(f"{p.id:20} {p.title}\n{'':20} {p.policy_url}")
         return 0
+    from .vrp import policy as vrp_policy
+
+    store = Path(args.snapshot_dir) if getattr(args, "snapshot_dir", "") else None
+    wanted = getattr(args, "fetch_policy", "")
+    if wanted:
+        program = next((p for p in vrp.programs() if p.id == wanted), None)
+        if program is None:
+            print(f"vrp: unknown program {wanted}; known: "
+                  f"{', '.join(p.id for p in vrp.programs())}", file=sys.stderr)
+            return 2
+        try:
+            snapshot = vrp_policy.fetch_policy(program.id, program.policy_url, store=store)
+        except (OSError, ValueError) as exc:
+            print(f"vrp: policy not retrieved: {exc}", file=sys.stderr)
+            return 2
+        if getattr(args, "json", False):
+            print(json.dumps(snapshot.to_dict(include_text=False), indent=2))
+        else:
+            print(f"program    : {snapshot.program}")
+            print(f"url        : {snapshot.final_url}")
+            print(f"retrieved  : {snapshot.retrieved_at}")
+            print(f"bytes      : {snapshot.size}")
+            print(f"sha256     : {snapshot.sha256}")
+            print(f"reference  : {snapshot.reference}")
+        return 0
+
     asset = getattr(args, "asset", "")
     if not asset:
-        print("vrp: name an asset, or pass --programs", file=sys.stderr)
+        print("vrp: name an asset, --programs, or --fetch-policy", file=sys.stderr)
         return 2
+    reference = getattr(args, "policy_ref", "") or ""
+    verified, why = (vrp_policy.verify_reference(reference, store=store)
+                     if reference else (False, "no policy reference supplied"))
     routing = vrp.classify(
         asset,
         kind=getattr(args, "kind", None) or None,
-        policy_verified=bool(getattr(args, "policy_ref", "")),
-        policy_reference=getattr(args, "policy_ref", "") or "",
+        policy_verified=verified,
+        policy_reference=reference if verified else "",
     )
     if getattr(args, "json", False):
         print(vrp.dumps(routing))
@@ -5560,6 +5590,8 @@ def cmd_vrp(args: argparse.Namespace) -> int:
         print(f"kind       : {routing.kind or '-'}")
         print(f"program    : {routing.program_id or 'NONE (not in scope)'}")
         print(f"authorized : {routing.authorized}")
+        if reference:
+            print(f"policy     : {'VERIFIED' if verified else 'NOT VERIFIED'} - {why}")
         for reason in routing.reasons:
             print(f"  - {reason}")
         if routing.evidence_required:
@@ -16020,6 +16052,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="limit to a family (repeatable); default: every published family")
     ap.add_argument("--out", default="", help="write benchmark.json and benchmark.md here")
     ap.add_argument("--json", action="store_true", help="emit the registry as JSON")
+    ap.add_argument("--exec", action="store_true",
+                    help="also execute the witness for real (Foundry PoC / source replay)")
     ap.set_defaults(func=cmd_apparatus)
 
     vr = sub.add_parser(
@@ -16030,7 +16064,11 @@ def build_parser() -> argparse.ArgumentParser:
     vr.add_argument("--kind", default="",
                     help="browser|android|cloud|oss|web|extensions|chromeos|mobile|ai")
     vr.add_argument("--policy-ref", default="",
-                    help="a verified policy snapshot reference; without it the routing is passive-only")
+                    help="<program>:<sha-prefix>; honoured only when a stored snapshot re-hashes to it")
+    vr.add_argument("--snapshot-dir", default="",
+                    help="directory holding policy snapshots (default ~/.blackheart/vrp/policies)")
+    vr.add_argument("--fetch-policy", default="",
+                    help="fetch this program's official policy, hash it, store it, print the reference")
     vr.add_argument("--programs", action="store_true", help="list the program table")
     vr.add_argument("--json", action="store_true", help="emit the routing as JSON")
     vr.set_defaults(func=cmd_vrp)

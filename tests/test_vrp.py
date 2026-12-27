@@ -86,3 +86,62 @@ def test_a_routing_serialises_without_losing_its_reasons() -> None:
     assert payload["program"] == "android"
     assert payload["authorized"] is False
     assert payload["reasons"]
+
+
+# --- verified policy snapshots -------------------------------------------------
+
+import hashlib
+import json
+
+import pytest
+
+from blackheart.vrp import policy as policy_store
+
+
+def test_every_program_names_its_own_policy_document() -> None:
+    """Nine programs citing one URL is a claim, not a citation."""
+    urls = [p.policy_url for p in vrp.programs()]
+    assert all(u.startswith("https://") for u in urls)
+    assert len(urls) == len(set(urls))
+
+
+def test_a_typed_reference_with_no_snapshot_is_not_verification(tmp_path) -> None:
+    ok, why = policy_store.verify_reference("chrome-vrp:deadbeef", store=tmp_path)
+    assert not ok
+    assert "no snapshot" in why
+
+
+def test_a_stored_snapshot_verifies_and_tampering_with_it_fails(tmp_path) -> None:
+    text = "Chrome rules: in scope; out of scope; reward; report; vulnerability"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    payload = {"program": "chrome-vrp", "retrieved_at": "2026-01-01T00:00:00Z",
+               "sha256": digest, "text": text, "substantive": True}
+    (tmp_path / "chrome-vrp.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    ok, why = policy_store.verify_reference(f"chrome-vrp:{digest[:16]}", store=tmp_path)
+    assert ok and "rule text present: yes" in why
+
+    payload["text"] = text + " edited"
+    (tmp_path / "chrome-vrp.json").write_text(json.dumps(payload), encoding="utf-8")
+    ok2, why2 = policy_store.verify_reference(f"chrome-vrp:{digest[:16]}", store=tmp_path)
+    assert not ok2 and "does not match its recorded digest" in why2
+
+
+def test_a_frozen_snapshot_stays_verifiable_after_a_later_fetch(tmp_path) -> None:
+    old = "old rules: in scope, reward, report"
+    old_digest = hashlib.sha256(old.encode("utf-8")).hexdigest()
+    (tmp_path / f"chrome-vrp-{old_digest[:16]}.json").write_text(
+        json.dumps({"program": "chrome-vrp", "sha256": old_digest, "text": old}),
+        encoding="utf-8")
+    new = "the page changed"
+    (tmp_path / "chrome-vrp.json").write_text(
+        json.dumps({"program": "chrome-vrp", "sha256": hashlib.sha256(new.encode()).hexdigest(),
+                    "text": new}), encoding="utf-8")
+
+    ok, why = policy_store.verify_reference(f"chrome-vrp:{old_digest[:16]}", store=tmp_path)
+    assert ok, why
+
+
+def test_fetch_refuses_a_non_https_policy_url(tmp_path) -> None:
+    with pytest.raises(ValueError):
+        policy_store.fetch_policy("chrome-vrp", "http://example.com/rules", store=tmp_path)

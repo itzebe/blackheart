@@ -31,7 +31,7 @@ def _surface():
 
 
 def test_a_keccak256_string_constant_is_folded_to_its_real_hash():
-    values, unseeded = _evaluate_constants({"ADMIN": 'keccak256("ADMIN")'})
+    values, _texts, unseeded = _evaluate_constants({"ADMIN": 'keccak256("ADMIN")'})
     assert values["ADMIN"] == ADMIN_HASH
     assert unseeded == []
 
@@ -54,7 +54,8 @@ def test_the_role_constant_is_seeded_and_the_guard_names_it():
 
 def test_an_escaped_literal_is_a_gap_rather_than_a_wrong_hash():
     # The model does not re-encode Solidity escapes, so it must not guess.
-    values, unseeded = _evaluate_constants(
+    values, texts, unseeded = _evaluate_constants(
         {"ROLE": r'keccak256("A\"B")'})
     assert "ROLE" not in values
-    assert unseeded
+    # recorded, never guessed: as unresolved text or as an unevaluated gap
+    assert "ROLE" in texts or unseeded

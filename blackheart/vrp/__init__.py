@@ -54,7 +54,7 @@ PROGRAMS: tuple[VrpProgram, ...] = (
     VrpProgram(
         id="chrome-vrp",
         title="Chrome Vulnerability Reward Program",
-        policy_url="https://bughunters.google.com/about/google-vrp",
+        policy_url="https://bughunters.google.com/about/rules/chrome-friends/chrome-vulnerability-reward-program-rules",
         kinds=("browser",),
         assets=(r"^chrome$", r"^chromium$", r"chrome\.google\.com"),
         proof=("reproduce on a released Chrome build", "no non-standard flags",
@@ -64,7 +64,7 @@ PROGRAMS: tuple[VrpProgram, ...] = (
     VrpProgram(
         id="chrome-extensions",
         title="Chrome Web Store / extensions",
-        policy_url="https://bughunters.google.com/about/google-vrp",
+        policy_url="https://bughunters.google.com/about/rules/chrome-friends/chrome-extensions-vulnerability-reward-program-rules",
         kinds=("extensions",),
         assets=(r"chromewebstore\.google\.com", r"chrome\.google\.com/webstore"),
         proof=("installed extension id", "manifest", "reproduce in a released Chrome"),
@@ -73,7 +73,7 @@ PROGRAMS: tuple[VrpProgram, ...] = (
     VrpProgram(
         id="android",
         title="Android and Google Devices",
-        policy_url="https://bughunters.google.com/about/google-vrp",
+        policy_url="https://bughunters.google.com/about/rules/android-friends/android-and-google-devices-security-reward-program-rules",
         kinds=("android",),
         assets=(r"^com\.google\.", r"^com\.android\.", r"play\.google\.com", r"android\.com"),
         proof=("affected build and device", "reproduce on a supported release",
@@ -83,7 +83,7 @@ PROGRAMS: tuple[VrpProgram, ...] = (
     VrpProgram(
         id="chromeos",
         title="ChromeOS",
-        policy_url="https://bughunters.google.com/about/google-vrp",
+        policy_url="https://bughunters.google.com/about/rules/chrome-friends/chromeos-vulnerability-reward-program-rules",
         kinds=("chromeos",),
         assets=(r"chromeos", r"chromebook"),
         proof=("ChromeOS version and channel", "reproduce on a released image"),
@@ -92,7 +92,7 @@ PROGRAMS: tuple[VrpProgram, ...] = (
     VrpProgram(
         id="google-cloud",
         title="Google Cloud VRP",
-        policy_url="https://bughunters.google.com/about/google-vrp",
+        policy_url="https://bughunters.google.com/about/rules/google-friends/cloud-vulnerability-reward-program-rules",
         kinds=("cloud",),
         assets=(r"\.googleapis\.com$", r"^cloud\.google\.com", r"\.googleusercontent\.com$"),
         proof=("own project only", "no access to other tenants' data",
@@ -102,7 +102,7 @@ PROGRAMS: tuple[VrpProgram, ...] = (
     VrpProgram(
         id="google-oss",
         title="Google Open Source Software VRP",
-        policy_url="https://bughunters.google.com/about/google-vrp",
+        policy_url="https://bughunters.google.com/about/rules/open-source/google-open-source-software-vulnerability-reward-program-rules",
         kinds=("oss",),
         assets=(r"^github\.com/google/", r"\.googlesource\.com$", r"^github\.com/googleapis/"),
         proof=("affected commit", "build instructions", "reproducer",
@@ -112,7 +112,7 @@ PROGRAMS: tuple[VrpProgram, ...] = (
     VrpProgram(
         id="alphabet",
         title="Google and Alphabet VRP",
-        policy_url="https://bughunters.google.com/about/google-vrp",
+        policy_url="https://bughunters.google.com/about/rules/google-friends/google-and-alphabet-vulnerability-reward-program-vrp-rules",
         kinds=("web",),
         assets=(r"\.google\.com$", r"\.withgoogle\.com$", r"\.googleblog\.com$"),
         proof=("affected host and account you own", "reproduction steps",
@@ -122,7 +122,7 @@ PROGRAMS: tuple[VrpProgram, ...] = (
     VrpProgram(
         id="mobile-vrp",
         title="Mobile VRP (first-party mobile apps)",
-        policy_url="https://bughunters.google.com/about/google-vrp",
+        policy_url="https://bughunters.google.com/about/rules/android-friends/google-mobile-vulnerability-reward-program-rules",
         kinds=("mobile",),
         assets=(r"^com\.google\.apps\.", r"^com\.google\.android\.apps\."),
         proof=("app id and version", "reproduce on a released build"),
@@ -131,7 +131,7 @@ PROGRAMS: tuple[VrpProgram, ...] = (
     VrpProgram(
         id="ai-vrp",
         title="Google AI VRP",
-        policy_url="https://bughunters.google.com/about/google-vrp",
+        policy_url="https://bughunters.google.com/about/rules/google-friends/ai-vulnerability-reward-program-rules",
         kinds=("ai",),
         assets=(r"^gemini", r"^bard", r"generativeai\.google\.com", r"aistudio\.google\.com"),
         proof=("model and surface", "minimal prompt or input", "harm demonstrated"),

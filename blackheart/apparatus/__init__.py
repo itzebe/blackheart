@@ -96,6 +96,15 @@ class FamilySpec:
     depth: int = 3
     max_sequences: int = 100_000
     note: str = ""
+    #: ``model`` runs the state-machine engines; ``rules`` measures the static
+    #: rule pack for a language the model does not execute. A tier is a claim
+    #: about *which* instrument measured the family, never a claim of depth.
+    kind: str = "model"
+    #: The rule a ``rules`` family must fire on the vulnerable fixture.
+    rule: str = ""
+    #: ``poc`` runs a real Foundry test (Solidity), ``repro`` replays the witness
+    #: on the real source (JS/TS, Python). Empty means detection only.
+    verify: str = ""
 
 
 def _fx(rel: str) -> str:
@@ -115,6 +124,7 @@ FAMILIES: tuple[FamilySpec, ...] = (
             FamilyCase("vulnerable", _fx("solvency/Solvency.sol"), "VulnerableBank"),
             FamilyCase("guarded", _fx("solvency/Solvency.sol"), "SafeBank", "clean"),
         ),
+        verify="poc",
         note="state-machinery: an unbacked payout vs a bank that debits the claim",
     ),
     FamilySpec(
@@ -126,6 +136,7 @@ FAMILIES: tuple[FamilySpec, ...] = (
             FamilyCase("vulnerable", _fx("aede_js/vulnerable_token.js")),
             FamilyCase("guarded", _fx("aede_js/guarded_token.js"), "", "clean"),
         ),
+        verify="repro",
         note="token conservation / unauthenticated mint on a JS ledger model",
     ),
     FamilySpec(
@@ -137,6 +148,7 @@ FAMILIES: tuple[FamilySpec, ...] = (
             FamilyCase("vulnerable", _fx("aede_python/vulnerable_token.py")),
             FamilyCase("guarded", _fx("aede_python/guarded_token.py"), "", "clean"),
         ),
+        verify="repro",
         note="the JS grammar after an indentation normalisation",
     ),
     FamilySpec(
@@ -161,7 +173,63 @@ FAMILIES: tuple[FamilySpec, ...] = (
         ),
         note="starknet storage read/write mapped onto the shared ledger grammar",
     ),
+    FamilySpec(
+        family="java-rules",
+        language="Java",
+        engine="scan rule pack (leads only, no executable model)",
+        kind="rules",
+        rule="java-sql-injection",
+        cases=(
+            FamilyCase("vulnerable", _fx("rules/java/vulnerable")),
+            FamilyCase("guarded", _fx("rules/java/guarded"), "", "clean"),
+        ),
+        note="a statement built by concatenation vs a prepared statement",
+    ),
+    FamilySpec(
+        family="php-rules",
+        language="PHP",
+        engine="scan rule pack (leads only, no executable model)",
+        kind="rules",
+        rule="php-sql-injection",
+        cases=(
+            FamilyCase("vulnerable", _fx("rules/php/vulnerable")),
+            FamilyCase("guarded", _fx("rules/php/guarded"), "", "clean"),
+        ),
+        note="interpolated query vs a bound parameter",
+    ),
+    FamilySpec(
+        family="csharp-rules",
+        language="C#",
+        engine="scan rule pack (leads only, no executable model)",
+        kind="rules",
+        rule="cs-sql-injection",
+        cases=(
+            FamilyCase("vulnerable", _fx("rules/csharp/vulnerable")),
+            FamilyCase("guarded", _fx("rules/csharp/guarded"), "", "clean"),
+        ),
+        note="concatenated SqlCommand vs a parameterised one",
+    ),
 )
+
+
+@dataclass
+class ExecutionResult:
+    """What a *real execution* of the witness did -- not a model claim."""
+
+    mode: str
+    ran: bool
+    passed: bool
+    verdict: str
+    seconds: float
+
+    def to_dict(self) -> dict:
+        return {
+            "mode": self.mode,
+            "ran": self.ran,
+            "passed": self.passed,
+            "verdict": self.verdict,
+            "seconds": round(self.seconds, 3),
+        }
 
 
 @dataclass
@@ -198,6 +266,9 @@ class FamilyResult:
     state: CapabilityState
     reason: str
     cases: list[CaseResult] = field(default_factory=list)
+    kind: str = "model"
+    rule: str = ""
+    execution: Optional[ExecutionResult] = None
 
     @property
     def vulnerable(self) -> list[CaseResult]:
@@ -214,6 +285,9 @@ class FamilyResult:
             "engine": self.engine,
             "state": self.state.value,
             "reason": self.reason,
+            "kind": self.kind,
+            "rule": self.rule,
+            "execution": self.execution.to_dict() if self.execution else None,
             "cases": [c.to_dict() for c in self.cases],
         }
 
@@ -272,6 +346,27 @@ class BenchmarkReport:
 Runner = Callable[[FamilyCase, FamilySpec], tuple[bool, bool, str, str]]
 
 
+def _rules_runner(case: FamilyCase, spec: FamilySpec) -> tuple[bool, bool, str, str]:
+    """Execute one fixture through the static rule pack for its language.
+
+    The tier is measured, not assumed: the tree's language must be *opened* by a
+    pack (``SCANNED``), the named rule must fire on the vulnerable fixture and
+    must be silent on the guarded twin. A tree no pack opens is ``BLOCKED`` --
+    "the scanner ran and found nothing" over a language it cannot read is the
+    clean verdict this repository refuses.
+    """
+    from ..scan.engine import scan_tree
+
+    report = scan_tree(case.resolve())
+    if not any(c.status == "SCANNED" for c in report.coverage):
+        return (False, False, "BLOCKED", "no rule pack opened the tree's language")
+    flags = [f for f in report.flags if not spec.rule or f.rule == spec.rule]
+    verdict = f"{len(flags)} lead(s)" + (f" [{spec.rule}]" if spec.rule else "")
+    return (True, bool(flags), verdict, "")
+
+
+
+
 def _default_runner(case: FamilyCase, spec: FamilySpec) -> tuple[bool, bool, str, str]:
     """Execute one fixture through the repository's own engines."""
     from ..hunt import HuntConfig, hunt
@@ -299,9 +394,77 @@ def _default_runner(case: FamilyCase, spec: FamilySpec) -> tuple[bool, bool, str
     return (True, found, result.verdict_line(), "")
 
 
+#: The instrument a family's tier names. Declared after both runners so the map
+#: can never bind an undefined name.
+RUNNERS: dict[str, Runner] = {"model": _default_runner, "rules": _rules_runner}
+
+
+def _cli(args: Sequence[str], *, timeout: int = 900) -> str:
+    """Run one blackheart command and return its combined output."""
+    import subprocess
+    import sys
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "blackheart", *args],
+            capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return f"TIMEOUT after {timeout}s"
+    return f"{proc.stdout}\n{proc.stderr}"
+
+
+def run_execution(spec: FamilySpec, *, timeout: int = 900) -> Optional[ExecutionResult]:
+    """Execute the witness for real, and record what the execution did.
+
+    ``poc`` needs Foundry: the pipeline renders a Foundry test, runs it on the
+    target and on the guarded control, and the family passes only when the
+    witness held **and** the control rejected it. ``repro`` replays the certified
+    witness against the real source (Node / python3). A missing tool is reported
+    as a failed execution, never as a pass.
+    """
+    if not spec.verify:
+        return None
+    started = time.monotonic()
+    if spec.verify == "poc":
+        vuln = next((c for c in spec.cases if c.expect == "found"), None)
+        if vuln is None:
+            return ExecutionResult("poc", False, False, "no vulnerable fixture", 0.0)
+        args = ["pipeline", "--source", vuln.resolve(), "--poc"]
+        if vuln.contract:
+            args += ["--contract", vuln.contract]
+        out = _cli(args, timeout=timeout)
+        ran = "TIMEOUT" not in out
+        held = "poc       PASS" in out or "poc PASS" in out
+        control = "poc-control FAIL" in out
+        passed = bool(ran and held and control)
+        if not passed and ("command not found" in out or "UNAVAILABLE" in out):
+            verdict = "foundry unavailable: the PoC could not run"
+        elif passed:
+            verdict = "foundry: the witness held and the control rejected it"
+        else:
+            verdict = "foundry: the PoC did not pass on both sides"
+        return ExecutionResult("poc", ran, passed, verdict, time.monotonic() - started)
+
+    vuln_ok = ctrl_ok = False
+    ran = True
+    for case in spec.cases:
+        out = _cli(["hunt", "--source", case.resolve(), "--repro"], timeout=timeout)
+        if "TIMEOUT" in out:
+            ran = False
+        if case.expect == "found":
+            vuln_ok = vuln_ok or "REPRODUCED" in out
+        else:
+            ctrl_ok = ctrl_ok or "NOT FOUND" in out
+    passed = bool(ran and vuln_ok and ctrl_ok)
+    verdict = ("replay: the real source broke the invariant and the control did not"
+               if passed else "replay: the real source did not break the invariant")
+    return ExecutionResult("repro", ran, passed, verdict, time.monotonic() - started)
+
+
 def run_case(case: FamilyCase, spec: FamilySpec, runner: Optional[Runner] = None) -> CaseResult:
     """Run one fixture and time it. Never raises for an engine failure."""
-    runner = runner or _default_runner
+    runner = runner or RUNNERS.get(spec.kind, _default_runner)
     started = time.monotonic()
     try:
         ran, found, verdict, reason = runner(case, spec)
@@ -319,7 +482,8 @@ def run_case(case: FamilyCase, spec: FamilySpec, runner: Optional[Runner] = None
     )
 
 
-def measure_family(spec: FamilySpec, runner: Optional[Runner] = None) -> FamilyResult:
+def measure_family(spec: FamilySpec, runner: Optional[Runner] = None,
+                   *, execute: bool = False) -> FamilyResult:
     """Derive one family's state from its runs. No state is assumed."""
     missing = [c.path for c in spec.cases if not Path(c.resolve()).exists()]
     if missing:
@@ -330,6 +494,8 @@ def measure_family(spec: FamilySpec, runner: Optional[Runner] = None) -> FamilyR
             CapabilityState.UNSUPPORTED,
             f"fixture missing: {', '.join(missing)}",
             [],
+            spec.kind,
+            spec.rule,
         )
 
     results = [run_case(c, spec, runner) for c in spec.cases]
@@ -337,7 +503,8 @@ def measure_family(spec: FamilySpec, runner: Optional[Runner] = None) -> FamilyR
     if not ran:
         state = CapabilityState.BLOCKED if any(c.verdict == "BLOCKED" for c in results) else CapabilityState.UNSUPPORTED
         reason = results[0].reason or results[0].verdict
-        return FamilyResult(spec.family, spec.language, spec.engine, state, reason, results)
+        return FamilyResult(spec.family, spec.language, spec.engine, state, reason,
+                            results, spec.kind, spec.rule)
 
     vuln = [c for c in results if c.expect == "found"]
     ctrl = [c for c in results if c.expect == "clean"]
@@ -345,6 +512,7 @@ def measure_family(spec: FamilySpec, runner: Optional[Runner] = None) -> FamilyR
         return FamilyResult(
             spec.family, spec.language, spec.engine,
             CapabilityState.UNSUPPORTED, "no vulnerable fixture declared", results,
+            spec.kind, spec.rule,
         )
 
     missed = [c for c in vuln if not c.found]
@@ -364,17 +532,27 @@ def measure_family(spec: FamilySpec, runner: Optional[Runner] = None) -> FamilyR
     else:
         state = CapabilityState.VERIFIED
         reason = "vulnerable fixture reproduced and the guarded twin rejected"
-    return FamilyResult(spec.family, spec.language, spec.engine, state, reason, results)
+
+    execution = run_execution(spec) if execute else None
+    if execution is not None and not execution.passed:
+        # An execution the caller asked for is load-bearing: a family whose
+        # witness did not execute for real is not verified, whatever the model said.
+        state = CapabilityState.PARTIAL if state is CapabilityState.VERIFIED else state
+        reason = f"{reason}; real execution did not pass: {execution.verdict}"
+    return FamilyResult(spec.family, spec.language, spec.engine, state, reason,
+                        results, spec.kind, spec.rule, execution)
 
 
 def benchmark(
     families: Optional[Sequence[FamilySpec]] = None,
     runner: Optional[Runner] = None,
+    *,
+    execute: bool = False,
 ) -> BenchmarkReport:
     """Measure every family. The result is the capability registry."""
     started = time.monotonic()
     specs = tuple(families if families is not None else FAMILIES)
-    results = [measure_family(spec, runner) for spec in specs]
+    results = [measure_family(spec, runner, execute=execute) for spec in specs]
     return BenchmarkReport(results, started, time.monotonic())
 
 
@@ -394,13 +572,16 @@ def render_markdown(report: BenchmarkReport) -> str:
         "",
         f"Run: {report.seconds:.1f}s across {len(report.families)} families.",
         "",
-        "| family | language | state | case verdicts | reason |",
-        "| --- | --- | --- | --- | --- |",
+        "| family | language | tier | state | execution | case verdicts | reason |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for f in report.families:
+        execution = ("-" if f.execution is None else
+                     f"{f.execution.mode} {'PASS' if f.execution.passed else 'FAIL'}")
         verdicts = "; ".join(f"{c.case}={c.verdict.split(' — ')[0].split(':')[0]}" for c in f.cases) or "-"
         lines.append(
-            f"| {f.family} | {f.language} | **{f.state.value}** | {verdicts} | {f.reason} |"
+            f"| {f.family} | {f.language} | {f.kind} | **{f.state.value}** | "
+            f"{execution} | {verdicts} | {f.reason} |"
         )
     lines += [
         "",

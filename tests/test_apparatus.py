@@ -186,3 +186,61 @@ def test_hunt_repro_on_a_guarded_target_reports_instead_of_crashing() -> None:
     # A guarded target is a bounded negative, so 1 is correct and is not a crash.
     assert proc.returncode in (0, 1), proc.stdout[-500:]
     assert "NOT FOUND" in proc.stdout
+
+
+# --- the rule tier and real execution -----------------------------------------
+
+def test_a_rules_family_measures_the_rule_pack() -> None:
+    spec = next(f for f in FAMILIES if f.family == "java-rules")
+    assert spec.kind == "rules"
+    result = apparatus.measure_family(spec)
+    assert result.state is apparatus.CapabilityState.VERIFIED
+    assert [c.found for c in result.cases] == [True, False]
+    assert result.kind == "rules" and result.rule == "java-sql-injection"
+
+
+def test_a_rules_family_whose_control_fires_is_experimental() -> None:
+    spec = next(f for f in FAMILIES if f.family == "java-rules")
+    blind = apparatus.FamilySpec(
+        family="java-rules-self",
+        language="Java",
+        engine="scan rule pack",
+        kind="rules",
+        rule=spec.rule,
+        cases=(apparatus.FamilyCase("vulnerable", spec.cases[0].path),
+               apparatus.FamilyCase("guarded", spec.cases[0].path, "", "clean")),
+    )
+    assert apparatus.measure_family(blind).state is apparatus.CapabilityState.EXPERIMENTAL
+
+
+def test_every_rules_family_names_the_rule_it_measures() -> None:
+    for spec in FAMILIES:
+        if spec.kind == "rules":
+            assert spec.rule, f"{spec.family} measures no named rule"
+            assert spec.verify == "", f"{spec.family} cannot execute a rule lead"
+
+
+def test_execution_is_absent_unless_the_caller_asks_for_it() -> None:
+    spec = next(f for f in FAMILIES if f.family == "php-rules")
+    assert apparatus.measure_family(spec).execution is None
+
+
+def test_a_failed_real_execution_demotes_a_verified_family(monkeypatch) -> None:
+    spec = next(f for f in FAMILIES if f.family == "php-rules")
+
+    def failed(spec_, timeout=900):
+        return apparatus.ExecutionResult("poc", True, False, "the twin did not reject it", 0.1)
+
+    monkeypatch.setattr(apparatus, "run_execution", failed)
+    result = apparatus.measure_family(spec, execute=True)
+    assert result.state is apparatus.CapabilityState.PARTIAL
+    assert "real execution did not pass" in result.reason
+
+
+def test_the_rendered_table_carries_the_execution_column() -> None:
+    spec = next(f for f in FAMILIES if f.family == "php-rules")
+    result = apparatus.measure_family(spec)
+    result.execution = apparatus.ExecutionResult("poc", True, True, "ok", 0.1)
+    report = apparatus.BenchmarkReport([result], 0.0, 0.1)
+    assert "| execution |" in apparatus.render_markdown(report)
+    assert "poc PASS" in apparatus.render_markdown(report)

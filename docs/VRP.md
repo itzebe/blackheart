@@ -13,8 +13,40 @@ It is deliberately separate from the universal engine: nothing in `ingest`,
 blackheart vrp --programs
 blackheart vrp github.com/google/boringssl
 blackheart vrp https://chromewebstore.google.com/detail/abc --json
-blackheart vrp github.com/google/boringssl --policy-ref program_intel:google-oss:2026-12-27
+blackheart vrp --fetch-policy google-oss
+blackheart vrp github.com/google/boringssl --policy-ref google-oss:8f2c1d4a9b7e0356
 ```
+
+## A policy is verified by a snapshot, never by a string
+
+`authorized=True` requires a **stored, hashed, dated snapshot** of that program's
+official rules. `--fetch-policy ID` fetches the program's own URL over HTTPS
+(a non-HTTPS URL is refused before any request), records the final URL, the
+retrieval time, the byte count and the SHA-256, and stores it under
+`~/.blackheart/vrp/policies/` (override with `--snapshot-dir` or
+`$BLACKHEART_VRP_POLICY_STORE`).
+
+The reference it prints is `<program>:<sha256-prefix>`, and `--policy-ref` is
+honoured only when a stored snapshot **re-hashes** to that prefix. Two
+consequences are load-bearing:
+
+- a reference someone types is `NOT VERIFIED` with the reason, because there is
+  no snapshot behind it;
+- a snapshot whose text was edited fails, because the digest is recomputed from
+  the text.
+
+Each fetch also writes an immutable `<program>-<digest>.json`, so a reference
+stays verifiable after a later fetch of the same program — a policy page changes
+over time, and the reference names *one* snapshot of it, not "the rules".
+
+A snapshot also records whether it is **substantive** (it contains rule text and
+is not only a client-rendered shell). A verification that proves integrity but
+carries no readable rule says so: `rule text present: no - the page may be
+client-rendered`. Proving you hold a document is not the same as having read it.
+
+Every program names its **own** official document. Nine programs sharing one URL
+is a claim about a page, not a citation, and `tests/test_vrp.py` fails if two
+programs ever share a URL again.
 
 ## Programs covered
 

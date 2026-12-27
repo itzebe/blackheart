@@ -16,7 +16,41 @@ case carries is the engine's own verdict line.
 blackheart apparatus                      # every published family
 blackheart apparatus --family move-ledger --json
 blackheart apparatus --out research/private/apparatus
+blackheart apparatus --exec               # also execute the witness for real
 ```
+
+## Two tiers, because one instrument cannot measure every language
+
+A family is measured by the instrument its language actually has, and the report
+prints which (`tier`):
+
+| tier | instrument | what a pass means |
+| --- | --- | --- |
+| `model` | `hunt` over `derive_model_target` (state machine, certifier, search) | the vulnerable fixture was *reproduced* by the engine and its twin was not |
+| `rules` | the language's static rule pack (`scan_tree`) | the named rule fired on the vulnerable fixture and was silent on the twin |
+
+A rule-tier pass is **not** a reproduction: it says the lead generator
+discriminates on that shape, and nothing more. It exists because eleven
+languages have a rule pack and no executable model — the honest measurement of
+them is the pack's own discrimination, never "UNSUPPORTED" and never a claim of
+depth. A tree no pack can open is `BLOCKED`, because "the scanner ran and found
+nothing" over a language it cannot read is the clean verdict this repository
+refuses.
+
+## Real execution, when the host can do it
+
+Detection is a model claim. `--exec` adds the one thing a model cannot give: the
+witness executed for real, on the family that declares it.
+
+| mode | how | a pass requires |
+| --- | --- | --- |
+| `poc` | `pipeline --source … --poc` renders a Foundry test (needs `forge`) | `poc PASS` **and** `poc-control FAIL` — the witness held and the guarded twin rejected it |
+| `repro` | `hunt --source … --repro` replays against the real source (Node / python3) | the vulnerable source broke the invariant and the guarded one did not |
+
+An execution the caller asked for is **load-bearing**: a family whose real run
+did not pass is demoted to `PARTIAL` with the execution verdict in its reason,
+whatever the model said. Without `--exec` the column is `-`, and the report says
+so by omission rather than implying a run that never happened.
 
 Exit code 0 only when **every** measured family is `VERIFIED`; a partial family
 is a capability gap, not a success.
@@ -103,3 +137,27 @@ Add a `FamilySpec` with a **vulnerable fixture and its guarded twin**. The
 underlying engine must already exist; the apparatus measures it, it does not
 create it. A family with no control can never reach `VERIFIED` — which is the
 point.
+
+## What this does *not* measure: generalisation
+
+The model families are the repository's own fixtures. 8/8 recall proves the chain
+runs and discriminates; it does not prove it finds bugs in code it did not write.
+That claim belongs to `blackheart benchmark`, which runs pinned third-party
+sources at their vulnerable commits.
+
+Measured on the historical corpus (2026-12-27, this host, depth and budget from the
+manifest):
+
+| case | verdict |
+| --- | --- |
+| `dao-2016-reentrancy` | `HIT` |
+| `euler-2023-donation` | `HIT` |
+| `rubixi-2016-constructor` | `HIT` |
+| `cream-2021-reentrancy` | `UNMODELLED` — 11 reachable items outside the model |
+| `compound-2021-distribution` | `HIT_ELSEWHERE` — broke `Comp:conservation:balances-totalSupply`, not `Comptroller` |
+
+**3 of 5 reproduced (60%)**. A witness on a contract the case did not name is not
+counted, and a model gap is not a clean verdict — so the number is the honest one,
+and the two misses name the next work: close the Cream composition's gaps, and
+decide whether the Compound case's `Comp` witness is the same defect or a
+different one.

@@ -4373,13 +4373,32 @@ runs — `VERIFIED` / `EXPERIMENTAL` / `PARTIAL` / `UNSUPPORTED` / `BLOCKED`. A
 family that flags its own control is `EXPERIMENTAL` (it cannot discriminate), a
 family that misses a known-vulnerable fixture is `PARTIAL` (a bounded miss, never
 a clean pass), and a missing fixture is `UNSUPPORTED` with the path. `VERIFIED` is
-the only state readable as "this family works". Measured baseline at commit
-`2ceec4d`: **5 families (Solidity bank, JavaScript/Python/Move/Cairo ledger), 5/5
-vulnerable fixtures reproduced, 0/5 controls flagged, 24.4 s.** Those are the
-repository's *own* fixtures, so this measures that the chain runs and discriminates
-— not generalisation; that claim belongs to `blackheart benchmark` on pinned
-third-party sources. Do not add a family without a control; do not raise a state
-without a run. Acceptance bar: `tests/test_apparatus.py`; see `docs/APPARATUS.md`.
+the only state readable as "this family works".
+
+**A family is measured by the instrument its language actually has**, and the row
+prints which tier: `model` (`hunt` over `derive_model_target` — a reproduction) or
+`rules` (the language's static pack through `scan_tree` — the named rule fires on
+the vulnerable fixture and is silent on the twin). A rule-tier pass is a
+*discrimination* claim, never a reproduction, and it exists so that a language
+with a pack and no executable model is **measured** rather than called
+`UNSUPPORTED`. A tree no pack opens is `BLOCKED`, never clean.
+
+**`--exec` executes the witness for real**, and a requested execution is
+load-bearing: `poc` renders and runs a Foundry test (`poc PASS` **and**
+`poc-control FAIL` required), `repro` replays against the real source through
+Node/python3. A family whose real run fails is demoted to `PARTIAL` with the
+execution verdict in its reason, whatever the model said; without `--exec` the
+column is `-` rather than an implied run.
+
+Measured (this host, with `forge`): **8 families — 5 model (Solidity bank,
+JavaScript/Python/Move/Cairo ledger) and 3 rules (Java/PHP/C# SQL injection) —
+8/8 vulnerable fixtures detected, 0/8 controls flagged**, and `--exec` passed
+`poc` for the Solidity bank and `repro` for both ledger families. The five model
+families are the repository's *own* fixtures, so that measures that the chain
+runs and discriminates — not generalisation; generalisation belongs to
+`blackheart benchmark` on pinned third-party sources. Do not add a family without
+a control; do not raise a state without a run; never let a rules pass be read as a
+reproduction. Acceptance bar: `tests/test_apparatus.py`; see `docs/APPARATUS.md`.
 
 **`blackheart/vrp/`** (`blackheart vrp`) routes an asset to its official Google
 program (Chrome, extensions, Android, ChromeOS, Cloud, OSS, Alphabet, Mobile, AI)
@@ -4392,4 +4411,17 @@ the universal engine knows the word "Google": this layer only decides whether
 research is authorised and what evidence a report must carry. It complements, and
 does not replace, the local browser harness in `blackheart/chrome/`. Acceptance
 bar: `tests/test_vrp.py`; see `docs/VRP.md`.
+
+**A reference is verified by a snapshot, never by a string.** `vrp --fetch-policy
+ID` fetches that program's *own* official URL over HTTPS (a non-HTTPS URL is
+refused before any request), records the final URL, the retrieval time and the
+SHA-256, and freezes an immutable `<program>-<digest>.json` beside the latest
+snapshot. `--policy-ref <program>:<sha-prefix>` is honoured only when a stored
+snapshot re-hashes to that prefix, so a typed reference is `NOT VERIFIED` with its
+reason and an edited snapshot fails. A snapshot also records whether it is
+**substantive** (real rule text, not only a client-rendered shell) and the
+verification says so — proving you hold a document is not having read it. Each of
+the nine programs names its **own** document; nine programs sharing one URL is a
+claim about a page, not a citation, and the test fails if two ever share again
+(the original table cited one URL for all nine, and it 404'd).
 
