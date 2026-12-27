@@ -11,10 +11,13 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
+from ..source_tree import relative_skipped
+
 TESTED = "TESTED"
 UNTESTED = "UNTESTED"
 MAX_FILES = 20_000
 MAX_FILE_BYTES = 1_000_000
+
 SKIP_PARTS = frozenset({
     ".git", ".hg", ".svn", "node_modules", "target", "dist", "build",
     "__pycache__", ".venv", "venv",
@@ -77,8 +80,15 @@ def tree_digest(path: str | Path) -> str:
     if target.is_file():
         digest.update(target.read_bytes()[:MAX_FILE_BYTES])
         return digest.hexdigest()
+    # Judged relative to the tree the caller named: a target that happens to live
+    # under a `build/` or `target/` directory is still the target, and comparing
+    # absolute parts digested it as the empty string -- which binds nothing, so a
+    # ledger for another tree could match it.
     files = [f for f in sorted(target.rglob("*"))
-             if f.is_file() and not any(part in SKIP_PARTS for part in f.parts)]
+             if f.is_file() and not relative_skipped(target, f, SKIP_PARTS)]
+    if not files:
+        raise ValueError(f"no readable file under {target}: a digest of nothing "
+                         "binds nothing")
     if len(files) > MAX_FILES:
         raise ValueError(f"{len(files)} files exceed the {MAX_FILES}-file binding cap")
     for file in files:

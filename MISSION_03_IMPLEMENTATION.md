@@ -373,3 +373,145 @@ fixpoint (callers are one hop, from the model's recorded calls), no type inferen
 beyond the declared types, and `readers` falls back to the body text when the
 model holds no read set — each answer says which basis it used rather than
 implying the model knew.
+
+---
+
+## Round 5 — the three documented gaps, closed
+
+*(The published round 4 is a different change set -- the renamed-control
+fix and the two red CI gates, `MISSION_03_FOLLOWUP.md`. This round's ids are
+`R5-n` for that reason.)*
+
+`MISSION_03_REMAINING_GAPS.md` (round 3) ended with exactly three open engine
+gaps plus two smaller ones. Each is now closed with code, a test and a measured
+run — not a plan.
+
+### 1. Agent-to-agent debate (Phase 4) — `blackheart/crew/debate.py` (new, 317 lines)
+
+The claim was honest and damning: the crew exchanged *results*, but no unit ever
+**challenged** another's, so a structurally impossible hypothesis flowed straight
+toward verify/report and depended entirely on the verifier to notice. The fix is a
+`CHALLENGE` unit and an adjudication engine, not a chatbot:
+
+* **`Hypothesis`** (`crew/model.py`) carries the invariant it claims, its
+  fingerprint, the witness steps, and a scope note stating plainly that it is a
+  **model-level result, not a chain**;
+* every search unit now raises one (`crew/units.py`), so a hypothesis has a named
+  producer and a strategy;
+* `challenge_hypothesis()` answers `CONFIRM` / `REJECT` / `UNDECIDED` with the
+  tests it applied:
+  * **structural**: the target must declare the invariant the hypothesis names,
+    and must expose the operations the witness uses. A hypothesis about
+    `Vault:authorization:owner` on a target that only declares
+    `Vault:conservation:balanceOf-totalSupply` is `REJECT`ed, and the reason names
+    what the target *does* have;
+  * **semantic**: `CONFIRM` requires a reproduction from a **distinct semantics
+    family** (`semantics.distinct_semantics`), never a second run of the same
+    model — a fresh instance is a re-run, and re-running is not corroboration;
+  * anything else is `UNDECIDED`, carried forward **with its reason**: it never
+    blocks a later verifier and never becomes a finding.
+* The plan for a registry target is now
+  `recon → search:exhaustive → search:corpus → search:random → challenge → verify → report`,
+  with `verify` depending on `challenge`; and `report` skips any fingerprint the
+  challenge rejected (`_rejected_fingerprints`), so a rejected claim cannot be
+  silently re-promoted by a later stage.
+
+`semantics.py` gained one rule the debate needed to be honest: a **stage or
+strategy suffix is not a different way of deciding**, so `hunt:exhaustive`
+resolves through its base name `hunt` (declarative-model) instead of falling
+through to `unknown` — and `hunt:corpus` is then the *same* family as
+`hunt:exhaustive`, not the `corpus` fuzz family the substring table would have
+matched.
+
+Acceptance bar: `tests/test_crew_debate.py` (14 tests: structural rejection names
+what the target has; a same-family re-run is not a confirm; a distinct-family
+reproduction is; `UNDECIDED` carries its reason and blocks nothing; the report
+stage cannot re-promote a rejected fingerprint).
+
+### 2. Benchmark breadth (Phase 6) — `benchmarks/engines/manifest.json` v2
+
+The per-engine corpus was four in-repo cases that all read source trees. It is now
+**13 cases / 6 controls** across four dimensions, with a `runner` field so a case
+can measure a check that is not an orchestrator adapter:
+
+| dimension | case | runner / engines | measured |
+|---|---|---|---|
+| source, single contract | `solidity-reentrancy` | slither | hit |
+| source, python | `python-command-injection` | semgrep + codeql | hit each |
+| **cross-contract** | `solidity-cross-contract-delegatecall` | slither (`controlled-delegatecall`) | hit, control clean |
+| **symbolic** | `solidity-symbolic-limit-off-by-one` | halmos | counterexample `0x65`, control PASS |
+| **bytecode-only differential** | `evm-bytecode-divergence` | runner `evm-fuzz` | divergence, identical-control clean |
+| **bytecode-only recovery** | `reverse-bytecode-only` | runner `reverse` | 3 functions recovered from code |
+| **economic** | `market-erc4626-first-depositor-donation` | runner `market` | `PROFITABLE` +1e19, control `UNPROFITABLE` |
+
+Three rules keep the new dimensions honest:
+
+* a runner case is scored **exactly like an engine** (hit / miss / false positive /
+  unique), so a broken check cannot pass by being a different kind of case;
+* an **unknown runner is an error**, recorded in `notes` and `per_case`, never
+  skipped;
+* the manifest carries a `scope` block naming what it does **not** measure (live
+  forks, the historical pipeline recall, corroboration rules) and where each is
+  measured instead, so the corpus cannot be read as broader than it is.
+
+Measured limits found while writing it, and kept in the corpus notes rather than
+smoothed over: Halmos cannot deploy a second contract (`deployCode`), so the
+property lives on the same contract; a stale `out/` directory made Halmos run an
+old test file, so the fixtures are kept free of build output; and the economic
+control is the venue's *starting supply*, not a second implementation.
+
+### 3. `hunt` control inference (round-1 gap H) — `assurance/control.discover_in_tree`
+
+`pipeline --source` inferred a guarded twin by interface overlap plus a
+guarded-name hint; `hunt` required `--control-contract`, so every source hunt paid
+a hand-typed name or ran with the control `UNKNOWN`. `discover_in_tree()` is the
+same selection rule, read through the one tree-hygiene rule
+(`control.load_source_tree`), and `hunt --source` now uses it when no control is
+declared:
+
+```
+$ blackheart hunt --source tests/fixtures/solvency --contract VulnerableBank ... 2>&1
+hunt: control DISCOVERED SafeBank (100% API overlap) -- SafeBank implements 100%
+      of VulnerableBank's external API with a different body and is named as a
+      guarded twin
+```
+
+That line goes to **stderr**, not stdout: the first full-suite run caught the
+version that printed it on stdout, which corrupted the `--json` payload of two
+tests (R5-9). On a model this rule cannot read (a Python or Anchor tree) the
+answer is `NOT_APPLICABLE` with the reason, never `NOT_FOUND` for a contract that
+could not be there.
+
+`HuntResult.auto_control` records the decision (`FOUND` / `NOT_FOUND` /
+`AMBIGUOUS` / `IDENTICAL` / `NOT_APPLICABLE`, the contract, the overlap and the
+reason), so the JSON says how the control was established. A declared `--control-source` still wins;
+`--no-auto-control` restores the old behaviour. A same-body sibling is refused
+(its rejection would be fabricated), and an unnamed contract is `NOT_FOUND` with
+the `--contract` remedy.
+
+Acceptance bar: `tests/test_hunt_control_inference.py` (8 tests including the
+same-body refusal, the unnamed-contract reason, the recorded discovery, the
+`NOT_APPLICABLE` answer on a Python tree, and the two opt-outs).
+
+### 4. SARIF `codeFlows` / `relatedLocations` (round-1 gap H, last item)
+
+The normalised finding held one location, so a data-flow engine's path was lost
+and the export said *where* but not *why the engine thought it reachable*.
+`NormalizedFinding.code_flows` / `.related_locations` now carry the engine's own
+paths; the CodeQL adapter reads `codeFlows[].threadFlows[].locations[]` and
+`relatedLocations[]` into `path:line` (the spelling the rest of the tool uses);
+`render_sarif` emits `codeFlows` and indexed `relatedLocations`, and a
+single-location finding emits **neither** key.
+
+Measured live on the bench's python case:
+
+```
+py/command-line-injection [app.py]
+  flows: [['app.py:10', 'app.py:10', 'app.py:17', 'app.py:17', 'app.py:17', 'app.py:17', 'app.py:18']]
+  related: ['app.py:10', 'app.py:10']
+```
+
+Acceptance bar: `tests/test_sarif_code_flows.py` (5 tests: the flow reaches SARIF
+with the right lines, related locations are indexed, a single-location finding
+emits neither key, the CodeQL reader and the SARIF writer agree on `path:line`, an
+empty thread flow is no flow).

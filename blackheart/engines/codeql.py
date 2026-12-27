@@ -432,6 +432,8 @@ class CodeQLAdapter(SolidityEngineAdapter):
         uri = str((physical.get("artifactLocation") or {}).get("uri") or "")
         line = region.get("startLine") or region.get("start_line") or 0
         source_location = f"{uri}:{line}" if uri and line else uri
+        code_flows = _code_flows(record)
+        related = _related_locations(record)
         message = (record.get("message") or {}).get("text", "")
         level = record.get("level") or (rule_meta.get("defaultConfiguration")
                                         or {}).get("level")
@@ -449,6 +451,8 @@ class CodeQLAdapter(SolidityEngineAdapter):
             confidence=str((rule_meta.get("properties") or {}).get("precision") or ""),
             component=Path(uri).stem if uri else "",
             source_location=source_location,
+            code_flows=code_flows,
+            related_locations=related,
             # A query result executes nothing: claiming steps or an attack
             # vector would be inventing evidence the engine never produced.
             attack_vector="",
@@ -462,6 +466,50 @@ class CodeQLAdapter(SolidityEngineAdapter):
             raw={k: v for k, v in record.items() if k != "_rule_meta"},
         ).finalize()
 
+
+
+def _location_text(location: dict) -> str:
+    """One SARIF location as ``path:line`` (the same spelling the rest of the tool uses)."""
+    physical = (location or {}).get("physicalLocation") or {}
+    region = physical.get("region") or {}
+    uri = str((physical.get("artifactLocation") or {}).get("uri") or "")
+    line = region.get("startLine") or region.get("start_line") or 0
+    if uri and line:
+        return f"{uri}:{line}"
+    return uri or ""
+
+
+def _code_flows(record: dict) -> list[list[str]]:
+    """The result's own ``codeFlows`` as lists of ``path:line`` steps.
+
+    A data-flow query (``py/command-line-injection``) reports a source-to-sink
+    path; dropping it left the finding as a single location and lost the reason
+    the engine called it reachable. An empty ``threadFlows`` is an empty list,
+    never a synthesised one.
+    """
+    flows: list[list[str]] = []
+    for flow in record.get("codeFlows") or []:
+        if not isinstance(flow, dict):
+            continue
+        steps: list[str] = []
+        for thread in flow.get("threadFlows") or []:
+            for item in (thread or {}).get("locations") or []:
+                text = _location_text((item or {}).get("location") or {})
+                if text:
+                    steps.append(text)
+        if steps:
+            flows.append(steps)
+    return flows
+
+
+def _related_locations(record: dict) -> list[str]:
+    """The result's ``relatedLocations`` as ``path:line`` (order preserved)."""
+    out: list[str] = []
+    for item in record.get("relatedLocations") or []:
+        text = _location_text(item if isinstance(item, dict) else {})
+        if text:
+            out.append(text)
+    return out
 
 
 def _names_a_missing_pack(text: str) -> bool:

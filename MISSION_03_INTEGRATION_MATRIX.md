@@ -119,3 +119,18 @@ reported MISSING and contributes nothing, never a pass.
 | per-engine cost | `EngineRunSummary.seconds` | the live bench's `seconds` column |
 | a gate target that can declare its component | `run(..., repository=, commit=)` | `R3-3` |
 | semantic queries (writers/readers/callers/callees/guards/types) with a basis per answer | `ingest/semantic.py`, `blackheart code-query` | `tests/test_semantic_index.py` (9 tests) |
+
+## Round 5 additions (2026-12-26)
+
+| Capability | Where | Acceptance |
+|---|---|---|
+| a hypothesis with a named producer and its own fingerprint | `crew/model.Hypothesis`, raised by every search unit | `tests/test_crew_debate.py::test_every_search_unit_raises_a_hypothesis_that_names_its_producer` |
+| structural adjudication against the target's own declarations | `crew/debate.challenge_hypothesis` (`structural_tests`) | `::test_a_hypothesis_about_an_invariant_the_target_does_not_declare_is_rejected`, `::test_a_witness_that_uses_an_operation_the_target_lacks_is_rejected` |
+| `CONFIRM` only from a **distinct semantics family** | `crew/debate`, `semantics.distinct_semantics` | `::test_a_same_family_reproduction_is_not_a_confirm`, `::test_a_distinct_family_reproduction_confirms` |
+| `UNDECIDED` carried forward with its reason (never a finding) | `crew/debate`, `crew/units.run_challenge` | `::test_undecided_carries_its_reason_and_blocks_nothing` |
+| a rejected claim cannot be re-promoted by `report` | `crew/units._rejected_fingerprints` | `::test_the_report_stage_cannot_re_promote_a_rejected_hypothesis` |
+| a strategy suffix is not a different decision method | `semantics.SEMANTICS` (`hunt`), `semantics.family` | `tests/test_semantics.py` (the `hunt:exhaustive` cases) |
+| `hunt` infers its guarded twin (declared flag still wins) | `assurance/control.discover_in_tree`, `hunt --source`, `--no-auto-control` | `tests/test_hunt_control_inference.py` (8 tests) |
+| the control decision travels in the JSON | `HuntResult.auto_control` | `::test_the_hunt_records_how_the_control_was_established` |
+| bytecode-only differential / recovery / economic cases in one scored corpus | `engines/bench.py` runners `evm-fuzz`, `reverse`, `market`; `benchmarks/engines` v2 | `tests/test_engine_bench.py::test_a_check_case_is_scored_like_an_engine`, `::test_an_unknown_runner_is_an_error_not_a_silent_skip` |
+| an engine's own data-flow path survives normalisation and export | `engines/schema.code_flows`, `engines/codeql._code_flows`, `engines/report.render_sarif` | `tests/test_sarif_code_flows.py` (5 tests) + the live CodeQL run in `MISSION_03_IMPLEMENTATION.md` |

@@ -1,20 +1,27 @@
 {
-  "corpus": "blackheart-in-repo-engine-bench-v1",
-  "note": "Cases written for this repository (not unseen third-party data), each with a guarded control. `blackheart benchmark` measures the pipeline against historical incidents; this corpus measures the individual engine adapters, which is a different question and a smaller one. The expectations below were measured on this host (see MISSION_03_BENCHMARK_RESULTS.md) and are declared per engine, so an engine that stops finding a case it used to find is a visible miss.",
+  "corpus": "blackheart-in-repo-engine-bench-v2",
+  "note": "Cases written for this repository (not unseen third-party data), each with a guarded control. `blackheart benchmark` measures the pipeline against historical incidents; this corpus measures the individual engines and checks, which is a different question and a smaller one. The expectations below were measured on this host (see MISSION_03_BENCHMARK_RESULTS.md) and are declared per engine, so an engine that stops finding a case it used to find is a visible miss. A case either runs the orchestrator's source engines (`engines_expected`) or names a `runner` -- `evm-fuzz` (bytecode-only differential), `reverse` (bytecode-only recovery) or `market` (a priced economic scenario) -- so the corpus covers source, bytecode-only and economic cases with the same scoring.",
   "cases": [
     {
       "name": "python-command-injection",
       "target": "python-command-injection/vulnerable",
       "language": "python",
-      "classes": ["command-injection"],
-      "engines_expected": ["semgrep", "codeql"],
+      "classes": [
+        "command-injection"
+      ],
+      "engines_expected": [
+        "semgrep",
+        "codeql"
+      ],
       "note": "subprocess.check_output(..., shell=True) over a request parameter"
     },
     {
       "name": "python-command-injection-control",
       "target": "python-command-injection/patched",
       "language": "python",
-      "classes": ["command-injection"],
+      "classes": [
+        "command-injection"
+      ],
       "control": true,
       "control_of": "python-command-injection",
       "note": "same endpoint: ipaddress allow-list, argv list, no shell"
@@ -23,18 +30,164 @@
       "name": "solidity-reentrancy",
       "target": "solidity-reentrancy/vulnerable",
       "language": "solidity",
-      "classes": ["reentrancy"],
-      "engines_expected": ["slither"],
+      "classes": [
+        "reentrancy"
+      ],
+      "engines_expected": [
+        "slither"
+      ],
       "note": "withdraw sends ether before it zeroes the balance"
     },
     {
       "name": "solidity-reentrancy-control",
       "target": "solidity-reentrancy/patched",
       "language": "solidity",
-      "classes": ["reentrancy"],
+      "classes": [
+        "reentrancy"
+      ],
       "control": true,
       "control_of": "solidity-reentrancy",
       "note": "the same withdraw, zeroed before the call"
+    },
+    {
+      "name": "solidity-cross-contract-delegatecall",
+      "target": "solidity-cross-contract/vulnerable",
+      "language": "solidity",
+      "classes": [
+        "access-control"
+      ],
+      "engines_expected": [
+        "slither"
+      ],
+      "note": "anyone may replace the strategy, so any caller makes the vault delegatecall code that writes its own storage"
+    },
+    {
+      "name": "solidity-cross-contract-delegatecall-control",
+      "target": "solidity-cross-contract/patched",
+      "language": "solidity",
+      "classes": [
+        "access-control"
+      ],
+      "control": true,
+      "control_of": "solidity-cross-contract-delegatecall",
+      "note": "the strategy is immutable at deployment and called through its own interface, so there is no foreign delegatecall"
+    },
+    {
+      "name": "solidity-symbolic-limit-off-by-one",
+      "target": "solidity-symbolic/vulnerable",
+      "language": "solidity",
+      "classes": [
+        "assertion-violation"
+      ],
+      "engines_expected": [
+        "halmos"
+      ],
+      "note": "the published cap is 100 and the code allows 101; the property and the code live on one contract because Halmos does not model forge-std's deployCode"
+    },
+    {
+      "name": "solidity-symbolic-limit-off-by-one-control",
+      "target": "solidity-symbolic/patched",
+      "language": "solidity",
+      "classes": [
+        "assertion-violation"
+      ],
+      "control": true,
+      "control_of": "solidity-symbolic-limit-off-by-one",
+      "note": "the same property against the bound the property states"
+    },
+    {
+      "name": "evm-bytecode-divergence",
+      "target": "evm-bytecode-divergence/vulnerable",
+      "language": "bytecode",
+      "classes": [
+        "divergence"
+      ],
+      "runner": "evm-fuzz",
+      "files": {
+        "vulnerable": "vulnerable.hex",
+        "guarded": "guarded.hex"
+      },
+      "calldatas": [
+        "0x2e1a7d4d0000000000000000000000000000000000000000000000000000000000000065"
+      ],
+      "note": "withdraw(101) against the off-by-one limiter and the fixed one: no source, no compiler, just runtime code"
+    },
+    {
+      "name": "evm-bytecode-divergence-control",
+      "target": "evm-bytecode-divergence/control",
+      "language": "bytecode",
+      "classes": [
+        "divergence"
+      ],
+      "runner": "evm-fuzz",
+      "control": true,
+      "control_of": "evm-bytecode-divergence",
+      "files": {
+        "vulnerable": "vulnerable.hex",
+        "guarded": "guarded.hex"
+      },
+      "calldatas": [
+        "0x2e1a7d4d0000000000000000000000000000000000000000000000000000000000000065"
+      ],
+      "note": "the same runtime code on both sides: a differential that reports a divergence here has invented one"
+    },
+    {
+      "name": "reverse-bytecode-only",
+      "target": "reverse-bytecode-only/vulnerable",
+      "language": "bytecode",
+      "classes": [
+        "recovered-surface"
+      ],
+      "runner": "reverse",
+      "files": {
+        "code": "code.hex"
+      },
+      "expect": {
+        "functions": 3
+      },
+      "note": "no source and no RPC: the dispatch surface is recovered from code alone (CAP, withdraw, withdrawn)"
+    },
+    {
+      "name": "market-erc4626-first-depositor-donation",
+      "target": "market-erc4626-donation/vulnerable",
+      "language": "economics",
+      "classes": [
+        "profitable-deviation"
+      ],
+      "runner": "market",
+      "files": {
+        "scenario": "scenario.json"
+      },
+      "note": "an empty vault: donate, let the victim deposit for 0 shares, redeem"
+    },
+    {
+      "name": "market-erc4626-first-depositor-donation-control",
+      "target": "market-erc4626-donation/patched",
+      "language": "economics",
+      "classes": [
+        "profitable-deviation"
+      ],
+      "runner": "market",
+      "control": true,
+      "control_of": "market-erc4626-first-depositor-donation",
+      "files": {
+        "scenario": "scenario.json"
+      },
+      "note": "the same sequence against a vault that already holds 1e18: the control is the venue's starting supply, not a second implementation, and it is named as such"
     }
-  ]
+  ],
+  "scope": {
+    "measured_here": [
+      "source engines through the real orchestrator (semgrep, codeql, slither, echidna, medusa)",
+      "a symbolic engine on a property harness (halmos)",
+      "a bytecode-only differential on compiled runtime code (evm-fuzz)",
+      "bytecode-only recovery with no source and no RPC (reverse)",
+      "a priced economic scenario with a priced control (market-sandbox)"
+    ],
+    "not_measured_here": [
+      "live-fork reproduction and paid-deployment behaviour: tests/test_repro.py, tests/test_metamorphic_fork.py (-m slow)",
+      "the historical-incident pipeline recall: `blackheart benchmark` (benchmarks/historical)",
+      "cross-engine corroboration and chain-correlation rules: tests/test_engine_orchestrator.py, tests/test_engine_corroboration.py"
+    ]
+  }
 }

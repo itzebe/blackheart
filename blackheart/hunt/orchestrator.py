@@ -68,6 +68,11 @@ class HuntConfig:
     #: A control factory for the verifier's discriminating check (the guarded
     #: twin). ``None`` leaves control integrity UNKNOWN -- never assumed-pass.
     control_factory: Optional[Callable[[], Any]] = None
+    #: The control-discovery outcome (``assurance.control.AutoControl`` as a dict)
+    #: when the guarded twin was inferred from the target's own tree rather than
+    #: declared. Empty means no inference ran; the verifier still reports a missing
+    #: control as UNKNOWN, never as passed.
+    auto_control: dict = field(default_factory=dict)
     #: The control's *declared* name (``--control``). It lets the hunt resolve the
     #: name the factory's target actually reports (a registry alias and its
     #: canonical name are one component), so a record that authorises the control
@@ -156,6 +161,9 @@ class HuntResult:
     #: the target's own state algebra breaks that no declared invariant
     #: covers. A relation is a lead, never a finding.
     relations: dict = field(default_factory=dict)
+    #: How the guarded control was established: declared, discovered in the tree,
+    #: or not at all (with the reason).
+    auto_control: dict = field(default_factory=dict)
 
     # -- derived verdicts ------------------------------------------------ #
 
@@ -351,6 +359,7 @@ class HuntResult:
             "unevaluable": list(self.unevaluable),
             "model_coverage": dict(self.model_coverage),
             "relations": self.relations,
+            "auto_control": dict(self.auto_control),
             "blind_spots": self.blind_spots().to_dict(),
             "completeness": self.completeness,
             "verdict": self.verdict_line(),
@@ -662,7 +671,8 @@ def _hunt(target: Any, config: Optional[HuntConfig] = None) -> HuntResult:
         target = make_target(target)
 
     name = getattr(target, "name", "target")
-    result = HuntResult(target=name, config=cfg)
+    result = HuntResult(target=name, config=cfg,
+                        auto_control=dict(cfg.auto_control or {}))
     try:
         from ..ingest.model_coverage import coverage_for_target
 

@@ -1,0 +1,38 @@
+{
+  "venue": "erc4626",
+  "state": {
+    "asset": "asset",
+    "total_assets": 1000000000000000000,
+    "total_shares": 1000000000000000000
+  },
+  "holdings": {
+    "asset": 10000000000000000001
+  },
+  "prices": {
+    "asset": 1
+  },
+  "steps": [
+    {
+      "kind": "deposit",
+      "params": {
+        "amount": 1
+      }
+    },
+    {
+      "kind": "donate",
+      "params": {
+        "amount": 10000000000000000000
+      }
+    },
+    {
+      "kind": "victim_deposit",
+      "params": {
+        "amount": 10000000000000000000
+      }
+    },
+    {
+      "kind": "redeem",
+      "params": {}
+    }
+  ]
+}

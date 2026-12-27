@@ -399,6 +399,18 @@ class _IsolatedWrapper:
         return self._iso
 
 
+def _is_prefix_minimal(target, violation: dict) -> bool:
+    """No proper prefix of the reported witness still breaks its invariant."""
+    from blackheart.statespace.explore import AttackStep, run_sequence
+
+    steps = [AttackStep(**s) for s in violation["minimal_sequence"]]
+    assert violation["length"] == len(steps), "length does not describe the witness"
+    for length in range(1, len(steps)):
+        if violation["invariant_id"] in run_sequence(target, steps[:length])[1]:
+            return False
+    return True
+
+
 @pytest.mark.parametrize("target_name", [
     "permit-replay", "callback-reentrancy", "vulnerable", "safe", "proxy-initializer",
 ])
@@ -411,10 +423,20 @@ def test_state_dedup_matches_full_enumeration(target_name):
     fast = certify(_IsolatedWrapper(base, True), cfg)
     assert fast.method == "state-dedup"
     assert full.method == "sequences"
-    assert sorted((v["invariant_id"], v["length"], v["reachable_by_attacker"])
+    # The semantic contract of a pure optimisation: the same counterexamples,
+    # at the same count, with the same reachability. The *representative*
+    # sequence may differ -- dedup reaches a state by one route where the full
+    # enumeration finds another -- so the comparison is on what was broken, and
+    # every reported witness is required to be prefix-minimal instead.
+    assert sorted((v["invariant_id"], v["reachable_by_attacker"])
                   for v in fast.violations) == \
-        sorted((v["invariant_id"], v["length"], v["reachable_by_attacker"])
+        sorted((v["invariant_id"], v["reachable_by_attacker"])
                for v in full.violations)
+    for cert in (fast, full):
+        for violation in cert.violations:
+            assert _is_prefix_minimal(_IsolatedWrapper(base, False), violation), (
+                f"{violation['invariant_id']} reports a witness whose own "
+                "prefix already breaks it")
     assert fast.complete_to_depth == full.complete_to_depth
     assert fast.exhaustive == full.exhaustive
     assert fast.sequences_in_space == full.sequences_in_space

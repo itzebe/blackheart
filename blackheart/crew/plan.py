@@ -16,9 +16,14 @@ def plan_mission(config: CrewConfig) -> CrewPlan:
     """Build the DAG for a registry target or a source tree.
 
     A registry target fans out **one search unit per strategy** (they share no
-    state and can run at the same time), then joins on a single verifier and a
-    reporter. A source tree runs intake and scan in parallel, models the surface,
-    searches every modelled contract, verifies, and reports.
+    state and can run at the same time), then joins on a **challenge** unit -- which
+    attacks every producer's hypothesis and can reject it -- then a single verifier
+    and a reporter. A source tree runs intake and scan in parallel, models the
+    surface, searches every modelled contract, challenges, verifies, and reports.
+
+    The challenge unit sits *before* the verifier on purpose: a falsified
+    hypothesis never reaches verification, and a challenge that confirms
+    something still does not verify it (only a distinct engine's reproduction can).
     """
     units: list[UnitSpec]
     if config.kind == "registry":
@@ -36,8 +41,12 @@ def plan_mission(config: CrewConfig) -> CrewPlan:
                 name, UnitRole.SEARCH, f"hunt:{strategy}", depends_on=("recon",),
             ))
         units.append(UnitSpec(
+            "challenge", UnitRole.CHALLENGE, "crew.debate",
+            depends_on=tuple(search_names), challenged=tuple(search_names),
+        ))
+        units.append(UnitSpec(
             "verify", UnitRole.VERIFY, "statespace.verify",
-            depends_on=tuple(search_names),
+            depends_on=(*search_names, "challenge"),
         ))
         units.append(UnitSpec(
             "report", UnitRole.REPORT, "crew.report", depends_on=("verify",),
@@ -50,8 +59,10 @@ def plan_mission(config: CrewConfig) -> CrewPlan:
                      depends_on=("intake",)),
             UnitSpec("search", UnitRole.SEARCH, "assurance.certify",
                      depends_on=("model",)),
+            UnitSpec("challenge", UnitRole.CHALLENGE, "crew.debate",
+                     depends_on=("search",), challenged=("search",)),
             UnitSpec("verify", UnitRole.VERIFY, "statespace.verify",
-                     depends_on=("search",)),
+                     depends_on=("search", "challenge")),
             UnitSpec("report", UnitRole.REPORT, "crew.report",
                      depends_on=("verify", "scan")),
         ]

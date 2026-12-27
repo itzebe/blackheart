@@ -374,6 +374,45 @@ def test_cli_sarif_stdout(tmp_path: Path):
     assert data["runs"][0]["results"][0]["properties"]["lead"] is True
 
 
+def test_json_and_sarif_together_answer_in_json(tmp_path: Path):
+    """`--json --sarif FILE` printed the note and dropped the JSON entirely.
+
+    The SARIF branch returned before the `--json` branch ran, so a caller that
+    asked for both got a human sentence on stdout and no report at all. The note
+    belongs on stderr, and the JSON report must still be printed.
+    """
+    (tmp_path / "a.py").write_text(
+        "def handle(request):\n    os.system(request.args['cmd'])\n"
+    )
+    out = tmp_path / "out.sarif"
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "scan", str(tmp_path),
+         "--json", "--sarif", str(out)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["verdict"] == "SCANNED"
+    assert payload["flags"], payload
+    assert "wrote" in result.stderr and str(out) in result.stderr
+    assert json.loads(out.read_text())["version"] == "2.1.0"
+
+
+def test_sarif_stdout_and_json_are_refused_together(tmp_path: Path):
+    """Two answers cannot share stdout: name the conflict instead of picking one."""
+    (tmp_path / "a.py").write_text(
+        "def handle(request):\n    os.system(request.args['cmd'])\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "scan", str(tmp_path),
+         "--json", "--sarif", "-"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2
+    assert "--sarif -" in result.stderr and "--json" in result.stderr
+    assert result.stdout == ""
+
+
 def test_the_nonreentrant_rule_needs_an_outbound_call():
     # A decorator alone says nothing: a getter or a plain setter cannot be
     # re-entered into a state change. The rule fired on every ``@external``

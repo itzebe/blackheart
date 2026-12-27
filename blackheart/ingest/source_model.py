@@ -128,40 +128,94 @@ def derive_model_target(path: str, *, contract: str = "", rename_to: str = "") -
         + ". Nothing is guessed here")
 
 
+def model_candidates(path: str | Path) -> tuple[str, ...]:
+    """Every class under ``path`` that carries the shape a ledger model reads.
+
+    One entry per *class*, because that is the unit the model measures: the JS/TS,
+    Python and ledger models derive one class per subtree, so a tree holding two
+    of them must not report "1 of 1". An entry is ``<file>:<Class>``.
+    """
+    from .js_ts_synth import _find_classes as js_classes
+    from .js_ts_synth import _iter_source_files as js_files
+    from .py_synth import _find_classes as py_classes
+    from .py_synth import _iter_source_files as py_files
+
+    root = Path(path).expanduser()
+    files = [root] if root.is_file() else [*js_files(root), *py_files(root)]
+    found: list[str] = []
+    for candidate in files:
+        try:
+            text = candidate.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if "balances" not in text:
+            continue
+        finder = py_classes if candidate.suffix.lower() == ".py" else js_classes
+        for class_name, _body in finder(text):
+            found.append(f"{candidate}:{class_name}")
+    return tuple(found)
+
+
 def _js_ts_model(path: str, contract: str = "", detected: str = "javascript",
                  rename_to: str = "") -> DerivedModel:
-    from .js_ts_synth import synthesize_js_ts
+    from .js_ts_synth import compose_syntheses, synthesize_js_ts_all
 
-    synthesis = synthesize_js_ts(path)
-    if synthesis.target is None:
+    syntheses = synthesize_js_ts_all(path)
+    if not syntheses:
         raise ModelNotDerivable(
-            "no model: a JavaScript/TypeScript class needs a balances map and a "
-            "value-moving method")
-    return DerivedModel(synthesis.target, synthesis.target.name, detected)
+            "no model: no JavaScript/TypeScript class with a balances map and a "
+            f"value-moving method among {len(model_candidates(path))} class(es) read")
+    if len(syntheses) == 1:
+        single = syntheses[0]
+        assert single.target is not None
+        return DerivedModel(single.target, single.target.name, detected)
+    composed = compose_syntheses(syntheses, "js-ts")
+    if composed is None:
+        raise ModelNotDerivable("no model: the classes found carry no operation")
+    return DerivedModel(composed, composed.name, detected)
 
 
 def _python_model(path: str, contract: str = "", detected: str = "python",
                   rename_to: str = "") -> DerivedModel:
-    from .py_synth import synthesize_python
+    from .js_ts_synth import compose_syntheses
+    from .py_synth import synthesize_python_all
 
-    synthesis = synthesize_python(path)
-    if synthesis.target is None:
+    syntheses = synthesize_python_all(path)
+    if not syntheses:
         raise ModelNotDerivable(
-            "no model: a Python class needs a balances map and a value-moving method")
-    return DerivedModel(synthesis.target, synthesis.target.name, "python")
+            "no model: no Python class with a balances map and a value-moving "
+            f"method among {len(model_candidates(path))} class(es) read")
+    if len(syntheses) == 1:
+        single = syntheses[0]
+        assert single.target is not None
+        return DerivedModel(single.target, single.target.name, "python")
+    composed = compose_syntheses(syntheses, "python")
+    if composed is None:
+        raise ModelNotDerivable("no model: the classes found carry no operation")
+    return DerivedModel(composed, composed.name, "python")
 
 
 def _ledger_model(language_name: str):
     def derive(path: str, contract: str = "", detected: str = "",
                rename_to: str = "") -> DerivedModel:
-        from .ledger_synth import synthesize_ledger
+        from .js_ts_synth import compose_syntheses
+        from .ledger_synth import synthesize_ledger_all
 
-        ledger = synthesize_ledger(path, language_name)
-        if ledger.target is None:
+        syntheses = synthesize_ledger_all(path, language_name)
+        if not syntheses:
+            guidance = (" (for the Tact authorization surface, run "
+                        "`blackheart ton hunt`)" if language_name == "tact" else "")
             raise ModelNotDerivable(
-                f"no model: a {language_name} class needs a balances map and a "
-                "value-moving method")
-        return DerivedModel(ledger.target, ledger.target.name, language_name)
+                f"no model: no {language_name} class with a balances map and a "
+                "value-moving method was found" + guidance)
+        if len(syntheses) == 1:
+            single = syntheses[0]
+            assert single.target is not None
+            return DerivedModel(single.target, single.target.name, language_name)
+        composed = compose_syntheses(syntheses, language_name)
+        if composed is None:
+            raise ModelNotDerivable("no model: the classes found carry no operation")
+        return DerivedModel(composed, composed.name, language_name)
 
     return derive
 
@@ -396,7 +450,7 @@ def _ledger_model_for(path: str, contract: str = "", detected: str = "",
     language = _ledger_language(path)
     if not language:
         raise ModelNotDerivable(
-            "no model: no Java, C#, PHP, Ruby, Move or Cairo source found at "
+            "no model: no Java, C#, PHP, Ruby, Move, Cairo or Tact source found at "
             f"{path!r}")
     return _ledger_model(language)(path, contract)
 
@@ -425,6 +479,6 @@ DERIVERS: dict[str, Deriver] = {
     "ledger": _ledger_model_for,
 }
 
-#: Suffix -> ledger language (the same four :mod:`ingest.ledger_synth` reads).
+#: Suffix -> ledger language (the same ones :mod:`ingest.ledger_synth` reads).
 _LEDGER_SUFFIX = {".java": "java", ".cs": "csharp", ".php": "php", ".rb": "ruby",
-                  ".move": "move", ".cairo": "cairo"}
+                  ".move": "move", ".cairo": "cairo", ".tact": "tact"}

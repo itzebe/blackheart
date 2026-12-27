@@ -120,6 +120,202 @@ def _is_bound(field: Any) -> bool:
     return any(word in getattr(field, "attrs", "") for word in _BOUND)
 
 
+_HAS_ONE = re.compile(r"\bhas_one\s*=\s*(\w+)")
+
+
+def _has_one_pins(accounts: Any, bound: set[str]) -> set[str]:
+    """Accounts pinned by a ``has_one = X`` declared on a *bound* sibling.
+
+    ``#[account(seeds = ..., has_one = treasury_sol)]`` on ``config`` makes Anchor
+    require ``config.treasury_sol == treasury_sol.key()``, so once ``config`` is
+    bound the caller cannot choose ``treasury_sol`` either -- the pin lives on the
+    other account's attributes, which is why reading a field's own attrs alone
+    reported every SOL payout into a config-pinned treasury as an unbound writable
+    account. A ``has_one`` declared on an *unbound* account pins nothing: the
+    caller would pick both sides and could keep them consistent.
+    """
+    fields = getattr(accounts, "fields", ())
+    names = {field.name for field in fields}
+    pinned: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for field in fields:
+            if field.name not in bound:
+                continue
+            for name in _HAS_ONE.findall(getattr(field, "attrs", "") or ""):
+                if name in names and name != field.name and name not in pinned:
+                    pinned.add(name)
+                    changed = True
+        bound = bound | pinned
+    return pinned
+
+
+def _params_of(signature: str) -> list[str]:
+    """Parameter names of a Rust signature, in order."""
+    inner = signature[signature.find("(") + 1:signature.rfind(")")]
+    out: list[str] = []
+    depth = 0
+    cur = ""
+    for ch in inner:
+        if ch in "<([":
+            depth += 1
+        elif ch in ">)]":
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append(cur)
+            cur = ""
+            continue
+        cur += ch
+    if cur.strip():
+        out.append(cur)
+    names: list[str] = []
+    for part in out:
+        # `mut a: T` / `a: &'a T` / `_a: T` -- the identifier before the colon.
+        name = part.split(":", 1)[0].replace("&", " ").replace("mut", " ").strip()
+        names.append(name.split()[0] if name.split() else "")
+    return names
+
+
+_KEY_EQ = re.compile(
+    r"(?<![\w.])(\w+)\s*\.\s*key\s*\(\s*\)\s*==\s*(\w+)\s*\.\s*(\w+)"
+    r"|(?<![\w.])(\w+)\s*\.\s*(\w+)\s*==\s*(\w+)\s*\.\s*key\s*\(\s*\)")
+_SOME_BIND = re.compile(r"\bSome\s*\(\s*(\w+)\s*\)")
+_CALL = re.compile(r"(?<![\w.])(\w+)\s*\(([^()]*)\)")
+
+
+def _split_top(text: str) -> list[str]:
+    parts: list[str] = []
+    depth, cur = 0, ""
+    for ch in text:
+        if ch in "([<{":
+            depth += 1
+        elif ch in ")]>}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+            continue
+        cur += ch
+    if cur.strip():
+        parts.append(cur)
+    return [p.strip() for p in parts]
+
+
+def _arg_field(arg: str, fields: set[str]) -> Optional[str]:
+    """The accounts field an argument names directly, if it names one."""
+    m = re.search(r"ctx\s*\.\s*accounts\s*\.\s*(\w+)", arg) or \
+        re.search(r"^\s*&?\s*(\w+)\s*$", arg)
+    if not m:
+        return None
+    name = m.group(1)
+    return name if name in fields else None
+
+
+def _helper_key_pins(text: str, accounts: Any, modules: Any,
+                     bound: set[str]) -> set[str]:
+    """Fields a helper pins by comparing the caller's key to a bound account.
+
+    ``fn leader_account(a: &SolAuction, passed: &Option<UncheckedAccount>)``
+    returns the account only when ``a.key() == auction.leader``; the pin is a
+    *key equality inside the callee*, over a pattern binding of the parameter
+    the call site fills. Reading only inline comparisons in the handler missed
+    every such helper, which reported a program's own validated accounts as
+    unbound writable ones.
+
+    Four conditions keep it sound, because a wrong grant hides a real bug:
+    the comparison is an **equality** (an inequality pins nothing), the value it
+    compares against is stored on an account that is **itself bound** (so the
+    caller cannot choose it), the callee's parameter is identified exactly (a
+    bare parameter, or a ``Some(x)`` binding of one in a tuple ``match``), and
+    the call site fills that position with one accounts field.
+    """
+    fields = {field.name for field in getattr(accounts, "fields", ())}
+    by_name: dict[str, Any] = {}
+    for module in modules:
+        for fn in getattr(module, "functions", ()):
+            by_name.setdefault(fn.name, fn)
+    pinned: set[str] = set()
+    for call in _CALL.finditer(text):
+        callee = by_name.get(call.group(1))
+        if callee is None:
+            continue
+        args = _split_top(call.group(2))
+        if not args:
+            continue
+        params = _params_of(getattr(callee, "signature", ""))
+        body = getattr(callee, "body", "") or ""
+        for m in _KEY_EQ.finditer(body):
+            ident, acct, member = (m.group(1), m.group(2), m.group(3)) if m.group(1) \
+                else (m.group(6), m.group(4), m.group(5))
+            if acct not in bound or acct not in fields:
+                continue
+            index = _param_index(ident, params, body)
+            if index is None or index >= len(args):
+                continue
+            field = _arg_field(args[index], fields)
+            if field and field != acct and field not in pinned:
+                pinned.add(field)
+    return pinned
+
+
+def _balanced(text: str, start: int, open_ch: str, close_ch: str
+              ) -> tuple[str, int]:
+    """The text inside the bracket that opens at ``start``, and its close index."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == open_ch:
+            depth += 1
+        elif text[i] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:i], i
+    return text[start + 1:], len(text)
+
+
+def _match_blocks(body: str) -> list[tuple[str, list[str]]]:
+    """Every ``match (...) { ... }`` in a body: its scrutinee and its arms.
+
+    A regex could not read ``match (auction.has_leader(), passed)`` because the
+    scrutinee carries its own parentheses; the brackets are balanced here.
+    """
+    out: list[tuple[str, list[str]]] = []
+    for m in re.finditer(r"\bmatch\b\s*\(", body):
+        scrutinee, end = _balanced(body, body.index("(", m.start()), "(", ")")
+        brace = body.find("{", end)
+        if brace < 0:
+            continue
+        arms, _ = _balanced(body, brace, "{", "}")
+        out.append((scrutinee, arms.split("\n")))
+    return out
+
+
+def _param_index(ident: str, params: list[str], body: str) -> Optional[int]:
+    """Which parameter ``ident`` derives from, when it is unambiguous.
+
+    ``ident`` is either the parameter itself or a ``Some(ident)`` binding in a
+    tuple ``match`` whose scrutinee names that parameter in the same position.
+    """
+    if ident in params:
+        return params.index(ident)
+    for scrutinee, arms in _match_blocks(body):
+        elements = _split_top(scrutinee)
+        for arm in arms:
+            pattern = re.split(r"=>|\bif\b", arm)[0].strip().strip("{}").strip()
+            # A tuple arm is `(p0, p1)`: the parentheses group the positions, so
+            # the positions are its inner text, not one element.
+            if pattern.startswith("(") and pattern.endswith(")"):
+                pattern = pattern[1:-1]
+            if f"Some({ident})" not in pattern.replace(" ", ""):
+                continue
+            for i, element in enumerate(_split_top(pattern)):
+                if f"Some({ident})" in element.replace(" ", "") and i < len(elements):
+                    candidate = elements[i].strip()
+                    if candidate in params:
+                        return params.index(candidate)
+    return None
+
+
 def _signer_names(accounts: Any) -> set[str]:
     return {field.name for field in getattr(accounts, "fields", ())
             if _is_bound(field) and (
@@ -677,6 +873,8 @@ def build_solana_target(report: Any,
         guard_bound, pinned = _guard_relations(text, signers)
         bound = ({field.name for field in accounts.fields if _is_bound(field)}
                  | _singleton_pdas(accounts) | guard_bound)
+        bound |= _has_one_pins(accounts, bound)
+        bound |= _helper_key_pins(text, accounts, modules, bound)
         parents = _seed_parents(accounts)
         pinned.update(_inline_pda_pins(text, {f.name for f in accounts.fields}))
         for field, owners in pinned.items():

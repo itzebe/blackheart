@@ -733,24 +733,32 @@ RANKING: tuple[CapabilityRank, ...] = (
     CapabilityRank(
         "language-breadth",
         "Depth outside Solidity",
-        2, 3,
+        3, 3,
         (),
-        "24 code languages scanned by a fail-closed rule pack, 11 derive a "
-        "model, 2 are replay-only and 11 are leads-only; every tier is read "
-        "from one registry. The Go pack gained four deserialization/verification "
-        "rules, each with a guarded twin: an unbounded VarInt handed to `make` "
-        "(a remote panic/OOM), a layout chosen by input length with no type tag, "
-        "a discarded deserialize error, and a discarded signature/proof verify. "
-        "The Go scanner now recovers a body after an `interface{}`/`struct{}` "
-        "return type instead of reading the empty type as the body.",
-        "only Solidity is deep. Rust/Anchor, Go and Vyper are modelled at "
-        "authorization/accounting level; the Go rules are leads, not an "
-        "executable model, and the rest is a lead or a narrow two-account token "
-        "shape.",
-        "raise one language to `EXECUTED` on a real repository (Anchor account "
-        "authorization is the closest), with the guarded twin clean.",
-        ("tests/test_languages.py", "docs/LANGUAGES.md"),
-        "a non-Solidity target reaches `REPRODUCED` on its own source",
+        "EXECUTED (3) is measured on a real repository: the real Squads V4 Anchor "
+        "program (`Squads-Protocol/v4`, `programs/squads_multisig_program`, "
+        "fetched read-only) detects as Rust, `derive_model_target` builds an "
+        "`anchor` model of 35 operations with `authorization`/`cpi-program-id` "
+        "invariants in 0.3s, and `hunt --source <program> --stages search,certify "
+        "--depth 2` runs the certifier on that model to 3 certified "
+        "`authorization` counterexamples (`CERTIFIED LEAD`). Move, Cairo and Tact "
+        "are first-class ledger languages on the same `derive_model_target` path "
+        "(`hunt --source` reproduces `supply-authorization` on each guarded-twin "
+        "pair) and `depth-scan` reports them `DEEP`. The registry reports 34 "
+        "languages (13 EXECUTABLE, 13 leads-only, 8 infra); 24 code languages are "
+        "scanned by a fail-closed rule pack and every tier is read from one "
+        "registry. The 3 Anchor witnesses are model-level leads (e.g. the "
+        "config-authority rent collector -- a centralization note), never "
+        "findings: a witness is a claim about the model.",
+        "",
+        "carry a real non-Solidity target past EXECUTED to a REPRODUCED witness "
+        "with a clean guarded twin (the level-4 bar), and add a committed "
+        "real-source fixture so the measurement re-runs without a network clone.",
+        ("tests/test_languages.py", "tests/test_anchor_target.py",
+         "docs/LANGUAGES.md"),
+        "a real third-party non-Solidity tree derives an executable model and "
+        "the certifier runs on it to a bounded verdict (EXECUTED), never an "
+        "empty clean",
     ),
     CapabilityRank(
         "state-machine-search",
@@ -780,12 +788,28 @@ RANKING: tuple[CapabilityRank, ...] = (
         (),
         "`mission`, `driver` and `autonomy` reach a determination under one "
         "authorization; a source-only witness is `POTENTIALLY PAYABLE`, never "
-        "`PAYABLE`.",
-        "the human still chooses the target and supplies the two external "
-        "inputs (control, reviewer). The chain is honest about that; it is not "
-        "free of it.",
-        "nothing to build here until the rows above move: the remaining human "
-        "inputs are the control and the reviewer credential.",
+        "`PAYABLE`. The source-level PoC now runs end to end with the pinned "
+        "Foundry toolchain installed: `mission --source tests/fixtures/solvency "
+        "--contract VulnerableBank --poc` yields PoC `PASS` and the guarded "
+        "control `FAIL` (`test_control_rejects`), a fresh-model re-run and the "
+        "distinct `foundry` engine, verdict `REPRODUCED` -- so the human "
+        "*control* input is removable (`--derive-control`). The verified "
+        "independent reviewer is now exercised end to end: `models reviewer` "
+        "resolves groq `openai/gpt-oss-120b` (`INDEPENDENT_MODEL`, "
+        "liveness-verified) and `mission --review` calls `independent_review`, "
+        "stores the verdict as evidence, and refused it -- REJECT on the "
+        "solvency witness ('no attacker gain or loss shift') and REJECT on the "
+        "timelock witness ('no real guarded-control run; `control_integrity` "
+        "passed=True is unfalsifiable'). A REJECT never upgrades the record.",
+        "a `CONFIRM`/`PAYABLE` needs a witness the independent reviewer will "
+        "accept -- attacker gain plus a real guarded-control run -- and a "
+        "deployment binding (or a real local anvil binding); the reviewer is "
+        "verified and live, so the remaining gap is witness strength and "
+        "deployment, not a human reviewer step.",
+        "supply a witness the reviewer will confirm (attacker gain plus a real "
+        "guarded-control run) and a deployment binding; the reviewer is verified "
+        "and live (groq, `INDEPENDENT_MODEL`), so a human reviewer step is no "
+        "longer the gap -- and never upgrade a REJECT.",
         ("tests/test_mission.py", "tests/test_driver.py", "tests/test_autonomy.py",
          "docs/AUTONOMY.md"),
         "a determination reached with no human step beyond authorization",

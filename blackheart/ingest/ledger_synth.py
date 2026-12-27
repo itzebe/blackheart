@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from ..invariants.engine import OpSpec
+from ..source_tree import relative_skipped
 from .js_ts_synth import (
     ACCOUNTS,
     AMOUNT_DOMAIN,
@@ -27,15 +28,18 @@ from .js_ts_synth import (
     _split_top,
 )
 
+
 _SKIP_DIRS = {"test", "tests", "__pycache__", ".git", "vendor", "node_modules",
               "build", "dist", "target", "out", "bin", "obj"}
 
 _SUFFIX = {"java": ".java", "csharp": ".cs", "php": ".php", "ruby": ".rb",
-           "move": ".move", "cairo": ".cairo"}
+           "move": ".move", "cairo": ".cairo", "tact": ".tact"}
 
 #: Move and Cairo are module-shaped, not class-shaped (a Starknet contract is a
 #: ``mod``, an Aptos package a ``module``).
 _MODULE = re.compile(r"\b(?:module|mod)\s+(?P<name>[\w:]+)")
+#: A Tact (TON) contract is ``contract Name { ... }``.
+_TACT_CONTRACT = re.compile(r"\bcontract\s+(?P<name>\w+)")
 _MOVE_METHOD = re.compile(
     r"(?:public(?:\s*\(\s*script\s*\))?\s+)?(?:entry\s+)?(?:native\s+)?"
     r"fun\s+(?P<name>\w+)\s*(?:<[^>{}]*>)?\s*\((?P<params>[^)]*)\)"
@@ -86,7 +90,12 @@ def _strip_comments(text: str, language: str) -> str:
 
 
 def _class_body(text: str, language: str = "") -> Optional[tuple[str, str]]:
-    match = _MODULE.search(text) if language in ("move", "cairo") else _CLASS.search(text)
+    if language in ("move", "cairo"):
+        match = _MODULE.search(text)
+    elif language == "tact":
+        match = _TACT_CONTRACT.search(text)
+    else:
+        match = _CLASS.search(text)
     if not match:
         return None
     if language == "ruby":
@@ -206,7 +215,19 @@ _ALIAS = re.compile(r"^(?:let|var|const|final)\s+(\w+)\s*=\s*(.+)$")
 
 
 def _dialect_expr(part: str, language: str, first_signer: str) -> str:
-    """Rewrite one Move/Cairo statement into the shared JS statement grammar."""
+    """Rewrite one Move/Cairo/Tact statement into the shared JS statement grammar."""
+
+    if language == "tact":
+        # Tact storage is `self.<field>` and `self.<map>.get/set` (Java-style,
+        # already understood by the grammar); the sender is `sender()`; `!` is a
+        # null-unwrap annotation; `throw_unless(code, cond)` / `require(c, "m")`
+        # are guards. Normalise those and leave the accounting statements alone.
+        part = re.sub(r"\bself\.", "", part)
+        part = re.sub(r"\bsender\(\s*\)", "who", part)
+        part = re.sub(r"\bthrow_unless\(\s*\d+\s*,\s*(.+?)\)", r"require(\1)", part)
+        part = re.sub(r'\brequire\(\s*(.+?)\s*,\s*"[^"]*"\s*\)', r"require(\1)", part)
+        part = part.replace("!", "")
+        return part
 
     if language == "move":
         part = _SIGNER_ADDR.sub(
@@ -281,7 +302,7 @@ def _dialect_body(body: str, language: str, raw_params: str) -> str:
 
 
 def _body_to_js(body: str, language: str, raw_params: str = "") -> str:
-    if language in ("move", "cairo"):
+    if language in ("move", "cairo", "tact"):
         return _dialect_body(body, language, raw_params)
     if language == "ruby":
         raw = [line.strip() for line in body.splitlines() if line.strip()]
@@ -306,20 +327,22 @@ def _iter_files(root: Path, language: str) -> Iterator[Path]:
         return
     suffix = _SUFFIX[language]
     for path in root.rglob(f"*{suffix}"):
-        try:
-            relative = path.relative_to(root)
-        except ValueError:
-            continue
-        if any(part in _SKIP_DIRS for part in relative.parts):
+        if relative_skipped(root, path, _SKIP_DIRS):
             continue
         yield path
 
 
-def synthesize_ledger(root: str | Path, language: str) -> LedgerSynthesis:
-    """Build a :class:`TokenTarget` from a Java/C#/PHP/Ruby tree."""
+def synthesize_ledger_all(root: str | Path, language: str) -> tuple[LedgerSynthesis, ...]:
+    """One synthesis per class in the tree, in walk order.
+
+    A Move package or a Java tree holds several classes; reading the first left
+    the rest unmodelled, so a vulnerable class that did not sort first was never
+    measured.
+    """
     if language not in _SUFFIX:
         raise ValueError(f"no ledger model for {language!r}")
-    synthesis = LedgerSynthesis()
+    syntheses: list[LedgerSynthesis] = []
+    names: dict[str, int] = {}
     for path in _iter_files(Path(root).expanduser(), language):
         try:
             text = _strip_comments(path.read_text(encoding="utf-8"), language)
@@ -331,60 +354,82 @@ def synthesize_ledger(root: str | Path, language: str) -> LedgerSynthesis:
         if not found:
             continue
         class_name, body = found
-        methods: list[tuple[str, str, str]] = []
-        if language == "ruby":
-            methods = [(name, params, "\n".join(block))
-                       for name, params, block in _ruby_methods(body)]
+        if class_name in names:
+            names[class_name] += 1
+            class_name = f"{class_name}@{path.stem}{names[class_name]}"
         else:
-            methods = list(_brace_methods(body, language))
-        programs: dict[str, Any] = {}
-        ops: list[OpSpec] = []
-        modelled: list[str] = []
-        unmodelled: list[tuple[str, str]] = []
-        for name, raw_params, method_body in methods:
-            body_js = _body_to_js(method_body, language, raw_params)
-            if not re.search(r"balances\s*[\[.]|total\s*[-+]?=", body_js):
-                if language in ("move", "cairo") and re.search(
-                        r"mint|issue|deposit|withdraw|transfer|burn|join|split",
-                        name, re.I):
-                    unmodelled.append((
-                        name,
-                        "no modelled accounting statement: value may move through a "
-                        "framework call the model does not read"))
-                continue
-            params = _params(raw_params, language)
-            if language == "move":
-                signers = [part.split(":", 1)[0].strip().split()[-1]
-                           for part in _split_top(raw_params, ",")
-                           if "signer" in part and part.strip()]
-                signers = [n for n in signers if n and n != "self"]
-                params = params + [f"{n}_addr" for n in signers[1:]]
-            try:
-                program = _parse_method(name, params, body_js)
-            except ValueError as exc:
-                unmodelled.append((name, str(exc)))
-                continue
-            domain: dict[str, list[Any]] = {}
-            for param in program.params:
-                if param not in program.used:
-                    continue
-                domain[param] = (list(ACCOUNTS) if param in program.accounts
-                                 else list(AMOUNT_DOMAIN))
-            programs[name] = program
-            ops.append(OpSpec(name, ["attacker"], domain,
-                              description=f"{path}:{class_name}.{name}"))
-            modelled.append(name)
-        if not ops:
-            continue
-        synthesis.target = TokenTarget(f"{language}:{class_name}", programs,
-                                       tuple(ops), unsigned=language in ("move", "cairo"))
-        synthesis.target.source_path = str(path)
-        synthesis.modelled = tuple(modelled)
-        synthesis.unmodelled = tuple(unmodelled)
-        synthesis.notes.append(
-            f"reference model of the {language} class's balance accounting; "
-            "initial balances are declared (100 per account), not read from storage")
-        return synthesis
+            names[class_name] = 1
+        synthesis = _synthesise_class(path, class_name, body, language)
+        if synthesis is not None:
+            syntheses.append(synthesis)
+    return tuple(syntheses)
+
+
+def synthesize_ledger(root: str | Path, language: str) -> LedgerSynthesis:
+    """Build a :class:`TokenTarget` from a Java/C#/PHP/Ruby/Move/Cairo tree."""
+    found = synthesize_ledger_all(root, language)
+    if found:
+        return found[0]
+    synthesis = LedgerSynthesis()
     synthesis.notes.append(
         f"no {language} class with a balances map and a value-moving method was found")
+    return synthesis
+
+
+def _synthesise_class(path: Path, class_name: str, body: str,
+                      language: str) -> Optional[LedgerSynthesis]:
+    synthesis = LedgerSynthesis()
+    methods: list[tuple[str, str, str]] = []
+    if language == "ruby":
+        methods = [(name, params, "\n".join(block))
+                   for name, params, block in _ruby_methods(body)]
+    else:
+        methods = list(_brace_methods(body, language))
+    programs: dict[str, Any] = {}
+    ops: list[OpSpec] = []
+    modelled: list[str] = []
+    unmodelled: list[tuple[str, str]] = []
+    for name, raw_params, method_body in methods:
+        body_js = _body_to_js(method_body, language, raw_params)
+        if not re.search(r"balances\s*[\[.]|total\s*[-+]?=", body_js):
+            if language in ("move", "cairo", "tact") and re.search(
+                    r"mint|issue|deposit|withdraw|transfer|burn|join|split",
+                    name, re.I):
+                unmodelled.append((
+                    name,
+                    "no modelled accounting statement: value may move through a "
+                    "framework call the model does not read"))
+            continue
+        params = _params(raw_params, language)
+        if language == "move":
+            signers = [part.split(":", 1)[0].strip().split()[-1]
+                       for part in _split_top(raw_params, ",")
+                       if "signer" in part and part.strip()]
+            signers = [n for n in signers if n and n != "self"]
+            params = params + [f"{n}_addr" for n in signers[1:]]
+        try:
+            program = _parse_method(name, params, body_js)
+        except ValueError as exc:
+            unmodelled.append((name, str(exc)))
+            continue
+        domain: dict[str, list[Any]] = {}
+        for param in program.params:
+            if param not in program.used:
+                continue
+            domain[param] = (list(ACCOUNTS) if param in program.accounts
+                             else list(AMOUNT_DOMAIN))
+        programs[name] = program
+        ops.append(OpSpec(name, ["attacker"], domain,
+                          description=f"{path}:{class_name}.{name}"))
+        modelled.append(name)
+    if not ops:
+        return None
+    synthesis.target = TokenTarget(f"{language}:{class_name}", programs,
+                                   tuple(ops), unsigned=language in ("move", "cairo", "tact"))
+    synthesis.target.source_path = str(path)
+    synthesis.modelled = tuple(modelled)
+    synthesis.unmodelled = tuple(unmodelled)
+    synthesis.notes.append(
+        f"reference model of the {language} class's balance accounting; "
+        "initial balances are declared (100 per account), not read from storage")
     return synthesis

@@ -82,3 +82,26 @@ def test_a_literal_recipient_is_a_payment_not_a_callback():
     assert edges and all(e.kind != "actor-callback" for e in edges), [
         (e.callee, e.kind) for e in edges
     ]
+
+
+def test_a_renderable_impact_witness_is_preferred_for_a_poc():
+    """The built witness is the one pocgen can render into a real control run.
+
+    `RecipientBank` has both an unrenderable `share-price-never-falls` witness and
+    a renderable, impact-bearing `ether:solvency:balances` one. With a PoC being
+    rendered the selection must prefer the renderable one -- otherwise pocgen says
+    `UNSUPPORTED`, there is no guarded-control run, and the reviewer can only
+    reject. Without a render preference the strength ordering still decides.
+    """
+    from blackheart.pipeline import _best_violation
+    from blackheart.pocgen import is_renderable
+
+    target = _compose("RecipientBank")
+    cert = certify(target, CertifyConfig(max_depth=4, max_sequences=20000))
+    invs = {v.get("invariant_id", "") for v in cert.violations}
+    assert any(i.endswith("ether:solvency:balances") for i in invs), invs
+    assert any(i.endswith("share-price-never-falls") for i in invs), invs
+    chosen, steps, _ = _best_violation(cert, target, prefer_renderable=True)
+    assert steps
+    assert is_renderable(chosen["invariant_id"]), chosen["invariant_id"]
+    assert chosen["invariant_id"].endswith("ether:solvency:balances"), chosen["invariant_id"]

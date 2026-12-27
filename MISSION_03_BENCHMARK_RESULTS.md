@@ -263,3 +263,77 @@ benchmark (`blackheart benchmark`, `benchmarks/historical`) is the population
 measure and it measures the pipeline. Configurations, versions and the stored
 result (`/tmp/bench-final.json`, shape documented in `engines/bench.py`) are the
 raw data for this table.
+
+---
+
+## Round 5 — the corpus widened to four dimensions (2026-12-26)
+
+**This is in-repo data, written for this repository.** It measures whether each
+engine and check executes, discriminates its labelled case and stays clean on the
+control. It is not a recall estimate on unseen third-party code, and the round-2/3
+note above still governs how it may be read.
+
+```
+python3 -m blackheart engines bench --self-test --repository blackheart \
+  --engines slither,semgrep,codeql,halmos --codeql-license open-source \
+  --workdir /tmp/bench-workdir --out research/private/engines/bench-v2.json
+```
+
+Corpus `blackheart-in-repo-engine-bench-v2`; manifested at
+`benchmarks/engines/manifest.json`; **raw output committed** at
+`benchmarks/engines/results/2026-12-26-bench-v2.json` (the corpus is in-repo
+fixtures, so the JSON carries nothing private: no absolute paths, no target data),
+and copied to the ignored `research/private/engines/bench-v2.json`. Wall clock
+129.93 s.
+
+| engine | version | expected | hits | recall | false pos | unique | seconds |
+|---|---|---|---|---|---|---|---|
+| slither | 0.11.3 | 2 | 2 | 1.0 | 0 | 9 | 7.4 |
+| semgrep | 1.189.0 | 1 | 1 | 1.0 | 0 | 0 | 51.1 |
+| codeql | 2.27.7 | 1 | 1 | 1.0 | 0 | 0 | 48.2 |
+| halmos | 0.3.3 | 1 | 1 | 1.0 | 0 | 1 | 3.84 |
+| evm-fuzz (runner) | — | 1 | 1 | 1.0 | 0 | 1 | 0.01 |
+| reverse (runner) | — | 1 | 1 | 1.0 | 0 | 1 | 0.07 |
+| market-sandbox (runner) | — | 1 | 1 | 1.0 | 0 | 1 | 0.03 |
+
+Totals: **13 cases, 6 controls, 6 controls clean (safe-control accuracy 1.0), 20 raw
+findings in 16 clusters, duplicate rate 0.2.** `unique` counts cases an engine was
+the only engine to report, which is why a runner's own dimension scores 1: no other
+engine runs on runtime code or on a priced scenario at all.
+
+What each dimension actually measured:
+
+| dimension | case | what the engine said |
+|---|---|---|
+| source, single contract | `solidity-reentrancy` | Slither `reentrancy-eth` on the vulnerable withdraw; control clean |
+| source, python | `python-command-injection` | Semgrep + CodeQL both `command-injection`; control clean |
+| **cross-contract** | `solidity-cross-contract-delegatecall` | Slither `controlled-delegatecall` on the vault whose strategy anyone may replace; patched (immutable strategy, interface call) clean |
+| **symbolic** | `solidity-symbolic-limit-off-by-one` | Halmos `[FAIL] check_never_over_cap` with counterexample `0x65` (101) on the vulnerable limiter; `[PASS]` (2 paths) on the patched one |
+| **bytecode-only differential** | `evm-bytecode-divergence` | `differential_fuzz` found a divergence on `withdraw(101)` between the two runtimes; the identical-bytes control found none |
+| **bytecode-only recovery** | `reverse-bytecode-only` | `reverse` recovered 3 dispatch entries from code alone, no source and no RPC |
+| **economic** | `market-erc4626-first-depositor-donation` | `PROFITABLE`, net +1e19 (the victim's whole deposit); the mature-vault control `UNPROFITABLE`, net −1e19 |
+
+### Measurement notes (kept, not smoothed)
+
+- **Halmos cannot deploy a second contract** through forge-std's `deployCode`, so
+  the symbolic case carries its property on the same contract as the target
+  (`LimiterCheck`). The earlier external-harness shape is `BLOCKED`, which is the
+  adapter's honest state and is pinned by the existing test.
+- **A stale `out/` directory makes Halmos test the old file.** The fixture trees
+  are kept free of build output; the first attempt measured the *previous*
+  revision's bytecode and reported the wrong verdict until `out/` was removed.
+- **The economic control is the venue's starting supply**, not a second contract
+  implementation. The sandbox models the attack class, not a patched vault, and the
+  manifest says so in the case note.
+- **Slither reports 12 informational findings across its two cases** (noise,
+  carried in the `noise` column), which is why its unique count is 9 rather than 2:
+  the extra rows are real Slither results on the benchmark trees, not duplicates of
+  the labelled class.
+
+### Round-4 answer to "time to first valid exploit"
+
+Per-engine `first_hit_seconds` is recorded for each hit. It is **not** a
+time-to-exploit metric: the corpus inputs are the labelled case, so a low number
+says the adapter and the engine are fast, not that a search found a bug quickly.
+The search-side numbers live in `docs/SELF_EVALUATION.md` and the `blackheart
+benchmark` historical corpus.
