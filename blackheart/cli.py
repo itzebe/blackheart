@@ -6279,6 +6279,89 @@ def cmd_agent(args: argparse.Namespace) -> int:
     return 0 if result.status not in ("BLIND", "BLOCKED", "EMPTY") else 1
 
 
+def cmd_loop(args: argparse.Namespace) -> int:
+    """Provider-driven agent loop: one guarded tool action at a time.
+
+    A deterministic ``--script`` replays a fixed plan with no model, which is how
+    the loop is demonstrated and tested. Without a script or a configured provider
+    it returns ``NO_PROVIDER`` and runs nothing.
+    """
+    from .budget import Budget
+    from .loop import LoopConfig, build_proposer, default_executor, registry, run_loop
+
+    script = None
+    if args.script:
+        try:
+            payload = json.loads(Path(args.script).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"error: cannot read script: {exc}", file=sys.stderr)
+            return 2
+        if not isinstance(payload, list):
+            print("error: --script must be a JSON list of actions", file=sys.stderr)
+            return 2
+        script = payload
+
+    record = None
+    if args.authorization:
+        from .models import AuthorizationRecord
+
+        try:
+            data = json.loads(Path(args.authorization).read_text(encoding="utf-8"))
+            record = AuthorizationRecord.from_dict(data)
+        except (OSError, json.JSONDecodeError, TypeError, KeyError) as exc:
+            print(f"error: cannot read authorization record: {exc}", file=sys.stderr)
+            return 2
+
+    router = None
+    if script is None and getattr(args, "provider", "auto") == "auto":
+        from .providers.router import build_router
+
+        router = build_router()
+        if not router.available():
+            print(
+                "NO_PROVIDER: no model provider is configured (set a provider key "
+                "and BLACKHEART_PROVIDERS, or pass --script); nothing ran",
+                file=sys.stderr,
+            )
+            return 2
+
+    proposer, provider_reason = build_proposer(router=router, script=script)
+    if proposer is None:
+        print(provider_reason, file=sys.stderr)
+        return 2
+
+    turns = max(1, args.max_turns)
+    config = LoopConfig(
+        goal=args.goal,
+        scope=args.scope or "",
+        authorization=record,
+        budget=Budget(max_turns=turns, reserve_turns=min(2, turns - 1)),
+        max_steps=max(1, args.max_steps),
+        allow_active_writes=bool(args.allow_active_writes),
+        audit_path=args.audit or "",
+    )
+    result = run_loop(proposer, default_executor(), config=config,
+                      tools=list(registry().values()))
+
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2, default=str))
+    else:
+        print(f"loop: {result.status} — {result.reason}")
+        for step in result.steps:
+            state = "ok" if step.ok else ("refused" if not step.allowed else "failed")
+            print(f"  [{step.index}] {step.tool} -> {state}: {step.reason}")
+        if result.audit:
+            print(f"  audit: {result.audit.get('path')} "
+                  f"steps={result.audit.get('steps_logged')} "
+                  f"integrity={result.audit.get('integrity', {}).get('ok')}")
+
+    if result.status in ("COMPLETED", "PAYABLE_FOUND", "AWAITING_REVIEW", "SCOPE_EXHAUSTED"):
+        return 0
+    if result.status in ("REFUSED", "NO_PROGRESS"):
+        return 1
+    return 2
+
+
 def cmd_drive(args: argparse.Namespace) -> int:
     """Self-directed loop: observe, certify, interrogate, ideate, plan, act.
 
@@ -16215,6 +16298,26 @@ def build_parser() -> argparse.ArgumentParser:
     agt.add_argument("--max-targets", type=int, default=0)
     agt.add_argument("--json", action="store_true")
     agt.set_defaults(func=cmd_agent)
+
+    lp = sub.add_parser(
+        "loop",
+        help="provider-driven agent loop: one guarded tool action at a time")
+    lp.add_argument("--goal", default="", help="what the loop is trying to learn")
+    lp.add_argument("--script", help="JSON list of actions to replay (deterministic run)")
+    lp.add_argument("--provider", choices=("auto", "none"), default="auto",
+                    help="auto uses a configured model provider; none runs nothing "
+                         "without --script")
+    lp.add_argument("--scope", default="",
+                    help="the asset a target tool may act on")
+    lp.add_argument("--authorization",
+                    help="verified AuthorizationRecord JSON for target tools")
+    lp.add_argument("--max-steps", type=int, default=25)
+    lp.add_argument("--max-turns", type=int, default=25)
+    lp.add_argument("--allow-active-writes", action="store_true",
+                    help="opt in to writes against an authorized target")
+    lp.add_argument("--audit", help="hash-chained audit log path")
+    lp.add_argument("--json", action="store_true")
+    lp.set_defaults(func=cmd_loop)
 
     drv = sub.add_parser(
         "drive",

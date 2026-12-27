@@ -512,6 +512,31 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   gate refuses a same-model `CONFIRMED`); `PAYABLE` still requires a verified
   deployment, so a source-only fixture is `CONFIRMED` but `NOT PAYABLE`.
   Acceptance bar: `tests/test_autonomy.py`; see `docs/AUTONOMY.md`.
+- **The agent loop** lives in `blackheart/loop/` and is driven by
+  `blackheart loop`. It is the one *provider-driven* controller: it asks a
+  proposer for **one action at a time**, guards it, runs it, frames the output as
+  untrusted data, and re-plans. It adds no engine and no tool -- the registry is
+  derived from `product.COMMAND_GROUPS`, so every action is a command the repo
+  already ships -- and it **cannot confirm a finding** (`STATUSES` has no
+  `CONFIRMED`; a reproduction still passes the evidence gate and an independent
+  reviewer). Four guards are load-bearing and each is an enforcement point, not a
+  print: an unregistered tool is refused; a tool that reaches an external asset
+  needs a verified `AuthorizationRecord` (`authz.assert_authorized`); a *write* to
+  that asset also needs `--allow-active-writes`; and every tool result is framed
+  with `untrusted.frame_untrusted` so an injected instruction cannot become a
+  call. Every step charges `budget.Budget`, a repeated step stops on
+  `NO_PROGRESS`, no proposer is `NO_PROVIDER` (never an empty success), and every
+  attempt -- allowed or refused -- is appended to a hash-chained audit log with
+  the output's SHA-256 (not the output). `--script FILE` replays a deterministic
+  plan with no model; `--provider auto` uses a configured router and refuses
+  before any work when none is configured. The default executor is read-only
+  introspection only (`version`, `limits`, `taxonomy`, `languages`, `capability`,
+  `doctrine`, `mindset`); any other tool is `UNAVAILABLE`, so a run cannot reach a
+  live target by accident. Acceptance bar: `tests/test_agent_loop.py` (26 tests:
+  refusal leaves the executor's invocation ledger **empty**, an injection is
+  framed and not executed, the audit detects a tampered line, the budget is a hard
+  stop, and a fabricated status is refused).
+
 - **Self-directed loop** lives in `blackheart/drive/` and is driven by
   `blackheart drive <path>`. It answers "what next" itself: observe → certify →
   interrogate → ideate → plan → act, and reports an operator log with a concrete
