@@ -416,8 +416,37 @@ def _scan_functions(
         )
 
 
+def _restore_strings(stripped: str, src: str, start: int, end: int) -> str:
+    """The stripped slice with string-literal contents put back.
+
+    ``strip_noise`` blanks a literal's interior so structural scanning is safe,
+    but an initialiser's *value* may be exactly that literal: a role id is
+    ``keccak256("ADMIN")`` and the blanked text hashes the wrong string. Offsets
+    are identical between the two texts, so the content is read from ``src``
+    while comments (also blanked in ``stripped``) stay blank.
+    """
+    out: list[str] = []
+    i = start
+    while i < end:
+        c = stripped[i]
+        if c in ('"', "'"):
+            quote = c
+            out.append(quote)
+            i += 1
+            while i < end and stripped[i] != quote:
+                out.append(src[i])
+                i += 1
+            if i < end:
+                out.append(quote)
+                i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def _scan_state_inits(
-    stripped: str, body_start: int, body_end: int
+    stripped: str, body_start: int, body_end: int, src: str = ""
 ) -> tuple[tuple[str, str], ...]:
     """State variable -> declared initialiser text (mappings excluded)."""
     out: list[tuple[str, str]] = []
@@ -433,13 +462,23 @@ def _scan_state_inits(
                 stmt_start = i + 1
         elif c == ";" and depth == 0:
             stmt = stripped[stmt_start:i + 1]
-            stmt_start = i + 1
+            stmt_start_next = i + 1
             head = stmt.strip().split()[0] if stmt.strip() else ""
             if head in _STATE_SKIP or "function" in stmt or "modifier" in stmt:
+                stmt_start = stmt_start_next
                 continue
             m = _STATE_INIT_RE.search(stmt)
             if m and not m.group(0).lstrip().startswith("mapping"):
-                out.append((m.group(1), m.group(2).strip()))
+                init = m.group(2)
+                if src:
+                    # The regex ran on the stripped text (its ``[^;]+`` would
+                    # stop at a ``;`` inside a restored literal), so only the
+                    # captured initialiser is restored, by its own offsets.
+                    init = _restore_strings(
+                        stripped, src,
+                        stmt_start + m.start(2), stmt_start + m.end(2))
+                out.append((m.group(1), init.strip()))
+            stmt_start = stmt_start_next
         elif c == ";" and depth < 0:
             depth = 0
     return tuple(out)
@@ -784,7 +823,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 modifiers_defined=mods,
                 bases=_parse_bases(m.group(3)),
                 state_types=state_types,
-                state_inits=_scan_state_inits(stripped, open_brace + 1, close),
+                state_inits=_scan_state_inits(stripped, open_brace + 1, close, src),
                 structs=_scan_structs(stripped, open_brace + 1, close),
                 file_structs=file_structs,
                 file_constants=file_constants,

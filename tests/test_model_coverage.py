@@ -1134,3 +1134,52 @@ def test_a_call_to_an_unknown_state_variable_stays_a_gap():
     assert edges, protocol.model_coverage["call_edges"]
     assert all(edge["status"] != MODELLED for edge in edges), edges
     assert all(edge["kind"] == "external" for edge in edges), edges
+
+
+_OLD_INTERFACE = """
+contract IOld {
+    function totalSupply() public constant returns (uint);
+    function transfer(address to, uint value) public;
+}
+"""
+
+
+def test_a_pre_0_6_interface_written_as_a_contract_is_not_a_gap():
+    """Solidity before 0.6 has no ``interface`` keyword, so an interface is a
+    ``contract`` whose functions carry no body -- USDT's ``ERC20Basic``. Its
+    declarations describe an API; counting them as reachable gaps made every
+    contract that implements the idiom permanently INCOMPLETE."""
+    surfaces = {s.name: s for s in scan_source(_OLD_INTERFACE, "IOld.sol")}
+    old = surfaces["IOld"]
+    assert old.kind != "interface", old.kind
+    target, report = synthesize(old, registry=surfaces)
+    cov = coverage_for_contract(old, report, target, tree=surfaces)
+    assert not cov.gaps, cov.gaps
+    for func in cov.functions:
+        assert func.status == UNREACHABLE, (func.name, func.status)
+
+
+def test_an_interface_implemented_two_hops_down_is_not_a_function_gap():
+    """``Mid`` inherits ``totalSupply`` from ``IOld`` and implements nothing of
+    it, but has a function of its own, so it is a composed target whose ledger
+    carries the inherited declaration -- USDT's ``BasicToken`` exactly.
+    ``Token`` (three hops down) carries the body, so the declaration is not a
+    gap: an implementation of it is modelled in the composition."""
+    source = """
+    contract IOld { function totalSupply() public constant returns (uint); }
+    contract Basic is IOld {
+        uint256 internal supply;
+        function peek() public constant returns (uint) { return supply; }
+    }
+    contract Standard is Basic {
+        function approve(address s, uint v) public returns (bool) { return true; }
+    }
+    contract Token is Standard {
+        function totalSupply() public constant returns (uint) { return supply; }
+    }
+    """
+    surfaces = {c.name: c for c in scan_source(source)}
+    protocol, _report = build_protocol(surfaces, name="protocol")
+    gaps = [gap for gap in protocol.model_coverage["gaps"]
+            if gap.get("name") == "totalSupply"]
+    assert not gaps, gaps

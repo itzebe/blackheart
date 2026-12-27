@@ -9958,8 +9958,43 @@ _GUARD_TOKEN_RE = re.compile(r"\b(?:require|assert|revert|if)\b")
 _ASSIGNMENT_IN_BODY_RE = re.compile(r"(?<![=!<>+\-*/%&|^])=(?!=)")
 _GUARD_FORBIDDEN_RE = re.compile(r"\b(?:new|emit|delete|for|while|try|assembly)\b")
 _EXTERNAL_CALL_IN_BODY_RE = re.compile(r"\.[ \t]*[A-Za-z_]\w*[ \t]*\(")
+#: One whole guard statement: a bare call to another guard-only helper.
+#: ``;`` is forbidden (so the match is exactly one statement) but parentheses are
+#: allowed: OpenZeppelin 4's ``_checkRole(role)`` forwards with
+#: ``_checkRole(role, _msgSender())``, and rejecting the nested ``()`` left the
+#: forwarder unrecognised, so ``onlyRole`` was never lowered.
 _BARE_GUARD_CALL_RE = re.compile(
-    r"^\s*([A-Za-z_]\w*)\s*\([^;()]*\)\s*;\s*$", re.S)
+    r"^\s*([A-Za-z_]\w*)\s*\([^;]*\)\s*;\s*$", re.S)
+
+
+def _blank_revert_payloads(body: str) -> str:
+    """Blank the argument list of every ``revert(...)`` in a guard body.
+
+    A revert's message is built only on the aborting path, so a call inside it
+    cannot make a guard-only helper state-changing. OpenZeppelin 4 spells
+    ``_checkRole`` as ``if (!hasRole(role, account)) { revert(string(
+    abi.encodePacked(..., Strings.toHexString(account), ...))); }`` -- the
+    library call in the *message* made the helper fail the "no external call"
+    test, so ``onlyRole`` was never lowered and every ``onlyRole`` function in an
+    OZ 4.x contract was modelled **unguarded**. That is the fail-open that let an
+    unprivileged actor reach an admin-only payout.
+    """
+    out = list(body)
+    for m in re.finditer(r"\brevert\s*\(", body):
+        depth = 0
+        j = m.end() - 1
+        while j < len(body):
+            if body[j] == "(":
+                depth += 1
+            elif body[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        for k in range(m.end(), min(j, len(out))):
+            if out[k] != "\n":
+                out[k] = " "
+    return "".join(out)
 
 
 def _guard_only_helpers(contract: ContractSurface
@@ -9988,23 +10023,40 @@ def _guard_only_helpers(contract: ContractSurface
         if not body:
             continue
         if (_ASSIGNMENT_IN_BODY_RE.search(body) or _GUARD_FORBIDDEN_RE.search(body)
-                or _EXTERNAL_CALL_IN_BODY_RE.search(body)):
+                or _EXTERNAL_CALL_IN_BODY_RE.search(_blank_revert_payloads(body))):
             continue
         params = tuple(_param_name(p) for p in func.params)
         if _GUARD_TOKEN_RE.search(body):
             candidates[func.name] = (params, body)
         elif _BARE_GUARD_CALL_RE.match(body):
             pending[func.name] = (params, body)
-    # A forwarder is guard-only when the helper it names is.
+    # A forwarder is guard-only when the helper it names is. The forwarder is
+    # stored as the *resolved* guard body (its target's body, with the target's
+    # parameters bound from the forwarding call), because a body that is still a
+    # call would be inlined as a call and the guard would never reach the caller.
     for _ in range(len(pending) + 1):
         progressed = False
         for name, (params, body) in list(pending.items()):
-            target = _BARE_GUARD_CALL_RE.match(body).group(1)
-            if target in candidates or target in {n for n in pending if n not in (name,)}:
-                if target in candidates:
-                    candidates[name] = (params, body)
-                    del pending[name]
-                    progressed = True
+            match = _BARE_GUARD_CALL_RE.match(body)
+            if match is None:
+                continue
+            target = match.group(1)
+            if target in candidates:
+                tparams, tbody = candidates[target]
+                invocation = body.strip()
+                if invocation.endswith(";"):
+                    invocation = invocation[:-1].rstrip()
+                try:
+                    resolved = bind_modifier_arguments(tbody, tparams, invocation)
+                except (ValueError, IndexError):
+                    resolved = tbody
+                candidates[name] = (params, resolved)
+                del pending[name]
+                progressed = True
+            elif target in {n for n in pending if n != name}:
+                candidates[name] = (params, body)
+                del pending[name]
+                progressed = True
         if not progressed:
             break
     return candidates
@@ -10112,8 +10164,13 @@ def _resolve_inheritance(contract: ContractSurface,
             # the declaration order (``EthosRewards is IEthosRewards, AccessControlV2``
             # otherwise took the interface's empty ``hasRole``).
             existing = functions.get(func.signature)
-            if existing is None or (existing.declaration_only
-                                    and not func.declaration_only):
+            if (existing is None
+                    or (existing.declaration_only and not func.declaration_only)
+                    # A bodyless implementation is the weakest of all: a
+                    # compiled surface can arrive with every body empty, and
+                    # letting it win hid a real guard helper.
+                    or (not (existing.body or "").strip()
+                        and (func.body or "").strip())):
                 functions[func.signature] = func
         for var, typ in (base.state_types or ()):
             state_types.setdefault(var, typ)
@@ -10703,6 +10760,10 @@ def _seed_declared_state(contract: "ContractSurface", scalars: tuple[str, ...]
     for name, text in contract.state_inits:
         if name not in scalars:
             continue
+        hashed = _keccak_literal_value(text)
+        if hashed is not None:
+            seeded[name] = hashed
+            continue
         try:
             value = _eval(parse_expression(text), {}, "", {}, {})
         except (ValueError, TypeError, KeyError, ZeroDivisionError,
@@ -10812,6 +10873,23 @@ def _file_constants(declared: dict[str, "ContractSurface"],
     return table
 
 
+#: ``keccak256("ADMIN")`` -- the OpenZeppelin role-id idiom, and the only
+#: string-hashing shape folded to a value. An escape sequence is refused (the
+#: model does not re-encode Solidity escapes), which leaves the constant a named
+#: gap rather than a wrong hash.
+_KECCAK_LITERAL_RE = re.compile(
+    r"""^\s*(?:keccak256|sha3)\s*\(\s*(["'])(.*?)\1\s*\)\s*$""", re.S)
+
+
+def _keccak_literal_value(text: str) -> Optional[int]:
+    """The 256-bit value of ``keccak256("<literal>")``, or ``None``."""
+    m = _KECCAK_LITERAL_RE.match(text.strip())
+    if m is None or "\\" in m.group(2):
+        return None
+    from ..deployed import keccak256
+    return int.from_bytes(keccak256(m.group(2).encode()), "big")
+
+
 def _evaluate_constants(constants: dict[str, str]
                         ) -> tuple[dict[str, int], list[str]]:
     """``(values, unevaluated)``, resolving a constant defined in terms of another.
@@ -10825,6 +10903,12 @@ def _evaluate_constants(constants: dict[str, str]
     for _ in range(len(pending) + 1):
         progressed = False
         for name, text in list(pending.items()):
+            hashed = _keccak_literal_value(text)
+            if hashed is not None:
+                values[name] = hashed
+                del pending[name]
+                progressed = True
+                continue
             try:
                 value = _eval(parse_expression(text), dict(values), "", {}, {})
             except (ValueError, TypeError, KeyError, ZeroDivisionError,
@@ -12248,6 +12332,14 @@ def synthesize(contract: ContractSurface, *,
                         if model.modelled]
     bare_names = {name: callee_params.get(name, ())
                   for name in internal_names | public_names | hooks}
+    # A surface can arrive with no function bodies at all -- a compiler AST that
+    # lost its source text does. Reading nothing and reporting it modelled is a
+    # clean verdict over code the model never opened, the worst shape this
+    # repository has, so such an operation is a named gap instead.
+    readable_bodies = [(func.body or "").strip()
+                       for func in contract.functions
+                       if not func.declaration_only]
+    bodyless_surface = bool(readable_bodies) and not any(readable_bodies)
     for func in contract.functions:
         if func.declaration_only:
             if func.externally_callable:
@@ -12267,6 +12359,10 @@ def synthesize(contract: ContractSurface, *,
                 model = replace(
                     model, modelled=False,
                     unmodelled=tuple(model.unmodelled) + (func.body.strip(),))
+            if bodyless_surface:
+                model = replace(
+                    model, modelled=False,
+                    unmodelled=tuple(model.unmodelled) + ("<empty body>",))
             models.append(model)
 
     # ``super.f()`` is accepted at parse time, so a base body the closure never
@@ -12582,6 +12678,10 @@ def synthesize(contract: ContractSurface, *,
             f"a proof: {', '.join(opaque_ops)}")
     notes.extend(fork_notes)
     notes.extend(factory_notes)
+    if bodyless_surface:
+        notes.append(
+            "the surface carried no function bodies at all, so every operation "
+            "is a named gap: the model read nothing")
     if ctor_state.created:
         seeded = [(slot, typ) for slot, typ in sorted(ctor_state.created.items())
                   if typ in carried]
