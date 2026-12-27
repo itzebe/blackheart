@@ -2533,6 +2533,75 @@ def _portfolio_fallback(target, config, identity, cert, started=None):
     return _PortfolioCertificate(list(res.violations))
 
 
+_SOLVENCY_MARKERS = ("solvency:",)
+
+
+def _attack_step_dict(step: AttackStep) -> dict:
+    return {"index": step.index, "actor": step.actor, "action": step.action,
+            "params": dict(step.params), "target_contract": step.target_contract,
+            "expected_effect": step.expected_effect}
+
+
+def _profit_extension(target, violation, steps, priced):
+    """Extend a zero-gain solvency witness to a victim-funded draining one.
+
+    A minimal ``solvency``/``ether:solvency`` witness can break the invariant with
+    the actor merely breaking even (deposit, then a value-out op that never debits).
+    That is a real insolvency but not a theft, and an independent reviewer rightly
+    rejects it for "no attacker gain". When such a witness prices with no gain, build
+    the natural draining sequence -- another actor funds the contract, then the
+    value-moving step is repeated by the attacker -- and accept it only if the
+    universal value engine *replays it and prices a gain*. The PoC still runs on the
+    real target and guarded control, so this only improves the witness; it can never
+    fabricate one. Returns ``(steps, priced)`` or ``None``.
+    """
+    inv = str(violation.get("invariant_id", ""))
+    if not any(marker in inv for marker in _SOLVENCY_MARKERS):
+        return None
+    if priced.get("attacker_profit", 0) or priced.get("victim_loss", 0):
+        return None
+    if not steps:
+        return None
+    prefix = steps[-1].action.split(".", 1)[0] if "." in steps[-1].action else ""
+    ops = [op for op in target.ops() if getattr(op, "param_domain", None)]
+    payable = [op for op in ops if "__value__" in (op.param_domain or {})
+               and (not prefix or op.name.startswith(prefix + "."))]
+    if not payable:
+        return None
+    fund_op = payable[0]
+    victims = sorted({a for a in (getattr(fund_op, "actors", []) or [])
+                      if a != "attacker"})
+    if not victims:
+        return None
+    victim = victims[0]
+    raw = [v for v in (fund_op.param_domain.get("__value__") or [])
+           if isinstance(v, int) and v > 0]
+    magnitudes = sorted({max(raw) if raw else 100, 100, 1000, 10_000})
+    last = steps[-1]
+    best = None
+    for magnitude in magnitudes:
+        for repeat in (1, 2):
+            fund = AttackStep(index=0, actor=victim, action=fund_op.name,
+                              params={"__value__": magnitude},
+                              target_contract=last.target_contract)
+            body = list(steps) + [_replace(last, index=last.index) for _ in range(repeat)]
+            extended = [fund] + [_replace(step, index=i + 1) for i, step in enumerate(body)]
+            try:
+                replay = analyse(target, extended, invariant_id=inv).to_dict()
+            except Exception:  # noqa: BLE001 -- a refinement must never sink the run
+                continue
+            profit = int(replay.get("attacker_profit", 0) or 0)
+            loss = int(replay.get("victim_loss", 0) or 0)
+            if profit <= 0 and loss <= 0:
+                continue
+            score = (profit, loss)
+            if best is None or score > best[0]:
+                best = (score, extended, replay)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
 def _best_violation(cert, target, *,
                     prefer_renderable: bool = False) -> tuple[dict, list[AttackStep], dict]:
     """Pick the violation with the strongest priced consequence, deterministically.
@@ -2588,7 +2657,15 @@ def _best_violation(cert, target, *,
             best = candidate
     if best is None:
         return {}, [], {}
-    return best[1], best[2], best[3]
+    violation, steps, priced = best[1], best[2], best[3]
+    if prefer_renderable:
+        extension = _profit_extension(target, violation, steps, priced)
+        if extension is not None:
+            ext_steps, ext_priced = extension
+            violation = dict(violation,
+                             minimal_sequence=[_attack_step_dict(s) for s in ext_steps])
+            return violation, ext_steps, ext_priced
+    return violation, steps, priced
 
 
 def _protocol_steps(steps: list[AttackStep], surfaces: dict[str, Any]) -> list[AttackStep]:
