@@ -94,6 +94,11 @@ class PipelineConfig:
     #: compiler call graph is supplied separately.
     protocol: bool = False
     protocol_infer_links: bool = True
+    #: How many contracts the composition may enter. The certifier enumerates
+    #: sequences over every composed operation, so a wider closure buys
+    #: coverage at a super-linear search cost; the cap is named in the report
+    #: and a call into a dropped contract is a gap, never a no-op.
+    protocol_max_contracts: int = 16
     #: Use a solc AST instead of the lexer when a surface is available.
     ast_path: str = ""
     compiler_ast: bool = False
@@ -270,6 +275,7 @@ class PipelineConfig:
             "contract": self.contract_name,
             "protocol": self.protocol,
             "protocol_infer_links": self.protocol_infer_links,
+            "protocol_max_contracts": self.protocol_max_contracts,
             "ast_path": self.ast_path,
             "compiler_ast": self.compiler_ast,
             "compiler": self.compiler,
@@ -2695,7 +2701,7 @@ def _run_protocol_source_pipeline(
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
                     name=protocol_name, roots=roots,
-                    max_contracts=_MAX_PROTOCOL_COMPOSITION,
+                    max_contracts=config.protocol_max_contracts,
                     skip=_vendored_surface(surfaces),
                     declarations=declarations)
         else:
@@ -2703,7 +2709,7 @@ def _run_protocol_source_pipeline(
                 target, report = build_protocol(
                     surfaces, infer_links=config.protocol_infer_links,
                     name=protocol_name, roots=roots,
-                    max_contracts=_MAX_PROTOCOL_COMPOSITION,
+                    max_contracts=config.protocol_max_contracts,
                     skip=_vendored_surface(surfaces),
                     declarations=declarations)
     except CompatibilityError as exc:

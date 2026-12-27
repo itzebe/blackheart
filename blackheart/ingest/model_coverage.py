@@ -842,6 +842,18 @@ def _coverage_for_contract(
                         reason=(f"proxy delegatecall to {delegate_target} (in the "
                                 "tree): the forward is modelled and the target's "
                                 "code is covered by its own contract's ledger"))
+                elif (getattr(call, "receiver", "") == "super"
+                      and getattr(call, "op", "") in
+                      (getattr(target, "_super_helpers", None) or {})):
+                    # ``super._pause()`` runs the base's body against *this*
+                    # contract's storage, and the synthesiser built exactly that
+                    # model (``_super_helpers``). The receiver names no composed
+                    # contract, so the ledger used to read the call as an
+                    # external gap on every OZ-derived contract.
+                    edge = replace(
+                        edge, status=MODELLED, kind="super-call",
+                        reason=("super call: the base body is modelled and runs "
+                                "against this contract's storage"))
                 elif _is_native_transfer(call, tree, receivers):
                     # ``payable(x).transfer(v)`` / ``x.send(v)`` to an address that
                     # holds no contract in the tree runs no code the model could
@@ -1718,6 +1730,31 @@ def _dedupe_creations(creations: list[CreationCoverage]
     return out
 
 
+def _composed_implementation(targets: Mapping[str, Any], declared: str,
+                             op: str) -> Optional[str]:
+    """The one composed contract a declared-type receiver runs, or ``None``.
+
+    A ``LINKED`` edge names the receiver's *declared type* (``IOracle``,
+    ``ERC20BurnableUpgradeable``), while the composition runs the concrete
+    implementation. Exactly one composed contract that is (or inherits) the type
+    and models ``op`` is the executor's own resolution; two is ambiguity, and an
+    unmodelled body is a gap -- neither may be read as covered.
+    """
+    matches: list[str] = []
+    for name, target in targets.items():
+        surface = getattr(target, "contract", None)
+        if surface is None:
+            continue
+        bases = tuple(getattr(surface, "bases", ()) or ())
+        if name != declared and declared not in bases:
+            continue
+        if not any(not f.declaration_only for f in surface.functions):
+            continue
+        model = target.op_model(op) if hasattr(target, "op_model") else None
+        if model is not None and getattr(model, "modelled", False):
+            matches.append(name)
+    return matches[0] if len(matches) == 1 else None
+
 def protocol_coverage(targets: dict[str, Any],
                       links: Iterable[Any] = (),
                       graph: Optional[Any] = None,
@@ -1985,6 +2022,26 @@ def protocol_coverage(targets: dict[str, Any],
                 ))
                 continue
             link = link_for(edge)
+            implementation = (_composed_implementation(
+                targets, edge.callee, edge.callee_op)
+                if link is None and edge.status == LINKED else None)
+            if implementation is not None:
+                # The composition resolves the receiver the way the executor
+                # does -- from its live state, else from its *declared type* --
+                # so a ``LINKED`` edge whose type names exactly one composed
+                # contract runs that contract's operation and is measured by
+                # that contract's own ledger. A type naming two implementations
+                # is ambiguity and stays a gap, and so does an unmodelled body.
+                resolved.append(CallEdgeCoverage(
+                    caller=edge.caller, caller_op=edge.caller_op,
+                    callee=implementation, callee_op=edge.callee_op,
+                    status=MODELLED, reachable=edge.reachable,
+                    reason=(f"composed contract {implementation} runs this call "
+                            "(declared type resolved to one implementation); "
+                            "its code is measured by its own ledger"),
+                    evidence=edge.evidence, kind="composed-link",
+                ))
+                continue
             if (link is None and edge.status == LINKED
                     and edge.callee_op in ("fallback", "receive")):
                 # A creation (``new T(...)``) names its type and runs its
