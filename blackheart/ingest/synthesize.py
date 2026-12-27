@@ -10864,6 +10864,36 @@ def _seed_actor_holding(contract: "ContractSurface", models: tuple,
     return ledger, total
 
 
+def _empty_body_helpers(contract: "ContractSurface", declared: dict) -> frozenset:
+    """Internal helpers the tree declares with an empty body and this contract calls.
+
+    An inherited ``__X_init() internal onlyInitializing {}`` is a no-op by
+    construction: the body is empty, so the only thing it can do is abort from a
+    modifier the model cannot read. It is treated exactly as a declared hook is --
+    an assumption, recorded in the report's notes -- and only for a name the
+    contract actually calls, so the assumption set stays as small as the code.
+    """
+    texts = [f.body for f in contract.functions]
+    texts.extend(body for _name, body in contract.modifier_bodies)
+    called = "\n".join(texts)
+    if not called:
+        return frozenset()
+    out: set[str] = set()
+    for surface in declared.values():
+        for func in getattr(surface, "functions", ()):
+            if func.externally_callable or not _empty_body(func.body):
+                continue
+            if re.search(rf"\b{re.escape(func.name)}\s*\(", called):
+                out.add(func.name)
+    return frozenset(out)
+
+
+def _empty_body(body: str) -> bool:
+    """``{}`` (with comments, whitespace and stray ``;``) is an empty body."""
+    text = re.sub(r"/\*.*?\*/|//[^\n]*", " ", body or "", flags=re.S)
+    return not text.replace("{", "").replace("}", "").replace(";", "").strip()
+
+
 def _file_constants(declared: dict[str, "ContractSurface"],
                     contract: "ContractSurface") -> dict[str, str]:
     """File-level ``constant`` declarations the tree can read by name.
@@ -12230,13 +12260,30 @@ def synthesize(contract: ContractSurface, *,
     # exploit the model finds behind an unguarded hook is conditional on it.
     hooks = frozenset(
         f.name for f in contract.functions
-        if f.declaration_only and not f.externally_callable)
+        if not f.externally_callable
+        and (f.declaration_only or _empty_body(f.body)))
+    # An inherited helper with an empty body is the same assumption as a declared
+    # hook: OZ's upgradeable initialisers are ``__X_init() internal
+    # onlyInitializing {}``, so the body moves no state and the model assumes the
+    # modifier succeeds. Without this the call was a statement the parser could
+    # not read, which took every ``initialize`` down with it (and the model then
+    # never saw a contract in its deployed state).
+    inherited_hooks = _empty_body_helpers(contract, declared)
+    if inherited_hooks:
+        hooks = hooks | inherited_hooks
     internal_names: frozenset[str] = frozenset()
     # Declared parameter names per function, so a named-argument call can be
     # read in the callee's order. It is data about the source, not about what
     # is modelled, so it is computed once.
     callee_params = {f.name: tuple(_param_name(p) for p in f.params)
                      for f in contract.functions}
+    # A hook the tree declares outside this contract (an inherited OZ
+    # initialiser) is not in ``callee_params``, and reading a named-argument call
+    # needs the callee's parameter order -- take it from the declaration.
+    for _surface in declared.values():
+        for _func in getattr(_surface, "functions", ()):
+            callee_params.setdefault(
+                _func.name, tuple(_param_name(p) for p in _func.params))
     # A public function is callable from a helper as well as from an operation
     # (``mintInternal`` -> ``accrueInterest``). Without it here the helper was
     # refused and every operation that calls it fell with it -- on Compound
@@ -12298,7 +12345,7 @@ def synthesize(contract: ContractSurface, *,
         helpers = [_documented_call_helper(interpret(
                        f, owner_var, internal_names,
                        structs_index, state_names, events,
-                       bare_call_names={n: callee_params[n]
+                       bare_call_names={n: callee_params.get(n, ())
                                         for n in internal_names | hooks
                                         | public_names | no_effect},
                        modifier_bodies=modifier_bodies,
@@ -12642,10 +12689,10 @@ def synthesize(contract: ContractSurface, *,
                      "balance-like mapping paired with a supply scalar")
     if hooks:
         notes.append(
-            f"{len(hooks)} internal hook(s) are declared without a body and are "
-            "assumed to have no effect; a derived contract may guard or write in "
-            "them, so a witness that runs through one is conditional on that: "
-            + ", ".join(sorted(hooks)))
+            f"{len(hooks)} internal hook(s) are declared without a body (or with "
+            "an empty one) and are assumed to have no effect; a derived contract "
+            "may guard or write in them, so a witness that runs through one is "
+            "conditional on that: " + ", ".join(sorted(hooks)))
     if declarations:
         notes.append(
             f"{len(declarations)} interface declaration(s) have no body and are not "
