@@ -1979,6 +1979,39 @@ def enum_value_table(contract, registry: dict) -> dict[str, int]:
     return values
 
 
+def scoped_enum_values(values: dict[str, int], surface,
+                       registry: Optional[dict] = None) -> dict[str, int]:
+    """``values`` plus the bare ``Enum.Member`` names ``surface`` declares.
+
+    ``enum_value_table`` folds a bare name only for an enum the *modelled*
+    contract declares or inherits, because a variable may share an enum's name.
+    Inside the surface that declares the enum the bare spelling is not
+    ambiguous: a merged library body compares ``rounding == Rounding.Ceil``,
+    which is ``Math.Rounding.Ceil`` written from inside ``Math``. Without this
+    the merged body stayed unreadable and every caller of the overload fell
+    with it.
+    """
+    if surface is None or not values:
+        return values
+    registry = registry or {}
+    chain: list = []
+    seen: set[str] = set()
+    stack = [surface]
+    while stack:
+        current = stack.pop()
+        if current is None or current.name in seen:
+            continue
+        seen.add(current.name)
+        chain.append(current)
+        stack.extend(registry.get(base) for base in getattr(current, "bases", ()))
+    out = dict(values)
+    for item in chain:
+        for enum_name, members in getattr(item, "enums", ()):
+            for index, member in enumerate(members):
+                out.setdefault(f"{enum_name}.{member}", index)
+    return out
+
+
 def normalise_enum_members(body: str, values: dict[str, int]) -> str:
     """Fold every known enum member in ``body`` to its ordinal."""
     if not values or "." not in body:
@@ -9502,18 +9535,24 @@ def _merge_library_helpers(contract: ContractSurface,
             by_name.setdefault(func.name, []).append((surface.name, func))
     if not by_name:
         return contract
+    # A modifier body is inlined into the operations that use it, so it names
+    # helpers exactly as a function body does -- and one that names a helper no
+    # function body mentions (``modifier updateReward { SafeCast.toUint48(..) }``)
+    # was never merged, leaving the call an unknown identifier.
+    texts = [func.body for func in contract.functions]
+    texts.extend(body for _name, body in contract.modifier_bodies)
     # A qualified call names its library exactly (``TransferHelper.safeApprove``),
     # so two libraries sharing a helper name is not ambiguous there.
     qualified: set[tuple[str, str]] = set()
-    for func in contract.functions:
+    for text in texts:
         for lib, name in re.findall(r"\b([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(",
-                                    func.body):
+                                    text):
             qualified.add((lib, name))
     # Only a *called* name can be a helper: matching every identifier pulled in
     # unrelated libraries' ``add``/``min`` and made one contract take a minute.
     pending: list[str] = []
-    for func in contract.functions:
-        pending.extend(re.findall(r"([A-Za-z_]\w*)\s*\(", func.body))
+    for text in texts:
+        pending.extend(re.findall(r"([A-Za-z_]\w*)\s*\(", text))
     merged: list = []
     merged_names = set(own)
     visited: set[str] = set()
@@ -9689,7 +9728,9 @@ def _referenced_libraries(contract: ContractSurface,
     """
     if not libraries:
         return {}
-    text = "\n".join(func.body for func in contract.functions)
+    text = "\n".join(
+        [func.body for func in contract.functions]
+        + [body for _name, body in contract.modifier_bodies])
     named = {lib for lib, _typ in contract.using if lib in libraries}
     named.update(match.group(1) for match in _qualified_name_pattern().finditer(text))
     return {lib: libraries[lib] for lib in libraries if lib in named}
@@ -9697,7 +9738,9 @@ def _referenced_libraries(contract: ContractSurface,
 
 def _normalise_library_calls(contract: ContractSurface,
                              libraries: dict[str, ContractSurface],
-                             own_names: frozenset = frozenset()
+                             own_names: frozenset = frozenset(),
+                             enums: Optional[dict] = None,
+                             registry: Optional[dict] = None
                              ) -> ContractSurface:
     """Spell a merged library call as the bare call the model can inline.
 
@@ -9771,7 +9814,14 @@ def _normalise_library_calls(contract: ContractSurface,
 
     def rewrite(func) -> str:
         types = _call_site_types(contract, func, structs)
-        body = func.body
+        # An enum member is a value, and an overload is selected by its
+        # argument types: ``Math.mulDiv(x, y, d, Math.Rounding.Ceil)`` could not
+        # be typed while the member was still spelled as a path, so the call
+        # stayed qualified and the whole operation was unmodelled.
+        owner = getattr(func, "contract", contract.name)
+        table = (scoped_enum_values(enums, (registry or {}).get(owner), registry)
+                 if enums else None)
+        body = normalise_enum_members(func.body, table) if table else func.body
         for surface, helper, qualified, bare in prepared:
             # Both patterns require the helper's literal name, so a body that
             # does not contain it cannot match. Without this the scan is
@@ -9794,8 +9844,26 @@ def _normalise_library_calls(contract: ContractSurface,
                 body = _rewrite_calls_outside_strings(body, bare, decide)
         return body
 
-    return replace(contract, functions=tuple(
-        replace(func, body=rewrite(func)) for func in contract.functions))
+    # A call site lives in a modifier body as often as in a function body
+    # (``modifier updateReward { lastUpdateTime = SafeCast.toUint48(...); }``),
+    # and rewriting only the functions left every library call in a modifier
+    # unqualified -- an unknown identifier that took the whole operation down.
+    class _ModifierBody:
+        __slots__ = ("params", "body", "contract")
+
+        def __init__(self, body: str) -> None:
+            self.params: tuple[str, ...] = ()
+            self.body = body
+            self.contract = contract.name
+
+    return replace(
+        contract,
+        functions=tuple(replace(func, body=rewrite(func))
+                        for func in contract.functions),
+        modifier_bodies=tuple(
+            (name, rewrite(_ModifierBody(body)))
+            for name, body in contract.modifier_bodies),
+    )
 
 
 
@@ -12046,16 +12114,18 @@ def synthesize(contract: ContractSurface, *,
         if len(merged.functions) == len(contract.functions):
             break
         contract = merged
-    contract = _normalise_library_calls(contract, libraries, own_before_merge)
+    declared = dict(constants or registry or {})
+    enum_values = enum_value_table(contract, dict(constants or registry or {}))
+    contract = _normalise_library_calls(
+        contract, libraries, own_before_merge, enums=enum_values,
+        registry={**declared, contract.name: contract})
     # One spelling for every call: `f({a: x, b: y})` is `f(x, y)` in the
     # callee's declared order. The rewrite runs before interpretation so the
     # guards, the call order and the coverage ledger all see the same text.
     # A signature is a declaration, not code: a callee the composition closure
     # omitted still has its parameter order in the tree, and a named-argument
     # call to it must resolve rather than be refused for a missing brace.
-    declared = dict(constants or registry or {})
     named_table = _named_call_table({**declared, contract.name: contract})
-    enum_values = enum_value_table(contract, dict(constants or registry or {}))
     refused_named: list[str] = []
     loop_notes: list[str] = []
     # ``using Lib for T`` makes ``x.f()`` a call into ``Lib.f(x)``. The
@@ -12080,6 +12150,11 @@ def synthesize(contract: ContractSurface, *,
     def normalise_function(func) -> str:
         params = {_param_name(p): " ".join(str(p).split()[:-1])
                   for p in func.params}
+        # A merged library helper's body is written inside its library, so it
+        # names that library's enums bare (``Rounding.Ceil``).
+        scoped = scoped_enum_values(
+            enum_values, declared.get(func.contract),
+            {**declared, contract.name: contract})
         return normalise_enum_members(
             normalise_named_argument_calls(
                 normalise_safe_erc20_positional(
@@ -12089,7 +12164,7 @@ def synthesize(contract: ContractSurface, *,
                         frozenset(lib for lib, _typ in contract.using),
                         array_names_in(func)),
                     contract, declared, params),
-                named_table, refused_named), enum_values)
+                named_table, refused_named), scoped)
 
     contract = replace(contract, functions=tuple(
         replace(f, body=normalise_function(f)) for f in contract.functions))
