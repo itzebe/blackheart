@@ -18,6 +18,9 @@ The model is accounting-only and its initial balances are declared, not read fro
 storage; it is a reference model of the class, never a deployment binding.
 """
 
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 from blackheart.assurance.certify import CertifyConfig, certify
@@ -68,3 +71,40 @@ def test_every_ledger_language_now_shares_one_target_shape():
     target = synthesis.target
     assert hasattr(target, "step") and hasattr(target, "snapshot")
     assert {op.name for op in target.ops()} == {"mint", "transfer"}
+
+
+def _run_ton_ledger(*extra: str) -> tuple[int, dict]:
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "ton", "ledger", *extra, "--json"],
+        capture_output=True, text=True)
+    return proc.returncode, json.loads(proc.stdout)
+
+
+def test_ton_ledger_cli_reports_the_break():
+    rc, payload = _run_ton_ledger(str(FIXTURES / "VulnerableToken.tact"))
+    assert rc == 1, (rc, payload)
+    assert payload["verdict"] == "BROKEN"
+    ids = {v["invariant_id"] for v in payload["certificate"]["violations"]}
+    assert "supply-authorization" in ids
+
+
+def test_ton_ledger_cli_is_clean_on_the_guarded_twin():
+    rc, payload = _run_ton_ledger(str(FIXTURES / "GuardedToken.tact"))
+    assert rc == 0, (rc, payload)
+    assert payload["verdict"] == "NO_VIOLATION"
+    assert payload["certificate"]["violations"] == []
+
+
+def test_ton_ledger_cli_control_discriminates():
+    # The guarded control holds the invariant, so the target's break is its own.
+    rc, payload = _run_ton_ledger(
+        str(FIXTURES / "VulnerableToken.tact"),
+        "--control", str(FIXTURES / "GuardedToken.tact"))
+    assert rc == 1 and payload["verdict"] == "BROKEN", (rc, payload)
+    assert payload["control_certificate"]["violations"] == []
+
+    # A control with the same defect is not a discriminating twin.
+    rc, payload = _run_ton_ledger(
+        str(FIXTURES / "VulnerableToken.tact"),
+        "--control", str(FIXTURES / "VulnerableToken.tact"))
+    assert payload["verdict"] == "CONTROL_ALSO_VIOLATES", payload

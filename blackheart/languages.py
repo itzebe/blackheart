@@ -241,9 +241,11 @@ _TABLE: tuple[Language, ...] = (
                       "blackheart scan <tree>"),
         command="blackheart ton hunt <tree>",
         limitation=(
-            "A derived model from the recovered Tact surface: TVM gas, asynchronous "
-            "delivery, the masterchain split and jetton payloads are unmodelled, and a "
-            "broken invariant here is a lead about authorization shape."),
+            "`ton hunt` derives authorization from the recovered Tact surface: TVM gas, "
+            "asynchronous delivery, the masterchain split and jetton payloads are "
+            "unmodelled, and a broken invariant is a lead about authorization shape. "
+            "`ton ledger <tree>` complements it by modelling balance accounting "
+            "(conservation + supply-authorization) from the source bodies."),
     ),
     # -- repro only: no model, but a spec can be executed ------------------ #
     Language(
