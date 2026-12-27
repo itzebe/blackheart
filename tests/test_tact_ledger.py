@@ -108,3 +108,48 @@ def test_ton_ledger_cli_control_discriminates():
         str(FIXTURES / "VulnerableToken.tact"),
         "--control", str(FIXTURES / "VulnerableToken.tact"))
     assert payload["verdict"] == "CONTROL_ALSO_VIOLATES", payload
+
+
+def test_tact_is_a_first_class_ledger_language():
+    # Circuit, not a generic extension dispatch: `hunt --source` models Tact by
+    # the SAME derive_model_target path the Move/Cairo ledger models use.
+    from blackheart.ingest import detect_language
+    from blackheart.ingest.source_model import derive_model_target
+
+    assert detect_language(str(FIXTURES / "VulnerableToken.tact")) == "tact"
+    assert detect_language(str(FIXTURES)) == "tact"  # a tree, not just a file
+    derived = derive_model_target(str(FIXTURES / "VulnerableToken.tact"))
+    assert derived.kind == "tact"
+    assert {op.name for op in derived.target.ops()} == {"mint", "transfer"}
+    # The guarded twin derives too, so a control can be supplied.
+    assert derive_model_target(str(FIXTURES / "GuardedToken.tact")).kind == "tact"
+
+
+def _hunt_source(source: str, control: str = "") -> dict:
+    args = [sys.executable, "-m", "blackheart", "hunt", "--source", source,
+            "--stages", "search,certify", "--depth", "2",
+            "--max-sequences", "3000", "--json"]
+    if control:
+        args += ["--control-source", control]
+    proc = subprocess.run(args, capture_output=True, text=True)
+    return json.loads(proc.stdout)
+
+
+def test_hunt_source_models_tact_through_the_generic_path():
+    # The generic `hunt --source` path reproduces the break on the target -- a
+    # certified LEAD (not a finding), exactly as it does for Move/Cairo.
+    payload = _hunt_source(str(FIXTURES / "VulnerableToken.tact"),
+                           str(FIXTURES / "GuardedToken.tact"))
+    verdict = payload.get("verdict") or ""
+    assert "CERTIFIED LEAD" in verdict, verdict
+    assert "supply-authorization" in verdict, verdict
+
+
+def test_hunt_source_is_a_bounded_negative_on_the_guarded_twin():
+    payload = _hunt_source(str(FIXTURES / "GuardedToken.tact"))
+    verdict = payload.get("verdict") or ""
+    # No counterexample is reproduced, and the verdict is a bounded negative --
+    # never "clean".
+    assert payload.get("candidates") == [], payload.get("candidates")
+    assert "CERTIFIED LEAD" not in verdict, verdict
+    assert "NOT FOUND" in verdict, verdict
