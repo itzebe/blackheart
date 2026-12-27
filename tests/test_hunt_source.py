@@ -377,6 +377,28 @@ def test_a_vulnerable_class_is_not_hidden_behind_the_first_one(tmp_path, capsys)
     assert payload["target"] == "js-ts:SafeToken+VulnToken"
 
 
+def test_the_composed_target_does_not_depend_on_the_host_s_directory_order(tmp_path):
+    """A target name is an identity, so a tree must name it the same on every host.
+
+    The two files are created in reverse alphabetical order: an unsorted walk
+    yields ``js-ts:VulnToken+SafeToken`` on a host that lists them that way and
+    ``js-ts:SafeToken+VulnToken`` on another, and the same tree then carries two
+    different targets.
+    """
+    from blackheart.ingest.js_ts_synth import compose_syntheses, synthesize_js_ts_all
+
+    root = tmp_path / "reverse"
+    root.mkdir()
+    (root / "z_vuln.js").write_text(JS_VULN_TOKEN, encoding="utf-8")
+    (root / "a_safe.js").write_text(JS_SAFE_TOKEN, encoding="utf-8")
+    syntheses = synthesize_js_ts_all(root)
+    assert [s.target.name for s in syntheses if s.target is not None] == [
+        "js-ts:SafeToken", "js-ts:VulnToken"]
+    composed = compose_syntheses(syntheses, "js-ts")
+    assert composed is not None
+    assert composed.name == "js-ts:SafeToken+VulnToken"
+
+
 def test_the_first_class_alone_is_a_bounded_negative(tmp_path, capsys):
     """The counterfactual: the same tree without the second class finds nothing."""
     root = tmp_path / "safe_only"
