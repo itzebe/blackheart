@@ -1,0 +1,8 @@
+{
+  "program": "Novel Reward Ledger",
+  "policy_urls": ["https://example.org/novel-rewards/security"],
+  "policy_text": "# Novel Reward Ledger\n\n## Scope\n\n- RewardLedger\n\n## Out of scope\n\n- Third-party integrations\n\n## Rewards\n\n| Severity | Reward |\n|---|---|\n| Critical | 5000 |\n| High | 2000 |\n\n## Submission\n\nReport privately to security@example.org with a proof of concept.\n",
+  "repositories": ["https://github.com/example/novel-rewards"],
+  "scope": ["RewardLedger"],
+  "authorization": {"RewardLedger": "authorized"}
+}

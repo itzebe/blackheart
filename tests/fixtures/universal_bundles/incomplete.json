@@ -1,0 +1,5 @@
+{
+  "program": "Unknown Program",
+  "platform": "unknown",
+  "notes": "No policy, no scope, no repository: the ingest must fail closed."
+}

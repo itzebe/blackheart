@@ -129,10 +129,62 @@ _REPORTING_CUES = (
 )
 
 
+_MOVE_PATH = re.compile(r"^[A-Za-z_]\w*(?:::[A-Za-z_]\w*){1,3}$")
+
+#: A chain-native identifier that is an asset in its own right. A programme's
+#: scope often names no hostname at all: a Solana program id is base58, a Move
+#: module is ``addr::module``, a Cosmos module is a bech32 account, a TON
+#: contract is ``EQ...``. Dropping those because they are not URLs lost the
+#: whole scope of every non-EVM programme, so they are recognised here.
+_CHAIN_NATIVE = re.compile(
+    r"(?<![\w])("
+    r"0x[0-9a-fA-F]{40,64}"                                   # EVM / hex
+    r"|[1-9A-HJ-NP-Za-km-z]{43,44}"                           # Solana base58
+    r"|(?:cosmos|osmo|thor|juno|celestia|stride|akash|sei|kava|stars|terra|"
+    r"inj|dydx|noble|neutron|archway|persistence|agoric|regen|umee|quasar)"
+    r"1[02-9ac-hj-np-z]{20,70}"                               # Cosmos bech32
+    r"|[EU]Q[A-Za-z0-9_-]{46}"                                # TON
+    r")")
+
+
+def _looks_like_chain_asset(line: str) -> bool:
+    text = line.strip().rstrip(",.;")
+    return bool(_MOVE_PATH.match(text)) or bool(_CHAIN_NATIVE.search(text))
+
+
+#: A single identifier token: ``RewardLedger``, ``Vault``, ``treasury::vault``.
+_COMPONENT_TOKEN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z0-9_]+)*$")
+#: ``Vault``, ``Treasury`` -- a PascalCase name, not an acronym.
+_PASCAL_CASE = re.compile(r"^[A-Z][a-z0-9]+$")
+
+
+def _looks_like_component_name(line: str) -> bool:
+    """One identifier token names a component, not a bug class.
+
+    ``## Out of scope`` bullets are either excluded *classes* ("third-party
+    integrations") or excluded *assets* ("RewardLedger"). A single identifier
+    with an interior capital or a namespace separator is the latter; without
+    this, an explicitly excluded contract was recorded as a class and the
+    exclusion never reached the engagement's scope.
+    """
+    text = line.strip().strip("`.,;")
+    if not _COMPONENT_TOKEN.match(text) or len(text) < 3:
+        return False
+    if "::" in text or "_" in text:
+        return True
+    if _PASCAL_CASE.match(text):
+        return True
+    # ``XSS``, ``DoS``, ``RCE`` are class acronyms, not components: a short token
+    # whose interior capitals do not spell a name is a bug class.
+    return len(text) >= 5 and any(ch.isupper() for ch in text[1:])
+
+
 def _looks_like_asset(line: str) -> bool:
     if len(line) > 400:
         return False
-    return bool(_URLISH.search(line)) or "contract" in line.lower()
+    return (bool(_URLISH.search(line)) or "contract" in line.lower()
+            or _looks_like_chain_asset(line)
+            or _looks_like_component_name(line))
 
 
 def _looks_like_scope_phrase(line: str) -> bool:

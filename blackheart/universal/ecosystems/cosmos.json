@@ -1,0 +1,49 @@
+{
+  "name": "cosmos",
+  "label": "Cosmos SDK chains",
+  "kind": "non-evm",
+  "vm": "Cosmos SDK module execution (native Go)",
+  "languages": [
+    "Go"
+  ],
+  "extensions": [
+    ".go"
+  ],
+  "manifests": [
+    "go.mod"
+  ],
+  "content_signals": [
+    "cosmos-sdk",
+    "sdk\\.Msg",
+    "MsgServer",
+    "keeper\\."
+  ],
+  "storage_model": "key-value store per module (IAVL / KVStore), iterated with prefixes",
+  "account_model": "bech32 accounts; Msg signers are declared per message",
+  "crypto": [
+    "secp256k1 ECDSA",
+    "ed25519"
+  ],
+  "cross_chain": [
+    "IBC",
+    "Peggo",
+    "Gravity"
+  ],
+  "proxy": [],
+  "local_env": [
+    "go"
+  ],
+  "tools": [
+    "go",
+    "ignite",
+    "gosec",
+    "govulncheck"
+  ],
+  "docs": [
+    "https://docs.cosmos.network/"
+  ],
+  "limitations": [
+    "IBC, BeginBlock/EndBlock, governance execution and slashing rounding are declared unmodelled in the reference accounting model."
+  ],
+  "verified_at": "2026-12-25"
+}
