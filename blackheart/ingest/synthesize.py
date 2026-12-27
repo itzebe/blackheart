@@ -10881,31 +10881,45 @@ def _file_constants(declared: dict[str, "ContractSurface"],
 
 
 def _evaluate_constants(constants: dict[str, str]
-                        ) -> tuple[dict[str, int], list[str]]:
-    """``(values, unevaluated)``, resolving a constant defined in terms of another.
+                        ) -> tuple[dict[str, int], dict[str, str], list[str]]:
+    """``(values, texts, unevaluated)``, resolving a constant defined in terms
+    of another.
 
     ``REFERRAL_MULTIPLIER = (PRECISION * 101) / 100`` needs ``PRECISION`` first,
     so the pass repeats until it stops making progress. A constant the model
     cannot evaluate stays a named gap rather than a guessed zero.
+
+    A ``string`` constant is a value too: ``string constant ETHOS_VOUCH_V2 =
+    "ETHOS_VOUCH_V2"`` is the argument of the registry read that every access
+    guard makes, and dropping it left the whole guard an unknown identifier.
+    It is kept apart from the integers because a string is not a quantity the
+    search sweeps.
     """
     values: dict[str, int] = {}
+    texts: dict[str, str] = {}
     pending = dict(constants)
     for _ in range(len(pending) + 1):
         progressed = False
         for name, text in list(pending.items()):
             try:
-                value = _eval(parse_expression(text), dict(values), "", {}, {})
+                value = _eval(parse_expression(text), {**texts, **values},
+                              "", {}, {})
             except (ValueError, TypeError, KeyError, ZeroDivisionError,
                     OverflowError, AttributeError, IndexError):
                 continue
-            if isinstance(value, bool) or not isinstance(value, int):
+            if isinstance(value, bool):
                 continue
-            values[name] = value
+            if isinstance(value, int):
+                values[name] = value
+            elif isinstance(value, str):
+                texts[name] = value
+            else:
+                continue
             del pending[name]
             progressed = True
         if not progressed:
             break
-    return values, [f"{name} = {text}" for name, text in pending.items()]
+    return values, texts, [f"{name} = {text}" for name, text in pending.items()]
 
 
 def _stale_rate_invariant(state: Any) -> Optional[bool]:
@@ -11952,7 +11966,7 @@ def _library_constants(registry: dict) -> dict[str, dict[str, int]]:
         inits = dict(getattr(surface, "state_inits", ()) or ())
         if not inits:
             continue
-        values, _ = _evaluate_constants(inits)
+        values, _texts, _ = _evaluate_constants(inits)
         if values:
             table[name] = values
     return table
@@ -12570,12 +12584,18 @@ def synthesize(contract: ContractSurface, *,
     target.immutable_inputs = tuple(sorted(
         slot for slot in contract.immutables
         if _VALUE_PARAM_RE.match(immutable_types.get(slot, ""))))
-    const_values, const_unseeded = _evaluate_constants(
+    const_values, const_texts, const_unseeded = _evaluate_constants(
         {name: text for name, text in file_constants.items()
          if name not in scalars and name not in mappings})
     if const_values:
         target.seed.update(
             {name: value for name, value in const_values.items()
+             if name not in target.seed})
+    # A string constant is the argument of a registry read, not a quantity: it is
+    # seeded so an identifier resolves at execution, and never swept.
+    if const_texts:
+        target.seed.update(
+            {name: value for name, value in const_texts.items()
              if name not in target.seed})
     unseeded.extend(const_unseeded)
 
