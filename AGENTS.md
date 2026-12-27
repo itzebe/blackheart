@@ -1161,6 +1161,24 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   of 20 (the two left are the admin-only UUPS upgrade path). Acceptance bar:
   `tests/test_enum_and_library_calls.py`.
 
+- **A call site lives in a modifier body too, and an overload is chosen by its
+  arguments.** Four defects on the live Ethos tree were one mistake in different
+  clothes. The library normaliser rewrote **function** bodies only, so
+  `modifier updateReward { lastUpdateTime = SafeCast.toUint48(block.timestamp);
+  totalAccruedNotPaid += Math.mulDiv(a, b, WAD, Math.Rounding.Ceil); }` kept
+  `Lib.f(...)` and was read as an unknown identifier — which took `credit`,
+  `debit` and `claim` down with it; the merge that makes a helper callable scanned
+  function bodies only, so a helper named *only* in a modifier body was never
+  merged; an overload is selected by its argument types, so the enum member
+  argument (`Math.Rounding.Ceil`) had to be folded to its ordinal first; and a
+  merged library body spells its own enum bare (`Rounding.Ceil`), which the
+  unscoped enum table did not fold. Measured on `EthosVouchV2 --protocol`
+  (ethos/Base): **158 → 145** reachable items outside the model, unmodelled
+  statements **38 → 28**, and `EthosRewards.claim` models with no opaque input.
+  Acceptance bar: `tests/test_library_in_modifier.py` — the model must *run* the
+  modifier (`lastUpdateTime` advances), and the 4-argument overload must be the
+  one that rounds up.
+
 - **The Compound family is fully modelled, and two silent wrong models are gone.**
   Every lending market in the Compound/Cream lineage computes interest in one
   statement -- `Exp memory f = mul_(Exp({mantissa: borrowRate}), blockDelta)` --
