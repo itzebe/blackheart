@@ -605,6 +605,59 @@ def _zeroed_array_element(node: tuple, state: dict, actor: str,
     return key not in container
 
 
+_MATH_LIBRARY_HELPERS = frozenset({
+    "mulDiv", "mulDivRoundingUp", "min", "max", "sqrt", "average",
+})
+
+
+def _math_library_builtin(name: str, values) -> Any:
+    """The exact value of a canonical OpenZeppelin ``Math`` pure helper, or ``None``.
+
+    ``Math.mulDiv`` and friends are pure, well-defined arithmetic whose real body
+    (full-precision assembly, a ``Panic``, a modular-inverse loop) the statement
+    model cannot read -- and which, living in a dependency, is not composed at
+    all. Computing the exact result (uint256-wrapped) keeps a vault's share maths
+    reachable without guessing: ``mulDiv(a, b, c)`` is ``floor(a*b/c)`` over the
+    full-width product, ``mulDivRoundingUp`` its ceiling, ``sqrt`` the integer
+    root. Consulted only where a call is otherwise unresolved, so a contract's own
+    modelled ``min``/``max`` is never shadowed.
+    """
+    base = name.split("__", 1)[0]
+    if base not in _MATH_LIBRARY_HELPERS:
+        return None
+    try:
+        nums = [int(value) for value in values]
+    except (TypeError, ValueError):
+        return None
+    wrap = (1 << 256) - 1
+    if base == "mulDiv" and len(nums) == 3:
+        return None if nums[2] == 0 else ((nums[0] * nums[1]) // nums[2]) & wrap
+    if base == "mulDivRoundingUp" and len(nums) == 3:
+        if nums[2] == 0:
+            return None
+        return ((nums[0] * nums[1] + nums[2] - 1) // nums[2]) & wrap
+    if base == "min" and len(nums) == 2:
+        return min(nums[0], nums[1])
+    if base == "max" and len(nums) == 2:
+        return max(nums[0], nums[1])
+    if base == "sqrt" and len(nums) == 1:
+        import math
+
+        return math.isqrt(nums[0])
+    if base == "average" and len(nums) == 2:
+        return ((nums[0] & nums[1]) + ((nums[0] ^ nums[1]) >> 1)) & wrap
+    return None
+
+
+def _is_math_builtin_call(node: Any) -> bool:
+    """True when ``node`` is a call to a canonical ``Math`` helper computed exactly."""
+    if not (isinstance(node, tuple) and node[:1] == ("call",)
+            and len(node) > 1 and isinstance(node[1], str)):
+        return False
+    args = node[2] if len(node) > 2 and isinstance(node[2], (tuple, list)) else ()
+    return _math_library_builtin(node[1], [1] * len(args)) is not None
+
+
 def _eval(node: tuple, state: dict, actor: str, params: dict,
           ctx: Optional[dict] = None) -> Any:
     ctx = ctx or {}
@@ -745,6 +798,20 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
                 return _eval_function_values(
                     helper, state, actor, {**bound, **frame},
                     {**ctx, "locals": {}})[0]
+            # A canonical OpenZeppelin ``Math`` pure helper resolves to its exact
+            # value first -- before the opaque fallback -- so `mulDiv` is a
+            # full-precision floor, never a free input, even though its real body
+            # (assembly, a Panic, a modular-inverse loop) cannot be read.
+            if _math_library_builtin(name, [1] * len(args)) is not None:
+                try:
+                    _math_args = [_eval(a, state, actor, params, ctx)
+                                  for a in args]
+                except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                    _math_args = None
+                if _math_args is not None:
+                    _math_value = _math_library_builtin(name, _math_args)
+                    if _math_value is not None:
+                        return _math_value
             if helper is not None and not helper.modelled:
                 # A pure helper the model cannot read (fixed-point ``rpow`` in
                 # assembly) returns a value the certifier must choose. Reading a
@@ -3266,6 +3333,30 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 local_types[name] = _infer_var_type(value_text)
         elif local_types is not None:
             local_types[name] = declared
+        ternary_text = (_split_top_level_ternary(value_text)
+                        if value_text is not None else None)
+        if ternary_text is not None and _PRIMITIVE_TYPE_RE.match(type_name):
+            # ``uint256 shares = c ? amount : Math.mulDiv(...)``: a scalar local
+            # whose value is a ternary. Fork the value on the condition rather
+            # than reading the call branch as the whole statement (which dropped
+            # the condition, a silent wrong model, or refused it, a gap). Each
+            # branch is evaluated by ``_eval``; a canonical ``Math`` helper in a
+            # branch resolves through the exact builtin.
+            c_text, t_text, e_text = (part.strip().rstrip(";").strip()
+                                      for part in ternary_text)
+            try:
+                c_node = parse_expression(c_text)
+                t_node = parse_expression(t_text)
+                e_node = parse_expression(e_text)
+            except ValueError:
+                c_node = None
+            if c_node is not None:
+                effect = _Effect("assign", name, None,
+                                 ("ternary", c_node, t_node, e_node),
+                                 condition, local=True)
+                effects.append(effect)
+                ordered.append(effect)
+                return True
         if m.group("loc") == "storage" and value_text is not None:
             # A storage pointer aliases the state slot it names: a write through
             # it is a write to that slot, so resolve it rather than drop it.
@@ -10357,7 +10448,8 @@ def _refuse_unresolvable_expression_calls(models: list["OpModel"],
             node[1] for node in nodes
             if isinstance(node, tuple) and node[:1] == ("call",)
             and len(node) > 1 and isinstance(node[1], str)
-            and node[1] in by_name and node[1] not in resolvable})
+            and node[1] in by_name and node[1] not in resolvable
+            and not _is_math_builtin_call(node)})
         if not missing:
             continue
         models[index] = replace(
