@@ -1198,6 +1198,47 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   items outside the model **145 → 50**, unmodelled statements **28 → 4**,
   unmodelled functions **27 → 4**. Acceptance bar: `tests/test_file_constants.py`.
 
+- **An inherited empty-body initialiser is a hook, and a tie is not a tie.** The
+  last four unmodelled functions on the live Ethos tree were all `initialize()`,
+  refused on `__UUPSUpgradeable_init()` — "statement outside the modelled
+  subset" — for two reasons unrelated to their code. The helper is inherited from
+  a vendored base, so the bare call bound to nothing; an internal function with
+  an **empty** body moves no state, which is exactly the assumption a declared
+  hook already carries, so it is modelled as a no-op and named in the notes
+  (only the names the contract calls are carried; a helper with a body is still
+  refused — a test pins both directions). And OZ ships `UUPSUpgradeable` twice:
+  the two copies **tie** on `implementation_score`, because the upgradeable
+  copy's extra members are its empty initialisers, so the plain copy won on file
+  order and the initialiser did not exist at all. The copy that declares *more*
+  of a name now breaks the tie in `tree_registry` and in `resolve_dependencies`
+  (a declaration reached twice), and `callee_params` takes an inherited name's
+  parameter order from its declaration instead of raising `KeyError` on it.
+  Measured on `EthosVouchV2 --protocol`: reachable items outside the model
+  **50 → 42**, unmodelled statements **4 → 0**, unmodelled functions **4 → 0**,
+  every reachable function of the composition modelled (**467/467**). Session
+  total: **158 → 42** gaps, **38 → 0** statements, **30 → 0** unmodelled
+  functions. What is left is 28 unresolved receivers (`super.<fn>()` into a
+  dependency base, which needs the base composed as a target) and 12 externals
+  a single-contract ledger cannot apply — the next named wall, not a clean
+  result. Acceptance bar: `tests/test_inherited_hook.py`.
+
+- **A model driver must be told its schema, or it proposes nothing.** The
+  oracle-free logic review asked for "a real file, a symbol in it, an invariant,
+  a category id, and a disproof" while `validate_proposals` requires exactly
+  `(file, symbol, claim, invariant, disproof, category)`; a live model answered
+  with a `title`, every proposal was dropped as `missing ['claim']`, and the
+  report read as the model having nothing to say. The prompt now states the exact
+  JSON shape from the same tuple the validator reads, and a test pins the
+  contract. A **refusal** is named as one too (`gemini-3.5-flash` answers this
+  prompt with "Sorry, I cannot …"), instead of "the model reply was not a JSON
+  object". Measured live on `tests/fixtures/solvency`: groq
+  (`openai/gpt-oss-120b`) returns `PROPOSED` with two falsifiable leads and real
+  disproofs — previously `NO_HYPOTHESES`. Reviewer resolution with gemini primary
+  + groq distinct verifies as `INDEPENDENT_MODEL`, so a connected agent drives
+  the analysis and a second one reviews it. Acceptance bar:
+  `tests/test_logic_review.py` (the prompt names every required field; a refusal
+  is not a parse bug).
+
 - **The Compound family is fully modelled, and two silent wrong models are gone.**
   Every lending market in the Compound/Cream lineage computes interest in one
   statement -- `Exp memory f = mul_(Exp({mantissa: borrowRate}), blockDelta)` --
