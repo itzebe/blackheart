@@ -710,3 +710,68 @@ def test_a_single_word_title_never_reads_as_known():
                     kind="audit")
     assert corpus.issues
     assert corpus.match("A transaction is replayed across two chains").verdict != Verdict.KNOWN
+
+
+# -- a document that is not text is refused, not "read" --------------------- #
+
+def test_a_pdf_is_refused_rather_than_recorded_as_read(tmp_path):
+    """A PDF decoded as UTF-8 would give the corpus noise and report a read."""
+    from blackheart.program_intel import preflight as pf
+
+    pdf = tmp_path / "audit.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n" + b"\x00\x01\x02binary body" * 50)
+    doc = pf.read_document(str(pdf), kind="audit")
+    assert not doc.ok
+    assert "PDF" in (doc.error or "")
+    assert doc.chars == 0
+
+
+def test_a_binary_file_is_refused_with_its_reason(tmp_path):
+    from blackheart.program_intel import preflight as pf
+
+    blob = tmp_path / "report.bin"
+    blob.write_bytes(b"\xff\xfe\x00\x00" * 500)
+    doc = pf.read_document(str(blob), kind="audit")
+    assert not doc.ok
+    assert "not text" in (doc.error or "")
+
+
+def test_a_text_response_over_http_is_read_and_a_pdf_is_refused(monkeypatch):
+    """The fetched body is checked too: a URL that serves a PDF is not a read."""
+    import io
+    import types
+
+    from blackheart.program_intel import preflight as pf
+
+    class _Response(io.BytesIO):
+        def __init__(self, body: bytes, content_type: str) -> None:
+            super().__init__(body)
+            self.headers = types.SimpleNamespace(
+                get_content_charset=lambda: "utf-8",
+                get_content_type=lambda: content_type,
+            )
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(pf.urllib.request, "urlopen",
+                        lambda request, timeout=0: _Response(b"policy text", "text/plain"))
+    assert pf._fetch("https://example.test/policy", 5) == "policy text"
+
+    monkeypatch.setattr(pf.urllib.request, "urlopen",
+                        lambda request, timeout=0: _Response(b"%PDF-1.7", "application/pdf"))
+    with pytest.raises(ValueError, match="PDF"):
+        pf._fetch("https://example.test/audit.pdf", 5)
+
+
+def test_a_preflight_with_only_an_unreadable_document_is_blocked(tmp_path):
+    from blackheart.program_intel.preflight import preflight
+
+    pdf = tmp_path / "audit.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n" + b"\x00" * 200)
+    report = preflight("Acme", [str(pdf)], root=tmp_path / "corpus", save=False)
+    assert report.state != "READY"
+    assert any("PDF" in (doc.error or "") for doc in report.documents)

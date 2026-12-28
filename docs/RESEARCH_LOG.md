@@ -304,7 +304,7 @@ This section answers hypothesis #1 above ("Twyne wrapper vs real source") by
 running the harness against the **actual** wrapper source instead of a model.
 
 **Target.** `0xTwyne/aave-v3-aToken-wrapper` at tag `1.0.1` (commit `797be33`),
-files `src/AaveV3ATokenWrapper.sol` and `src/CustomERC4626StataTokenUpgradeable.sol`.
+files `external:src/AaveV3ATokenWrapper.sol` and `external:src/CustomERC4626StataTokenUpgradeable.sol`.
 The source is BUSL-1.1 (source-available); it is fetched, not committed, and is
 treated as target-confidential. Authorization scope was recorded before testing.
 

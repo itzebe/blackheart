@@ -151,7 +151,7 @@ whose identity does not match the execution:
 
 - `target_component` -- the component the record describes. It must name the
   target about to run (equal, case-insensitively, or equal by basename, so a
-  record for `Vault.sol` covers `contracts/Vault.sol`). A record for protocol A
+  record for `Vault.sol` covers `external:contracts/Vault.sol`). A record for protocol A
   never authorises protocol B. `*` is accepted **only** for a repository-bound
   record, and only for an execution that declares that repository.
 - `repository` and `commit` -- when the execution declares them, the record must

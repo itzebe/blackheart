@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from blackheart.ingest.solidity import scan_source, tree_registry
+from blackheart.ingest.solidity import scan_source
 from blackheart.ingest.source_model import _declared_surfaces, derive_model_target
 from blackheart.ingest.synthesize import synthesize
 

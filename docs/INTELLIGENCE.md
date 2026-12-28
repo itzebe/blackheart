@@ -102,7 +102,7 @@ chain, the on-chain address of a target, and a chain's numeric id. `intel
 discover` produces those as a **structured, verified** result:
 
 - `rpc <chain> [--chain-id N]` -- gathers candidate endpoints from the **keyless
-  authoritative registry** (`chainid.network/chains.json`) and from You.com, then
+  authoritative registry** (`external:chainid.network/chains.json`) and from You.com, then
   **probes every candidate with a real `eth_chainId` call**. Only endpoints that
   answer (and match `--chain-id`, when given) land in `verified`; the rest are
   reported as `candidates` with the error that disqualified them. `--no-probe`

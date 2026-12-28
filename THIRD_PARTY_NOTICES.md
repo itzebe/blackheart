@@ -54,7 +54,7 @@ modules and reproduced here.
 
 | Project | Upstream | License | How BLACKHEART uses it |
 |---|---|---|---|
-| **Agentic-Bug-Hunter** | https://github.com/awarexone/Agentic-Bug-Hunter | MIT | Deterministic scope matcher (`blackheart/authz/scope_matcher.py`, adapted from `bughunter/tools/scope_checker.py`) and the weak-finding triage gate (`blackheart/verify/triage.py`, adapted from `skills/triage-validation/SKILL.md` and `bughunter/tools/lead_board.py`). |
+| **Agentic-Bug-Hunter** | https://github.com/awarexone/Agentic-Bug-Hunter | MIT | Deterministic scope matcher (`blackheart/authz/scope_matcher.py`, adapted from `external:bughunter/tools/scope_checker.py`) and the weak-finding triage gate (`blackheart/verify/triage.py`, adapted from `external:skills/triage-validation/SKILL.md` and `external:bughunter/tools/lead_board.py`). |
 
 ```
 MIT License

@@ -11,9 +11,9 @@ silently absent.** Every class is counted, and every class the engine cannot mod
 carries the reason it cannot and the next action that would open it. A clean
 result over a target is only meaningful against this denominator.
 
-Current state (2026-12-21): **144 classes — 110 modelled, 30 lead only, 0 named
-gaps, 4 out of scope.** The backlog is empty because every class the engine can
-open has been opened; the four out-of-scope rows are the classes that need a
+Current state (2026-12-28): **159 classes — 116 modelled, 30 lead only, 0 named
+gaps, 13 out of scope.** The backlog is empty because every class the engine can
+open has been opened; the 13 out-of-scope rows are the classes that need a
 trusted-party adversary, which the unprivileged-attacker model excludes by
 design.
 
