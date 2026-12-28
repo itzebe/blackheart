@@ -13,7 +13,9 @@ here is a finding about the target, and a bounded clean is not a clean.
 """
 
 from .catalogue import CATALOGUE, SourceMutation, by_key
-from .run import STATUSES, VERDICTS, BugFactoryReport, MutantResult, run_bug_factory
+from .run import (STATUSES, VERDICTS, BugFactoryReport, MutantResult, SweepReport,
+                  discover_contracts, run_bug_factory, run_sweep)
 
 __all__ = ["CATALOGUE", "STATUSES", "VERDICTS", "BugFactoryReport", "MutantResult",
-           "SourceMutation", "by_key", "run_bug_factory"]
+           "SourceMutation", "SweepReport", "by_key", "discover_contracts",
+           "run_bug_factory", "run_sweep"]

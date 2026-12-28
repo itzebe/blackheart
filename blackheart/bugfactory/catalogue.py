@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 
 from dataclasses import dataclass
+from typing import Callable
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,9 @@ class SourceMutation:
     replacement: str
     #: Substrings that must appear before the mutation is applicable at all.
     requires: tuple[str, ...] = ()
+    #: A multi-statement mutation: ``(mutated_text, replacements)``. Used where a
+    #: regex over one statement cannot express the bug (a statement reorder).
+    transform: Callable[[str], tuple[str, int]] | None = None
     #: The bug only exists under wrapping arithmetic. On ``^0.8`` the subtraction
     #: this mutation exposes reverts instead of wrapping, so removing the check
     #: creates no bug and scoring it as a miss would accuse the engine of missing
@@ -41,11 +45,16 @@ class SourceMutation:
     def applies(self, text: str) -> bool:
         if self.wrapping_only and re.search(r"pragma\s+solidity[^;]*0\.8", text):
             return False
-        return all(token in text for token in self.requires) and bool(
-            re.search(self.pattern, text, re.MULTILINE))
+        if not all(token in text for token in self.requires):
+            return False
+        if self.transform is not None:
+            return self.transform(text)[1] > 0
+        return bool(re.search(self.pattern, text, re.MULTILINE))
 
     def apply(self, text: str) -> tuple[str, int]:
         """Return ``(mutated_text, replacements)``; the first match only."""
+        if self.transform is not None:
+            return self.transform(text)
         return re.subn(self.pattern, self.replacement, text, count=1, flags=re.MULTILINE)
 
     def caught_by(self, invariant_id: str) -> bool:
@@ -56,6 +65,42 @@ class SourceMutation:
     def to_dict(self) -> dict:
         return {"key": self.key, "title": self.title, "category": self.category,
                 "expects": list(self.expects)}
+
+
+_DEBIT_LINE = re.compile(r"^[ \t]*balanceOf\[\s*msg\.sender\s*\]\s*-=\s*[^;\n]+;[ \t]*$")
+
+
+def reorder_debit_after_call(text: str) -> tuple[str, int]:
+    """Move a ledger debit after the external call that follows it.
+
+    The checks-effects-interactions violation: while the call is out, the
+    ledger still reads as if the funds were there. One statement moves, so a
+    regex over a single statement cannot express it.
+    """
+    lines = text.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if not _DEBIT_LINE.match(line.rstrip("\n")):
+            continue
+        for j in range(i + 1, min(i + 8, len(lines))):
+            if "call{value:" not in lines[j]:
+                continue
+            end = j
+            while end < len(lines) and not lines[end].rstrip().endswith(";"):
+                end += 1
+            debit = lines.pop(i)
+            lines.insert(end, debit)
+            return "".join(lines), 1
+    return text, 0
+
+
+def _append_member(body: str) -> Callable[[str], tuple[str, int]]:
+    """Insert a member before the contract's final brace (the injected backdoor)."""
+    def transform(text: str) -> tuple[str, int]:
+        idx = text.rstrip().rfind("}")
+        if idx < 0:
+            return text, 0
+        return text[:idx] + body + "\n" + text[idx:], 1
+    return transform
 
 
 CATALOGUE: tuple[SourceMutation, ...] = (
@@ -105,6 +150,55 @@ CATALOGUE: tuple[SourceMutation, ...] = (
         requires=("cap",),
         pattern=r"^[ \t]*require\(\s*totalSupply[^;\n]*cap[^;\n]*\);[ \t]*\n",
         replacement="",
+    ),
+    SourceMutation(
+        key="reorder-debit-after-call",
+        title="a ledger debit moves after the external call (reentrancy)",
+        category="callback-reentrancy",
+        expects=("solvency",),
+        requires=("balanceOf", "call{value:"),
+        pattern="",
+        replacement="",
+        transform=reorder_debit_after_call,
+        # On ^0.8 the second debit underflows and reverts, so the reorder is not
+        # exploitable with a per-actor ledger; the bug is the wrapping-arithmetic
+        # one. Scoring the ^0.8 shape as a miss would accuse a correct model.
+        wrapping_only=True,
+    ),
+    SourceMutation(
+        key="duplicate-supply-credit",
+        title="a mint raises the supply twice",
+        category="accounting-manipulation",
+        expects=("conservation", "cap"),
+        requires=("totalSupply",),
+        pattern=r"^([ \t]*)(totalSupply\s*\+=\s*[^;\n]+;)[ \t]*$",
+        replacement=r"\1\2\n\1\2",
+    ),
+    SourceMutation(
+        key="inject-unauthorized-mint",
+        title="an unguarded mint is injected into the contract",
+        category="unbacked-debt",
+        expects=("conservation", "cap"),
+        requires=("balanceOf", "totalSupply"),
+        pattern="",
+        replacement="",
+        transform=_append_member(
+            "    function __bfMint() external {\n"
+            "        balanceOf[msg.sender] += totalSupply;\n"
+            "    }"),
+    ),
+    SourceMutation(
+        key="inject-owner-overwrite",
+        title="an unguarded authority overwrite is injected",
+        category="access-control",
+        expects=("authorization",),
+        requires=("owner",),
+        pattern="",
+        replacement="",
+        transform=_append_member(
+            "    function __bfTake() external {\n"
+            "        owner = msg.sender;\n"
+            "    }"),
     ),
     SourceMutation(
         key="drop-nonzero-amount",

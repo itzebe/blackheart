@@ -4139,32 +4139,44 @@ Acceptance bar: `tests/test_research_wiring.py`.
 
 ## A recall claim needs a denominator: the bug factory
 
-`blackheart bugfactory --source PATH [--contract NAME]` (`blackheart/bugfactory/`)
-creates bugs in a tree the engine has ingested and measures whether it catches
-them. It derives the model, mutates the source once per catalogue entry (each a
-real bug class mapped to an objective category, validated at import), and
-certifies every mutant with the same engine that grades a real target. It adds
-no search engine.
+`blackheart bugfactory --source PATH [--contract NAME] [--emit DIR]`
+(`blackheart/bugfactory/`) creates bugs in a tree the engine has ingested and
+measures whether it catches them. It derives the model, mutates the source once
+per catalogue entry (ten classes, each mapped to an objective category, validated
+at import), and certifies every mutant with the same engine that grades a real
+target. `--emit DIR` writes each generated contract as
+`<Contract>__<entry>.sol`, labelled deliberately vulnerable — the "create bugs
+for any ingested contract" half, compilable and usable by an engine, a suite or a
+training set. It adds no search engine.
 
 The statuses are not interchangeable, because they name different repairs:
 `CAUGHT` (the predicted family fired), `MISSED` (the model changed, the search
 ran, nothing fired — a search/oracle gap), `MISSED_UNMODELLED` (the derived
 model is *identical*, so the statement was never modelled — a model gap),
 `NOT_APPLICABLE` (the shape is not in this tree) and `UNEVALUATED` (the run
-truncated at its bound). Three rules are load-bearing: the unmutated tree must
-be clean first or the run is `BLOCKED` (a mutant result could not be attributed),
-a truncated clean is never counted as a miss or a catch, and a mutation that
-creates no bug on the tree's own pragma is `NOT_APPLICABLE` rather than a false
-accusation (removing a balance precondition does nothing on `^0.8`). An entry
-with no expected family is an *admitted survivor*: the report says "no invariant
-expresses this class" instead of inventing a defect.
+truncated at its bound). Four rules are load-bearing: the unmutated tree must be
+clean first or the run is `BLOCKED` (a mutant result could not be attributed); a
+truncated clean is never counted as a miss or a catch; a mutation that creates no
+bug on the tree's own pragma is `NOT_APPLICABLE` rather than a false accusation;
+and a named contract the tree does not declare is refused instead of mutating
+whichever file sorts first. An entry with no expected family is an *admitted
+survivor*: the report says "no invariant expresses this class" instead of
+inventing a defect.
 
-It earned its place on its first run: `drop-supply-cap` was `MISSED` on a tree
+Two measured results shaped it. First, `drop-supply-cap` was `MISSED` on a tree
 that derived `cap:totalSupply-cap`, because the parameter domain topped out at
-100 while the cap was 1000 — no sequence could cross the threshold. The repair is
-`_threshold_scales` in the synthesiser (the cap's own neighbours, derived from
-the seeded state, offered only when that invariant exists), and the mutant is now
-`CAUGHT`. Acceptance bar: `tests/test_bugfactory.py`; see `docs/BUGFACTORY.md`.
+100 while the cap was 1000 — no sequence could cross the threshold; the repair is
+`_threshold_scales` in the synthesiser (the cap's own neighbours, derived from the
+seeded state, offered only when that invariant exists), and the mutant is now
+`CAUGHT`. Second, the canonical checks-effects reorder (`call{value:}` before the
+debit) is caught **on `^0.7.6`** at depth 3 (`ether:solvency:balanceOf`), because
+the second debit wraps; on `^0.8.20` the same reorder is not exploitable with a
+per-actor ledger (the second debit underflows and reverts), so the engine is
+correctly silent and the entry is `NOT_APPLICABLE` by design. Scoring the `^0.8`
+shape would accuse a correct model of missing a bug that is not there, and
+`payable(x).transfer(v)` is absent for the same reason (2300 gas, not
+re-entrant). Acceptance bar: `tests/test_bugfactory.py`; see
+`docs/BUGFACTORY.md`.
 
 ## When you add anything
 
