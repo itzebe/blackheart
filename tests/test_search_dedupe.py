@@ -1,4 +1,4 @@
-"""Tests for the You.com search cache and the duplicate / known-issue check.
+"""Tests for the keyless search cache and the duplicate / known-issue check.
 
 The acceptance bar for this layer is honesty and de-duplication:
 
@@ -29,7 +29,7 @@ from blackheart.intelligence import (
     score_source,
 )
 from blackheart.intelligence.providers import RoutedSearch
-from blackheart.intelligence.youcom import ErrorKind, IntelResult, Source
+from blackheart.intelligence.types import ErrorKind, IntelResult, Source
 
 
 # --------------------------------------------------------------------------- #
@@ -50,7 +50,7 @@ def _finding(**overrides) -> FindingRecord:
     return FindingRecord(**fields)
 
 
-def _source(url: str, title: str, snippets=(), provider="you.com") -> Source:
+def _source(url: str, title: str, snippets=(), provider="github") -> Source:
     return Source(url=url, title=title, snippets=list(snippets), provider=provider)
 
 
@@ -68,10 +68,10 @@ class FakeSearcher:
         self.queries.append(query)
         if self.raise_exc is not None:
             raise self.raise_exc
-        result = IntelResult(operation="search", ok=True, provider="you.com",
+        result = IntelResult(operation="search", ok=True, provider="github",
                              query=query)
         result.sources = list(self.by_query.get(query, []))
-        return RoutedSearch(ok=True, provider="you.com", result=result)
+        return RoutedSearch(ok=True, provider="github", result=result)
 
 
 MATCHING = _source(
@@ -207,7 +207,7 @@ def test_cache_prevents_a_second_request(tmp_path):
 def test_cache_ttl_expiry(tmp_path):
     now = [1000.0]
     cache = QueryCache(tmp_path, ttl=10, clock=lambda: now[0])
-    result = IntelResult(operation="search", ok=True, provider="you.com")
+    result = IntelResult(operation="search", ok=True, provider="github")
     result.sources = [MATCHING]
     cache.put("key", result)
     assert cache.get("key") is not None
@@ -225,7 +225,7 @@ def test_cache_corrupt_entry_is_a_miss(tmp_path):
 
 def test_cache_round_trips_sources(tmp_path):
     cache = QueryCache(tmp_path, ttl=3600)
-    result = IntelResult(operation="search", ok=True, provider="you.com")
+    result = IntelResult(operation="search", ok=True, provider="github")
     result.sources = [MATCHING]
     cache.put("key", result)
     restored = cache.get("key")
@@ -333,7 +333,7 @@ def test_a_dead_primary_falls_through_to_a_keyless_provider(monkeypatch):
     calls: list[str] = []
 
     class _Dead:
-        name = "you.com"
+        name = "github"
         requires_key = True
         paid = False
 
@@ -341,14 +341,14 @@ def test_a_dead_primary_falls_through_to_a_keyless_provider(monkeypatch):
             return True
 
         def search(self, query, *, count=10, **kwargs):
-            calls.append("you.com")
-            r = IntelResult(operation="search", query=query, provider="you.com")
+            calls.append("github")
+            r = IntelResult(operation="search", query=query, provider="github")
             r.error = "HTTP 402: payment required"
             r.error_kind = ErrorKind.PAYMENT_REQUIRED
             return r
 
     class _Live:
-        name = "github"
+        name = "nvd"
         requires_key = False
         paid = False
 
@@ -356,17 +356,17 @@ def test_a_dead_primary_falls_through_to_a_keyless_provider(monkeypatch):
             return True
 
         def search(self, query, *, count=10, **kwargs):
-            calls.append("github")
-            r = IntelResult(operation="search", ok=True, query=query, provider="github")
+            calls.append("nvd")
+            r = IntelResult(operation="search", ok=True, query=query, provider="nvd")
             r.sources = []
             return r
 
     registry = providers.ProviderRegistry()
-    registry._providers = {"you.com": _Dead(), "github": _Live()}
+    registry._providers = {"github": _Dead(), "nvd": _Live()}
     router = providers.SearchRouter(registry=registry)
     routed = router.search("Vault reentrancy", allow_fallback=True)
-    assert routed.ok and routed.provider == "github"
-    assert calls == ["you.com", "github"]
+    assert routed.ok and routed.provider == "nvd"
+    assert calls == ["github", "nvd"]
 
 
 class _Cache:
@@ -400,7 +400,7 @@ def test_a_cached_thin_answer_is_not_served_to_a_novelty_question():
 
 def test_a_cached_failure_is_not_served_as_the_current_result():
     """A past outage must not be replayed as an answer on a later check."""
-    failed = IntelResult(operation="search", provider="you.com", query="q")
+    failed = IntelResult(operation="search", provider="github", query="q")
     failed.error = "HTTP 402: payment required"
     cache = _Cache(failed)
     searcher = FakeSearcher()

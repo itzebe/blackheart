@@ -1,18 +1,21 @@
 """External-intelligence provider abstraction with deterministic fallback.
 
 BLACKHEART must not depend on a single external provider. This module gives the
-intelligence layer a small, honest provider contract plus several **genuinely
-usable, keyless** fallbacks, so a mission still gets external context when
-You.com is unconfigured, rate-limited, or down.
+intelligence layer a small, honest provider contract over several **genuinely
+usable, keyless** sources, so a mission gets external context with no API key
+and no spend.
 
 Providers:
 
-  * ``you.com``        -- the primary, keyed provider (:mod:`blackheart.intelligence.youcom`).
   * ``github``         -- keyless GitHub issue/PR search (a token raises the rate
                           limit); authoritative for public reports on a code target.
   * ``nvd``            -- the keyless NVD CVE keyword search. An authoritative
                           *known-vulnerability* database: the substantive keyless
-                          source for a novelty check when You.com is absent.
+                          source for a novelty check.
+  * ``cisa-kev``       -- the keyless CISA Known Exploited Vulnerabilities
+                          catalogue. A CVE here is exploited in the wild.
+  * ``osv``            -- the keyless OSV.dev package-advisory query
+                          (``pypi:requests``, ``npm:lodash``, or a CVE id).
   * ``stackexchange``  -- the keyless Stack Exchange search API. Technical Q&A,
                           useful as prior art on a technique, framework or error.
   * ``hackernews``     -- the keyless Hacker News (Algolia) search API. Incident
@@ -30,9 +33,9 @@ Rules carried from the rest of the project:
   * **Provenance is preserved.** Every result carries the provider that answered,
     and every source carries its own provider tag, so a merged set can be
     attributed.
-  * **Fallback only to a genuinely configured provider.** A provider with no key
-    (when it needs one) is *unavailable*, not "empty"; the router never silently
-    substitutes an unavailable provider, and it never fabricates a result.
+  * **Fallback only to a genuinely configured provider.** A provider that cannot
+    be used is *unavailable*, not "empty"; the router never silently substitutes
+    an unavailable provider, and it never fabricates a result.
   * **Disagreement is recorded, not resolved by fiat.** When two providers both
     answer, their differing URLs are reported as disagreement; the router does
     not pick a winner.
@@ -55,12 +58,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Protocol, runtime_checkable
 
 from ..noise import paced
-from .youcom import (
-    ErrorKind,
-    IntelResult,
-    Source,
-    YouComClient,
-)
+from .types import ErrorKind, IntelResult, Source
 
 #: A plain, honest User-Agent (some endpoints reject urllib's default).
 USER_AGENT = "blackheart-intelligence/1.0"
@@ -126,40 +124,7 @@ class SearchProvider(Protocol):
 
 
 # --------------------------------------------------------------------------- #
-# You.com provider (wraps the existing client, adds the provider contract)
-# --------------------------------------------------------------------------- #
-
-class YouComProvider:
-    """The primary provider: wraps :class:`YouComClient` behind the contract."""
-
-    name = "you.com"
-    requires_key = True
-    paid = False  # snippets search is free; paid paths are opt-in elsewhere
-
-    def __init__(self, client: Optional[YouComClient] = None) -> None:
-        self._client = client or YouComClient()
-
-    @property
-    def client(self) -> YouComClient:
-        return self._client
-
-    def available(self) -> bool:
-        return self._client.key_present
-
-    def search(self, query: str, *, count: int = 10, **kwargs) -> IntelResult:
-        if not self.available():
-            r = IntelResult(operation="search", query=query, provider=self.name)
-            r.error = "YDC_API_KEY is not set"
-            r.error_kind = ErrorKind.MISSING_KEY
-            return r
-        # The client's timeout is fixed at construction; drop any per-call
-        # timeout the router passes so the provider contract stays uniform.
-        kwargs.pop("timeout", None)
-        return self._client.search(query, count=count, **kwargs)
-
-
-# --------------------------------------------------------------------------- #
-# Keyless fallbacks
+# Keyless providers
 # --------------------------------------------------------------------------- #
 
 class _KeylessProvider:
@@ -185,6 +150,38 @@ class _KeylessProvider:
         """
         merged = {"User-Agent": user_agent, **(headers or {})}
         req = urllib.request.Request(url, headers=merged)
+        try:
+            with paced(req.host or url) as slot:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    body = resp.read().decode("utf-8", "replace")
+                    status = resp.status
+                    if hasattr(slot, "report"):
+                        slot.report(status)
+            try:
+                return json.loads(body), status, "", ""
+            except json.JSONDecodeError as exc:
+                return None, status, f"unparsable JSON: {exc}", ErrorKind.UNKNOWN
+        except urllib.error.HTTPError as exc:
+            kind = ErrorKind.RATE_LIMITED if exc.code == 429 else ErrorKind.UNKNOWN
+            if 500 <= exc.code < 600:
+                kind = ErrorKind.SERVER_ERROR
+            return None, exc.code, f"HTTP {exc.code}", kind
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            return None, 0, f"{type(exc).__name__}: {exc}", ErrorKind.NETWORK
+
+    def _post_json(self, url: str, payload: dict, *, timeout: int,
+                   user_agent: str = USER_AGENT,
+                   headers: Optional[dict] = None,
+                   ) -> tuple[Optional[dict], int, str, str]:
+        """POST ``payload`` as JSON and parse the JSON answer.
+
+        Same contract as :meth:`_get_json`: nothing is fabricated, and a failure
+        is returned with its kind.
+        """
+        merged = {"User-Agent": user_agent,
+                  "Content-Type": "application/json", **(headers or {})}
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=merged, method="POST")
         try:
             with paced(req.host or url) as slot:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -455,6 +452,7 @@ class NvdProvider(_KeylessProvider):
                    "vulnerability database; no API key, rate-limited).")
     BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
     DETAIL_URL = "https://nvd.nist.gov/vuln/detail/"
+    EPSS_URL = "https://api.first.org/data/v1/epss"
 
     def search(self, query: str, *, count: int = 10, timeout: int = DEFAULT_TIMEOUT,
                **kwargs) -> IntelResult:
@@ -497,6 +495,233 @@ class NvdProvider(_KeylessProvider):
             if isinstance(total, int):
                 note += f" (totalResults={total})"
             result.warnings = [note]
+        else:
+            self._enrich_epss(result.sources, timeout=timeout)
+        return result
+
+    def _enrich_epss(self, sources: list[Source], *, timeout: int) -> None:
+        """Add each CVE's EPSS probability when FIRST.org answers.
+
+        Enrichment is optional and bounded to the first CVEs; a failed or empty
+        EPSS answer leaves the NVD result untouched (never a fabricated score).
+        """
+        ids = [s.url.rsplit("/", 1)[-1] for s in sources[:5]
+               if s.url.startswith(self.DETAIL_URL)]
+        if not ids:
+            return
+        params = urllib.parse.urlencode({"cve": ",".join(ids)})
+        payload, _status, _error, _kind = self._get_json(
+            f"{self.EPSS_URL}?{params}", timeout=timeout)
+        if not payload:
+            return
+        by_cve: dict[str, dict] = {}
+        for row in payload.get("data") or []:
+            if isinstance(row, dict) and row.get("cve"):
+                by_cve[str(row["cve"])] = row
+        for source in sources:
+            row = by_cve.get(source.url.rsplit("/", 1)[-1])
+            if not row:
+                continue
+            try:
+                probability = float(row.get("epss"))
+                percentile = float(row.get("percentile"))
+            except (TypeError, ValueError):
+                continue
+            note = (f"EPSS {probability * 100:.1f}% "
+                    f"(percentile {percentile * 100:.0f}%)")
+            source.description = (source.description + " | " + note).strip(" |")
+            source.snippets = list(source.snippets) + [note]
+
+
+_KEV_CACHE: dict[str, tuple[float, Optional[dict]]] = {}
+_KEV_TTL_SECONDS = 6 * 3600
+
+#: OSV ecosystem spelling (the API is case-sensitive about these names).
+_OSV_ECOSYSTEMS = {
+    "pypi": "PyPI", "npm": "npm", "cargo": "crates.io",
+    "crates.io": "crates.io", "go": "Go", "maven": "Maven",
+    "nuget": "NuGet", "rubygems": "RubyGems", "composer": "Packagist",
+    "packagist": "Packagist", "pub": "Pub", "hex": "Hex",
+    "swift": "SwiftURL", "swifturl": "SwiftURL",
+}
+
+
+class CisaKevProvider(_KeylessProvider):
+    """CISA Known Exploited Vulnerabilities catalogue (keyless).
+
+    A CVE in this catalogue is exploited in the wild, which is the strongest
+    public signal that a published weakness is worth a researcher's time. The
+    feed is one JSON document, cached in-process for a few hours; a query is
+    matched against the CVE id, vendor, product, name and description.
+    """
+
+    name = "cisa-kev"
+    description = ("Keyless CISA Known Exploited Vulnerabilities catalogue "
+                   "(CVE ids exploited in the wild).")
+    URL = ("https://www.cisa.gov/sites/default/files/feeds/"
+           "known_exploited_vulnerabilities.json")
+    DETAIL_URL = "https://nvd.nist.gov/vuln/detail/"
+
+    def _feed(self, timeout: int) -> tuple[Optional[dict], int, str, str]:
+        now = time.time()
+        cached = _KEV_CACHE.get(self.URL)
+        if cached is not None and now - cached[0] < _KEV_TTL_SECONDS:
+            return cached[1], 200, "", ""
+        payload, status, error, kind = self._get_json(self.URL, timeout=timeout)
+        if payload is not None:
+            _KEV_CACHE[self.URL] = (now, payload)
+        return payload, status, error, kind
+
+    def search(self, query: str, *, count: int = 10, timeout: int = DEFAULT_TIMEOUT,
+               **kwargs) -> IntelResult:
+        result = IntelResult(operation="search", query=query, provider=self.name)
+        terms = [w.lower() for w in
+                 re.findall(r"[A-Za-z0-9_.\-]+", query or "") if len(w) >= 3]
+        if not terms:
+            result.error = "empty query"
+            result.error_kind = ErrorKind.UNKNOWN
+            return result
+        payload, status, error, kind = self._feed(timeout)
+        result.raw_status = status
+        if payload is None:
+            result.error = error
+            result.error_kind = kind
+            return result
+        result.ok = True
+        fields = ("cveID", "vendorProject", "product", "vulnerabilityName",
+                  "shortDescription", "requiredAction", "knownRansomwareCampaignUse")
+        matches: list[dict] = []
+        for vuln in payload.get("vulnerabilities") or []:
+            if not isinstance(vuln, dict):
+                continue
+            haystack = " ".join(str(vuln.get(k) or "") for k in fields).lower()
+            if any(term in haystack for term in terms):
+                matches.append(vuln)
+        matches.sort(key=lambda v: str(v.get("dateAdded") or ""), reverse=True)
+        sources: list[Source] = []
+        for vuln in matches[:count]:
+            cve_id = str(vuln.get("cveID") or "").strip()
+            if not cve_id:
+                continue
+            product = " ".join(x for x in (vuln.get("vendorProject"),
+                                           vuln.get("product")) if x)
+            name = str(vuln.get("vulnerabilityName") or cve_id)
+            description = f"{name} ({product})" if product else name
+            extras = []
+            ransomware = str(vuln.get("knownRansomwareCampaignUse") or "").strip()
+            due = str(vuln.get("dueDate") or "").strip()
+            if ransomware:
+                extras.append(f"ransomware={ransomware}")
+            if due:
+                extras.append(f"due={due}")
+            if extras:
+                description += "; " + "; ".join(extras)
+            sources.append(Source(
+                url=self.DETAIL_URL + cve_id,
+                title=f"{cve_id}: {name}"[:200],
+                snippets=[description], description=description,
+                provider=self.name))
+        result.sources = sources
+        if not sources:
+            result.warnings = [
+                f"CISA KEV returned no exploited vulnerability matching {query!r}"]
+        return result
+
+
+class OsvProvider(_KeylessProvider):
+    """OSV.dev package advisories (keyless).
+
+    OSV aggregates open-source vulnerability advisories across package
+    ecosystems. A query of ``ecosystem:package`` (``pypi:requests``,
+    ``npm:lodash``) is looked up directly; a bare package name is tried against
+    PyPI and npm; a CVE id is resolved through the OSV vulnerability endpoint.
+    """
+
+    name = "osv"
+    description = ("Keyless OSV.dev package advisories "
+                   "(ecosystem:package, e.g. pypi:requests).")
+    URL = "https://api.osv.dev/v1/query"
+    VULN_URL = "https://api.osv.dev/v1/vulns/"
+    DETAIL_URL = "https://osv.dev/vulnerability/"
+
+    def search(self, query: str, *, count: int = 10, timeout: int = DEFAULT_TIMEOUT,
+               **kwargs) -> IntelResult:
+        result = IntelResult(operation="search", query=query, provider=self.name)
+        raw = (query or "").strip()
+        if not raw:
+            result.error = "empty query"
+            result.error_kind = ErrorKind.UNKNOWN
+            return result
+
+        entries: list[dict] = []
+        failures: list[tuple[str, str, str]] = []
+        cve = re.fullmatch(r"(CVE-\d{4}-\d{4,})", raw, re.I)
+        if cve:
+            payload, status, error, kind = self._get_json(
+                self.VULN_URL + cve.group(1).upper(), timeout=timeout)
+            result.raw_status = status
+            if payload is None:
+                result.error = error
+                result.error_kind = kind
+                return result
+            entries.append(payload)
+        else:
+            prefixed = re.match(r"^([a-z0-9.]+):(.+)$", raw, re.I)
+            if prefixed and prefixed.group(1).lower() in _OSV_ECOSYSTEMS:
+                targets = [(prefixed.group(1).lower(), prefixed.group(2).strip())]
+            else:
+                words = re.findall(r"[A-Za-z0-9_.\-/@]+", raw)
+                package = words[0] if words else ""
+                if not package:
+                    result.error = "empty query"
+                    result.error_kind = ErrorKind.UNKNOWN
+                    return result
+                targets = [("pypi", package), ("npm", package)]
+            for ecosystem, package in targets:
+                if not package:
+                    continue
+                payload, status, error, kind = self._post_json(
+                    self.URL,
+                    {"package": {"name": package,
+                                 "ecosystem": _OSV_ECOSYSTEMS[ecosystem]}},
+                    timeout=timeout)
+                result.raw_status = status or result.raw_status
+                if payload is None:
+                    failures.append((ecosystem, error, kind))
+                    continue
+                entries.extend(payload.get("vulns") or [])
+            if not entries and failures:
+                result.error = "; ".join(
+                    f"{eco}: {err}" for eco, err, _kind in failures)
+                result.error_kind = failures[-1][2]
+                return result
+
+        result.ok = True
+        seen: set[str] = set()
+        sources: list[Source] = []
+        for vuln in entries:
+            if not isinstance(vuln, dict):
+                continue
+            vuln_id = str(vuln.get("id") or "").strip()
+            if not vuln_id or vuln_id in seen:
+                continue
+            seen.add(vuln_id)
+            summary = str(vuln.get("summary") or "").strip()
+            details = str(vuln.get("details") or "").strip()[:400]
+            aliases = [str(a) for a in (vuln.get("aliases") or []) if a]
+            description = summary or details
+            if aliases:
+                description += " | aliases: " + ", ".join(aliases[:4])
+            sources.append(Source(
+                url=self.DETAIL_URL + vuln_id,
+                title=f"{vuln_id}: {summary}"[:200] if summary else vuln_id,
+                snippets=[description] if description else [],
+                description=description, provider=self.name))
+        result.sources = sources[:count]
+        if not sources:
+            result.warnings = [
+                f"OSV returned no advisory for {raw!r} "
+                "(use ecosystem:package, e.g. pypi:requests)"]
         return result
 
 
@@ -644,12 +869,12 @@ class ProviderRegistry:
     capability.
     """
 
-    def __init__(self, *, youcom_client: Optional[YouComClient] = None,
-                 project_root: Optional[str] = None) -> None:
+    def __init__(self, *, project_root: Optional[str] = None) -> None:
         self._providers: dict[str, object] = {}
-        self.register(YouComProvider(youcom_client))
         self.register(GitHubProvider())
         self.register(NvdProvider())
+        self.register(CisaKevProvider())
+        self.register(OsvProvider())
         self.register(StackExchangeProvider())
         self.register(HackerNewsProvider())
         self.register(DuckDuckGoProvider())
@@ -713,29 +938,19 @@ class ProviderRegistry:
 # The router: deterministic preference + fallback + provenance + disagreement
 # --------------------------------------------------------------------------- #
 
-#: Default preference order. You.com first (best coverage), then the substantive
-#: keyless sources (GitHub issues, NVD CVEs), then technical prior art
-#: (Stack Exchange, Hacker News), then the thin entity APIs. A caller may
-#: override with ``order=``.
-DEFAULT_ORDER = ("you.com", "github", "nvd", "stackexchange", "hackernews",
-                 "duckduckgo", "wikipedia")
+#: Default preference order. The substantive keyless sources come first (GitHub
+#: issues, NVD CVEs, CISA KEV exploitation status, OSV advisories), then technical
+#: prior art (Stack Exchange, Hacker News), then the thin entity APIs. A caller
+#: may override with ``order=``.
+DEFAULT_ORDER = ("github", "nvd", "cisa-kev", "osv", "stackexchange",
+                 "hackernews", "duckduckgo", "wikipedia")
 
 #: Providers that index public reports for software. A "no result" from one of
 #: these is evidence; a "no result" from an entity/definition API is not, and a
 #: duplicate check that only reached the thin providers must say so. NVD is the
 #: authoritative public CVE record, so its empty answer is a real search of a
 #: real corpus, not a thin lookup.
-SUBSTANTIVE_PROVIDERS = frozenset({"you.com", "github", "nvd"})
-
-#: The primary provider. When it is *configured*, it is the only provider the
-#: router uses by default -- the keyless "generic" providers (DuckDuckGo IA,
-#: Wikipedia) return thin or irrelevant results for the technical queries a hunt
-#: makes, so falling through to them while the primary is up silently degrades the
-#: intelligence. A caller that genuinely wants the fallbacks opts in with
-#: ``allow_fallback=True``; the capability is preserved, it is just no longer the
-#: silent default. When the primary is *not configured*, the keyless providers are
-#: used -- honest degradation beats no context at all.
-PRIMARY_PROVIDER = "you.com"
+SUBSTANTIVE_PROVIDERS = frozenset({"github", "nvd", "cisa-kev", "osv"})
 
 
 @dataclass
@@ -758,26 +973,27 @@ class RoutedSearch:
 
 
 class SearchRouter:
-    """Route a search across providers with deterministic, primary-first policy.
+    """Route a search across the keyless providers with deterministic policy.
 
     The policy, in order:
 
-      1. **Enforce the primary provider.** When You.com is configured it is the
-         whole order by default: a hunt never silently answers a technical query
-         with a thin keyless result. Pass ``allow_fallback=True`` to opt back into
-         the keyless fallbacks (their capability is preserved, not removed).
-      2. When the primary is *not configured*, use the providers in ``order``
-         (default :data:`DEFAULT_ORDER`) -- honest degradation to a keyless
-         provider beats no context at all.
-      3. Skip a provider that is not configured (it is *unavailable*, which is
+      1. Use the providers in ``order`` (default :data:`DEFAULT_ORDER`): the
+         substantive keyless sources first, then prior art, then the thin entity
+         APIs.
+      2. Skip a provider that is not configured (it is *unavailable*, which is
          different from failing).
-      4. On a provider that fails, record the attempt and fall through to the
+      3. On a provider that fails, record the attempt and fall through to the
          next configured provider.
-      5. Return the first provider that returns ``ok``. If none does, return the
-         last failure honestly (``ok=False``) with every attempt recorded.
-      6. When ``cross_check=True`` and more than one provider is available, also
+      4. Return the first provider that returns ``ok`` with a source. A provider
+         that succeeded but returned nothing is kept as a worse answer, so a
+         later provider that has results wins. If none does, return the last
+         failure honestly (``ok=False``) with every attempt recorded.
+      5. When ``cross_check=True`` and more than one provider is available, also
          query the others and record their URL sets as a **disagreement report**
          -- the router never silently picks one provider's answer over another's.
+
+    ``allow_fallback`` is accepted for callers written before the keyless-first
+    change and has no effect: the keyless order is always used.
 
     Nothing is cached and nothing is fabricated: each call is a live request.
     """
@@ -800,14 +1016,7 @@ class SearchRouter:
         first_empty: Optional[IntelResult] = None   # ok but no sources
         last_failure: Optional[IntelResult] = None
 
-        # Enforce the primary provider: when it is configured, it is the whole
-        # order unless the caller explicitly opted into the fallbacks. This is what
-        # stops a hunt from silently answering with a generic keyless provider.
         effective = order
-        if not allow_fallback and PRIMARY_PROVIDER in order:
-            primary = self.registry.find(PRIMARY_PROVIDER)
-            if primary is not None and primary.available():
-                effective = (PRIMARY_PROVIDER,)
 
         for name in effective:
             # A provider named in the order may not be registered here (a project

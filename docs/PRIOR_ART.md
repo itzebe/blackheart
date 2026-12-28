@@ -1,7 +1,7 @@
 # Prior art: the free source, and what it cannot do
 
 A novelty review only means something if the search behind it was real. The
-primary route is BLACKHEART's provider router (You.com and keyless fallbacks),
+primary route is BLACKHEART's keyless provider router,
 but every hosted search backend costs a key or a quota, and when that quota is
 gone the gate has nothing to compare against. `blackheart/prior_art.py` adds one
 source that is free, documented and machine-readable: the **GitHub Advisory

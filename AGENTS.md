@@ -2369,7 +2369,7 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `--rpc`/`$BLACKHEART_ETH_RPC` verbatim, then a *cached* proven endpoint, then the
   curated **free public** endpoints (`PUBLIC_ENDPOINTS`, keyless HTTPS for
   mainnet/Optimism/BSC/Polygon/Base/Arbitrum/Avalanche/Sepolia, probed in
-  parallel), then the keyless `chainid.network` registry, then **You.com**
+  parallel), then the keyless `chainid.network` registry, then **keyless search**
   discovery — and returns only an endpoint that served a **deep** read-only health
   check (`eth_chainId` *plus* a latest block and a balance read). Chain id alone is
   not health: a registry node answered it and refused every state read, which made
@@ -2913,7 +2913,7 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `blackheart search <query>` and `blackheart dedupe --finding ID` run through
   `blackheart/intelligence/cache.py` (a content-addressed query cache, so the same
   query is never asked twice while its entry is fresh) and
-  `blackheart/intelligence/dedupe.py` (a You.com-powered known-issue check).
+  `blackheart/intelligence/dedupe.py` (a keyless known-issue check).
   Statuses are `LIKELY_DUPLICATE` / `KNOWN_FIXED` / `RELATED` / `NO_MATCH` /
   `UNKNOWN`; `UNKNOWN` is never `NO_MATCH`, a search result is a lead not a
   verdict, and `--apply` writes only `related`/`duplicate_of` (never a verdict).

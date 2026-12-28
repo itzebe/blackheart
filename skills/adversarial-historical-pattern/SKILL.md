@@ -30,7 +30,7 @@ triggers:
 Run `python3 -m blackheart statespace skills --run historical-pattern --model <model.json>`; it drives the `replay` strategy and emits falsifiable hypotheses.
 
 **Suitable testing methods:**
-- external intelligence search (You.com)
+- external intelligence search (keyless providers)
 - novelty gate
 - pattern match against known disclosures
 

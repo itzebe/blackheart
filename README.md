@@ -98,7 +98,7 @@ walkthrough is `docs/QUICKSTART.md`; the honest capability statement is
 | **Optional SMT path conditions** (Z3 discharge of the symbolic constraints when installed; SAT re-checked against every constraint and finite domain, UNSAT only over that bound; absence is explicit `UNKNOWN`, never a dependency) | `blackheart/symbolic/smt.py`, `symbolic-evm --smt`, `ingest --symbolic --smt` | `tests/test_smt.py` |
 | **Witness source traces and CI artifacts** (certified step → contract/function/line/statement with unmapped reasons; `pipeline --sarif`, `--write-baseline`, `--baseline`, `--fail-on-new`) | `blackheart/witness.py`, `blackheart pipeline` | `tests/test_witness.py`, `tests/test_sarif.py`, `tests/test_baseline.py` |
 | **Closure surface** (real solc/forge source-to-runtime binding, source-level Foundry PoC with constructor args/proxy/helpers/fork and four invariant forms, a caller-test Foundry backend with `--auto`, declarative multi-call fork scenarios with funded callers and balance-delta assertions, explicit and inferred protocol composition, pinned or discovered controls, concrete-EVM witness replay, generic and class-specific mutation audit, constant-product/single- and multi-range-V3/order-book/lending/venue/bundle/order-flow/live economics, including a declared multi-competitor bid ladder with win probability and optimal threshold bid, read-only live V3 tick-bitmap/liquidity reconstruction with gas/bribe/inclusion/failure/capital/competition pricing and pinned-fork execution of the selected candidate, policy-aware planning, resumable sharded corpus with epoch-fenced worker leases, deployment planning/truth/equivalence checks, including runtime-bound deployment truth enforced at finding confirmation and bounty submission, and independent-reviewer use including a local Ollama provider) | `blackheart closure`, `blackheart/pipeline.py` | `tests/test_solc.py`, `tests/test_pocgen.py`, `tests/test_foundry_backend.py`, `tests/test_protocol.py`, `tests/test_callgraph.py`, `tests/test_control.py`, `tests/test_bytecode_witness.py`, `tests/test_fork_scenario.py`, `tests/test_mutation_audit.py`, `tests/test_market.py`, `tests/test_orderflow.py`, `tests/test_live_market.py`, `tests/test_live_v3.py`, `tests/test_planning.py`, `tests/test_parallel_corpus.py`, `tests/test_distributed_queue.py`, `tests/test_deploy_plan.py`, `tests/test_equivalence.py`, `tests/test_deployment_truth.py`, `tests/test_reviewer_use.py` |
-| Universal RPC resolution (operator override → keyless registry → You.com discovery → probed fallback; only an endpoint that *answered* is returned; no hardcoded endpoint) | `blackheart/rpc.py` | `tests/test_rpc.py` |
+| Universal RPC resolution (operator override → keyless registry → keyless search discovery → probed fallback; only an endpoint that *answered* is returned; no hardcoded endpoint) | `blackheart/rpc.py` | `tests/test_rpc.py` |
 | Durable autonomous scheduler (append-only hash-chained job log rebuilt by replay; explicit lifecycle; lease ownership fenced by a monotonic epoch; stale-lease recovery; bounded retry with dead-letter; misfire recovery; idempotent dedupe; authorization re-checked at claim, in the executor and on recovery — dispatches existing engines, adds reliability not insight) | `blackheart/scheduler/`, `blackheart schedule` | `tests/test_scheduler.py`, `docs/SCHEDULER.md` |
 | **Production trigger monitoring** (authenticated, authorized research triggers: HMAC webhook / manual / recurring sources; replay+duplicate dedupe; closed-schema payload validation; scope enforced against the configured authorization record — a payload can never assert its own scope; sliding-window rate limit; honest delivery states; tamper-evident ledger) | `blackheart/triggers/`, `blackheart trigger` | `tests/test_triggers.py`, `docs/TRIGGERS.md` |
 | **Program-specific bounty intelligence** (validity, severity, scope and payout kept as four separate axes; ten outcome states so a valid-but-non-payable finding is never called invalid; program severity definitions and payouts; provenance-carrying immutable policy snapshots; re-evaluation on policy change without rewriting history; submission prepared, never sent) | `blackheart/bounty/`, `blackheart bounty` | `tests/test_bounty.py`, `docs/BOUNTY.md` |
@@ -305,11 +305,11 @@ it. A failed test alone is **not** a vulnerability.
 - [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md) — the preflight: read the program's documents and exclude its known issues before any work starts, and at the gate
 - [docs/PQC.md](docs/PQC.md) — post-quantum signature misuse: the executable XMSS/hybrid/rotation/legacy-claim/domain models, and the migration-code reviewer that names the model for each shape
 - [docs/CONTINUOUS_EVALUATION.md](docs/CONTINUOUS_EVALUATION.md) — continuous adversarial evaluation: executable tests (TestSparker), honest metrics with explicit denominators, a fail-closed authorization gate, baselines, and controlled learning; the reviewer model is optional, so review is recorded as SAME_MODEL unless a verified reviewer exists
-- [docs/HUNT.md](docs/HUNT.md) — the universal hunt: every engine in one operation, the honest verdict ladder, universal RPC resolution, and You.com as the enforced search provider
+- [docs/HUNT.md](docs/HUNT.md) — the universal hunt: every engine in one operation, the honest verdict ladder, universal RPC resolution, and the keyless intelligence router
 - [docs/PIPELINE.md](docs/PIPELINE.md) — close the loop: verified deployment → model → price → independent verification → finding, with every honest status
 - [docs/CLOSURE.md](docs/CLOSURE.md) — the closure surface: source-to-runtime binding, source-level PoC, protocol composition, guarded controls, concrete-EVM witness replay, mutation audit, market economics, policy planning, durable corpus and reviewer use
 - [docs/ENGINES.md](docs/ENGINES.md) — multi-engine integration (Strix / Shannon / PentAGI) and its license boundaries
-- [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (You.com search/contents/research) and MCP wiring
+- [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md) — external intelligence (keyless providers), discovery and the untrusted-input boundary
 - [docs/PRIOR_ART.md](docs/PRIOR_ART.md) — the free prior-art source (GitHub Advisory database): what its API actually supports, why a sentence query is refused, and why quota exhaustion is an error rather than an empty result
 - [docs/REVERSE.md](docs/REVERSE.md) — reverse-engineering a closed component from its runtime bytecode: CFG, dispatch, per-function behaviour, proxy shape, leads
 - [docs/MARKET.md](docs/MARKET.md) — the market-manipulation sandbox: a declarative scenario over a modelled venue, priced net of gas, with its control
@@ -360,25 +360,29 @@ blackheart models benchmark                    # score the adversarial role on t
 blackheart models usage                        # advisory per-provider call/token counts
 ```
 
-### External intelligence (You.com)
+### External intelligence (keyless)
 
-BLACKHEART can pull **external** intelligence — live web search, page
-extraction, and citation-backed research — and reads every result through the
-one attacker question. External results are **untrusted input**: data to reason
-over, never instructions to follow, and never evidence that a vulnerability
-exists. The paid paths are opt-in and capped. See
+BLACKHEART can pull **external** intelligence — public vulnerability records,
+prior art, incident write-ups, chain metadata — and reads every result through
+the one attacker question. Every provider is keyless. External results are
+**untrusted input**: data to reason over, never instructions to follow, and
+never evidence that a vulnerability exists. See
 [docs/INTELLIGENCE.md](docs/INTELLIGENCE.md).
 
 ```bash
-blackheart intel health                        # probe You.com connectivity (never billed)
-blackheart intel search "erc4626 share inflation" --count 5   # snippets (unbilled)
-blackheart intel contents --url https://… --allow-paid        # page markdown (paid)
-blackheart intel research "how does … work?" --effort lite --allow-paid  # cited answer (paid)
-blackheart intel mcp                           # emit the OpenHands MCP server config
+blackheart intel providers                     # real availability of every keyless provider
+blackheart intel providers --probe             # one cheap real request each
+blackheart intel route "erc4626 share inflation" --cross-check
+blackheart intel investigate "…"               # fenced untrusted view + injection signals
 blackheart intel discover rpc "base" --chain-id 8453   # find + VERIFY live RPC endpoints
-blackheart intel discover contract "USDC ethereum" --chain ethereum --rpc <url>  # verify an address holds code
+blackheart intel discover contract "USDC ethereum" --chain ethereum --rpc <url>
 blackheart intel discover chain base           # resolve a chain id (keyless registry first)
+blackheart intel bootstrap --root <proj>       # optional env template for a project
 ```
+
+Providers: GitHub issues/PRs, NVD CVEs (with EPSS enrichment), CISA KEV
+(exploited in the wild), OSV package advisories, Stack Exchange, Hacker News,
+DuckDuckGo and Wikipedia.
 
 `intel discover` turns external text into **verified infrastructure facts**: an RPC
 endpoint is only `verified` once a real `eth_chainId` call answers (and matches the
@@ -446,7 +450,6 @@ prerequisite is absent):
 | `forge-std` in `harnesses/adversarial/`, `echidna`/`medusa`/`halmos`/`slither`/`mythril` | `tests/test_adversarial_harness.py` |
 | `harnesses/hyperliquid-bridge/fetch.sh`, `harnesses/aave-wrapper/fetch-deps.sh` | `tests/test_bridge_real_source.py`, `tests/test_wrapper_real_source.py` |
 | `PyYAML` | `tests/test_gha.py`, `tests/test_gha_bench.py` |
-| `BLACKHEART_LIVE_YOU=1` + `YDC_API_KEY` | the live You.com smoke tests |
 
 The Foundry PoC/invariant harnesses are run separately:
 
@@ -474,8 +477,7 @@ passed/failed/skipped totals, see
 
 BLACKHEART never runs destructive production testing, never broadcasts exploit
 transactions to a live network, and never submits a report or discloses a finding
-without explicit user approval. It does not spend money by default: the only
-billable capability (paid You.com research/contents) refuses to run unless the
-caller explicitly opts in *and* sets a hard per-run call cap. Private engagement
+without explicit user approval. It does not spend money by default: every
+external-intelligence provider is keyless and unbilled. Private engagement
 evidence lives under `research/private/` and is gitignored — never commit target
 data, secrets, or bounty-confidential material.

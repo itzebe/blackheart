@@ -1,7 +1,7 @@
 # Search, caching and duplicate detection
 
-BLACKHEART asks You.com (and, when the operator opts in, keyless fallbacks) for
-external context, but it never asks the same question twice while the answer is
+BLACKHEART asks its keyless external-intelligence providers for external
+context, but it never asks the same question twice while the answer is
 fresh, and it never presents a duplicate as new. Two modules make that true.
 
 ## 1. The query cache — `blackheart/intelligence/cache.py`

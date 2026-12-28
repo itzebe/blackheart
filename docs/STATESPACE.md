@@ -237,10 +237,10 @@ searches for what breaks.
 ### External research (capability #9)
 
 After a runtime finding, `research_finding` asks BLACKHEART's existing
-external-intelligence layer (You.com first, then the free keyless providers)
+external-intelligence layer (the keyless public providers)
 whether the same weakness is already known. External text is passed through
 `quarantine_sources` before use, so an injected instruction in a fetched page
-cannot steer the engine. A missing key is reported as `unavailable` with a setup
+cannot steer the engine. A missing provider is reported as `unavailable` with a setup
 hint — never as a fabricated result or a fake negative.
 
 ### Using the runtime engine

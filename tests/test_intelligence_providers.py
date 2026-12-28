@@ -5,14 +5,11 @@ provider code (request building, error classification, retries, fallback,
 provenance, disagreement) is exercised with no network and no spend. The
 keyless providers are pointed at the same mock so their parsing is tested too.
 
-One opt-in live test at the bottom is skipped unless ``BLACKHEART_LIVE_YOU=1``
-and ``YDC_API_KEY`` are both set; it proves the live integration is real.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -20,18 +17,19 @@ from typing import ClassVar
 
 import pytest
 
-import blackheart.intelligence.youcom as yc
 from blackheart.intelligence.providers import (
+    CisaKevProvider,
     DuckDuckGoProvider,
     GitHubProvider,
     HackerNewsProvider,
     NvdProvider,
+    OsvProvider,
     ProviderRegistry,
     SearchRouter,
     StackExchangeProvider,
     WikipediaProvider,
 )
-from blackheart.intelligence.youcom import ErrorKind, YouComClient
+from blackheart.intelligence.types import ErrorKind
 
 # --------------------------------------------------------------------------- #
 # A configurable mock server
@@ -99,26 +97,23 @@ def mock_server(monkeypatch):
     _Handler.counters = {}
     _Handler.routes = {}
     _Handler.sleep_s = 0.0
-    # Point the You.com client endpoints and the keyless provider bases here.
-    monkeypatch.setattr(yc, "SEARCH_URL", f"{base}/v1/search")
-    monkeypatch.setattr(yc, "CONTENTS_URL", f"{base}/v1/contents")
-    monkeypatch.setattr(yc, "RESEARCH_URL", f"{base}/v1/research")
+    # Point the keyless provider bases here.
     monkeypatch.setattr(DuckDuckGoProvider, "BASE", f"{base}/ddg")
     monkeypatch.setattr(WikipediaProvider, "BASE", f"{base}/wiki")
     monkeypatch.setattr(GitHubProvider, "BASE", f"{base}/gh")
     monkeypatch.setattr(NvdProvider, "BASE", f"{base}/nvd")
     monkeypatch.setattr(StackExchangeProvider, "BASE", f"{base}/se")
     monkeypatch.setattr(HackerNewsProvider, "BASE", f"{base}/hn")
+    monkeypatch.setattr(CisaKevProvider, "URL", f"{base}/kev")
+    monkeypatch.setattr(OsvProvider, "URL", f"{base}/osv")
+    monkeypatch.setattr(OsvProvider, "VULN_URL", f"{base}/osv/vulns/")
+    monkeypatch.setattr(NvdProvider, "EPSS_URL", f"{base}/epss")
     try:
         yield base
     finally:
         srv.shutdown()
 
 
-_SEARCH_OK = (200, {"results": {"web": [
-    {"url": "https://a.test/1", "title": "First", "description": "d",
-     "snippets": ["s1"], "page_age": "2025-01-01"},
-]}})
 _DDG_OK = (200, {"Heading": "Reentrancy", "AbstractURL": "https://ddg.test/r",
                  "AbstractText": "A reentrancy is...",
                  "RelatedTopics": [{"FirstURL": "https://ddg.test/1",
@@ -152,89 +147,6 @@ _HN_OK = (200, {"nbHits": 1, "hits": [
 # --------------------------------------------------------------------------- #
 # Error classification (mission requirement 8)
 # --------------------------------------------------------------------------- #
-
-def _client(**kw):
-    return YouComClient("test-key", **kw)
-
-
-@pytest.mark.parametrize("status,kind", [
-    (401, ErrorKind.INVALID_KEY),
-    (403, ErrorKind.INSUFFICIENT_SCOPE),
-    (402, ErrorKind.PAYMENT_REQUIRED),
-    (422, ErrorKind.INVALID_REQUEST),
-])
-def test_http_status_is_classified(mock_server, status, kind):
-    _Handler.routes["/v1/search"] = (status, {"detail": "nope"})
-    r = _client().search("x")
-    assert r.ok is False and r.raw_status == 0  # result carries the reason, not a status
-    assert r.error_kind == kind
-
-
-def test_429_is_rate_limited_after_retries(mock_server):
-    _Handler.routes["/v1/search"] = (429, {"detail": "slow down"})
-    r = _client(max_retries=1).search("x")
-    assert r.ok is False and r.error_kind == ErrorKind.RATE_LIMITED
-    assert _Handler.counters["/v1/search"] == 2  # one retry
-
-
-def test_500_is_server_error_after_retries(mock_server):
-    _Handler.routes["/v1/search"] = (503, {"detail": "down"})
-    r = _client(max_retries=1).search("x")
-    assert r.ok is False and r.error_kind == ErrorKind.SERVER_ERROR
-    assert _Handler.counters["/v1/search"] == 2
-
-
-def test_transient_429_then_success_retries_and_succeeds(mock_server):
-    calls = {"n": 0}
-
-    def route(h):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            return h._respond(429, {"detail": "slow down"})
-        return h._respond(200, _SEARCH_OK[1])
-
-    _Handler.routes["/v1/search"] = route
-    r = _client(max_retries=2).search("x")
-    assert r.ok is True and calls["n"] == 2
-
-
-def test_network_timeout_is_classified(mock_server):
-    _Handler.routes["/v1/search"] = _SEARCH_OK
-    _Handler.sleep_s = 1.5
-    r = _client(timeout=1, max_retries=0).search("x")
-    assert r.ok is False and r.error_kind == ErrorKind.NETWORK
-
-
-def test_missing_key_is_reported_honestly(monkeypatch, mock_server):
-    monkeypatch.delenv("YDC_API_KEY", raising=False)
-    r = YouComClient("").search("x")
-    assert r.ok is False and r.error_kind == ErrorKind.MISSING_KEY
-    assert "YDC_API_KEY" in r.error  # clear setup instruction, not a fake success
-    assert _Handler.seen == []       # nothing was sent
-
-
-# --------------------------------------------------------------------------- #
-# Secret redaction (mission requirement 12)
-# --------------------------------------------------------------------------- #
-
-def test_key_is_redacted_from_error_messages(mock_server):
-    _Handler.routes["/v1/search"] = (401, {"detail": "bad key test-key here"})
-    r = _client().search("x")
-    assert "test-key" not in r.error
-    assert "test-key" not in json.dumps(r.to_dict())
-
-
-# --------------------------------------------------------------------------- #
-# Provenance (mission requirement 11)
-# --------------------------------------------------------------------------- #
-
-def test_sources_carry_provider_provenance(mock_server):
-    _Handler.routes["/v1/search"] = _SEARCH_OK
-    r = _client().search("x")
-    assert r.ok and r.provider == "you.com"
-    assert all(s.provider == "you.com" for s in r.sources)
-    assert r.to_dict()["provider"] == "you.com"
-
 
 def test_wikipedia_provider_parses_and_tags(mock_server):
     _Handler.routes["/wiki"] = _WIKI_OK
@@ -282,16 +194,24 @@ def test_duckduckgo_server_error_is_a_failure(mock_server):
 # Registry + fallback (mission requirement: >=2 usable free providers)
 # --------------------------------------------------------------------------- #
 
-def test_registry_lists_every_provider(mock_server):
+def test_registry_lists_every_keyless_provider(mock_server):
     reg = ProviderRegistry()
-    assert set(reg.names()) == {"you.com", "github", "nvd", "stackexchange",
-                                "hackernews", "duckduckgo", "wikipedia"}
+    assert set(reg.names()) == {"github", "nvd", "cisa-kev", "osv",
+                                "stackexchange", "hackernews", "duckduckgo",
+                                "wikipedia"}
+    assert "you.com" not in reg.names()
     statuses = {s.name: s for s in reg.status()}
-    assert statuses["you.com"].requires_key is True
-    for name in ("github", "nvd", "stackexchange", "hackernews",
-                 "duckduckgo", "wikipedia"):
+    for name in reg.names():
         assert statuses[name].requires_key is False
         assert statuses[name].available
+
+
+def test_default_order_is_keyless_and_starts_with_a_substantive_source():
+    from blackheart.intelligence.providers import DEFAULT_ORDER, SUBSTANTIVE_PROVIDERS
+    assert DEFAULT_ORDER[0] == "github"
+    assert "you.com" not in DEFAULT_ORDER
+    assert SUBSTANTIVE_PROVIDERS == frozenset(
+        {"github", "nvd", "cisa-kev", "osv"})
 
 
 def test_github_provider_parses_issues_and_carries_a_token(mock_server, monkeypatch):
@@ -410,10 +330,91 @@ def test_hackernews_falls_back_to_the_item_url_and_is_honest_when_empty(mock_ser
     assert any("no matching stories" in w for w in empty.warnings)
 
 
+# --------------------------------------------------------------------------- #
+# CISA KEV, OSV, and NVD/EPSS enrichment
+# --------------------------------------------------------------------------- #
+
+_KEV_OK = (200, {"vulnerabilities": [
+    {"cveID": "CVE-2024-21887", "vendorProject": "Ivanti",
+     "product": "Connect Secure", "vulnerabilityName": "Command injection",
+     "shortDescription": "An authenticated command injection.",
+     "knownRansomwareCampaignUse": "Known", "dueDate": "2024-02-02",
+     "dateAdded": "2024-01-10"},
+    {"cveID": "CVE-2023-0001", "vendorProject": "Other",
+     "product": "Thing", "vulnerabilityName": "Unrelated",
+     "shortDescription": "Not the query.", "dateAdded": "2023-01-01"},
+]})
+
+_OSV_OK = (200, {"vulns": [
+    {"id": "GHSA-aaaa", "summary": "Prototype pollution in requests-like package",
+     "details": "details", "aliases": ["CVE-2024-1234"]},
+    {"id": "GHSA-aaaa", "summary": "duplicate", "aliases": []},
+]})
+
+
+def test_cisa_kev_matches_an_exploited_cve_and_keeps_its_status(mock_server):
+    _Handler.routes["/kev"] = _KEV_OK
+    r = CisaKevProvider().search("ivanti command injection")
+    assert r.ok and r.provider == "cisa-kev"
+    assert len(r.sources) == 1
+    src = r.sources[0]
+    assert src.url.endswith("CVE-2024-21887")
+    assert "Known" in src.description and "due=2024-02-02" in src.description
+
+
+def test_cisa_kev_empty_is_ok_with_a_warning(mock_server):
+    _Handler.routes["/kev"] = (200, {"vulnerabilities": []})
+    r = CisaKevProvider().search("nothing matches")
+    assert r.ok is True and r.sources == []
+    assert r.warnings and "no exploited vulnerability" in r.warnings[0]
+
+
+def test_osv_prefixed_query_returns_advisories(mock_server):
+    _Handler.routes["/osv"] = _OSV_OK
+    r = OsvProvider().search("pypi:requests")
+    assert r.ok and r.provider == "osv"
+    assert len(r.sources) == 1
+    src = r.sources[0]
+    assert src.url.endswith("GHSA-aaaa")
+    assert "CVE-2024-1234" in src.description
+
+
+def test_osv_bare_package_tries_pypi_and_npm(mock_server):
+    _Handler.routes["/osv"] = _OSV_OK
+    r = OsvProvider().search("lodash")
+    assert r.ok and len(r.sources) == 1
+    assert _Handler.counters.get("/osv", 0) == 2
+
+
+def test_osv_cve_query_uses_the_vulnerability_endpoint(mock_server):
+    _Handler.routes["/osv/vulns/CVE-2024-1234"] = (200, {
+        "id": "CVE-2024-1234", "summary": "A CVE-shaped OSV record",
+        "aliases": ["GHSA-aaaa"],
+    })
+    r = OsvProvider().search("CVE-2024-1234")
+    assert r.ok and r.sources[0].url.endswith("CVE-2024-1234")
+    assert _Handler.counters.get("/osv/vulns/CVE-2024-1234", 0) == 1
+
+
+def test_nvd_enriches_with_epss(mock_server):
+    _Handler.routes["/nvd"] = _NVD_OK
+    _Handler.routes["/epss"] = (200, {"data": [
+        {"cve": "CVE-2016-10707", "epss": "0.91234", "percentile": "0.99"},
+    ]})
+    r = NvdProvider().search("smart contract reentrancy")
+    assert r.ok and "EPSS 91.2%" in r.sources[0].description
+
+
+def test_epss_failure_does_not_fail_the_nvd_search(mock_server):
+    _Handler.routes["/nvd"] = _NVD_OK
+    _Handler.routes["/epss"] = (500, {"e": "down"})
+    r = NvdProvider().search("smart contract reentrancy")
+    assert r.ok and "EPSS" not in r.sources[0].description
+
+
 def test_router_uses_nvd_as_a_keyless_substantive_fallback(monkeypatch, mock_server):
-    # You.com is not configured and the thin entity APIs have nothing: NVD is a
-    # real corpus, so it must answer and be preferred over an empty result.
-    monkeypatch.delenv("YDC_API_KEY", raising=False)
+    # The thin entity APIs have nothing: NVD is a real corpus, so it must
+    # answer and be preferred over an empty result.
     _Handler.routes["/nvd"] = _NVD_OK
     _Handler.routes["/ddg"] = (200, {"RelatedTopics": []})
     _Handler.routes["/wiki"] = (200, {"query": {"search": []}})
@@ -429,138 +430,89 @@ def test_nvd_is_substantive_but_stackexchange_is_prior_art():
     assert "stackexchange" not in SUBSTANTIVE_PROVIDERS
 
 
-def test_registry_youcom_unavailable_without_key(monkeypatch, mock_server):
-    monkeypatch.delenv("YDC_API_KEY", raising=False)
-    reg = ProviderRegistry()
-    st = {s.name: s for s in reg.status()}["you.com"]
-    assert st.available is False and st.key_present is False
+def test_router_uses_nvd_as_a_substantive_source(mock_server, monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    _Handler.routes["/gh"] = (200, {"items": []})
+    _Handler.routes["/nvd"] = _NVD_OK
+    out = SearchRouter(ProviderRegistry()).search("smart contract reentrancy")
+    assert out.ok and out.provider == "nvd"
+    assert out.result is not None and out.result.sources[0].provider == "nvd"
 
 
-def test_router_skips_unconfigured_and_uses_keyless(monkeypatch, mock_server):
-    monkeypatch.delenv("YDC_API_KEY", raising=False)
-    _Handler.routes["/ddg"] = _DDG_OK
-    _Handler.routes["/wiki"] = _WIKI_OK
+def test_router_falls_back_on_provider_outage(mock_server, monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    _Handler.routes["/gh"] = (500, {"detail": "down"})
+    _Handler.routes["/nvd"] = _NVD_OK
     out = SearchRouter(ProviderRegistry()).search("reentrancy")
-    assert out.ok and out.provider == "duckduckgo"
-    skipped = [a for a in out.attempts if a.get("skipped")]
-    assert skipped and skipped[0]["provider"] == "you.com"
-
-
-def test_router_enforces_primary_and_skips_generic_by_default(mock_server):
-    # You.com is configured and up: it is the *only* provider used, so a technical
-    # query is never silently answered by a thin keyless provider.
-    _Handler.routes["/v1/search"] = _SEARCH_OK
-    _Handler.routes["/ddg"] = _DDG_OK
-    _Handler.routes["/wiki"] = _WIKI_OK
-    reg = ProviderRegistry(youcom_client=YouComClient("test-key"))
-    out = SearchRouter(reg).search("reentrancy")
-    assert out.ok and out.provider == "you.com"
-    assert [a["provider"] for a in out.attempts if not a.get("skipped")] == ["you.com"]
-    assert "/ddg" not in _Handler.counters and "/wiki" not in _Handler.counters
-
-
-def test_router_falls_back_on_provider_outage_when_opted_in(mock_server):
-    # You.com is configured but the service is down (503 after retries). Falling
-    # back is *opt-in*: the caller asks for it explicitly.
-    _Handler.routes["/v1/search"] = (503, {"detail": "down"})
-    _Handler.routes["/ddg"] = _DDG_OK
-    reg = ProviderRegistry(youcom_client=YouComClient("test-key", max_retries=1))
-    out = SearchRouter(reg).search("reentrancy", allow_fallback=True)
-    assert out.ok and out.provider == "duckduckgo"
+    assert out.ok and out.provider == "nvd"
     first = out.attempts[0]
-    assert first["provider"] == "you.com" and first["ok"] is False
+    assert first["provider"] == "github" and first["ok"] is False
     assert first["error_kind"] == ErrorKind.SERVER_ERROR
 
 
-def test_router_primary_outage_is_honest_without_fallback(mock_server):
-    # The enforced default does NOT silently substitute a generic provider: with
-    # You.com down and no opt-in, the routed search reports the failure.
-    _Handler.routes["/v1/search"] = (503, {"detail": "down"})
-    _Handler.routes["/ddg"] = _DDG_OK
-    reg = ProviderRegistry(youcom_client=YouComClient("test-key", max_retries=1))
-    out = SearchRouter(reg).search("reentrancy")
-    assert out.ok is False
-    assert "/ddg" not in _Handler.counters
-
-
-def test_router_prefers_provider_with_results_over_empty_when_opted_in(mock_server):
-    # You.com returns a valid but empty result set; with fallback opted in, the
-    # router keeps looking rather than returning the empty answer.
-    _Handler.routes["/v1/search"] = (200, {"results": {"web": []}})
+def test_router_prefers_a_provider_with_results_over_an_empty_one(mock_server,
+                                                                  monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    _Handler.routes["/gh"] = (200, {"items": []})
+    _Handler.routes["/nvd"] = (200, {"totalResults": 0, "vulnerabilities": []})
+    _Handler.routes["/se"] = (200, {"items": [], "quota_remaining": 10})
+    _Handler.routes["/hn"] = (200, {"hits": []})
     _Handler.routes["/ddg"] = (200, {"RelatedTopics": []})
     _Handler.routes["/wiki"] = _WIKI_OK
-    out = SearchRouter(ProviderRegistry()).search("reentrancy", allow_fallback=True)
+    out = SearchRouter(ProviderRegistry()).search("reentrancy")
     assert out.ok and out.provider == "wikipedia"
 
 
 def test_router_reports_failure_honestly_when_all_fail(mock_server):
-    _Handler.routes["/v1/search"] = (503, {"detail": "down"})
-    _Handler.routes["/ddg"] = (500, {"e": "x"})
-    _Handler.routes["/wiki"] = (500, {"e": "x"})
+    for path in ("/gh", "/nvd", "/kev", "/osv", "/se", "/hn", "/ddg", "/wiki"):
+        _Handler.routes[path] = (500, {"e": "x"})
     out = SearchRouter(ProviderRegistry()).search("x")
     assert out.ok is False
-    assert out.result is None or out.result.sources == []  # nothing fabricated
+    assert out.result is None or out.result.sources == []
     assert all(a.get("ok") is False for a in out.attempts if not a.get("skipped"))
 
 
-def test_router_never_substitutes_a_fabricated_result(mock_server):
-    _Handler.routes["/v1/search"] = (503, {"detail": "down"})
-    _Handler.routes["/ddg"] = (500, {})
-    _Handler.routes["/wiki"] = (500, {})
-    out = SearchRouter(ProviderRegistry()).search("x")
-    # A failed routed search must not return ok with sources from thin air.
-    assert out.ok is False
-
-
-# --------------------------------------------------------------------------- #
-# Cross-check / disagreement (mission requirement 10)
-# --------------------------------------------------------------------------- #
-
-def test_cross_check_records_disagreement_not_a_forced_winner(mock_server):
-    _Handler.routes["/v1/search"] = _SEARCH_OK
-    _Handler.routes["/ddg"] = (200, {"Heading": "h", "AbstractURL":
-                                     "https://other.test/1",
-                                     "AbstractText": "x", "RelatedTopics": []})
+def test_cross_check_records_disagreement_not_a_forced_winner(mock_server,
+                                                              monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    _Handler.routes["/gh"] = (200, {"items": [
+        {"html_url": "https://a.test/1", "title": "A", "body": ""},
+    ]})
     _Handler.routes["/wiki"] = _WIKI_OK
-    reg = ProviderRegistry(youcom_client=YouComClient("test-key"))
-    out = SearchRouter(reg).search("reentrancy", cross_check=True)
-    assert out.ok and out.provider == "you.com"
+    out = SearchRouter(ProviderRegistry()).search("reentrancy", cross_check=True)
+    assert out.ok and out.provider == "github"
     by_provider = {d["provider"]: d for d in out.disagreements if d.get("ok")}
-    assert "duckduckgo" in by_provider
-    ddg = by_provider["duckduckgo"]
-    assert ddg["only_in_primary"] == ["https://a.test/1"]
-    assert ddg["only_in_other"] == ["https://other.test/1"]
-    assert ddg["shared"] == []
+    assert "wikipedia" in by_provider
+    wiki = by_provider["wikipedia"]
+    assert wiki["only_in_primary"] == ["https://a.test/1"]
+    assert wiki["only_in_other"]
+    assert wiki["shared"] == []
 
 
 # --------------------------------------------------------------------------- #
 # Project bootstrap / inheritance (mission: future projects inherit it)
 # --------------------------------------------------------------------------- #
 
-def test_bootstrap_writes_mcp_without_secret(tmp_path, monkeypatch):
+def test_bootstrap_writes_a_keyless_env_template_without_a_secret(tmp_path,
+                                                                  monkeypatch):
     from blackheart.intelligence.bootstrap import bootstrap_project
 
     monkeypatch.setenv("YDC_API_KEY", "ydc-secret-value")
     res = bootstrap_project(tmp_path)
-    text = (tmp_path / ".openhands" / "mcp.json").read_text()
-    assert "${YDC_API_KEY}" in text
+    text = (tmp_path / ".openhands" / "intelligence.env.example").read_text()
+    assert "keyless" in text.lower()
     assert "ydc-secret-value" not in text
-    assert "https://api.you.com/mcp" in text
-    assert res.mcp_written is True
+    assert "YDC_API_KEY" not in text
+    assert res.env_example_written is True
+    assert not (tmp_path / ".openhands" / "mcp.json").exists()
 
 
-def test_bootstrap_is_idempotent_and_merges(tmp_path):
+def test_bootstrap_is_idempotent(tmp_path):
     from blackheart.intelligence.bootstrap import bootstrap_project
 
-    mcp = tmp_path / ".openhands" / "mcp.json"
-    mcp.parent.mkdir(parents=True)
-    mcp.write_text(json.dumps({"mcpServers": {"existing": {"url": "x"}}}))
     bootstrap_project(tmp_path)
-    data = json.loads(mcp.read_text())
-    assert "existing" in data["mcpServers"]   # project's own server preserved
-    assert "youdotcom" in data["mcpServers"]  # capability added
     second = bootstrap_project(tmp_path)
-    assert second.mcp_written is False        # no change on the second run
+    assert second.env_example_written is False
 
 
 def test_project_disable_requires_a_reason(tmp_path):
@@ -568,9 +520,9 @@ def test_project_disable_requires_a_reason(tmp_path):
 
     cfg = tmp_path / ".openhands" / "intelligence.json"
     cfg.parent.mkdir(parents=True)
-    cfg.write_text(json.dumps({"disable": {"you.com": "", "wikipedia": "no key policy"}}))
+    cfg.write_text(json.dumps({"disable": {"github": "", "wikipedia": "no key policy"}}))
     loaded = load_project_config(tmp_path)
-    assert "you.com" not in loaded["disable"]        # reasonless -> ignored
+    assert "github" not in loaded["disable"]        # reasonless -> ignored
     assert loaded["disable"]["wikipedia"] == "no key policy"
 
 
@@ -579,25 +531,24 @@ def test_registry_respects_explicit_project_disable(tmp_path):
 
     cfg = tmp_path / ".openhands" / "intelligence.json"
     cfg.parent.mkdir(parents=True)
-    cfg.write_text(json.dumps({"disable": {"you.com": "project policy: no external key"}}))
+    cfg.write_text(json.dumps({"disable": {"github": "project policy"}}))
     reg = ProviderRegistry(project_root=str(tmp_path))
-    assert "you.com" not in reg.names()
-    assert reg.disabled["you.com"].startswith("project policy")
+    assert "github" not in reg.names()
+    assert reg.disabled["github"].startswith("project policy")
 
 
 # --------------------------------------------------------------------------- #
 # CLI integration (inherited capability + honest setup)
 # --------------------------------------------------------------------------- #
 
-def test_cli_providers_reports_unconfigured_honestly(monkeypatch, capsys):
+def test_cli_providers_reports_keyless_availability(capsys):
     from blackheart.cli import main
 
-    monkeypatch.delenv("YDC_API_KEY", raising=False)
     rc = main(["intel", "providers"])
     out = capsys.readouterr().out
     assert rc == 0
-    assert "UNAVAILABLE" in out          # not a fake success
-    assert "duckduckgo" in out and "wikipedia" in out
+    assert "github" in out and "nvd" in out and "wikipedia" in out
+    assert "available" in out and "you.com" not in out.lower()
 
 
 def test_cli_bootstrap_then_registry_inherits(tmp_path, capsys):
@@ -606,25 +557,8 @@ def test_cli_bootstrap_then_registry_inherits(tmp_path, capsys):
 
     rc = main(["intel", "bootstrap", "--root", str(tmp_path)])
     assert rc == 0
-    assert (tmp_path / ".openhands" / "mcp.json").is_file()
-    assert load_project_config(tmp_path) == {}  # no disable written
-
-
-# --------------------------------------------------------------------------- #
-# Opt-in live smoke (spends nothing: a snippets search is unbilled)
-# --------------------------------------------------------------------------- #
-
-@pytest.mark.skipif(
-    not (os.environ.get("BLACKHEART_LIVE_YOU") == "1" and os.environ.get("YDC_API_KEY")),
-    reason="set BLACKHEART_LIVE_YOU=1 and YDC_API_KEY to run the live smoke test",
-)
-def test_live_you_search_returns_real_sources():
-    client = YouComClient(timeout=30, max_retries=1)
-    r = client.search("erc4626 share inflation", count=3)
-    assert r.ok and r.raw_status == 200
-    assert r.provider == "you.com"
-    assert all(s.provider == "you.com" for s in r.sources)
-    assert all(s.url.startswith("http") for s in r.sources)
+    assert (tmp_path / ".openhands" / "intelligence.env.example").is_file()
+    assert load_project_config(tmp_path) == {}
 
 
 # --------------------------------------------------------------------------- #
@@ -649,15 +583,15 @@ def test_collect_disclosures_records_provenance_and_coverage():
                            queries=["erc4626 inflation", "share inflation attack"])
 
     def search_fn(query, count):
-        return _StubResult(True, "you.com", [
-            _StubSource(f"https://a.test/{query[:4]}", "you.com", "A"),
-            _StubSource(f"https://b.test/{query[:4]}", "you.com", "B"),
+        return _StubResult(True, "github", [
+            _StubSource(f"https://a.test/{query[:4]}", "github", "A"),
+            _StubSource(f"https://b.test/{query[:4]}", "github", "B"),
         ])
 
     collect_disclosures(review, search_fn)
     assert len(review.disclosures) == 4            # deduped by URL
-    assert all(d.source == "you.com" for d in review.disclosures)
-    assert review.databases_searched == ["you.com"]  # real coverage, not hand-written
+    assert all(d.source == "github" for d in review.disclosures)
+    assert review.databases_searched == ["github"]  # real coverage, not hand-written
 
 
 def test_collect_disclosures_failed_provider_is_recorded_not_faked():
@@ -717,9 +651,9 @@ def test_cli_novelty_search_uses_router_and_keeps_gate_meaning(tmp_path, monkeyp
 
     class _Router:
         def search(self, query, count=10, **kw):
-            return _Routed(_StubResult(True, "you.com", [
-                _StubSource("https://a.test/1", "you.com", "A"),
-                _StubSource("https://a.test/2", "you.com", "B"),
+            return _Routed(_StubResult(True, "github", [
+                _StubSource("https://a.test/1", "github", "A"),
+                _StubSource("https://a.test/2", "github", "B"),
             ]))
 
     import blackheart.intelligence.providers as p

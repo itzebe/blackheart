@@ -173,7 +173,7 @@ one resolves a *live* endpoint through `blackheart/rpc.py`, in a fixed order:
 
 1. the operator's explicit `--rpc` / `$BLACKHEART_ETH_RPC` (always wins, verbatim);
 2. the keyless `chainid.network` registry;
-3. **You.com** discovery (`blackheart.intelligence.discover`), the enforced provider;
+3. keyless search discovery (`blackheart.intelligence.discover`);
 4. a last-resort list of well-known endpoints.
 
 Every candidate is probed with a real `eth_chainId` call; only one that *answered*
@@ -181,15 +181,13 @@ Every candidate is probed with a real `eth_chainId` call; only one that *answere
 resolver returns `""` and says so — it never returns an endpoint it did not see
 answer.
 
-## You.com is the enforced provider
+## The intelligence router is keyless
 
-The intelligence router no longer silently falls through to a generic keyless
-provider while the primary is up. When You.com is configured it is the **whole**
-order: a technical query is never answered by a thin DuckDuckGo/Wikipedia result.
-The keyless fallbacks are preserved as an explicit, opt-in capability
-(`--allow-fallback` on `blackheart intel route` / `investigate`, or
-`SearchRouter.search(..., allow_fallback=True)`), and are used automatically only
-when the primary is *not configured* — honest degradation beats no context.
+The router searches the keyless providers in a fixed order (GitHub issues, NVD
+CVEs, CISA KEV, OSV, Stack Exchange, Hacker News, DuckDuckGo, Wikipedia). It
+skips an unavailable provider, tries the next on failure, and never presents a
+fabricated or cached result as a live one. When every provider fails the routed
+result is `ok: False` with no sources.
 
 ## The compatibility gate
 

@@ -194,7 +194,7 @@ class CycleConfig:
     quiet: bool = False
     #: Fetch and diff verified source when a deployment changes (Sourcify).
     source_diff: bool = True
-    #: Run the You.com known-issue lookup for a target that changed this cycle.
+    #: Run the keyless known-issue lookup for a target that changed this cycle.
     dedupe: bool = False
 
 

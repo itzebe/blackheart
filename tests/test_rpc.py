@@ -10,7 +10,7 @@ The properties that matter, and are asserted here with no network:
   * a proven endpoint is remembered while its cache entry is fresh, and a stale
     one is not trusted;
   * the resolution order is explicit -> cache -> curated public -> registry ->
-    You.com;
+    keyless search;
   * candidates are probed in parallel but the result follows preference order;
   * when nothing answers, the result is honest (``ok=False``, a reason, a trail).
 """
@@ -166,14 +166,14 @@ def test_registry_is_used_when_no_public_endpoint_answers(monkeypatch):
                         lambda chain, timeout=15: ["http://reg"])
 
     def _no_search(*a, **k):
-        raise AssertionError("You.com search must not run when the registry answers")
+        raise AssertionError("keyless search must not run when the registry answers")
 
     monkeypatch.setattr(disc, "discover_rpc_endpoints", _no_search)
     res = rpc.resolve_rpc("mainnet")
     assert res.ok and res.source == "registry" and res.url == "http://reg"
 
 
-def test_youcom_search_is_used_when_public_and_registry_are_empty(monkeypatch):
+def test_keyless_search_is_used_when_public_and_registry_are_empty(monkeypatch):
     monkeypatch.setattr(rpc, "probe_rpc", _fake_probe({}))
     monkeypatch.setitem(rpc.PUBLIC_ENDPOINTS, 1, ())
     import blackheart.intelligence.discover as disc
@@ -187,7 +187,7 @@ def test_youcom_search_is_used_when_public_and_registry_are_empty(monkeypatch):
     monkeypatch.setattr(disc, "discover_rpc_endpoints",
                         lambda chain, **k: _Found())
     res = rpc.resolve_rpc("mainnet")
-    assert res.ok and res.source == "you.com" and res.url == "http://you"
+    assert res.ok and res.source == "keyless-search" and res.url == "http://you"
 
 
 def test_no_endpoint_answering_is_an_honest_failure(monkeypatch):

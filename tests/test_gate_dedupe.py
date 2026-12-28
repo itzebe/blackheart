@@ -1,4 +1,4 @@
-"""Tests for wiring the You.com duplicate check into the bounty gate.
+"""Tests for wiring the keyless duplicate check into the bounty gate.
 
 The contract: ``duplicate_check`` is filled from the search; ``known_or_fixed``
 is set only with the explicit ``assume_known`` opt-in; an operator's existing
@@ -11,7 +11,7 @@ from __future__ import annotations
 from blackheart.bounty import CandidateRecord
 from blackheart.bounty.dedupe import candidate_view, dedupe_candidate
 from blackheart.intelligence.providers import RoutedSearch
-from blackheart.intelligence.youcom import IntelResult, Source
+from blackheart.intelligence.types import IntelResult, Source
 
 
 class FakeSearcher:
@@ -24,10 +24,10 @@ class FakeSearcher:
         self.calls += 1
         if self.raise_exc is not None:
             raise self.raise_exc
-        result = IntelResult(operation="search", ok=True, provider="you.com",
+        result = IntelResult(operation="search", ok=True, provider="github",
                              query=query)
         result.sources = list(self.sources)
-        return RoutedSearch(ok=True, provider="you.com", result=result)
+        return RoutedSearch(ok=True, provider="github", result=result)
 
 
 def _record(**overrides) -> CandidateRecord:
@@ -47,10 +47,10 @@ def _record(**overrides) -> CandidateRecord:
 MATCH = Source(
     url="https://github.com/fractal-bitcoin/fractal-indexer/issues/1",
     title="ProcessInscribeWithdraw uint128 overflow panic in module withdraw",
-    snippets=["ReadyToWithdrawAmount.Add panics on overflow"], provider="you.com",
+    snippets=["ReadyToWithdrawAmount.Add panics on overflow"], provider="github",
 )
 UNRELATED = Source(url="https://example.com/weather",
-                   title="Tomorrow's weather forecast", provider="you.com")
+                   title="Tomorrow's weather forecast", provider="github")
 
 
 def test_view_maps_candidate_fields():

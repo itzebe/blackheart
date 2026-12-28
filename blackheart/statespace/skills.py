@@ -287,7 +287,7 @@ SKILLS: tuple[Skill, ...] = (
             "Is the suspected issue already known/disclosed (a duplicate)?",
             "What was the fix, and does this target apply an equivalent one?",
         ),
-        testing_methods=("external intelligence search (You.com)", "novelty gate",
+        testing_methods=("external intelligence search (keyless providers)", "novelty gate",
                          "pattern match against known disclosures"),
         expected_outputs=("a novelty/duplicate assessment", "the fix to compare against"),
         falsification=("the issue is already disclosed (then it is a duplicate, not new)",),
