@@ -65,8 +65,8 @@ The guarded twin differs in **one method** — `_backed` — and holds both.
 ```
 blackheart differential --target stake-rate-gap
 blackheart differential --target native-yield-mint
-blackheart certify --target stake-rate-gap --depth 4
-blackheart certify --target native-yield-mint --depth 4
+blackheart differential --target stake-rate-gap --depth 4   # escalate to the certifier
+blackheart differential --target native-yield-mint --depth 4
 blackheart coverage                      # both are named under their categories
 blackheart manipulation match <path>     # flash-loan-rate-gap, unbacked-native-mint
 blackheart scan <path>                   # sol-stored-rate-settlement, sol-native-yield-mint

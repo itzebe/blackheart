@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .grounding.claims import CLAIM_KINDS
 from .mindset import (
     ATTACKER_QUESTION,
     BLACKHEART_PERSONA,
@@ -766,6 +767,24 @@ ESCALATION_DOCTRINE = (
     "the engine reports on it."
 )
 
+#: A statement an agent or a model writes is a claim about an artifact, and the
+#: artifact decides. Stated once here and rendered in the doctrine, the prompt
+#: block and `blackheart ground`.
+GROUNDING_DOCTRINE = (
+    "A statement that names a file and line, a symbol, a quoted line of code, a "
+    "command, an engine, an objective class, a test, a finding or an evidence id "
+    "is a claim about an artifact, and the artifact decides. A claim whose artifact "
+    "does not exist is ungrounded; a claim whose artifact says something else is "
+    "contradicted; a claim that cannot be checked from here is unverifiable and is "
+    "never counted as grounded. A citation is never softened into a plausible one: "
+    "a symbol at another line, a quote that is not verbatim, a number with no log "
+    "and a status word the vocabulary does not carry all fail closed. Every "
+    "model-authored reference is grounded against the exact content the model was "
+    "shown, before it can become a lead, and `blackheart ground` audits a report or "
+    "a finding record against the same rule. Prose is not evidence, and a bounded "
+    "negative is never clean."
+)
+
 #: The four questions the class is hunted with, so a mission can ask them by name.
 LEDGER_DESYNC_QUESTIONS: tuple[tuple[str, str], ...] = (
     ("pair", "which quantity is recorded twice -- an aggregate and a per-account ledger?"),
@@ -1003,6 +1022,8 @@ def doctrine_dict() -> dict:
         "financial_model_doctrine": FINANCIAL_MODEL_DOCTRINE,
         "class_ledger_doctrine": CLASS_LEDGER_DOCTRINE,
         "escalation_doctrine": ESCALATION_DOCTRINE,
+        "grounding_doctrine": GROUNDING_DOCTRINE,
+        "grounding_claim_kinds": list(CLAIM_KINDS),
         "ledger_desync_doctrine": LEDGER_DESYNC_DOCTRINE,
         "ledger_desync_questions": [
             {"key": k, "question": q} for k, q in LEDGER_DESYNC_QUESTIONS],
@@ -1068,6 +1089,10 @@ def doctrine_prompt_block() -> str:
         "Treat the financial model as part of the attack surface: a protocol that "
         "values one asset two ways, or whose mechanism trades in the pool that "
         "prices it, is exploitable with correct code and no market move. "
+        "Ground every claim you make in an artifact: a file and line, a symbol, "
+        "a verbatim quote, a command, a finding or an evidence id must exist and "
+        "say what you say it says; a citation that does not resolve is ungrounded "
+        "and a claim that cannot be checked is never counted as verified. "
         "Measure the class list against reality: every known bug type is placed "
         "against a live incident corpus, a class the corpus names and the ledger "
         "does not place is a gap, and a declared out-of-scope class is counted, "
@@ -1258,6 +1283,15 @@ def doctrine_document() -> str:
                  "it; `--escalate` installs what can be installed and runs the "
                  "mapped engines behind the gate; `blackheart doctor` fails if a "
                  "construct has no remedy at all.")
+    lines.append("")
+    lines.append("## A claim is grounded in an artifact, or it is not made")
+    lines.append("")
+    lines.append(GROUNDING_DOCTRINE)
+    lines.append("")
+    lines.append("`blackheart ground CLAIMS.json|REPORT.md|--record ID` audits every "
+                 "reference and exits 0 only when all of them resolve; a model "
+                 "proposal's symbol, line and quoted code are grounded against the "
+                 "exact content the model was shown before it can become a lead.")
     lines.append("")
     lines.append("## The financial model is part of the attack surface")
     lines.append("")

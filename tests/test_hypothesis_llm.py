@@ -138,3 +138,40 @@ def test_converted_hypothesis_has_every_required_field():
     hyp = as_generated_hypothesis(result.proposals[0], hyp_id="H-1")
     assert hyp.missing_fields() == []
     assert hyp.status == "ACTIVE"
+
+
+# --------------------------------------------------------------------------- #
+# Grounding: the entry point must exist in the source the model was shown
+# --------------------------------------------------------------------------- #
+
+def test_an_entry_point_absent_from_the_excerpt_is_rejected_as_ungrounded():
+    result = propose(
+        _model(), provider=_provider(_hypothesis(entry_point="teleport(address)")),
+        source_excerpts=["contract Vault { function liquidate(address who) external {} }"])
+    assert result.status == "OK"
+    assert result.proposals == []
+    assert "ungrounded" in result.rejected[0]["reason"]
+    assert "teleport" in result.rejected[0]["reason"]
+
+
+def test_an_entry_point_in_the_excerpt_is_accepted():
+    result = propose(
+        _model(), provider=_provider(_hypothesis()),
+        source_excerpts=["contract Vault { function liquidate(address who) external {} }"])
+    assert len(result.proposals) == 1
+    assert result.rejected == []
+
+
+def test_without_an_excerpt_the_entry_point_is_not_asserted_against():
+    # Nothing was supplied, so nothing can be grounded against it: the existing
+    # threat-model checks still apply and the proposal survives.
+    result = propose(_model(), provider=_provider(_hypothesis()))
+    assert len(result.proposals) == 1
+
+
+def test_the_prompt_tells_the_model_the_entry_point_must_be_in_the_source():
+    provider = _provider(_hypothesis())
+    propose(_model(), provider=provider,
+            source_excerpts=["contract Vault { function liquidate(address) external {} }"])
+    prompt = provider.calls[0][0]
+    assert "must appear verbatim in the source above" in prompt

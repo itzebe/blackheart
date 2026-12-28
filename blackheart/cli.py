@@ -14137,6 +14137,54 @@ def cmd_logic_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ground(args: argparse.Namespace) -> int:
+    """Ground every claim in an artifact: nothing false passes, nothing unverified passes."""
+    from .grounding import audit_claims, audit_text, dumps, ground_record, parse_claims
+
+    root = args.root or "."
+    if args.record:
+        from .findings import FindingRepository
+        from .store_paths import findings_root
+
+        repo = FindingRepository(args.findings_root or findings_root())
+        record = repo.get(args.record)
+        if record is None:
+            print(f"no such finding: {args.record}", file=sys.stderr)
+            return 2
+        report = ground_record(record, root=root,
+                               evidence_root=args.evidence_root or None)
+        print(dumps(report) if args.json else report.render())
+        return report.exit_code
+
+    if not args.target:
+        print("a claims file or a report is required (or --record ID)", file=sys.stderr)
+        return 2
+    path = Path(args.target)
+    if not path.exists():
+        print(f"no such path: {args.target}", file=sys.stderr)
+        return 2
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        print(f"cannot read {args.target}: {exc}", file=sys.stderr)
+        return 2
+    payload = None
+    if path.suffix.lower() == ".json":
+        try:
+            payload = json.loads(text)
+        except ValueError as exc:
+            print(f"the claims document is not JSON: {exc}", file=sys.stderr)
+            return 2
+    if payload is not None:
+        claims, errors = parse_claims(payload)
+        report = audit_claims(claims, root=root)
+        report.document_errors.extend(errors)
+    else:
+        report = audit_text(text, root=root)
+    print(dumps(report) if args.json else report.render())
+    return report.exit_code
+
+
 def _corpus_readable(path: str) -> bool:
     """A corpus that cannot be parsed is an error, not an empty corpus.
 
@@ -17366,6 +17414,23 @@ def build_parser() -> argparse.ArgumentParser:
                           "(default: the privacy gate keeps it on-host)")
     lor.add_argument("--json", action="store_true", help="render the report as JSON")
     lor.set_defaults(func=cmd_logic_review)
+
+    gnd = sub.add_parser(
+        "ground",
+        help="ground every claim in a report, a claims document or a finding record",
+    )
+    gnd.add_argument("target", nargs="?",
+                     help="a claims JSON file or a Markdown/text report to audit")
+    gnd.add_argument("--root", default=".",
+                     help="repository root the claims are resolved against (default: .)")
+    gnd.add_argument("--record", default="",
+                     help="audit this finding id from the findings repository instead")
+    gnd.add_argument("--findings-root", default="",
+                     help="findings repository root (default: the configured store)")
+    gnd.add_argument("--evidence-root", default="",
+                     help="evidence store root (default: the configured store)")
+    gnd.add_argument("--json", action="store_true", help="render the report as JSON")
+    gnd.set_defaults(func=cmd_ground)
 
     les = sub.add_parser(
         "lessons",

@@ -7,6 +7,24 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- The grounding gate (`blackheart/grounding/`, `blackheart ground`). Every claim
+  an agent or a model writes about an artifact is resolved against it: a file and
+  line, a symbol, a verbatim quote, a command, an engine, an objective class, an
+  attack class, a test, a finding, an evidence id, a metric or a URL. Outcomes are
+  `GROUNDED`, `UNGROUNDED`, `CONTRADICTED` and `UNVERIFIABLE` (never counted as
+  grounded), with fail-closed exit codes 0/1/2; a path may not escape the root, a
+  symbol at another line is contradicted and the real line is named, a quote is
+  verbatim after whitespace normalisation only, a command must be one the CLI
+  parser registers, and the status vocabulary is *observed* from the package's own
+  code so it cannot drift. `SAFE`/`SECURE`/`VULNERABILITY_FREE` are contradicted by
+  the doctrine and `CLEAN` is grounded only with a named producer. Enforced in
+  `review.logic` (a model proposal's symbol/line/quote against the exact file it
+  was shown), `hypothesis.llm` (the entry point against the supplied excerpt) and
+  `ground_record`/`confirm_with_grounding` (a `CONFIRMED` record whose citations,
+  quote or evidence ids do not resolve, or which names no source). The repo's own
+  `README.md` and `AGENTS.md` are audited by the suite. Acceptance bar:
+  `tests/test_grounding.py`; see `docs/GROUNDING.md` and
+  `skills/grounding-gate/`.
 - Mission crew (`blackheart/crew/`, `blackheart crew {plan,run}`). One
   supervisor and many bounded units: the supervisor turns a mission into a
   deterministic job DAG and runs every ready unit concurrently through

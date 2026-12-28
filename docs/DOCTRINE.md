@@ -319,6 +319,12 @@ A shape the model cannot read is not a footnote, it is a hand-off. Every constru
 
 `blackheart model-gaps` names every construct and the reader for it; `--escalate` installs what can be installed and runs the mapped engines behind the gate; `blackheart doctor` fails if a construct has no remedy at all.
 
+## A claim is grounded in an artifact, or it is not made
+
+A statement that names a file and line, a symbol, a quoted line of code, a command, an engine, an objective class, a test, a finding or an evidence id is a claim about an artifact, and the artifact decides. A claim whose artifact does not exist is ungrounded; a claim whose artifact says something else is contradicted; a claim that cannot be checked from here is unverifiable and is never counted as grounded. A citation is never softened into a plausible one: a symbol at another line, a quote that is not verbatim, a number with no log and a status word the vocabulary does not carry all fail closed. Every model-authored reference is grounded against the exact content the model was shown, before it can become a lead, and `blackheart ground` audits a report or a finding record against the same rule. Prose is not evidence, and a bounded negative is never clean.
+
+`blackheart ground CLAIMS.json|REPORT.md|--record ID` audits every reference and exits 0 only when all of them resolve; a model proposal's symbol, line and quoted code are grounded against the exact content the model was shown before it can become a lead.
+
 ## The financial model is part of the attack surface
 
 The financial model is part of the attack surface. Before asking whether the code has a defect, ask whether the model it implements can be arbitraged: does the protocol value the same asset two ways (pay at one rate, book at another), does a mechanism trade in the pool whose reserves price the asset (a liquidation that moves the price it settles at), does a payout depend on a number the recipient can move? A correct implementation of an inconsistent model is still an exploit: no guard is missing, no line is wrong, and every round trip returns more than it brought while the external price never moves. Hold the market price constant and quantify the extraction -- who gains, who absorbs it, and how many loops it survives -- before reading the code for a bug. A model defect is still only a lead: it becomes a finding through the same reproduction, evidence and policy gate as any other, and whether it is mechanical arbitrage or market manipulation does not change whether the loss is real.
