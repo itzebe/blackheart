@@ -431,6 +431,37 @@ destructive testing, no fabricated evidence) and item 9 (the operator's word) ar
 in tension only in appearance -- the restrictions are the one thing the operator's
 word cannot override. A run that would cross one stops and reports the boundary.
 
+## A claim is grounded in an artifact, or it is not made
+
+`blackheart/grounding/` (`blackheart ground`) is the mechanical half of "a guess is
+never a finding", applied to the statements an agent or a model *writes*. A claim
+that names a file and line, a symbol, a verbatim quote, a command, an engine, an
+objective class, an attack class, a test, a finding, an evidence id, a metric or
+a URL is checked against that artifact. The four outcomes are `GROUNDED`,
+`UNGROUNDED` (the artifact does not exist), `CONTRADICTED` (it exists and says
+something else) and `UNVERIFIABLE` (it cannot be checked here, and is never
+counted as grounded); only `GROUNDED` passes, and exit codes are 0 / 1 / 2
+(grounded / partial / ungrounded-contradicted-empty). A path may not escape the
+root, a symbol at another line is contradicted **and the real line is named**, a
+quote is verbatim after whitespace normalisation only, a command is a command the
+CLI parser registers (`benchmark fetch` yes, `benchmark teleport` no), and a
+status word must be one the package's own code emits -- the vocabulary is
+*observed from the code*, never curated by hand, so it cannot drift. `SAFE`,
+`SECURE` and `VULNERABILITY_FREE` are contradicted by the doctrine; `CLEAN` is
+grounded only with a named producer, because `differential-fuzz` really reports it
+and it is never a security conclusion. The gate is enforced where fabrications
+enter: `review.logic` grounds every model proposal's symbol, line and quote
+against the exact file content it was shown, `hypothesis.llm` grounds the
+`entry_point` against the supplied excerpt, and `ground_record` /
+`confirm_with_grounding` refuse a `CONFIRMED` record whose citations do not
+resolve, whose code quote is not in the file it names, whose evidence id is not in
+the store, or which names no source at all. The repo's own agent-facing docs are
+audited with it: `blackheart ground AGENTS.md` and `README.md` are `GROUNDED`, and
+the two citations that pointed into fetched vendor trees were rewritten to say so
+rather than citing a path that is absent. A citation is never softened into a
+plausible one, and a bounded negative is still never clean. Acceptance bar:
+`tests/test_grounding.py`; see `docs/GROUNDING.md` and `skills/grounding-gate/`.
+
 ## How to work here
 
 1. **Read the mindset first.** `python3 -m blackheart mindset` before anything
@@ -533,7 +564,7 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `mindset`, `agents`, `objectives`, `chains`, `hypothesize`, `doctor`, `engines`,
   `statespace`, `discovery`, `value`, `assure`, `targets`, `coverage`,
   `differential`, `hunt`, `interrogate`, `intel`, `tools`, `arsenal`, `schedule`,
-  `compat`, `scan`, `drive`, `math`.
+  `compat`, `scan`, `drive`, `math`, `ground`.
 - **Autonomy** (`blackheart/autonomy/`, `blackheart autonomy --spec`) is the
   series layer over `drive`: an authorization (program, authorizer, scope), a
   total budget, and one honest verdict across targets. It refuses a target
@@ -716,7 +747,7 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
   `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/FUNNEL.md`, `docs/PROOF.md`,
-  `docs/DELIVERY.md`.
+  `docs/DELIVERY.md`, `docs/GROUNDING.md`.
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
@@ -879,7 +910,8 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   remaining `new DAO(...)` in `DAO_Creator.createDAO` passes `_curator`,
   `_proposalDeposit`, `_minTokensToCreate` and `_closingTime` -- its own
   parameters -- and the binding refused every identifier, so the creation stayed
-  unapplied and the DAO case was `UNMODELLED` at `DAO.sol:893` even though the
+  unapplied and the DAO case was `UNMODELLED` at line 893 of the fetched
+  benchmark DAO source even though the
   caller *does* choose those values. The creation path now applies exactly the
   rule a constructor parameter already follows in `_constructor_state`: an
   argument naming the creating function's parameter fills a **value-typed** slot
@@ -1796,7 +1828,8 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   invariant a caller appends after the build still appears and the returned list
   is a copy. Measured after the fix: the same hunt finishes in **81 s** and
   returns `INCOMPLETE MODEL COVERAGE` naming 516 reachable items outside the model
-  (first at `contracts/ProxyAdmin.vy:54`), which is the honest verdict, never a
+  (first in the fetched Curve tree's `contracts/ProxyAdmin.vy`), which is the
+  honest verdict, never a
   clean one. Acceptance bar: `tests/test_protocol_invariants_cache.py`.
 - **The language boundary is one registry** (`blackheart/languages.py`,
   `blackheart languages`). Every language BLACKHEART claims to know is one entry

@@ -77,6 +77,11 @@ class LogicHypothesis:
     category: str
     disproof: str
     attacker_gain: str = ""
+    #: The line the model claims the symbol is on, and the code it claims the file
+    #: contains. Both are optional to state and, when stated, must be exact: a
+    #: fabricated citation is the failure mode this gate exists for.
+    line: Optional[int] = None
+    quote: str = ""
 
     def fingerprint(self) -> str:
         raw = f"{self.file}|{self.symbol}|{self.claim}".lower()
@@ -85,12 +90,14 @@ class LogicHypothesis:
     def as_dict(self) -> dict:
         return {
             "file": self.file,
+            "line": self.line,
             "symbol": self.symbol,
             "claim": self.claim,
             "invariant": self.invariant,
             "category": self.category,
             "disproof": self.disproof,
             "attacker_gain": self.attacker_gain,
+            "quote": self.quote,
             "fingerprint": self.fingerprint(),
             "status": "LEAD",
         }
@@ -107,6 +114,9 @@ class LogicReview:
     files_sent: list[str] = field(default_factory=list)
     hypotheses: list[LogicHypothesis] = field(default_factory=list)
     rejected: list[dict] = field(default_factory=list)
+    #: How many proposals were kept, and how many were dropped because a
+    #: reference did not resolve in the file the model was shown.
+    grounding: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -120,6 +130,7 @@ class LogicReview:
             "hypothesis_count": len(self.hypotheses),
             "hypotheses": [h.as_dict() for h in self.hypotheses],
             "rejected": list(self.rejected),
+            "grounding": dict(self.grounding),
             "note": (
                 "Every hypothesis is a LEAD, never a finding. NO_HYPOTHESES means "
                 "the model proposed nothing -- it is not evidence the code is "
@@ -190,12 +201,16 @@ def build_prompt(files: dict[str, str], categories: list[str]) -> str:
         "this shape:\n"
         '{"hypotheses": [{"file": "<one file name from above>", '
         '"symbol": "<a function or variable in that file>", '
+        '"line": 42, '
         '"claim": "<what the code does that is wrong>", '
         '"invariant": "<the property it should keep>", '
         '"category": "<one category id from the list>", '
         '"disproof": "<the concrete run, test or state that would show it false>", '
-        '"attacker_gain": "<what an unprivileged caller gains, or empty>"}]}\n'
-        "Every field except attacker_gain is required and must be non-empty. "
+        '"attacker_gain": "<what an unprivileged caller gains, or empty>", '
+        '"quote": "<the exact source lines you rely on, copied verbatim>"}]}\n'
+        "Every field except attacker_gain, line and quote is required and must be "
+        "non-empty. When you state line or quote, it must be exact: a citation "
+        "that does not exist in the file is dropped as ungrounded. "
         'An empty list, {"hypotheses": []}, is the correct answer when you find '
         "nothing.")
     return "\n\n".join(parts)
@@ -223,9 +238,18 @@ def _parse_json(text: str) -> Optional[dict]:
     return value if isinstance(value, dict) else None
 
 
-def validate_proposals(payload: dict, sent_files: set[str]) -> tuple[
+def validate_proposals(payload: dict, sent_files: set[str],
+                       texts: Optional[dict[str, str]] = None) -> tuple[
         list[LogicHypothesis], list[dict]]:
-    """Keep only proposals that cite a sent file and carry a real disproof."""
+    """Keep only proposals that cite a sent file and carry a real disproof.
+
+    When ``texts`` (the exact content the model was shown) is supplied, every
+    symbol, line and quoted excerpt the proposal states is grounded against that
+    content: a symbol that is not in the file, a line past its end, a line that
+    does not hold the symbol, or a quote that is not verbatim is rejected as
+    ungrounded. Without the content a reference can only be checked for the file
+    name, so the caller should always pass it.
+    """
     accepted: list[LogicHypothesis] = []
     rejected: list[dict] = []
     seen: set[str] = set()
@@ -253,11 +277,28 @@ def validate_proposals(payload: dict, sent_files: set[str]) -> tuple[
             rejected.append({"index": index, "file": file,
                              "reason": f"unknown category {category!r}"})
             continue
+        symbol = str(item["symbol"]).strip()
+        line = _optional_int(item.get("line"))
+        if item.get("line") not in (None, "") and line is None:
+            rejected.append({"index": index, "file": file,
+                             "reason": "line is not an integer"})
+            continue
+        quote = str(item.get("quote", "") or "").strip()
+        if texts is not None:
+            from ..grounding import ground_reference
+
+            ok, reason = ground_reference(texts.get(file, ""), path=file,
+                                          symbol=symbol, quote=quote, line=line)
+            if not ok:
+                rejected.append({"index": index, "file": file,
+                                 "reason": f"ungrounded: {reason}"})
+                continue
         hypothesis = LogicHypothesis(
-            file=file, symbol=str(item["symbol"]).strip(),
+            file=file, symbol=symbol,
             claim=str(item["claim"]).strip(), invariant=str(item["invariant"]).strip(),
             category=category, disproof=str(item["disproof"]).strip(),
             attacker_gain=str(item.get("attacker_gain", "")).strip(),
+            line=line, quote=quote,
         )
         fingerprint = hypothesis.fingerprint()
         if fingerprint in seen:
@@ -267,6 +308,15 @@ def validate_proposals(payload: dict, sent_files: set[str]) -> tuple[
         seen.add(fingerprint)
         accepted.append(hypothesis)
     return accepted, rejected
+
+
+def _optional_int(value: Any) -> Optional[int]:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def review_logic(
@@ -343,9 +393,16 @@ def review_logic(
             else "the model reply was not a JSON object")
         return report
 
-    accepted, rejected = validate_proposals(payload, set(files))
+    accepted, rejected = validate_proposals(payload, set(files), texts=files)
     report.hypotheses = accepted
     report.rejected = rejected
+    report.grounding = {
+        "proposed": len(accepted) + len(rejected),
+        "accepted": len(accepted),
+        "rejected": len(rejected),
+        "ungrounded": sum(1 for r in rejected
+                          if str(r.get("reason", "")).startswith("ungrounded")),
+    }
     report.status = "PROPOSED" if accepted else "NO_HYPOTHESES"
     if skipped:
         report.reason = f"{len(skipped)} file(s) skipped by cap: {skipped[0]}"
@@ -359,6 +416,11 @@ def render(report: LogicReview) -> str:
         f"model: {report.model or '-'}",
         f"files sent: {len(report.files_sent)}  data class: {report.data_class}",
     ]
+    if report.grounding:
+        lines.append(
+            f"grounding: {report.grounding.get('accepted', 0)} accepted, "
+            f"{report.grounding.get('ungrounded', 0)} rejected as ungrounded "
+            f"(symbol/line/quote must exist in the file the model was shown)")
     if report.reason:
         lines.append(f"note: {report.reason}")
     for hypothesis in report.hypotheses:

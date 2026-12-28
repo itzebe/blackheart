@@ -15,7 +15,11 @@ from blackheart.review.logic import (
 )
 
 
-def _tree(tmp_path: Path, name: str = "Vault.sol", body: str = "contract V {}\n") -> Path:
+def _tree(tmp_path: Path, name: str = "Vault.sol",
+          body: str = ("contract V {\n    mapping(address => uint256) balances;\n"
+                       "    function withdraw(uint256 amount) external {\n"
+                       "        payable(msg.sender).transfer(amount);\n    }\n}\n")
+          ) -> Path:
     path = tmp_path / name
     path.write_text(body, encoding="utf-8")
     return path
@@ -200,3 +204,56 @@ def test_declaring_the_source_public_lets_the_router_run(tmp_path):
     assert calls["n"] == 1
     assert report.status == "PROPOSED"
     assert report.data_class == "PUBLIC"
+
+
+# --------------------------------------------------------------------------- #
+# Grounding: a symbol, a line and a quote must exist in the file the model saw
+# --------------------------------------------------------------------------- #
+
+def test_a_symbol_the_file_does_not_contain_is_rejected_as_ungrounded(tmp_path):
+    _tree(tmp_path)
+    invented = dict(VALID, symbol="drainEverything")
+    report = review_logic(tmp_path, complete=lambda p: _result({"hypotheses": [invented]}))
+    assert report.status == "NO_HYPOTHESES"
+    assert "ungrounded" in report.rejected[0]["reason"]
+    assert "drainEverything" in report.rejected[0]["reason"]
+    assert report.grounding["ungrounded"] == 1
+
+
+def test_a_line_past_the_end_or_without_the_symbol_is_rejected(tmp_path):
+    _tree(tmp_path)
+    past = dict(VALID, line=999)
+    wrong = dict(VALID, symbol="balances", line=6)
+    report = review_logic(
+        tmp_path, complete=lambda p: _result({"hypotheses": [past, wrong]}))
+    assert report.hypotheses == []
+    details = " ".join(r["reason"] for r in report.rejected)
+    assert "past the end" in details and "not near line" in details
+
+
+def test_a_fabricated_code_quote_is_rejected(tmp_path):
+    _tree(tmp_path)
+    fabricated = dict(VALID, quote="balances[msg.sender] = 0;")
+    report = review_logic(
+        tmp_path, complete=lambda p: _result({"hypotheses": [fabricated]}))
+    assert report.hypotheses == []
+    assert "verbatim" in report.rejected[0]["reason"]
+
+
+def test_an_exact_line_and_quote_are_carried_on_the_lead(tmp_path):
+    _tree(tmp_path)
+    grounded = dict(VALID, line=3, quote="payable(msg.sender).transfer(amount);")
+    report = review_logic(tmp_path, complete=lambda p: _result({"hypotheses": [grounded]}))
+    assert report.status == "PROPOSED"
+    lead = report.hypotheses[0].as_dict()
+    assert (lead["line"], lead["quote"]) == (3, "payable(msg.sender).transfer(amount);")
+    assert report.grounding == {"proposed": 1, "accepted": 1, "rejected": 0,
+                                "ungrounded": 0}
+    assert "grounding: 1 accepted" in render(report)
+
+
+def test_the_line_field_is_optional(tmp_path):
+    _tree(tmp_path)
+    report = review_logic(tmp_path, complete=lambda p: _result({"hypotheses": [VALID]}))
+    assert report.status == "PROPOSED"
+    assert report.hypotheses[0].line is None
