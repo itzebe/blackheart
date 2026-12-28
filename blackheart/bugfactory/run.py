@@ -194,10 +194,27 @@ def _model_signature(target: Any, invariants: Iterable[str]) -> tuple:
                            getattr(step, "kind", ""), getattr(step, "target", ""),
                            getattr(step, "op", ""))
                           for step in (getattr(model, "ordered", []) or []))
-            shape.append((op.name, len(getattr(model, "guards", []) or []), steps))
+            shape.append((op.name, bool(getattr(model, "modelled", True)),
+                          len(getattr(model, "guards", []) or []), steps))
     except Exception:
         shape = []
     return (tuple(shape), tuple(sorted(invariants)))
+
+
+def _unmodelled_ops(target: Any) -> tuple[str, ...]:
+    """Operations the model could not read, by name."""
+    names: list[str] = []
+    try:
+        for op in target.ops():
+            try:
+                model = target.op_model(op.name)
+            except Exception:
+                continue
+            if not getattr(model, "modelled", True):
+                names.append(op.name)
+    except Exception:
+        return ()
+    return tuple(sorted(names))
 
 
 def _target_file(source: Path, contract: str) -> Path | None:
@@ -245,6 +262,7 @@ def run_bug_factory(source: str, contract: str = "", depth: int = 2,
         return report
     report.baseline_invariants = invariants
     baseline = _model_signature(base_target, invariants)
+    baseline_unmodelled = _unmodelled_ops(base_target)
     if violations:
         report.reason = (f"the unmutated tree already violates {violations[0]}; a mutant "
                          "result could not be attributed to the mutation")
@@ -259,14 +277,15 @@ def run_bug_factory(source: str, contract: str = "", depth: int = 2,
         if wanted and mutation.key not in wanted:
             continue
         report.mutants.append(_run_one(mutation, root, path, text, contract,
-                                       baseline, depth, max_sequences, started,
-                                       time_budget, emit_dir))
+                                       baseline, baseline_unmodelled, depth,
+                                       max_sequences, started, time_budget,
+                                       emit_dir))
     return report
 
 
 def _run_one(mutation: SourceMutation, root: Path, path: Path, text: str,
-             contract: str, baseline: tuple, depth: int,
-             max_sequences: int, started: float, time_budget: float,
+             contract: str, baseline: tuple, baseline_unmodelled: tuple[str, ...],
+             depth: int, max_sequences: int, started: float, time_budget: float,
              emit_dir: str = "") -> MutantResult:
     result = MutantResult(key=mutation.key, title=mutation.title,
                           category=mutation.category, status="NOT_APPLICABLE",
@@ -274,7 +293,7 @@ def _run_one(mutation: SourceMutation, root: Path, path: Path, text: str,
     if not mutation.applies(text):
         result.reason = "shape not present in this tree"
         return result
-    mutated, count = mutation.apply(text)
+    mutated, count = mutation.apply(text, contract=contract)
     if not count:
         result.reason = "pattern did not apply"
         return result
@@ -328,6 +347,13 @@ def _run_one(mutation: SourceMutation, root: Path, path: Path, text: str,
     if truncated:
         result.status = "UNEVALUATED"
         result.reason = f"truncated at this bound: {truncated}"
+        return result
+    new_unmodelled = tuple(n for n in _unmodelled_ops(target)
+                           if n not in baseline_unmodelled)
+    if new_unmodelled:
+        result.status = "MISSED_UNMODELLED"
+        result.reason = ("the mutated code is not modelled: "
+                         + ", ".join(new_unmodelled))
         return result
     if not result.model_changed:
         result.status = "MISSED_UNMODELLED"

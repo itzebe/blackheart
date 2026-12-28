@@ -241,3 +241,36 @@ def test_the_sweep_honours_its_time_budget() -> None:
     assert sweep.skipped
     assert len(sweep.results) + len(sweep.skipped) == len(discover_contracts(str(FIXTURES)))
     assert sweep.verdict() != "ALL_CAUGHT" or not sweep.skipped
+
+
+def test_an_injection_lands_in_the_named_contract_not_the_last_brace() -> None:
+    # A file that declares an interface after the contract must not receive the
+    # backdoor: that would be a mutation of code nobody asked about.
+    from blackheart.bugfactory.catalogue import inject_unauthorized_mint
+
+    text = (
+        "pragma solidity ^0.8.20;\n"
+        "contract A {\n"
+        "    mapping(address => uint256) public balanceOf;\n"
+        "    uint256 public totalSupply;\n"
+        "    function mint(uint256 a) external { totalSupply += a; balanceOf[msg.sender] += a; }\n"
+        "}\n"
+        "interface B { function f() external; }\n")
+    mutated, count = inject_unauthorized_mint(text, contract="A")
+    assert count == 1
+    assert mutated.index("__bfMint") < mutated.index("interface B")
+
+
+def test_the_injected_names_are_the_source_s_own_slots() -> None:
+    # A hardcoded balanceOf/totalSupply writes a phantom slot on a contract that
+    # spells its state _balances/_totalSupply.
+    from blackheart.bugfactory.catalogue import inject_unauthorized_mint
+
+    text = ("pragma solidity ^0.8.20;\ncontract OZ4 {\n"
+            "    mapping(address => uint256) private _balances;\n"
+            "    uint256 private _totalSupply;\n"
+            "    function mint(uint256 a) external { _totalSupply += a; _balances[msg.sender] += a; }\n"
+            "}\n")
+    mutated, count = inject_unauthorized_mint(text, contract="OZ4")
+    assert count == 1
+    assert "_balances[msg.sender] += _totalSupply;" in mutated

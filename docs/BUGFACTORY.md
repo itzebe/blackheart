@@ -19,7 +19,7 @@ exist.
 |---|---|---|
 | `CAUGHT` | the mutant broke an invariant the entry predicted | nothing; the family is sensitive |
 | `MISSED` | the model changed, the certifier ran, nothing fired | the search or the oracle |
-| `MISSED_UNMODELLED` | the derived model is *identical*, so the statement was never modelled | the model |
+| `MISSED_UNMODELLED` | the mutated code is not modelled (a new operation the model cannot read, or an identical model) | the model |
 | `NOT_APPLICABLE` | the shape is not in this tree | nothing; it is not a miss |
 | `UNEVALUATED` | the run truncated at its bound, or ran out of time | raise the bound |
 
@@ -61,8 +61,8 @@ invariant family that must catch it.
 | `drop-supply-cap` | a mint loses its supply cap | unbacked-debt | `cap` | a seeded cap |
 | `reorder-debit-after-call` | a debit moves after the external call (reentrancy) | callback-reentrancy | `solvency` | pre-`0.8` with `call{value:}` |
 | `duplicate-supply-credit` | a mint raises the supply twice | accounting-manipulation | `conservation`/`cap` | any `totalSupply` |
-| `inject-unauthorized-mint` | an unguarded mint is injected | unbacked-debt | `conservation`/`cap` | any `balanceOf` + `totalSupply` |
-| `inject-owner-overwrite` | an unguarded authority overwrite is injected | access-control | `authorization` | any `owner` |
+| `inject-unauthorized-mint` | an unguarded mint is injected, naming the source's own ledger and supply | unbacked-debt | `conservation`/`cap` | any contract that writes a ledger and a supply |
+| `inject-owner-overwrite` | an unguarded authority overwrite is injected, naming the source's own slot | access-control | `authorization` | any contract that writes an authority slot |
 | `drop-nonzero-amount` | a zero-amount check is removed | accounting-manipulation | *(none)* | any `amount > 0` |
 
 The last row has no expected family on purpose. It is the honest survivor: it
@@ -78,6 +78,33 @@ state invariant over the model expresses it.
 | `tests/fixtures/bugfactory` — `CappedToken` | 5 | 5 | `ALL_CAUGHT` |
 | `tests/fixtures/bugfactory/token` — `AllowanceToken` | 3 | 3 | `ALL_CAUGHT` |
 | `tests/fixtures/bugfactory/legacy` — `LegacyBank` | 4 | 4 | `ALL_CAUGHT` |
+
+## Measured on code it did not write
+
+`harnesses/dvdf/src` (Damn Vulnerable DeFi), depth 2, five-minute budget:
+
+| contract | caught | survivors |
+|---|---|---|
+| `DamnValuableToken` | 3/3 | — |
+| `UnstoppableMonitor` | 1/1 | — |
+| `UnstoppableVault` | 2/4 | `flip-ledger-debit`, `inject-unauthorized-mint` — model changed, no invariant fired |
+
+6 of 8 at depth 2. The two vault survivors are honest bounded misses: at depth 3
+with a 60 000-sequence budget the search **truncates**, so both become
+`UNEVALUATED` and the run is `INCOMPLETE` — never "clean". That is the whole
+point of the split: a bound that stopped is named, not hidden.
+
+Running it there found two defects in the factory itself, both fixed:
+
+- The injected backdoor used hardcoded `balanceOf`/`totalSupply`. DVDF's token
+  spells its state `_balances`/`_totalSupply`, so the mutation wrote a phantom
+  slot — a bug nobody wrote, scored as a miss. The names now come from the
+  source's own writes (`inject_unauthorized_mint` derives the ledger and the
+  supply it assigns), so the injection is a real bug on any spelling.
+- The injection inserted before the file's **last** brace. A file that declares
+  an interface after the contract received the backdoor, and the run reported
+  `the mutated code is not modelled: IFlasher.__bfMint` — a mutation of code
+  nobody asked about. Insertion is scoped to the named contract's own block.
 
 ## Generating the bugs
 

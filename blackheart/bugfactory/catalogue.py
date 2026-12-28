@@ -33,9 +33,10 @@ class SourceMutation:
     replacement: str
     #: Substrings that must appear before the mutation is applicable at all.
     requires: tuple[str, ...] = ()
-    #: A multi-statement mutation: ``(mutated_text, replacements)``. Used where a
-    #: regex over one statement cannot express the bug (a statement reorder).
-    transform: Callable[[str], tuple[str, int]] | None = None
+    #: A multi-statement mutation: ``(mutated_text, replacements)``, given the
+    #: source and the contract it must act on. Used where a regex over one
+    #: statement cannot express the bug (a statement reorder, an injected member).
+    transform: Callable[..., tuple[str, int]] | None = None
     #: The bug only exists under wrapping arithmetic. On ``^0.8`` the subtraction
     #: this mutation exposes reverts instead of wrapping, so removing the check
     #: creates no bug and scoring it as a miss would accuse the engine of missing
@@ -48,13 +49,13 @@ class SourceMutation:
         if not all(token in text for token in self.requires):
             return False
         if self.transform is not None:
-            return self.transform(text)[1] > 0
+            return self.transform(text, contract="")[1] > 0
         return bool(re.search(self.pattern, text, re.MULTILINE))
 
-    def apply(self, text: str) -> tuple[str, int]:
+    def apply(self, text: str, contract: str = "") -> tuple[str, int]:
         """Return ``(mutated_text, replacements)``; the first match only."""
         if self.transform is not None:
-            return self.transform(text)
+            return self.transform(text, contract=contract)
         return re.subn(self.pattern, self.replacement, text, count=1, flags=re.MULTILINE)
 
     def caught_by(self, invariant_id: str) -> bool:
@@ -70,7 +71,7 @@ class SourceMutation:
 _DEBIT_LINE = re.compile(r"^[ \t]*balanceOf\[\s*msg\.sender\s*\]\s*-=\s*[^;\n]+;[ \t]*$")
 
 
-def reorder_debit_after_call(text: str) -> tuple[str, int]:
+def reorder_debit_after_call(text: str, contract: str = "") -> tuple[str, int]:
     """Move a ledger debit after the external call that follows it.
 
     The checks-effects-interactions violation: while the call is out, the
@@ -93,14 +94,73 @@ def reorder_debit_after_call(text: str) -> tuple[str, int]:
     return text, 0
 
 
-def _append_member(body: str) -> Callable[[str], tuple[str, int]]:
-    """Insert a member before the contract's final brace (the injected backdoor)."""
-    def transform(text: str) -> tuple[str, int]:
-        idx = text.rstrip().rfind("}")
+def _contract_close(text: str, contract: str) -> int:
+    """The index of the closing brace of ``contract``'s own block, or -1."""
+    if not contract:
+        return -1
+    match = re.search(rf"\bcontract\s+{re.escape(contract)}\b[^{{]*\{{", text)
+    if match is None:
+        return -1
+    depth = 0
+    for index in range(match.end() - 1, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def _append_member(body: str) -> Callable[..., tuple[str, int]]:
+    """Insert a member into the target contract's block, not the file's last brace.
+
+    A file that declares an interface after the contract would otherwise receive
+    the injected backdoor, which is a mutation of code nobody asked about.
+    """
+    def transform(text: str, contract: str = "") -> tuple[str, int]:
+        idx = _contract_close(text, contract)
+        if idx < 0:
+            idx = text.rstrip().rfind("}")
         if idx < 0:
             return text, 0
         return text[:idx] + body + "\n" + text[idx:], 1
     return transform
+
+
+_SUPPLY_WRITE = re.compile(r"([A-Za-z_]\w*)\s*\+=\s*[^;]*;")
+_LEDGER_WRITE = re.compile(r"([A-Za-z_]\w*)\[\s*[^\]]+\]\s*\+=\s*[^;]*;")
+_AUTHORITY_WRITE = re.compile(
+    r"^[ \t]*((?:owner|_owner|admin|_admin|curator|governor|controller))\s*=", re.M)
+
+
+def inject_unauthorized_mint(text: str, contract: str = "") -> tuple[str, int]:
+    """Add an unguarded mint, naming the ledger and supply the source actually uses.
+
+    A hardcoded ``balanceOf``/``totalSupply`` writes a phantom slot on a contract
+    that spells its state ``_balances``/``_totalSupply`` -- the mutation would be
+    a bug nobody wrote. The names come from the source's own writes.
+    """
+    supply = next((m.group(1) for m in _SUPPLY_WRITE.finditer(text)
+                   if "supply" in m.group(1).lower() or m.group(1).lower() == "total"),
+                  "")
+    ledger = next((m.group(1) for m in _LEDGER_WRITE.finditer(text)
+                   if "balance" in m.group(1).lower()), "")
+    if not supply or not ledger:
+        return text, 0
+    return _append_member(
+        f"    function __bfMint() external {{ {ledger}[msg.sender] += {supply}; }}"
+    )(text, contract=contract)
+
+
+def inject_owner_overwrite(text: str, contract: str = "") -> tuple[str, int]:
+    """Add an unguarded authority overwrite, naming the slot the source writes."""
+    match = _AUTHORITY_WRITE.search(text)
+    if match is None:
+        return text, 0
+    slot = match.group(1)
+    return _append_member(
+        f"    function __bfTake() external {{ {slot} = msg.sender; }}")(text, contract=contract)
 
 
 CATALOGUE: tuple[SourceMutation, ...] = (
@@ -179,26 +239,20 @@ CATALOGUE: tuple[SourceMutation, ...] = (
         title="an unguarded mint is injected into the contract",
         category="unbacked-debt",
         expects=("conservation", "cap"),
-        requires=("balanceOf", "totalSupply"),
+        requires=(),
         pattern="",
         replacement="",
-        transform=_append_member(
-            "    function __bfMint() external {\n"
-            "        balanceOf[msg.sender] += totalSupply;\n"
-            "    }"),
+        transform=inject_unauthorized_mint,
     ),
     SourceMutation(
         key="inject-owner-overwrite",
         title="an unguarded authority overwrite is injected",
         category="access-control",
         expects=("authorization",),
-        requires=("owner",),
+        requires=(),
         pattern="",
         replacement="",
-        transform=_append_member(
-            "    function __bfTake() external {\n"
-            "        owner = msg.sender;\n"
-            "    }"),
+        transform=inject_owner_overwrite,
     ),
     SourceMutation(
         key="drop-nonzero-amount",
