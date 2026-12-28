@@ -534,6 +534,25 @@ def test_a_fixture_is_cited_by_its_own_relative_path(repo_root):
     assert report.results[0].resolved["path"] == "tests/fixtures/aede_js/vulnerable_token.js"
 
 
+def test_a_readme_cites_its_own_files_relative_to_itself():
+    """A harness README writes `test/Fork.t.sol`; that is inside the harness."""
+    root = Path(__file__).resolve().parent.parent
+    report = audit_text("The fork test is `test/Fork.t.sol`.",
+                        root=str(root),
+                        document="harnesses/adversarial/README.md")
+    assert report.ok, report.render()
+    assert report.results[0].resolved["path"] == "harnesses/adversarial/test/Fork.t.sol"
+
+
+def test_a_document_relative_path_that_does_not_exist_is_still_ungrounded():
+    root = Path(__file__).resolve().parent.parent
+    report = audit_text("`test/NoSuchTest.t.sol` proves it.",
+                        root=str(root),
+                        document="harnesses/adversarial/README.md")
+    assert not report.ok
+    assert report.results[0].status == "UNGROUNDED"
+
+
 def test_a_dot_directory_written_without_its_dot_resolves(repo_root):
     """The docs write `github/workflows/ci.yml`; the directory is `.github`."""
     report = audit_text("CI lives in `github/workflows/ci.yml`.", root=str(repo_root))
@@ -605,3 +624,34 @@ def test_every_markdown_document_cites_only_what_exists(repo_root):
                 failures.append(f"    {result.status} {result.claim.kind} "
                                 f"{result.claim.path or result.claim.name} :: {result.detail}")
     assert not failures, "\n".join(failures)
+
+
+def test_the_instruction_surface_cites_only_what_exists(repo_root):
+    """The skills, agents and harness READMEs are instructions: they must not lie.
+
+    A prompt file often carries no citation at all, so ``EMPTY`` is counted and
+    not failed here -- unlike a `docs/` document, whose whole job is to describe
+    the repository. A citation that names a path which does not exist fails.
+    """
+    documents = (
+        sorted((repo_root / "skills").rglob("*.md"))
+        + sorted((repo_root / "agents").glob("*.md"))
+        + sorted((repo_root / "harnesses").glob("*/README.md"))
+        + sorted((repo_root / "report").rglob("*.md"))
+    )
+    assert len(documents) > 50
+    failures: list[str] = []
+    cited = 0
+    for path in documents:
+        document = str(path.relative_to(repo_root))
+        report = audit_text(path.read_text(encoding="utf-8", errors="replace"),
+                            root=str(repo_root), document=document)
+        if report.results:
+            cited += 1
+        if report.status in (UNGROUNDED, CONTRADICTED):
+            failures.append(f"{document}: {report.verdict_line()}")
+            for result in report.failures():
+                failures.append(f"    {result.status} {result.claim.kind} "
+                                f"{result.claim.path or result.claim.name} :: {result.detail}")
+    assert not failures, "\n".join(failures)
+    assert cited > 30, f"only {cited} of {len(documents)} documents cited anything"

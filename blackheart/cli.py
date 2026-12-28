@@ -14175,12 +14175,18 @@ def cmd_ground(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"the claims document is not JSON: {exc}", file=sys.stderr)
             return 2
+    # A document cites its own files relative to itself, so the audited path
+    # travels with the text (the README of a harness names `test/Foo.t.sol`).
+    try:
+        document = str(path.resolve().relative_to(Path(root).resolve()))
+    except ValueError:
+        document = None
     if payload is not None:
         claims, errors = parse_claims(payload)
-        report = audit_claims(claims, root=root)
+        report = audit_claims(claims, root=root, document=document)
         report.document_errors.extend(errors)
     else:
-        report = audit_text(text, root=root)
+        report = audit_text(text, root=root, document=document)
     print(dumps(report) if args.json else report.render())
     return report.exit_code
 

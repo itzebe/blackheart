@@ -70,7 +70,7 @@ Run the model first, then the source:
 
 ```
 blackheart differential --target stake-rate-gap        # the class, vulnerable vs guarded
-blackheart certify --target stake-rate-gap --depth 4   # a bounded-exhaustive witness
+blackheart differential --target stake-rate-gap --depth 4   # a bounded-exhaustive witness
 blackheart manipulation match <path>                   # flash-loan-rate-gap leads
 blackheart scan <path>                                 # sol-stored-rate-settlement leads
 ```
@@ -91,7 +91,7 @@ blackheart scan <path>                                 # sol-stored-rate-settlem
 
 ```
 blackheart differential --target native-yield-mint
-blackheart certify --target native-yield-mint --depth 4
+blackheart differential --target native-yield-mint --depth 4
 blackheart manipulation match <path>    # unbacked-native-mint leads
 blackheart scan <path>                  # sol-native-yield-mint leads
 ```

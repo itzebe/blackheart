@@ -57,7 +57,7 @@ blackheart financial detect <path> [--json]    # find the shape in real source
 blackheart financial stress --model model.json # price a declared model
 blackheart differential --target valuation-inconsistency   # break the class
 blackheart differential --target mechanism-feedback
-blackheart certify --target valuation-inconsistency --depth 4
+blackheart differential --target valuation-inconsistency --depth 4
 blackheart manipulation match <path>           # dual-valuation-loop, liquidation-feedback
 ```
 
