@@ -18078,8 +18078,10 @@ def build_parser() -> argparse.ArgumentParser:
     lrp.add_argument("--spec-dir",
                      help="run every *.json spec in a directory and summarise")
     lrp.add_argument("--cmd",
-                     help="run an operator-supplied harness command and parse "
-                          "REPRODUCED/FAIL from its stdout (any language)")
+                     help="run an operator-supplied harness command through a "
+                          "shell and parse REPRODUCED/FAIL from its stdout (any "
+                          "language; it is executed as written, so it is the "
+                          "operator's own command, never a fetched one)")
     lrp.add_argument("--timeout", type=int, default=60,
                      help="seconds before --cmd is stopped (default 60)")
     lrp.add_argument("--json", action="store_true")

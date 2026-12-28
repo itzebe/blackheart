@@ -28,7 +28,7 @@ DISCOVERED → BUILT → VALIDATED → REGISTERED
   carries the checks, their output and the limitations.
 
 Measured on the shipped descriptor (`tests/fixtures/universal_adapters/local_ledger.json`,
-which drives `harnesses/ledger_harness.py`):
+which drives `blackheart/universal/harnesses/ledger_harness.py`):
 
 ```
 $ python3 -m blackheart universal adapters \
@@ -72,7 +72,7 @@ is tested without mocks.
 - **Descriptor sources** are the package and the operator's directories; the
   factory does not *write* a descriptor from documentation. Writing one is the
   documented operator step (`blackheart/universal/ecosystems/*.json` and
-  `tests/fixtures/universal_adapters/ledger.json` are the templates).
+  `tests/fixtures/universal_adapters/local_ledger.json` are the templates).
 
 ## Documentation-derived drafts — fixed, implemented (2026-12-26)
 

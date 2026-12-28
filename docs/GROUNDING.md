@@ -106,9 +106,17 @@ JSON with `--json`; `dumps()`/`audit_claims()` are the library entry points.
 the extraction rules are deliberately narrow:
 
 - a backticked `` `path:line` `` citation anywhere in the text;
+- a backticked bare path with a directory component (`` `ingest/synthesize.py` ``),
+  which asserts the file exists and nothing more;
 - a backticked `` `blackheart <command> [sub]` `` reference anywhere in the text;
 - an unbackticked invocation **inside a fenced block** (```` ```bash ````), which
   is how a document writes a runnable command.
+
+A path in plain prose is a *mention*, not a citation: only the backticked form is
+read. A path inside a fenced block is **quoted data** -- a tool's own output, a
+source excerpt -- and is not read at all, because a recorded run is recorded
+verbatim and editing it to satisfy a linter would falsify the record. That is the
+same boundary the agent loop draws around tool output.
 
 A prose sentence that happens to begin with a command name ("blackheart
 scoreboard reads two ledgers") is not a reference, and a second word is only a
@@ -117,6 +125,30 @@ subcommand when the command's own parser declares it: `--language
 `blackheart ingest path` is a correct invocation of a positional argument.
 Numbers in prose are never turned into claims, because a number with no artifact
 is not evidence and extracting it automatically would dress it as verified.
+
+## How a path is written
+
+A citation is resolved the way this repository writes paths, and the root that
+answered is recorded on the result:
+
+| root | why |
+| --- | --- |
+| the repository root | `docs/PATCH.md`, `tests/test_grounding.py` |
+| `blackheart/` | a module is written without its package prefix: `ingest/synthesize.py` |
+| `tests/fixtures/` | a fixture is written by its own relative path: `aede_js/vulnerable_token.js` |
+| `.openhands/` | the agent overlay |
+| `.github/` | a workflow written without the leading dot: `github/workflows/ci.yml` resolves there |
+
+Three citations are `UNVERIFIABLE` rather than a false pass or a false failure,
+and each carries its reason:
+
+- `` `external:<path>` `` names a tree this repository does not carry -- the
+  scanned target, an audit report, another project. A document says so explicitly
+  instead of citing a path that cannot exist here.
+- a path under a git-ignored store (`research/private/...`, `harnesses/*/vendor/`)
+  exists only on an operator's host.
+- a path under a fetched tree (`benchmark fetch`, `recruit` clones) is absent until
+  the tree is fetched.
 
 ## Honest limits
 
@@ -127,20 +159,22 @@ is not evidence and extracting it automatically would dress it as verified.
 - `file_line` accepts a symbol within `line_window` lines of the cited line,
   because a model that reads a function header may cite a signature line rather
   than the first body line. Set `line_window` to `0` for an exact check.
-- A citation into a fetched tree (`benchmark fetch`, `recruit` clones) is
-  ungrounded while that tree is absent. That is the honest answer, not a bug.
-- The gate cannot tell an *example* from a *claim*: a document that quotes a
-  tool's output naming a source file of the *scanned target* (with a line
-  number) is reported, because that path is not in the root. Of the repository's
-  130 Markdown documents, 122 ground cleanly: six quote such a path, and two
-  carry no reference at all (`EMPTY`, which is not a pass). Fix them by naming the real artifact
-  or by removing the bare path; do not widen the gate.
+- The gate cannot tell an *example* from a *claim*: a prose sentence that names a
+  target's file is reported unless it is marked `external:`. That is deliberate.
+  When this rule was introduced it found four documents citing an artifact that had
+  moved (one engine module became `engines/strix.py`, `engines/shannon.py` and
+  `engines/pentagi.py`; a fixture was renamed `local_ledger.json`; the corpus
+  harness paths were written without their harness; `control` was written as if it
+  were a subcommand), and the gate had been silent about all of them because it
+  only read `path:line`.
 - Grounding a record says its references are real. It does not confirm a
   vulnerability and it does not price one.
 
 ## Acceptance bar
 
-`tests/test_grounding.py` (46 tests: each claim kind, every failure direction,
-the extraction rules, the record gate, the CLI, the doctrine wiring and this
-repository's own agent-facing docs), plus the grounding cases in
-`tests/test_logic_review.py` and `tests/test_hypothesis_llm.py`.
+`tests/test_grounding.py` (54 tests: each claim kind, every failure direction,
+the extraction rules, the resolution roots, the external and git-ignored answers,
+the fence boundary, the record gate, the CLI, the doctrine wiring, this
+repository's agent-facing docs and **every Markdown document in the repository**),
+plus the grounding cases in `tests/test_logic_review.py` and
+`tests/test_hypothesis_llm.py`.

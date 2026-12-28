@@ -128,6 +128,13 @@ The corpus is written to `.blackheart/known-issues/<program>.json` (override wit
 `--root`). It survives the session; re-running `preflight` adds a document to the
 existing corpus rather than replacing it.
 
+**A document that is not text is refused, never "read".** A PDF, an archive or an
+image decoded as UTF-8 is mostly replacement characters, so recording it as read
+would leave the corpus silently empty -- the one outcome the eligibility gate must
+never accept. The reader refuses it with the reason and the remedy ("extract it,
+for example with `pypdf`, and pass the `.txt`"), and a preflight whose only
+document is refused is `BLOCKED_UNREACHABLE`, never `READY`.
+
 ## Where it is enforced
 
 | Point | Call |

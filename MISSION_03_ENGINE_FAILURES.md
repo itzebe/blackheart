@@ -85,7 +85,7 @@ is what every adapter's `__init__`/`execute_scan` already expects.
 Measured after the fix: `semgrep COMPLETED findings=1 exit 1 (findings reported)`.
 
 ### F12. SARIF locations were not machine-readable (fixed)
-Every result carried `"uri": "vuln.py:3"` — a path with a line glued to it — so
+Every result carried `"uri": "external:vuln.py:3"` — a path with a line glued to it — so
 no SARIF consumer could open the file or highlight the line. **Cause:**
 `_sarif_location` copied the normalised `file:line[:col]` string straight into
 `artifactLocation.uri`. **Fix:** `blackheart/engines/report.py::_sarif_location`

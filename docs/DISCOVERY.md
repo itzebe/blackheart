@@ -151,10 +151,10 @@ assigns the miss to the **first failing stage**: `model` → `invariant` →
 ## 6. Real EVM reproduction (`harnesses/historical-corpus/`, `discovery/foundry_corpus.py`) — Capability G
 
 A Python model of a bug is a hypothesis. The Foundry harness makes it executable:
-`src/Historical.sol` holds vulnerable/patched pairs for three classes, and
-`test/HistoricalCorpusPoC.t.sol` proves, for each, that the exploit succeeds on the
+`harnesses/historical-corpus/src/Historical.sol` holds vulnerable/patched pairs for three classes, and
+`harnesses/historical-corpus/test/HistoricalCorpusPoC.t.sol` proves, for each, that the exploit succeeds on the
 vulnerable contract **and** the patched control rejects it. A stateful invariant
-suite (`test/BankInvariant.t.sol`) fuzzes the bank and **fails** on the vulnerable
+suite (`harnesses/historical-corpus/test/BankInvariant.t.sol`) fuzzes the bank and **fails** on the vulnerable
 contract while **holding** on the patched one — the differential is the evidence.
 
 Everything runs in `forge`'s in-process EVM: no fork, no broadcast, no network.

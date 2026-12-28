@@ -92,7 +92,7 @@ leads) and names the rest, or blocks when none does.
 - Detection is static (extensions, manifests, content signals). A tree with no
   manifest is `seen by file extension only, unconfirmed` — deliberately not a
   fact about the stack.
-- The descriptor set is 12 ecosystems; `languages.py` claims 31 languages. The
+- The descriptor set is 12 ecosystems; `languages.py` claims 34 languages. The
   remaining languages are served by their own front ends (scanner packs, repro
   adapters) and are named as such, not by a descriptor.
 

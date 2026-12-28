@@ -6,7 +6,7 @@ A lead is never a finding, and the guarded twin must stay clean.
 import json
 from pathlib import Path
 
-from blackheart.web3 import Web3Report, analyze_tree
+from blackheart.web3 import analyze_tree
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
