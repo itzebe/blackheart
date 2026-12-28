@@ -173,7 +173,14 @@ class GroundTruth:
         return dict(_command_map())
 
     def command_subs(self, name: str) -> set[str]:
-        """The subcommands a command accepts: a subparser set or a positional choice."""
+        """The subcommands a command accepts: a subparser set or a *positional* choice.
+
+        ``--language {solidity,rust,...}`` is an option's value set, not a
+        subcommand list; only a positional whose value is constrained (the
+        ``blackheart benchmark {list,fetch,run,model}`` shape) names subcommands.
+        Reading an option's choices as subcommands made ``blackheart ingest path``
+        look like a misquoted subcommand.
+        """
         parser = self.command_choices().get(name)
         if parser is None:
             return set()
@@ -182,7 +189,7 @@ class GroundTruth:
                 return set(action.choices)
         for action in parser._actions:  # noqa: SLF001
             choices = getattr(action, "choices", None)
-            if choices and not isinstance(action, argparse._SubParsersAction):  # noqa: SLF001
+            if choices and not getattr(action, "option_strings", None):
                 return {str(choice) for choice in choices}
         return set()
 

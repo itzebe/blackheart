@@ -100,6 +100,24 @@ A claims document is `{"claims": [...]}`, each entry carrying `kind` and the
 fields in the table above. The report is rendered for a human by default and as
 JSON with `--json`; `dumps()`/`audit_claims()` are the library entry points.
 
+## What is extracted from prose, and what is not
+
+`claims_from_text` turns a Markdown or text report into claims mechanically, and
+the extraction rules are deliberately narrow:
+
+- a backticked `` `path:line` `` citation anywhere in the text;
+- a backticked `` `blackheart <command> [sub]` `` reference anywhere in the text;
+- an unbackticked invocation **inside a fenced block** (```` ```bash ````), which
+  is how a document writes a runnable command.
+
+A prose sentence that happens to begin with a command name ("blackheart
+scoreboard reads two ledgers") is not a reference, and a second word is only a
+subcommand when the command's own parser declares it: `--language
+{solidity,rust,...}` is an option's value set, not a subcommand list, so
+`blackheart ingest path` is a correct invocation of a positional argument.
+Numbers in prose are never turned into claims, because a number with no artifact
+is not evidence and extracting it automatically would dress it as verified.
+
 ## Honest limits
 
 - A `conclusion` is prose. The gate can catch a forbidden safety word; it cannot
@@ -109,14 +127,20 @@ JSON with `--json`; `dumps()`/`audit_claims()` are the library entry points.
 - `file_line` accepts a symbol within `line_window` lines of the cited line,
   because a model that reads a function header may cite a signature line rather
   than the first body line. Set `line_window` to `0` for an exact check.
-- A citation into a fetched vendor tree (`benchmark fetch`, `recruit` clones) is
-  ungrounded while that tree is absent. That is the honest answer, not a bug:
-  `AGENTS.md` cites two such paths, and the gate reports them.
+- A citation into a fetched tree (`benchmark fetch`, `recruit` clones) is
+  ungrounded while that tree is absent. That is the honest answer, not a bug.
+- The gate cannot tell an *example* from a *claim*: a document that quotes a
+  tool's output naming a source file of the *scanned target* (with a line
+  number) is reported, because that path is not in the root. Of the repository's
+  130 Markdown documents, 122 ground cleanly: six quote such a path, and two
+  carry no reference at all (`EMPTY`, which is not a pass). Fix them by naming the real artifact
+  or by removing the bare path; do not widen the gate.
 - Grounding a record says its references are real. It does not confirm a
   vulnerability and it does not price one.
 
 ## Acceptance bar
 
-`tests/test_grounding.py` (39 tests: each claim kind, every failure direction,
-the record gate, the CLI and the doctrine wiring), plus the grounding cases in
+`tests/test_grounding.py` (46 tests: each claim kind, every failure direction,
+the extraction rules, the record gate, the CLI, the doctrine wiring and this
+repository's own agent-facing docs), plus the grounding cases in
 `tests/test_logic_review.py` and `tests/test_hypothesis_llm.py`.

@@ -485,9 +485,13 @@ _COMMAND_RE = re.compile(
     r"`(?:python3? -m )?blackheart\s+([a-z][a-z0-9-]+)(?:\s+([a-z][a-z0-9-]+))?"
     r"(?=[\s`])")
 #: A fenced-block invocation (``$ blackheart ground FILE``) is a reference too.
+#: It is read only inside a fenced block: a sentence that happens to begin with
+#: "blackheart scoreboard reads ..." is prose, and its second word is not a
+#: subcommand.
 _LINE_COMMAND_RE = re.compile(
-    r"^\s*(?:\$\s*)?(?:python3?\s+-m\s+blackheart|blackheart)\s+"
-    r"([a-z][a-z0-9-]+)(?:\s+([a-z][a-z0-9-]+))?", re.M)
+    r"^[ \t]*(?:\$[ \t]*)?(?:python3?[ \t]+-m[ \t]+blackheart|blackheart)[ \t]+"
+    r"([a-z][a-z0-9-]+)(?:[ \t]+([a-z][a-z0-9-]+))?", re.M)
+_FENCE_RE = re.compile(r"^```[^\n]*\n(.*?)^```", re.M | re.S)
 
 
 def claims_from_text(
@@ -512,16 +516,29 @@ def claims_from_text(
                            end_line=int(end) if end else None,
                            note=_snippet(text, match.start())))
     if include_commands:
-        for pattern in (_COMMAND_RE, _LINE_COMMAND_RE):
-            for match in pattern.finditer(text or ""):
+        haystacks = [text or ""]
+        # ``match.start()`` indexes the block, so keep the offset for the note.
+        blocks = [(block.start(1), block.group(1)) for block in _FENCE_RE.finditer(text or "")]
+        for offset, block in blocks:
+            for match in _LINE_COMMAND_RE.finditer(block):
                 name = match.group(1)
                 sub = match.group(2) or ""
                 key = ("command", name, sub)
                 if key in seen:
                     continue
                 seen.add(key)
+                start = offset + match.start()
                 found.append(Claim(kind="command", name=name, sub=sub,
-                                   note=_snippet(text, match.start())))
+                                   note=_snippet(text, start)))
+        for match in _COMMAND_RE.finditer(haystacks[0]):
+            name = match.group(1)
+            sub = match.group(2) or ""
+            key = ("command", name, sub)
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(Claim(kind="command", name=name, sub=sub,
+                               note=_snippet(text, match.start())))
     return found
 
 

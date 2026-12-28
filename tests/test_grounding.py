@@ -483,3 +483,34 @@ def test_a_malformed_entry_alongside_a_good_one_makes_the_document_ungrounded(tr
     report.document_errors.extend(errors)
     assert report.status == UNGROUNDED
     assert report.exit_code == 2
+
+
+def test_an_option_choice_is_not_a_subcommand(tree):
+    """`blackheart ingest path` is right: --language's choices are not subcommands."""
+    claims = claims_from_text("`blackheart ingest path`")
+    assert [(c.name, c.sub) for c in claims] == [("ingest", "path")]
+    report = audit_claims(claims, root=str(tree))
+    assert report.ok, report.render()
+
+
+def test_a_prose_sentence_is_not_a_command_reference(tree):
+    text = "`blackheart scoreboard` reads two ledgers,\n" \
+           "blackheart scoreboard reads two real ledgers and reports the funnel\n"
+    claims = claims_from_text(text)
+    assert [(c.name, c.sub) for c in claims] == [("scoreboard", "")]
+    assert audit_claims(claims, root=str(tree)).ok
+
+
+def test_a_fenced_block_does_not_glue_one_invocation_into_the_next(tree):
+    block = "```bash\nblackheart scoreboard\nblackheart scoreboard verify\n```\n"
+    claims = claims_from_text(block)
+    assert [(c.name, c.sub) for c in claims] == [
+        ("scoreboard", ""), ("scoreboard", "verify")]
+    assert audit_claims(claims, root=str(tree)).ok
+
+
+def test_a_fenced_block_with_a_misquoted_subcommand_is_refused(tree):
+    claims = claims_from_text("```bash\nblackheart benchmark teleport\n```\n")
+    report = audit_claims(claims, root=str(tree))
+    assert report.status == UNGROUNDED
+    assert "not a registered subcommand" in report.results[0].detail
