@@ -11,7 +11,6 @@ evaluated, the finding below reported in about 25 s.
 
 from __future__ import annotations
 
-from pathlib import Path
 
 import pytest
 

@@ -34,8 +34,8 @@ called executable without naming the module that makes it so.
 | `LEADS_ONLY` | a rule pack yields statically triaged leads | a pack, present in `scan.packs.RULES` |
 | `INFRA` | a manifest is scanned, never executed | a pack, `kind="infra"` |
 
-Current counts (verified 2026-12-25): **31 languages** (24 code + 7
-infrastructure) — **13 executable**, **0 repro-only**, **11 leads only**, **7
+Current counts (verified 2026-12-28): **34 languages** (26 code + 8
+infrastructure) — **13 executable**, **0 repro-only**, **13 leads only**, **8
 infrastructure**.
 
 - **Executable:** Solidity, Vyper, Rust/Substrate (pallet *and* Anchor), Go
@@ -47,9 +47,9 @@ infrastructure**.
   Their `repro` adapters remain as a second layer (`scarb cairo-test`,
   `aptos move test`).
 - **Leads only:** C/C++, Kotlin, Scala, Dart, Swift, Elixir, Perl, Lua, Zig,
-  Objective-C.
-- **Infrastructure:** Dockerfile, Docker Compose, Kubernetes, Terraform,
-  nginx, GitHub Actions, systemd.
+  Objective-C, HTML/Templates, Shell, SQL.
+- **Infrastructure:** Protobuf, Dockerfile, Docker Compose, Kubernetes,
+  Terraform, nginx, GitHub Actions, systemd.
 
 ## What an entry carries
 

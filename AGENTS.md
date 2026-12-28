@@ -455,10 +455,17 @@ against the exact file content it was shown, `hypothesis.llm` grounds the
 `entry_point` against the supplied excerpt, and `ground_record` /
 `confirm_with_grounding` refuse a `CONFIRMED` record whose citations do not
 resolve, whose code quote is not in the file it names, whose evidence id is not in
-the store, or which names no source at all. The repo's own agent-facing docs are
-audited with it: `blackheart ground AGENTS.md` and `README.md` are `GROUNDED`, and
-the two citations that pointed into fetched vendor trees were rewritten to say so
-rather than citing a path that is absent. A citation is never softened into a
+the store, or which names no source at all. A backticked bare path is a citation too, so a document cannot name a module that
+does not exist and read as "no references found": the path is resolved against the
+repository's own conventions (the root, the package -- a module is written
+`ingest/synthesize.py` -- the fixture tree, the OpenHands overlay, the workflow
+directory), and the root that answered is recorded. A citation of a tree this
+repository does not carry is written `external:<path>` and is `UNVERIFIABLE` with
+that reason; a path under a git-ignored store is `UNVERIFIABLE` too; and a path
+inside a fenced block is quoted data (a tool's own output), never the author's
+claim, because editing a recorded run to satisfy a linter would falsify it. Every
+Markdown document in the repository is audited -- measured 2026-12-28: 153
+documents, 2,563 claims, zero `UNGROUNDED`, zero `CONTRADICTED`, zero `EMPTY`. A citation is never softened into a
 plausible one, and a bounded negative is still never clean. Acceptance bar:
 `tests/test_grounding.py`; see `docs/GROUNDING.md` and `skills/grounding-gate/`.
 
@@ -699,9 +706,10 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `blackheart scan <path>`. A dependency-free rule pack per language (Solidity,
   Vyper, Move, Cairo, JavaScript/TypeScript, Python, C/C++, Java, PHP, Ruby, C#,
   Go, Rust/Substrate, TON FunC/Tact, Kotlin, Swift, Scala, Dart, Elixir, Perl,
-  Lua, Zig, Objective-C, HTML/Templates — 24 languages) plus a generic
-  secrets/debug pack over every text file. 287 rules in total: the Solidity pack
-  carries 41 and names every objective category except the three MCP boundary
+  Lua, Zig, Objective-C, HTML/Templates, Shell, SQL, Protobuf, and the seven
+  infrastructure manifests — 34 languages) plus a generic secrets/debug pack over
+  every text file. 307 rules in total: the Solidity pack carries 52 and names
+  every objective category except the three MCP boundary
   classes, and the web pack carries 60 across eight languages (`docs/WEB.md`).
   Every rule has a guard so the guarded twin stays clean, every
   category is validated against `objectives._OBJECTIVE_CATALOG`, and every lead
@@ -1296,8 +1304,8 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
 - **A file-level constant keeps its value, and its file keeps its identity.**
   Every access guard in the live Ethos tree reads
   `contractAddressManager.getContractAddressForName(ETHOS_VOUCH_V2)` and compares
-  the answer to `msg.sender`, with the tags declared as `string constant` in
-  `src/utils/Constants.sol`. Two defects made each one an unknown identifier: the
+  the answer to `msg.sender`, with the tags declared as `string constant` in the target's own
+  `Constants.sol`. Two defects made each one an unknown identifier: the
   lexer captured the *value* from the noise-stripped text, so
   `string constant TAG = "TAG"` read as `" "` (the quotes survived, the contents
   did not) — positions come from the stripped text and the value from the source,
@@ -1369,8 +1377,8 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `TokenErrorReporter.add_(uint,uint,string)`, so one body ran for every call) is
   now renamed to its signature suffix and each call site names the overload its
   argument types select (`_disambiguate_inherited_overloads`), and a tree that
-  declares one name twice (Cream's 13-function `Exponential` stub in
-  `PriceOracle/v1PriceOracle.sol` beside the real 49-function one, where the last
+  declares one name twice (Cream's 13-function `Exponential` stub in a price-oracle
+  directory of the fetched tree beside the real 49-function one, where the last
   file won) is resolved by `solidity.tree_registry`, the one rule every reader --
   synthesiser, coverage ledger, `model-gaps`, `closure coverage` -- now shares.
   A struct also carries its own type family, so `mul_(Exp,...)` and
@@ -1525,8 +1533,8 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   (each language's own `calls`, else derived from the body) decides it, so the
   identical dangerous shape in a client SDK, a node-written DB blob, or behind a
   guard is never reported as remote -- the split that, on the real Abelian node,
-  separates `wire/msgblock.go` (RPC-reachable) from `sdkapi/*` (client library)
-  and `blockchain/ctautchainio.go` (node-written DB blob). Two honesty rules are
+  separates the node's message-block file (RPC-reachable) from `sdkapi/*` (client
+  library) and the chain's own DB layer (node-written blob). Two honesty rules are
   load-bearing: a **path alone never proves `REMOTE`** (it is `UNKNOWN`), and a
   flag whose function the surface cannot locate is `UNKNOWN`, never a silent
   clean. Each language supplies a thin adapter (`callables_from_*`, duck-typed so
@@ -1828,7 +1836,7 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   invariant a caller appends after the build still appears and the returned list
   is a copy. Measured after the fix: the same hunt finishes in **81 s** and
   returns `INCOMPLETE MODEL COVERAGE` naming 516 reachable items outside the model
-  (first in the fetched Curve tree's `contracts/ProxyAdmin.vy`), which is the
+  (first in the fetched Curve tree's own admin contract), which is the
   honest verdict, never a
   clean one. Acceptance bar: `tests/test_protocol_invariants_cache.py`.
 - **The language boundary is one registry** (`blackheart/languages.py`,
@@ -1841,8 +1849,8 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   ledger and the capability statement all read it, and `tests/test_languages.py`
   fails if any layer drifts. `languages.validate(packs=...)` runs at import from
   `scan/packs.py`, so a pack without an entry cannot be imported. Current:
-  **31 languages** (24 code + 7 infra) — 11 executable, 2 repro-only, 11 leads
-  only, 7 infra. Closing the boundary fixed three real lies: the arsenal claimed
+  **34 languages** (26 code + 8 infra) — 13 executable, 0 repro-only, 13 leads
+  only, 8 infra. Closing the boundary fixed three real lies: the arsenal claimed
   "no FunC scanner yet" after the TON pack shipped, the capability counted "four
   deep environments" while eleven had a model, and `hunt --source` refused a
   Vyper tree. See `docs/LANGUAGES.md`.
@@ -1984,8 +1992,8 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   is the model backlog, not 158 unknowns.
   Acceptance bar: `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
 - **Every bug class is counted, and a gap is never silent** (`blackheart/taxonomy/`,
-  `blackheart taxonomy`). 144 attack classes across nine sections (**110
-  modelled, 30 lead, 0 named gaps, 4 out of scope**), each `MODELLED`
+  `blackheart taxonomy`). 159 attack classes across nine sections (**116
+  modelled, 30 lead, 0 named gaps, 13 out of scope**), each `MODELLED`
   (an executable vulnerable/guarded pair), `LEAD` (a triaged rule or an executable
   check), `NAMED_GAP` (a reason and the next action that would open it) or
   `OUT_OF_SCOPE` (a class that needs a trusted party to *be* the adversary: a
@@ -3778,7 +3786,7 @@ reset state carries, so an **unguarded proxy `upgrade()` is `CERTIFIED` critical
 with the guarded twin clean** and a plugin registry that never delegates through
 the slot it writes derives nothing. A vendored tree's `src/` also compiles with
 the project's own remappings when its config sits *above* it (the Twyne Aave
-wrapper's `vendor/remappings.txt`), and a solc run that produces no artifact now
+wrapper's own remappings file under `vendor/`), and a solc run that produces no artifact now
 returns `INCOMPLETE` instead of raising `UnboundLocalError`. Acceptance bars:
 `tests/test_model_failclosed.py`, `tests/test_synthesize.py`,
 `tests/test_ingest_compile.py`.
@@ -4128,6 +4136,35 @@ Acceptance bar: `tests/test_research_wiring.py`.
   `supply-authorization` (3 certified witnesses, refused as a finding without a
   control/scope), both guarded twins hold, and `depth-scan` answers `DEEP` for
   both chains. Acceptance bar: `tests/test_move_cairo_model.py`.
+
+## A recall claim needs a denominator: the bug factory
+
+`blackheart bugfactory --source PATH [--contract NAME]` (`blackheart/bugfactory/`)
+creates bugs in a tree the engine has ingested and measures whether it catches
+them. It derives the model, mutates the source once per catalogue entry (each a
+real bug class mapped to an objective category, validated at import), and
+certifies every mutant with the same engine that grades a real target. It adds
+no search engine.
+
+The statuses are not interchangeable, because they name different repairs:
+`CAUGHT` (the predicted family fired), `MISSED` (the model changed, the search
+ran, nothing fired — a search/oracle gap), `MISSED_UNMODELLED` (the derived
+model is *identical*, so the statement was never modelled — a model gap),
+`NOT_APPLICABLE` (the shape is not in this tree) and `UNEVALUATED` (the run
+truncated at its bound). Three rules are load-bearing: the unmutated tree must
+be clean first or the run is `BLOCKED` (a mutant result could not be attributed),
+a truncated clean is never counted as a miss or a catch, and a mutation that
+creates no bug on the tree's own pragma is `NOT_APPLICABLE` rather than a false
+accusation (removing a balance precondition does nothing on `^0.8`). An entry
+with no expected family is an *admitted survivor*: the report says "no invariant
+expresses this class" instead of inventing a defect.
+
+It earned its place on its first run: `drop-supply-cap` was `MISSED` on a tree
+that derived `cap:totalSupply-cap`, because the parameter domain topped out at
+100 while the cap was 1000 — no sequence could cross the threshold. The repair is
+`_threshold_scales` in the synthesiser (the cap's own neighbours, derived from
+the seeded state, offered only when that invariant exists), and the mutant is now
+`CAUGHT`. Acceptance bar: `tests/test_bugfactory.py`; see `docs/BUGFACTORY.md`.
 
 ## When you add anything
 

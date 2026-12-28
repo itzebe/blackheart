@@ -7216,6 +7216,33 @@ def cmd_funnel(args: argparse.Namespace) -> int:
     return 2 if report.blocked() else 0
 
 
+def cmd_bugfactory(args: argparse.Namespace) -> int:
+    """Create bugs in an ingested tree and score the engine on them.
+
+    A mutant the engine catches is evidence an invariant family is sensitive to
+    that class; a survivor is a named gap, split into a search/oracle miss and a
+    model miss. The unmutated tree must be clean first, and a run that could not
+    evaluate a mutant fails closed -- a truncated clean is not a clean.
+    """
+    from .bugfactory import run_bug_factory
+
+    try:
+        report = run_bug_factory(args.source, contract=args.contract,
+                                 depth=args.depth, max_sequences=args.max_sequences,
+                                 time_budget=args.time_budget, only=args.only)
+    except ValueError as exc:
+        print(f"bugfactory: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.render())
+    verdict = report.verdict()
+    if verdict in ("BLOCKED", "INCOMPLETE", "NO_MUTANTS"):
+        return 2
+    return 1 if verdict == "SURVIVORS" else 0
+
+
 def cmd_depth_scan(args: argparse.Namespace) -> int:
     """Measure, per chain, the deepest layer BLACKHEART can run on a tree.
 
@@ -16717,6 +16744,23 @@ def build_parser() -> argparse.ArgumentParser:
     fn.add_argument("--json", action="store_true")
     fn.set_defaults(func=cmd_funnel)
 
+    bf = sub.add_parser(
+        "bugfactory",
+        help="create bugs in an ingested tree and measure which ones the engine catches",
+    )
+    bf.add_argument("--source", required=True, help="a local source tree or file")
+    bf.add_argument("--contract", default="", help="the contract to mutate")
+    bf.add_argument("--depth", type=int, default=2,
+                    help="certifier sequence depth per mutant (default 2)")
+    bf.add_argument("--max-sequences", type=int, default=20000,
+                    help="sequence budget per mutant (default 20000)")
+    bf.add_argument("--time-budget", type=float, default=0.0,
+                    help="wall-clock cap for the whole run (0 = none)")
+    bf.add_argument("--only", action="append", default=[],
+                    help="run only this catalogue entry (repeatable)")
+    bf.add_argument("--json", action="store_true")
+    bf.set_defaults(func=cmd_bugfactory)
+
     bs = sub.add_parser(
         "blindspot",
         help="fuzz the functions the source model cannot read, against a control",
@@ -17971,8 +18015,10 @@ def build_parser() -> argparse.ArgumentParser:
     lrp.add_argument("--spec-dir",
                      help="run every *.json spec in a directory and summarise")
     lrp.add_argument("--cmd",
-                     help="run an operator-supplied harness command and parse "
-                          "REPRODUCED/FAIL from its stdout (any language)")
+                     help="run an operator-supplied harness command through a "
+                          "shell and parse REPRODUCED/FAIL from its stdout (any "
+                          "language; it is executed as written, so it is the "
+                          "operator's own command, never a fetched one)")
     lrp.add_argument("--timeout", type=int, default=60,
                      help="seconds before --cmd is stopped (default 60)")
     lrp.add_argument("--json", action="store_true")

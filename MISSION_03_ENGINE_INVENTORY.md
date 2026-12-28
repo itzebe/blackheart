@@ -18,9 +18,9 @@ read from the code, not estimated.
 
 | Adapter | Module | Class | Language(s) | Method | Gate |
 |---|---|---|---|---|---|
-| strix | `engines/agentic.py` | `StrixAdapter` | web/API/source | agentic | `EngineAdapter` gate |
-| shannon | `engines/agentic.py` | `ShannonAdapter` | web/API/source | agentic | gate |
-| pentagi | `engines/agentic.py` | `PentagiAdapter` | web/API/source | agentic (REST) | gate |
+| strix | `engines/strix.py` | `StrixAdapter` | web/API/source | agentic | `EngineAdapter` gate |
+| shannon | `engines/shannon.py` | `ShannonAdapter` | web/API/source | agentic | gate |
+| pentagi | `engines/pentagi.py` | `PentagiAdapter` | web/API/source | agentic (REST) | gate |
 | slither | `engines/solidity/slither.py` | `SlitherAdapter` | Solidity | static (AST/IR) | gate + `toolchain.json` pin |
 | wake | `engines/solidity/wake.py` | `WakeAdapter` | Solidity | static + property fuzz | gate + pin |
 | halmos | `engines/solidity/halmos.py` | `HalmosAdapter` | Solidity | symbolic | gate + pin |
@@ -129,7 +129,7 @@ execution; the licence boundary is enforced in code instead of avoided.
 | Licence gate | refuses (`UNSUPPORTED`) without a declared open-source licence, before extraction |
 | Install | never automatic (`LICENCE_GATED_INSTALL`); `install.sh` prints the step |
 | `tools verify` | **functional** — operational probe is `codeql resolve languages`, not only `codeql version` |
-| Live run | 172 queries evaluated; `py/file-not-closed` normalised (`high`, `app.py:6`, `CWE-772`); 20.6 s end to end |
+| Live run | 172 queries evaluated; `py/file-not-closed` normalised (`high`, `external:app.py:6`, `CWE-772`); 20.6 s end to end |
 | CLI end to end | `blackheart engines run --engines codeql` -> `COMPLETED findings=2 ... confirmed=0` |
 
 Inventory after the round: `tools verify` reports **39 functional / 1 missing**

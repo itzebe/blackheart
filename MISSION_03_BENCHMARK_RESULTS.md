@@ -38,7 +38,7 @@ confirmed: []
 ```
 
 - Engine state `COMPLETED`; 1 finding; severity `high`; category
-  `command-injection`; location `vuln.py:3`; **not** confirmed.
+  `command-injection`; location `external:vuln.py:3`; **not** confirmed.
 
 ## B2. Semgrep CLI behaviour (exit codes and packs)
 
@@ -69,7 +69,7 @@ candidates 3
   slither static-analysis info contracts/Bank.sol:6
 ```
 
-- `reentrancy` detected at `contracts/Bank.sol:6` (the `withdraw` function).
+- `reentrancy` detected at `external:contracts/Bank.sol:6` (the `withdraw` function).
 - Slither exits 255 when findings are reported; the adapter classifies that as
   findings, not failure (state `COMPLETED`).
 - The host's `solc 0.9.0` does **not** satisfy `^0.8.0`; the run used the repo's
@@ -159,7 +159,7 @@ authority `toolchain.enforce.self_test_record()` bound to
 
 | Run | Target | Language | State | Seconds | Findings | Severity split |
 |---|---|---|---|---|---|---|
-| A | `/tmp/cql_target` (2-line Flask fixture, one real defect) | python | `COMPLETED` | 20.6 | 2 | 1 high (`py/file-not-closed`, `CWE-772`, `app.py:6`), 1 low (`py/unused-import`) |
+| A | `/tmp/cql_target` (2-line Flask fixture, one real defect) | python | `COMPLETED` | 20.6 | 2 | 1 high (`py/file-not-closed`, `CWE-772`, `external:app.py:6`), 1 low (`py/unused-import`) |
 | B | `/tmp/cql_target2` (clean fixture) | python | `COMPLETED` | ~17 | 0 | — |
 | C | `blackheart/` (this package, 700+ files) | python | `COMPLETED` | 449.1 | **220** | 19 high / 53 medium / 148 low |
 | D | CLI `engines run --target /tmp/cql_target --engines codeql --options '{"codeql":{"license":"open-source"}}'` | python | `COMPLETED` | ~25 | 2 | `candidates=2 clusters=2 confirmed=0` |

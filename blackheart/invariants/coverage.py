@@ -422,9 +422,9 @@ def _coverage_for(category: str) -> CategoryCoverage:
                   and any(s.guarded for s in TARGET_SPECS if s.kind == k)]
         for extra in extras:
             targets = targets + _targets_of_kind(extra)
-        representative = KIND_NOTE.get(kind, "")
-        for extra in extras:
-            representative = f"{representative}; also {KIND_NOTE.get(extra, '')}"
+        # A kind with no note must not leave a dangling "also ;" in the ledger.
+        notes = [KIND_NOTE.get(kind, "")] + [KIND_NOTE.get(extra, "") for extra in extras]
+        representative = "; also ".join(note for note in notes if note)
         return CategoryCoverage(
             category=category, coverage=Coverage.MODELLED, kind=kind,
             targets=targets, representative=representative,

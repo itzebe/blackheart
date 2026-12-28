@@ -57,8 +57,10 @@ DEFAULT_WORKDIR = "research/private/cloud"
 MAX_EXEC_TIMEOUT = 600
 
 # The remote root for engagement directories. ``/data`` is the persistent disk
-# (HOME is ``/data/home``), so work survives pause, stop and resume.
-REMOTE_ROOT = "/data/home/.blackheart/engagements"
+# (HOME is ``/data/home``), so work survives pause, stop and resume. Another
+# provider puts the persistent disk elsewhere, so the operator can name it.
+REMOTE_ROOT_ENV = "BLACKHEART_CLOUD_REMOTE_ROOT"
+REMOTE_ROOT = os.environ.get(REMOTE_ROOT_ENV, "/data/home/.blackheart/engagements")
 
 # A machine in one of these states can be used directly: an ``exec`` wakes a
 # suspended/paused machine. The InstaBox API exposes no separate resume route,

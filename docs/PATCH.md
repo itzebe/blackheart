@@ -41,7 +41,7 @@ PROVEN: the witness reproduces on the target and the patched model rejects it
 Every other violation is `NOT_APPLICABLE` with the reason. A conservation
 violation (an unbacked credit with no payout) implies no missing write, and a
 stale snapshot or a wrong rounding is a code change no guard expresses. The route
-for those is the patched source (`blackheart control`) or a PoC on both
+for those is the patched source (`blackheart/control.py`) or a PoC on both
 deployments.
 
 A composed target needs a large sequence budget: the fixture above reaches its

@@ -74,9 +74,9 @@ undetectable target exits 2 — never a clean empty result.
 
 ## Measured on real code
 
-On the live Abelian full node the split separates `wire/msgblock.go`
+On the live Abelian full node the split separates `external:wire/msgblock.go`
 (RPC-reachable → `REMOTE`) from `sdkapi/*` (client library → `CLIENT_SDK`) and
-`blockchain/ctautchainio.go` (node-written DB blob → `DB_INTERNAL`) — exactly the
+`external:blockchain/ctautchainio.go` (node-written DB blob → `DB_INTERNAL`) — exactly the
 manual triage. A Solidity contract's `external` function is `REMOTE`, an
 `internal` one it calls is `REMOTE`, and an uncalled `internal` one is
 `NO_ENTRY`.

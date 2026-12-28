@@ -64,7 +64,7 @@ The in-engine compile (`ingest --compile`, `deployment bind`, `ingest --synthesi
 closure's pragmas, then the default binary — but only when the default satisfies
 the pragmas, so two compiles of the same source agree. A vendored tree whose
 `--source` is a subdirectory of its project (`vendor/src` under
-`vendor/remappings.txt`) compiles the **whole project** into the standard-JSON
+`external:vendor/remappings.txt`) compiles the **whole project** into the standard-JSON
 input, keyed relative to the project root with the target subtree as the entry
 files, so a `lib/...` import resolves from the input itself rather than from an
 include path solc is not allowed to read. Measured on

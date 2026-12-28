@@ -202,7 +202,7 @@ def test_import_refuses_an_archive_whose_contents_were_edited(tmp_path):
     source = tmp_path / "extract"
     source.mkdir()
     with tarfile.open(exported["archive"]) as archive:
-        archive.extractall(source)
+        archive.extractall(source, filter="data")
     target = next(p for p in source.rglob("engagement.json"))
     payload = json.loads(target.read_text())
     payload["program"] = "edited-after-export"

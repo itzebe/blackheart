@@ -26,8 +26,8 @@ and non-duplicative enough to adopt. Everything else was deliberately left out:
 
 ## Capability 1 — deterministic scope matcher
 
-- **Upstream source:** `bughunter/tools/scope_checker.py` (and the scope rules in
-  `skills/web2-recon/SKILL.md`).
+- **Upstream source:** `external:bughunter/tools/scope_checker.py` (and the scope rules in
+  `external:skills/web2-recon/SKILL.md`).
 - **BLACKHEART implementation:** `blackheart/authz/scope_matcher.py`.
 - **Why it improves BLACKHEART:** BLACKHEART's authorization gate
   (`authorize_active_testing`) previously decided scope from an exact asset map
@@ -52,9 +52,9 @@ and non-duplicative enough to adopt. Everything else was deliberately left out:
 
 ## Capability 2 — deterministic weak-finding triage gate
 
-- **Upstream source:** `skills/triage-validation/SKILL.md` (the 7-question gate,
+- **Upstream source:** `external:skills/triage-validation/SKILL.md` (the 7-question gate,
   the KILL SIGNALS table, the NEVER SUBMIT list, the CHAIN REQUIRED table) and
-  `bughunter/tools/lead_board.py` (`adjudicate`).
+  `external:bughunter/tools/lead_board.py` (`adjudicate`).
 - **BLACKHEART implementation:** `blackheart/verify/triage.py`.
 - **Why it improves BLACKHEART:** BLACKHEART's `IndependentVerifier` adjudicates a
   finding through seven **evidence** gates, but it had no encoded knowledge of the

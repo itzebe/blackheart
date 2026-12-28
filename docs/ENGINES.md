@@ -112,7 +112,7 @@ extractor set.
 Measured on this host (2026-12-26): CodeQL CLI **2.27.7**, `codeql/python-queries`
 **1.9.2**, 172 queries evaluated over a two-line fixture in ~25 s, and the
 deterministic `py/file-not-closed` result normalised with its rule id, `high`
-severity, `app.py:6` and `CWE-772`. Through the CLI end to end:
+severity, `external:app.py:6` and `CWE-772`. Through the CLI end to end:
 `blackheart engines run --target ... --engines codeql --compatibility record.json
 --options '{"codeql": {"license": "open-source"}}'` reports
 `codeql COMPLETED findings=2 ... confirmed=0` -- findings, never a confirmation.
@@ -362,7 +362,7 @@ defect.
 - **Measured on this host (2026-12-25)**: Semgrep 1.189.0 (installed by
   `blackheart tools install semgrep` into its own venv) ran through the adapter on
   a Python fixture and produced one `high` `command-injection` finding at
-  `vuln.py:3`; a two-engine orchestrated run (`slither` 0.11.3 + `semgrep`
+  `external:vuln.py:3`; a two-engine orchestrated run (`slither` 0.11.3 + `semgrep`
   `p/smart-contracts`) on a reentrancy fixture produced **4 candidates in 4
   clusters** — Slither's `reentrancy` (high) plus two informational notes, and
   Semgrep's low-severity rule at a different line — with **0 corroborated and 0
