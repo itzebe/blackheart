@@ -133,6 +133,7 @@ answered is recorded on the result:
 
 | root | why |
 | --- | --- |
+| the document's own directory | a harness README cites its own test with a path relative to the harness: `harnesses/adversarial/test/Fork.t.sol` |
 | the repository root | `docs/PATCH.md`, `tests/test_grounding.py` |
 | `blackheart/` | a module is written without its package prefix: `ingest/synthesize.py` |
 | `tests/fixtures/` | a fixture is written by its own relative path: `aede_js/vulnerable_token.js` |
@@ -172,9 +173,12 @@ and each carries its reason:
 
 ## Acceptance bar
 
-`tests/test_grounding.py` (54 tests: each claim kind, every failure direction,
+`tests/test_grounding.py` (58 tests: each claim kind, every failure direction,
 the extraction rules, the resolution roots, the external and git-ignored answers,
-the fence boundary, the record gate, the CLI, the doctrine wiring, this
-repository's agent-facing docs and **every Markdown document in the repository**),
+the fence boundary, the document-relative rule, the record gate, the CLI, the
+doctrine wiring, **every Markdown document in the repository** and the
+**instruction surface** -- the skills, the agents and the harness READMEs, where a
+prompt file may legitimately cite nothing and a citation that names an absent
+path still fails),
 plus the grounding cases in `tests/test_logic_review.py` and
 `tests/test_hypothesis_llm.py`.

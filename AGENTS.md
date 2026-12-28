@@ -457,15 +457,19 @@ against the exact file content it was shown, `hypothesis.llm` grounds the
 resolve, whose code quote is not in the file it names, whose evidence id is not in
 the store, or which names no source at all. A backticked bare path is a citation too, so a document cannot name a module that
 does not exist and read as "no references found": the path is resolved against the
-repository's own conventions (the root, the package -- a module is written
-`ingest/synthesize.py` -- the fixture tree, the OpenHands overlay, the workflow
-directory), and the root that answered is recorded. A citation of a tree this
+document's own directory first (a harness README names its own test with a path
+relative to the harness, e.g. `harnesses/adversarial/test/Fork.t.sol`) and then
+the repository's own conventions (the root, the package --
+a module is written `ingest/synthesize.py` -- the fixture tree, a dot-directory
+written without its dot), and the root that answered is recorded. A citation of a tree this
 repository does not carry is written `external:<path>` and is `UNVERIFIABLE` with
 that reason; a path under a git-ignored store is `UNVERIFIABLE` too; and a path
 inside a fenced block is quoted data (a tool's own output), never the author's
 claim, because editing a recorded run to satisfy a linter would falsify it. Every
-Markdown document in the repository is audited -- measured 2026-12-28: 153
-documents, 2,563 claims, zero `UNGROUNDED`, zero `CONTRADICTED`, zero `EMPTY`. A citation is never softened into a
+Markdown document in the repository is audited, and so is the instruction surface
+-- the skills, the agents and the harness READMEs, where a prompt file may cite
+nothing and a citation that names an absent path still fails. Measured 2026-12-28:
+220 documents, zero `UNGROUNDED`, zero `CONTRADICTED`, zero `EMPTY` in the docs. A citation is never softened into a
 plausible one, and a bounded negative is still never clean. Acceptance bar:
 `tests/test_grounding.py`; see `docs/GROUNDING.md` and `skills/grounding-gate/`.
 

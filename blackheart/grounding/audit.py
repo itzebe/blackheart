@@ -472,8 +472,10 @@ def audit_claims(
     findings_root: Optional[str] = None,
     evidence_root: Optional[str] = None,
     line_window: int = DEFAULT_LINE_WINDOW,
+    document: Optional[str] = None,
 ) -> GroundingReport:
-    truth = GroundTruth(root, findings_root=findings_root, evidence_root=evidence_root)
+    truth = GroundTruth(root, findings_root=findings_root, evidence_root=evidence_root,
+                        document=document)
     report = GroundingReport(root=str(truth.root))
     for claim in claims:
         report.results.append(audit_claim(claim, truth, line_window=line_window))
@@ -597,9 +599,10 @@ def audit_text(
     *,
     root: str = ".",
     line_window: int = DEFAULT_LINE_WINDOW,
+    document: Optional[str] = None,
 ) -> GroundingReport:
     claims = claims_from_text(text)
-    report = audit_claims(claims, root=root, line_window=line_window)
+    report = audit_claims(claims, root=root, line_window=line_window, document=document)
     if not claims:
         report.document_errors.append(
             "no path:line citation or `blackheart <command>` reference was found; "

@@ -35,9 +35,12 @@ SEARCH_ROOTS: tuple[str, ...] = ("", "blackheart", "tests/fixtures")
 DOTTED_DIRS: tuple[str, ...] = ("github", "openhands")
 
 
-def _candidate_paths(raw: str) -> list[str]:
+def _candidate_paths(raw: str, document_dir: Optional[Path] = None) -> list[str]:
     """Every way this repository writes ``raw``, in resolution order."""
-    candidates = [f"{prefix}/{raw}" if prefix else raw for prefix in SEARCH_ROOTS]
+    candidates: list[str] = []
+    if document_dir is not None and str(document_dir) not in ("", "."):
+        candidates.append(str(document_dir / raw))
+    candidates += [f"{prefix}/{raw}" if prefix else raw for prefix in SEARCH_ROOTS]
     head = raw.split("/", 1)[0]
     if head in DOTTED_DIRS:
         candidates.append(f".{raw}")
@@ -134,10 +137,15 @@ class GroundTruth:
         *,
         findings_root: Optional[str | os.PathLike] = None,
         evidence_root: Optional[str | os.PathLike] = None,
+        document: Optional[str | os.PathLike] = None,
     ) -> None:
         self.root = Path(root).expanduser().resolve()
         self._findings_root = findings_root
         self._evidence_root = evidence_root
+        #: The document being audited, relative to the root. A README cites its
+        #: own files relative to itself (`test/Fork.t.sol` in that harness), so
+        #: its directory is searched before the repository's own conventions.
+        self.document_dir = Path(document).parent if document else None
         self._lines: dict[Path, list[str]] = {}
         self._test_names: Optional[set[str]] = None
         #: Which search root answered the last ``resolve_path`` call.
@@ -167,7 +175,7 @@ class GroundTruth:
         if os.path.isabs(raw):
             raise GroundingError(
                 "UNGROUNDED", f"{raw!r} is absolute; a claim is grounded inside the root")
-        for written in _candidate_paths(raw):
+        for written in _candidate_paths(raw, self.document_dir):
             candidate = (self.root / written).resolve()
             try:
                 inside = os.path.commonpath(
@@ -188,7 +196,7 @@ class GroundTruth:
                 "UNVERIFIABLE",
                 f"{raw!r} lives under a git-ignored store; it exists only on an "
                 "operator's host and this repository cannot carry it")
-        tried = ", ".join(repr(written) for written in _candidate_paths(raw))
+        tried = ", ".join(repr(written) for written in _candidate_paths(raw, self.document_dir))
         raise GroundingError(
             "UNGROUNDED", f"{raw!r} does not exist under the root (tried {tried})")
 

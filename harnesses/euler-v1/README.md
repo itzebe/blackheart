@@ -60,7 +60,7 @@ is a capability result.
 
 Everything vendored/built is git-ignored (`vendor/`, `out/`, `lib/`, `cache/`,
 `remappings.txt`, `foundry.lock`) and re-created by `fetch.sh`. Requires `git`,
-`forge` (foundry) and `npm` (the vendored contracts import `hardhat/console.sol`,
+`forge` (foundry) and `npm` (the vendored contracts import `external:hardhat/console.sol`,
 resolved through the vendored `node_modules`).
 
 ## Run
