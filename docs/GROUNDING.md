@@ -36,12 +36,12 @@ something unverified), `2` ungrounded, contradicted or empty.
 | `engine` | `name` | a registered engine adapter |
 | `category` | `name` | an objective category id |
 | `class` | `name` | an attack class the registry carries |
-| `test` | `name` | a `def` or `class` of that name exists under the root |
+| `test` | `name` | a `def test_*` in `tests/test_*.py`, by bare name or `path::name` |
 | `finding` | `name` | a record with that id exists in the findings repository |
 | `evidence` | `name` | an artifact with that id resolves in the evidence store |
 | `verdict` | `name`, optional `sub` | the word is in the status vocabulary the repository's own code carries |
-| `metric` | `text`, optional `artifact` | the number appears in the named log/report |
-| `url` | `name`, optional `artifact` | a stored snapshot exists that contains the URL |
+| `metric` | `text`, optional `artifact` | the number appears in the named log/report (no artifact is `UNVERIFIABLE`) |
+| `url` | `name`, optional `artifact` | a stored snapshot exists that contains the URL (none is `UNVERIFIABLE`) |
 | `conclusion` | `text` | prose: a safety overclaim is contradicted, anything else is unverifiable |
 
 Two rules are load-bearing and are pinned by tests:
