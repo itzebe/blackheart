@@ -1,13 +1,22 @@
 """External-intelligence provider abstraction with deterministic fallback.
 
 BLACKHEART must not depend on a single external provider. This module gives the
-intelligence layer a small, honest provider contract plus two **genuinely usable,
-keyless** fallbacks, so a mission still gets external context when You.com is
-unconfigured, rate-limited, or down.
+intelligence layer a small, honest provider contract plus several **genuinely
+usable, keyless** fallbacks, so a mission still gets external context when
+You.com is unconfigured, rate-limited, or down.
 
-Three providers are defined:
+Providers:
 
   * ``you.com``        -- the primary, keyed provider (:mod:`blackheart.intelligence.youcom`).
+  * ``github``         -- keyless GitHub issue/PR search (a token raises the rate
+                          limit); authoritative for public reports on a code target.
+  * ``nvd``            -- the keyless NVD CVE keyword search. An authoritative
+                          *known-vulnerability* database: the substantive keyless
+                          source for a novelty check when You.com is absent.
+  * ``stackexchange``  -- the keyless Stack Exchange search API. Technical Q&A,
+                          useful as prior art on a technique, framework or error.
+  * ``hackernews``     -- the keyless Hacker News (Algolia) search API. Incident
+                          write-ups and security discussion, useful as prior art.
   * ``duckduckgo``     -- the keyless DuckDuckGo Instant Answer API. Returns an
                           abstract plus related topics for an entity/query; it is
                           **not** a general web index and returns nothing for many
@@ -34,6 +43,7 @@ Rules carried from the rest of the project:
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -403,6 +413,223 @@ def _strip_html(text: str) -> str:
     return "".join(out).strip()
 
 
+def _nvd_keywords(query: str) -> str:
+    """A bounded keyword phrase for NVD's ``keywordSearch``.
+
+    NVD matches keywords, not the engine's ``name:`` qualifier syntax (a colon
+    reads as part of the word and usually matches nothing), so the qualifier
+    punctuation is dropped and the phrase is capped -- a very long query is
+    rejected or times out.
+    """
+    words = re.findall(r"[A-Za-z0-9_.\-]+", (query or "").replace(":", " "))
+    return " ".join(words[:10])[:200]
+
+
+def _english_description(cve: dict) -> str:
+    """The English description of an NVD CVE record (``""`` when absent)."""
+    for desc in cve.get("descriptions") or []:
+        if isinstance(desc, dict) and desc.get("lang") == "en" \
+                and isinstance(desc.get("value"), str):
+            return desc["value"].strip()
+    return ""
+
+
+class NvdProvider(_KeylessProvider):
+    """NVD CVE keyword search (keyless).
+
+    The National Vulnerability Database is the authoritative public record of
+    assigned CVEs, and its REST API answers a keyword search with no key (it is
+    rate-limited, and a key only raises the limit). For a novelty check this is
+    the substantive keyless source: a match is a published report, and an empty
+    answer is a real search of a real corpus -- not a thin entity API.
+
+    A zero-result answer is ``ok=True`` with a warning, because the call
+    succeeded and the database simply has no matching CVE; a transport failure
+    is ``ok=False`` with its reason. The two are never conflated.
+    """
+
+    name = "nvd"
+    requires_key = False
+    paid = False
+    description = ("Keyless NVD CVE keyword search (authoritative known-"
+                   "vulnerability database; no API key, rate-limited).")
+    BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+    DETAIL_URL = "https://nvd.nist.gov/vuln/detail/"
+
+    def search(self, query: str, *, count: int = 10, timeout: int = DEFAULT_TIMEOUT,
+               **kwargs) -> IntelResult:
+        result = IntelResult(operation="search", query=query, provider=self.name)
+        keywords = _nvd_keywords(query)
+        if not keywords:
+            result.error = "empty query"
+            result.error_kind = ErrorKind.UNKNOWN
+            return result
+        params = urllib.parse.urlencode({
+            "keywordSearch": keywords,
+            "resultsPerPage": max(1, min(count, 50)),
+        })
+        payload, status, error, kind = self._get_json(
+            f"{self.BASE}?{params}", timeout=timeout)
+        result.raw_status = status
+        if payload is None:
+            result.error = error
+            result.error_kind = kind
+            return result
+        result.ok = True
+        sources: list[Source] = []
+        for record in payload.get("vulnerabilities") or []:
+            cve = (record or {}).get("cve") if isinstance(record, dict) else None
+            if not isinstance(cve, dict):
+                continue
+            cve_id = str(cve.get("id") or "").strip()
+            if not cve_id:
+                continue
+            description = _english_description(cve)
+            title = f"{cve_id}: {description[:120]}" if description else cve_id
+            sources.append(Source(
+                url=self.DETAIL_URL + cve_id, title=title,
+                snippets=[description] if description else [],
+                description=description, provider=self.name))
+        result.sources = sources[:count]
+        if not result.sources:
+            total = payload.get("totalResults")
+            note = f"NVD returned no CVE matching {keywords!r}"
+            if isinstance(total, int):
+                note += f" (totalResults={total})"
+            result.warnings = [note]
+        return result
+
+
+class StackExchangeProvider(_KeylessProvider):
+    """Stack Exchange search (keyless).
+
+    The Stack Exchange API answers a full-text question search with no key
+    (a key only raises the daily quota). Technical Q&A is prior art on a
+    technique, a framework, or an error message, which is what a researcher
+    wants before claiming a mechanism is novel.
+
+    The site defaults to ``stackoverflow`` and can be pointed at
+    ``security``/``ethereum``/... through ``BLACKHEART_STACKEXCHANGE_SITE``.
+    The response body is HTML, so it is stripped and entity-decoded before it is
+    used as a snippet; an empty answer is ``ok=True`` with a warning.
+    """
+
+    name = "stackexchange"
+    requires_key = False
+    paid = False
+    description = ("Keyless Stack Exchange search (technical Q&A prior art; no "
+                   "key, daily quota).")
+    BASE = "https://api.stackexchange.com/2.3/search/advanced"
+    SITE_ENV = "BLACKHEART_STACKEXCHANGE_SITE"
+    DEFAULT_SITE = "stackoverflow"
+
+    def search(self, query: str, *, count: int = 10, timeout: int = DEFAULT_TIMEOUT,
+               **kwargs) -> IntelResult:
+        result = IntelResult(operation="search", query=query, provider=self.name)
+        if not query.strip():
+            result.error = "empty query"
+            result.error_kind = ErrorKind.UNKNOWN
+            return result
+        site = os.environ.get(self.SITE_ENV, "").strip() or self.DEFAULT_SITE
+        params = urllib.parse.urlencode({
+            "order": "desc", "sort": "relevance", "q": query[:300],
+            "site": site, "pagesize": max(1, min(count, 50)),
+            "filter": "withbody",
+        })
+        payload, status, error, kind = self._get_json(
+            f"{self.BASE}?{params}", timeout=timeout)
+        result.raw_status = status
+        if payload is None:
+            result.error = error
+            result.error_kind = kind
+            return result
+        result.ok = True
+        sources: list[Source] = []
+        for item in payload.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            link = str(item.get("link") or "").strip()
+            if not link:
+                continue
+            title = html.unescape(str(item.get("title") or "")).strip()
+            body = " ".join(html.unescape(_strip_html(str(item.get("body") or ""))).split())
+            tags = [str(t) for t in (item.get("tags") or []) if str(t).strip()]
+            description = body[:600] or ", ".join(tags)
+            sources.append(Source(
+                url=link, title=title[:200],
+                snippets=[body[:600]] if body else [],
+                description=description, provider=self.name))
+        result.sources = sources[:count]
+        if not result.sources:
+            result.warnings = [f"Stack Exchange ({site}) returned no matching questions"]
+        if payload.get("quota_remaining") == 0:
+            result.warnings.append("Stack Exchange daily quota exhausted; no further calls today")
+        return result
+
+
+class HackerNewsProvider(_KeylessProvider):
+    """Hacker News search via Algolia (keyless).
+
+    Incident write-ups, post-mortems and security discussion land on Hacker News
+    before they are indexed anywhere else, so this is useful prior art on a
+    mechanism. It is a *lead* source: a story is discussion, not an advisory, and
+    an empty answer is not evidence of novelty.
+    """
+
+    name = "hackernews"
+    requires_key = False
+    paid = False
+    description = ("Keyless Hacker News (Algolia) search; incident write-ups and "
+                   "security discussion as prior art.")
+    BASE = "https://hn.algolia.com/api/v1/search"
+    ITEM_URL = "https://news.ycombinator.com/item?id="
+
+    def search(self, query: str, *, count: int = 10, timeout: int = DEFAULT_TIMEOUT,
+               **kwargs) -> IntelResult:
+        result = IntelResult(operation="search", query=query, provider=self.name)
+        if not query.strip():
+            result.error = "empty query"
+            result.error_kind = ErrorKind.UNKNOWN
+            return result
+        params = urllib.parse.urlencode({
+            "query": query[:300], "tags": "story",
+            "hitsPerPage": max(1, min(count, 50)),
+        })
+        payload, status, error, kind = self._get_json(
+            f"{self.BASE}?{params}", timeout=timeout)
+        result.raw_status = status
+        if payload is None:
+            result.error = error
+            result.error_kind = kind
+            return result
+        result.ok = True
+        sources: list[Source] = []
+        for hit in payload.get("hits") or []:
+            if not isinstance(hit, dict):
+                continue
+            title = html.unescape(str(hit.get("title") or "")).strip()
+            object_id = str(hit.get("objectID") or "").strip()
+            if not title or not object_id:
+                continue
+            url = str(hit.get("url") or "").strip() or (self.ITEM_URL + object_id)
+            story = " ".join(html.unescape(_strip_html(
+                str(hit.get("story_text") or ""))).split())
+            meta = []
+            if isinstance(hit.get("points"), int):
+                meta.append(f"{hit['points']} points")
+            if isinstance(hit.get("num_comments"), int):
+                meta.append(f"{hit['num_comments']} comments")
+            description = story[:600] or ", ".join(meta) or "Hacker News story"
+            sources.append(Source(
+                url=url, title=title[:200],
+                snippets=[story[:600]] if story else [],
+                description=description, provider=self.name))
+        result.sources = sources[:count]
+        if not result.sources:
+            result.warnings = ["Hacker News returned no matching stories"]
+        return result
+
+
 # --------------------------------------------------------------------------- #
 # Registry
 # --------------------------------------------------------------------------- #
@@ -422,6 +649,9 @@ class ProviderRegistry:
         self._providers: dict[str, object] = {}
         self.register(YouComProvider(youcom_client))
         self.register(GitHubProvider())
+        self.register(NvdProvider())
+        self.register(StackExchangeProvider())
+        self.register(HackerNewsProvider())
         self.register(DuckDuckGoProvider())
         self.register(WikipediaProvider())
         self.disabled: dict[str, str] = {}
@@ -483,14 +713,19 @@ class ProviderRegistry:
 # The router: deterministic preference + fallback + provenance + disagreement
 # --------------------------------------------------------------------------- #
 
-#: Default preference order. You.com first (best coverage), then the keyless
-#: fallbacks. A caller may override with ``order=``.
-DEFAULT_ORDER = ("you.com", "github", "duckduckgo", "wikipedia")
+#: Default preference order. You.com first (best coverage), then the substantive
+#: keyless sources (GitHub issues, NVD CVEs), then technical prior art
+#: (Stack Exchange, Hacker News), then the thin entity APIs. A caller may
+#: override with ``order=``.
+DEFAULT_ORDER = ("you.com", "github", "nvd", "stackexchange", "hackernews",
+                 "duckduckgo", "wikipedia")
 
 #: Providers that index public reports for software. A "no result" from one of
 #: these is evidence; a "no result" from an entity/definition API is not, and a
-#: duplicate check that only reached the thin providers must say so.
-SUBSTANTIVE_PROVIDERS = frozenset({"you.com", "github"})
+#: duplicate check that only reached the thin providers must say so. NVD is the
+#: authoritative public CVE record, so its empty answer is a real search of a
+#: real corpus, not a thin lookup.
+SUBSTANTIVE_PROVIDERS = frozenset({"you.com", "github", "nvd"})
 
 #: The primary provider. When it is *configured*, it is the only provider the
 #: router uses by default -- the keyless "generic" providers (DuckDuckGo IA,

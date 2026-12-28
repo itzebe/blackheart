@@ -92,7 +92,11 @@ GO_MODULES: dict[str, str] = {
     "gau": "github.com/lc/gau/v2/cmd/gau@v2.2.3",
     "waybackurls": "github.com/tomnomnom/waybackurls@v0.1.0",
     # secrets / dependency / SBOM
-    "gitleaks": "github.com/gitleaks/gitleaks/v8/cmd/gitleaks@v8.30.1",
+    # gitleaks v8.30.1 still declares the legacy module path
+    # (github.com/zricethezav/gitleaks/v8), so `go install` must use that path;
+    # the renamed github.com/gitleaks/gitleaks/v8 is rejected as a module-path
+    # mismatch, and its cmd/gitleaks package does not exist at this tag.
+    "gitleaks": "github.com/zricethezav/gitleaks/v8@v8.30.1",
     "trivy": "github.com/aquasecurity/trivy/cmd/trivy@v0.76.2",
     "syft": "github.com/anchore/syft/cmd/syft@v1.57.2",
     "grype": "github.com/anchore/grype/cmd/grype@v0.122.1",

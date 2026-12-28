@@ -306,6 +306,26 @@ def test_a_substantive_empty_search_is_no_match_and_the_gate_accepts_it():
     assert duplicate_check_established(hint)[0] is True
 
 
+def test_a_keyless_nvd_search_is_substantive_not_thin():
+    """NVD indexes public CVEs, so its empty answer is a real search, not a thin one."""
+    from blackheart.bounty.gate import duplicate_check_established
+
+    class _NvdOnly:
+        provider = "nvd"
+
+        def search(self, query, *, count, order, allow_fallback, timeout):
+            result = IntelResult(operation="search", ok=True, provider="nvd",
+                                 query=query)
+            result.sources = []
+            return RoutedSearch(ok=True, provider="nvd", result=result)
+
+    result = check_duplicate(_finding(), searcher=_NvdOnly())
+    assert result.status == "NO_MATCH" and result.searched
+    hint = result.gate_hints()["duplicate_check"]
+    assert hint == "searched, no strong match"
+    assert duplicate_check_established(hint)[0] is True
+
+
 def test_a_dead_primary_falls_through_to_a_keyless_provider(monkeypatch):
     """A configured-but-out-of-credit primary must not turn the check into no-search."""
     import blackheart.intelligence.providers as providers

@@ -8728,7 +8728,7 @@ def cmd_intel(args: argparse.Namespace) -> int:
             return 0
         for s in statuses:
             mark = "available" if s.available else "UNAVAILABLE (no key)"
-            line = f"{s.name:<12} {mark:<22} paid={s.paid}"
+            line = f"{s.name:<14} {mark:<22} paid={s.paid}"
             if s.live_ok is not None:
                 line += f" live={'ok' if s.live_ok else 'FAILED'}"
                 if s.live_error:

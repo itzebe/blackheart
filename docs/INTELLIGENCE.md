@@ -153,6 +153,14 @@ is blocked. Do not read a `403` 1010 as a bad key.
   (`Authorization: Bearer`) returned `200` (`serverInfo: You.com 4.0.7`); and with
   `YDC_API_KEY` unset the router fell back to a live keyless provider without
   fabricating a result.
+- **Verified live (2026-12-28, keyless):** `GET https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=reentrancy`
+  returned `200` with `totalResults=18` and CVE records (provenance `nvd`); and
+  `GET https://api.stackexchange.com/2.3/search/advanced?...&site=stackoverflow&filter=withbody`
+  returned `200` with matching questions and `quota_remaining=298` (provenance
+  `stackexchange`). Both are keyless; a key only raises each service's rate/quota
+  limit.
+- **Verified live (2026-12-28, keyless):** `GET https://hn.algolia.com/api/v1/search?query=reentrancy&tags=story`
+  returned `200` with `nbHits=12` and real story URLs (provenance `hackernews`).
 - **Unverified here:** the `deep`/`exhaustive` research efforts, the `frontier`
   (background) mode (not implemented — it is refused), the finance MCP path, and
   `output_schema`-shaped research output. These are documented but were not
@@ -166,8 +174,21 @@ small provider registry and a deterministic router:
 | Provider | Key needed | What it is | Billed |
 | --- | --- | --- | --- |
 | `you.com` | `YDC_API_KEY` | the full REST search above | snippets: no |
+| `github` | none (`GITHUB_TOKEN` raises the limit) | GitHub issue/PR search; authoritative for public reports on a code target | no |
+| `nvd` | none | NVD CVE keyword search; the authoritative public known-vulnerability record | no |
+| `stackexchange` | none | Stack Exchange search; technical Q&A prior art (`BLACKHEART_STACKEXCHANGE_SITE` picks the site) | no |
+| `hackernews` | none | Hacker News (Algolia) search; incident write-ups and security discussion | no |
 | `duckduckgo` | none | DuckDuckGo Instant Answer API | no |
 | `wikipedia` | none | Wikipedia search API | no |
+
+`github` and `nvd` are **substantive**: they index public vulnerability reports,
+so an empty answer from either is a real search of a real corpus. `nvd` is the
+keyless authoritative source for a novelty check when You.com is absent: a CVE
+keyword match is a published report, and a zero result is reported as an empty
+(not failed) search with `totalResults`. `stackexchange`, `hackernews`, `duckduckgo` and
+`wikipedia` are prior-art/background providers — an empty answer from them is
+not evidence of novelty, and a duplicate check that only reached them is
+`UNKNOWN`, never `NO_MATCH`.
 
 `blackheart intel providers` reports each provider's real availability (a keyless
 provider is always available; You.com is `UNAVAILABLE` without a key — it does
