@@ -131,7 +131,6 @@ module = [
     "blackheart.ingest.synthesize",
     "blackheart.ingest.verified",
     "blackheart.intelligence.providers",
-    "blackheart.intelligence.youcom",
     "blackheart.interrogate",
     "blackheart.invariants.engine",
     "blackheart.investigation",

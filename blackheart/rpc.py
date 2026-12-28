@@ -13,7 +13,7 @@ one provider. This module resolves an endpoint honestly and in a fixed order:
      (:data:`PUBLIC_ENDPOINTS`), probed in parallel in listed order;
   4. the keyless ``chainid.network`` registry
      (:mod:`blackheart.intelligence.discover`), which needs no API key;
-  5. **You.com** discovery, the enforced search provider, as a lead source.
+  5. **keyless search** discovery (public providers), as a lead source.
 
 Every candidate is probed with a *deep read-only health check*, not only
 ``eth_chainId``: a node that answers the chain id but refuses state reads
@@ -244,7 +244,7 @@ def resolve_rpc(
                     _write_cache(expect_chain_id, url, cid, block)
                 return res
 
-    # 5) You.com discovery -- the enforced search provider, as a lead source.
+    # 5) Keyless discovery -- public search providers, as a lead source.
     if use_search:
         try:
             from .intelligence.discover import discover_rpc_endpoints
@@ -253,21 +253,21 @@ def resolve_rpc(
                 chain, expect_chain_id=expect_chain_id, count=10,
                 probe=True, timeout=timeout)
             for ep in found.verified:
-                res.tried.append({"url": ep["url"], "source": "you.com",
+                res.tried.append({"url": ep["url"], "source": "keyless-search",
                                   "ok": True, "error": "",
                                   "block_number": ep.get("block_number", 0)})
                 res.url, res.ok, res.chain_id, res.source = (
-                    ep["url"], True, ep.get("chain_id", 0), "you.com")
+                    ep["url"], True, ep.get("chain_id", 0), "keyless-search")
                 if use_cache:
                     _write_cache(expect_chain_id, res.url, res.chain_id,
                                  res.block_number)
                 return res
             for cand in found.candidates:
-                res.tried.append({"url": cand["url"], "source": "you.com",
+                res.tried.append({"url": cand["url"], "source": "keyless-search",
                                   "ok": False, "error": cand.get("error", ""),
                                   "block_number": 0})
         except Exception as exc:  # noqa: BLE001 -- a search failure is a recorded miss
-            res.tried.append({"url": "", "source": "you.com", "ok": False,
+            res.tried.append({"url": "", "source": "keyless-search", "ok": False,
                               "error": f"{type(exc).__name__}: {exc}",
                               "block_number": 0})
 

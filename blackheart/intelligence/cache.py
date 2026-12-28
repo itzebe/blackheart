@@ -3,7 +3,7 @@
 The operator's complaint is duplicate work: the same query run twice returns the
 same pages and costs the same money. This cache keys a search by
 ``(query, count, provider order, allow_fallback)`` and stores the serialised
-:class:`~blackheart.intelligence.youcom.IntelResult`, so a repeated lookup is
+:class:`~blackheart.intelligence.types.IntelResult`, so a repeated lookup is
 served locally and a provider is never asked the same question twice within the
 TTL.
 
@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .youcom import IntelResult, Source
+from .types import IntelResult, Source
 
 #: A day is long enough to collapse a hunt's repeated queries and short enough
 #: that a stale advisory does not outlive its usefulness.

@@ -402,10 +402,10 @@ export BLACKHEART_HOME="$BLACKHEART_HOME"
 export PATH="\$PATH:$BIN_DIR:\$HOME/.foundry/bin:\$HOME/.local/bin:\$HOME/go/bin:\$HOME/.local/go/bin:/usr/local/go/bin"
 EOF
   say "wrote .openhands/blackheart.env (source it to use the toolchain)"
-  # Install the reusable external-intelligence config (MCP servers + env
-  # template). No secret is written; the key is referenced as \${YDC_API_KEY}.
+  # Install the reusable external-intelligence env template. Every provider is
+  # keyless, so no secret is written and no MCP server is configured.
   python3 -m blackheart intel bootstrap --root . >/dev/null 2>&1 && \
-    say "wrote .openhands/mcp.json (You.com MCP) + intelligence.env.example" || \
+    say "wrote .openhands/intelligence.env.example (keyless intelligence knobs)" || \
     say "WARN: could not write the intelligence config; run 'python3 -m blackheart intel bootstrap'"
 fi
 
@@ -417,10 +417,9 @@ python3 -m blackheart provision >/dev/null 2>&1 && \
   say "OpenHands can now discover this project's skills and agents" || \
   say "WARN: could not provision the discovery layout; run 'python3 -m blackheart provision'"
 
-# Report the external-intelligence state honestly: configured or not. This never
-# fails the install and never spends; it only tells the operator where to set
-# YDC_API_KEY. The keyless fallbacks need no configuration.
-say "external intelligence: You.com primary (set YDC_API_KEY) + keyless fallbacks (duckduckgo, wikipedia)"
+# Report the external-intelligence state honestly. This never fails the install
+# and never spends. Every provider is keyless, so no key is required.
+say "external intelligence: keyless providers (github, nvd, stackexchange, hackernews, duckduckgo, wikipedia)"
 python3 -m blackheart intel providers 2>/dev/null | sed 's/^/'"$LOG_PREFIX"'   /' || \
   say "WARN: could not read provider status; run 'python3 -m blackheart intel providers'"
 

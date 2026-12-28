@@ -1,4 +1,4 @@
-"""You.com-powered duplicate / known-issue check for a finding.
+"""Keyless duplicate / known-issue check for a finding.
 
 The operator's question is simple: *has this exact weakness already been
 reported, fixed, or disclosed?* This module answers it with a search, and it is
@@ -42,7 +42,7 @@ from .providers import (
     SearchRouter,
 )
 from .cache import QueryCache
-from .youcom import IntelResult, Source, redact_secrets
+from .types import IntelResult, Source, redact_secrets
 
 #: A match at or above this score is strong enough to call a likely duplicate.
 STRONG_SCORE = 0.50

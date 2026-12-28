@@ -1,4 +1,4 @@
-"""Tests for the watch known-issue lookup (You.com duplicate check).
+"""Tests for the watch known-issue lookup (keyless duplicate check).
 
 A changed target gets one lookup; a result is a lead, never a verdict; and a
 target that did not change is not searched.
@@ -7,7 +7,7 @@ target that did not change is not searched.
 from __future__ import annotations
 
 from blackheart.intelligence.providers import RoutedSearch
-from blackheart.intelligence.youcom import IntelResult, Source
+from blackheart.intelligence.types import IntelResult, Source
 from blackheart.watch import cycle as cyc
 from blackheart.watch.classify import Event
 from blackheart.watch.cycle import CycleConfig, TargetReport, run_cycle
@@ -22,10 +22,10 @@ class FakeSearcher:
 
     def search(self, query, *, count, order, allow_fallback, timeout):
         self.calls += 1
-        result = IntelResult(operation="search", ok=True, provider="you.com",
+        result = IntelResult(operation="search", ok=True, provider="github",
                              query=query)
         result.sources = list(self.sources)
-        return RoutedSearch(ok=True, provider="you.com", result=result)
+        return RoutedSearch(ok=True, provider="github", result=result)
 
 
 def _target() -> Target:
@@ -41,7 +41,7 @@ def _target() -> Target:
 MATCH = Source(
     url="https://github.com/acme/protocol/issues/1",
     title="Acme Protocol access control accounting issue",
-    snippets=["a report about the vault"], provider="you.com",
+    snippets=["a report about the vault"], provider="github",
 )
 
 

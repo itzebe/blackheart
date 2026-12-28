@@ -1,8 +1,8 @@
-# External intelligence (You.com)
+# External intelligence (keyless)
 
-BLACKHEART can pull **external** intelligence — live web search, page
-extraction, and citation-backed research — and reads every result through the
-one attacker question:
+BLACKHEART can pull **external** intelligence — public vulnerability records,
+prior art, incident write-ups and chain metadata — and reads every result through
+the one attacker question:
 
 > I am an ordinary, unprivileged attacker: what transaction sequence, inputs,
 > timing, account state, or market conditions can I create or manipulate to
@@ -15,17 +15,8 @@ This document describes the layer, the safety rules, and the honest limits.
 
 A mission often needs external context: known attack patterns for a class, a
 protocol's documented behaviour, prior advisories, or prior art before claiming
-novelty. You.com provides three capabilities for that:
-
-| Capability | Endpoint | Billed? | Use |
-| --- | --- | --- | --- |
-| Web search | `POST https://ydc-index.io/v1/search` | snippets: no; `--extract`: yes | find prior art, advisories, patterns |
-| Contents | `POST https://ydc-index.io/v1/contents` | **yes** | fetch a page's Markdown |
-| Research | `POST https://api.you.com/v1/research` | **yes** | a citation-backed answer |
-
-Authentication is the `X-API-Key` header (the documented REST convention; the
-Inference Router's Bearer token is a different layer and is not used here). The
-key is read from `YDC_API_KEY`.
+novelty. The layer provides that through **keyless public APIs** — no account, no
+API key, no paid call.
 
 ## 2. The load-bearing rule: external results are untrusted input
 
@@ -48,68 +39,76 @@ the first place, detection changes nothing about what it is allowed to do; it
 only tells the human where to look. `blackheart intel investigate "<query>"`
 returns this quarantined, lensed, provenance-tagged view.
 
-## 3. Cost safety
+## 3. Providers
 
-The paid paths refuse to run unless the caller has explicitly opted in:
+`blackheart/intelligence/providers.py` holds the registry and a deterministic
+router. All providers are keyless; an optional token only raises a rate limit.
 
-- `search(extract="highlights"|"full_page")`, `contents(...)`, and `research(...)`
-  raise a distinct **`CostRefusal`** unless `allow_paid=True`.
-- A hard per-instance cap (`max_paid_calls`) stops runaway spend; a cap of `0`
-  with `allow_paid=True` still refuses every paid call.
-- `health()` and a snippets-only search **never spend**.
+| Provider | Key needed | What it is | Billed |
+| --- | --- | --- | --- |
+| `github` | none (`GITHUB_TOKEN` raises the limit) | GitHub issue/PR search; authoritative for public reports on a code target | no |
+| `nvd` | none | NVD CVE keyword search; the authoritative public known-vulnerability record | no |
+| `cisa-kev` | none | CISA Known Exploited Vulnerabilities catalogue; CVE ids exploited in the wild | no |
+| `osv` | none | OSV.dev package advisories (`pypi:requests`, `npm:lodash`, …) | no |
+| `stackexchange` | none | Stack Exchange search; technical Q&A prior art (`BLACKHEART_STACKEXCHANGE_SITE` picks the site) | no |
+| `hackernews` | none | Hacker News (Algolia) search; incident write-ups and security discussion | no |
+| `duckduckgo` | none | DuckDuckGo Instant Answer API | no |
+| `wikipedia` | none | Wikipedia search API | no |
 
-`CostRefusal` is a separate type from `YouComError`, so a caller can never
-mistake "BLACKHEART chose not to spend" for "the service failed".
+`github`, `nvd`, `cisa-kev` and `osv` are **substantive**: they index public
+vulnerability records, so an empty answer from any of them is a real search of a
+real corpus. `nvd` is the keyless authoritative source for a novelty check: a CVE
+keyword match is a published report, and a zero result is reported as an empty
+(not failed) search with `totalResults`. `stackexchange`, `hackernews`,
+`duckduckgo` and `wikipedia` are prior-art/background providers — an empty answer
+from them is not evidence of novelty, and a duplicate check that only reached
+them is `UNKNOWN`, never `NO_MATCH`.
 
-## 4. Key safety
+`blackheart intel providers` reports each provider's real availability;
+`--probe` makes one cheap real request each.
 
-The key is read from `YDC_API_KEY`, sent only in the `X-API-Key` header, and
-scrubbed from every error message before it is returned (both the exact key and
-any `ydc-` token are redacted). It never appears in a URL, a log line, or the
-emitted MCP config — which references `${YDC_API_KEY}` instead.
+`blackheart intel route "<query>"` searches the keyless order
+(`github → nvd → cisa-kev → osv → stackexchange → hackernews → duckduckgo →
+wikipedia`). The router **skips** an unavailable provider, tries the next on
+failure, and keeps looking past a provider that returned an empty-but-ok result.
+It never substitutes a fabricated or cached result for a failed live request: if
+every provider fails, the routed result is `ok: False` with no sources.
 
-## 5. A non-obvious operational fact
+Each attempt records **provenance**: the provider that answered, the error kind
+on failure, and — with `--cross-check` — the per-provider disagreement (URLs seen
+only by the first provider, only by the other, or shared). Disagreement is
+**recorded, not silently resolved** into one conclusion.
 
-`api.you.com` (Research) sits behind Cloudflare and **rejects urllib's default
-`User-Agent` with HTTP 403 (error 1010)**. The client always sends a plain
-`User-Agent: blackheart-intelligence/1.0`. Without it, research fails with a 403
-that looks like an auth problem but is not. `ydc-index.io` (search/contents) does
-not care but is unaffected.
+The thin providers are honest about their limits: the DuckDuckGo Instant Answer
+API is not a general web index and returns nothing for many technical queries;
+that is reported as an empty result with a warning, not an error and not a
+fabrication.
 
-## 6. CLI
+### NVD enrichment (EPSS)
 
-```bash
-blackheart intel health                        # probe connectivity (never billed)
-blackheart intel search "erc4626 share inflation" --count 5
-blackheart intel search "…" --extract highlights --allow-paid --max-paid-calls 1
-blackheart intel contents --url https://… --allow-paid
-blackheart intel research "how does … work?" --effort lite --allow-paid
-blackheart intel mcp                           # emit the OpenHands MCP config
-blackheart intel discover rpc "base" --chain-id 8453   # find + verify RPC endpoints
-blackheart intel discover contract "USDC ethereum" --chain ethereum --rpc <url>
-blackheart intel discover chain base           # resolve a chain id (registry first)
-```
-
-Every subcommand has `--json`; the JSON carries the attacker lens
-(`attacker_lens`) alongside the result. Exit codes: `0` ok, `1` failure, `2`
-usage error, `3` cost refused.
+When NVD returns CVEs, the provider optionally fetches each CVE's **EPSS**
+(Exploit Prediction Scoring System, FIRST.org, keyless) probability and adds it
+to the source description, so a lead carries both "is it a published CVE" and
+"how likely is it to be exploited". The lookup is bounded to the first five CVEs in one request; a failed EPSS
+request never fails the NVD search — it is reported as an empty enrichment, not
+a fabricated score.
 
 ### Structured, verified discovery (`intel discover`)
 
 The router and `investigate` return *sources*: text a human reads. A mission also
-needs three concrete facts the engine cannot invent -- the RPC endpoint of a
+needs three concrete facts the engine cannot invent — the RPC endpoint of a
 chain, the on-chain address of a target, and a chain's numeric id. `intel
 discover` produces those as a **structured, verified** result:
 
-- `rpc <chain> [--chain-id N]` -- gathers candidate endpoints from the **keyless
-  authoritative registry** (`external:chainid.network/chains.json`) and from You.com, then
-  **probes every candidate with a real `eth_chainId` call**. Only endpoints that
-  answer (and match `--chain-id`, when given) land in `verified`; the rest are
-  reported as `candidates` with the error that disqualified them. `--no-probe`
-  returns leads only, honestly labelled.
-- `contract "<protocol> <chain>" [--rpc URL]` -- extracts `0x…` addresses from
-  You.com results and verifies each holds code (`eth_getCode`) on the given RPC.
-- `chain <name>` -- resolves the numeric id, **registry first** (exact), falling
+- `rpc <chain> [--chain-id N]` — gathers candidate endpoints from the **keyless
+  authoritative registry** (`chainid.network/chains.json`) and from the keyless
+  search providers, then **probes every candidate with a real `eth_chainId`
+  call**. Only endpoints that answer (and match `--chain-id`, when given) land in
+  `verified`; the rest are reported as `candidates` with the error that
+  disqualified them. `--no-probe` returns leads only, honestly labelled.
+- `contract "<protocol> <chain>" [--rpc URL]` — extracts `0x…` addresses from
+  search results and verifies each holds code (`eth_getCode`) on the given RPC.
+- `chain <name>` — resolves the numeric id, **registry first** (exact), falling
   back to search only for a chain the registry lacks, and treating several
   distinct ids as ambiguous rather than guessing one.
 
@@ -117,105 +116,7 @@ The discipline is the project's own: external text is a *lead*, and only a call
 that runs makes it a fact. A caller that wants only facts reads `verified` and
 never `candidates`.
 
-## 7. MCP (for an agent host)
-
-The You.com MCP server exposes `you-search`, `you-contents`, `you-research`,
-`you-finance`, `you-balance`, and `you-discover`. `blackheart intel mcp` emits an
-`mcpServers` block for an OpenHands/FastMCP host.
-
-**A verified dialect detail:** OpenHands (FastMCP) keys the transport as
-`"transport": "http"`; several other hosts (and You.com's own docs) use
-`"type": "http"`. Emitting the wrong key silently produces a non-connecting
-server, so the module emits the OpenHands dialect by default and supports both
-(`mcp_config(style="openhands"|"claude")`).
-
-The general endpoint is `https://api.you.com/mcp` (search/contents/balance/
-discover); the research tool lives on `https://api.you.com/mcp/research`. A
-keyless free profile is `https://api.you.com/mcp?profile=free` (search + discover
-only). The MCP auth header is `Authorization: Bearer <key>` (a transport detail),
-not the REST `X-API-Key`.
-
-**Cloudflare User-Agent caveat (verified live 2026-11-15):** `api.you.com` sits
-behind Cloudflare, which answers a *default* User-Agent with `403` "Error 1010:
-Access denied". This is a bot/IP rule, not an auth failure — the key is fine. Any
-explicit User-Agent passes (`python-httpx/…`, `curl/…`, and BLACKHEART's own
-`blackheart-intelligence/1.0` all returned `200` in testing), so ordinary MCP
-clients (which set a UA) are unaffected; only a bare `urllib` request with no UA
-is blocked. Do not read a `403` 1010 as a bad key.
-
-## 8. Verified vs. unverified
-
-- **Verified live (2026-11-13):** snippets search, a `lite` research call with
-  sources, a contents fetch, and a raw MCP handshake listing the tools above.
-- **Re-verified live (2026-11-15):** `POST https://ydc-index.io/v1/search`
-  (`X-API-Key`) returned `200` with 5 results and real source URLs, provenance
-  `you.com`; an MCP `initialize` handshake against `https://api.you.com/mcp`
-  (`Authorization: Bearer`) returned `200` (`serverInfo: You.com 4.0.7`); and with
-  `YDC_API_KEY` unset the router fell back to a live keyless provider without
-  fabricating a result.
-- **Verified live (2026-12-28, keyless):** `GET https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=reentrancy`
-  returned `200` with `totalResults=18` and CVE records (provenance `nvd`); and
-  `GET https://api.stackexchange.com/2.3/search/advanced?...&site=stackoverflow&filter=withbody`
-  returned `200` with matching questions and `quota_remaining=298` (provenance
-  `stackexchange`). Both are keyless; a key only raises each service's rate/quota
-  limit.
-- **Verified live (2026-12-28, keyless):** `GET https://hn.algolia.com/api/v1/search?query=reentrancy&tags=story`
-  returned `200` with `nbHits=12` and real story URLs (provenance `hackernews`).
-- **Unverified here:** the `deep`/`exhaustive` research efforts, the `frontier`
-  (background) mode (not implemented — it is refused), the finance MCP path, and
-  `output_schema`-shaped research output. These are documented but were not
-  exercised in this engagement; treat them as unproven until a mission runs them.
-
-## 9. Provider layer and primary-first policy
-
-You.com is the **primary** provider. `blackheart/intelligence/providers.py` adds a
-small provider registry and a deterministic router:
-
-| Provider | Key needed | What it is | Billed |
-| --- | --- | --- | --- |
-| `you.com` | `YDC_API_KEY` | the full REST search above | snippets: no |
-| `github` | none (`GITHUB_TOKEN` raises the limit) | GitHub issue/PR search; authoritative for public reports on a code target | no |
-| `nvd` | none | NVD CVE keyword search; the authoritative public known-vulnerability record | no |
-| `stackexchange` | none | Stack Exchange search; technical Q&A prior art (`BLACKHEART_STACKEXCHANGE_SITE` picks the site) | no |
-| `hackernews` | none | Hacker News (Algolia) search; incident write-ups and security discussion | no |
-| `duckduckgo` | none | DuckDuckGo Instant Answer API | no |
-| `wikipedia` | none | Wikipedia search API | no |
-
-`github` and `nvd` are **substantive**: they index public vulnerability reports,
-so an empty answer from either is a real search of a real corpus. `nvd` is the
-keyless authoritative source for a novelty check when You.com is absent: a CVE
-keyword match is a published report, and a zero result is reported as an empty
-(not failed) search with `totalResults`. `stackexchange`, `hackernews`, `duckduckgo` and
-`wikipedia` are prior-art/background providers — an empty answer from them is
-not evidence of novelty, and a duplicate check that only reached them is
-`UNKNOWN`, never `NO_MATCH`.
-
-`blackheart intel providers` reports each provider's real availability (a keyless
-provider is always available; You.com is `UNAVAILABLE` without a key — it does
-not pretend to work).
-
-`blackheart intel route "<query>"` enforces the primary: **when You.com is
-configured it is the whole order by default**, so a hunt never silently answers a
-technical query with a thin keyless result. The keyless providers are preserved as
-an explicit, opt-in capability (`--allow-fallback` on `blackheart intel route` /
-`investigate`, or `SearchRouter.search(..., allow_fallback=True)`); they are used
-automatically only when the primary is *not configured* — honest degradation beats
-no context at all. The router **skips** an unconfigured provider, tries the next on
-failure, and keeps looking past a provider that returned an empty-but-ok result.
-It never substitutes a fabricated or cached result for a failed live request: if
-every provider fails, the routed result is `ok: False` with no sources.
-
-Each attempt records **provenance**: the provider that answered, the error kind
-on failure, and — with `--cross-check` — the per-provider disagreement
-(URLs seen only by the primary, only by the other, or shared). Disagreement is
-**recorded, not silently resolved** into one conclusion.
-
-The free providers are honest about their limits: the DuckDuckGo Instant Answer
-API is not a general web index and returns nothing for many technical queries;
-that is reported as an empty result with a warning, not an error and not a
-fabrication.
-
-### Source independence (coverage is not a provider count)
+## 4. Source independence (coverage is not a provider count)
 
 Two providers that both return pages from one publisher are **one source**, and a
 single provider returning four pages from four publishers is **four sources**.
@@ -233,23 +134,21 @@ limitation rather than counting the providers as independent coverage. A review
 that names only providers (no origins) falls back to the provider count, so
 hand-recorded reviews keep their previous meaning.
 
-## 10. Project-wide availability (portable install)
+## 5. Project-wide availability (portable install)
 
-The capability is **not** hardcoded to one target project. `blackheart intel
-bootstrap --root <project>` writes the reusable config into a project's
-`.openhands/` (which is gitignored — no secret is ever committed):
+`blackheart intel bootstrap --root <project>` writes the reusable config into a
+project's `.openhands/` (which is gitignored — no secret is ever committed):
 
-- `.openhands/mcp.json` — the You.com MCP server, referencing `${YDC_API_KEY}`
-  (the value is never written).
-- `.openhands/intelligence.env.example` — the variables to export.
+- `.openhands/intelligence.env.example` — the optional knobs (a GitHub token to
+  raise the rate limit, the Stack Exchange site). No key is required.
 
 `blackheart provision` runs this bootstrap automatically, so a project
 initialized through BLACKHEART inherits the intelligence capability without the
 integration being rewritten. `ProviderRegistry(project_root=...)` reads an
 optional `.openhands/intelligence.json`; a project may disable a provider **only**
-with an explicit reason (`{"disable": {"you.com": "project policy: no external
-key"}}`) — a reasonless disable is ignored, so a project cannot silently drop the
-global capability.
+with an explicit reason (`{"disable": {"github": "project policy"}}`) — a
+reasonless disable is ignored, so a project cannot silently drop the global
+capability.
 
 **Scope of the claim:** a project that is *not* connected to BLACKHEART does not
 automatically inherit this. The inheritance is via the bootstrap/provision path
@@ -258,8 +157,7 @@ above, or by copying the `.openhands/` config.
 ### Configuration summary
 
 ```bash
-export YDC_API_KEY=...                     # primary provider (REST + MCP)
-blackheart intel setup                     # exact setup instructions
+blackheart intel setup                     # keyless provider overview
 blackheart intel providers                 # real availability, no fake success
 blackheart intel providers --probe         # make one cheap real request each
 blackheart intel bootstrap --root <proj>   # give a project the capability
@@ -267,11 +165,7 @@ blackheart intel route "<query>" --cross-check
 blackheart intel investigate "<query>"     # fenced untrusted view + injection signals
 ```
 
-The two auth headers are **different layers**: REST uses `X-API-Key:
-$YDC_API_KEY`; the hosted MCP server uses `Authorization: Bearer $YDC_API_KEY`.
-Do not interchange them.
-
-## 11. Using the providers inside a mission
+## 6. Using the providers inside a mission
 
 The provider layer is wired into a real workflow, not just exposed as a command:
 
@@ -292,3 +186,27 @@ The provider layer is wired into a real workflow, not just exposed as a command:
   `LIKELY_NEW`. That is the intended behaviour: a thin or single-publisher search
   must not be read as proof of novelty. Build coverage with genuinely independent
   origins (several publishers, plus manual CVE/advisory databases).
+
+## 7. Verified vs. unverified
+
+- **Verified live (2026-12-28, keyless):** `GET https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=reentrancy`
+  returned `200` with CVE records (provenance `nvd`); and
+  `GET https://api.stackexchange.com/2.3/search/advanced?...&site=stackoverflow&filter=withbody`
+  returned `200` with matching questions and `quota_remaining` (provenance
+  `stackexchange`).
+- **Verified live (2026-12-28, keyless):** `GET https://hn.algolia.com/api/v1/search?query=reentrancy&tags=story`
+  returned `200` with real story URLs (provenance `hackernews`).
+- **Verified live (2026-12-28, keyless):** the CISA KEV feed
+  (`https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json`)
+  and the OSV query API (`https://api.osv.dev/v1/query`) answer without a key.
+- **Unverified here:** live provider availability is reported per host; a network
+  failure is `UNAVAILABLE`, never a fabricated result.
+
+## 8. Honest limits
+
+- A search result is a **lead**, never a finding.
+- An empty answer from a thin provider is not novelty.
+- The providers are public and rate-limited; a 429/403 is reported as the error
+  kind it is, not as "no results".
+- `nvd`, `cisa-kev` and `osv` cover published records, not a target's unpublished
+  bug; a miss there proves nothing about the target.

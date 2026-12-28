@@ -17,7 +17,7 @@ fixed and each step is recorded in `RpcResolution.tried`:
    in listed order (mainnet, Optimism, BSC, Polygon, Base, Arbitrum, Avalanche,
    Sepolia; all keyless HTTPS);
 4. the keyless `chainid.network` registry;
-5. You.com discovery, the enforced search provider.
+5. keyless search discovery over the public providers.
 
 ### Why the health check is deep
 

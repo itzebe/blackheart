@@ -20,7 +20,7 @@ search|accept|install`, `universal run --search-tools`):
 * keyless providers — **GitHub** (`in:name,description`, best-match order, never
   "most stars"), **PyPI** (exact package metadata, which is what pins a version),
   **crates.io**, **npm** (the `bin` field separates a CLI from a library), plus a
-  **keyed** Tavily/You.com provider that is used when a key is present and
+  **keyed** Tavily provider that is used when a key is present and
   reported as `SOURCE_UNAVAILABLE` when it is not;
 * a relevance rule that requires the capability's own word in the tool's **name**
   (or the word *and* the tool kind in the description), because a bare "ton"

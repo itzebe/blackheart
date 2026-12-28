@@ -192,11 +192,11 @@ def test_collect_disclosures_records_independent_origins():
 
     class S:
         def __init__(self, url):
-            self.url, self.provider, self.title = url, "you.com", "T"
+            self.url, self.provider, self.title = url, "github", "T"
 
     class R:
         ok = True
-        provider = "you.com"
+        provider = "github"
         error = ""
         sources = [
             S("https://a.example.com/1"),
@@ -207,7 +207,7 @@ def test_collect_disclosures_records_independent_origins():
     collect_disclosures(review, lambda q, count: R())
     assert review.independent_sources == ["b.org", "example.com"]
     # Provider coverage is still recorded separately.
-    assert review.databases_searched == ["you.com"]
+    assert review.databases_searched == ["github"]
 
 
 def test_partial_provider_failure_is_recorded_and_does_not_fake_coverage():
@@ -216,10 +216,10 @@ def test_partial_provider_failure_is_recorded_and_does_not_fake_coverage():
 
     class S:
         def __init__(self, url):
-            self.url, self.provider, self.title = url, "you.com", "T"
+            self.url, self.provider, self.title = url, "github", "T"
 
     class Ok:
-        ok, provider, error = True, "you.com", ""
+        ok, provider, error = True, "github", ""
         sources = [S("https://a.org/1")]
 
     class Fail:

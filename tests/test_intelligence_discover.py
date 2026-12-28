@@ -1,4 +1,4 @@
-"""Tests for structured, verified discovery over You.com.
+"""Tests for structured, verified discovery over the keyless providers.
 
 The search is mocked (no network, no spend) and the RPC probe is mocked by a
 local HTTP server that speaks JSON-RPC. The tests prove the core discipline:
@@ -21,7 +21,7 @@ from blackheart.intelligence.discover import (
     discover_contract,
     discover_rpc_endpoints,
 )
-from blackheart.intelligence.youcom import IntelResult, Source
+from blackheart.intelligence.types import IntelResult, Source
 
 
 @pytest.fixture(autouse=True)
@@ -31,7 +31,7 @@ def no_registry(monkeypatch):
 
 
 class _FakeClient:
-    """A You.com stand-in that returns a fixed result set for any query."""
+    """A search-provider stand-in that returns a fixed result set for any query."""
 
     def __init__(self, sources, *, ok=True, error=""):
         self._sources = sources
@@ -39,7 +39,7 @@ class _FakeClient:
         self._error = error
 
     def search(self, query, **kwargs):
-        r = IntelResult(operation="search", query=query, provider="you.com")
+        r = IntelResult(operation="search", query=query, provider="github")
         r.ok = self._ok
         r.error = self._error
         r.sources = list(self._sources)
@@ -47,7 +47,7 @@ class _FakeClient:
 
 
 def _src(url, *snippets):
-    return Source(url=url, title=url, snippets=list(snippets), provider="you.com")
+    return Source(url=url, title=url, snippets=list(snippets), provider="github")
 
 
 # --------------------------------------------------------------------------- #
