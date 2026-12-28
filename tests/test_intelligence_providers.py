@@ -24,8 +24,11 @@ import blackheart.intelligence.youcom as yc
 from blackheart.intelligence.providers import (
     DuckDuckGoProvider,
     GitHubProvider,
+    HackerNewsProvider,
+    NvdProvider,
     ProviderRegistry,
     SearchRouter,
+    StackExchangeProvider,
     WikipediaProvider,
 )
 from blackheart.intelligence.youcom import ErrorKind, YouComClient
@@ -103,6 +106,9 @@ def mock_server(monkeypatch):
     monkeypatch.setattr(DuckDuckGoProvider, "BASE", f"{base}/ddg")
     monkeypatch.setattr(WikipediaProvider, "BASE", f"{base}/wiki")
     monkeypatch.setattr(GitHubProvider, "BASE", f"{base}/gh")
+    monkeypatch.setattr(NvdProvider, "BASE", f"{base}/nvd")
+    monkeypatch.setattr(StackExchangeProvider, "BASE", f"{base}/se")
+    monkeypatch.setattr(HackerNewsProvider, "BASE", f"{base}/hn")
     try:
         yield base
     finally:
@@ -120,6 +126,27 @@ _DDG_OK = (200, {"Heading": "Reentrancy", "AbstractURL": "https://ddg.test/r",
 _WIKI_OK = (200, {"query": {"search": [
     {"title": "Reentrancy attack", "snippet": "an <span>attack</span> class"},
 ]}})
+
+_NVD_OK = (200, {"totalResults": 1, "vulnerabilities": [
+    {"cve": {"id": "CVE-2016-10707", "descriptions": [
+        {"lang": "es", "value": "una descripcion"},
+        {"lang": "en", "value": "A reentrancy issue in a smart contract."},
+    ]}},
+]})
+
+_SE_OK = (200, {"items": [
+    {"title": "How to avoid reentrancy&#39;s checks-effects-interactions bug?",
+     "link": "https://stackoverflow.test/q/1",
+     "body": "<p>Use <code>nonReentrant</code> &amp; checks first.</p>",
+     "tags": ["solidity", "reentrancy"]},
+], "quota_remaining": 299})
+
+_HN_OK = (200, {"nbHits": 1, "hits": [
+    {"objectID": "123", "title": "A reentrancy post-mortem",
+     "url": "https://news.test/reentrancy",
+     "points": 42, "num_comments": 7,
+     "story_text": "<p>How the &amp; bug drained the pool.</p>"},
+]})
 
 
 # --------------------------------------------------------------------------- #
@@ -257,10 +284,12 @@ def test_duckduckgo_server_error_is_a_failure(mock_server):
 
 def test_registry_lists_every_provider(mock_server):
     reg = ProviderRegistry()
-    assert set(reg.names()) == {"you.com", "github", "duckduckgo", "wikipedia"}
+    assert set(reg.names()) == {"you.com", "github", "nvd", "stackexchange",
+                                "hackernews", "duckduckgo", "wikipedia"}
     statuses = {s.name: s for s in reg.status()}
     assert statuses["you.com"].requires_key is True
-    for name in ("github", "duckduckgo", "wikipedia"):
+    for name in ("github", "nvd", "stackexchange", "hackernews",
+                 "duckduckgo", "wikipedia"):
         assert statuses[name].requires_key is False
         assert statuses[name].available
 
@@ -288,6 +317,116 @@ def test_github_provider_without_a_token_is_still_usable(mock_server, monkeypatc
     _Handler.routes["/gh"] = (200, {"items": []})
     r = GitHubProvider().search("Vault reentrancy")
     assert r.ok and r.sources == [] and r.warnings
+
+
+def test_nvd_provider_parses_cves_with_a_detail_url(mock_server):
+    _Handler.routes["/nvd"] = _NVD_OK
+    r = NvdProvider().search("smart contract reentrancy")
+    assert r.ok and r.provider == "nvd"
+    assert len(r.sources) == 1
+    src = r.sources[0]
+    assert src.url == "https://nvd.nist.gov/vuln/detail/CVE-2016-10707"
+    assert "CVE-2016-10707" in src.title
+    # The English description is chosen, never the first language in the list.
+    assert src.description == "A reentrancy issue in a smart contract."
+    assert src.provider == "nvd"
+
+
+def test_nvd_empty_is_ok_with_a_warning_not_a_failure(mock_server):
+    _Handler.routes["/nvd"] = (200, {"totalResults": 0, "vulnerabilities": []})
+    r = NvdProvider().search("a query with no cve")
+    assert r.ok is True and r.sources == []
+    assert r.warnings and "totalResults=0" in r.warnings[0]
+
+
+def test_nvd_server_error_is_a_failure(mock_server):
+    _Handler.routes["/nvd"] = (503, {"e": "down"})
+    r = NvdProvider().search("reentrancy")
+    assert r.ok is False and r.error_kind == ErrorKind.SERVER_ERROR
+
+
+def test_nvd_keywords_drop_engine_qualifiers_and_are_bounded():
+    from blackheart.intelligence.providers import _nvd_keywords
+
+    assert _nvd_keywords("ingest:Vault reentrancy") == "ingest Vault reentrancy"
+    assert len(_nvd_keywords(" ".join(f"w{i}" for i in range(40))).split()) == 10
+
+
+def test_stackexchange_provider_parses_and_decodes_html(mock_server):
+    _Handler.routes["/se"] = _SE_OK
+    r = StackExchangeProvider().search("reentrancy solidity")
+    assert r.ok and r.provider == "stackexchange"
+    src = r.sources[0]
+    assert src.url == "https://stackoverflow.test/q/1"
+    assert "&#39;" not in src.title and "reentrancy's" in src.title
+    assert "<code>" not in src.description and "&amp;" not in src.description
+    assert "nonReentrant" in src.description
+    assert src.provider == "stackexchange"
+
+
+def test_stackexchange_empty_is_ok_with_a_warning(mock_server):
+    _Handler.routes["/se"] = (200, {"items": [], "quota_remaining": 0})
+    r = StackExchangeProvider().search("nothing here")
+    assert r.ok is True and r.sources == []
+    assert any("no matching questions" in w for w in r.warnings)
+    assert any("quota exhausted" in w for w in r.warnings)
+
+
+def test_stackexchange_site_is_configurable(monkeypatch):
+    captured = {}
+
+    def fake_get(self, url, *, timeout, **kwargs):
+        captured["url"] = url
+        return ({"items": [], "quota_remaining": 10}, 200, "", "")
+
+    monkeypatch.setattr(StackExchangeProvider, "_get_json", fake_get)
+    monkeypatch.setenv("BLACKHEART_STACKEXCHANGE_SITE", "security")
+    StackExchangeProvider().search("x")
+    assert "site=security" in captured["url"]
+
+
+def test_hackernews_provider_parses_stories_and_decodes_html(mock_server):
+    _Handler.routes["/hn"] = _HN_OK
+    r = HackerNewsProvider().search("reentrancy")
+    assert r.ok and r.provider == "hackernews"
+    src = r.sources[0]
+    assert src.url == "https://news.test/reentrancy"
+    assert src.title == "A reentrancy post-mortem"
+    assert "&amp;" not in src.description and "drained the pool" in src.description
+    assert src.provider == "hackernews"
+
+
+def test_hackernews_falls_back_to_the_item_url_and_is_honest_when_empty(mock_server):
+    _Handler.routes["/hn"] = (200, {"hits": [
+        {"objectID": "999", "title": "Ask HN: audit this", "points": 3},
+    ]})
+    r = HackerNewsProvider().search("audit")
+    assert r.ok and r.sources[0].url == "https://news.ycombinator.com/item?id=999"
+    assert "3 points" in r.sources[0].description
+
+    _Handler.routes["/hn"] = (200, {"hits": []})
+    empty = HackerNewsProvider().search("nothing")
+    assert empty.ok is True and empty.sources == []
+    assert any("no matching stories" in w for w in empty.warnings)
+
+
+def test_router_uses_nvd_as_a_keyless_substantive_fallback(monkeypatch, mock_server):
+    # You.com is not configured and the thin entity APIs have nothing: NVD is a
+    # real corpus, so it must answer and be preferred over an empty result.
+    monkeypatch.delenv("YDC_API_KEY", raising=False)
+    _Handler.routes["/nvd"] = _NVD_OK
+    _Handler.routes["/ddg"] = (200, {"RelatedTopics": []})
+    _Handler.routes["/wiki"] = (200, {"query": {"search": []}})
+    out = SearchRouter(ProviderRegistry()).search("smart contract reentrancy")
+    assert out.ok and out.provider == "nvd"
+    assert out.result is not None and out.result.sources[0].provider == "nvd"
+
+
+def test_nvd_is_substantive_but_stackexchange_is_prior_art():
+    from blackheart.intelligence.providers import SUBSTANTIVE_PROVIDERS
+
+    assert "nvd" in SUBSTANTIVE_PROVIDERS
+    assert "stackexchange" not in SUBSTANTIVE_PROVIDERS
 
 
 def test_registry_youcom_unavailable_without_key(monkeypatch, mock_server):

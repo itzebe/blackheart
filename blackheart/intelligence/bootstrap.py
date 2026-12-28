@@ -53,7 +53,8 @@ _ENV_EXAMPLE = f"""\
 #     Authorization: Bearer <{KEY_ENV}>
 # These are different headers on different endpoints -- do not mix them.
 #
-# Keyless fallbacks need no configuration: duckduckgo, wikipedia.
+# Keyless fallbacks need no configuration: github, nvd, stackexchange,
+# hackernews, duckduckgo, wikipedia.
 #
 # Verify:  blackheart intel providers --probe
 # Setup:   blackheart intel setup
