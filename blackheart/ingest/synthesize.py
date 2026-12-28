@@ -7404,6 +7404,25 @@ class SynthesizedTarget(Target, PureState):
         base = min(pool)
         return [v for v in (base // 1000, base // 100, base // 10) if v > 2]
 
+    def _threshold_scales(self) -> list[int]:
+        """Values that cross a threshold the contract compares against.
+
+        A cap invariant asserts ``supply <= cap``, but the declared domain of a
+        mint amount is ``{0, 1, 2, 100}``; against a cap of 1000 no sequence can
+        exceed it, so a cap break is unreachable for a reason that has nothing
+        to do with the code. The values are the cap's own neighbours, derived
+        from the seeded state and offered only when that invariant exists.
+        """
+        scalars = [k for k, v in self.seed.items()
+                   if isinstance(v, int) and not isinstance(v, bool)]
+        pair = _cap_pair(scalars)
+        if pair is None:
+            return []
+        cap = self.seed[pair[1]]
+        if not isinstance(cap, int) or cap <= 2:
+            return []
+        return sorted({cap, cap + 1, cap - 1})
+
     def state_changing_ops(self) -> frozenset[str]:
         """The modelled operations whose mutability allows a state write."""
         return frozenset(
@@ -7414,12 +7433,15 @@ class SynthesizedTarget(Target, PureState):
     def ops(self) -> list[OpSpec]:
         specs: list[OpSpec] = []
         scales = self._rate_scales()
+        thresholds = self._threshold_scales()
         for model in self._op_models.values():
             domain = {}
             for name, decl in zip(model.params, model.param_decls or model.params):
                 domain[name] = _param_domain(decl, wrap=self._wrap)
                 if scales and "int" in decl:
                     domain[name] = sorted({*domain[name], *scales})
+                if thresholds and "int" in decl:
+                    domain[name] = sorted({*domain[name], *thresholds})
                 if name in model.bounded_params:
                     # A loop bound / array length: keep it within the unroll and
                     # array bound so the model never under-counts iterations.
@@ -10519,6 +10541,21 @@ def _no_wrap_invariant(state: dict) -> bool:
     return not state.get("__wrapped__")
 
 
+CAP_SLOTS = frozenset({"cap", "maxsupply", "max_supply", "supplycap", "supply_cap",
+                       "maxtokens", "max_tokens", "tokencap", "token_cap"})
+SUPPLY_SLOTS = frozenset({"totalsupply", "totalshares", "supply", "totaltokens",
+                          "total_shares"})
+
+
+def _cap_pair(scalars: Any) -> tuple[str, str] | None:
+    """The one (supply, cap) pair, or ``None`` when the shape is ambiguous."""
+    supplies = [s for s in scalars if s.lower() in SUPPLY_SLOTS]
+    caps = [s for s in scalars if s.lower() in CAP_SLOTS]
+    if len(supplies) != 1 or len(caps) != 1:
+        return None
+    return supplies[0], caps[0]
+
+
 def _cap_invariant(scalars: Any, seeded_preview: dict, models: Any):
     """``cap:<supply>-<cap>`` when a capped supply can be minted past its cap.
 
@@ -10529,15 +10566,10 @@ def _cap_invariant(scalars: Any, seeded_preview: dict, models: Any):
     names only and exactly one of each: a ``feeCap`` or an ambiguous pair derives
     nothing rather than a guess.
     """
-    cap_slots = {"cap", "maxsupply", "max_supply", "supplycap", "supply_cap",
-                 "maxtokens", "max_tokens", "tokencap", "token_cap"}
-    supply_slots = {"totalsupply", "totalshares", "supply", "totaltokens",
-                    "total_shares"}
-    supplies = [s for s in scalars if s.lower() in supply_slots]
-    caps = [s for s in scalars if s.lower() in cap_slots]
-    if len(supplies) != 1 or len(caps) != 1:
+    pair = _cap_pair(scalars)
+    if pair is None:
         return None
-    supply, cap = supplies[0], caps[0]
+    supply, cap = pair
     cap_value = seeded_preview.get(cap, 0)
     if not isinstance(cap_value, int) or isinstance(cap_value, bool) or cap_value <= 0:
         return None
