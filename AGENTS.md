@@ -4096,6 +4096,35 @@ Acceptance bar: `tests/test_research_wiring.py`.
   control/scope), both guarded twins hold, and `depth-scan` answers `DEEP` for
   both chains. Acceptance bar: `tests/test_move_cairo_model.py`.
 
+## A recall claim needs a denominator: the bug factory
+
+`blackheart bugfactory --source PATH [--contract NAME]` (`blackheart/bugfactory/`)
+creates bugs in a tree the engine has ingested and measures whether it catches
+them. It derives the model, mutates the source once per catalogue entry (each a
+real bug class mapped to an objective category, validated at import), and
+certifies every mutant with the same engine that grades a real target. It adds
+no search engine.
+
+The statuses are not interchangeable, because they name different repairs:
+`CAUGHT` (the predicted family fired), `MISSED` (the model changed, the search
+ran, nothing fired — a search/oracle gap), `MISSED_UNMODELLED` (the derived
+model is *identical*, so the statement was never modelled — a model gap),
+`NOT_APPLICABLE` (the shape is not in this tree) and `UNEVALUATED` (the run
+truncated at its bound). Three rules are load-bearing: the unmutated tree must
+be clean first or the run is `BLOCKED` (a mutant result could not be attributed),
+a truncated clean is never counted as a miss or a catch, and a mutation that
+creates no bug on the tree's own pragma is `NOT_APPLICABLE` rather than a false
+accusation (removing a balance precondition does nothing on `^0.8`). An entry
+with no expected family is an *admitted survivor*: the report says "no invariant
+expresses this class" instead of inventing a defect.
+
+It earned its place on its first run: `drop-supply-cap` was `MISSED` on a tree
+that derived `cap:totalSupply-cap`, because the parameter domain topped out at
+100 while the cap was 1000 — no sequence could cross the threshold. The repair is
+`_threshold_scales` in the synthesiser (the cap's own neighbours, derived from
+the seeded state, offered only when that invariant exists), and the mutant is now
+`CAUGHT`. Acceptance bar: `tests/test_bugfactory.py`; see `docs/BUGFACTORY.md`.
+
 ## When you add anything
 
 - New attack classes, objectives, and hypotheses **must answer the question**: an

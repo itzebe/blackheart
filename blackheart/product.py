@@ -278,7 +278,7 @@ COMMAND_GROUPS: dict[str, tuple[str, ...]] = {
         "web-probe", "web-crawl", "web-scan", "web-congruence", "web-setup", "web3", "oob",
     ),
     "Ingest & model": (
-        "ingest", "model-gaps", "funnel", "depth-scan", "selfimprove", "blindspot", "synthesis-metric", "scan", "reachability", "siblings", "selector-clash", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "delta-audit", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure", "math", "vfmath",
+        "ingest", "model-gaps", "funnel", "bugfactory", "depth-scan", "selfimprove", "blindspot", "synthesis-metric", "scan", "reachability", "siblings", "selector-clash", "reverse", "languages", "dossier", "dataflow", "verified-model", "pipeline", "delta-audit", "mission", "driver", "benchmark", "autonomy", "cosmos", "pallet", "closure", "math", "vfmath",
         "deployed", "deployment", "select-contract", "feasibility", "live-state", "intake", "belief", "ast-synth", "ir", "mine", "svm", "mcp", "universal",
         "symbolic-evm", "evm-diff", "evm-fuzz", "evm-exec", "debug", "probe", "poc", "layout", "dvdf",
         "forge-gen", "lang-repro",
