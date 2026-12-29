@@ -2198,7 +2198,12 @@ def build_protocol(
 
     from .model_coverage import protocol_coverage
 
-    coverage = protocol_coverage(targets, selected, graph, tree=all_contracts)
+    # The ledger needs the *readable* declarations too, not only the composed
+    # contracts: a call into a library the tree carries (``LoanMath.f``) is
+    # normalised and inlined by the model, and the ledger only knows that if it
+    # can see the library surface. Declarations are never composed as targets.
+    coverage = protocol_coverage(
+        targets, selected, graph, tree={**declarations, **all_contracts})
     # A source that deploys a contract at run time (``new T(...)``) names the
     # child ``T#2``; register a fresh instance of ``T`` under that name so a
     # call the parent makes on the child runs the child's own code and state.
