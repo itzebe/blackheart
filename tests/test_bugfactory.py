@@ -15,6 +15,7 @@ import pytest
 
 from blackheart.bugfactory import CATALOGUE, discover_contracts, run_bug_factory
 from blackheart.bugfactory.catalogue import by_key
+from blackheart.ingest.source_model import derive_model_target
 from blackheart.objectives import _OBJECTIVE_CATALOG
 
 FIXTURES = Path(__file__).parent / "fixtures" / "bugfactory"
@@ -36,6 +37,49 @@ def test_a_dropped_owner_guard_is_caught_by_the_authorization_family() -> None:
     assert mutant.status == "CAUGHT"
     assert mutant.violations and "authorization" in mutant.violations[0]
     assert report.verdict() == "ALL_CAUGHT"
+
+
+def test_an_unconsumed_allowance_is_caught() -> None:
+    """Approval abuse: a transferFrom that never spends the allowance.
+
+    Every balance stays consistent, so no conservation or solvency invariant
+    sees it -- the engine derives ``allowance-consumption`` from the model's own
+    shape and the step records it.
+    """
+    token = FIXTURES / "token"
+    report = run_bug_factory(str(token), contract="AllowanceToken", depth=3,
+                             max_sequences=150_000, only=["drop-allowance-debit"])
+    result = report.mutants[0]
+    assert result.status == "CAUGHT", result.reason
+    assert result.violations and "allowance-consumption" in result.violations[0]
+    # The twin that does consume it derives no such invariant.
+    safe = derive_model_target(str(token), contract="AllowanceToken").target
+    assert not [i for i in safe.invariants() if "allowance-consumption" in i.inv_id]
+
+
+def test_a_correct_allowance_is_not_flagged_in_any_spelling() -> None:
+    """The three ways real tokens consume an allowance, none of them a bug.
+
+    A compound debit (the OZ 4 idiom), a plain assignment (DVDF), and a write
+    inside an internal helper (OZ 5's ``_spendAllowance``). Reading only the
+    operation's own compound debits flagged the last two -- a false positive on
+    a correct token is worse than a miss, so all three are pinned.
+    """
+    for tree, contract in ((FIXTURES / "token", "AllowanceToken"),
+                           (FIXTURES / "token_assign", "AssignToken"),
+                           (FIXTURES / "token_oz5", "OZ5Token")):
+        target = derive_model_target(str(tree), contract=contract).target
+        assert not [i for i in target.invariants()
+                    if "allowance-consumption" in i.inv_id], contract
+
+
+def test_the_assignment_spelling_of_the_allowance_is_caught() -> None:
+    report = run_bug_factory(str(FIXTURES / "token_assign"), contract="AssignToken",
+                             depth=3, max_sequences=150_000,
+                             only=["drop-allowance-assignment"])
+    (mutant,) = report.mutants
+    assert mutant.status == "CAUGHT", mutant.reason
+    assert "allowance-consumption" in mutant.violations[0]
 
 
 def test_a_class_no_invariant_expresses_is_an_admitted_survivor() -> None:

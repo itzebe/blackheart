@@ -2983,6 +2983,33 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   and gains no `vouches` sum. Acceptance bar:
   `tests/test_claim_ledger_shape.py`.
 
+## An allowance must be spent, and the factory generates the bugs
+
+`ingest/synthesize.py` derives `allowance-consumption:<ledger>-<allowance>` when
+a modelled operation transfers from one holder to another and writes no
+allowance for the spender — approval abuse, where every balance stays consistent
+so no conservation or solvency invariant sees it. The step records the fact
+(`_ALLOWANCE_FLAG`) and the invariant reads it, as the `outflow` rule does. The
+derivation follows internal calls, so OZ 5's `_spendAllowance` counts, and it
+accepts every spelling real tokens use (compound debit, plain assignment, a
+helper); a correct token deriving it would be a false positive on code the
+engine must never accuse, so all three are pinned by
+`test_a_correct_allowance_is_not_flagged_in_any_spelling`. Measured: both
+`transferFrom` mutants are `CAUGHT` and the three correct tokens derive nothing.
+
+`blackheart/bugfactory/` (`blackheart bugfactory --source PATH [--emit DIR]
+[--all-contracts]`) is the inverse instrument: it mutates a target's source with
+a catalogue of bug classes and scores the engine on what it catches. It adds no
+engine — every mutant is ingested by the normal front end and certified by the
+normal certifier. The catalogue is explicit (twelve entries) and holds only
+mutations that create a bug; `--emit` writes each mutant as a compilable
+contract whose header carries the run's own status, `--all-contracts` sweeps a
+tree (interfaces, libraries and abstract contracts skipped, `--time-budget`
+names what it could not afford), and a mutant whose new operation the model
+cannot read is `MISSED_UNMODELLED` with the operation named, never a silent
+miss. Measured on `harnesses/dvdf/src`: 6 of 8 at depth 2, the two survivors
+`INCOMPLETE` at depth 3. See `docs/BUGFACTORY.md`.
+
 ## Capability depth: proven, not modelled (W0–W10)
 
 Each of these closes a "modelled → proven" gap and reports the limit it does not

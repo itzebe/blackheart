@@ -124,7 +124,7 @@ run truncated, `SURVIVORS` if any class escaped anywhere, else `ALL_CAUGHT`.
 `--time-budget` bounds the whole sweep; a contract the budget cannot afford is
 named in `skipped` and never reported as clean.
 
-Measured on `tests/fixtures/bugfactory` (five contracts, depth 2): 19 of 21
+Measured on `tests/fixtures/bugfactory` (seven contracts, depth 2): 24 of 26
 applicable mutants caught. The two survivors are both honest — the zero-amount
 class no invariant expresses, and the legacy reentrancy reorder at depth 2, which
 is a search bound (`--depth 3` catches it).
@@ -155,24 +155,43 @@ model of missing a bug that is not there. Both directions are pinned by tests.
 forwards 2300 gas, so it is not re-entrant, and the engine is right to stay
 silent on it.
 
+## Approval abuse: the allowance must be spent
+
+A `transferFrom` that debits the holder's balance without consuming the
+allowance lets the spender drain the holder up to the limit, repeatedly, while
+every balance stays consistent — so no conservation or solvency invariant sees
+it. The engine now derives `allowance-consumption:<ledger>-<allowance>` from the
+model's own shape: a transfer (a debit of one holder *and* a credit of another)
+that writes no allowance for the spender. The step records the fact and the
+invariant reads it, the same way the `outflow` rule sees a payment a state
+predicate cannot.
+
+Two catalogue entries carry it — `drop-allowance-debit` (the `-=` idiom) and
+`drop-allowance-assignment` (DVDF's `= allowed - amount`) — and both are
+`CAUGHT`. The derivation follows an internal helper, so OZ 5's
+`_spendAllowance(owner, spender, amount)` counts as consuming the allowance, and
+a correct token is never accused: the three spellings (compound debit, plain
+assignment, helper) are pinned by
+`test_a_correct_allowance_is_not_flagged_in_any_spelling`.
+
 ## Known limits
 
 - A mutant is a probe of the *engine*, not a finding about the target.
 - `ALL_CAUGHT` is a statement about this catalogue at this bound, never a claim
   that the target is safe or that every bug class is covered.
 - The catalogue is explicit and small. A class with no entry is unmeasured, not
-  clean. **Approval abuse** (a `transferFrom` that never decrements the
-  allowance) is such a class: the spender can drain `from` repeatedly while
-  balances stay consistent, so no state invariant over the model expresses it.
-  It is a named gap, not a silent omission.
+  clean. It holds only mutations that *create* a bug; a mutation that changes no
+  behaviour is not a coverage test, and one that escaped is reported as an
+  admitted gap with the reason, never hidden.
 - `MISSED` on a tree whose model is incomplete is still a miss *within the
   model*; the pipeline's coverage ledger is the authority on what the model read.
 
 ## Acceptance bar
 
-`tests/test_bugfactory.py` (20 tests) pins: the category mapping, a caught guard
+`tests/test_bugfactory.py` (29 tests) pins: the category mapping, a caught guard
 removal, the admitted survivor, the pragma-aware non-applicability (both the
-balance check and the reentrancy reorder), the reentrancy reorder caught on
+balance check and the reentrancy reorder), the allowance-consumption invariant
+in both spellings and its absence on three correct tokens, the reentrancy reorder caught on
 legacy arithmetic, the cap mutant the alphabet fix made reachable, the
 duplicated supply credit, both injected backdoors, a dirty baseline blocking
 attribution, a truncated clean never counting, an unknown catalogue entry
