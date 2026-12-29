@@ -94,12 +94,30 @@ def test_the_ledger_makes_the_next_run_smarter(tmp_path: Path) -> None:
     for _ in range(3):
         ledger.record(Outcome(shape, "relations", True, "LEAD"))
     posterior, n = ledger.posterior(shape, "relations", 0.30)
-    assert n == 3 and posterior > 0.7, "three wins outrank the declared prior"
+    assert n == 3 and posterior > 0.7, "three wins outrank the starting rate"
+    # Once the shape has shown `certify` missing, the shape's own evidence flips
+    # the order: that is what learning is for (the shipped prior favours certify).
+    for _ in range(3):
+        ledger.record(Outcome(shape, "certify", False, "NO_VIOLATION"))
     result = think(str(FIXTURES / "roles"), budget=2, depth=2, ledger=ledger,
                    allow=("certify", "relations"))
     assert result.decisions[0].option == "relations", (
         "an engine that has paid on this shape is chosen first")
     assert result.decisions[0].n == 3
+
+
+def test_the_base_rate_is_measured_once_an_option_has_run_anywhere(
+        tmp_path: Path) -> None:
+    ledger = OutcomeLedger(tmp_path / "l.jsonl")
+    prior, n, source = ledger.base_rate("certify", 0.55)
+    assert (prior, n) == (0.55, 0) and source == "declared prior"
+    for _ in range(3):
+        ledger.record(Outcome("shapeA", "certify", True, "CERTIFIED"))
+    prior, n, source = ledger.base_rate("certify", 0.55)
+    assert n == 3 and prior == pytest.approx(0.8)
+    assert "global rate" in source
+    # A shape never seen starts from that measured rate, not from the prior.
+    assert ledger.posterior("shapeB", "certify", 0.55) == (pytest.approx(0.8), 0)
 
 
 def test_a_tampered_ledger_is_detected(tmp_path: Path) -> None:
@@ -159,3 +177,165 @@ def test_the_cli_runs_the_deliberation_and_reports_it(
     assert main(["brain", "status", "--ledger", ledger, "--json"]) == 0
     summary = json.loads(capsys.readouterr().out)
     assert summary["runs"] == 1 and summary["options"]["certify"]["found"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# The closed limits: every falsifier is an option, the priors are measured, the
+# stake is read from the state, learning transfers across shapes, and invention
+# sends the operator to a reader that already exists.
+# --------------------------------------------------------------------------- #
+def test_every_falsifier_is_an_option_and_every_instrument_is_named() -> None:
+    from blackheart.brain.options import NOT_OPTIONS, OPTIONS
+
+    keys = {o.key for o in OPTIONS}
+    assert keys == {"certify", "plan", "relations", "metamorphic", "flash",
+                    "formulate", "bmc"}
+    assert not (keys & set(NOT_OPTIONS)), "an engine is an option or an exclusion"
+    assert set(NOT_OPTIONS) == {"lift", "bugfactory", "apparatus", "scan",
+                               "coverage", "taxonomy"}
+    doc = (Path(__file__).parent.parent / "docs" / "BRAIN.md").read_text(
+        encoding="utf-8")
+    for key in sorted(keys | set(NOT_OPTIONS)):
+        assert f"`{key}`" in doc, f"docs/BRAIN.md must name {key}"
+
+
+def test_the_belief_reads_the_registry_and_the_source_protocols_alike() -> None:
+    from blackheart.invariants.registry import make_target
+
+    registry = Belief.from_model(make_target("vulnerable"), language="model")
+    assert registry.operations >= 2, "the invariant engine's Target exposes ops()"
+    # A registry model *names* its invariants ("no-material-attacker-profit"), so
+    # its value is read from the state instead -- that fallback is the point.
+    assert registry.families == ()
+    assert registry.assets and registry.value_bearing
+    source = Belief.observe(str(FIXTURES / "solvency"))
+    assert source.operations >= 2 and source.families == ("conservation", "solvency")
+
+
+def test_a_family_is_read_in_both_spellings() -> None:
+    from blackheart.brain.belief import family_of
+
+    assert family_of("authorization:feeBps") == "authorization"
+    assert family_of("VulnerableBank:solvency:balanceOf-SolvencyToken") == "solvency"
+    assert family_of("VulnerableToken:conservation:_balances-_totalSupply") == (
+        "conservation")
+    assert family_of("no-material-attacker-profit") == ""
+    assert family_of("") == ""
+
+
+def test_the_stake_is_measured_from_the_state_and_stays_bounded() -> None:
+    from blackheart.invariants.registry import make_target
+
+    solvency = Belief.observe(str(FIXTURES / "solvency"))
+    assert "VulnerableBank.balanceOf" in solvency.assets
+    assert solvency.claim_magnitude >= 0
+    assert 1.0 <= solvency.exposure <= 7.0, "the stake is bounded, never unbounded"
+    thin = Belief.from_model(make_target("vulnerable"), language="model")
+    assert solvency.exposure > thin.exposure, (
+        "more asset families outrank fewer; the weight is read, not guessed")
+
+
+def test_bmc_certifies_a_bridged_break_and_replays_it(tmp_path: Path) -> None:
+    result = think(str(FIXTURES / "privileged_config"), budget=1, depth=2,
+                   allow=("bmc",), ledger=OutcomeLedger(tmp_path / "l.jsonl"))
+    assert result.status == "WITNESS"
+    assert result.witness_option == "bmc"
+    assert result.outcomes[0]["verdict"] == "CERTIFIED"
+    assert "replayed" in result.outcomes[0]["detail"]
+
+
+def test_bmc_is_refused_when_no_family_can_be_bridged() -> None:
+    from blackheart.brain.options import by_key
+    from blackheart.invariants.registry import make_target
+
+    belief = Belief.from_model(make_target("vulnerable"), language="model")
+    reason = by_key("bmc").needs(belief)
+    assert reason and "no invariant in a family" in reason
+
+
+def test_formulate_is_offered_and_never_calls_a_lead_a_witness(tmp_path: Path) -> None:
+    result = think(str(FIXTURES / "roles"), budget=1, depth=2, max_sequences=5_000,
+                   allow=("formulate",), ledger=OutcomeLedger(tmp_path / "l.jsonl"))
+    assert result.outcomes, "the option ran"
+    assert result.outcomes[0]["option"] == "formulate"
+    assert result.outcomes[0]["verdict"] in ("LEAD", "INCOMPLETE", "NO_DIVERGENCE")
+    assert result.status in STATUSES and result.status not in (
+        "CLEAN", "SAFE", "SECURE")
+
+
+def test_a_prior_is_never_invented_from_no_run() -> None:
+    from blackheart.brain.calibrate import calibrate
+
+    report = calibrate(pairs=1, option_keys=("bmc",), depth=1, max_sequences=1_000)
+    (measurement,) = report.measurements
+    assert measurement.vulnerable_runs == 0
+    assert measurement.prior is None, "no runnable target is no evidence"
+    assert report.measured == {}
+    assert "bmc" in report.unmeasured
+    assert "unmeasured: bmc" in report.render()
+
+
+def test_the_rendered_priors_module_reloads_to_the_same_numbers(
+        tmp_path: Path) -> None:
+    import importlib.util
+
+    from blackheart.brain.priors import render
+
+    source = render({"certify": 0.42}, {"date": "2026-01-01", "pairs": 3},
+                    {"bmc": "no runnable model"})
+    path = tmp_path / "priors_copy.py"
+    path.write_text(source, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("priors_copy", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.MEASURED == {"certify": 0.42}
+    assert module.PROVENANCE["pairs"] == 3
+    assert module.UNMEASURED == {"bmc": "no runnable model"}
+
+
+def test_the_shipped_priors_are_measured_and_their_provenance_names_the_corpus() -> None:
+    from blackheart.brain.options import OPTIONS, prior_source
+    from blackheart.brain.priors import MEASURED, PROVENANCE, UNMEASURED
+
+    assert MEASURED, "the shipped tree carries a measured calibration"
+    assert set(MEASURED) <= {o.key for o in OPTIONS}
+    assert all(0.0 <= p <= 1.0 for p in MEASURED.values())
+    assert PROVENANCE.get("corpus") and PROVENANCE.get("date")
+    assert PROVENANCE.get("pairs", 0) >= 1
+    for option in OPTIONS:
+        assert option.key in MEASURED or option.key in UNMEASURED, (
+            f"{option.key} has neither a measurement nor a stated reason")
+        if option.key not in UNMEASURED:
+            assert "declared" not in prior_source(option.key)
+    for key, reason in UNMEASURED.items():
+        assert reason and "unmeasured" in prior_source(key)
+
+
+def test_the_trace_says_how_many_priors_are_measured(tmp_path: Path) -> None:
+    result = think(str(FIXTURES / "roles"), budget=0,
+                   ledger=OutcomeLedger(tmp_path / "l.jsonl"))
+    line = next(t for t in result.trace if t.startswith("priors: "))
+    assert "measured" in line
+
+
+def test_a_relation_lead_points_at_the_lift_then_the_price() -> None:
+    from blackheart.brain.deliberate import _next_action
+
+    lift = _next_action("LEAD", "src", "relations", 3)
+    assert "relations" in lift["command"] and "--execute" in lift["command"]
+    price = _next_action("LEAD", "src", "metamorphic", 3)
+    assert "value analyse" in price["command"]
+
+
+def test_invention_names_a_reader_that_already_exists(tmp_path: Path) -> None:
+    report = invent(str(FIXTURES / "brain" / "invent_target"))
+    (proposal,) = report.proposals
+    assert proposal.covered, "inline assembly is already readable"
+    assert "front-end:ast" in proposal.remedy
+    assert "already readable by" in report.render()
+    assert "model-gaps --escalate" in report.render()
+    with_out = invent(str(FIXTURES / "brain" / "invent_target"),
+                      out=str(tmp_path / "s"))
+    text = Path(with_out.proposals[0].scaffold).read_text(encoding="utf-8")
+    assert "Already readable by" in text
