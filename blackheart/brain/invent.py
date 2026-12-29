@@ -12,6 +12,12 @@ it, and it writes a failing-first test so the next session starts from red. It
 never appends to the registry, never declares coverage and never calls itself a
 finding -- generating a model is exactly the work that must not be automated into
 existence.
+
+**A construct an existing reader already covers is not work to build.** The
+escalation table (``escalation.SHAPE_REMEDIES``) says which engine or front end
+reads each construct, so a proposal that has a remedy names it and sends the next
+session to ``model-gaps --escalate`` instead of proposing a model that already
+exists. Only a construct no reader covers is a model to build.
 """
 
 from __future__ import annotations
@@ -57,12 +63,20 @@ class Proposal:
     blinds: tuple[str, ...]
     invariant: str
     why: str
+    #: The readers that already cover this construct (an engine or a front end),
+    #: read from the escalation table. Empty means the model is the work.
+    remedy: tuple[str, ...] = ()
     scaffold: str = ""
+
+    @property
+    def covered(self) -> bool:
+        return bool(self.remedy)
 
     def to_dict(self) -> dict:
         return {"key": self.key, "construct": self.construct, "count": self.count,
                 "example": self.example, "blinds": list(self.blinds),
                 "invariant": self.invariant, "why": self.why,
+                "remedy": list(self.remedy), "covered": self.covered,
                 "scaffold": self.scaffold}
 
 
@@ -87,13 +101,26 @@ class InventionReport:
         for p in self.proposals:
             lines.append(f"  {p.construct:<28} x{p.count:<3} blinds "
                          f"{', '.join(p.blinds) or 'every class'}")
-            lines.append(f"    -> {p.invariant}")
+            if p.covered:
+                lines.append(f"    -> already readable by {', '.join(p.remedy)}: "
+                             f"run `blackheart model-gaps --escalate` first")
+            else:
+                lines.append(f"    -> build: {p.invariant}")
             lines.append(f"       example: {p.example}")
             if p.scaffold:
                 lines.append(f"       scaffold: {p.scaffold}")
         if not self.proposals:
             lines.append(f"  nothing to propose: {self.note}")
         return "\n".join(lines)
+
+
+def _remedy(construct: str) -> tuple[str, ...]:
+    """The readers the escalation table already names for this construct."""
+    try:
+        from ..escalation import SHAPE_REMEDIES
+    except Exception:  # noqa: BLE001 -- no table is not a claim of no reader
+        return ()
+    return tuple(SHAPE_REMEDIES.get(construct, ()))
 
 
 def _scaffold(proposal: Proposal, out: Path, source: str) -> str:
@@ -103,8 +130,12 @@ def _scaffold(proposal: Proposal, out: Path, source: str) -> str:
         '`blackheart brain invent`.\n\n'
         f'Construct: {proposal.construct} ({proposal.count}x)\n'
         f'Blinds: {", ".join(proposal.blinds) or "every class"}\n'
-        f'Example: {proposal.example}\n\n'
-        "Implement the invariant and the guarded twin, then delete the skip.\n"
+        f'Example: {proposal.example}\n'
+        + (f"Already readable by {', '.join(proposal.remedy)}: run "
+           "`blackheart model-gaps --escalate` before writing a model.\n"
+           if proposal.covered else
+           "No reader covers this construct: the model is the work.\n")
+        + "\nImplement the invariant and the guarded twin, then delete the skip.\n"
         '"""\n\n'
         "import pytest\n\n"
         "pytestmark = pytest.mark.skip(reason=\"no model yet: this class is "
@@ -153,13 +184,17 @@ def invent(source: str, *, contract: str = "", out: str = "",
         construct = str(gap.get("construct", "")) or "other"
         if count < min_count:
             continue
+        remedy = _remedy(construct)
         proposal = Proposal(
             key=_slug(construct), construct=construct, count=count,
             example=str(gap.get("example", "")), blinds=tuple(gap.get("blinds") or ()),
             invariant=_family(tuple(gap.get("blinds") or ())),
             why=(f"the model cannot read {count} statement(s) of this "
                  f"construct, so every class they blind is invisible to every "
-                 f"engine"))
+                 f"engine"
+                 + (f"; it is already readable by {', '.join(remedy)}"
+                    if remedy else "; no reader in this repository covers it")),
+            remedy=remedy)
         if out_dir is not None:
             proposal = Proposal(**{**proposal.__dict__,
                                    "scaffold": _scaffold(proposal, out_dir, source)})
