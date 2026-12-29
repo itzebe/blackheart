@@ -6632,7 +6632,23 @@ def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
                     return False
                 continue
             if item[0] == "try":
-                # The return extractor does not descend into a try/catch body.
+                # A ``return`` inside the try (success) body is a real function
+                # return; its value is the try call's bound return. Bind the
+                # ``returns (T v)`` names as opaque inputs so the value reads,
+                # then walk the body. Skipping it made every ``try X() returns
+                # (v) { return v; }`` helper a "return value could not be read"
+                # gap (TwapOracle._fetchLatestPrice and every oracle refresh).
+                returns_m = re.search(r"\breturns\s*\(([^)]*)\)", item[1])
+                if returns_m:
+                    for binding in returns_m.group(1).split(","):
+                        nm = re.search(r"([A-Za-z_]\w*)\s*$", binding.strip())
+                        if nm and nm.group(1) not in locals_:
+                            locals_[nm.group(1)] = ("opaque", nm.group(1))
+                if item[2] and not walk(item[2], condition):
+                    return False
+                for cb in item[3]:
+                    if cb and not walk(cb, condition):
+                        return False
                 continue
             _kind, cond_text, then, otherwise = item
             try:
@@ -10057,6 +10073,20 @@ def _safecast_as_cast(match: "re.Match") -> str:
     return "bytes32("   # toBytes32
 
 
+#: OZ ``Math.Rounding`` is ``{Down, Up, Ceil, Floor}`` = 0,1,2,3. A tree without
+#: OZ on disk cannot fold the enum member, so a rounding-up library call
+#: ``Math.mulDiv(a, b, c, Math.Rounding.Ceil)`` read as ``unknown identifier
+#: Math`` -- every such call a gap. Fold the ordinal; the rounding *behaviour*
+#: is not modelled either way (the value is the same over-approximation).
+_MATH_ROUNDING = {"Down": 0, "Up": 1, "Ceil": 2, "Floor": 3}
+_MATH_ROUNDING_RE = re.compile(
+    r"\bMath\s*\.\s*Rounding\s*\.\s*(Down|Up|Ceil|Floor)\b")
+
+
+def _math_rounding_as_int(match: "re.Match") -> str:
+    return str(_MATH_ROUNDING[match.group(1)])
+
+
 def _normalise_canonical_library_calls(contract: ContractSurface) -> ContractSurface:
     """Spell a known-but-unvendored canonical library call as the cast it is.
 
@@ -10074,6 +10104,7 @@ def _normalise_canonical_library_calls(contract: ContractSurface) -> ContractSur
     funcs = []
     for func in contract.functions:
         body = _SAFECAST_CAST_RE.sub(_safecast_as_cast, func.body)
+        body = _MATH_ROUNDING_RE.sub(_math_rounding_as_int, body)
         if body != func.body:
             changed = True
             funcs.append(replace(func, body=body))

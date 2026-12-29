@@ -2336,6 +2336,29 @@ def protocol_coverage(targets: dict[str, Any],
                     evidence="callgraph unresolved (in-tree library)",
                     kind="library"))
                 continue
+            impl = _composed_implementation(targets, receiver, op)
+            if impl is not None:
+                resolved.append(CallEdgeCoverage(
+                    caller=caller, caller_op=str(item.get("caller_op", "")),
+                    callee=impl, callee_op=op, status=MODELLED, reachable=True,
+                    reason=(f"declared type {receiver} resolves to the one composed "
+                            f"implementation {impl}, whose {op} the model reads"),
+                    evidence="callgraph unresolved (composed implementation)",
+                    kind="composed-link"))
+                continue
+            rs = (tree or {}).get(receiver) if tree else None
+            if rs is not None:
+                type_names = {s[0] for s in (getattr(rs, "structs", ()) or ())}
+                type_names |= {s[0] for s in (getattr(rs, "file_structs", ()) or ())}
+                type_names |= {e[0] for e in (getattr(rs, "enums", ()) or ())}
+                if op in type_names:
+                    resolved.append(CallEdgeCoverage(
+                        caller=caller, caller_op=str(item.get("caller_op", "")),
+                        callee=receiver, callee_op=op, status=MODELLED, reachable=True,
+                        reason=("a struct literal / enum type of the receiver, not a "
+                                "call: a type name carries no state change"),
+                        evidence="callgraph unresolved (type name)", kind="type-name"))
+                    continue
             resolved.append(CallEdgeCoverage(
                 caller=caller,
                 caller_op=str(item.get("caller_op", "")),
