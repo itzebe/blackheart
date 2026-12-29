@@ -380,12 +380,21 @@ def _pinned(tool: str) -> str:
     return ""
 
 
+#: Names that belong to an isolated venv and must never be linked into the
+#: toolchain path: ``BIN_ROOT`` is searched first, so a linked ``python`` or
+#: ``pip`` shadows the host interpreter for every child process (a ``pip install
+#: --user`` then writes into a tool's venv, and nothing behaves as it reads).
+_NEVER_LINKED_PREFIXES = ("python", "pip", "activate", "wheel")
+
+
 def _link_binaries(directory: Path) -> None:
     """Make every executable in ``directory`` resolvable through ``BIN_ROOT``."""
     if not directory.is_dir():
         return
     BIN_ROOT.mkdir(parents=True, exist_ok=True)
     for entry in directory.iterdir():
+        if entry.name.casefold().startswith(_NEVER_LINKED_PREFIXES):
+            continue
         if not entry.is_file() or not os.access(entry, os.X_OK):
             continue
         target = BIN_ROOT / entry.name
@@ -777,6 +786,24 @@ def ensure_tools(tools: Iterable[str], **kwargs) -> dict:
     }
 
 
+def wanted_tools(plan: Any) -> list[str]:
+    """The **binaries** an install attempt must produce, never the display label.
+
+    A plan step is named the way the language registry names a tool ("Foundry"),
+    and `ensure_tool` resolves a binary, so a label installs a tool that already
+    exists, fails to resolve it, caches that failure for an hour and makes a
+    working Foundry read as missing in every verdict. Each step is expanded to
+    the binaries its own spec declares (`forge`, `anvil`, ...).
+    """
+    wanted: list[str] = []
+    for step in getattr(plan, "missing", ()) or ():
+        if not step.tool or step.installed is not False:
+            continue
+        binaries = [b for b in (getattr(step.spec, "binaries", ()) or ()) if b]
+        wanted.extend(binaries or [step.tool])
+    return wanted
+
+
 def ensure_stack(source: str | os.PathLike, **kwargs) -> dict:
     """Install what the *detected stack* of ``source`` needs before a run.
 
@@ -786,7 +813,7 @@ def ensure_stack(source: str | os.PathLike, **kwargs) -> dict:
     reason, and the caller reports it as a named gap rather than a clean run.
     """
     plan = plan_provision(str(source))
-    wanted = [step.tool for step in plan.missing if step.tool and step.installed is False]
+    wanted = wanted_tools(plan)
     report = ensure_tools(wanted, **kwargs)
     report.update(source=str(source), languages=list(plan.languages),
                   compile=list(plan.compile), plan_status=plan.status)
@@ -797,5 +824,6 @@ __all__ = [
     "APT_PACKAGES", "APT_TOOLS", "CARGO_CRATES", "GO_MODULES", "NPM_PACKAGES",
     "PIP_PACKAGES",
     "auto_install_enabled", "ensure_stack", "ensure_tool", "ensure_tools",
+    "wanted_tools",
     "remote_installer_allowed",
 ]
