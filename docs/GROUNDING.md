@@ -171,8 +171,82 @@ and each carries its reason:
 - Grounding a record says its references are real. It does not confirm a
   vulnerability and it does not price one.
 
+## The narrative gate: a report may not outrun its record
+
+A citation is only half of what a report can get wrong. The other half cites
+nothing: a rendered artifact that uses an outcome word the run never decided --
+`MISSION.md` saying `CONFIRMED` over a record holding `STRONGLY_SUPPORTED`, or
+`PAYABLE` over `POTENTIALLY PAYABLE`. There is nothing to resolve, and it is the
+sentence a submission reviewer reads first, so `blackheart/grounding/narrative.py`
+checks it mechanically (`blackheart ground --report FILE --record-json FILE`, and
+`mission` runs it on every artifact it writes):
+
+- every outcome word in the text (`CONFIRMED`, `STRONGLY_SUPPORTED`,
+  `INDEPENDENTLY_VERIFIED`, `PAYABLE`, `POTENTIALLY PAYABLE`, `NO_VIOLATION`,
+  `INCOMPLETE`, ...) must be one the record's own **decision fields** carry --
+  `status`, `verdict`, `disposition`, `determination`, `payable`, `gate`,
+  `confirmed`, `decision`. A word carried only in a note is not a decision
+  (`CONTRADICTED_VERDICT`);
+- a word the record does not carry at all is `UNSUPPORTED_VERDICT`: the narrative
+  states a result the run did not produce;
+- a compound outcome is one claim. `POTENTIALLY PAYABLE` is a decision, and a
+  report that says `PAYABLE` over it has **strengthened** the claim, not restated
+  it (`CONTRADICTED_VERDICT`);
+- a negated outcome is not a claim: `REPRODUCED, NOT CONFIRMED` is the absence of
+  a confirmation, and reading it as one made the gate fire on the honest line;
+- every artifact the text cites is resolved through the claim gate, so a cited
+  `file:line` that does not exist is `UNRESOLVED_CLAIM` here too;
+- an unreadable or absent record grounds nothing -- a missing record is never a
+  pass, and the gate can only refuse a sentence, never upgrade a verdict.
+
+`mission` records the answer in `mission.json` (`narrative_grounding`) and appends
+a `## Narrative grounding` section to `MISSION.md` when the text failed, so the
+artifact names what it could not support instead of writing it as though the run
+had produced it. Measured: a real `mission` on `tests/fixtures/solvency` writes a
+grounded narrative (`words: REPRODUCED, CERTIFIED`), and the earlier
+`REPRODUCED, NOT CONFIRMED:` line no longer trips it.
+
+## The self-audit: the repository's own documents are claims too
+
+`blackheart ground <file>` audits a document the operator names, which is the
+wrong shape for the failure it exists to stop: the documents an agent writes --
+`AGENTS.md`, `README.md`, `CHANGELOG.md`, `docs/`, `skills/`, `agents/` -- are
+exactly the ones nobody remembers to audit, and a hallucinated path, test or
+command in them is read by the next agent as fact.
+
+`blackheart ground --self` (`blackheart/grounding/selfaudit.py`) audits the whole
+set in one pass and is a CI step, so a document cannot merge with an invented
+citation. Every backticked path, `file:line`, test name and `blackheart <command>`
+is resolved against the tree; the exit code is 2 only when a claim is **false**
+(`UNGROUNDED`: the artifact does not exist, or `CONTRADICTED`: it exists and says
+something else, such as a line past the end of its file).
+
+One distinction is load-bearing, and it is why this is not a loop over the
+single-file gate: a document may legitimately cite a **third-party** tree (a
+target's own file, written with the `external:` prefix) or a URL. Those are
+`UNVERIFIABLE` here -- they are not claims about this repository -- so they are
+**counted and printed, never failed**. Failing on them would teach the operator
+to ignore the gate, and a gate that is ignored protects nothing. A document with
+no reference at all is counted and skipped: it makes no claim, so it cannot make
+a false one.
+
+Measured on this repository at this commit: 197 documents, 2575 claims, 0
+ungrounded, 0 contradicted, 19 unverifiable (all external references). The count
+moves with the document set, which is why the gate prints it on every run rather
+than a test pinning it. The verdict line says
+`GROUNDED` only for "nothing false", and prints the unverifiable count beside it
+so that is never read as "everything checked".
+
 ## Acceptance bar
 
+`tests/test_grounding_selfaudit.py` (the self-audit: this repository grounds, an
+invented path and an invented command are `HALLUCINATED` with exit 2, a citation
+past the end of its file is `CONTRADICTED`, an `external:` reference is counted
+not failed, a reference-free document makes no claim, only documentation is read,
+and the CLI renders JSON and carries its exit code),
+`tests/test_narrative_grounding.py` (the narrative gate: a stronger outcome, a
+compound-outcome fragment, a negated outcome, an outcome only in a note, a cited
+location that does not exist, an unreadable record, and a real mission artifact),
 `tests/test_grounding.py` (58 tests: each claim kind, every failure direction,
 the extraction rules, the resolution roots, the external and git-ignored answers,
 the fence boundary, the document-relative rule, the record gate, the CLI, the

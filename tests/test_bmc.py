@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 
 from blackheart.assurance.bmc import SAT, TRUNCATED, UNSAT, bmc
 from blackheart.symbolic import Const, SymOp, Var, ge, le
@@ -67,6 +68,23 @@ def test_a_tiny_path_budget_is_truncated_not_clean():
     result = _run(13, max_paths=1)
     assert result.verdict == TRUNCATED
     assert "next action" in result.reason
+
+
+def test_a_wall_clock_deadline_is_a_truncation_not_a_hang():
+    """A path budget is not a time budget: one deep path can take seconds.
+
+    An unbounded symbolic walk turned a four-operation fixture into a 15-minute
+    `solve` run. An expired deadline stops the walk and reports the same honest
+    `TRUNCATED` a path budget produces -- never a clean negative.
+    """
+    outcome = bmc(_ops(), INVARIANT,
+                  domains={}, initial={"epochs": 0, "debt": 10, "collateral": 10},
+                  depth=TICKS + 2, max_paths=200_000,
+                  deadline=time.monotonic() - 1)
+    assert outcome.verdict == TRUNCATED, outcome
+    assert outcome.bound.get("stopped_by") == "deadline"
+    assert "wall-clock deadline" in outcome.reason
+    assert "not a negative" in outcome.reason
 
 
 def test_a_bounded_unsat_prints_its_bound_and_never_says_safe():

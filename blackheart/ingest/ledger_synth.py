@@ -33,7 +33,7 @@ _SKIP_DIRS = {"test", "tests", "__pycache__", ".git", "vendor", "node_modules",
               "build", "dist", "target", "out", "bin", "obj"}
 
 _SUFFIX = {"java": ".java", "csharp": ".cs", "php": ".php", "ruby": ".rb",
-           "move": ".move", "cairo": ".cairo", "tact": ".tact"}
+           "move": ".move", "cairo": ".cairo", "tact": ".tact", "go": ".go"}
 
 #: Move and Cairo are module-shaped, not class-shaped (a Starknet contract is a
 #: ``mod``, an Aptos package a ``module``).
@@ -49,6 +49,15 @@ _CAIRO_METHOD = re.compile(
     r"(?:<[^>{}]*>)?\s*\((?P<params>[^)]*)\)[^{;]*\{")
 
 _CLASS = re.compile(r"\bclass\s+(\w+)")
+#: A Go ledger is a struct plus methods with a receiver: ``func (b *Bank) Deposit(...)``.
+_GO_STRUCT = re.compile(r"\btype\s+(?P<name>\w+)\s+struct\s*\{")
+_GO_METHOD = re.compile(
+    r"\bfunc\s*\(\s*(?P<recv>[A-Za-z_]\w*)\s+\*?(?P<rtype>[A-Za-z_]\w*)"
+    r"\s*\)\s*(?P<name>[A-Za-z_]\w*)\s*\((?P<params>[^)]*)\)[^{;]*\{")
+#: ``if cond { return err }`` -- a Go handler that refuses the operation. It is a
+#: guard, and mapping it to the grammar's ``throw`` keeps the abort.
+_GO_GUARD = re.compile(
+    r"\bif\s+(?P<cond>[^{]+?)\s*\{\s*(?:return|panic)\b[^{}]*\}")
 _METHOD_BRACE = re.compile(
     r"(?!(?:if|for|while|switch|catch|try|return|new|do|else|throw)\b)"
     r"(?:public|private|protected|internal|static|final|virtual|override|"
@@ -89,7 +98,32 @@ def _strip_comments(text: str, language: str) -> str:
     return text
 
 
+def _go_methods(text: str, struct: str) -> Iterator[tuple[str, str, str, str]]:
+    """``(name, params, body, receiver)`` for the methods declared on ``struct``."""
+    position = 0
+    while position < len(text):
+        match = _GO_METHOD.search(text, position)
+        if not match:
+            return
+        brace = match.end() - 1
+        try:
+            end = _match_brace(text, brace)
+        except ValueError:
+            return
+        if match.group("rtype") == struct:
+            yield (match.group("name"), match.group("params"),
+                   text[brace + 1:end], match.group("recv"))
+        position = end + 1
+
+
 def _class_body(text: str, language: str = "") -> Optional[tuple[str, str]]:
+    if language == "go":
+        match = _GO_STRUCT.search(text)
+        if not match:
+            return None
+        # The methods live beside the struct, not inside it: the whole file is
+        # the method source, filtered to this struct's receiver.
+        return match.group("name"), text
     if language in ("move", "cairo"):
         match = _MODULE.search(text)
     elif language == "tact":
@@ -166,6 +200,11 @@ def _params(raw: str, language: str) -> list[str]:
         if not part:
             continue
         part = re.sub(r"@\w+(?:\([^)]*\))?", "", part)
+        if language == "go":
+            tokens = re.findall(r"[A-Za-z_]\w*", part)
+            if tokens and tokens[0] not in ("self", "this", "cls"):
+                names.append(tokens[0])
+            continue
         if language in ("move", "cairo"):
             part = re.sub(r"\b(?:&\s*mut|&|mut|ref)\b", " ", part)
         part = part.replace("$", "").replace("...", "").strip()
@@ -194,6 +233,9 @@ def _statement(stmt: str, language: str) -> str:
         stmt = re.sub(r"\braise\b.*$", "throw", stmt)
     if language == "csharp":
         stmt = re.sub(r"\bTotal\b", "total", stmt)
+    if language == "go":
+        stmt = stmt.replace(":=", "=")
+        stmt = re.sub(r"\b(?:err|nil)\b\s*;?", "", stmt).strip()
     stmt = re.sub(r"\btotal_?[Ss]upply\b(\s*[-+]?=)", r"total\1", stmt)
     stmt = re.sub(r"\.getOrDefault\(([^,]+),\s*[^)]*\)", r".get(\1)", stmt)
     stmt = re.sub(r"\.put\(", ".set(", stmt)
@@ -301,6 +343,24 @@ def _dialect_body(body: str, language: str, raw_params: str) -> str:
     return "; ".join(statements)
 
 
+def _go_body(body: str, receiver: str) -> str:
+    """Normalise a Go method body onto the shared statement grammar.
+
+    ``b.balances[x]`` is the struct's ledger (the receiver is stripped, exactly as
+    ``this.``/``self.`` is), ``:=`` declares, and ``if cond { return err }`` is the
+    Go spelling of a guard: the handler refuses, so no write it would make is
+    committed. Nothing else is guessed -- a statement the grammar cannot read
+    marks the method unmodelled.
+    """
+    if receiver:
+        body = re.sub(rf"\b{re.escape(receiver)}\.", "", body)
+    body = _GO_GUARD.sub(lambda m: f"if ({m.group('cond').strip()}) throw", body)
+    body = re.sub(r"\bpanic\s*\([^)]*\)", "throw", body)
+    body = re.sub(r"\breturn\s+[^;}\n]+", "throw", body)
+    # Go ends a statement with a newline; the shared grammar splits on ``;``.
+    return body.replace("\n", "; ")
+
+
 def _body_to_js(body: str, language: str, raw_params: str = "") -> str:
     if language in ("move", "cairo", "tact"):
         return _dialect_body(body, language, raw_params)
@@ -327,6 +387,9 @@ def _iter_files(root: Path, language: str) -> Iterator[Path]:
         return
     suffix = _SUFFIX[language]
     for path in root.rglob(f"*{suffix}"):
+        if language == "go" and path.name.endswith("_test.go"):
+            # A Go test file is a harness, not the program's accounting.
+            continue
         if relative_skipped(root, path, _SKIP_DIRS):
             continue
         yield path
@@ -376,13 +439,50 @@ def synthesize_ledger(root: str | Path, language: str) -> LedgerSynthesis:
     return synthesis
 
 
+_GO_FIELD = re.compile(r"^\s*(?P<name>[A-Za-z_]\w*)\s+(?:map\[|\*?\[|\w)", re.M)
+
+
+def _go_fixed_fields(body: str) -> dict[str, str]:
+    """The struct's non-ledger fields, seeded as third-party values.
+
+    ``admin``/``owner`` is a *configuration* value the deployment set, not an
+    argument the caller chooses. Binding it as an input would let the certifier
+    make the attacker the admin and then report the guarded mint as reachable --
+    a privilege the code never grants. It is seeded to its own name instead, so a
+    guard ``owner != admin`` holds for every actor the model can be.
+    """
+    start = body.find("struct")
+    if start < 0:
+        return {}
+    brace = body.find("{", start)
+    if brace < 0:
+        return {}
+    try:
+        end = _match_brace(body, brace)
+    except ValueError:
+        return {}
+    fixed: dict[str, str] = {}
+    for match in _GO_FIELD.finditer(body[brace + 1:end]):
+        name = match.group("name")
+        if name in ("balances", "total"):
+            continue
+        fixed[name] = f"__{name}__"
+    return fixed
+
+
 def _synthesise_class(path: Path, class_name: str, body: str,
                       language: str) -> Optional[LedgerSynthesis]:
     synthesis = LedgerSynthesis()
     methods: list[tuple[str, str, str]] = []
+    receivers: dict[str, str] = {}
     if language == "ruby":
         methods = [(name, params, "\n".join(block))
                    for name, params, block in _ruby_methods(body)]
+    elif language == "go":
+        for name, go_params, method_body, receiver in _go_methods(
+                body, class_name):
+            methods.append((name, go_params, method_body))
+            receivers[name] = receiver
     else:
         methods = list(_brace_methods(body, language))
     programs: dict[str, Any] = {}
@@ -390,6 +490,8 @@ def _synthesise_class(path: Path, class_name: str, body: str,
     modelled: list[str] = []
     unmodelled: list[tuple[str, str]] = []
     for name, raw_params, method_body in methods:
+        if language == "go":
+            method_body = _go_body(method_body, receivers.get(name, ""))
         body_js = _body_to_js(method_body, language, raw_params)
         if not re.search(r"balances\s*[\[.]|total\s*[-+]?=", body_js):
             if language in ("move", "cairo", "tact") and re.search(
@@ -408,7 +510,9 @@ def _synthesise_class(path: Path, class_name: str, body: str,
             signers = [n for n in signers if n and n != "self"]
             params = params + [f"{n}_addr" for n in signers[1:]]
         try:
-            program = _parse_method(name, params, body_js)
+            program = _parse_method(
+                name, params, body_js,
+                fixed=_go_fixed_fields(body) if language == "go" else None)
         except ValueError as exc:
             unmodelled.append((name, str(exc)))
             continue

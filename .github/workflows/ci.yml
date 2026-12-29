@@ -49,6 +49,13 @@ jobs:
           fi
           grep -q "compatibility gate BLOCKED" hunt.out
           echo "hunt correctly refused to run without a compatibility record"
+      - name: Grounding self-audit (no document cites a path, test or command that does not exist)
+        run: |
+          # The documents an agent writes are the ones nobody audits. Every
+          # backticked path, file:line, test and `blackheart <command>` in
+          # README/AGENTS.md/CHANGELOG/docs/skills must resolve; a reference to a
+          # third-party tree is counted as unverifiable, not failed.
+          python -m blackheart ground --self
       - name: Attack-class coverage gate (fails on any unmodelled category)
         run: python -m blackheart coverage
       - name: Doctor (engine health; setup steps are warnings, not failures)

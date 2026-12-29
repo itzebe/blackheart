@@ -915,6 +915,16 @@ def run_mission(config: PipelineConfig, *, directory: str | Path | None = None,
             candidate_path.write_text(
                 _json_dumps(payable.record.to_dict(), indent=2), encoding="utf-8")
             payload["candidate_path"] = str(candidate_path)
+    markdown = render_markdown(result, payable)
+    # A narrative may not outrun the record it renders: every outcome word in
+    # MISSION.md must be one mission.json decided, and every artifact it cites must
+    # resolve. A sentence the record cannot support is named in the artifact
+    # rather than written as though the run had produced it.
+    from .grounding import ground_narrative, render_section
+
+    narrative = ground_narrative(markdown, payload, root=str(Path.cwd()))
+    payload["narrative_grounding"] = narrative.to_dict()
+    markdown += render_section(narrative)
     json_path.write_text(_json_dumps(payload, indent=2), encoding="utf-8")
-    markdown_path.write_text(render_markdown(result, payable), encoding="utf-8")
+    markdown_path.write_text(markdown, encoding="utf-8")
     return MissionArtifacts(result, root, json_path, markdown_path, payable)

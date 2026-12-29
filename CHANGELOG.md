@@ -7,6 +7,66 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- The grounding self-audit (`grounding/selfaudit.py`, `blackheart ground --self`).
+  The claim gate audited the document an operator named, which is the wrong shape
+  for the failure it exists to stop: the documents an agent writes are the ones
+  nobody audits. The whole documentation set (`README.md`, `AGENTS.md`,
+  `CHANGELOG.md`, `docs/`, `skills/`, `agents/`) is now audited in one pass and in
+  CI. Exit 2 is reserved for a **false** claim (`UNGROUNDED` -- the path, test or
+  command does not exist; `CONTRADICTED` -- it exists and says something else, such
+  as a line past the end of its file); an `external:` reference to a third-party
+  tree is `UNVERIFIABLE` and is counted and printed, never failed, because a gate
+  that fires on what it cannot check is a gate the operator learns to ignore.
+  Acceptance bar: `tests/test_grounding_selfaudit.py`; see `docs/GROUNDING.md`.
+- The narrative gate (`grounding/narrative.py`, `blackheart ground --report FILE
+  --record-json FILE`). The claim gate resolves what a sentence cites; this gate
+  refuses the sentence that cites nothing but reports an outcome the run never
+  decided -- `MISSION.md` saying `CONFIRMED` over a record holding
+  `STRONGLY_SUPPORTED`, or `PAYABLE` over `POTENTIALLY PAYABLE`. Every outcome
+  word in the text must be one the record's own decision fields carry; a word it
+  does not carry is `UNSUPPORTED_VERDICT`, a word carried only in a note is
+  `CONTRADICTED_VERDICT`, a compound outcome is one claim (`PAYABLE` over
+  `POTENTIALLY PAYABLE` strengthens it), a negated outcome (`REPRODUCED, NOT
+  CONFIRMED`) is the absence of a claim, a cited `file:line` is resolved through
+  the claim gate, and an absent record grounds nothing. `mission` records the
+  answer in `mission.json` and appends a `## Narrative grounding` section to
+  `MISSION.md` when the text failed. The gate can only refuse a sentence, never
+  upgrade a verdict. Acceptance bar: `tests/test_narrative_grounding.py`; see
+  `docs/GROUNDING.md`.
+- A Go ledger model (`ingest/ledger_synth.py`). Go was `EXECUTABLE` only through
+  the Cosmos *reference* accounting model, so `hunt --source` refused a Go tree.
+  A Go struct with a `balances` map whose methods move value now derives the same
+  ledger model Java/C#/PHP/Ruby/Move/Cairo use (the receiver is stripped, `:=`
+  declares, `if cond { return err }` is a guard), asserting `conservation` and
+  `supply-authorization`; a struct field a guard compares against (`b.admin`) is
+  seeded as a third party, never an operation input, and a `_test.go` file is a
+  harness. Measured: `tests/fixtures/go_ledger/vulnerable` reproduces both
+  invariants and the guarded twin holds. Acceptance bar:
+  `tests/test_golang_ledger.py`; see `docs/GO_COSMOS.md` and `docs/LANGUAGES.md`.
+- Assembly payout calls are modelled (`synthesize._ASM_CALL_RE`): an
+  `ok := call(gas(), receiver, value, ...)` Yul block is a value-carrying call with
+  its Yul `caller()`/`origin()` mapped to `msg.sender`/`tx.origin`, so a contract
+  that pays out through inline assembly reaches the model instead of reading as an
+  opaque gap. Acceptance bar: `tests/test_asm_payout.py`.
+- `reverse` derives `unguarded-sibling-write`: one function writes a storage slot
+  behind a `CALLER` check and another writes the same slot without one -- the
+  source-level sibling-asymmetry rule, on bytecode alone, with no source. A lead,
+  never a finding. Acceptance bar: `tests/test_reverse.py`; see `docs/REVERSE.md`.
+
+### Fixed
+- A payable **callback** received no ether: a re-entered payable operation credited
+  its ledger while the frame carried no `__value__`, so a *guarded* bank (claim
+  debits then pays; deposit is payable) read as an unbacked claim and its guarded
+  twin was reported vulnerable -- a false positive in the one place it must not
+  happen. The callback now binds `__value__` from the call that reached it, so the
+  actor sends back what it was just paid. Acceptance bar:
+  `tests/test_callback_value.py`.
+- A `TRUNCATED` symbolic search now names **which** bound stopped it
+  (`bound["stopped_by"]` is `deadline` or `paths`), because a path budget is
+  raised and a wall clock is extended: reading a deadline expiry as a path
+  truncation sends the operator to the wrong knob. `solve` asks only the
+  planner (`bmc_complete=False`) instead of running two deep searches for one
+  verdict. Acceptance bars: `tests/test_bmc.py`, `tests/test_failure_planning.py`.
 - The grounding gate (`blackheart/grounding/`, `blackheart ground`). Every claim
   an agent or a model writes about an artifact is resolved against it: a file and
   line, a symbol, a verbatim quote, a command, an engine, an objective class, an

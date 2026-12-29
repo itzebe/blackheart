@@ -159,14 +159,18 @@ _TABLE: tuple[Language, ...] = (
     Language(
         "Go", aliases=("golang",), extensions=(".go",), scanner="go",
         scanner_module="golang",
-        models=("cosmos",), model_module="blackheart.cosmos.model",
+        models=("cosmos", "ledger"), model_module="blackheart.cosmos.model",
         tools=("gosec", "govulncheck", "staticcheck", "semgrep"),
-        engine_hints=("blackheart ingest --language go", "blackheart cosmos from-go",
-                      "blackheart interrogate --language go"),
-        command="blackheart cosmos from-go <tree>",
+        engine_hints=("blackheart hunt --source <tree>",
+                      "blackheart ingest --language go",
+                      "blackheart cosmos from-go", "blackheart interrogate --language go"),
+        command="blackheart hunt --source <tree>",
         limitation=(
-            "A reference Cosmos SDK accounting model (send/delegate/undelegate/"
-            "redelegate/deposit/lock/slash); IBC, BeginBlock/EndBlock, governance "
+            "A struct with a balances map whose methods move value, modelled as "
+            "balance accounting (conservation + supply-authorization); a struct "
+            "field the code compares against is seeded, never offered as an input. "
+            "The Cosmos reference accounting model is reachable with `cosmos "
+            "from-go` / `cosmos certify`; IBC, BeginBlock/EndBlock, governance "
             "execution, the EVM lane and slashing rounding are unmodelled."),
     ),
     Language(

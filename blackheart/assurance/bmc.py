@@ -31,6 +31,8 @@ module is the engine that bridge will drive.
 
 from __future__ import annotations
 
+import time
+
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
@@ -105,8 +107,17 @@ def bmc(
         max_paths=max_paths,
         deadline=deadline,
     )
+    stopped_by = None
+    if not result.exhausted:
+        # Which bound stopped it decides the next action: a path budget is raised,
+        # a wall clock is extended. Reading a deadline expiry as a path truncation
+        # sends the operator to the wrong knob.
+        expired = (deadline is not None
+                   and result.paths < max_paths
+                   and time.monotonic() >= deadline)
+        stopped_by = "deadline" if expired else "paths"
     bound = {"max_depth": depth, "max_paths": max_paths,
-             "deadline": deadline,
+             "deadline": deadline, "stopped_by": stopped_by,
              "paths": result.paths, "pruned": result.pruned,
              "exhausted": result.exhausted, "solver": result.solver,
              "unsupported": list(result.unsupported)}
@@ -122,12 +133,14 @@ def bmc(
             reason=best.reason, bound=bound,
         )
     if not result.exhausted:
+        stopped = ("the wall-clock deadline stopped the search"
+                   if stopped_by == "deadline" else
+                   f"the path budget ({max_paths}) stopped the search")
         return BmcResult(
             verdict=TRUNCATED, depth=depth, paths=result.paths,
             solver=result.solver,
-            reason=(f"the path budget ({max_paths}) stopped the search before "
-                    f"depth {depth}; a wider bound is a next action, not a "
-                    f"negative"), bound=bound,
+            reason=(f"{stopped} before depth {depth}; a wider bound or more time "
+                    f"is a next action, not a negative"), bound=bound,
         )
     if result.unsupported:
         # A path the symbolic layer could not apply was never explored, so the

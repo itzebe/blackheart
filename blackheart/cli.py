@@ -13688,6 +13688,10 @@ def cmd_solve(args: argparse.Namespace) -> int:
         protocol=args.protocol,
         auto_install=getattr(args, "auto_install", None),
         max_depth=args.certify_depth,
+        # `solve` is the failure-directed planner; the symbolic escalation belongs
+        # to `pipeline` (and `assure bmc`). Asking both in one command runs two
+        # deep searches for one verdict.
+        bmc_complete=False,
         plan=True,
         plan_goals=tuple(args.goal or ()),
         plan_depth=args.depth,
@@ -14083,9 +14087,27 @@ def cmd_logic_review(args: argparse.Namespace) -> int:
 
 def cmd_ground(args: argparse.Namespace) -> int:
     """Ground every claim in an artifact: nothing false passes, nothing unverified passes."""
-    from .grounding import audit_claims, audit_text, dumps, ground_record, parse_claims
+    from .grounding import (audit_claims, audit_text, dumps, ground_record,
+                            ground_report_file, parse_claims)
 
     root = args.root or "."
+    if getattr(args, "self_audit", False):
+        from .grounding import audit_repository, documentation_paths
+
+        globs = (args.docs,) if args.docs else None
+        paths = documentation_paths(root, globs) if globs else None
+        report = audit_repository(root, paths=paths)
+        print(json.dumps(report.to_dict(), indent=2) if args.json else report.render())
+        return report.exit_code
+    if args.report:
+        if not args.record_json:
+            print("--report needs --record-json: a narrative is grounded against "
+                  "the record it renders", file=sys.stderr)
+            return 2
+        narrative = ground_report_file(args.report, args.record_json, root=root)
+        print(json.dumps(narrative.to_dict(), indent=2) if args.json
+              else narrative.render())
+        return narrative.exit_code
     if args.record:
         from .findings import FindingRepository
         from .store_paths import findings_root
@@ -17400,6 +17422,19 @@ def build_parser() -> argparse.ArgumentParser:
                      help="findings repository root (default: the configured store)")
     gnd.add_argument("--evidence-root", default="",
                      help="evidence store root (default: the configured store)")
+    gnd.add_argument("--report", default="",
+                     help="a rendered artifact to ground against --record-json: no "
+                          "outcome word may be one the record did not decide")
+    gnd.add_argument("--record-json", default="",
+                     help="the JSON record the report renders (mission.json, "
+                          "driver.json, a candidate record)")
+    gnd.add_argument("--self", dest="self_audit", action="store_true",
+                     help="audit this repository's own documentation "
+                          "(README, AGENTS.md, CHANGELOG, docs/, skills/): a cited "
+                          "path, test or command that does not exist fails the run")
+    gnd.add_argument("--docs", default="",
+                     help="with --self, a glob of documents to audit instead of "
+                          "the default documentation set")
     gnd.add_argument("--json", action="store_true", help="render the report as JSON")
     gnd.set_defaults(func=cmd_ground)
 

@@ -17,11 +17,15 @@ The gate is used in three places:
 * :func:`blackheart.hypothesis.llm.propose` grounds an entry point against the
   supplied source excerpt;
 * ``blackheart ground`` audits a claims document, a Markdown report or a finding
-  record, and exits non-zero when anything is false or absent.
+  record, and exits non-zero when anything is false or absent;
+* ``blackheart ground --self`` audits the repository's *own* documentation set
+  (:mod:`blackheart.grounding.selfaudit`), so a hallucinated path, test or
+  command cannot land in the files the next agent reads.
 """
 
 from __future__ import annotations
 
+from .selfaudit import SelfAudit, audit_repository, documentation_paths
 from .audit import (
     CONTRADICTED,
     GROUNDED,
@@ -46,11 +50,35 @@ from .records import (
     record_claims,
     record_grounding_summary,
 )
+from .narrative import (
+    CONTRADICTED_VERDICT,
+    UNRESOLVED_CLAIM,
+    UNSUPPORTED_VERDICT,
+    VERDICT_FAMILIES,
+    VERDICT_PHRASES,
+    VERDICT_WORDS,
+    NarrativeFinding,
+    NarrativeReport,
+    ground_narrative,
+    ground_report_file,
+    render_section,
+)
 from .resolve import GroundTruth, GroundingError
 
 __all__ = [
     "CLAIM_KINDS",
     "CONTRADICTED",
+    "CONTRADICTED_VERDICT",
+    "NarrativeFinding",
+    "NarrativeReport",
+    "UNRESOLVED_CLAIM",
+    "UNSUPPORTED_VERDICT",
+    "VERDICT_FAMILIES",
+    "VERDICT_PHRASES",
+    "VERDICT_WORDS",
+    "ground_narrative",
+    "ground_report_file",
+    "render_section",
     "Claim",
     "ClaimResult",
     "FORBIDDEN_CONCLUSION_WORDS",

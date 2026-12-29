@@ -7,6 +7,23 @@ hundreds of files and zero functions, and only the Solidity interface stubs were
 read. This document records what was added, what it proves, and what it still
 does not.
 
+## The Go ledger model (source-derived)
+
+A Go struct that keeps a `balances` map and a `total` and whose methods move value
+is modelled by the shared ledger dialect (`ingest/ledger_synth.py`, the same one
+Java/C#/PHP/Ruby/Move/Cairo use): the receiver is stripped (`b.balances[x]` is the
+ledger), `:=` declares, and `if cond { return err }` is a guard. `blackheart hunt
+--source <tree>` derives it and asserts `conservation` and `supply-authorization`;
+the guarded twin's mint is refused. Two rules keep it honest: a struct field a
+guard compares against (`b.admin`) is **seeded** to a third-party value, never an
+operation input (a caller-chosen authority would hand the attacker a privilege the
+code never grants), and a `_test.go` file is a harness, not the program's
+accounting. Acceptance bar: `tests/test_golang_ledger.py`; fixtures
+`tests/fixtures/go_ledger/{vulnerable,guarded}`.
+
+The Cosmos reference model below is separate: it models the accounting *shape* of
+a Cosmos chain, not the tree's own code.
+
 ## What the Go scanner recovers
 
 `blackheart ingest <path> --language go` (or automatic detection from `go.mod`)

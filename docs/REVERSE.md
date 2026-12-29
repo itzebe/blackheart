@@ -34,6 +34,7 @@ rather than being assigned one guessed name.
 | `delegatecall-controlled` | a DELEGATECALL whose target/calldata is read from calldata, with no caller check | auth-bypass |
 | `selfdestruct-reachable` | SELFDESTRUCT in a dispatch-reachable function with no caller check | denial-of-service |
 | `unguarded-state-write` | a constant-slot SSTORE in a function that never reads `CALLER` | access-control |
+| `unguarded-sibling-write` | one function writes a slot behind a `CALLER` check and another writes the same slot without one | access-control |
 | `unchecked-call-value` | a value-carrying CALL with no caller check | silent-transfer-failure |
 | `proxy-write-unprotected` | a write to a proxy slot with no caller check | privilege-escalation |
 | `unprotected-initializer` | an `initialize`-shaped function that writes state and never reads `CALLER` | access-control |
