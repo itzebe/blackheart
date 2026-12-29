@@ -7289,16 +7289,37 @@ def cmd_brain(args: argparse.Namespace) -> int:
 
         report = calibrate(pairs=args.pairs, depth=args.depth,
                            max_sequences=args.max_sequences,
-                           attempts_cap=args.attempts_cap, write=args.write)
+                           attempts_cap=args.attempts_cap,
+                           corpus=args.corpus, write=args.write)
         print(_json.dumps(report.to_dict(), indent=2) if args.json
               else report.render())
         return 0
+    if args.brain_action == "inventory":
+        from .brain.inventory import check, render
+
+        problems = check()
+        print(_json.dumps({"problems": problems}, indent=2) if args.json
+              else render())
+        for problem in problems:
+            print(f"  problem: {problem}", file=sys.stderr)
+        return 0 if not problems else 2
     if args.brain_action == "ledger":
         report = ledger.verify()
         print(_json.dumps(report, indent=2) if args.json else
               f"ledger integrity: {'ok' if report.get('ok') else 'BROKEN'}")
         return 0 if report.get("ok") else 2
     if args.brain_action == "invent":
+        if args.verify:
+            from .brain.invent import verify_construct
+
+            verification = verify_construct(args.source, args.verify,
+                                            was=args.was,
+                                            contract=args.contract,
+                                            min_count=args.min_count)
+            print(_json.dumps(verification.to_dict(), indent=2) if args.json
+                  else verification.render())
+            return {"CLOSED": 0, "REDUCED": 1, "OPEN": 2,
+                    "REGRESSED": 2}.get(verification.status, 2)
         report = invent(args.source, contract=args.contract, out=args.out,
                         min_count=args.min_count)
         print(_json.dumps(report.to_dict(), indent=2) if args.json
@@ -17052,8 +17073,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="decide which engine to run next, learn from the answer, propose new classes",
     )
     br.add_argument("brain_action", nargs="?", default="think",
-                    choices=("think", "invent", "calibrate", "status", "ledger"),
-                    help="think (default) | invent | calibrate | status | ledger")
+                    choices=("think", "invent", "calibrate", "status", "ledger",
+                             "inventory"),
+                    help="think (default) | invent | calibrate | status | ledger "
+                         "| inventory")
     br.add_argument("--source", default="", help="the local source tree")
     br.add_argument("--contract", default="", help="restrict to one contract")
     br.add_argument("--budget", type=int, default=5,
@@ -17072,9 +17095,17 @@ def build_parser() -> argparse.ArgumentParser:
                     help="invent: write the failing-first scaffolds here")
     br.add_argument("--min-count", type=int, default=2,
                     help="invent: a construct must recur this often (default 2)")
+    br.add_argument("--verify", default="",
+                    help="invent: re-read the model and report whether this "
+                         "construct is still missing (CLOSED/REDUCED/OPEN/REGRESSED)")
+    br.add_argument("--was", type=int, default=0,
+                    help="invent --verify: the count the proposal recorded")
     br.add_argument("--pairs", type=int, default=20,
                     help="calibrate: runnable pairs per option (default 20)")
     br.add_argument("--attempts-cap", type=int, default=5_000)
+    br.add_argument("--corpus", default="all",
+                    choices=("registry", "source", "all"),
+                    help="calibrate: which corpus to measure (default all)")
     br.add_argument("--write", action="store_true",
                     help="calibrate: write the measured priors into priors_data")
     br.add_argument("--json", action="store_true")

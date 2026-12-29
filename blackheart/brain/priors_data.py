@@ -10,26 +10,26 @@ from __future__ import annotations
 from typing import Any
 
 MEASURED: dict[str, float] = {
+    "bmc": 0.167,
     "certify": 0.864,
-    "flash": 0.25,
-    "formulate": 0.667,
+    "flash": 0.182,
+    "formulate": 0.75,
     "metamorphic": 0.05,
-    "plan": 0.25,
-    "relations": 0.167
+    "plan": 0.438,
+    "relations": 0.125
 }
 
 PROVENANCE: dict[str, Any] = {
     "attempts_cap": 5000,
-    "corpus": "invariants.registry differential pairs (vulnerable + guarded)",
+    "corpus": "invariants.registry differential pairs (vulnerable + guarded) + derived source pairs (vulnerable contract + guarded twin)",
     "date": "2026-12-29",
     "depth": 3,
-    "max_sequences": 20000,
+    "max_sequences": 200000,
     "note": "a calibration of the chooser over the repository's own models -- not a measurement of real targets",
-    "pairs": 21
+    "pairs": 21,
+    "source_pairs": 4
 }
 
-UNMEASURED: dict[str, str] = {
-    "bmc": "no target in the corpus this option could act on"
-}
+UNMEASURED: dict[str, str] = {}
 
 __all__ = ["MEASURED", "PROVENANCE", "UNMEASURED"]

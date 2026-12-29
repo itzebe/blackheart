@@ -52,6 +52,28 @@ scanner's leads. It records:
 A tree that yields no model raises `BeliefUnavailable`. It does not return an
 empty belief, because an empty belief reads as a clean one.
 
+### 1.1 No engine is silently absent
+
+A belief can only be as complete as the list of engines that could have produced
+one. `blackheart/brain/inventory.py` derives that list from
+`semantics.SEMANTICS` — the repository's one register of engine names, the same
+one `distinct_semantics` reads — and classifies every entry into six roles:
+`OPTION` (a falsifier the brain prices and runs, naming the option key),
+`ORCHESTRATOR` (a composition that runs options), `ADAPTER` (an external tool
+behind the compatibility gate), `RUNTIME` (a substrate another engine runs on),
+`MODEL` (a target family or the class registry: what the brain believes about,
+never what it chooses) and `INSTRUMENT` (a falsifier on a substrate the brain does
+not choose: runtime bytecode, a live HTTP asset, a browser DOM).
+
+`blackheart brain inventory` prints the table and exits 2 when anything is
+unclassified; `check()` also fails closed on a phantom engine (a role for a name
+not in the register), an option with no engine row, a row naming a key no option
+carries, an option with no callable runner or an out-of-range prior, and a name
+that is an instrument in `NOT_OPTIONS` and an option here. The register gained the
+brain's own four choosers (`relations`, `metamorphic`, `flash`, `formulate`),
+which it did not name at all before — so a witness from one of them now carries a
+semantics family instead of "unclassified".
+
 ## 2. The ledger: what each engine was worth
 
 `OutcomeLedger` appends one row per engine call — `(shape, option, found,
@@ -124,9 +146,7 @@ engine is silently in neither list, or if this table drifts from the code.
 
 ### 3.2 The priors are measured
 
-`blackheart brain calibrate` runs every option over the repository's **own**
-registered vulnerable/guarded pairs (`invariants.registry.differential_pairs`),
-spread across the corpus rather than taken from the first family, and computes per
+`blackheart brain calibrate` runs every option over two corpora and computes per
 option:
 
 ```text
@@ -135,34 +155,54 @@ prior = clamp( (1 + hits_vulnerable) / (2 + runs_vulnerable)
 ```
 
 Subtracting the guarded false-positive rate is the point: an engine that flags
-everything measures zero, not one. The result is written into
-`brain/priors_data.py` with its provenance (corpus, pairs, depth, bound, date) and
-`brain status` prints `priors: 6 measured (DATE), 1 unmeasured (bmc)`.
+everything measures zero, not one. The twin is only charged when its vulnerable
+counterpart actually ran, so the two denominators agree — an engine refused on a
+target, or capped out, does not get a wider false-positive denominator than hit
+denominator. The result is written into `brain/priors_data.py` with its
+provenance (corpora, pairs, depth, bound, date) and `brain status` prints how many
+prior(s) are measured.
 
-Measured with `--pairs 20` over the spaced 210-pair corpus at depth 3, bound
-20 000 (21 pairs sampled; each option stops once it has run on 20 targets it can
-act on):
+The two legs are not redundant:
+
+- **registry** — `invariants.registry.differential_pairs()`, the hand-declared
+  vulnerable/guarded models the differential and metamorphic sweep share. They
+  *name* their invariants (`no-material-attacker-profit`), so an engine that needs
+  a family cannot act on one.
+- **source** — `ingest.source_model.derive_model_target` over a declared fixture
+  pair (`calibrate.SOURCE_PAIRS`): a named contract and its guarded twin in one
+  tree. The ids are namespaced (`VulnerableConfig:authorization:...`), so the
+  family engines run, and every option goes through the same derivation a real
+  target does. A pair that no longer derives, or whose twin does not declare the
+  pair's family, is **skipped with its reason** — never counted as a miss.
+
+Measured with `--corpus all --pairs 20` at depth 3, bound 200 000 (21 registry
+pairs sampled from the spaced corpus, plus 4 source pairs, each one vulnerable and
+guarded target):
 
 | Option | Ran on | Hits | Guarded flagged | Prior |
 |---|---|---|---|---|
 | `certify` | 20 | 19 | 0 | 0.86 |
-| `formulate` | 10 | 9 | 1 | 0.67 |
-| `plan` | 10 | 3 | 0 | 0.25 |
-| `flash` | 6 | 3 | 1 | 0.25 |
-| `relations` | 10 | 6 | 4 | 0.17 |
-| `metamorphic` | 6 | 0 | 0 | 0.05 |
-| `bmc` | 0 | — | — | unmeasured |
+| `formulate` | 14 | 13 | 1 | 0.75 |
+| `plan` | 14 | 7 | 0 | 0.44 |
+| `flash` | 9 | 3 | 1 | 0.18 |
+| `bmc` | 4 | 1 | 0 | 0.17 |
+| `relations` | 14 | 6 | 4 | 0.12 |
+| `metamorphic` | 9 | 0 | 0 | 0.05 |
 
-**`bmc` is unmeasured and says so.** No registry model carries an invariant in a
-family the source bridge expresses, so the corpus offers no target it can act on;
-its declared 0.35 stands and `prior_source("bmc")` reports why. A floor prior from
-zero evidence is exactly the guess the module exists to replace, so it is not
-written.
+**Every option is measured, `bmc` included.** `bmc` had no prior at all until the
+source leg existed, because the registry models name their invariants and the
+source bridge only bridges family-prefixed ids. On the source pairs it certifies
+one of four (the single-step `authorization` break) and stays quiet on all four
+guarded twins — so it ranks below `certify` where the certifier already reaches,
+which is the honest reading of a deep solver on shallow fixtures. `relations`
+flags 4 of its 14 guarded twins: it breaks *any* of seven relations, and a twin
+guarded against one class can still violate another, so its prior is discounted
+accordingly rather than its hits suppressed.
 
-The calibration is a measurement of the **chooser** on the repository's own
-models. It is not a claim about real targets, and the provenance says that too.
-Re-run it when an engine changes: the number and its provenance cannot drift
-apart because they are written together.
+Both corpora are the repository's own code — declarative models and fixtures. This
+is a measurement of the **chooser**, not a claim about real targets, and the
+provenance says so. Re-run it when an engine changes: the number and its provenance
+cannot drift apart because they are written together.
 
 ## 4. Deliberation: a priced choice, then re-plan
 
@@ -197,6 +237,32 @@ None of them is a clean target. Each carries a residual from the shared
 - `NO_WITNESS`/`BUDGET` → widen the bound, because a miss inside the bound is not
   a proof;
 - `EXHAUSTED` with no invariant → `blackheart brain invent`.
+
+### A witness carries the value engine's ledger
+
+`stake` is a ranking weight, and the brain never prices a finding — but a
+`WITNESS` is not left with only that heuristic. The certifier prices every
+counterexample with the universal value engine, and that ledger now travels with
+the observation and the result as `impact`:
+
+```text
+impact: attacker 1,000, victim -1,000, protocol -0 (the value engine's ledger)
+```
+
+A `LEAD` prints its evidence as `lead (…)`, never `witness (…)`: the word is
+reserved for a counterexample the engine certified, and the status already says
+which one it is.
+
+The keys are the engine's own (`attacker_profit`, `victim_loss`,
+`protocol_loss`, `financial_impact_established`, `unbacked_liability`,
+`repeatable`, `max_extraction`). Two rules keep it honest: an engine that did not
+price its witness reports an **empty** `impact` and the brain never fills it (an
+unmeasured impact is not a zero), and `financial_impact_established: false` is
+printed as `NO financial impact established (unbacked value is not a gain)` — the
+mint-to-donate case, where the attacker's "profit" is value created on a contract
+other than the one whose invariant broke. The next action still ends at
+`bounty gate`: the number describes the witness, it does not decide whether the
+program pays.
 
 ### The engine boundary is not bypassed
 
@@ -235,67 +301,124 @@ the target is safe"*. `invent` never appends to the registry, never declares
 coverage and never calls itself a finding: generating a model is exactly the work
 that must not be automated into existence.
 
+### 5.1 The loop closes
+
+`invent` proposes and does not implement — a generated model is a fake model. The
+missing half was the check at the other end, and it is now a command:
+
+```text
+blackheart brain invent --source PATH --contract C --verify inline-assembly --was 3
+```
+
+It re-reads the model's own backlog (`Belief.gaps`, the same `gap_summary` the
+proposal came from) and reports one of four statuses: `CLOSED` (no unmodelled
+statement of the construct is reported), `REDUCED` (fewer, but not none), `OPEN`
+(unchanged) or `REGRESSED` (more than the proposal recorded). It also lists the
+classes the construct blinded and how many of them now have a modelled pair, so
+"the model reads this construct" is never confused with "the class is covered".
+Exit codes are 0/1/2 (`CLOSED`/`REDUCED`/`OPEN`-or-`REGRESSED`), so a CI job can
+hold the loop open; `tests/fixtures/brain/invent_target/Readable.sol` is the twin
+that turns `Heavy`'s `OPEN` into `CLOSED` in the acceptance test. A construct that
+vanishes can mean the model reads it *or* the code that carried it is gone — the
+note says both, and neither is by itself a coverage claim.
+
 ## 6. Worked example
 
-On `tests/fixtures/solvency` (6 operations, 2 value invariants) with a fresh
-ledger:
+On `tests/fixtures/solvency` with a fresh ledger and the measured priors:
 
 ```text
 decisions:
-  certify      expected value 0.65 = 0.55 x 3.0 stake - 1.0 cost (n=0)
-  plan         expected value -0.15 = 0.45 x 3.0 stake - 1.5 cost (n=0)
-  metamorphic  expected value -0.25 = 0.25 x 3.0 stake - 1.0 cost (n=0)
-  relations    expected value -0.60 = 0.30 x 3.0 stake - 1.5 cost (n=0)
+  certify      expected value 4.18 = 0.86 x 6.0 stake - 1.0 cost (n=0)
+  formulate    expected value 2.50 = 0.75 x 6.0 stake - 2.0 cost (n=0)
+  plan         expected value 1.13 = 0.44 x 6.0 stake - 1.5 cost (n=0)
+  flash        expected value -0.41 = 0.18 x 6.0 stake - 1.5 cost (n=0)
 outcomes:
-  certify      NO_VIOLATION   exhaustive to depth 2, 4464 sequences
-  plan         NO_PLAN        every goal was given 3333 attempt(s) of the 20000 budget
-  metamorphic  NO_DIVERGENCE  12 relation(s) run, none dominant
-  relations    LEAD           2 relation(s) broken beyond the declared invariants
+  certify      NO_VIOLATION   exhaustive to depth 2, 6384 sequences
+  formulate    INCOMPLETE     1 untestable lead(s); a shape no model can run is a hand-off, not a negative
+  plan         NO_PLAN        every goal was given 2500 attempt(s) of the 20000 budget and none produced a plan; this is not a proof that no plan exists
+  flash        LEAD           profitable bundle: PROFITABLE
+lead (flash): {'sequence': [['SolvencyToken.mint', 'attacker', {'amount': 100, 'to': 'attacker'}], ...
 next: blackheart value analyse --source tests/fixtures/solvency
+      price the lead and prove a matched loss before it is a finding
+residual: NO_CONTROL -- exhaustive to depth 2, 6384 sequences
 ```
 
 The certifier ran first and said *bounded negative at depth 2*, the planner said
-*no plan in its half of the budget*, and a relation said *the model does not
-express this* — three different answers, each in its engine's own word, with the
-next action named.
+*no plan in its share of the budget*, the bug factory said *a shape no model can
+run is a hand-off*, and the flash search said *a profitable bundle* — four
+different answers, each in its engine's own word, with the next action named. The
+`flash` line is printed as a **lead**, not a witness: a bundle that mints the
+fixture's own token is a lead about the model, and the value engine's ledger is
+what decides whether there is a matched loss.
 
 ## 7. Honest limits
 
-Each limit below was the previous round's list; what follows is what closed it and
-what genuinely remains.
+Each limit below is what the previous round declared; what follows is what closed
+it, and what genuinely remains.
 
-- **Every falsifier is now an option** (`certify`, `plan`, `relations`,
-  `metamorphic`, `flash`, `formulate`, `bmc`), and the six instruments that are
-  *not* falsifiers are named with reasons (§3.1). A test fails if an engine is in
-  neither list. What remains: a *new* engine still has to be added by hand (a
-  runner, a feasibility rule, a cost, a prior) — the brain chooses, it does not
-  discover engines.
-- **The priors are measured**, on 20 pairs spread across the registry corpus, as
-  *discrimination* (hit rate minus guarded false-positive rate) with the
-  provenance written beside the number (§3.2). What remains: the corpus is the
-  repository's own models, so the priors say nothing about real targets, and
-  `bmc` is unmeasured because no registry model carries a family the source
-  bridge expresses. Both facts are printed, not smoothed over.
-- **`stake` is read from the model**: value-bearing families plus the asset and
-  liability fields the reset state holds, via the value engine's own classifier
-  (§4). It is still a **ranking weight, not a price**: the value engine prices a
-  witness and `bounty gate` decides eligibility, and neither is reached from here.
-- **Invention proposes; it does not implement** — and it now refuses to propose a
-  model for a construct an existing reader already covers (§5). What remains: the
-  step from proposal to model is still a human one, by design, because an
-  auto-generated model is a fake model.
+- **No engine can be silently absent.** The previous limit was "a new engine has
+  to be added by hand — the brain chooses, it does not discover engines". The
+  hand-adding stays (a runner, a feasibility rule, a cost and a prior are a
+  decision), but the *silence* does not: `blackheart/brain/inventory.py` derives
+  the engine list from `semantics.SEMANTICS` — the repository's one register of
+  engine names — and classifies every entry as one of six roles (`OPTION`,
+  `ORCHESTRATOR`, `ADAPTER`, `RUNTIME`, `MODEL`, `INSTRUMENT`), each with the
+  option key or the reason. `blackheart brain inventory` exits 2 on an
+  unclassified name; a test fails on the same condition, on a phantom engine that
+  has a role and is not in the register, on an option with no engine row, and on
+  a row that names a key no option carries. The register also gained the brain's
+  own four choosers (`relations`, `metamorphic`, `flash`, `formulate`), which it
+  did not name at all — so a witness from one of them now carries a semantics
+  family instead of "unclassified". **What remains:** the inventory proves the
+  brain *sees* every engine; it cannot prove the role it chose is the best one,
+  and a new adapter still needs its own classifier row before it can run.
+- **The priors are measured, and `bmc` has a measurement.** Two legs feed the
+  same accounting (`brain calibrate --corpus registry|source|all`): the registry
+  leg (hand-declared differential pairs) and the **source** leg, which derives a
+  model from a real fixture tree for a named contract and its guarded twin, so the
+  engine runs through the same derivation a real target uses. The source ids are
+  namespaced (`VulnerableConfig:authorization:...`), which is what makes the
+  family engines runnable — `bmc` was unmeasured on the registry leg precisely
+  because those models name their invariants (`no-material-attacker-profit`). A
+  declared pair that no longer derives, or whose twin does not declare the pair's
+  family, is **skipped with its reason**, never counted as a miss. **What
+  remains:** both legs are the repository's own code — fixtures and declarative
+  models, not third-party deployments — so the priors measure the chooser, not
+  the world; the provenance line says so, and a real-target calibration is a
+  separate, slower run.
+- **A witness carries the value engine's own ledger.** `stake` is still a ranking
+  weight, and that boundary does not move: the brain never prices a finding and
+  never decides eligibility. What changed is that a `WITNESS` no longer shows the
+  operator *only* a heuristic — the certifier prices every counterexample with the
+  universal value engine, and that ledger now travels with the observation and the
+  result (`impact`: attacker profit, victim and protocol loss, whether financial
+  impact was established, an unbacked liability). An engine that did not price the
+  witness says so; the brain never fills the gap. **What remains:** the next
+  action hands the witness to a Foundry PoC and then to `bounty gate`, because a
+  model witness is a lead and eligibility is the policy's decision.
+- **The invention loop closes.** `invent` still proposes and does not implement —
+  an auto-generated model is a fake model, and that rule is the design. The step
+  that was missing is the check at the other end: `brain invent --verify CONSTRUCT
+  [--was N]` re-reads the model's own backlog and reports `CLOSED` (the classifier
+  no longer reports an unmodelled statement of the construct), `REDUCED` (fewer,
+  but not none), `OPEN` (unchanged) or `REGRESSED` (it grew), with the classes the
+  construct blinded and how many of them now have a modelled pair. Exit codes are
+  0/1/2, so a CI job can hold the loop open. **What remains:** the implementation
+  is still a human's, and a construct that vanishes can mean the model reads it or
+  the code that carried it is gone — the note says both, and neither is by itself
+  a coverage claim.
 - **Learning transfers across shapes**: a shape with no history starts from the
   option's *measured* global rate once that option has three runs anywhere, so a
   new target is smarter than the doctrine (§2). What remains: the global rate is
   an average, so two shapes with genuinely different behaviour share a starting
   point until each has three runs of its own.
-- **`bmc` is bounded in seconds as well as paths** (60 s by default), so one
-  option cannot spend the whole deliberation. A `TRUNCATED` result is a next
-  action, never a negative.
+- **`bmc` is bounded in seconds as well as paths** (60 s by default; the
+  calibration caps it lower), so one option cannot spend the whole deliberation. A
+  `TRUNCATED` result is a next action, never a negative.
 
 ## 8. Acceptance bar
 
-`tests/test_brain.py` (27 tests): a belief holds only what ran; a tree with no
+`tests/test_brain.py`: a belief holds only what ran; a tree with no
 model has no belief; a model with no invariant is `EXHAUSTED`, never clean; a
 decision is priced with its sample size and the price re-derives from the record;
 every falsifier is an option and every instrument is named; the shipped priors are

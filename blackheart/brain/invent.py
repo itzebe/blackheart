@@ -209,4 +209,106 @@ def invent(source: str, *, contract: str = "", out: str = "",
     return report
 
 
-__all__ = ["InventionReport", "Proposal", "invent"]
+__all__ = ["InventionReport", "Proposal", "Verification", "invent",
+           "verify_construct"]
+
+
+# --------------------------------------------------------------------------- #
+# The loop closes: a proposal is verified against the model that replaced it.
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class Verification:
+    """Whether a proposed class is still missing from the model.
+
+    ``invent`` proposes; a human implements the model (that step is the work, by
+    design -- a generated model is a fake model). This is the other end of that
+    loop: it re-reads the model's own backlog and says whether the construct the
+    proposal named is gone. The statuses are deliberately narrow.
+
+    ``CLOSED``      the classifier no longer reports an unmodelled statement of
+                    this construct: either the model now reads it or the code that
+                    carried it is gone. The note says which the evidence supports.
+    ``REDUCED``     fewer of them, but not none -- a partial model is not a closed
+                    gap.
+    ``OPEN``        still at the proposed count.
+    ``REGRESSED``   more than the proposal recorded, so the model got worse.
+    """
+
+    construct: str
+    was: int
+    now: int
+    status: str
+    blinds: tuple[str, ...] = ()
+    #: The blinded classes that the class ledger now has a modelled pair for, when
+    #: the proposal named them.
+    classes_covered: tuple[str, ...] = ()
+    note: str = ""
+
+    def to_dict(self) -> dict:
+        return {"construct": self.construct, "was": self.was, "now": self.now,
+                "status": self.status, "blinds": list(self.blinds),
+                "classes_covered": list(self.classes_covered),
+                "note": self.note}
+
+    def render(self) -> str:
+        lines = [f"invent verify: {self.construct}",
+                 f"  proposed at: {self.was} unmodelled statement(s)",
+                 f"  model now:   {self.now}",
+                 f"  status:      {self.status}"]
+        if self.blinds:
+            if "*" in self.blinds:
+                lines.append("  blinds:      every class (the construct defeats the "
+                             "whole model), so opening it is model work, not a "
+                             "class-specific pair")
+            else:
+                covered = (f"{len(self.classes_covered)}/{len(self.blinds)} now have "
+                           f"a modelled pair") if self.classes_covered else (
+                    f"none of {len(self.blinds)} has a modelled pair yet")
+                lines.append(f"  blinds:      {', '.join(self.blinds)} ({covered})")
+        if self.note:
+            lines.append(f"  note:        {self.note}")
+        lines.append("  a construct that no longer appears is read by the model or "
+                     "absent from the code -- never by itself a claim of coverage")
+        return "\n".join(lines)
+
+
+def verify_construct(source: str, construct: str, *, was: int = 0,
+                     contract: str = "", min_count: int = 2) -> Verification:
+    """Re-read the model's backlog and say whether ``construct`` is still missing.
+
+    ``was`` is the count the proposal recorded (``invent`` prints it). With no
+    ``was`` the status compares against ``min_count`` -- the threshold that made
+    the construct a class in the first place -- and says so.
+    """
+    from ..invariants.coverage import modelled_categories
+
+    try:
+        belief = Belief.observe(source, contract=contract, scan=False)
+    except Exception as exc:  # noqa: BLE001 - no model is a stated reason
+        return Verification(construct=construct, was=was, now=0, status="UNKNOWN",
+                            note=f"no model was derived, so nothing was verified: {exc}")
+    row = next((g for g in belief.gaps
+                if g.get("kind") == "statement"
+                and str(g.get("construct", "")) == construct), None)
+    now = int(row.get("gaps", 0)) if row else 0
+    blinds = tuple(row.get("blinds") or ()) if row else ()
+    baseline = was or min_count
+    if now == 0:
+        status = "CLOSED"
+        note = ("the model reports no unmodelled statement of this construct; the "
+                "code that carried it is modelled or gone")
+    elif was and now > was:
+        status = "REGRESSED"
+        note = f"the construct grew from {was} to {now}"
+    elif now < baseline:
+        status = "REDUCED"
+        note = ("below the proposal's count but not zero; a partial model is not a "
+                "closed gap")
+    else:
+        status = "OPEN"
+        note = ("still at the proposed count: the model does not read it yet"
+                if not was else "unchanged since the proposal")
+    modelled = set(modelled_categories())
+    covered = tuple(c for c in blinds if c in modelled)
+    return Verification(construct=construct, was=was, now=now, status=status,
+                        blinds=blinds, classes_covered=covered, note=note)
