@@ -784,8 +784,8 @@ def symbolic_invariants(target: Any,
 # Replay
 # --------------------------------------------------------------------------- #
 
-def _steps(sequence: list[str], assignment: dict[str, int],
-           op_models: Any) -> list[dict]:
+def _steps(sequence: list[str], assignment: dict[str, int], op_models: Any,
+           bindings: Optional[list[dict]] = None) -> list[dict]:
     if op_models and isinstance(op_models[0], tuple):
         by_name = dict(op_models)
     else:
@@ -798,6 +798,12 @@ def _steps(sequence: list[str], assignment: dict[str, int],
         model = by_name.get(base)
         params = {p: assignment[p] for p in (getattr(model, "params", ()) or ())
                   if p in assignment}
+        # A step decided over one *variant* of an operation carries the values
+        # that selected it (`approve(spender=bank)`), and the replay has to run
+        # that variant: without them the concrete target re-runs a lookalike and
+        # the witness "does not break the invariant".
+        if bindings and index < len(bindings):
+            params.update(bindings[index] or {})
         out.append({"index": index, "actor": actor.rstrip(")"), "action": base,
                     "params": params, "_guard_false": guard_false})
     return out
@@ -893,7 +899,7 @@ def _influence(ops: list[Any], relation: Bridged,
     operation outside it cannot change the answer without going through one that
     is inside.
     """
-    from ..symbolic.expr import Const, Var, free_vars
+    from ..symbolic.expr import free_vars
 
     # The relation's own variables are exactly what it reads: the sum is over
     # concrete keys, so a write to any other key cannot move it. (Widening this
@@ -902,33 +908,6 @@ def _influence(ops: list[Any], relation: Bridged,
     watched = set(free_vars(relation.expr))
     keys = {key for key in relation.keys}
 
-    def _names(effect: Any) -> set[str]:  # noqa: D401 -- one rule, used twice
-        """What an effect can write, as concrete state names.
-
-        A write at a *concrete* key names exactly that key, so a relation over a
-        sum of keys is not moved by a write to some other key -- and treating it
-        as influential is what made a six-address domain drag every token
-        operation into the cone (58 operations, 116 branches per step). A
-        symbolic key may hit a watched one, so it keeps the operation.
-        """
-        target = effect[1]
-        if target not in relation.mappings:
-            return {target}
-        index = effect[3] if len(effect) > 3 else None
-        if index is None:
-            return {target}
-        if isinstance(index, tuple):
-            if all(isinstance(k, Const) for k in index):
-                return {target + "".join(f"[{k.value}]" for k in index)}
-            return {target}
-        if isinstance(index, Const):
-            return {f"{target}[{index.value}]"}
-        if isinstance(index, Var) and index.name == "sender":
-            # `mapping[msg.sender]` is one key per actor, all of them known.
-            return {f"{target}[{key}]" for key in keys}
-        if isinstance(index, tuple):
-            return {target}
-        return {target}
     cone: list[Any] = []
     changed = True
     while changed:
@@ -940,18 +919,69 @@ def _influence(ops: list[Any], relation: Bridged,
             for effect in op.effects:
                 if effect[0] in ("require", "push"):
                     continue
-                writes |= _names(effect)
+                writes |= written_names(effect, set(relation.mappings),
+                                        tuple(relation.keys))
             if not (writes & watched):
                 continue
             cone.append(op)
             changed = True
             for guard in op.guards:
-                watched |= free_vars(guard)
+                watched |= free_vars(guard) | read_names(guard, keys)
             for effect in op.effects:
                 for position in (2, 3, 4):
                     if len(effect) > position and effect[position] is not None:
-                        watched |= free_vars(effect[position])
+                        watched |= (free_vars(effect[position])
+                                    | read_names(effect[position], keys))
     return cone, watched
+
+
+def read_names(expr: Any, keys: tuple[str, ...] | set[str]) -> set[str]:
+    """The concrete state names an expression reads (``m[a][b]``).
+
+    ``free_vars`` stops at the bare mapping name, so a guard reading
+    ``allowance[msg.sender][bank]`` looked like a read of "some allowance" and a
+    write to ``allowance[attacker][bank]`` was not recognised as feeding it.
+    A key that is the acting address names one slot per actor.
+    """
+    from ..symbolic.expr import Const, Var
+
+    names: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if node is None:
+            return
+        kind = type(node).__name__
+        if kind == "Var":
+            names.add(node.name)
+        elif kind == "Index":
+            base = node.base if isinstance(node.base, str) else None
+            parts = [node.index] + ([node.second] if node.second is not None else [])
+            concrete = all(isinstance(p, Const)
+                           or (isinstance(p, Var) and p.name == "sender")
+                           for p in parts)
+            if base is not None:
+                names.add(base)
+                if concrete:
+                    for actor in keys:
+                        names.add(base + "".join(
+                            f"[{p.value if isinstance(p, Const) else actor}]"
+                            for p in parts))
+            for part in parts:
+                walk(part)
+            if base is None:
+                walk(node.base)
+        elif kind == "Bin":
+            walk(node.left)
+            walk(node.right)
+        elif kind in ("Not", "BitNot", "Neg"):
+            walk(node.operand)
+        else:
+            for attr in ("left", "right", "operand", "base", "index", "second"):
+                if hasattr(node, attr):
+                    walk(getattr(node, attr))
+
+    walk(expr)
+    return names
 
 
 def written_names(effect: Any, mappings: set[str],
@@ -973,6 +1003,19 @@ def written_names(effect: Any, mappings: set[str],
     if isinstance(index, tuple):
         if all(isinstance(k, Const) for k in index):
             return {str(target) + "".join(f"[{k.value}]" for k in index)}
+        # ``m[msg.sender][key]`` (an ERC-20 ``allowance[from][spender]`` write):
+        # the acting address is concrete, so this names one slot per actor. Read
+        # as a bare mapping name it was invisible to the slicer, every
+        # ``approve`` variant collapsed into the first one -- and a deposit that
+        # reads ``allowance[attacker][bank]`` then could not be satisfied, which
+        # made the whole flow undecidable.
+        if all(isinstance(k, Const) or (isinstance(k, Var) and k.name == "sender")
+               for k in index):
+            names: set[str] = set()
+            for actor in keys:
+                parts = [k.value if isinstance(k, Const) else actor for k in index]
+                names.add(str(target) + "".join(f"[{part}]" for part in parts))
+            return names
         return {str(target)}
     if isinstance(index, Const):
         return {f"{target}[{index.value}]"}
@@ -993,16 +1036,28 @@ def _variant_signature(op: Any, watched: set[str], mappings: set[str],
     """
     from ..symbolic.expr import free_vars
 
-    guards = tuple(guard for guard in op.guards if free_vars(guard) & watched)
+    guards = tuple(guard for guard in op.guards
+                   if (free_vars(guard) | read_names(guard, keys)) & watched)
     # Only the *written name* makes an effect observable to this goal. The
     # written *value* does not: every variant of `transferFrom` writes
     # `Var("amount")`, and counting that as watched kept all 36.
-    effects = tuple(
-        effect for effect in op.effects
-        if effect[0] in ("require", "halt")
-        or written_names(effect, mappings, keys) & watched
-    )
-    return (op.name, guards, effects)
+    # A write is observable through the *slots* it can hit, so two variants that
+    # write different keys of one mapping are not interchangeable when one of
+    # those keys is read: `approve(spender=bank)` feeds the deposit's
+    # `allowance[from][bank]` guard and `approve(spender=other)` does not.
+    # Comparing raw effect tuples kept all five variants and comparing bare
+    # mapping names kept one wrong one; comparing the watched slots keeps the
+    # right one and merges the rest, which is what the slice is for.
+    effects = []
+    for effect in op.effects:
+        if effect[0] in ("require", "halt"):
+            effects.append(effect)
+            continue
+        hits = frozenset(written_names(effect, mappings, keys) & watched)
+        if hits:
+            effects.append((effect[0], effect[1], effect[3] if len(effect) > 3 else None,
+                            effect[2], hits))
+    return (op.name, guards, tuple(effects))
 
 
 def slice_for_cone(ops: list[Any], watched: set[str], relation: Any,
@@ -1068,7 +1123,8 @@ def _next_action(depth: int, time_budget: Optional[float],
 def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
              max_paths: int = DEFAULT_MAX_PATHS,
              time_budget: Optional[float] = None,
-             use_plan: bool = False) -> SourceBmcResult:
+             use_plan: bool = False,
+             only_prefix: str = "") -> SourceBmcResult:
     """Run the deep SMT search over every invariant this bridge can express.
 
     The depth loop is the outer one: every relation is tried at depth 1, then at
@@ -1092,6 +1148,13 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
             extras.extend(v for v in domain if isinstance(v, str))
     keys = tuple(dict.fromkeys(actors + tuple(extras)))
     relations, unbridgeable, scopes = symbolic_invariants(target, keys)
+    if only_prefix:
+        # A composed tree carries the target *and* its guarded twin. A verdict
+        # about the twin is not a verdict about the target, so a caller that
+        # named one contract gets only that contract's relations -- and none at
+        # all when the composition derives nothing about it.
+        relations = [r for r in relations
+                     if r.inv_id.startswith(only_prefix + ":")]
     bridged_ids = tuple(r.inv_id for r in relations)
     unbridgeable_ids = tuple(unbridgeable)
     if not relations:
@@ -1480,7 +1543,8 @@ def _scripted(target: Any, pending: list[tuple[Any, list[Any]]], script: list[st
         if chosen.verdict == SAT and chosen.witness:
             steps = _steps(chosen.witness["sequence"],
                            chosen.witness["assignment"],
-                           _named_op_models(target))
+                           _named_op_models(target),
+                           chosen.witness.get("bindings"))
             broken = _replay(target, steps)
             if broken:
                 clean = [{k: v for k, v in s.items() if not k.startswith("_")}

@@ -48,6 +48,10 @@ class SymOp:
     effects: tuple[tuple, ...] = ()
     actors: tuple[str, ...] = ("attacker", "victim")
     params: tuple[str, ...] = ()
+    #: The concrete values this variant was specialised with (an address key is
+    #: part of the operation's identity, not only its argument): a witness has to
+    #: carry them or the replay cannot choose the same variant.
+    bindings: tuple[tuple[str, Any], ...] = ()
 
 
 class UnsupportedEffect(Exception):
@@ -59,9 +63,13 @@ class Violation:
     sequence: list[str]
     assignment: dict[str, int]
     reason: str
+    #: Per-step parameter bindings (the variant each step used), so a replay
+    #: reproduces the sequence that was decided rather than a lookalike.
+    bindings: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {"sequence": list(self.sequence), "assignment": dict(self.assignment),
+                "bindings": [dict(b) for b in self.bindings],
                 "reason": self.reason}
 
 
@@ -437,7 +445,8 @@ def execute(
 
     seen: dict[int, set] = {}
 
-    def walk(current: dict[str, Expr], constraints: list[Expr], path: list[str], depth: int) -> None:
+    def walk(current: dict[str, Expr], constraints: list[Expr], path: list[str],
+             depth: int, binds: list[dict]) -> None:
         if deadline is not None and _time.monotonic() > deadline:
             result.exhausted = False
             return
@@ -489,19 +498,22 @@ def execute(
                                 # pure cost (and the guard-failed branch does it
                                 # for every operation).
                                 walk(new_state, branch_constraints,
-                                     path + [f"{op.name}({actor})"], depth + 1)
+                                     path + [f"{op.name}({actor})"], depth + 1,
+                                     binds + [dict(op.bindings)])
                                 continue
                             bad = not_(subst(invariant, new_state))
                             check = _decide(branch_constraints + [bad], domains)
                             if check.sat:
                                 result.violations.append(
                                     Violation(path + [f"{op.name}({actor})"], check.assignment,
-                                              "a concrete input reaches an invariant violation"))
+                                              "a concrete input reaches an invariant violation",
+                                              bindings=binds + [dict(op.bindings)]))
                             elif check.status == "UNKNOWN":
                                 result.unknown += 1
                             if check.status != "SAT":
                                 walk(new_state, branch_constraints,
-                                     path + [f"{op.name}({actor})"], depth + 1)
+                                     path + [f"{op.name}({actor})"], depth + 1,
+                                     binds + [dict(op.bindings)])
 
                 if guards and decision.status != "UNSAT":
                     # The guard-failed branch keeps the parent's state and adds
@@ -514,9 +526,10 @@ def execute(
                     # ever tried.
                     failed = constraints + [not_(_and_all(guards))]
                     if _decide(failed, domains).status != "UNSAT":
-                        walk(current, failed, path + [f"{op.name}!guard({actor})"], depth + 1)
+                        walk(current, failed, path + [f"{op.name}!guard({actor})"],
+                             depth + 1, binds + [dict(op.bindings)])
 
-    walk(state, [], [], 0)
+    walk(state, [], [], 0, [])
     return result
 
 
@@ -675,6 +688,7 @@ def _specialize(op: SymOp, fixed: dict[str, Any]) -> tuple[SymOp, dict[str, Any]
         guards=tuple(subst(g, env) for g in op.guards),
         effects=tuple(effects),
         params=tuple(p for p in op.params if p not in fixed),
+        bindings=tuple(op.bindings) + tuple(sorted(fixed.items())),
     ), dict(fixed)
 
 

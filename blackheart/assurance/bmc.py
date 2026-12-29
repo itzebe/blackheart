@@ -132,7 +132,8 @@ def bmc(
             verdict=SAT, depth=depth, paths=result.paths,
             solver=result.solver,
             witness={"sequence": list(best.sequence),
-                     "assignment": dict(best.assignment)},
+                     "assignment": dict(best.assignment),
+                     "bindings": [dict(b) for b in best.bindings]},
             reason=best.reason, bound=bound,
         )
     if not result.exhausted:

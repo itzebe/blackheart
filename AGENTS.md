@@ -3920,6 +3920,30 @@ load-bearing because it replaces a *sample* with a *statement*:
   sequence, so an approximate relation can only miss (never a false positive).
   Measured on a source fixture: a 13-step break is found and replayed at depth 13
   and not at depth 6, and the guarded twin (which also raises the total) does not
+  **A two-level mapping read is one slot, and a witness carries its variant.**
+  Three defects made a token flow the certifier replays read as *undecided* in the
+  bridge. (1) `subst` rebuilt an `Index` with its first key only, so
+  `allowance[from][spender]` resolved to `allowance[from]` -- a variable that does
+  not exist -- and every `transferFrom`-gated path could only answer `UNKNOWN`.
+  (2) `written_names` read `m[msg.sender][key]` as the *bare mapping name*, so the
+  slicer merged every `approve` variant into the first one and kept the wrong
+  spender; it now names one concrete slot per actor (the same rule the cone
+  already used for `mapping[msg.sender]`), and the influence cone and the slicer
+  share that one rule instead of each carrying its own copy. (3) A witness carried
+  only numeric parameters, so the replay re-ran a *lookalike* variant and reported
+  "the witness did not break the concrete invariant"; `SymOp.bindings` now travels
+  with each step (`approve(spender=VulnerableBank)`), which is what the replay
+  needs to run the operation that was decided. Measured on
+  `tests/fixtures/solvency`: `assure bmc --source … --depth 3` went from
+  `TRUNCATED`/`UNKNOWN` to **SAT** with the replayed witness
+  `approve(spender=VulnerableBank, amount=1) -> deposit(1) -> withdraw(1)`, and
+  `--contract VulnerableBank` (which alone derives no relation) now **composes once
+  on the miss** and names the widening instead of answering `UNSUPPORTED`.
+  Acceptance bars: `tests/test_source_bmc.py`
+  (`test_a_two_level_mapping_read_keeps_its_second_key`,
+  `test_a_sender_keyed_two_level_write_names_the_slot_it_can_hit`,
+  `test_the_bridge_decides_the_token_flow_the_certifier_replays`,
+  `test_a_narrowed_contract_composes_once_instead_of_reading_as_empty`).
   replay. Acceptance bar: `tests/test_source_bmc.py`. The honest limit:
   only the sum family is bridged (any other invariant is `UNSUPPORTED`, never
   guessed), and the in-`pipeline` auto-escalation on truncation is a follow-up --
