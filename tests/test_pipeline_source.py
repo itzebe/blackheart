@@ -1118,3 +1118,29 @@ def test_a_supplied_control_file_names_its_twin_by_interface(tmp_path):
     checks = result.verification.get("checks") or {}
     assert checks.get("control_integrity", {}).get("passed") is True, result.to_dict()
     assert not any("does not declare" in r for r in result.reasons), result.reasons
+
+
+def test_a_sweep_miss_composes_once_and_names_the_cross_contract_relation():
+    """A per-contract model cannot see a relation that spans two contracts.
+
+    `tests/fixtures/factory_vault`'s break is the child the factory deploys: the
+    child's owner is the factory, so an unprivileged call into the child pays out
+    what the factory's ledger owes. Modelled alone, `ChildVault` has no such
+    relation and `FactoryVault`'s own ledger is not the child's, so the sweep used
+    to stop at INCOMPLETE -- honest, and blind to the bug in the code it read.
+    """
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    composed = run_source_pipeline(PipelineConfig(
+        source_path="tests/fixtures/factory_vault", max_depth=4,
+        compiler_ast=True))
+    assert composed.status == "REPRODUCED", (composed.status, composed.reasons[:2])
+    assert any("composed model" in reason for reason in composed.reasons), \
+        composed.reasons[:3]
+
+    # The lever is a lever: without it the sweep's own bound is the answer and
+    # the report says the composition was not searched.
+    sweep_only = run_source_pipeline(PipelineConfig(
+        source_path="tests/fixtures/factory_vault", max_depth=4,
+        compiler_ast=True, compose_on_miss=False))
+    assert sweep_only.status != "REPRODUCED", sweep_only.status

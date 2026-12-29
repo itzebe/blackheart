@@ -100,6 +100,14 @@ class PipelineConfig:
     #: coverage at a super-linear search cost; the cap is named in the report
     #: and a call into a dropped contract is a gap, never a no-op.
     protocol_max_contracts: int = 16
+    #: When a per-contract sweep finds nothing on a tree with several
+    #: contracts, compose them once and search the composed model. A relation
+    #: that spans two contracts -- a factory's child, a token a bank holds, a
+    #: callback into the caller -- cannot exist in a per-contract model, so a
+    #: sweep alone is blind to it. Bounded by ``compose_budget``; a composition
+    #: that overruns is reported with its bound, never as a clean tree.
+    compose_on_miss: bool = True
+    compose_budget: float = 180.0
     #: Use a solc AST instead of the lexer when a surface is available.
     ast_path: str = ""
     compiler_ast: bool = False
@@ -2407,6 +2415,25 @@ def _run_source_sweep(config, result, files, contracts, surface_source, ast_reas
         ((n, r) for n, r in children if r.status != "NO_VIOLATION"),
         children[0])
     screened = ", ".join(n for n, _ in children)
+    if (config.compose_on_miss and not config.protocol and len(children) >= 2
+            and chosen.status not in _FOUND_STATUSES):
+        composed = _composed_on_miss(config, screened)
+        if composed is not None and composed.status in _FOUND_STATUSES:
+            composed.reasons = [
+                f"a per-contract sweep of {len(children)} contract(s) found "
+                f"nothing; the composed model reproduced a cross-contract "
+                f"relation, which no single-contract model can express"
+            ] + composed.reasons
+            return composed
+        if composed is not None:
+            chosen.reasons.append(
+                f"the composed model was also searched (verdict {composed.status})"
+                + (f": {composed.reasons[0]}" if composed.reasons else "")
+                + "; a relation spanning two contracts is only visible there")
+        else:
+            chosen.reasons.append(
+                "the composed model was not searched (its budget was spent); a "
+                "relation spanning two contracts is invisible to this sweep")
     chosen.reasons = [
         f"source sweep screened {len(children)} contract(s): {screened}"
         + (f"; skipped {', '.join(skipped)} (no externally callable function, "
@@ -2417,6 +2444,27 @@ def _run_source_sweep(config, result, files, contracts, surface_source, ast_reas
             0, "every screened contract was clean within the model bound "
                "(a bounded negative, not a proof of safety)")
     return chosen
+
+
+def _composed_on_miss(config: "PipelineConfig", screened: str) -> Any:
+    """Search the composed surface once, inside its own budget.
+
+    The sweep models one contract at a time, so a factory's child, a token a bank
+    holds and a callback into the caller do not exist in it. This is the second
+    question, asked only when the first found nothing, and it keeps its own bound.
+    """
+    budget = getattr(config, "compose_budget", 0.0) or 0.0
+    if budget <= 0:
+        return None
+    started = time.monotonic()
+    try:
+        composed = run_source_pipeline(_replace(
+            config, protocol=True, contract_name="", time_budget=budget))
+    except Exception:  # noqa: BLE001 -- an escalation must not sink the sweep
+        return None
+    if time.monotonic() - started > budget * 1.5:
+        return None
+    return composed
 
 
 def _source_identity_component(files: dict[str, str], component: str,

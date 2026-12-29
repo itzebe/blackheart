@@ -12849,6 +12849,8 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         protocol=getattr(args, "protocol", False),
         protocol_infer_links=getattr(args, "protocol_infer_links", True),
         protocol_max_contracts=getattr(args, "protocol_max_contracts", 16),
+        compose_on_miss=getattr(args, "compose_on_miss", True),
+        compose_budget=getattr(args, "compose_budget", 180.0),
         ast_path=getattr(args, "ast", "") or "",
         compiler_ast=getattr(args, "compiler_ast", False),
         solc_input=getattr(args, "solc_input", "") or "",
@@ -20503,6 +20505,20 @@ def build_parser() -> argparse.ArgumentParser:
                          "enter (default 16). A wider closure covers calls into "
                          "more contracts at a super-linear search cost; a call "
                          "into a dropped contract is a named gap")
+    pl.add_argument("--compose-on-miss", dest="compose_on_miss",
+                    action="store_true", default=True,
+                    help="when a per-contract sweep finds nothing on a tree with "
+                         "several contracts, compose them once and search the "
+                         "composed model (default). A relation spanning two "
+                         "contracts is invisible to a per-contract model")
+    pl.add_argument("--no-compose-on-miss", dest="compose_on_miss",
+                    action="store_false",
+                    help="do not compose on a sweep miss; the sweep's own bound "
+                         "is then the answer, and the report says so")
+    pl.add_argument("--compose-budget", type=float, default=180.0,
+                    dest="compose_budget",
+                    help="wall-clock seconds for the composed search a sweep miss "
+                         "escalates to (default 180)")
     pl.add_argument("--ast", default="",
                     help="with --source, a solc source-unit AST or combined-json file "
                          "to build the surface from instead of the lexer")

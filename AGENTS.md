@@ -2162,6 +2162,19 @@ import closure).
   `CONFIRMED` only when the verifier's disposition is `INDEPENDENTLY_VERIFIED`
   **and** the caller established scope/authorization; otherwise it is
   `STRONGLY_SUPPORTED`.
+  **A sweep is per contract, so a cross-contract relation needs the composition.**
+  `pipeline --source` screens each production contract alone, which cannot express a
+  relation that spans two of them (a factory's child, a token a bank holds, a callback
+  into the caller): on `tests/fixtures/factory_vault` the sweep was `INCOMPLETE` over the
+  tree that holds the bug, in 3 s, with the bug's own code read. A sweep that finds
+  nothing on a tree with several contracts now composes them once (`compose_on_miss`,
+  default on; `--compose-budget`, default 180 s; `--no-compose-on-miss` keeps the sweep's
+  own bound) and reports `REPRODUCED ... the composed model reproduced a cross-contract
+  relation`, or names the composed attempt's verdict and bound. The solc AST front end
+  (the CLI default) also binds a creation's constructor now (`ast_synth` calls
+  `synthesize._creation_bindings`), so the child a factory deploys carries the owner the
+  factory gave it on both fronts. Acceptance bar:
+  `tests/test_pipeline_source.py::test_a_sweep_miss_composes_once_and_names_the_cross_contract_relation`.
 - **A search that stopped short solves before it beams, and the deterministic
   stages are computed once.** The enumeration costs `branching ** depth`, so a
   deep ordered lifecycle is unreachable however large the budget.
