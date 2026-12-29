@@ -1123,6 +1123,11 @@ def cmd_assure(args: argparse.Namespace) -> int:
 
         depth = int(args.depth)
         max_paths = int(getattr(args, "max_paths", 200_000) or 200_000)
+        # A composed tree's alphabet is wide, so a wall clock is the honest bound
+        # (the path budget alone can let one relation run for minutes). Without
+        # it, `--source` on a real tree had no stop but the path budget.
+        budget = getattr(args, "bmc_budget", None)
+        time_budget = float(budget) if budget not in (None, "") else 60.0
         if getattr(args, "source", None):
             from .assurance.source_bmc import escalate
             from .control import load_source_tree
@@ -1159,11 +1164,16 @@ def cmd_assure(args: argparse.Namespace) -> int:
                     print(f"assure bmc: {exc}", file=sys.stderr)
                     return 2
                 target = derived.target
-            if smt_available():
+            # The builtin interval solver is about twice as fast per path; z3
+            # decides conjunctions the interval domain leaves UNKNOWN. Fast by
+            # default, and `--smt` is the decidability lever.
+            if getattr(args, "smt", False) and smt_available():
                 with use_smt():
-                    result = escalate(target, depth=depth, max_paths=max_paths)
+                    result = escalate(target, depth=depth, max_paths=max_paths,
+                                      time_budget=time_budget)
             else:
-                result = escalate(target, depth=depth, max_paths=max_paths)
+                result = escalate(target, depth=depth, max_paths=max_paths,
+                                  time_budget=time_budget)
             # A tree holds a target and its guarded twin side by side, and a
             # verdict about the twin is not a verdict about the target: say which
             # contract the answer is about instead of leaving it to the reader.
@@ -18016,10 +18026,17 @@ def build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--spec",
                     help="a JSON spec (initial, domains, ops, invariant)")
     ab.add_argument("--source",
-                    help="a Solidity tree; derive the model and its conservation invariants")
+                    help="a Solidity tree; without --contract the whole tree is "
+                         "composed, because a single contract cannot see a call edge")
     ab.add_argument("--contract", help="the contract to model under --source")
     ab.add_argument("--depth", type=int, default=12)
     ab.add_argument("--max-paths", type=int, default=200000)
+    ab.add_argument("--bmc-budget", dest="bmc_budget", type=float, default=60.0,
+                    help="wall-clock seconds for the whole ladder (a miss names "
+                         "the budget it hit)")
+    ab.add_argument("--smt", action="store_true",
+                    help="decide with z3 (slower per path, but decides conjunctions "
+                         "the builtin interval domain leaves UNKNOWN)")
     ab.add_argument("--json", action="store_true")
     ab.set_defaults(func=cmd_assure, assure_action="bmc")
     al = asub.add_parser(

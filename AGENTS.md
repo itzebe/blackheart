@@ -3812,7 +3812,11 @@ load-bearing because it replaces a *sample* with a *statement*:
   mapping read at a concrete key** (`Index` -> `Int("base[key]")`, the same name
   `concretize_indices` produces); refusing it made `--smt` unusable on contract
   code, where every read is a mapping read. On this fixture the builtin solver is
-  about twice as fast, so z3 is a *decidability* lever, not a speed one. What is
+  about twice as fast, so z3 is a *decidability* lever, not a speed one --
+  `assure bmc` runs the builtin by default and takes `--smt` to decide, and
+  `--bmc-budget` (default 60 s) is the wall clock the path budget alone did not
+  provide (`--source` on a real tree had no stop at all). Every "next" a miss
+  prints is a command this CLI actually has. What is
   left is the **branch factor**: a composed alphabet is ~33 branches/step, so a
   three-step witness costs ~40 000 paths inside the cone -- the pipeline's
   concrete certifier is the instrument that finds it (`REPRODUCED` at depth 3),

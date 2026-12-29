@@ -952,10 +952,13 @@ def _influence(ops: list[Any], relation: Bridged) -> list[Any]:
     return cone
 
 
-def _next_action(depth: int, time_budget: Optional[float]) -> str:
+def _next_action(depth: int, time_budget: Optional[float],
+                 max_paths: int = DEFAULT_MAX_PATHS) -> str:
+    """The command that moves the work forward -- with flags this CLI has."""
     wall = int(time_budget) if time_budget and float(time_budget) > 0 else 20
-    return (f"blackheart assure bmc --source PATH --depth {depth + 8} "
-            f"--bmc-budget {wall}")
+    return (f"blackheart assure bmc --source PATH --contract NAME "
+            f"--depth {depth + 8} --max-paths {max(2 * max_paths, 200_000)} "
+            f"--bmc-budget {max(2 * wall, 60)}")
 
 
 # --------------------------------------------------------------------------- #
