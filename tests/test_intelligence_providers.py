@@ -19,10 +19,13 @@ import pytest
 
 from blackheart.intelligence.providers import (
     CisaKevProvider,
+    DefiLlamaProvider,
     DuckDuckGoProvider,
+    GhsaProvider,
     GitHubProvider,
     HackerNewsProvider,
     NvdProvider,
+    OpenChainProvider,
     OsvProvider,
     ProviderRegistry,
     SearchRouter,
@@ -68,8 +71,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self, body=None):
         path = self.path.split("?", 1)[0]
-        _Handler.seen.append({"path": path, "headers": dict(self.headers),
-                              "body": body})
+        _Handler.seen.append({"path": path, "url": self.path,
+                              "headers": dict(self.headers), "body": body})
         _Handler.counters[path] = _Handler.counters.get(path, 0) + 1
         if _Handler.sleep_s:
             time.sleep(_Handler.sleep_s)
@@ -108,6 +111,18 @@ def mock_server(monkeypatch):
     monkeypatch.setattr(OsvProvider, "URL", f"{base}/osv")
     monkeypatch.setattr(OsvProvider, "VULN_URL", f"{base}/osv/vulns/")
     monkeypatch.setattr(NvdProvider, "EPSS_URL", f"{base}/epss")
+    monkeypatch.setattr("blackheart.prior_art._API", f"{base}/ghsa")
+    monkeypatch.setattr(OpenChainProvider, "URL", f"{base}/openchain")
+    _Handler.routes["/ghsa"] = (200, [])
+    _Handler.routes["/openchain"] = (200, {"ok": True, "result": {"function": {}}})
+
+    # The incident corpus is large and has its own tests; a routed search must
+    # not reach the network here. A test that exercises DeFiLlama replaces this.
+    import blackheart.lessons.incident_classes as incident_classes
+
+    monkeypatch.setattr(
+        incident_classes, "fetch_hacks",
+        lambda url, **kwargs: ("SOURCE_UNAVAILABLE", [], "disabled in tests"))
     try:
         yield base
     finally:
@@ -196,9 +211,9 @@ def test_duckduckgo_server_error_is_a_failure(mock_server):
 
 def test_registry_lists_every_keyless_provider(mock_server):
     reg = ProviderRegistry()
-    assert set(reg.names()) == {"github", "nvd", "cisa-kev", "osv",
-                                "stackexchange", "hackernews", "duckduckgo",
-                                "wikipedia"}
+    assert set(reg.names()) == {"github", "nvd", "cisa-kev", "osv", "ghsa",
+                                "defillama", "openchain", "stackexchange",
+                                "hackernews", "duckduckgo", "wikipedia"}
     assert "you.com" not in reg.names()
     statuses = {s.name: s for s in reg.status()}
     for name in reg.names():
@@ -210,8 +225,10 @@ def test_default_order_is_keyless_and_starts_with_a_substantive_source():
     from blackheart.intelligence.providers import DEFAULT_ORDER, SUBSTANTIVE_PROVIDERS
     assert DEFAULT_ORDER[0] == "github"
     assert "you.com" not in DEFAULT_ORDER
+    assert "ghsa" in DEFAULT_ORDER and "openchain" in DEFAULT_ORDER
+    assert DEFAULT_ORDER[-1] == "defillama"
     assert SUBSTANTIVE_PROVIDERS == frozenset(
-        {"github", "nvd", "cisa-kev", "osv"})
+        {"github", "nvd", "cisa-kev", "osv", "ghsa"})
 
 
 def test_github_provider_parses_issues_and_carries_a_token(mock_server, monkeypatch):
@@ -396,6 +413,97 @@ def test_osv_cve_query_uses_the_vulnerability_endpoint(mock_server):
     assert _Handler.counters.get("/osv/vulns/CVE-2024-1234", 0) == 1
 
 
+_GHSA_OK = (200, [{
+    "ghsa_id": "GHSA-aaaa-bbbb-cccc",
+    "html_url": "https://github.com/advisories/GHSA-aaaa-bbbb-cccc",
+    "summary": "Prototype pollution in a request parser",
+    "description": "A crafted body pollutes Object.prototype.",
+    "severity": "high",
+    "identifiers": [{"type": "CVE", "value": "CVE-2024-1234"}],
+    "published_at": "2024-01-02T03:04:05Z",
+}])
+
+
+def test_ghsa_provider_resolves_an_ecosystem_package(mock_server):
+    _Handler.routes["/ghsa"] = _GHSA_OK
+    r = GhsaProvider().search("pypi:requests")
+    assert r.ok and r.provider == "ghsa"
+    src = r.sources[0]
+    assert src.url == "https://github.com/advisories/GHSA-aaaa-bbbb-cccc"
+    assert src.provider == "ghsa"
+    assert "high" in src.description and "CVE-2024-1234" in src.description
+    seen = [s for s in _Handler.seen if s["path"] == "/ghsa"][-1]
+    assert "affects=requests" in seen["url"] and "ecosystem=pip" in seen["url"]
+
+
+def test_ghsa_refuses_a_sentence_before_a_request(mock_server):
+    before = _Handler.counters.get("/ghsa", 0)
+    r = GhsaProvider().search("reentrancy in a vault")
+    assert r.ok is False
+    assert r.error_kind == ErrorKind.INVALID_REQUEST
+    assert _Handler.counters.get("/ghsa", 0) == before
+
+
+_OPENCHAIN_OK = (200, {"ok": True, "result": {"function": {
+    "0xdeadbeef": [{"name": "drain()", "filtered": False,
+                    "hasVerifiedContract": True}],
+}}})
+
+
+def test_openchain_provider_names_a_selector(mock_server):
+    _Handler.routes["/openchain"] = _OPENCHAIN_OK
+    r = OpenChainProvider().search("0xDEADBEEF")
+    assert r.ok and r.provider == "openchain"
+    assert r.sources[0].title.endswith("drain()")
+    assert "0xdeadbeef" in r.sources[0].description
+
+
+def test_openchain_provider_refuses_a_query_that_is_not_a_selector(mock_server):
+    before = _Handler.counters.get("/openchain", 0)
+    r = OpenChainProvider().search("reentrancy")
+    assert r.ok is False and r.error_kind == ErrorKind.INVALID_REQUEST
+    assert _Handler.counters.get("/openchain", 0) == before
+
+
+def test_openchain_empty_is_ok_with_a_warning(mock_server):
+    _Handler.routes["/openchain"] = (200, {"ok": True, "result": {
+        "function": {"0xdeadbeef": []}}})
+    r = OpenChainProvider().search("0xdeadbeef")
+    assert r.ok is True and r.sources == [] and r.warnings
+
+
+def test_defillama_provider_matches_an_incident_and_keeps_the_facts(
+        mock_server, monkeypatch):
+    import blackheart.lessons.incident_classes as incident_classes
+
+    records = [{
+        "date": 1700000000, "name": "Example Fixture", "classification": "Access Control",
+        "technique": "Missing authorization", "amount": 1250000,
+        "chain": ["Ethereum"], "targetType": "DeFi",
+        "description": "A public initializer let the attacker take ownership.",
+        "source": "https://example.test/incident",
+    }]
+    monkeypatch.setattr(incident_classes, "fetch_hacks",
+                        lambda url, **kwargs: ("FRESH", records, "1 record"))
+    r = DefiLlamaProvider().search("missing authorization")
+    assert r.ok and r.provider == "defillama"
+    src = r.sources[0]
+    assert src.url == "https://example.test/incident"
+    assert "Example Fixture" in src.title
+    assert "$1,250,000" in src.description and "Ethereum" in src.description
+
+
+def test_defillama_unavailable_is_a_failure_not_an_empty_corpus(mock_server,
+                                                               monkeypatch):
+    import blackheart.lessons.incident_classes as incident_classes
+
+    monkeypatch.setattr(incident_classes, "fetch_hacks",
+                        lambda url, **kwargs: ("SOURCE_UNAVAILABLE", [], "feed down"))
+    r = DefiLlamaProvider().search("reentrancy")
+    assert r.ok is False and r.error_kind == ErrorKind.NETWORK
+    assert "feed down" in r.error
+
+
 def test_nvd_enriches_with_epss(mock_server):
     _Handler.routes["/nvd"] = _NVD_OK
     _Handler.routes["/epss"] = (200, {"data": [
@@ -450,6 +558,14 @@ def test_router_falls_back_on_provider_outage(mock_server, monkeypatch):
     assert first["error_kind"] == ErrorKind.SERVER_ERROR
 
 
+def test_router_asks_openchain_first_for_a_selector(mock_server):
+    _Handler.routes["/openchain"] = _OPENCHAIN_OK
+    out = SearchRouter(ProviderRegistry()).search("0xdeadbeef")
+    assert out.ok and out.provider == "openchain"
+    assert out.attempts[0]["provider"] == "openchain"
+    assert "drain()" in out.result.sources[0].description
+
+
 def test_router_prefers_a_provider_with_results_over_an_empty_one(mock_server,
                                                                   monkeypatch):
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
@@ -464,7 +580,8 @@ def test_router_prefers_a_provider_with_results_over_an_empty_one(mock_server,
 
 
 def test_router_reports_failure_honestly_when_all_fail(mock_server):
-    for path in ("/gh", "/nvd", "/kev", "/osv", "/se", "/hn", "/ddg", "/wiki"):
+    for path in ("/gh", "/nvd", "/kev", "/osv", "/se", "/hn", "/ddg", "/wiki",
+                 "/ghsa", "/openchain"):
         _Handler.routes[path] = (500, {"e": "x"})
     out = SearchRouter(ProviderRegistry()).search("x")
     assert out.ok is False

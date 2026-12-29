@@ -614,7 +614,11 @@ def cmd_reverse(args: argparse.Namespace) -> int:
         print("reverse: pass --code HEX|@FILE or --address ADDR")
         return 2
 
-    report = reverse_report(code, with_cfg=args.cfg)
+    resolve = None
+    if args.online_selectors:
+        from .reverse.abi import lookup_signature_openchain
+        resolve = lookup_signature_openchain
+    report = reverse_report(code, with_cfg=args.cfg, resolve=resolve)
     print(_reverse_render(report, as_json=args.json))
     if args.json and args.cfg and report.cfg is not None:
         import json as _json
@@ -17774,6 +17778,8 @@ def build_parser() -> argparse.ArgumentParser:
     rev.add_argument("--chain", default="mainnet", help="chain name or id for --address")
     rev.add_argument("--rpc", default=None, help="RPC endpoint for --address")
     rev.add_argument("--cfg", action="store_true", help="include the control-flow graph")
+    rev.add_argument("--online-selectors", action="store_true",
+                     help="name unknown selectors through the keyless OpenChain database")
     rev.add_argument("--json", action="store_true", help="render the report as JSON")
     rev.set_defaults(func=cmd_reverse)
 
