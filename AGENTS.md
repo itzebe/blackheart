@@ -469,7 +469,10 @@ claim, because editing a recorded run to satisfy a linter would falsify it. Ever
 Markdown document in the repository is audited, and so is the instruction surface
 -- the skills, the agents and the harness READMEs, where a prompt file may cite
 nothing and a citation that names an absent path still fails. Measured 2026-12-28:
-220 documents, zero `UNGROUNDED`, zero `CONTRADICTED`, zero `EMPTY` in the docs. A citation is never softened into a
+zero `UNGROUNDED` and zero `CONTRADICTED` across both sweeps, and zero `EMPTY` in
+the `docs/` tree -- a count of documents is not written here, because it changes
+with every doc added; `tests/test_grounding.py` enforces the properties, not a
+total. A citation is never softened into a
 plausible one, and a bounded negative is still never clean. Acceptance bar:
 `tests/test_grounding.py`; see `docs/GROUNDING.md` and `skills/grounding-gate/`.
 
