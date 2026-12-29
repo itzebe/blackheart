@@ -15068,7 +15068,9 @@ def cmd_web3(args: argparse.Namespace) -> int:
         written = write_report_findings(repo, report)
         if not args.json:
             print(f"  recorded: {len(written)} UNCONFIRMED lead record(s) under {repo.root}")
-    return 0
+    # A run that read no analysable source has not examined a surface: exit 2 so a
+    # caller cannot read it as "no leads".
+    return 2 if report.verdict() == "UNSUPPORTED" else 0
 
 
 def cmd_guard_trace(args: argparse.Namespace) -> int:
@@ -15195,7 +15197,8 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
     else:
         for result, triage in zip(results, payload["triage"]):
-            print(f"{'LEAD' if result.finding else 'clean':5} {result.kind:22} "
+            label = "LEAD" if result.finding else ("BLOCK" if result.blocked else "clean")
+            print(f"{label:5} {result.kind:22} "
                   f"HTTP {result.status:3} {result.detail}")
             if result.finding:
                 print(f"      triage={triage['verdict']} severity={triage['severity']} "

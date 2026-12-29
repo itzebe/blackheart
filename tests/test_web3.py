@@ -6,7 +6,7 @@ A lead is never a finding, and the guarded twin must stay clean.
 import json
 from pathlib import Path
 
-from blackheart.web3 import analyze_tree
+from blackheart.web3 import analyze_tree, is_minified
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -148,3 +148,94 @@ def test_cli_record_writes_findings(tmp_path):
                "--findings", str(tmp_path), "--json"])
     assert rc == 0
     assert len(FindingRepository(tmp_path).all()) == len(analyze_tree(FIXTURES / "web3_vuln").leads)
+
+
+def test_a_bundled_asset_is_refused_not_read():
+    """A minified bundle is where these rules produced confident noise: 59 leads on a
+    real Next.js app, every one a coincidence (a React dialog read as a signature
+    domain, a library's error text as a transaction). A bundle cannot be judged by a
+    source-level rule, so it is refused and named rather than read."""
+    report = analyze_tree(FIXTURES / "web3_minified")
+    assert report.leads == [], [l.to_dict() for l in report.leads]
+    assert report.files_minified == 1
+    assert report.files_read == 0
+    assert report.verdict() == "UNSUPPORTED"
+    assert "bundled" in report.reason()
+
+
+def test_a_tree_that_read_nothing_is_unsupported_not_clean(tmp_path):
+    report = analyze_tree(tmp_path)
+    assert report.files_read == 0
+    assert report.verdict() == "UNSUPPORTED"
+    assert "no analysable source" in report.reason()
+
+
+def test_a_bundle_beside_source_does_not_hide_the_source_leads(tmp_path):
+    """The guarded direction: refusing bundles must not suppress a real lead in real
+    source sitting beside one."""
+    source = FIXTURES / "web3_vuln"
+    for path in source.rglob("*"):
+        if path.is_file():
+            (tmp_path / path.relative_to(source)).write_text(
+                path.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+    bundle = (FIXTURES / "web3_minified" / "bundle.min.js").read_text(encoding="utf-8")
+    (tmp_path / "bundle.min.js").write_text(bundle, encoding="utf-8")
+
+    report = analyze_tree(tmp_path)
+    assert report.verdict() == "LEADS"
+    assert report.files_minified == 1
+    assert report.leads
+    assert all(lead.file != "bundle.min.js" for lead in report.leads)
+
+
+def test_the_cli_exits_two_when_nothing_analysable_was_read():
+    """A caller must not read 'nothing readable' as 'no leads'."""
+    from blackheart.cli import main
+
+    assert main(["web3", str(FIXTURES / "web3_minified")]) == 2
+    assert main(["web3", str(FIXTURES / "web3_vuln")]) == 0
+
+
+def test_a_small_bundle_is_refused_by_line_density():
+    """The real build's smallest chunk is 879 bytes in 4 lines (a 544-character line).
+    Every size-based signal misses it, so newline density decides."""
+    line = ";!function(){var e=globalThis,n=(new e.Error).stack;" + "a" * 500 + "}();"
+    text = "\n".join([line, line])
+    assert len(text) < 2_000 and max(len(l) for l in text.split("\n")) < 2_000
+    assert is_minified(text)
+
+
+def test_formatted_source_is_never_refused():
+    """The guarded direction: the refusal must not swallow real code."""
+    for path in (FIXTURES / "web3_vuln" / "app.js", FIXTURES / "web3_guarded" / "app.js"):
+        assert not is_minified(path.read_text(encoding="utf-8")), path
+
+
+def test_a_minified_bundle_rewrapped_with_short_lines_is_refused():
+    """A minified file re-wrapped so every line is short is still dense: whitespace
+    density decides, not line length."""
+    chunk = "a=1;b=2;c=a+b;d(c,b);" * 8
+    text = "\n".join([chunk] * 6)
+    assert max(len(l) for l in text.split("\n")) < 200
+    assert is_minified(text)
+
+
+def test_a_bundle_preamble_is_refused_however_it_is_formatted():
+    """The bundler's own preamble survives formatting, so a well-indented bundle is
+    still refused when its whitespace looks like source."""
+    text = "globalThis.TURBOPACK = globalThis.TURBOPACK || [];\n" + "\n".join(
+        f"  const module{i} = require('dep{i}');" for i in range(80)
+    )
+    assert is_minified(text)
+
+
+def test_source_carrying_a_long_data_uri_is_not_refused():
+    """The false refusal this rule must never cause: a real source file whose one long
+    line is a data URI, not a bundle."""
+    body = "\n".join(
+        f"  const value{i} = compute({i}); // a normal line of source" for i in range(200)
+    )
+    uri = "const IMAGE = 'data:image/png;base64," + "A" * 3000 + "';"
+    text = body + "\n" + uri + "\n"
+    assert not is_minified(text)

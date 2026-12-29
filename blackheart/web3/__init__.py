@@ -79,9 +79,28 @@ class Web3Report:
     files_read: int
     files_skipped: int
     leads: list[Web3Lead]
+    files_minified: int = 0
+    minified_files: list[str] = dataclasses.field(default_factory=list)
 
     def verdict(self) -> str:
-        return "LEADS" if self.leads else "NO_LEADS"
+        if self.leads:
+            return "LEADS"
+        # A rule that read nothing, or read only bundled assets, has not examined a
+        # surface. The denominator travels with the verdict.
+        if self.files_read == 0:
+            return "UNSUPPORTED"
+        return "NO_LEADS"
+
+    def reason(self) -> str:
+        """Why an ``UNSUPPORTED`` verdict was reached; empty for any other verdict."""
+        if self.verdict() != "UNSUPPORTED":
+            return ""
+        if self.files_minified:
+            return (
+                f"no analysable source: {self.files_minified} bundled/minified file(s) "
+                "cannot be read by source-level rules"
+            )
+        return "no analysable source file was read"
 
     def by_family(self) -> dict[str, int]:
         out: dict[str, int] = {}
@@ -94,12 +113,60 @@ class Web3Report:
             "root": self.root,
             "files_read": self.files_read,
             "files_skipped": self.files_skipped,
+            "files_minified": self.files_minified,
+            "minified_files": list(self.minified_files),
             "verdict": self.verdict(),
+            "reason": self.reason(),
             "families": self.by_family(),
             "leads": [l.to_dict() for l in self.leads],
             "note": "a lead is never a finding; NO_LEADS means 'no lead in the read "
-                    "surface', not 'safe'",
+                    "surface', not 'safe'; UNSUPPORTED means nothing readable was read",
         }
+
+
+# A bundled asset is not source: the minifier renames identifiers and flattens
+# statements, so a source-level rule matches coincidences instead of intent (a React
+# dialog read as a signature domain, a library's error text as a transaction, the
+# runtime as a raw-hash signer). Two signals, and either is enough:
+#
+#   * the bundler's own preamble, which survives any formatting -- 88 of the 89 chunks
+#     of a real Next.js build carry one, and no hand-written source does;
+#   * whitespace density. Measured on that same build: bundled code sits at 0.005-0.079,
+#     source at 0.116-0.211, so 0.10 separates them with margin either side. Density,
+#     not line length: a minified file re-wrapped with newlines stays dense, while a
+#     real source file carrying one long data URI stays sparse.
+_BUNDLE_MARKERS = (
+    "globalThis.TURBOPACK",
+    "__webpack_require__(",
+    "webpackChunk",
+    "System.register(",
+    "__vite__mapDeps",
+)
+_MINIFIED_WHITESPACE_RATIO = 0.10
+_MINIFIED_MIN_BYTES = 400
+_MINIFIED_MEAN_LINE = 300
+_MINIFIED_LARGE_BYTES = 20_000
+
+
+def _whitespace_ratio(text: str) -> float:
+    if not text:
+        return 1.0
+    whitespace = sum(text.count(c) for c in " \t\n\r")
+    return whitespace / len(text)
+
+
+def is_minified(text: str) -> bool:
+    """True when ``text`` is a bundled/minified asset rather than source."""
+    if not text:
+        return False
+    if any(marker in text for marker in _BUNDLE_MARKERS):
+        return True
+    if len(text) < _MINIFIED_MIN_BYTES:
+        return False
+    if _whitespace_ratio(text) < _MINIFIED_WHITESPACE_RATIO:
+        return True
+    lines = text.count("\n") + 1
+    return len(text) >= _MINIFIED_LARGE_BYTES and len(text) / lines > _MINIFIED_MEAN_LINE
 
 
 def _walk(root: Path) -> tuple[list[Path], int]:
@@ -424,16 +491,31 @@ def analyze_tree(root: str | Path) -> Web3Report:
         raise FileNotFoundError(f"web3: no such path: {root}")
     files, skipped = _walk(rootp)
     texts: dict[str, str] = {}
+    minified: list[str] = []
     for f in files:
         try:
-            texts[str(f.relative_to(rootp))] = f.read_text(encoding="utf-8", errors="replace")
+            text = f.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        rel = str(f.relative_to(rootp))
+        # Refused, not read: a bundle cannot be judged by a source-level rule, and
+        # reading it produces confident noise. The file is named in the report.
+        if is_minified(text):
+            minified.append(rel)
+            continue
+        texts[rel] = text
     tree_taint = _tree_taint(texts)
     leads: list[Web3Lead] = []
     for rel, text in texts.items():
         leads.extend(_analyze_file(rel, text, tree_taint.get(rel)))
-    return Web3Report(root=str(rootp), files_read=len(texts), files_skipped=skipped, leads=leads)
+    return Web3Report(
+        root=str(rootp),
+        files_read=len(texts),
+        files_skipped=skipped,
+        leads=leads,
+        files_minified=len(minified),
+        minified_files=minified,
+    )
 
 
 def _slug(text: str) -> str:
@@ -491,7 +573,8 @@ def write_report_findings(repo, report: Web3Report, *, repository: str = "") -> 
 def render_text(report: Web3Report) -> str:
     lines = [
         f"web3: {report.root}",
-        f"  files read: {report.files_read}   skipped: {report.files_skipped}",
+        f"  files read: {report.files_read}   skipped: {report.files_skipped}   "
+        f"minified (refused): {report.files_minified}",
         f"  verdict: {report.verdict()}",
     ]
     if report.leads:
@@ -502,8 +585,14 @@ def render_text(report: Web3Report) -> str:
             lines.append(f"      {lead.snippet}")
             lines.append(f"      reason: {lead.reason}")
             lines.append(f"      fix: {lead.remediation}")
+    elif report.verdict() == "UNSUPPORTED":
+        lines.append(f"  {report.reason()}")
     else:
         lines.append("  no lead in the read surface -- this is not a safety proof")
+    if report.minified_files:
+        named = ", ".join(report.minified_files[:5])
+        more = "" if len(report.minified_files) <= 5 else f", +{len(report.minified_files) - 5} more"
+        lines.append(f"  refused as bundled (not read): {named}{more}")
     lines.append("  note: a lead is never a finding; the guarded twin must stay clean.")
     return "\n".join(lines)
 

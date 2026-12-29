@@ -58,27 +58,33 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-67 independent records, in four groups:
+72 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
 | B | 17 | DeFi and Web3 |
-| C | 31 | additional programs |
+| C | 36 | additional programs (including web/SaaS programs read directly from their policy) |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **89 policy URLs**, **50 repositories**, **64 contracts** across
-6 targets (Lido 17, Safe 4, Uniswap 7, Across 3, Layer3 1, Curve 6). Seven records
-have a named known-issue exclusion. Eight have **no public program** and say so
-rather than inventing one.
+Recorded sources: **94 policy URLs**, **50 repositories**, **64 contracts** across
+8 targets (Lido 17, Ethos 21, Uniswap 7, Curve 6, Mortise 5, Safe 4, Across 3,
+Layer3 1). Eleven records have a named known-issue exclusion. Eight have **no
+public program** and say so rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 53 of 63 have an official policy URL; the 8 without one carry only unofficial
-  listings, and the 7 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
+- 64 of 72 have an official policy URL; the 8 without one carry only unofficial
+  listings, and the 8 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
   than inventing a program.
-- 24 of 63 have a verified repository; 39 are named gaps.
-- 6 of 58 have a verified contract inventory; 52 are named gaps. A target with no
+- 27 of 72 have a verified repository; 45 are named gaps.
+- Five web/SaaS records (Fyxer, Route4Me, Coda, Range, Jumpseller) were added on
+  2026-12-29 with their official policy read verbatim. None states that an AI
+  agent may participate, so every one keeps `ai_agent_allowed="unknown"` and
+  every participation gate closed; four of the five also exclude unverified
+  scanner output, and Fyxer states plainly that an unvalidated AI-generated
+  report will not be triaged.
+- 8 of 72 have a verified contract inventory; 64 are named gaps. A target with no
   recorded address is not claimed to be covered.
 
 Every record carries its own `eligibility`, `restrictions`, `known_issues`,
