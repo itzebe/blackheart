@@ -1168,25 +1168,63 @@ def cmd_assure(args: argparse.Namespace) -> int:
             # decides conjunctions the interval domain leaves UNKNOWN. Fast by
             # default, and `--smt` is the decidability lever.
             use_plan = getattr(args, "plan", True)
+            composed_on_miss = False
+            if contract:
+                # A single contract's model cannot see a call edge, so a
+                # cross-contract relation (a bank's solvency over its token) does
+                # not exist there. Answering UNSUPPORTED would read as "this tree
+                # derives nothing", so compose once on the miss and say so -- the
+                # same rule the source pipeline follows.
+                from .assurance.source_bmc import symbolic_invariants as _sym
+
+                relations, _unbridgeable, _scopes = _sym(target)
+                if not relations:
+                    from .ingest.source_model import (ModelNotDerivable,
+                                                     derive_model_target)
+
+                    try:
+                        composed = derive_model_target(args.source)
+                    except ModelNotDerivable:
+                        composed = None
+                    if composed is not None:
+                        relations, _u, _s = _sym(composed.target)
+                        if relations:
+                            target = composed.target
+                            composed_on_miss = True
             if getattr(args, "smt", False) and smt_available():
                 with use_smt():
                     result = escalate(target, depth=depth, max_paths=max_paths,
-                                      time_budget=time_budget, use_plan=use_plan)
+                                      time_budget=time_budget, use_plan=use_plan,
+                                      only_prefix=(named[0].name
+                                                   if composed_on_miss else ""))
             else:
                 result = escalate(target, depth=depth, max_paths=max_paths,
-                                  time_budget=time_budget, use_plan=use_plan)
+                                  time_budget=time_budget, use_plan=use_plan,
+                                  only_prefix=(named[0].name
+                                               if composed_on_miss else ""))
             # A tree holds a target and its guarded twin side by side, and a
             # verdict about the twin is not a verdict about the target: say which
             # contract the answer is about instead of leaving it to the reader.
             label = target.name if not contract else named[0].name
             payload = dict(result.to_dict(), contract=label,
                            contracts=len(surfaces))
+            if composed_on_miss:
+                # Name the widening: the answer is about the composition, not the
+                # contract that was asked for, and the reader must be able to see
+                # that the single-contract model derived nothing.
+                payload["composed_on_miss"] = True
+                payload["requested_contract"] = named[0].name
             if args.json:
                 print(json.dumps(payload, indent=2))
             else:
                 scope = "composed" if not contract else "of"
+                note = ""
+                if composed_on_miss:
+                    note = (" (no relation is derivable from "
+                            f"{named[0].name} alone, so the tree was composed: "
+                            f"{label})")
                 print(f"contract {label} {scope} {len(surfaces)} modelled: "
-                      f"{result.line()}",
+                      f"{result.line()}{note}",
                       file=sys.stdout)
             return 0 if result.found else 2
 

@@ -106,7 +106,14 @@ def subst(expr: Expr, env: dict[str, Expr]) -> Expr:
     if isinstance(expr, Neg):
         return Neg(subst(expr.operand, env))
     if isinstance(expr, Index):
-        return Index(expr.base, subst(expr.index, env))
+        # A two-level mapping read (``allowance[from][spender]``) carries its
+        # second key on the node. Rebuilding with the first key only turned
+        # every allowance guard into a read of a variable that does not exist,
+        # which the solver could only answer UNKNOWN -- so a ``transferFrom``
+        # path was undecidable and the bridge missed witnesses the concrete
+        # model replays.
+        return Index(expr.base, subst(expr.index, env),
+                     subst(expr.second, env) if expr.second is not None else None)
     return expr
 
 

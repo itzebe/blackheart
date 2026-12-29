@@ -412,3 +412,96 @@ def test_the_escalation_can_take_an_order_from_a_plan():
     # fabricated sequence.
     if not source:
         assert script == []
+
+
+def test_a_two_level_mapping_read_keeps_its_second_key():
+    """`allowance[from][spender]` is one slot, not `allowance[from]`.
+
+    `subst` rebuilt an ``Index`` with its first key only, so every allowance
+    guard resolved to a variable that does not exist and the solver could only
+    answer UNKNOWN -- which made every `transferFrom`-gated path undecidable.
+    """
+    from blackheart.symbolic.expr import Const, Index, Var, concretize_indices, subst
+
+    read = Index("SolvencyToken.allowance", Var("sender"), Const("VulnerableBank"))
+    resolved = concretize_indices(subst(read, {"sender": Const("attacker")}))
+    assert resolved == Var("SolvencyToken.allowance[attacker][VulnerableBank]"), resolved
+
+
+def test_a_sender_keyed_two_level_write_names_the_slot_it_can_hit():
+    """`m[msg.sender][key]` is one concrete slot per actor, not a bare mapping.
+
+    Read as a bare mapping name it was invisible to the slicer, so every
+    `approve` variant merged into the first one and a deposit reading
+    `allowance[attacker][bank]` could never be satisfied.
+    """
+    from blackheart.assurance.source_bmc import written_names
+    from blackheart.symbolic.expr import Const, Var
+
+    effect = ("assign", "SolvencyToken.allowance", Var("amount"),
+              (Var("sender"), Const("VulnerableBank")))
+    assert written_names(effect, {"SolvencyToken.allowance"},
+                         ("attacker", "victim")) == {
+        "SolvencyToken.allowance[attacker][VulnerableBank]",
+        "SolvencyToken.allowance[victim][VulnerableBank]",
+    }
+
+
+def test_the_bridge_decides_the_token_flow_the_certifier_replays():
+    """A three-step deposit/withdraw break is decided, not left undecided.
+
+    The certifier replays `approve -> deposit -> withdraw`; the bridge must reach
+    the same answer symbolically, and the witness must carry the *variant* it was
+    decided over (`approve(spender=VulnerableBank)`) or the replay runs a
+    lookalike and the break is reported as a miss.
+    """
+    from blackheart.assurance.source_bmc import escalate
+    from blackheart.ingest.source_model import derive_model_target
+
+    target = derive_model_target("tests/fixtures/solvency").target
+    result = escalate(target, depth=3, use_plan=True)
+    assert result.verdict == SAT, result.line()
+    assert result.replayed
+    steps = result.witness["steps"]
+    assert [s["action"] for s in steps] == [
+        "SolvencyToken.approve", "VulnerableBank.deposit", "VulnerableBank.withdraw"]
+    assert steps[0]["params"].get("spender") == "VulnerableBank", steps[0]
+
+
+def test_a_narrowed_contract_composes_once_instead_of_reading_as_empty():
+    """`--contract X` where X alone derives no relation names the widening.
+
+    A bank's solvency relation exists only in the composition (it needs the token
+    link), so answering UNSUPPORTED for the single contract read as "this tree
+    derives nothing". The bridge composes once on the miss and says so.
+    """
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "assure", "bmc",
+         "--source", "tests/fixtures/solvency", "--contract", "VulnerableBank",
+         "--depth", "3", "--json"],
+        capture_output=True, text=True, timeout=900)
+    assert result.returncode == 0, result.stdout[-800:] + result.stderr[-800:]
+    payload = json.loads(result.stdout)
+    assert payload.get("composed_on_miss") is True, payload
+    assert payload.get("requested_contract") == "VulnerableBank", payload
+    assert payload["verdict"] == SAT, payload
+    assert payload["invariant_id"].startswith("VulnerableBank:"), payload
+
+
+def test_a_composed_answer_is_scoped_to_the_contract_that_was_asked_for():
+    """Asking about the guarded twin must never return the target's witness.
+
+    Composing on a miss widens the *model*; it must not widen the *answer*. A
+    verdict about `VulnerableBank` reported under `--contract SafeBank` is a
+    misattribution -- the reader would believe the safe twin is broken.
+    """
+    result = subprocess.run(
+        [sys.executable, "-m", "blackheart", "assure", "bmc",
+         "--source", "tests/fixtures/solvency", "--contract", "SafeBank",
+         "--depth", "3", "--json"],
+        capture_output=True, text=True, timeout=900)
+    payload = json.loads(result.stdout)
+    assert payload.get("composed_on_miss") is True, payload
+    assert payload["verdict"] != SAT, payload
+    assert payload["invariant_id"].startswith("SafeBank:"), payload
+    assert result.returncode == 2, result.returncode
