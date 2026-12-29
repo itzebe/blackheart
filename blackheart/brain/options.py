@@ -9,9 +9,16 @@ search of its own. What it adds is *choice*: each option declares
 * a declared cost and a prior, both printed beside every decision.
 
 A verdict is the engine's own word, never upgraded here. ``CERTIFIED`` is the
-certifier's counterexample; ``PLANNED`` is a candidate the planner found and
-nothing has proved; ``LEAD`` is a relation or a metamorphic divergence that a
-human still has to price.
+certifier's (or the deep solver's replayed) counterexample; ``PLANNED`` is a
+candidate the planner found and nothing has proved; ``LEAD`` is a relation, a
+metamorphic divergence or a formulation that a human still has to price.
+
+**Every falsifier is an option, and the instruments are named as instruments.**
+The brain covers each engine that falsifies *a model* -- certify, plan, relations,
+metamorphic, flash, formulate, bmc -- and refuses to pretend that the
+meta-instruments (the bug factory, the apparatus registry, the class ledger) are
+falsifiers. They are listed in :data:`NOT_OPTIONS` with the reason, so the
+exclusion is a decision with an argument, not a silent gap.
 """
 
 from __future__ import annotations
@@ -19,7 +26,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from .belief import Belief
+from .belief import Belief, family_of
+from .priors import MEASURED, PROVENANCE, UNMEASURED
 
 
 @dataclass
@@ -31,6 +39,9 @@ class Context:
     depth: int = 3
     max_sequences: int = 200_000
     attempts_cap: int = 20_000
+    #: The deep solver is bounded in *seconds* as well as paths, because one
+    #: option must not be able to spend the whole deliberation on its own.
+    bmc_seconds: float = 60.0
     #: Every option key that actually ran, in order. Tests assert on this to
     #: prove a refused or unaffordable engine was never invoked.
     calls: list[str] = field(default_factory=list)
@@ -59,6 +70,15 @@ def _needs(target: int) -> Callable[[Belief], Optional[str]]:
                     "a multi-step engine needs at least 2")
         return None
     return check
+
+
+def _needs_bmc(belief: Belief) -> Optional[str]:
+    from ..assurance.source_bmc import FAMILIES as BRIDGED
+
+    if any(f in BRIDGED for f in map(family_of, belief.invariants)):
+        return None
+    return ("no invariant in a family the deep solver can express ("
+            f"{', '.join(BRIDGED)}); it never guesses a relation")
 
 
 def _needs_value(belief: Belief) -> Optional[str]:
@@ -148,6 +168,42 @@ def _run_flash(ctx: Context) -> Observation:
                        report.note or f"{report.scenarios} bundle(s) tried")
 
 
+def _run_formulate(ctx: Context) -> Observation:
+    from ..formulate import formulate
+
+    report = formulate(target=ctx.target, depth=ctx.depth,
+                       budget=ctx.max_sequences)
+    if report.found:
+        first = report.found[0]
+        engines = sorted({h.engine for h in report.found if h.engine})
+        return Observation(
+            "formulate", True, "LEAD",
+            f"{len(report.found)} lever(s) falsified by "
+            f"{', '.join(engines) or 'the model'}", first.to_dict())
+    if report.untestable:
+        return Observation(
+            "formulate", False, "INCOMPLETE",
+            f"{len(report.untestable)} untestable lead(s); a shape no model can "
+            "run is a hand-off, not a negative")
+    return Observation("formulate", False, "NO_DIVERGENCE",
+                       f"{len(report.hypotheses)} hypothesis(es) held")
+
+
+def _run_bmc(ctx: Context) -> Observation:
+    from ..assurance.source_bmc import SAT, escalate
+
+    result = escalate(ctx.target, depth=ctx.depth + 3,
+                      max_paths=ctx.max_sequences,
+                      time_budget=ctx.bmc_seconds)
+    if result.verdict == SAT and result.witness:
+        return Observation(
+            "bmc", True, "CERTIFIED",
+            f"replayed counterexample at depth {result.depth} "
+            f"(solver {result.solver or 'declared'})", result.witness)
+    return Observation("bmc", False, result.verdict or "UNKNOWN",
+                       result.reason or "the symbolic search reached no decision")
+
+
 @dataclass(frozen=True)
 class Option:
     key: str
@@ -159,21 +215,82 @@ class Option:
     run: Callable[[Context], Observation]
 
 
-OPTIONS: tuple[Option, ...] = (
-    Option("certify", "bounded-exhaustive search over the declared alphabet",
-           ("any modelled class",), 1.0, 0.55, _needs(1), _run_certify),
-    Option("plan", "failure-directed planning to a gated violation",
-           ("ordering", "gated lifecycle", "any modelled class"),
-           1.5, 0.45, _needs(2), _run_plan),
-    Option("relations", "state relations the invariants do not express",
-           ("rounding", "monotonicity", "conservation", "liveness"),
-           1.5, 0.30, _needs(2), _run_relations),
-    Option("metamorphic", "relative divergence between two equal actions",
-           ("rounding direction", "per-call payout", "first-mover bonus"),
-           1.0, 0.25, _needs_value, _run_metamorphic),
-    Option("flash", "an atomic capital-funded bundle that repays itself",
-           ("oracle manipulation", "unbacked debt", "asset theft"),
-           1.5, 0.25, _needs_value, _run_flash),
+#: Engines that are deliberately **not** options, with the reason. An instrument
+#: that measures the engine or the host is not a falsifier of the target, and a
+#: lift needs a witness and a compiler before it can run at all. Keeping the list
+#: here (and in ``docs/BRAIN.md``) means an exclusion is a decision, never a gap.
+NOT_OPTIONS: dict[str, str] = {
+    "lift": "`relations --execute` needs a broken relation and a compiler: it is "
+            "the follow-up on a LEAD (the next action names it), not a bounded "
+            "single engine call",
+    "bugfactory": "creates bugs to measure the engine's own recall -- a "
+                  "meta-instrument, not a falsifier of the target",
+    "apparatus": "measures whether a technology family works on this host -- a "
+                 "capability instrument",
+    "scan": "rule flags over text carry no model, so nothing is falsified and "
+            "nothing can be priced",
+    "coverage": "the attack-class ledger declares which models exist; it does "
+                "not run one",
+    "taxonomy": "the same ledger, counted -- a meta-instrument",
+}
+
+
+def _declared() -> tuple[Option, ...]:
+    return (
+        Option("certify", "bounded-exhaustive search over the declared alphabet",
+               ("any modelled class",), 1.0, 0.55, _needs(1), _run_certify),
+        Option("plan", "failure-directed planning to a gated violation",
+               ("ordering", "gated lifecycle", "any modelled class"),
+               1.5, 0.45, _needs(2), _run_plan),
+        Option("relations", "state relations the invariants do not express",
+               ("rounding", "monotonicity", "conservation", "liveness"),
+               1.5, 0.30, _needs(2), _run_relations),
+        Option("metamorphic", "relative divergence between two equal actions",
+               ("rounding direction", "per-call payout", "first-mover bonus"),
+               1.0, 0.25, _needs_value, _run_metamorphic),
+        Option("flash", "an atomic capital-funded bundle that repays itself",
+               ("oracle manipulation", "unbacked debt", "asset theft"),
+               1.5, 0.25, _needs_value, _run_flash),
+        Option("formulate", "derived hypotheses over eight levers, each falsified",
+               ("any modelled class", "authority", "ordering", "liveness"),
+               2.0, 0.40, _needs(2), _run_formulate),
+        Option("bmc", "deep SMT search over a bridged invariant, replayed",
+               ("conservation", "authorization", "solvency", "arithmetic",
+                "deep gated lifecycle"),
+               2.0, 0.35, _needs_bmc, _run_bmc),
+    )
+
+
+def prior_for(key: str, declared: float) -> float:
+    """The prior a decision uses: measured when the corpus has measured it."""
+    return MEASURED.get(key, declared)
+
+
+def prior_source(key: str) -> str:
+    """Where this option's prior came from, in words a report can print."""
+    if key in MEASURED:
+        return (f"measured on runnable pair(s) of the registry corpus "
+                f"({PROVENANCE.get('date', 'undated')})")
+    if key in UNMEASURED:
+        return f"declared -- unmeasured: {UNMEASURED[key]}"
+    return "declared (the doctrine's own order)"
+
+
+def prior_provenance() -> str:
+    """One line a report can print: how many priors are measured, how many not."""
+    measured = [o.key for o in _declared() if o.key in MEASURED]
+    unmeasured = [o.key for o in _declared() if o.key in UNMEASURED]
+    text = (f"priors: {len(measured)} measured "
+            f"({PROVENANCE.get('date', 'undated')})")
+    if unmeasured:
+        text += f", {len(unmeasured)} unmeasured ({', '.join(unmeasured)})"
+    return text
+
+
+OPTIONS: tuple[Option, ...] = tuple(
+    Option(o.key, o.title, o.classes, o.cost, prior_for(o.key, o.prior),
+           o.needs, o.run)
+    for o in _declared()
 )
 
 
@@ -185,4 +302,5 @@ def by_key(key: str) -> Option:
                    f"{', '.join(o.key for o in OPTIONS)}")
 
 
-__all__ = ["Context", "Observation", "Option", "OPTIONS", "by_key"]
+__all__ = ["Context", "NOT_OPTIONS", "Observation", "Option", "OPTIONS",
+           "by_key", "prior_for", "prior_provenance", "prior_source"]

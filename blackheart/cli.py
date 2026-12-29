@@ -1167,13 +1167,14 @@ def cmd_assure(args: argparse.Namespace) -> int:
             # The builtin interval solver is about twice as fast per path; z3
             # decides conjunctions the interval domain leaves UNKNOWN. Fast by
             # default, and `--smt` is the decidability lever.
+            use_plan = getattr(args, "plan", True)
             if getattr(args, "smt", False) and smt_available():
                 with use_smt():
                     result = escalate(target, depth=depth, max_paths=max_paths,
-                                      time_budget=time_budget)
+                                      time_budget=time_budget, use_plan=use_plan)
             else:
                 result = escalate(target, depth=depth, max_paths=max_paths,
-                                  time_budget=time_budget)
+                                  time_budget=time_budget, use_plan=use_plan)
             # A tree holds a target and its guarded twin side by side, and a
             # verdict about the twin is not a verdict about the target: say which
             # contract the answer is about instead of leaving it to the reader.
@@ -7262,22 +7263,35 @@ def cmd_brain(args: argparse.Namespace) -> int:
     against what this target exposes, runs the best one, records what that was
     worth, and re-plans -- so the second run on a shape is smarter than the first.
     ``invent`` mines the model's own backlog for a bug class no invariant can
-    express yet and writes a failing-first scaffold for it. Neither can produce a
-    finding: a verdict is the engine's own word.
+    express yet and writes a failing-first scaffold for it. ``calibrate`` measures
+    the priors on the repository's own vulnerable/guarded pairs instead of
+    declaring them. None can produce a finding: a verdict is the engine's own word.
     """
     import json as _json
 
     from .brain import BeliefUnavailable, invent, think
     from .brain.ledger import OutcomeLedger
+    from .brain.options import prior_provenance
 
     ledger = OutcomeLedger(args.ledger or None)
     if args.brain_action == "status":
         summary = ledger.summary()
+        summary["priors"] = prior_provenance()
         print(_json.dumps(summary, indent=2) if args.json else
               "\n".join([f"ledger: {summary['path']}",
-                         f"runs: {summary['runs']}"] +
+                         f"runs: {summary['runs']}",
+                         summary["priors"]] +
                         [f"  {k:<12} {v['found']}/{v['runs']} found"
                          for k, v in sorted(summary["options"].items())]))
+        return 0
+    if args.brain_action == "calibrate":
+        from .brain.calibrate import calibrate
+
+        report = calibrate(pairs=args.pairs, depth=args.depth,
+                           max_sequences=args.max_sequences,
+                           attempts_cap=args.attempts_cap, write=args.write)
+        print(_json.dumps(report.to_dict(), indent=2) if args.json
+              else report.render())
         return 0
     if args.brain_action == "ledger":
         report = ledger.verify()
@@ -12835,6 +12849,8 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         protocol=getattr(args, "protocol", False),
         protocol_infer_links=getattr(args, "protocol_infer_links", True),
         protocol_max_contracts=getattr(args, "protocol_max_contracts", 16),
+        compose_on_miss=getattr(args, "compose_on_miss", True),
+        compose_budget=getattr(args, "compose_budget", 180.0),
         ast_path=getattr(args, "ast", "") or "",
         compiler_ast=getattr(args, "compiler_ast", False),
         solc_input=getattr(args, "solc_input", "") or "",
@@ -17036,8 +17052,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="decide which engine to run next, learn from the answer, propose new classes",
     )
     br.add_argument("brain_action", nargs="?", default="think",
-                    choices=("think", "invent", "status", "ledger"),
-                    help="think (default) | invent | status | ledger")
+                    choices=("think", "invent", "calibrate", "status", "ledger"),
+                    help="think (default) | invent | calibrate | status | ledger")
     br.add_argument("--source", default="", help="the local source tree")
     br.add_argument("--contract", default="", help="restrict to one contract")
     br.add_argument("--budget", type=int, default=5,
@@ -17056,6 +17072,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="invent: write the failing-first scaffolds here")
     br.add_argument("--min-count", type=int, default=2,
                     help="invent: a construct must recur this often (default 2)")
+    br.add_argument("--pairs", type=int, default=20,
+                    help="calibrate: runnable pairs per option (default 20)")
+    br.add_argument("--attempts-cap", type=int, default=5_000)
+    br.add_argument("--write", action="store_true",
+                    help="calibrate: write the measured priors into priors_data")
     br.add_argument("--json", action="store_true")
     br.set_defaults(func=cmd_brain)
 
@@ -18279,6 +18300,12 @@ def build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--smt", action="store_true",
                     help="decide with z3 (slower per path, but decides conjunctions "
                          "the builtin interval domain leaves UNKNOWN)")
+    ab.add_argument("--plan", dest="plan", action="store_true", default=True,
+                    help="when the enumeration truncates, take an operation ORDER "
+                         "from the planner (or the bounded certifier) and solve the "
+                         "values symbolically over it (default: on)")
+    ab.add_argument("--no-plan", dest="plan", action="store_false",
+                    help="the enumeration only: a truncated ladder stays truncated")
     ab.add_argument("--json", action="store_true")
     ab.set_defaults(func=cmd_assure, assure_action="bmc")
     al = asub.add_parser(
@@ -20481,6 +20508,20 @@ def build_parser() -> argparse.ArgumentParser:
                          "enter (default 16). A wider closure covers calls into "
                          "more contracts at a super-linear search cost; a call "
                          "into a dropped contract is a named gap")
+    pl.add_argument("--compose-on-miss", dest="compose_on_miss",
+                    action="store_true", default=True,
+                    help="when a per-contract sweep finds nothing on a tree with "
+                         "several contracts, compose them once and search the "
+                         "composed model (default). A relation spanning two "
+                         "contracts is invisible to a per-contract model")
+    pl.add_argument("--no-compose-on-miss", dest="compose_on_miss",
+                    action="store_false",
+                    help="do not compose on a sweep miss; the sweep's own bound "
+                         "is then the answer, and the report says so")
+    pl.add_argument("--compose-budget", type=float, default=180.0,
+                    dest="compose_budget",
+                    help="wall-clock seconds for the composed search a sweep miss "
+                         "escalates to (default 180)")
     pl.add_argument("--ast", default="",
                     help="with --source, a solc source-unit AST or combined-json file "
                          "to build the surface from instead of the lexer")

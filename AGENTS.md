@@ -2162,6 +2162,19 @@ import closure).
   `CONFIRMED` only when the verifier's disposition is `INDEPENDENTLY_VERIFIED`
   **and** the caller established scope/authorization; otherwise it is
   `STRONGLY_SUPPORTED`.
+  **A sweep is per contract, so a cross-contract relation needs the composition.**
+  `pipeline --source` screens each production contract alone, which cannot express a
+  relation that spans two of them (a factory's child, a token a bank holds, a callback
+  into the caller): on `tests/fixtures/factory_vault` the sweep was `INCOMPLETE` over the
+  tree that holds the bug, in 3 s, with the bug's own code read. A sweep that finds
+  nothing on a tree with several contracts now composes them once (`compose_on_miss`,
+  default on; `--compose-budget`, default 180 s; `--no-compose-on-miss` keeps the sweep's
+  own bound) and reports `REPRODUCED ... the composed model reproduced a cross-contract
+  relation`, or names the composed attempt's verdict and bound. The solc AST front end
+  (the CLI default) also binds a creation's constructor now (`ast_synth` calls
+  `synthesize._creation_bindings`), so the child a factory deploys carries the owner the
+  factory gave it on both fronts. Acceptance bar:
+  `tests/test_pipeline_source.py::test_a_sweep_miss_composes_once_and_names_the_cross_contract_relation`.
 - **A search that stopped short solves before it beams, and the deterministic
   stages are computed once.** The enumeration costs `branching ** depth`, so a
   deep ordered lifecycle is unreachable however large the budget.
@@ -4433,46 +4446,75 @@ re-entrant). Acceptance bar: `tests/test_bugfactory.py`; see
 ## The brain: decide, learn, invent
 
 The organs existed; the part that *chooses* between them did not.
-`blackheart/brain/` (`blackheart brain {think,invent,status,ledger}`) adds no
-search of its own — it adds judgement, in four pieces, each read from a module
-that ran:
+`blackheart/brain/` (`blackheart brain {think,invent,calibrate,status,ledger}`)
+adds no search of its own — it adds judgement, in five pieces, each read from a
+module that ran:
 
 - **`Belief.observe(source)`** reads the model (`derive_model_target`, the same one
   `drive`/`hunt`/`pipeline` use), the coverage ledger, the invariants it derived,
   the scanner leads, and derives a **structural signature** (language,
   completeness, invariant families, operation bucket, gap constructs — never a
-  hash of the source). A tree with no model raises `BeliefUnavailable`; it never
-  returns an empty belief that would read as clean.
+  hash of the source). `Belief.from_model(target)` does the same for a target that
+  is already built (a registered model), under **both** model protocols
+  (`op_models()` on a source model, `ops()` on the invariant engine's `Target`).
+  A tree with no model raises `BeliefUnavailable`; it never returns an empty
+  belief that would read as clean.
+- **A family is read in both spellings.** An invariant id is
+  `<family>:<detail>` (the registry's own models) or
+  `<contract>:<family>:<detail>` (a source model, whose state is per contract), so
+  `belief.family_of` takes the first segment that *is* a family — never `parts[1]`,
+  which reads `VulnerableBank` as the family and silently made every value engine
+  refuse a value model.
 - **`OutcomeLedger`** appends one hash-chained row per engine call
   (`~/.blackheart/brain/outcomes.jsonl`, `$BLACKHEART_BRAIN_LEDGER`) and answers
-  "what has this engine been worth on a shape like this?" with a **Beta mean
-  shrunk toward the option's declared prior until three observations exist** —
-  one lucky run must not reorder the plan, one miss must not bury an engine, and
-  the sample size travels with every decision.
+  "what has this engine been worth?" with a **Beta mean shrunk toward a base
+  rate**: the shape's own rate once it has three observations, else the option's
+  **measured global rate** once that has three runs anywhere, else its declared
+  prior. Learning therefore transfers across shapes instead of resetting at every
+  new target, and the sample size travels with every decision.
 - **`think()`** prices each option it can actually execute —
-  `posterior x stake - cost`, `stake = 1 + min(value_paths, 4)` — runs the best
-  one, records the outcome and re-plans. Five options wrap tested engines:
-  `certify` (bounded-exhaustive), `plan` (failure-directed), `relations`
-  (undeduced relations), `metamorphic` (relative divergence), `flash` (atomic
-  capital-funded bundle). Each declares what it can act on; a refusal is recorded
-  with its reason and **the engine is never invoked**. The statuses are the only
-  words it returns — `WITNESS`/`CANDIDATE`/`LEAD`/`NO_WITNESS`/`BUDGET`/
-  `EXHAUSTED`/`BLOCKED` — and none is a clean target: a `WITNESS` is a model
-  counterexample that still needs `--poc` and a deployment binding, a `PLANNED`
-  path is a candidate nothing proved, a `LEAD` is a divergence a human must price.
+  `posterior x stake - cost` — runs the best one, records the outcome and
+  re-plans. **Every falsifier is an option**: `certify` (bounded-exhaustive),
+  `plan` (failure-directed), `relations` (undeduced relations), `metamorphic`
+  (relative divergence), `flash` (atomic capital-funded bundle), `formulate`
+  (eight levers, each falsified) and `bmc` (the deep SMT bridge, accepted only
+  when the witness replays; bounded in **seconds** as well as paths so one option
+  cannot spend the deliberation). `NOT_OPTIONS` names the six instruments that are
+  **not** falsifiers — `lift` (needs a witness and a compiler: it is the follow-up
+  a `relations` LEAD names), `bugfactory`, `apparatus`, `scan`, `coverage`,
+  `taxonomy` — with the reason, so an exclusion is a decision, not a gap, and a
+  test fails if an engine is in neither list.
+- **`stake` is read, not guessed**: `1 + min(value_paths, 4) + min(asset_families,
+  2)`, where the families are the value-bearing invariants and the asset/liability
+  fields the **reset state** holds, classified by `value.classify_field`. The raw
+  claim magnitude is reported on the belief and deliberately not multiplied in —
+  one huge vault would starve every other option. It is a ranking weight, never a
+  price: the value engine prices a witness and `bounty gate` decides eligibility.
 - **`invent()`** mines the coverage ledger's own `gap_summary` for a construct
   that recurs and proposes the bug class no invariant expresses — with the classes
-  it blinds, the family that would express it and a **skipped failing-first
-  test scaffold**. It never appends to the registry and never declares coverage:
-  generating a model is exactly the work that must not be automated into
-  existence.
+  it blinds, the family that would express it, a **skipped failing-first test
+  scaffold**, and, load-bearingly, **the reader that already covers it**
+  (`escalation.SHAPE_REMEDIES`): a construct an engine or front end already reads
+  is work to *run* (`model-gaps --escalate`), not a model to build. It never
+  appends to the registry and never declares coverage.
+- **`calibrate()`** measures the priors instead of declaring them, over the
+  repository's **own** registered vulnerable/guarded pairs
+  (`invariants.registry.differential_pairs`), spread across the corpus and
+  stratified to targets each option can act on. The prior is the hit rate on the
+  vulnerable models **minus the false-positive rate on their guarded twins**
+  (floored/capped), so an engine that flags everything measures zero; the number
+  and its provenance (corpus, pairs, depth, bound, date) are written together into
+  `brain/priors_data.py` and printed by `brain status`. An option the corpus could
+  not exercise is **unmeasured with its reason**, never given a floor it did not
+  earn — `bmc` is that case today. Measured with `--pairs 20` at depth 3:
+  `certify` 0.86 (19/20), `formulate` 0.67 (9/10), `plan` 0.25, `flash` 0.25,
+  `relations` 0.17, `metamorphic` 0.05. This is a calibration of the chooser on
+  the repository's own models, **not** a claim about real targets.
 
 The engine boundary is not bypassed: `think` takes `--compatibility`, installs it
 against a `local:<path>` identity, and without a record or an installed authority
 returns `BLOCKED` naming the remedy. Do not add an option without a real runner,
 a feasibility rule, a declared cost and a prior; do not let a status become
-"clean"; do not let `invent` register anything. Acceptance bar:
-`tests/test_brain.py`; see `docs/BRAIN.md`.
 
 ## When you add anything
 

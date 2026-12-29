@@ -345,3 +345,70 @@ def test_the_cli_names_the_contract_it_analysed(tmp_path):
     composed = json.loads(proc.stdout)
     assert composed["contract"] == tmp_path.name, composed
     assert composed["contracts"] == 2, composed
+
+
+def test_a_script_fixes_the_order_and_never_applies_an_unnamed_step():
+    """``script`` spends the budget on values, and never invents an operation.
+
+    An ordered lifecycle costs ``branches ** depth`` when every operation is
+    visited at every step. Pinning the order turns "which operation" into "which
+    values", and an operation the script does not name is not applied at all, so
+    the search answers about that order, never about the target.
+    """
+    from blackheart.assurance.bmc import bmc
+    from blackheart.symbolic.executor import SymOp
+    from blackheart.symbolic.expr import Const, Var, eq
+
+    ops = [
+        SymOp("put", effects=(("add", "bal", Const(1), None),)),
+        SymOp("noop", effects=()),
+    ]
+    # The property is `bal == 0`, and one `put` is what breaks it.
+    keep_zero = eq(Var("bal"), Const(0))
+
+    # A script that names only the no-op never applies `put`: no witness.
+    absent = bmc(ops, keep_zero, domains={}, depth=3,
+                 max_paths=200, script=["noop", "noop", "noop"])
+    assert absent.verdict != "SAT", absent.reason
+
+    # The same target with `put` in the script is decided in one step, in the
+    # script's own order.
+    ordered = bmc(ops, keep_zero, domains={}, depth=2,
+                  max_paths=200, script=["noop", "put"])
+    assert ordered.verdict == "SAT", ordered.reason
+    actions = [step.split("(")[0] for step in ordered.witness["sequence"]]
+    assert actions == ["noop", "put"], actions
+def test_the_certifier_cross_check_tells_a_narrow_model_from_a_real_negative():
+    """An `UNSAT` is a claim about the *model*; the certifier enumerates the target.
+
+    The bridge's silence is only as good as the model it searched, and the model
+    is narrower (an inlined callee's unmodelled effect, a guard the bridge cannot
+    read). So a break the certifier replays to the same depth withdraws the claim.
+    """
+    from blackheart.assurance.source_bmc import _certifier_break
+    from blackheart.ingest.source_model import derive_model_target
+
+    target = derive_model_target("tests/fixtures/solvency").target
+    broken = _certifier_break(
+        target, "VulnerableBank:solvency:balanceOf-SolvencyToken", 4, budget=600.0)
+    assert broken == "VulnerableBank:solvency:balanceOf-SolvencyToken", broken
+    safe = _certifier_break(
+        target, "SafeBank:solvency:balanceOf-SolvencyToken", 4, budget=600.0)
+    assert safe == "", safe
+
+
+def test_the_escalation_can_take_an_order_from_a_plan():
+    """`_plan_script` answers an order and names where it came from."""
+    from blackheart.assurance.source_bmc import _plan_script
+    from blackheart.ingest.source_model import derive_model_target
+
+    target = derive_model_target("tests/fixtures/solvency").target
+    script, source = _plan_script(target, 4)
+    assert source in ("planner", "certifier", ""), source
+    if source:
+        assert script, source
+        assert all(isinstance(name, str) and name for name in script), script
+    # With no order available the answer is empty and named as empty, never a
+    # fabricated sequence.
+    if not source:
+        assert script == []

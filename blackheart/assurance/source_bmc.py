@@ -881,7 +881,8 @@ def _partial_reasons(relations: list[Bridged], models: list[Any],
     return (not unique), unique
 
 
-def _influence(ops: list[Any], relation: Bridged) -> list[Any]:
+def _influence(ops: list[Any], relation: Bridged,
+               ) -> tuple[list[Any], set[str]]:
     """The operations that can move ``relation``, directly or through a guard.
 
     The executor visits every operation at every step, so a target with twenty
@@ -901,7 +902,7 @@ def _influence(ops: list[Any], relation: Bridged) -> list[Any]:
     watched = set(free_vars(relation.expr))
     keys = {key for key in relation.keys}
 
-    def _names(effect: Any) -> set[str]:
+    def _names(effect: Any) -> set[str]:  # noqa: D401 -- one rule, used twice
         """What an effect can write, as concrete state names.
 
         A write at a *concrete* key names exactly that key, so a relation over a
@@ -950,7 +951,105 @@ def _influence(ops: list[Any], relation: Bridged) -> list[Any]:
                 for position in (2, 3, 4):
                     if len(effect) > position and effect[position] is not None:
                         watched |= free_vars(effect[position])
-    return cone
+    return cone, watched
+
+
+def written_names(effect: Any, mappings: set[str],
+                  keys: tuple[str, ...]) -> set[str]:
+    """What an effect writes, as concrete state names (``m[key]``).
+
+    One rule, shared by the influence cone and the slicer: a write at a concrete
+    key names exactly that key, ``mapping[msg.sender]`` names one key per actor,
+    and a symbolic key names the whole mapping (it may hit any key).
+    """
+    from ..symbolic.expr import Const, Var
+
+    target = effect[1]
+    if target not in mappings:
+        return {str(target)}
+    index = effect[3] if len(effect) > 3 else None
+    if index is None:
+        return {str(target)}
+    if isinstance(index, tuple):
+        if all(isinstance(k, Const) for k in index):
+            return {str(target) + "".join(f"[{k.value}]" for k in index)}
+        return {str(target)}
+    if isinstance(index, Const):
+        return {f"{target}[{index.value}]"}
+    if isinstance(index, Var) and index.name == "sender":
+        return {f"{target}[{key}]" for key in keys}
+    return {str(target)}
+
+
+def _variant_signature(op: Any, watched: set[str], mappings: set[str],
+                       keys: tuple[str, ...]) -> tuple:
+    """What this variant looks like *to this goal*: watched guards and writes.
+
+    Two variants of one operation that agree here write only state no cone
+    operation writes and read, in a guard, only state no cone operation reads --
+    so a sequence over the cone reaches the same states either way. Keeping both
+    multiplies the alphabet for nothing, and the alphabet is the branch factor a
+    deep search cannot afford.
+    """
+    from ..symbolic.expr import free_vars
+
+    guards = tuple(guard for guard in op.guards if free_vars(guard) & watched)
+    # Only the *written name* makes an effect observable to this goal. The
+    # written *value* does not: every variant of `transferFrom` writes
+    # `Var("amount")`, and counting that as watched kept all 36.
+    effects = tuple(
+        effect for effect in op.effects
+        if effect[0] in ("require", "halt")
+        or written_names(effect, mappings, keys) & watched
+    )
+    return (op.name, guards, effects)
+
+
+def slice_for_cone(ops: list[Any], watched: set[str], relation: Any,
+                   ) -> tuple[list[Any], int, bool]:
+    """One variant per behaviour this goal can observe.
+
+    Returns the sliced list, how many variants were dropped, and whether the
+    slice is **exact** -- exact when every dropped variant carried the same
+    guards as the representative it merged into, because then only the write
+    targets differed and no cone operation can observe them. A guess stays a
+    guess: an approximate slice may not answer ``UNSAT``.
+    """
+    # The cone's watch set also carries bare mapping names (a write at a
+    # symbolic key may hit any of them). For the slicer only a *concrete* name is
+    # observable: a variant writing `balanceOf[SafeBank]` cannot move a relation
+    # over `balanceOf[VulnerableBank]`, and treating the bare mapping name as
+    # watched kept all 36 transferFrom variants on a two-contract fixture.
+    # Every name any operation writes with an index is a mapping, not only the
+    # relation's own: `solvency` is about `balanceOf`, but a variant that writes
+    # `allowance[k][sender]` is still writing a *keyed* table.
+    mappings = set(relation.mappings)
+    mappings |= {str(effect[1]) for op in ops for effect in op.effects
+                 if len(effect) > 3 and effect[3] is not None}
+    # A parameter is the caller's choice, never a state name: `amount` and
+    # `sender` appear in the cone's watch set because guards read them, and
+    # treating them as state kept every variant alive.
+    params = {name for op in ops for name in op.params}
+    concrete = {name for name in watched
+                if "[" in name or (name not in mappings and name not in params)}
+    kept: list[Any] = []
+    index: dict[tuple, Any] = {}
+    dropped = 0
+    exact = True
+    for op in ops:
+        signature = _variant_signature(op, concrete, mappings,
+                                       tuple(relation.keys))
+        keeper = index.get(signature)
+        if keeper is not None:
+            dropped += 1
+            if tuple(op.guards) != tuple(keeper.guards):
+                # The merged variant's guard reads state outside the cone, so
+                # reachability could differ: the slice is no longer exact.
+                exact = False
+            continue
+        index[signature] = op
+        kept.append(op)
+    return kept, dropped, exact
 
 
 def _next_action(depth: int, time_budget: Optional[float],
@@ -968,7 +1067,8 @@ def _next_action(depth: int, time_budget: Optional[float],
 
 def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
              max_paths: int = DEFAULT_MAX_PATHS,
-             time_budget: Optional[float] = None) -> SourceBmcResult:
+             time_budget: Optional[float] = None,
+             use_plan: bool = False) -> SourceBmcResult:
     """Run the deep SMT search over every invariant this bridge can express.
 
     The depth loop is the outer one: every relation is tried at depth 1, then at
@@ -1032,6 +1132,10 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
     def result_for(relation: Bridged, *, verdict: str, reason: str, bound: dict,
                    solver: str = "builtin", witness: Optional[dict] = None,
                    replayed: bool = False, at: int = 0) -> SourceBmcResult:
+        sizes = result_slices.get(relation.inv_id)
+        if sizes:
+            bound = dict(bound, alphabet={"cone": sizes[0], "sliced": sizes[1],
+                                          "dropped": sizes[2]})
         return SourceBmcResult(
             verdict=verdict, invariant_id=relation.inv_id, depth=at or depth,
             solver=solver, witness=witness, replayed=replayed,
@@ -1045,11 +1149,23 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
     # A relation no modelled operation can move is proved without a search, and
     # one whose cone is empty leaves the pending set immediately.
     pending: list[tuple[Bridged, list[Any]]] = []
+    result_slices: dict[str, tuple[int, int, int]] = {}
     best: Optional[SourceBmcResult] = None
     for relation in relations:
-        cone = _influence(ops, relation)
+        cone, watched = _influence(ops, relation)
         if cone:
-            pending.append((relation, cone))
+            # One variant per behaviour this goal can observe: the alphabet is
+            # the branch factor, and two variants that differ only in state no
+            # cone operation reads are indistinguishable to the question asked.
+            sliced, dropped, slice_exact = slice_for_cone(list(cone), watched,
+                                                         relation)
+            if dropped:
+                result_slices[relation.inv_id] = (len(cone), len(sliced), dropped)
+            if not slice_exact and exact:
+                exact = False
+                partial.append(f"{relation.inv_id}: the alphabet is sliced, so a "
+                               f"negative is not a proof")
+            pending.append((relation, sliced))
             continue
         candidate = result_for(
             relation,
@@ -1069,11 +1185,31 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
     # gets the whole remaining budget, because a break that needs thirteen
     # ordered steps is invisible to a shallow one and must not be starved by it.
     shallow = [d for d in range(1, min(max(1, depth - 1), 4) + 1)]
-    attempts = [(d, max(2000, max_paths // (8 * max(1, len(relations)))))
-                for d in shallow]
+    attempts = [(d, share_paths) for d in shallow]
     if depth not in [d for d, _ in attempts]:
         attempts.append((depth, share_paths))
-    for attempt, (bound_depth, attempt_paths) in enumerate(attempts):
+
+    def allowance(bound_depth: int, cone: list[Any]) -> int:
+        """Paths a shallow pass may spend: enough to *complete*, never more.
+
+        A pass whose whole tree fits is worth finishing -- an exhaustive answer at
+        depth 3 is a real answer, and truncating it by a fraction of the budget
+        only repeats what the deep pass would find, one depth too late. A pass
+        that cannot fit is bounded by the per-relation share, because spending the
+        deep budget on a shallow tree starves the pass that needed it. The branch
+        factor is the sliced alphabet, which is what the slicer exists to cut.
+        """
+        branches = len(cone) + 2
+        if bound_depth >= 4:          # a shallow depth is at most 4
+            estimate = share_paths
+        else:
+            estimate = 2 * branches ** bound_depth
+        return min(share_paths, max(2000, estimate))
+    # Relations the final pass could not decide. They are what a plan is worth
+    # trying for, and the ladder's own `pending` list is empty by construction
+    # after its last pass (it is only carried forward between passes).
+    open_relations: list[tuple[Bridged, list[Any]]] = []
+    for attempt, (bound_depth, _share_paths) in enumerate(attempts):
         final = attempt == len(attempts) - 1
         still: list[tuple[Bridged, list[Any]]] = []
         for relation, cone in pending:
@@ -1104,7 +1240,7 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
                 for goal in goals:
                     trial = bmc(cone, not_(goal), domains=domains,
                                 initial=initial, depth=bound_depth,
-                                max_paths=attempt_paths,
+                                max_paths=allowance(bound_depth, cone),
                                 deadline=((_time.monotonic() + share) if share
                                           else deadline))
                     if trial.verdict == SAT and trial.witness:
@@ -1165,6 +1301,8 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
             candidate = result_for(relation, verdict=verdict, reason=reason,
                                    bound=bound, solver=result.solver,
                                    at=bound_depth)
+            if final and verdict in (TRUNCATED, UNKNOWN, UNSUPPORTED):
+                open_relations.append((relation, cone))
             if not final:
                 # A shallow pass proves nothing past its own depth, so the
                 # relation stays pending whatever it answered.
@@ -1185,6 +1323,218 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
             reason="the symbolic search reached no decision; not a negative",
             bridged=bridged_ids, unbridgeable=unbridgeable_ids,
         )
+    if best.verdict == UNSAT and best.depth:
+        # An `UNSAT` here is a statement about the *symbolic model*, and that
+        # model is narrower than the target: an inlined callee's unmodelled
+        # effect, a guard the bridge cannot read. The certifier enumerates the
+        # concrete model, so a break it replays to the same depth is evidence the
+        # model is narrow -- and the claim is withdrawn, never kept.
+        started = _time.monotonic()
+        broken = _certifier_break(target, best.invariant_id, best.depth)
+        checked = ("contradicted" if broken
+                   else ("agreed"
+                         if _time.monotonic() - started < 10.0 else "budget"))
+        best = dataclasses.replace(best, bound=dict(best.bound,
+                                                    cross_check=checked))
+        if broken:
+            best = dataclasses.replace(
+                best, verdict=UNKNOWN,
+                reason=("the symbolic model proved no counterexample within depth "
+                        f"{best.depth}, but the bounded certifier replays a break of "
+                        f"{broken} at that depth: the bridge is narrower than the "
+                        "target here, so its silence is withdrawn and the result is "
+                        "undecided rather than a negative"),
+            )
+
+    if use_plan and best.verdict in (TRUNCATED, UNKNOWN) and open_relations:
+        # Escalation, not a second opinion: the enumeration visits every
+        # operation at every step, so an ordered lifecycle costs
+        # ``branches ** depth``. A plan fixes the *order*, which turns the same
+        # question into ``variants ** depth`` over one operation per step -- and a
+        # SAT is still accepted only when it replays.
+        script, source = _plan_script(
+            target, depth, tuple(r.inv_id for r, _cone in open_relations))
+        if script:
+            scripted = _scripted(target, open_relations, script, source, domains, initial,
+                                 actors, result_slices, exact, partial,
+                                 bridged_ids, unbridgeable_ids)
+            if scripted is not None:
+                # A scripted attempt that loses is still part of the record: the
+                # operator has to know the lever fired and what it answered,
+                # otherwise "no order was tried" and "the order does not break it"
+                # read the same.
+                best = dataclasses.replace(
+                    best,
+                    bound=dict(best.bound, scripted={"source": source,
+                                                     "script": list(script),
+                                                     "verdict": scripted.verdict,
+                                                     "reason": scripted.reason}),
+                )
+                if _better(scripted, best):
+                    best = scripted
+    return best
+
+
+def _certifier_break(target: Any, invariant_id: str, depth: int,
+                     budget: float = 10.0) -> str:
+    """The invariant id the bounded certifier breaks to ``depth``, else ``""``.
+
+    Restricted to the relation under test, because the question is one relation's
+    claim and not the tree's. A run that overruns its wall clock answers nothing:
+    an undecided cross-check must never read as agreement.
+    """
+    try:
+        from .certify import CertifyConfig, certify
+
+        started = _time.monotonic()
+        config = CertifyConfig(
+            max_depth=max(1, min(depth, 6)),
+            max_sequences=200_000,
+            invariant_filter=(invariant_id,) if invariant_id else (),
+        )
+        certificate = certify(target, config)
+        if _time.monotonic() - started > budget:
+            return ""
+        for violation in certificate.violations:
+            got = str(violation.get("invariant_id", ""))
+            if not invariant_id or got == invariant_id:
+                return got or invariant_id
+    except Exception:  # noqa: BLE001 -- a cross-check must not sink the run
+        return ""
+    return ""
+
+
+def _plan_script(target: Any, depth: int,
+                 relations: tuple[str, ...] = ()) -> tuple[list[str], str]:
+    """An operation *order* worth trying, from the two searches that reach depth.
+
+    The planner reads the guard the goal refused on and chains the operations
+    that write what it reads; the bounded certifier enumerates a covering set and
+    is cheap enough to reach a short ordered lifecycle. Either one can supply the
+    order. The order is a guess about the target, never about safety: a scripted
+    search answers "this order does not break it".
+    """
+    try:
+        from ..discovery.planner import plan_to_violation
+
+        plan = plan_to_violation(target, max_depth=max(2, depth),
+                                 time_budget=20.0)
+        if plan.found:
+            return [step.action for step in plan.steps], "planner"
+    except Exception:  # noqa: BLE001 -- a plan source must not sink the run
+        pass
+    try:
+        from .certify import CertifyConfig, certify
+
+        # Restricted to the relations still pending: the order is wanted for
+        # *them*, and an unfiltered enumeration spends the same budget on the
+        # relations that were already decided.
+        certificate = certify(target, CertifyConfig(
+            max_depth=max(2, depth), max_sequences=200_000,
+            invariant_filter=relations))
+        for violation in certificate.violations:
+            steps = violation.get("minimal_sequence") or []
+            if steps:
+                return [str(step.get("action", "")) for step in steps], \
+                    "certifier"
+    except Exception:  # noqa: BLE001
+        pass
+    return [], ""
+
+
+def _scripted(target: Any, pending: list[tuple[Any, list[Any]]], script: list[str],
+              source: str, domains: dict[str, tuple[int, int]], initial: Any,
+              actors: tuple[str, ...], slices: dict[str, tuple[int, int, int]],
+              exact: bool, partial: list[str], bridged: tuple[str, ...],
+              unbridgeable: tuple[str, ...]) -> Optional["SourceBmcResult"]:
+    """Run the pending relations over a fixed operation order, then replay.
+
+    A certifier-supplied order is not a guess: the certifier already *replays* a
+    break over it. So a symbolic ``UNSAT`` there is not "this order does not break
+    it" -- it is the bridge contradicting a concrete run, and the answer is
+    withdrawn as a demonstrated narrow model, never reported as a miss.
+    """
+    best: Optional[SourceBmcResult] = None
+    for relation, cone in pending:
+        goals = relation.goals or (not_(relation.expr),)
+        chosen: Optional[BmcResult] = None
+        for goal in goals:
+            trial = bmc(cone, not_(goal), domains=domains, initial=initial,
+                         depth=len(script), max_paths=20_000, script=script)
+            if trial.verdict == SAT and trial.witness:
+                chosen = trial
+                break
+            if chosen is None or (_ORDER.get(trial.verdict, 5)
+                                  < _ORDER.get(chosen.verdict, 5)):
+                chosen = trial
+        if chosen is None:
+            continue
+        bound: dict = dict(chosen.bound)
+        bound.update({"exact": exact, "partial": list(partial),
+                      "family": relation.family, "operations": len(cone),
+                      "script": list(script), "script_source": source})
+        if slices.get(relation.inv_id):
+            sizes = slices[relation.inv_id]
+            bound["alphabet"] = {"cone": sizes[0], "sliced": sizes[1],
+                                 "dropped": sizes[2]}
+        if chosen.verdict == SAT and chosen.witness:
+            steps = _steps(chosen.witness["sequence"],
+                           chosen.witness["assignment"],
+                           _named_op_models(target))
+            broken = _replay(target, steps)
+            if broken:
+                clean = [{k: v for k, v in s.items() if not k.startswith("_")}
+                         for s in steps]
+                candidate = SourceBmcResult(
+                    verdict=SAT, invariant_id=broken, depth=len(script),
+                    solver=chosen.solver,
+                    witness={"steps": clean,
+                             "assignment": dict(chosen.witness["assignment"])},
+                    replayed=True, family=relation.family,
+                    reason=(f"a {source}-supplied order was decided symbolically "
+                            f"and the witness replays on the concrete target"),
+                    bound=bound, bridged=bridged, unbridgeable=unbridgeable,
+                )
+            else:
+                candidate = SourceBmcResult(
+                    verdict=UNKNOWN, invariant_id=relation.inv_id,
+                    depth=len(script), solver=chosen.solver,
+                    family=relation.family,
+                    reason=("the scripted witness did not break the concrete "
+                            "invariant on replay; recorded as a miss, never a "
+                            "finding"),
+                    bound=bound, bridged=bridged, unbridgeable=unbridgeable,
+                )
+        elif chosen.verdict == UNSAT and source == "certifier":
+            bound["cross_check"] = "contradicted"
+            candidate = SourceBmcResult(
+                verdict=UNKNOWN, invariant_id=relation.inv_id,
+                depth=len(script), solver=chosen.solver,
+                family=relation.family,
+                reason=("the concrete certifier replays a break over this exact "
+                        "order, so the symbolic model's silence here is a "
+                        "demonstrated narrow model -- an undecided relation, "
+                        "never a negative"),
+                bound=bound, bridged=bridged, unbridgeable=unbridgeable,
+                next_action=("the certifier's own witness is the reproduction; "
+                             "read why the bridge's model is narrower (an inlined "
+                             "callee's unmodelled effect, a guard it cannot read) "
+                             "before trusting its silence on any relation"),
+            )
+        else:
+            candidate = SourceBmcResult(
+                verdict=TRUNCATED if chosen.verdict == UNSAT else chosen.verdict,
+                invariant_id=relation.inv_id, depth=len(script),
+                solver=chosen.solver, family=relation.family,
+                reason=(f"over the {source}-supplied order the symbolic search "
+                        f"answered {chosen.verdict}: this order does not break "
+                        f"it, which is not a statement about the target"),
+                bound=bound, bridged=bridged, unbridgeable=unbridgeable,
+            )
+        if _better(candidate, best):
+            best = candidate
+        if candidate.verdict == SAT:
+            break
     return best
 
 
