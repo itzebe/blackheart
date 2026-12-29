@@ -796,3 +796,40 @@ def test_the_chain_is_chosen_by_sink_shape_not_extension():
                        ["solana", "stellar"]) == "solana"
     assert _best_chain("token::transfer_from(&env, &from, &to, 1)",
                        ["solana", "stellar"]) == "stellar"
+
+
+# --------------------------------------------------------------------------- #
+# lessons audit: the fresh-bug-type radar
+# --------------------------------------------------------------------------- #
+
+def test_lessons_audit_offline_without_cache_is_a_gap(tmp_path, capsys):
+    from blackheart.cli import main
+
+    code = main(["lessons", "audit", "--corpus", str(tmp_path / "c.json"),
+                 "--cache", str(tmp_path / "cache"), "--offline", "--json"])
+    assert code == 2
+    assert "SOURCE_UNAVAILABLE" in capsys.readouterr().err
+
+
+def test_lessons_audit_reads_a_cached_report_and_names_new_mechanisms(
+        tmp_path, capsys):
+    from blackheart.cli import main
+    from blackheart.tactics.feeds import FEEDS, FeedCache
+
+    feed = next(f for f in FEEDS if f.id == "sherlock-audit")
+    cache = FeedCache(tmp_path / "cache")
+    cache.put(feed.url, body=json.dumps({"items": [
+        {"id": 7, "status": "FINISHED", "title": "Example Contest"}]}))
+    cache.put("https://audits.sherlock.xyz/api/contests/7", body=json.dumps({
+        "report": "# Issue H-1: Withdraw has no owner check\n\n"
+                  "`withdraw(uint256)` pays `msg.sender` without checking owner. "
+                  "The function never compares the position owner with the caller, "
+                  "so any unprivileged caller can drain the position.\n"}))
+    code = main(["lessons", "audit", "--corpus", str(tmp_path / "c.json"),
+                 "--cache", str(tmp_path / "cache"), "--offline", "--limit", "2",
+                 "--source", "tests/fixtures/solvency", "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["feeds"]["feeds"][0]["status"] == "CACHED"
+    assert payload["mapped"].get("access-control") == 1
+    assert payload["plan"] is not None

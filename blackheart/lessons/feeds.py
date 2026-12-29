@@ -24,7 +24,8 @@ from ..tactics.feeds import FEEDS, Feed
 #: Operator feeds live next to the corpus, so a container image can mount both.
 FEEDS_PATH = Path.home() / ".blackheart" / "feeds.json"
 
-KINDS = ("markdown", "registry", "catalogue", "incidents", "index")
+KINDS = ("markdown", "registry", "catalogue", "incidents", "index",
+         "finding", "audit-report", "audit-org", "audit-api")
 
 
 class FeedRefused(ValueError):

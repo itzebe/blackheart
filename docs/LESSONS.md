@@ -22,6 +22,8 @@ vulnerable/guarded pair.
 
 ```sh
 blackheart lessons sync                       # ingest public sources, map lessons to models
+blackheart lessons audit                      # newest judged audit reports: known classes and new candidates
+blackheart lessons audit --record             # put those findings in the corpus for backlog/scaffold
 blackheart lessons sync --feed https://...    # one more document, this run only
 blackheart lessons digest path/to/protocol    # languages, sinks, gates, chain primitives
 blackheart lessons plan path/to/protocol      # ranked conjectures, each with its model
@@ -36,7 +38,8 @@ blackheart lessons backlog --scaffolded tests/scaffolds  # skip what is already 
 ### `lessons sync`
 
 Reads the built-in feeds (`tactics.feeds.FEEDS`: the SWC registry, the
-DeFiHackLabs incident index, Trail of Bits' catalogue) plus any operator feeds,
+DeFiHackLabs incident index, Trail of Bits' catalogue, and the keyless Sherlock
+contest API) plus any operator feeds,
 extracts a tactic only when the document carries a mechanism, a distinctive
 signal and a mapped objective class, and merges by content fingerprint.
 
@@ -56,6 +59,19 @@ modelled classes (`missing signer` → auth-bypass, `account owner` →
 access-control, `arbitrary CPI` → cross-protocol-trust, `storage TTL` →
 denial-of-service, `copyable capability` → privilege-escalation), so a Solana,
 TON, Move, Sui or Stellar lesson is usable rather than silently dropped.
+
+### `lessons audit`
+
+The fresh-bug-type radar. It reads only the audit feeds (the built-in Sherlock
+contest API, or an operator feed whose kind is `audit-api` / `audit-org`) and
+sorts every judged finding into a class the engine already models or a
+**new/unmapped mechanism** with its nearest class and next action.
+
+It is a lead generator, not a model generator: `--record` puts the findings in
+the tactic corpus, after which `lessons backlog` names the implementation task
+and `lessons scaffold` writes the failing-first test. Nothing about a target is
+claimed. A feed that cannot be read exits 2, and a contest with no report is
+skipped rather than read as "nothing new".
 
 ### `lessons digest`
 

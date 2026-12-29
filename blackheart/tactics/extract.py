@@ -210,13 +210,22 @@ _SENTENCE = re.compile(r"[^.!?\n]{20,300}[.!?]")
 MAX_SIGNALS = 8
 
 
+def _hint_span(text: str, needle: str) -> int:
+    """Where a hint starts, but never inside a longer word.
+
+    ``privilege`` must not match ``unprivileged``: a finding about an
+    unprivileged actor is the opposite of privilege escalation. The start-only
+    boundary keeps intentional stems (``reentran``, ``front-run``) working.
+    """
+    match = re.search(r"(?<![a-z0-9])" + re.escape(needle), text.lower())
+    return match.start() if match else -1
+
+
 def _pick(text: str, table: Iterable[tuple[str, str]], default: str = "") -> str:
-    lowered = text.lower()
-    best = ""
     for needle, value in table:
-        if needle in lowered:
+        if _hint_span(text, needle) >= 0:
             return value
-    return best if best else default
+    return default
 
 
 def category_for(text: str) -> str:
@@ -233,13 +242,21 @@ def family_for(text: str) -> str:
     return _pick(text, FAMILY_HINTS, default="fund_release")
 
 
-def signals_for(text: str, category: str = "") -> tuple[str, ...]:
+_CALL_TOKEN = re.compile(r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?)\(")
+
+
+def signals_for(text: str, category: str = "",
+                *, include_calls: bool = False) -> tuple[str, ...]:
     """The tokens a target must contain for this mechanism to be present.
 
     Two sources, both deterministic: the category's declared fingerprint (the
     tokens the class leaves in source), and identifiers written in inline code
     spans. A token that does not appear in the document is not a signal, and a
     generic English word is never one.
+
+    ``include_calls`` also reads call-shaped prose (``handleProofResult(...)``)
+    that a finding write-up names without wrapping in backticks. It is opt-in so
+    the catalogue and incident readers keep their narrower rule.
     """
     out: list[str] = []
     for token in MECHANISM_SIGNALS.get(category, ()):
@@ -259,6 +276,17 @@ def signals_for(text: str, category: str = "") -> tuple[str, ...]:
             out.append(token)
         if len(out) >= MAX_SIGNALS:
             break
+    if include_calls and len(out) < MAX_SIGNALS:
+        for match in _CALL_TOKEN.finditer(text):
+            token = match.group(1)
+            if len(token) < 4 or len(token) > 40 or token in out:
+                continue
+            if token.lower() in {"function", "if", "for", "while", "require",
+                                 "return", "emit"}:
+                continue
+            out.append(token)
+            if len(out) >= MAX_SIGNALS:
+                break
     return tuple(out)
 
 
@@ -331,6 +359,107 @@ def from_markdown(text: str, *, source: str, url: str = "", retrieved_at: str = 
             evidence="the certified witness and the guarded twin's rejection",
             limitations="read from the report's prose and code spans",
             ident=f"report-{label.lower() or index}",
+        ))
+    return out
+
+
+_FINDING_SLUG = re.compile(r"[^a-z0-9]+")
+_FINDING_TITLE = re.compile(r"^#\s+(.{5,200})$", re.M)
+_SEVERITY = re.compile(r"^(critical|high|medium|low|informational|info)$", re.I)
+
+
+def from_finding(text: str, *, source: str, url: str = "",
+                 retrieved_at: str = "", commit: str = "") -> list[Tactic]:
+    """One audit-finding write-up -> one tactic, with its severity in the name.
+
+    A contest finding is a title, a severity and sections (summary, root cause,
+    impact, mitigation). It carries both a mechanism and the calls it names, so
+    it is closer to a registry entry than to an incident index. A finding with no
+    code-shaped signal yields nothing: a title alone is not a usable tactic.
+    """
+    heading = _FINDING_TITLE.search(text)
+    if heading:
+        title = heading.group(1).strip()
+    else:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if not lines:
+            return []
+        title = lines[0].lstrip("# ").strip()
+    severity = ""
+    for line in text.splitlines():
+        candidate = line.strip()
+        if _SEVERITY.match(candidate):
+            severity = candidate.title()
+            break
+    category = category_for(f"{title}\n{text}")
+    signals = signals_for(text, category, include_calls=True)
+    if not signals:
+        return []
+    return [make_tactic(
+        name=f"{severity + ' ' if severity else ''}{title}".strip(),
+        family=family_for(f"{title}\n{text}"),
+        mechanism=(_first_sentence(text) or title),
+        provenance=Provenance.of(source, f"{title}\n{text}", url=url,
+                                 retrieved_at=retrieved_at, commit=commit),
+        category=category,
+        signals=signals,
+        probe=(f"run the {category} model on the target" if category else ""),
+        evidence="the certified witness and the guarded twin's rejection",
+        limitations=("read from an audit finding's prose: it names a mechanism and "
+                     "the calls involved, not the target's exact calldata"),
+        ident=f"audit-{_FINDING_SLUG.sub('-', source.rsplit('/', 1)[-1].lower())[:32]}"
+              f"-{_FINDING_SLUG.sub('-', title.lower())[:40]}",
+    )]
+
+
+_AUDIT_ISSUE = re.compile(
+    r"^#\s+Issue\s+([CHML])-(\d+)\s*:\s*(.{5,200})$", re.M | re.I)
+_AUDIT_SEVERITY = {"C": "Critical", "H": "High", "M": "Medium", "L": "Low"}
+
+
+def from_audit_report(text: str, *, source: str, url: str = "",
+                      retrieved_at: str = "", commit: str = "",
+                      limit: int = 24) -> list[Tactic]:
+    """A public contest report (``# Issue H-1: ...`` sections) -> tactics.
+
+    This is the shape Sherlock's API returns: one document with every judged
+    issue, each carrying a summary, root cause, attack path and impact. It is
+    richer than a judging repository's files (one request instead of a tree plus
+    N raw reads) and it is the source of the classes contests are paying for now.
+    """
+    headings = list(_AUDIT_ISSUE.finditer(text))
+    out: list[Tactic] = []
+    for index, heading in enumerate(headings):
+        if len(out) >= limit:
+            break
+        start = heading.end()
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+        body = text[start:end].strip()
+        if len(body) < 40:
+            continue
+        severity = _AUDIT_SEVERITY.get(heading.group(1).upper(), "")
+        issue = f"{heading.group(1).upper()}-{heading.group(2)}"
+        title = heading.group(3).strip()
+        category = category_for(f"{title}\n{body}")
+        signals = signals_for(body, category, include_calls=True)
+        if not signals:
+            # A judged issue without a code-shaped signal is not a tactic yet;
+            # recording the title alone would add a rumour, not a probe.
+            continue
+        out.append(make_tactic(
+            name=f"{severity} {issue}: {title}",
+            family=family_for(f"{title}\n{body}"),
+            mechanism=(_first_sentence(body) or title),
+            provenance=Provenance.of(
+                f"{source}#{issue}", f"{title}\n{body}", url=url,
+                retrieved_at=retrieved_at, commit=commit),
+            category=category,
+            signals=signals,
+            probe=(f"run the {category} model on the target" if category else ""),
+            evidence="the certified witness and the guarded twin's rejection",
+            limitations=("read from a public contest report: it names a mechanism "
+                         "and the calls involved, not the target's exact calldata"),
+            ident=f"audit-{_FINDING_SLUG.sub('-', source.lower())[-48:]}-{issue.lower()}",
         ))
     return out
 
@@ -558,10 +687,9 @@ def categories_in(text: str) -> tuple[str, ...]:
     seen here when it is seen there -- there is one notion of "this document
     names class X", not two.
     """
-    lowered = text.lower()
     positions: dict[str, int] = {}
     for hint, category in CATEGORY_HINTS:
-        position = lowered.find(hint)
+        position = _hint_span(text, hint)
         if position < 0:
             continue
         if category not in positions or position < positions[category]:
@@ -615,6 +743,12 @@ def extract(text: str, *, source: str, url: str = "", retrieved_at: str = "",
             return found
         return from_catalogue(text, source=source, url=url, retrieved_at=retrieved_at,
                               commit=commit)
+    if kind in ("audit-report", "contest"):
+        return from_audit_report(text, source=source, url=url,
+                                 retrieved_at=retrieved_at, commit=commit)
+    if kind in ("finding", "audit"):
+        return from_finding(text, source=source, url=url,
+                            retrieved_at=retrieved_at, commit=commit)
     return from_markdown(text, source=source, url=url, retrieved_at=retrieved_at,
                          commit=commit)
 

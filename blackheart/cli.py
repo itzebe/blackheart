@@ -14589,6 +14589,96 @@ def cmd_lessons(args: argparse.Namespace) -> int:
             return 2
         return 0
 
+    if sub == "audit":
+        from .tactics.compose import nearest_category
+
+        try:
+            feeds = merged_feeds(tuple(getattr(args, "feed", []) or ()),
+                                 getattr(args, "feeds_file", None) or None)
+        except FeedRefused as exc:
+            print(f"FEED_REFUSED: {exc}", file=sys.stderr)
+            return 2
+        audit_feeds = tuple(f for f in feeds
+                            if f.kind in ("audit-api", "audit-org"))
+        if not audit_feeds:
+            print("no audit feed: add one with --feed (kind audit-api or audit-org)",
+                  file=sys.stderr)
+            return 2
+        report = ingest(audit_feeds, cache_dir=cache_dir,
+                        offline=getattr(args, "offline", False),
+                        limit=getattr(args, "limit", None))
+        if args.record:
+            corpus.observe(report.observations)
+            corpus.merge(report.tactics)
+            if report.tactics or report.observations:
+                corpus.save()
+        mapped: dict[str, list] = {}
+        gaps: list[dict] = []
+        for tactic in report.tactics:
+            if tactic.usable:
+                mapped.setdefault(tactic.category, []).append(tactic)
+            else:
+                nearest = nearest_category(tactic)
+                category, shared = nearest[0] if nearest else ("", 0)
+                gaps.append({
+                    "id": tactic.id,
+                    "name": tactic.name,
+                    "mechanism": tactic.mechanism[:240],
+                    "signals": list(tactic.signals[:6]),
+                    "nearest": category,
+                    "nearest_shared": shared,
+                    "next": (f"blackheart lessons scaffold {tactic.id}"
+                             if args.record else
+                             "implement a model pair, or record the corpus first"),
+                })
+        plan = None
+        if args.source:
+            source_path = Path(args.source)
+            if not source_path.exists():
+                print(f"no such path: {args.source}", file=sys.stderr)
+                return 2
+            tactics = list(corpus.usable()) + list(report.tactics)
+            plan = formulate(digest(source_path), tactics=tactics, corpus=corpus,
+                             max_conjectures=args.max)
+        payload = {
+            "feeds": report.to_dict(),
+            "mapped": {kind: len(items) for kind, items in sorted(mapped.items())},
+            "new_or_unmapped": len(gaps),
+            "gaps": gaps,
+            "recorded": bool(args.record),
+            "plan": plan.to_dict() if plan is not None else None,
+            "note": ("a finding maps to a modelled class or becomes a candidate "
+                     "for a new one; neither is a finding about any target"),
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            for result in report.results:
+                print(f"  [{result.status:18}] {result.feed:24} {result.detail}")
+            print(f"\naudit radar: {len(report.tactics)} judged finding(s)")
+            if mapped:
+                print("  modelled classes:")
+                for kind, items in sorted(mapped.items(), key=lambda kv: -len(kv[1])):
+                    print(f"    {kind:28} x{len(items)}")
+            if gaps:
+                print(f"  new / unmapped mechanisms: {len(gaps)}")
+                for gap in gaps[:20]:
+                    near = (f"nearest {gap['nearest']}" if gap["nearest"]
+                            else "no modelled class nearby")
+                    print(f"    - {gap['name'][:100]}")
+                    print(f"      {near}; signals: {', '.join(gap['signals'][:4])}")
+                    print(f"      next: {gap['next']}")
+            if not gaps and not mapped:
+                print("  no code-shaped mechanism in the reports read")
+            if plan is not None:
+                print()
+                print(render_plan(plan))
+        if report.unavailable:
+            print(f"SOURCE_UNAVAILABLE: {', '.join(r.feed for r in report.unavailable)}",
+                  file=sys.stderr)
+            return 2
+        return 0
+
     if sub == "daily":
         try:
             feeds = merged_feeds(tuple(getattr(args, "feed", []) or ()),
@@ -17412,6 +17502,26 @@ def build_parser() -> argparse.ArgumentParser:
                           help="cap on entries read from a listing feed")
     les_sync.add_argument("--json", action="store_true", help="render the report as JSON")
 
+    les_audit = lessub.add_parser(
+        "audit", help="read the newest judged audit reports: modelled classes and "
+                      "new bug-type candidates")
+    les_audit.add_argument("--feed", action="append", default=[],
+                           help="one more https audit feed (repeatable)")
+    les_audit.add_argument("--feeds-file", default="",
+                           help="a JSON list of feeds (default: ~/.blackheart/feeds.json)")
+    les_audit.add_argument("--offline", action="store_true",
+                           help="read the cache only; a cache miss is SOURCE_UNAVAILABLE")
+    les_audit.add_argument("--limit", type=int, default=None,
+                           help="cap on findings read (default: the feed's limit)")
+    les_audit.add_argument("--record", action="store_true",
+                           help="merge the findings into the tactic corpus so "
+                                "`lessons backlog` and `scaffold` can use them")
+    les_audit.add_argument("--source", default="",
+                           help="also match the fresh findings against this tree")
+    les_audit.add_argument("--max", type=int, default=40,
+                           help="cap on conjectures shown for --source (default: 40)")
+    les_audit.add_argument("--json", action="store_true", help="render the radar as JSON")
+
     les_daily = lessub.add_parser(
         "daily", help="the daily loop: learn from the feeds, then name what to build next")
     les_daily.add_argument("--feed", action="append", default=[],
@@ -17498,8 +17608,8 @@ def build_parser() -> argparse.ArgumentParser:
     les_back.add_argument("--scaffolded", default="",
                           help="directory of scaffolds; skip tactics that already have one")
     les_back.add_argument("--json", action="store_true", help="render the tasks as JSON")
-    for les_sub in (les_sync, les_daily, les_digest, les_plan, les_back, les_reach,
-                    les_cert, les_scaffold):
+    for les_sub in (les_sync, les_audit, les_daily, les_digest, les_plan, les_back,
+                    les_reach, les_cert, les_scaffold):
         les_sub.add_argument("--corpus", default="",
                              help="the tactic corpus file (default: ~/.blackheart/tactics.json)")
         les_sub.add_argument("--cache", default="",

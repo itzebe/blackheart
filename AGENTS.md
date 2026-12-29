@@ -3524,8 +3524,9 @@ close. Register: `docs/ROAD_TO_9.md`.
 
 - **Learned tactics** live in `blackheart/tactics/` and are driven by
   `blackheart tactics {status,ingest,compose,match,explain}`. Public, keyless
-  feeds (the archived SWC registry, a curated catalogue, and a **dated disclosure
-  index** whose write-ups carry today's mechanisms) are read read-only, ETag-cached
+  feeds (the archived SWC registry, a curated catalogue, a **dated disclosure
+  index**, and the **keyless Sherlock contest API** whose judged reports carry
+  today's mechanisms) are read read-only, ETag-cached
   and merged by **content fingerprint**, so an hourly ingest is cheap and adds
   nothing twice. A tactic is extracted only when the document carries a mechanism,
   a distinctive signal and a **modelled objective class**; a class with no model is
@@ -3542,7 +3543,12 @@ close. Register: `docs/ROAD_TO_9.md`.
   objective catalogue was measured at **0 added recall**, so the ceiling is the
   write-up's vocabulary and it is reported, not papered over. **A feed that cannot
   be read is `SOURCE_UNAVAILABLE` — a gap with exit 2, never "nothing new".**
-  Acceptance bar: `tests/test_tactics.py`; see `docs/TACTICS.md`.
+  **`lessons audit`** reads only the audit feeds, separates modelled classes from
+  new/unmapped mechanisms, and with `--record` feeds them to `backlog` and
+  `scaffold`; `--source PATH` also matches them against a tree. It generates
+  candidates, never a model: a class is added by a human with a vulnerable/
+  guarded pair. Acceptance bars: `tests/test_tactics.py`, `tests/test_lessons.py`;
+  see `docs/TACTICS.md`.
 - **The control is derived when it can be.** `blackheart patch`
   (`blackheart/patch.py`) manufactures the guarded twin a certificate implies:
   for an `authorization:<slot>` witness, the operation that wrote the slot must

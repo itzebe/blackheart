@@ -188,6 +188,9 @@ def test_extract_dispatches_on_shape():
 def test_a_generic_word_never_carries_a_tactic():
     assert category_for("the contract has a variable named scope") == ""
     assert signals_for("nothing code-shaped here", "callback-reentrancy") == ()
+    # A hint is never a substring of a longer word: "unprivileged" is not
+    # privilege escalation, and an audit finding says it constantly.
+    assert category_for("an unprivileged caller") != "privilege-escalation"
 
 
 # --------------------------------------------------------------------------- #
@@ -320,7 +323,7 @@ def test_the_live_feeds_are_declared_and_keyless():
     from blackheart.tactics.feeds import FEEDS
 
     assert {f.id for f in FEEDS} >= {"swc-registry", "defi-hacks",
-                                     "not-so-smart-contracts"}
+                                     "not-so-smart-contracts", "sherlock-audit"}
     assert all(f.url.startswith("https://") for f in FEEDS)
     # No credential, no token, no query-string key: these must work on a clean host.
     assert not any("token" in f.url or "key=" in f.url for f in FEEDS)
@@ -589,3 +592,121 @@ def test_a_pursuit_reproduction_writes_the_execution(tmp_path, monkeypatch):
 
     corpus = TacticCorpus.load(tmp_path / "corpus.json")
     assert corpus.executions and corpus.executions[0]["target"] == "js-ts:Token"
+
+
+# --------------------------------------------------------------------------- #
+# audit findings: the freshest public corpus, still provenance-or-nothing
+# --------------------------------------------------------------------------- #
+
+FINDING = """# Missing authorisation on `withdraw`
+
+High
+
+### Summary
+
+The `withdraw(uint256)` function pays `msg.sender` without checking that the
+caller owns the position, so any caller can drain another account.
+
+### Root Cause
+
+No `require(position.owner == msg.sender)` in `withdraw`.
+
+### Impact
+
+Any unprivileged caller can drain the position.
+"""
+
+REPORT = """# Issue H-1: Withdraw has no owner check
+
+## Summary
+
+`withdraw(uint256)` pays `msg.sender` without checking ownership.
+
+## Root Cause
+
+The function never compares `position.owner` with `msg.sender`.
+
+# Issue M-1: Precision loss in `convertToShares`
+
+## Summary
+
+`convertToShares(amount)` rounds down, so a repeated deposit loses value.
+
+# Issue L-1: Missing comment
+
+No code-shaped signal here, so this is not a tactic.
+"""
+
+
+def test_an_audit_finding_becomes_a_tactic_with_its_severity():
+    from blackheart.tactics import from_finding
+
+    found = from_finding(FINDING, source="sherlock-audit/contest/001.md")
+    assert len(found) == 1
+    tactic = found[0]
+    assert tactic.name.startswith("High ")
+    assert tactic.category == "auth-bypass"
+    assert "withdraw" in tactic.signals
+    assert tactic.provenance.sha256
+
+
+def test_a_finding_with_no_code_signal_is_not_a_tactic():
+    from blackheart.tactics import from_finding
+
+    assert from_finding("# Missing comment\n\nA low issue with no code.",
+                        source="x") == []
+
+
+def test_a_contest_report_is_read_issue_by_issue():
+    from blackheart.tactics import from_audit_report
+
+    found = from_audit_report(REPORT, source="sherlock-audit/contest")
+    names = [t.name for t in found]
+    assert any(name.startswith("High H-1:") for name in names)
+    assert any(name.startswith("Medium M-1:") for name in names)
+    # The L issue carries no code signal, so it is not recorded as a probe.
+    assert not any(name.startswith("Low L-1:") for name in names)
+    assert len({t.id for t in found}) == len(found)
+
+
+def test_a_judging_tree_is_sampled_across_directories():
+    from blackheart.tactics.feeds import _spread
+
+    paths = [(f"repo/r{i}", "main", f"{i:03d}-M/{n:03d}.md")
+             for i in range(3) for n in range(4)]
+    picked = _spread(paths, 5)
+    assert len(picked) == 5
+    # Breadth: the first five are not four copies of the first directory.
+    assert len({p.split("/")[0] for _, _, p in picked}) == 3
+
+
+def test_the_contest_api_reads_the_report_and_skips_a_pending_contest(monkeypatch):
+    from blackheart.tactics import feeds
+
+    listing = json.dumps({"items": [
+        {"id": 1, "status": "FINISHED", "title": "Old Contest"},
+        {"id": 2, "status": "FINISHED", "title": "Pending Contest"},
+    ]})
+    detail_old = json.dumps({"report": REPORT})
+    detail_pending = json.dumps({"report": ""})
+
+    def fake_fetch(url, cache, *, timeout=20.0, offline=False):
+        if url == "https://audits.example/contests":
+            return feeds.FRESH, listing, "ok"
+        if url.endswith("/1"):
+            return feeds.FRESH, detail_old, "ok"
+        if url.endswith("/2"):
+            return feeds.FRESH, detail_pending, "ok"
+        raise AssertionError(url)
+
+    monkeypatch.setattr(feeds, "fetch", fake_fetch)
+    feed = feeds.Feed(id="audit", kind="audit-api",
+                      url="https://audits.example/contests", limit=4)
+    result, tactics, observations = feeds._audit_api(
+        feed, feeds.FeedCache("/tmp/blackheart-test-cache"), timeout=1,
+        offline=False, limit=4, retrieved_at="now")
+    assert result.status == feeds.FRESH
+    assert result.tactics == len(tactics)
+    assert len(tactics) >= 1
+    assert observations
+    assert all(t.provenance.source.startswith("audit/old-contest#") for t in tactics)
