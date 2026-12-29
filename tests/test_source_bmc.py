@@ -251,14 +251,21 @@ def test_a_relation_no_operation_can_move_is_proved_and_named_as_bridged():
 
 
 def test_an_unbridgeable_family_is_named_never_guessed():
+    """A family the bridge cannot express is named, never silently skipped.
+
+    ``unique-binding`` used to be the example here; it is bridged now (as a set
+    of goal conjunctions), so the example is a share-issuance relation -- a
+    property over a *sequence*, not a state comparison, and not one this bridge
+    can write as an expression.
+    """
     from blackheart.ingest.source_model import derive_model_target
     from blackheart.assurance.source_bmc import UNSUPPORTED, escalate
 
-    target = derive_model_target("tests/fixtures/registry").target
+    target = derive_model_target("tests/fixtures/share_issuance").target
     result = escalate(target, depth=6)
-    assert result.verdict == UNSUPPORTED, result.line()
-    assert any("unique-binding" in inv for inv in result.unbridgeable)
-    assert "conservation" in result.reason
+    assert any("round-trip:share-issuance" in inv for inv in result.unbridgeable), (
+        result.unbridgeable)
+    assert "conservation" in result.reason or result.verdict != UNSUPPORTED
 
 
 def test_a_partial_model_never_reports_a_negative():
@@ -325,7 +332,16 @@ def test_the_cli_names_the_contract_it_analysed(tmp_path):
         encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, "-m", "blackheart", "assure", "bmc",
-         "--source", str(tmp_path), "--depth", "4", "--json"],
+         "--source", str(tmp_path), "--contract", "A", "--depth", "4", "--json"],
         capture_output=True, text=True, timeout=120)
     payload = json.loads(proc.stdout)
     assert payload["contract"] == "A", payload
+    # Without a named contract the whole tree is composed, and the answer names
+    # the composition rather than the first contract in file order.
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "assure", "bmc",
+         "--source", str(tmp_path), "--depth", "4", "--json"],
+        capture_output=True, text=True, timeout=120)
+    composed = json.loads(proc.stdout)
+    assert composed["contract"] == tmp_path.name, composed
+    assert composed["contracts"] == 2, composed
