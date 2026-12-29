@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+
+import pytest
+
 from blackheart import vrp
-from blackheart.vrp import PROGRAMS, Routing, classify
+from blackheart.vrp import PROGRAMS, classify
+from blackheart.vrp import policy as policy_store
 
 
 def test_a_chrome_web_store_asset_routes_to_the_extensions_program() -> None:
@@ -89,13 +95,6 @@ def test_a_routing_serialises_without_losing_its_reasons() -> None:
 
 
 # --- verified policy snapshots -------------------------------------------------
-
-import hashlib
-import json
-
-import pytest
-
-from blackheart.vrp import policy as policy_store
 
 
 def test_every_program_names_its_own_policy_document() -> None:

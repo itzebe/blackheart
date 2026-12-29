@@ -197,6 +197,78 @@ The full additive surface (protocol composition, pinned-commit controls,
 concrete-EVM witness replay, market economics, policy planning, corpus and
 reviewer use) is `blackheart closure`; see `docs/CLOSURE.md`.
 
+## When the enumeration stops short: solve, then beam
+
+The certifier is the only search allowed to say "no counterexample within depth
+N", and its cost is `branching ** depth`, so an ordered lifecycle that needs a
+dozen steps is out of reach however large the sequence budget is. Two cases stop
+the enumeration short, and **both** ask the solver first:
+
+- **truncated** — the sequence budget ran out, so nothing past it was proven;
+- **complete but shallow** — the enumeration finished, but only to `--max-depth`.
+  A depth-6 proof is a bounded negative, not a safe target: the twelve-step
+  lifecycle is outside it and invisible to it. `--no-bmc-complete` restricts the
+  escalation to the truncated case only.
+
+The ordered escalation, where neither step may upgrade a miss to clean:
+
+1. **`bmc`** — `blackheart.assurance.source_bmc.escalate` solves the same model
+   at `--bmc-depth` (default 14, deeper than `--max-depth` on purpose; `0`
+   disables it), inside a wall clock (`--bmc-budget`, default 20 s -- on expiry
+   the answer is `TRUNCATED`, never clean, so a large model cannot stall the
+   run), and **replays** any symbolic witness on the concrete target. A
+   witness is accepted only when the target's own predicate breaks on the
+   replayed sequence, so the bridge can only miss, never invent. It expresses
+   five families -- `conservation` (`sum(<ledger>) == <total>`),
+   `authorization` (`<slot> == the deployment's value`, including a string
+   sentinel), `cap` (`<supply> <= <cap>`), `ether:solvency`, and a composed
+   `<contract>:solvency:<mapping>-<token>` -- and namespaces a composed target's
+   state per contract (`Bank.balanceOf[...]`), because the symbolic layer's state
+   is flat and two contracts would otherwise share one key. A family outside the
+   table is `UNSUPPORTED` **with the ids named**, so the wall is a work item, not
+   a silence. A miss is `UNSAT` only when the converted model is the whole
+   target's model; a skipped operation, an unnameable key or a path the layer
+   could not apply makes it `TRUNCATED` with the construct named, and every
+   truncation carries the next bound to try. The search is the operations'
+   *influence cone* (what can move the relation, transitively through the guards
+   of what moves it), a dead guard branch is not re-explored when its negation is
+   implied, and the depth loop is shallow-first, so a depth-1 break is found in a
+   handful of paths and a thirteen-step one still gets the whole budget.
+2. **`portfolio`** — the directed beam over the same alphabet, unchanged.
+
+A `SAT` from step 1 becomes the run's witness and the pipeline continues through
+`price`, `poc`, `verify` and `finding` exactly as for an enumerated witness.
+Measured on a fixture whose break needs twelve ticks plus one unbacked credit:
+`--max-depth 6` reads `NO_VIOLATION` on its own (a bounded negative over a
+13-step bug), and the same command with the default `--bmc-depth 13` reports
+`bmc CERTIFIED ... SAT conservation:balances-totalSupply at depth 13 (replayed)`,
+renders the 13-step PoC, and reaches `REPRODUCED`; with a guarded twin the run
+also reports `poc PASS` and `poc-control FAIL`. Setting `--bmc-depth 0` restores
+the `NO_VIOLATION` — the counterfactual that names what the escalation buys.
+That 13-step solve takes **0.8 s**; on `tests/fixtures/privileged_config` an
+unguarded `setFeeUnsafe` beside a guarded `setFee` is
+`SAT VulnerableConfig:authorization:feeBps` at depth 1 in **under 0.1 s**, where
+the earlier bridge could not express the family at all.
+
+## Caching: the deterministic stages are computed once
+
+The certifier and the portfolio are deterministic over the model and their
+budgets (no tool, no network, fixed seeds), so an identical surface always
+reaches an identical answer and is remembered:
+
+- certificates under `~/.blackheart/cache/certificates` (key = target
+  fingerprint + budgets);
+- portfolio results under `~/.blackheart/cache/certificates/portfolio` (key =
+  target fingerprint + every strategy, depth and sequence knob + seed).
+
+`BLACKHEART_CERT_CACHE=off` disables both; `BLACKHEART_CERT_CACHE_DIR` relocates
+them. A **clocked** search (`--time-budget`) is never cached, because a wall
+clock makes it non-deterministic. A cache hit is recorded as its own stage
+status (`CACHED`), so a re-run says why it was fast. Measured on
+`harnesses/dvdf/src --protocol --max-depth 3`: 70.4 s cold, **0.1 s warm**, same
+`INCOMPLETE` verdict — a cached bounded negative is still a bounded negative,
+never a clean target.
+
 ## Identity and the compatibility gate
 
 The pipeline builds the model under the same language-aware gate as every other

@@ -336,9 +336,18 @@ def _solidity_model(path: str, contract: str, rename_to: str = "") -> DerivedMod
     # The tree's own contracts are the surface; everything it imports is a
     # declaration source. A dependency that is not on disk stays a named gap.
     declarations, _dep_gaps = resolve_tree(path)
+    # A declared token the tree does not implement is composed under its own name,
+    # exactly as the source pipeline does -- otherwise a `usdc` declared only in a
+    # dependency stays a scalar and the ledger/solvency rules (which need a real
+    # token link) never fire. Measured on SaabFi: `totalPrincipal`/
+    # `totalExternalLiquidity` beside a scalar `usdc` derived nothing until the
+    # referenced ERC20 was composed here.
+    from .token_interface import assume_referenced_erc20
+    registry, _token_notes, _token_assumed = assume_referenced_erc20(
+        {s.name: s for s in surfaces})
     with source_authority():
         target, report = build_protocol(
-            {s.name: s for s in surfaces}, infer_links=True, name=name,
+            registry, infer_links=True, name=name,
             roots=roots, declarations=declarations)
     if _dep_gaps:
         report.notes = tuple(report.notes) + (

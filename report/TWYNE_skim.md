@@ -14,7 +14,7 @@ deposit; the caller gains it.
 
 ## Evidence
 
-- `src/AaveV3ATokenWrapper.sol:174` (`skim`).
+- `harnesses/twyne-aave-wrapper/vendor/src/AaveV3ATokenWrapper.sol:174` (`skim`).
 - The generated `aave:stata-wrapper` harness deploys the real wrapper behind an
   `ERC1967Proxy` with mocks and runs `action_donate` -> `action_skim` ->
   `action_withdraw` as an unprivileged actor.

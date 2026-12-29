@@ -579,3 +579,71 @@ def test_the_statespace_evm_resolves_foundry_through_the_engine_resolver(monkeyp
     monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
     assert evm._foundry_bin("anvil") == "/opt/toolchain/anvil"
     assert calls == ["anvil"]
+
+
+def test_the_installer_and_the_verifier_name_the_same_venv() -> None:
+    """A tool installed into one directory and looked for in another is missing.
+
+    The installer named the venv after the tool (`venvs/myth`) while the registry
+    resolved its declared `venv` (`venvs/mythril`), so a working `myth` was
+    reported missing and every engine run over Solidity lost it.
+    """
+    from blackheart.toolchain.ensure import VENV_ROOT, venv_path
+    from blackheart.tools import ISOLATED_TOOLS
+
+    for spec in ISOLATED_TOOLS:
+        assert venv_path(spec.name) == VENV_ROOT / spec.venv
+    assert venv_path("not-isolated") == VENV_ROOT / "not-isolated"
+
+
+def test_a_pip_venv_bootstraps_a_setuptools_that_still_has_pkg_resources() -> None:
+    """`setuptools` 81 removed `pkg_resources`, and mythril's `eth` imports it."""
+    from blackheart.toolchain.ensure import PIP_BOOTSTRAP
+
+    pinned = [item for item in PIP_BOOTSTRAP if item.startswith("setuptools")]
+    assert pinned == ["setuptools<81"], PIP_BOOTSTRAP
+
+
+def test_a_plan_step_is_ensured_by_its_binary_not_its_label() -> None:
+    """`ensure_tool("Foundry")` can never resolve: the binary is `forge`.
+
+    The plan names the tool the way the language registry does ("Foundry"), so
+    the installer installed a tool that already existed, failed to resolve it,
+    cached that failure for an hour and reported a working Foundry as missing in
+    the pipeline's verdict. `wanted_tools` expands each step to its binaries.
+    """
+    from blackheart.toolchain.ensure import wanted_tools
+    from blackheart.toolchain.provision import plan_provision
+
+    plan = plan_provision("tests/fixtures/solvency", resolver=lambda _binary: False)
+    wanted = wanted_tools(plan)
+    assert wanted, "the false resolver makes every binary-checkable step missing"
+    assert all(name == name.casefold() for name in wanted), wanted
+    assert "forge" in wanted and "Foundry" not in wanted
+
+
+def test_an_isolated_venv_never_shadows_the_host_interpreter(tmp_path) -> None:
+    """`BIN_ROOT` is searched first, so a linked `python` breaks every child run.
+
+    A venv's `bin` holds its own `python`, `pip` and `activate`; linking them
+    into the toolchain path shadowed the host interpreter, so a `pip install
+    --user` wrote into a tool's venv and nothing behaved as it read.
+    """
+    from blackheart.toolchain import ensure
+
+    venv_bin = tmp_path / "bin"
+    venv_bin.mkdir()
+    for name in ("python", "python3", "pip", "activate", "tool"):
+        path = venv_bin / name
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+    root = tmp_path / "links"
+    original = ensure.BIN_ROOT
+    ensure.BIN_ROOT = root
+    try:
+        ensure._link_binaries(venv_bin)
+        assert (root / "tool").is_symlink()
+        for name in ("python", "python3", "pip", "activate"):
+            assert not (root / name).exists(), name
+    finally:
+        ensure.BIN_ROOT = original

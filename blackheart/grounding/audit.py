@@ -262,9 +262,11 @@ def _check_location(
 
 def _file(claim: Claim, truth: GroundTruth, _window: int) -> ClaimResult:
     resolved = truth.resolve_path(claim.path)
-    return ClaimResult(claim, GROUNDED, f"{claim.path} exists",
-                       {"path": str(resolved.relative_to(truth.root)) if
-                        resolved.is_relative_to(truth.root) else str(resolved)})
+    relative = (str(resolved.relative_to(truth.root))
+                if resolved.is_relative_to(truth.root) else str(resolved))
+    note = "" if relative == claim.path else f" (resolved as {relative})"
+    return ClaimResult(claim, GROUNDED, f"{claim.path} exists{note}",
+                       {"path": relative, "as_written": claim.path})
 
 
 def _file_line(claim: Claim, truth: GroundTruth, window: int) -> ClaimResult:
@@ -470,17 +472,31 @@ def audit_claims(
     findings_root: Optional[str] = None,
     evidence_root: Optional[str] = None,
     line_window: int = DEFAULT_LINE_WINDOW,
+    document: Optional[str] = None,
 ) -> GroundingReport:
-    truth = GroundTruth(root, findings_root=findings_root, evidence_root=evidence_root)
+    truth = GroundTruth(root, findings_root=findings_root, evidence_root=evidence_root,
+                        document=document)
     report = GroundingReport(root=str(truth.root))
     for claim in claims:
         report.results.append(audit_claim(claim, truth, line_window=line_window))
     return report
 
 
+#: ``external:`` marks a citation of a tree this repository does not carry (the
+#: scanned target, an audit report, another project), which is ``UNVERIFIABLE``
+#: rather than a false pass or a false failure.
 _CITATION_RE = re.compile(
-    r"(?<![\w/.:-])((?:\./)?[\w][\w./-]*\.(?:py|md|sol|vy|rs|go|ts|js|mjs|json|toml|"
-    r"ya?ml|sh|txt)):(\d+)(?:-(\d+))?(?![\w:])")
+    r"(?<![\w/.:-])((?:external:)?(?:\./)?[\w][\w./-]*\.(?:py|md|sol|vy|rs|go|ts|js|"
+    r"mjs|json|toml|ya?ml|sh|txt)):(\d+)(?:-(\d+))?(?![\w:])")
+#: A backticked path with a directory component is a citation of a file. It is
+#: weaker than ``path:line`` (it asserts existence, not a location), and it is
+#: still checkable, so a document cannot cite a module that does not exist and
+#: pass as "no references found". A path in plain prose is a mention, not a
+#: citation: only the backticked form is read, which is the convention this
+#: repository writes references in.
+_PATH_RE = re.compile(
+    r"`(external:)?([\w][\w./-]*/[\w./-]+\.(?:py|md|sol|vy|rs|go|ts|js|mjs|json|toml|"
+    r"ya?ml|sh|txt|cfg|ini))`")
 _COMMAND_RE = re.compile(
     r"`(?:python3? -m )?blackheart\s+([a-z][a-z0-9-]+)(?:\s+([a-z][a-z0-9-]+))?"
     r"(?=[\s`])")
@@ -491,7 +507,9 @@ _COMMAND_RE = re.compile(
 _LINE_COMMAND_RE = re.compile(
     r"^[ \t]*(?:\$[ \t]*)?(?:python3?[ \t]+-m[ \t]+blackheart|blackheart)[ \t]+"
     r"([a-z][a-z0-9-]+)(?:[ \t]+([a-z][a-z0-9-]+))?", re.M)
-_FENCE_RE = re.compile(r"^```[^\n]*\n(.*?)^```", re.M | re.S)
+#: A fence may be indented (a block inside a numbered list), so the marker
+#: is matched with its own leading whitespace.
+_FENCE_RE = re.compile(r"^[ \t]*```[^\n]*\n(.*?)^[ \t]*```", re.M | re.S)
 
 
 def claims_from_text(
@@ -506,7 +524,20 @@ def claims_from_text(
     """
     found: list[Claim] = []
     seen: set[tuple[Any, ...]] = set()
+    # A fenced block is quoted data -- a tool's own output, a source excerpt -- so
+    # a path inside one is what another program printed, not this author's claim
+    # about this repository. Editing a recorded run to satisfy a linter would
+    # falsify the record, so only prose citations are read as path claims (a
+    # fenced ``blackheart`` invocation is still read, below, because showing the
+    # command is the point of the block).
+    fenced = [(block.start(1), block.end(1)) for block in _FENCE_RE.finditer(text or "")]
+
+    def in_fence(position: int) -> bool:
+        return any(start <= position < end for start, end in fenced)
+
     for match in _CITATION_RE.finditer(text or ""):
+        if in_fence(match.start()):
+            continue
         path, start, end = match.group(1), match.group(2), match.group(3)
         key: tuple[Any, ...] = ("file_line", path, start, end)
         if key in seen:
@@ -514,6 +545,21 @@ def claims_from_text(
         seen.add(key)
         found.append(Claim(kind="file_line", path=path, line=int(start),
                            end_line=int(end) if end else None,
+                           note=_snippet(text, match.start())))
+    cited_paths = {claim.path for claim in found}
+    for match in _PATH_RE.finditer(text or ""):
+        if in_fence(match.start()):
+            continue
+        external, path = match.group(1) or "", match.group(2)
+        path = external + path  # keep the marker: it is what makes it external
+        if path in cited_paths:
+            continue  # already read as a file_line claim, which is stronger
+        key = ("file", path)
+        if key in seen:
+            continue
+        seen.add(key)
+        cited_paths.add(path)
+        found.append(Claim(kind="file", path=path,
                            note=_snippet(text, match.start())))
     if include_commands:
         haystacks = [text or ""]
@@ -553,9 +599,10 @@ def audit_text(
     *,
     root: str = ".",
     line_window: int = DEFAULT_LINE_WINDOW,
+    document: Optional[str] = None,
 ) -> GroundingReport:
     claims = claims_from_text(text)
-    report = audit_claims(claims, root=root, line_window=line_window)
+    report = audit_claims(claims, root=root, line_window=line_window, document=document)
     if not claims:
         report.document_errors.append(
             "no path:line citation or `blackheart <command>` reference was found; "

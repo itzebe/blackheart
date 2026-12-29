@@ -614,7 +614,11 @@ def cmd_reverse(args: argparse.Namespace) -> int:
         print("reverse: pass --code HEX|@FILE or --address ADDR")
         return 2
 
-    report = reverse_report(code, with_cfg=args.cfg)
+    resolve = None
+    if args.online_selectors:
+        from .reverse.abi import lookup_signature_openchain
+        resolve = lookup_signature_openchain
+    report = reverse_report(code, with_cfg=args.cfg, resolve=resolve)
     print(_reverse_render(report, as_json=args.json))
     if args.json and args.cfg and report.cfg is not None:
         import json as _json
@@ -1148,7 +1152,16 @@ def cmd_assure(args: argparse.Namespace) -> int:
                     result = escalate(target, depth=depth, max_paths=max_paths)
             else:
                 result = escalate(target, depth=depth, max_paths=max_paths)
-            print(json.dumps(result.to_dict(), indent=2) if args.json else result.line())
+            # A tree holds a target and its guarded twin side by side, and a
+            # verdict about the twin is not a verdict about the target: say which
+            # contract the answer is about instead of leaving it to the reader.
+            payload = dict(result.to_dict(), contract=named[0].name)
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"contract {named[0].name} of {len(surfaces)} modelled: "
+                      f"{result.line()}",
+                      file=sys.stdout)
             return 0 if result.found else 2
 
         from .assurance.bmc import bmc, load_spec
@@ -3109,8 +3122,8 @@ def cmd_deployed(args: argparse.Namespace) -> int:
     from .deployed import verify_contract
     from .rpc import resolve_mainnet_rpc
 
-    # Resolve a *live* endpoint (operator override -> keyless registry -> You.com
-    # discovery -> probed fallback). Never assume a hardcoded URL is up.
+    # Resolve a *live* endpoint (operator override -> keyless registry -> keyless
+    # search discovery -> probed fallback). Never assume a hardcoded URL is up.
     rpc = args.rpc or os.environ.get("BLACKHEART_ETH_RPC") or resolve_mainnet_rpc()
     if not rpc:
         print("no live RPC endpoint could be resolved for mainnet; supply --rpc or "
@@ -4095,25 +4108,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks.append(("toolchain binaries present", toolchain.ready, toolchain_detail))
 
     # External intelligence is how a mission finds the RPC and address of a live
-    # target. You.com is the primary, structured provider; the keyless
-    # fallbacks and the keyless chain registry keep discovery working without it,
-    # so a missing key is a setup warning, not a hard failure.
+    # target. Every provider is keyless, so this is a configuration check, not a
+    # credential check; the chain registry keeps discovery working regardless.
     try:
         from .intelligence.providers import ProviderRegistry
 
         statuses = ProviderRegistry().status(probe=False)
-        by_name = {s.name: s for s in statuses}
-        yc = by_name.get("you.com")
-        # A probe is deliberately skipped here: the doctor reports whether a key
-        # is configured, not whether the provider is live. `available` folds in a
-        # liveness result that `probe=False` never produced, so it would always
-        # read as unconfigured.
-        intel_ok = bool(yc and yc.key_present)
-        checks.append(("intel you.com configured", intel_ok,
-                       "key present" if intel_ok else "YDC_API_KEY not set "
-                       "(keyless fallback + chain registry still work)"))
+        available = [s for s in statuses if s.available]
+        intel_ok = bool(available)
+        checks.append(("intel keyless providers available", intel_ok,
+                       f"{len(available)}/{len(statuses)} keyless providers available"))
     except Exception as exc:  # pragma: no cover - defensive
-        checks.append(("intel you.com configured", False, f"unavailable: {exc}"))
+        checks.append(("intel keyless providers available", False,
+                       f"unavailable: {exc}"))
 
     reg_path = Path(args.registry)
     # `blackheart tools verify` without --out writes a repo-local registry, while
@@ -4146,7 +4153,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # state, so those are reported as setup warnings rather than hard failures.
     setup_checks = {
         "openhands discovery layout", "forge resolvable", "toolchain binaries present",
-        "toolchain registry present", "fork source fetched", "intel you.com configured",
+        "toolchain registry present", "fork source fetched",
+        "intel keyless providers available",
     }
     hard = [c for c, ok, _ in checks if not ok and c not in setup_checks]
     pending = [c for c, ok, _ in checks if not ok and c in setup_checks]
@@ -7222,6 +7230,41 @@ def cmd_funnel(args: argparse.Namespace) -> int:
     return 2 if report.blocked() else 0
 
 
+def cmd_bugfactory(args: argparse.Namespace) -> int:
+    """Create bugs in an ingested tree and score the engine on them.
+
+    A mutant the engine catches is evidence an invariant family is sensitive to
+    that class; a survivor is a named gap, split into a search/oracle miss and a
+    model miss. The unmutated tree must be clean first, and a run that could not
+    evaluate a mutant fails closed -- a truncated clean is not a clean.
+    """
+    from .bugfactory import run_bug_factory, run_sweep
+
+    try:
+        if args.all_contracts:
+            sweep = run_sweep(args.source, depth=args.depth,
+                              max_sequences=args.max_sequences,
+                              time_budget=args.time_budget, only=args.only,
+                              emit_dir=args.emit)
+            print(json.dumps(sweep.to_dict(), indent=2) if args.json else sweep.render())
+            return {"ALL_CAUGHT": 0, "SURVIVORS": 1}.get(sweep.verdict(), 2)
+        report = run_bug_factory(args.source, contract=args.contract,
+                                 depth=args.depth, max_sequences=args.max_sequences,
+                                 time_budget=args.time_budget, only=args.only,
+                                 emit_dir=args.emit)
+    except ValueError as exc:
+        print(f"bugfactory: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        print(report.render())
+    verdict = report.verdict()
+    if verdict in ("BLOCKED", "INCOMPLETE", "NO_MUTANTS"):
+        return 2
+    return 1 if verdict == "SURVIVORS" else 0
+
+
 def cmd_depth_scan(args: argparse.Namespace) -> int:
     """Measure, per chain, the deepest layer BLACKHEART can run on a tree.
 
@@ -8709,16 +8752,10 @@ def cmd_evmbench(args: argparse.Namespace) -> int:
 
 
 def cmd_intel(args: argparse.Namespace) -> int:
-    """External intelligence via You.com (search, contents, research, health, mcp)."""
-    from .intelligence import CostRefusal, YouComClient, YouComError, frame_question
+    """Keyless external intelligence: providers, routed search, discovery, setup."""
+    from .intelligence import frame_question
 
     sub = getattr(args, "sub", None)
-
-    if sub == "mcp":
-        from .intelligence.mcp import openhands_mcp_config
-        cfg = openhands_mcp_config(with_key=not args.no_key, docs=not args.no_docs)
-        print(json.dumps(cfg, indent=2))
-        return 0
 
     if sub == "providers":
         from .intelligence.providers import ProviderRegistry
@@ -8728,8 +8765,8 @@ def cmd_intel(args: argparse.Namespace) -> int:
             print(json.dumps([s.to_dict() for s in statuses], indent=2))
             return 0
         for s in statuses:
-            mark = "available" if s.available else "UNAVAILABLE (no key)"
-            line = f"{s.name:<12} {mark:<22} paid={s.paid}"
+            mark = "available" if s.available else "UNAVAILABLE"
+            line = f"{s.name:<14} {mark:<22} paid={s.paid}"
             if s.live_ok is not None:
                 line += f" live={'ok' if s.live_ok else 'FAILED'}"
                 if s.live_error:
@@ -8744,17 +8781,16 @@ def cmd_intel(args: argparse.Namespace) -> int:
             discover_rpc_endpoints,
         )
 
-        c = YouComClient(allow_paid=False)
         if args.kind == "rpc":
             payload = discover_rpc_endpoints(
-                args.query, client=c, expect_chain_id=args.chain_id,
+                args.query, expect_chain_id=args.chain_id,
                 count=args.count, probe=not args.no_probe, timeout=args.timeout).to_dict()
         elif args.kind == "contract":
             payload = discover_contract(
                 args.query, chain=args.chain, rpc_url=args.rpc,
-                client=c, count=args.count).to_dict()
+                count=args.count).to_dict()
         else:
-            payload = discover_chain(args.query, client=c, count=args.count).to_dict()
+            payload = discover_chain(args.query, count=args.count).to_dict()
         if args.json:
             print(json.dumps(payload, indent=2))
             return 0 if payload["ok"] else 1
@@ -8771,12 +8807,11 @@ def cmd_intel(args: argparse.Namespace) -> int:
         return 0 if payload["ok"] else 1
 
     if sub == "route":
-        from .intelligence.providers import DEFAULT_ORDER, ProviderRegistry, SearchRouter
+        from .intelligence.providers import ProviderRegistry, SearchRouter
         order = tuple(x.strip() for x in args.order.split(",") if x.strip())
         router = SearchRouter(ProviderRegistry())
         routed = router.search(args.query, count=args.count, order=order,
-                               cross_check=args.cross_check,
-                               allow_fallback=args.allow_fallback, timeout=args.timeout)
+                               cross_check=args.cross_check, timeout=args.timeout)
         if args.json:
             payload = routed.to_dict()
             payload["attacker_lens"] = frame_question()
@@ -8804,17 +8839,13 @@ def cmd_intel(args: argparse.Namespace) -> int:
         return 0
 
     if sub == "investigate":
-        # Live, provenance-tagged research output wrapped for safe reasoning:
-        # external text is fenced as untrusted data, the attacker lens is
-        # attached, and any prompt-injection signals are reported (never obeyed).
-        from .intelligence.providers import DEFAULT_ORDER, ProviderRegistry, SearchRouter
+        from .intelligence.providers import ProviderRegistry, SearchRouter
         from .intelligence.quarantine import quarantine_sources
 
         order = tuple(x.strip() for x in args.order.split(",") if x.strip())
         router = SearchRouter(ProviderRegistry())
         routed = router.search(args.query, count=args.count, order=order,
-                               cross_check=args.cross_check,
-                               allow_fallback=args.allow_fallback, timeout=args.timeout)
+                               cross_check=args.cross_check, timeout=args.timeout)
         payload = quarantine_sources(routed, query=args.query).to_dict()
         payload["ok"] = routed.ok
         payload["attempts"] = routed.attempts
@@ -8843,33 +8874,23 @@ def cmd_intel(args: argparse.Namespace) -> int:
         reg = ProviderRegistry()
         statuses = reg.status(probe=False)
         info = {
-            "canonical_env_var": "YDC_API_KEY",
-            "rest_auth_header": "X-API-Key",
-            "mcp_auth_header": "Authorization: Bearer <key>",
-            "rest_search_endpoint": "POST https://ydc-index.io/v1/search",
-            "mcp_endpoint": "https://api.you.com/mcp",
+            "keyless": True,
             "preference_order": list(DEFAULT_ORDER),
             "providers": [s.to_dict() for s in statuses],
+            "note": "all providers are keyless; an optional GitHub token only raises its rate limit",
         }
         if args.json:
             print(json.dumps(info, indent=2))
             return 0
-        print("BLACKHEART external-intelligence setup")
+        print("BLACKHEART external-intelligence setup (keyless)")
         print()
-        print("  Primary provider (best coverage): You.com")
-        print("    export YDC_API_KEY=...            # https://you.com/docs/using-the-api/authentication")
-        print("    REST auth header:  X-API-Key: $YDC_API_KEY   (search/contents/research)")
-        print("    MCP  auth header:  Authorization: Bearer $YDC_API_KEY  (api.you.com/mcp)")
+        print("  No API key is required. The providers are public:")
+        for s in statuses:
+            print(f"    {s.name:<14} {s.description}")
         print()
-        print("  Keyless fallbacks (no account, no key):")
-        print("    duckduckgo  -- DuckDuckGo Instant Answer API")
-        print("    wikipedia   -- Wikipedia search API")
-        print()
+        print("  Optional: export GITHUB_TOKEN=... to raise the GitHub rate limit")
         print("  Verify connectivity:  blackheart intel providers --probe")
         print("  Routed search:        blackheart intel route \"<query>\" --cross-check")
-        print()
-        for s in statuses:
-            print(f"    {s.name:<12} {'configured' if s.available else 'NOT configured (set YDC_API_KEY)'}")
         return 0
 
     if sub == "bootstrap":
@@ -8879,98 +8900,18 @@ def cmd_intel(args: argparse.Namespace) -> int:
             print(json.dumps(res.to_dict(), indent=2))
             return 0
         print(f"project intelligence config written under {res.root}/.openhands")
-        print(f"  mcp servers:  {res.mcp_path}  ({'written' if res.mcp_written else 'unchanged'})")
         print(f"  env template: {res.env_example_path}  "
               f"({'written' if res.env_example_written else 'unchanged'})")
         for n in res.notes:
             print(f"  note: {n}")
-        print("  the API key is referenced as ${YDC_API_KEY}; no secret was written")
+        print("  all providers are keyless; no secret is written")
         return 0
 
-    client = YouComClient(
-        allow_paid=args.allow_paid,
-        max_paid_calls=args.max_paid_calls,
-        timeout=args.timeout,
-    )
-
-    if sub == "health":
-        if not client.key_present:
-            print("YDC_API_KEY is not set", file=sys.stderr)
-            return 2
-        r = client.health()
-        if args.json:
-            print(json.dumps(r.to_dict(), indent=2))
-        else:
-            print(f"you.com health: {'ok' if r.ok else 'FAILED'} "
-                  f"({r.raw_status}) in {r.latency_ms:.0f}ms")
-            if not r.ok:
-                print(f"  error: {r.error}", file=sys.stderr)
-        return 0 if r.ok else 1
-
-    if sub == "search":
-        if not args.query:
-            print("a query is required", file=sys.stderr)
-            return 2
-        try:
-            r = client.search(args.query, count=args.count,
-                              freshness=args.freshness, extract=args.extract)
-        except CostRefusal as exc:
-            print(f"cost refused: {exc}", file=sys.stderr)
-            return 3
-        except YouComError as exc:
-            print(f"you.com error: {exc}", file=sys.stderr)
-            return 1
-    elif sub == "contents":
-        if not args.urls:
-            print("at least one --url is required", file=sys.stderr)
-            return 2
-        try:
-            r = client.contents(args.urls, formats=["markdown"])
-        except CostRefusal as exc:
-            print(f"cost refused: {exc}", file=sys.stderr)
-            return 3
-        except YouComError as exc:
-            print(f"you.com error: {exc}", file=sys.stderr)
-            return 1
-    elif sub == "research":
-        if not args.question:
-            print("a question is required", file=sys.stderr)
-            return 2
-        try:
-            r = client.research(args.question, effort=args.effort)
-        except CostRefusal as exc:
-            print(f"cost refused: {exc}", file=sys.stderr)
-            return 3
-        except YouComError as exc:
-            print(f"you.com error: {exc}", file=sys.stderr)
-            return 1
-    else:
-        print("unknown intel subcommand", file=sys.stderr)
-        return 2
-
-    if args.json:
-        payload = r.to_dict()
-        payload["attacker_lens"] = frame_question()
-        print(json.dumps(payload, indent=2))
-        return 0 if r.ok else 1
-    if not r.ok:
-        print(f"failed: {r.error}", file=sys.stderr)
-        return 1
-    print(f"[{r.operation}] {len(r.sources)} sources, {len(r.documents)} documents, "
-          f"paid={r.paid}, {r.latency_ms:.0f}ms")
-    for s in r.sources:
-        print(f"  {s.title[:70]}")
-        print(f"    {s.url}")
-    for d in r.documents:
-        print(f"  {d.url}  ({len(d.markdown)} chars markdown)")
-    if r.text:
-        print()
-        print(r.text)
-    return 0
-
+    print("unknown intel subcommand", file=sys.stderr)
+    return 2
 
 def cmd_search(args: argparse.Namespace) -> int:
-    """Cached, de-duplicated web search (You.com first; keyless fallback opt-in)."""
+    """Cached, de-duplicated web search (keyless providers)."""
     from .intelligence import (QueryCache, SearchRouter, default_cache_dir,
                                normalise_url)
     from .intelligence.dedupe import cached_search
@@ -12843,6 +12784,9 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
+        bmc_depth=getattr(args, "bmc_depth", 14),
+        bmc_complete=not getattr(args, "no_bmc_complete", False),
+        bmc_time_budget=getattr(args, "bmc_budget", 20.0),
         time_budget=getattr(args, "time_budget", 0.0),
         plan=getattr(args, "plan", False),
         plan_depth=getattr(args, "plan_depth", 6),
@@ -14178,12 +14122,18 @@ def cmd_ground(args: argparse.Namespace) -> int:
         except ValueError as exc:
             print(f"the claims document is not JSON: {exc}", file=sys.stderr)
             return 2
+    # A document cites its own files relative to itself, so the audited path
+    # travels with the text (the README of a harness names `test/Foo.t.sol`).
+    try:
+        document = str(path.resolve().relative_to(Path(root).resolve()))
+    except ValueError:
+        document = None
     if payload is not None:
         claims, errors = parse_claims(payload)
-        report = audit_claims(claims, root=root)
+        report = audit_claims(claims, root=root, document=document)
         report.document_errors.extend(errors)
     else:
-        report = audit_text(text, root=root)
+        report = audit_text(text, root=root, document=document)
     print(dumps(report) if args.json else report.render())
     return report.exit_code
 
@@ -16292,7 +16242,7 @@ def build_parser() -> argparse.ArgumentParser:
     wc.add_argument("--skip-source", action="store_true",
                     help="do not fetch verified source (Sourcify) when a deployment changes")
     wc.add_argument("--dedupe", action="store_true",
-                    help="run the You.com known-issue lookup for changed targets")
+                    help="run the keyless known-issue lookup for changed targets")
     wc.add_argument("--max-policy", type=int, help="cap policy pages fetched this cycle")
     wc.add_argument("--max-repos", type=int, help="cap repositories checked this cycle")
     wc.add_argument("--max-contracts", type=int, help="cap contracts checked this cycle")
@@ -16831,6 +16781,27 @@ def build_parser() -> argparse.ArgumentParser:
                          "witness and reproduction (never an upgrade)")
     fn.add_argument("--json", action="store_true")
     fn.set_defaults(func=cmd_funnel)
+
+    bf = sub.add_parser(
+        "bugfactory",
+        help="create bugs in an ingested tree and measure which ones the engine catches",
+    )
+    bf.add_argument("--source", required=True, help="a local source tree or file")
+    bf.add_argument("--contract", default="", help="the contract to mutate")
+    bf.add_argument("--depth", type=int, default=2,
+                    help="certifier sequence depth per mutant (default 2)")
+    bf.add_argument("--max-sequences", type=int, default=20000,
+                    help="sequence budget per mutant (default 20000)")
+    bf.add_argument("--time-budget", type=float, default=0.0,
+                    help="wall-clock cap for the whole run (0 = none)")
+    bf.add_argument("--only", action="append", default=[],
+                    help="run only this catalogue entry (repeatable)")
+    bf.add_argument("--emit", default="",
+                    help="write each generated vulnerable contract into this directory")
+    bf.add_argument("--all-contracts", action="store_true",
+                    help="score every concrete contract the tree declares")
+    bf.add_argument("--json", action="store_true")
+    bf.set_defaults(func=cmd_bugfactory)
 
     bs = sub.add_parser(
         "blindspot",
@@ -17824,6 +17795,8 @@ def build_parser() -> argparse.ArgumentParser:
     rev.add_argument("--chain", default="mainnet", help="chain name or id for --address")
     rev.add_argument("--rpc", default=None, help="RPC endpoint for --address")
     rev.add_argument("--cfg", action="store_true", help="include the control-flow graph")
+    rev.add_argument("--online-selectors", action="store_true",
+                     help="name unknown selectors through the keyless OpenChain database")
     rev.add_argument("--json", action="store_true", help="render the report as JSON")
     rev.set_defaults(func=cmd_reverse)
 
@@ -18086,8 +18059,10 @@ def build_parser() -> argparse.ArgumentParser:
     lrp.add_argument("--spec-dir",
                      help="run every *.json spec in a directory and summarise")
     lrp.add_argument("--cmd",
-                     help="run an operator-supplied harness command and parse "
-                          "REPRODUCED/FAIL from its stdout (any language)")
+                     help="run an operator-supplied harness command through a "
+                          "shell and parse REPRODUCED/FAIL from its stdout (any "
+                          "language; it is executed as written, so it is the "
+                          "operator's own command, never a fetched one)")
     lrp.add_argument("--timeout", type=int, default=60,
                      help="seconds before --cmd is stopped (default 60)")
     lrp.add_argument("--json", action="store_true")
@@ -18347,75 +18322,31 @@ def build_parser() -> argparse.ArgumentParser:
     eb.add_argument("--out", default="", help="write the JSON report here")
     eb.set_defaults(func=cmd_evmbench)
 
-    it = sub.add_parser("intel", help="external intelligence via You.com (search, contents, research)")
+    it = sub.add_parser("intel", help="keyless external intelligence (providers, search, discovery)")
     itsub = it.add_subparsers(dest="sub", required=True)
 
-    ih = itsub.add_parser("health", help="probe You.com connectivity (unbilled)")
-    ih.add_argument("--json", action="store_true")
-    ih.add_argument("--timeout", type=int, default=30)
-    ih.set_defaults(func=cmd_intel, allow_paid=False, max_paid_calls=0)
-
-    isr = itsub.add_parser("search", help="web search (snippets by default)")
-    isr.add_argument("query")
-    isr.add_argument("--count", type=int, default=10)
-    isr.add_argument("--freshness", default="", help="day|week|month|year|YYYY-MM-DDtoYYYY-MM-DD")
-    isr.add_argument("--extract", default="", choices=["", "highlights", "full_page"],
-                     help="paid page extraction (requires --allow-paid)")
-    isr.add_argument("--allow-paid", action="store_true")
-    isr.add_argument("--max-paid-calls", type=int, default=1)
-    isr.add_argument("--timeout", type=int, default=30)
-    isr.add_argument("--json", action="store_true")
-    isr.set_defaults(func=cmd_intel)
-
-    ic = itsub.add_parser("contents", help="fetch page content (paid)")
-    ic.add_argument("--url", dest="urls", action="append", required=True)
-    ic.add_argument("--allow-paid", action="store_true")
-    ic.add_argument("--max-paid-calls", type=int, default=1)
-    ic.add_argument("--timeout", type=int, default=30)
-    ic.add_argument("--json", action="store_true")
-    ic.set_defaults(func=cmd_intel)
-
-    ir = itsub.add_parser("research", help="citation-backed research answer (paid)")
-    ir.add_argument("question")
-    ir.add_argument("--effort", default="standard",
-                    choices=["lite", "standard", "deep", "exhaustive"])
-    ir.add_argument("--allow-paid", action="store_true")
-    ir.add_argument("--max-paid-calls", type=int, default=1)
-    ir.add_argument("--timeout", type=int, default=180)
-    ir.add_argument("--json", action="store_true")
-    ir.set_defaults(func=cmd_intel)
-
-    im = itsub.add_parser("mcp", help="emit the You.com MCP server config for an agent host")
-    im.add_argument("--no-key", action="store_true", help="emit the keyless free profile")
-    im.add_argument("--no-docs", action="store_true", help="omit the docs MCP server")
-    im.set_defaults(func=cmd_intel)
-
     ip = itsub.add_parser("providers",
-                          help="list intelligence providers and whether each is configured")
+                          help="list the keyless providers and whether each answers")
     ip.add_argument("--probe", action="store_true",
-                    help="make a real, cheap request per configured provider")
+                    help="make a real, cheap request per provider")
     ip.add_argument("--timeout", type=int, default=20)
     ip.add_argument("--json", action="store_true")
     ip.set_defaults(func=cmd_intel)
 
     irt = itsub.add_parser(
-        "route",
-        help="search with You.com enforced (primary-only); keyless fallback is opt-in")
+        "route", help="search across the keyless providers with provenance")
     irt.add_argument("query")
     irt.add_argument("--count", type=int, default=10)
     irt.add_argument("--order", default=",".join(DEFAULT_ORDER),
                      help="comma-separated provider preference order")
-    irt.add_argument("--allow-fallback", action="store_true",
-                     help="opt in to the keyless fallbacks when the primary fails "
-                          "(default: primary-only, so a generic search never answers)")
     irt.add_argument("--cross-check", action="store_true",
-                     help="also query the other configured providers and report disagreement")
+                     help="also query the other providers and report disagreement")
     irt.add_argument("--timeout", type=int, default=20)
     irt.add_argument("--json", action="store_true")
     irt.set_defaults(func=cmd_intel)
 
     iset = itsub.add_parser("setup",
-                            help="print exactly how to configure the intelligence layer")
+                            help="print the keyless provider setup")
     iset.add_argument("--json", action="store_true")
     iset.set_defaults(func=cmd_intel)
 
@@ -18426,18 +18357,16 @@ def build_parser() -> argparse.ArgumentParser:
     ires.add_argument("--count", type=int, default=10)
     ires.add_argument("--order", default=",".join(DEFAULT_ORDER),
                       help="comma-separated provider preference order")
-    ires.add_argument("--allow-fallback", action="store_true",
-                      help="opt in to the keyless fallbacks when the primary fails")
     ires.add_argument("--cross-check", action="store_true",
-                      help="also query the other configured providers and report disagreement")
+                      help="also query the other providers and report disagreement")
     ires.add_argument("--timeout", type=int, default=20)
     ires.add_argument("--json", action="store_true")
     ires.set_defaults(func=cmd_intel)
 
     idis = itsub.add_parser(
         "discover",
-        help="structured, verified discovery via You.com: RPC endpoints, contract "
-             "addresses, chain ids (external text is a lead; a real call makes it a fact)")
+        help="structured, verified discovery over the keyless providers: RPC "
+             "endpoints, contract addresses, chain ids")
     idis.add_argument("kind", choices=["rpc", "contract", "chain"])
     idis.add_argument("query", help="chain name, 'protocol chain', or chain name")
     idis.add_argument("--chain", default="", help="chain name, for contract lookups")
@@ -18454,14 +18383,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     ib = itsub.add_parser(
         "bootstrap",
-        help="write the intelligence config into a project's .openhands/ (for new projects)")
+        help="write the keyless intelligence env template into a project's .openhands/")
     ib.add_argument("--root", default=".", help="project root (default: current directory)")
-    ib.add_argument("--force", action="store_true", help="overwrite an existing mcp.json")
+    ib.add_argument("--force", action="store_true", help="overwrite an existing env template")
     ib.add_argument("--json", action="store_true")
     ib.set_defaults(func=cmd_intel)
 
     se = sub.add_parser("search",
-                        help="cached, de-duplicated web search (You.com first)")
+                        help="cached, de-duplicated web search (keyless providers)")
     se.add_argument("query")
     se.add_argument("--count", type=int, default=10)
     se.add_argument("--order", default=",".join(DEFAULT_ORDER),
@@ -18476,7 +18405,7 @@ def build_parser() -> argparse.ArgumentParser:
     se.set_defaults(func=cmd_search)
 
     dd = sub.add_parser("dedupe",
-                        help="search for an existing report of a finding (You.com)")
+                        help="search for an existing report of a finding (keyless providers)")
     dd.add_argument("--finding", required=True, help="finding id, e.g. FB-04")
     dd.add_argument("--dir", default="research/private/findings",
                     help="findings repository directory")
@@ -18536,7 +18465,7 @@ def build_parser() -> argparse.ArgumentParser:
     ssr.add_argument("--declare", action="store_true",
                      help="print the app's auditable runtime model declaration instead of running")
     ssr.add_argument("--research", action="store_true",
-                     help="after a finding, query the external-intelligence layer (You.com first)")
+                     help="after a finding, query the external-intelligence layer (keyless providers)")
     ssr.add_argument("--cross-check", action="store_true",
                      help="also query the other configured providers and record disagreement")
     ssr.add_argument("--out")
@@ -19530,7 +19459,7 @@ def build_parser() -> argparse.ArgumentParser:
     bg.add_argument("--require-submission-ready", action="store_true",
                     help="exit 1 unless the disposition is A (submission-ready)")
     bg.add_argument("--dedupe", action="store_true",
-                    help="run the You.com duplicate check and fill duplicate_check")
+                    help="run the keyless duplicate check and fill duplicate_check")
     bg.add_argument("--assume-known", action="store_true",
                     help="with --dedupe, set known_or_fixed when a strong match is found")
     bg.add_argument("--cache", default="", help="dedupe cache directory")
@@ -19582,8 +19511,8 @@ def build_parser() -> argparse.ArgumentParser:
     nv.add_argument("--store", help="append-only directory to persist the review")
     nv.add_argument("--search", action="store_true",
                     help="populate the public search from live providers "
-                         "(You.com -> keyless fallbacks) before adjudicating; "
-                         "requires YDC_API_KEY for the primary provider")
+                         "(keyless providers) before adjudicating; "
+                         "no key is required")
     nv.add_argument("--advisories", action="store_true",
                     help="also query the free GitHub Advisory database (needs no "
                          "paid key; understands package names and CVE ids only)")
@@ -20222,9 +20151,21 @@ def build_parser() -> argparse.ArgumentParser:
                     dest="certify_budget",
                     help="bounded-exhaustive sequence cap; raise it if a deeper "
                          "bound truncates (default 200,000)")
-    pl.add_argument("--time-budget", type=float, default=0.0,
+    pl.add_argument("--bmc-depth", type=int, default=14,
+                    help="depth the symbolic solver escalates a truncated search "
+                         "to before the directed beam runs (0 disables; default 14)")
+    pl.add_argument("--no-bmc-complete", action="store_true",
+                    help="ask the solver only when the enumeration truncated, not "
+                         "also when it completed shallower than --bmc-depth")
+    pl.add_argument("--bmc-budget", type=float, default=20.0, dest="bmc_budget",
+                    help="wall-clock seconds the solver may spend; on expiry the "
+                         "search is TRUNCATED (never clean), so a large model "
+                         "cannot stall the run (default 20)")
+    pl.add_argument("--time-budget", type=float, default=180.0,
                     help="wall-clock seconds for the source run; on expiry it stops "
-                         "between contracts and reports INCOMPLETE (0 = no budget)")
+                         "between contracts and reports INCOMPLETE (default 180; "
+                         "0 = no budget). A 12-contract composition with no bound ran "
+                         "for many minutes -- an unbounded default is the wall this fixes")
     pl.add_argument("--plan", action="store_true",
                     help="escalate a bounded negative to failure-directed planning: "
                          "plan backwards from each refused guard instead of "

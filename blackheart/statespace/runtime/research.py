@@ -2,9 +2,9 @@
 
 The runtime engine establishes what a target *does*. This module adds the
 external half of a real investigation: given a runtime finding, ask BLACKHEART's
-existing external-intelligence layer (You.com first, then the free keyless
-providers) whether the same weakness is already known -- a published advisory, a
-CVE, prior art, or a documented intended behaviour.
+existing external-intelligence layer (the keyless public providers) whether the
+same weakness is already known -- a published advisory, a CVE, prior art, or a
+documented intended behaviour.
 
 Two hard rules, both inherited from the intelligence layer and re-stated here
 because this is a new call site:
@@ -28,7 +28,6 @@ from typing import Optional
 
 from ...intelligence import ProviderRegistry, SearchRouter
 from ...intelligence.quarantine import quarantine_sources
-from ...intelligence.youcom import KEY_ENV
 
 #: How a research call ended. Distinct so a caller never confuses them.
 RESEARCH_STATUS = ("ok", "no_results", "unavailable", "failed")
@@ -91,9 +90,8 @@ def research_finding(finding: str, *, target: str = "", invariant: str = "",
     if not available:
         note.status = "unavailable"
         note.setup_hint = (
-            f"no intelligence provider is configured; set {KEY_ENV} in the runtime "
-            "environment to enable You.com search (free keyless providers "
-            "duckduckgo/wikipedia are tried otherwise)"
+            "no keyless intelligence provider is available; check network access "
+            "(github, nvd, stackexchange, hackernews, duckduckgo, wikipedia)"
         )
         return note
     try:

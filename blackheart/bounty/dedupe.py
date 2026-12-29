@@ -1,4 +1,4 @@
-"""Wire the You.com duplicate check into the bounty gate's candidate record.
+"""Wire the keyless duplicate check into the bounty gate's candidate record.
 
 A search result is a lead, not a verdict. This helper runs
 :func:`blackheart.intelligence.check_duplicate` over a candidate and records the

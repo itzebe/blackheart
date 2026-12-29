@@ -9,7 +9,13 @@ answer in part: *what is this contract, and where could it go wrong?*
 blackheart reverse --code 0x6080...            # hex, or @file.bin-runtime
 blackheart reverse --address 0xabc --chain 1   # read-only eth_getCode
 blackheart reverse --address 0xabc --json --cfg
+blackheart reverse --code @runtime.bin --online-selectors  # name unknown selectors
 ```
+
+`--online-selectors` asks the keyless OpenChain signature database to name a
+selector the built-in table does not know. It is opt-in because it needs the
+network, and a selector that collides with several signatures stays `AMBIGUOUS`
+rather than being assigned one guessed name.
 
 ## What it recovers
 
@@ -18,7 +24,7 @@ blackheart reverse --address 0xabc --json --cfg
 | instructions, blocks, CFG | `reverse/disasm.py` | leaders, fall-through and jump edges, internal calls and returns, jump tables, reachability |
 | per-function behaviour | `reverse/behaviour.py` | storage slots read/written (a computed slot is recorded as `dynamic`, never dropped -- a mapping is state), external calls (CALL/CALLCODE/DELEGATECALL/STATICCALL), value, `SELFDESTRUCT`, `CALLER` checks, logs, creates |
 | proxy shape | `reverse/proxy.py` | EIP-1167, EIP-1967 (implementation/admin/beacon), EIP-1822, ZeppelinOS legacy -- from bytecode constants, not storage |
-| names | `reverse/abi.py` | selector -> signature from a **computed** table of standard interfaces, plus optional `cast 4byte` |
+| names | `reverse/abi.py` | selector -> signature from a **computed** table of standard interfaces, plus optional `cast 4byte` or the keyless OpenChain database |
 | leads | `reverse/findings.py` | the rules below, each with its offset, its question and its limit |
 
 ## The leads

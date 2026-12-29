@@ -79,7 +79,7 @@ silently.
 **Providers.** GitHub code/repository search (`in:name,description`, best-match
 order and never "most stars"), PyPI (exact package metadata), crates.io, npm
 (the `bin` field separates a CLI from a library) — all keyless — plus a keyed
-Tavily/You.com provider that is used when a key is present and reported as
+Tavily provider that is used when a key is present and reported as
 `SOURCE_UNAVAILABLE` when it is not. A failed provider is an error with its
 reason, never an empty success.
 

@@ -14,7 +14,6 @@ import hashlib
 import io
 import tarfile
 
-import blackheart.toolchain.release as _release
 from blackheart.toolchain.release import (
     RELEASE_ALIASES,
     RELEASE_DOWNLOADS,

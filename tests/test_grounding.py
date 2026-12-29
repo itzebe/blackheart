@@ -514,3 +514,144 @@ def test_a_fenced_block_with_a_misquoted_subcommand_is_refused(tree):
     report = audit_claims(claims, root=str(tree))
     assert report.status == UNGROUNDED
     assert "not a registered subcommand" in report.results[0].detail
+
+
+# -- how the repository writes a path -------------------------------------- #
+
+def test_a_module_path_without_the_package_prefix_resolves(repo_root):
+    """The docs write `ingest/synthesize.py`; the file is `blackheart/ingest/...`."""
+    report = audit_text("The model lives in `ingest/synthesize.py`.", root=str(repo_root))
+    assert report.ok, report.render()
+    (claim,) = report.results
+    assert claim.claim.kind == "file"
+    assert claim.resolved["as_written"] == "ingest/synthesize.py"
+    assert claim.resolved["path"] == "blackheart/ingest/synthesize.py"
+
+
+def test_a_fixture_is_cited_by_its_own_relative_path(repo_root):
+    report = audit_text("The fixture is `aede_js/vulnerable_token.js`.", root=str(repo_root))
+    assert report.ok, report.render()
+    assert report.results[0].resolved["path"] == "tests/fixtures/aede_js/vulnerable_token.js"
+
+
+def test_a_readme_cites_its_own_files_relative_to_itself():
+    """A harness README writes `test/Fork.t.sol`; that is inside the harness."""
+    root = Path(__file__).resolve().parent.parent
+    report = audit_text("The fork test is `test/Fork.t.sol`.",
+                        root=str(root),
+                        document="harnesses/adversarial/README.md")
+    assert report.ok, report.render()
+    assert report.results[0].resolved["path"] == "harnesses/adversarial/test/Fork.t.sol"
+
+
+def test_a_document_relative_path_that_does_not_exist_is_still_ungrounded():
+    root = Path(__file__).resolve().parent.parent
+    report = audit_text("`test/NoSuchTest.t.sol` proves it.",
+                        root=str(root),
+                        document="harnesses/adversarial/README.md")
+    assert not report.ok
+    assert report.results[0].status == "UNGROUNDED"
+
+
+def test_a_dot_directory_written_without_its_dot_resolves(repo_root):
+    """The docs write `github/workflows/ci.yml`; the directory is `.github`."""
+    report = audit_text("CI lives in `github/workflows/ci.yml`.", root=str(repo_root))
+    assert report.ok, report.render()
+    assert report.results[0].resolved["path"] == ".github/workflows/ci.yml"
+
+
+def test_a_backticked_path_that_names_nothing_is_ungrounded(repo_root):
+    """The hole this rule closes: a doc could cite a module that does not exist."""
+    report = audit_text("The reader is in `ingest/no_such_reader.py`.", root=str(repo_root))
+    assert report.status == UNGROUNDED, report.render()
+    assert "does not exist" in report.results[0].detail
+
+
+def test_the_external_marker_is_unverifiable_never_grounded(repo_root):
+    """A target's own file cannot be checked here, and saying so is not a pass."""
+    report = audit_text(
+        "In the scanned node, `external:wire/msgblock.go:238` decodes the block.",
+        root=str(repo_root))
+    (claim,) = report.results
+    assert claim.status == UNVERIFIABLE
+    assert report.status == "PARTIAL"
+    assert "external tree" in claim.detail
+
+
+def test_a_git_ignored_store_path_is_unverifiable_with_its_reason(repo_root):
+    report = audit_text("The diff is at `research/private/watch/diff.md`.",
+                        root=str(repo_root))
+    (claim,) = report.results
+    assert claim.status == UNVERIFIABLE
+    assert "git-ignored" in claim.detail
+
+
+def test_a_fenced_block_is_quoted_data_not_a_citation(repo_root):
+    """A tool's own output is recorded verbatim; editing it would falsify it."""
+    text = ("The run printed:\n\n"
+            "```\nslither reentrancy high contracts/Bank.sol:6\n```\n")
+    report = audit_text(text, root=str(repo_root))
+    assert report.status == "EMPTY", report.render()
+
+
+def test_an_indented_fence_is_still_a_fence(repo_root):
+    """A block nested in a numbered list is a fence too, not prose."""
+    text = ("1. The normalised finding -\n"
+            "   ```\n"
+            "   flows: [['app.py:10', 'app.py:17']]\n"
+            "   ```\n")
+    report = audit_text(text, root=str(repo_root))
+    assert report.status == "EMPTY", report.render()
+
+
+def test_every_markdown_document_cites_only_what_exists(repo_root):
+    """The whole corpus, not three files: no document may cite an absent path.
+
+    ``UNVERIFIABLE`` is allowed and is the honest answer for a citation of an
+    external tree or a local store; it is reported as ``PARTIAL`` and is never a
+    pass. ``EMPTY`` is refused because a document with no reference cannot be
+    grounded at all.
+    """
+    documents = sorted(repo_root.glob("*.md")) + sorted((repo_root / "docs").rglob("*.md"))
+    assert len(documents) > 100
+    failures: list[str] = []
+    for path in documents:
+        report = audit_text(path.read_text(encoding="utf-8", errors="replace"),
+                            root=str(repo_root))
+        if report.status in (UNGROUNDED, CONTRADICTED, "EMPTY"):
+            failures.append(f"{path.relative_to(repo_root)}: {report.verdict_line()}")
+            for result in report.failures():
+                failures.append(f"    {result.status} {result.claim.kind} "
+                                f"{result.claim.path or result.claim.name} :: {result.detail}")
+    assert not failures, "\n".join(failures)
+
+
+def test_the_instruction_surface_cites_only_what_exists(repo_root):
+    """The skills, agents and harness READMEs are instructions: they must not lie.
+
+    A prompt file often carries no citation at all, so ``EMPTY`` is counted and
+    not failed here -- unlike a `docs/` document, whose whole job is to describe
+    the repository. A citation that names a path which does not exist fails.
+    """
+    documents = (
+        sorted((repo_root / "skills").rglob("*.md"))
+        + sorted((repo_root / "agents").glob("*.md"))
+        + sorted((repo_root / "harnesses").glob("*/README.md"))
+        + sorted((repo_root / "report").rglob("*.md"))
+    )
+    assert len(documents) > 50
+    failures: list[str] = []
+    cited = 0
+    for path in documents:
+        document = str(path.relative_to(repo_root))
+        report = audit_text(path.read_text(encoding="utf-8", errors="replace"),
+                            root=str(repo_root), document=document)
+        if report.results:
+            cited += 1
+        if report.status in (UNGROUNDED, CONTRADICTED):
+            failures.append(f"{document}: {report.verdict_line()}")
+            for result in report.failures():
+                failures.append(f"    {result.status} {result.claim.kind} "
+                                f"{result.claim.path or result.claim.name} :: {result.detail}")
+    assert not failures, "\n".join(failures)
+    assert cited > 30, f"only {cited} of {len(documents)} documents cited anything"

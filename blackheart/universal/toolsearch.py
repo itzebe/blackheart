@@ -329,7 +329,7 @@ class NpmProvider:
 
 
 class KeyedProvider:
-    """A JSON web-search API behind an optional key (Tavily, You.com).
+    """A JSON web-search API behind an optional key (Tavily).
 
     Vendored so a host with a key gets a wider net; a host without one gets
     ``UNAVAILABLE`` and the run says the key is missing rather than pretending

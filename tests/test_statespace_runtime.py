@@ -525,21 +525,21 @@ def test_research_reports_unavailable_without_a_provider(monkeypatch):
     # re-import inside the function resolves the patched symbol
     note = R.research_finding("some-finding", target="t", invariant="i")
     assert note.status == "unavailable"
-    assert "YDC_API_KEY" in note.setup_hint
+    assert "keyless" in note.setup_hint
     assert note.sources == [] and note.already_known is None
 
 
 def test_research_quarantines_and_preserves_provenance(monkeypatch):
     """A live-shaped result is quarantined; provenance and a known-marker survive."""
     from blackheart.statespace.runtime import research as R
-    from blackheart.intelligence.youcom import IntelResult, Source
+    from blackheart.intelligence.types import IntelResult, Source
 
-    result = IntelResult(operation="search", ok=True, provider="you.com",
+    result = IntelResult(operation="search", ok=True, provider="github",
                          sources=[Source(url="https://x/advisory", title="Security advisory CVE-2099-1",
-                                         snippets=["fixed in 1.2.3"], provider="you.com")])
+                                         snippets=["fixed in 1.2.3"], provider="github")])
 
     class _Provider:
-        name = "you.com"
+        name = "github"
 
         def available(self):
             return True
@@ -549,15 +549,15 @@ def test_research_quarantines_and_preserves_provenance(monkeypatch):
 
     class _Registry:
         def names(self):
-            return ["you.com"]
+            return ["github"]
 
         def get(self, name):
             return _Provider()
 
     class _Routed:
         ok = True
-        provider = "you.com"
-        attempts = [{"provider": "you.com"}]
+        provider = "github"
+        attempts = [{"provider": "github"}]
 
         def __init__(self, result):
             self.result = result
@@ -573,7 +573,7 @@ def test_research_quarantines_and_preserves_provenance(monkeypatch):
     monkeypatch.setattr(R, "SearchRouter", _Router, raising=True)
     note = R.research_finding("x", target="t", invariant="i")
     assert note.status == "ok"
-    assert note.provider == "you.com"
+    assert note.provider == "github"
     assert note.sources and note.sources[0]["url"] == "https://x/advisory"
     assert note.already_known is True   # "advisory"/"cve-" marker present
 
@@ -587,7 +587,7 @@ def test_research_failure_is_recorded_not_fabricated(monkeypatch):
 
     class _Registry:
         def names(self):
-            return ["you.com"]
+            return ["github"]
 
         def get(self, name):
             return _Provider()

@@ -1,4 +1,4 @@
-"""Structured discovery over You.com -- find and *verify* live infrastructure.
+"""Structured discovery over the keyless providers -- find and *verify* live infrastructure.
 
 A mission needs three things the engine cannot invent: the RPC endpoint of the
 chain a target lives on, the on-chain address of the target, and the chain's own
@@ -7,21 +7,21 @@ run. This module turns each into a *structured, verified* lookup:
 
   * :func:`discover_rpc_endpoints` searches for the chain's RPC URLs -- from the
     keyless authoritative registry (``chainid.network/chains.json``) **and** from
-    You.com -- and **probes each candidate with a real ``eth_chainId`` call**,
-    keeping only the endpoints that answer with the expected chain id. An
-    unverified endpoint is reported as a candidate, never as a fact.
-  * :func:`discover_contract` searches You.com for a protocol's on-chain address
-    and verifies it holds code on the RPC it was found for.
+    the keyless search providers -- and **probes each candidate with a real
+    ``eth_chainId`` call**, keeping only the endpoints that answer with the
+    expected chain id. An unverified endpoint is reported as a candidate, never
+    as a fact.
+  * :func:`discover_contract` searches the keyless providers for a protocol's
+    on-chain address and verifies it holds code on the RPC it was found for.
   * :func:`discover_chain` resolves a chain's id and name.
 
 The point is the discipline the rest of the project already keeps: external text
-is a *lead*, and only a call that runs makes it a fact. The You.com key is used
-through the existing, key-safe :class:`~blackheart.intelligence.youcom.YouComClient`;
-nothing here reads or logs the key.
+is a *lead*, and only a call that runs makes it a fact.
 
-This is the search the operator asked for: You.com first and structured, not a
-generic web scrape. A caller that wants only verified facts uses the ``verified``
-list and never the ``candidates``.
+No API key is needed: :class:`KeylessSearch` is a thin ``.search``-shaped adapter
+over :class:`~blackheart.intelligence.providers.SearchRouter`. A caller that
+wants only verified facts uses the ``verified`` list and never the
+``candidates``.
 """
 
 from __future__ import annotations
@@ -31,10 +31,44 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Protocol
 
 from ..noise import paced
-from .youcom import IntelResult, YouComClient
+from .providers import DEFAULT_ORDER, ProviderRegistry, SearchRouter
+from .types import ErrorKind, IntelResult
+
+
+class KeylessSearch:
+    """A ``.search``-shaped adapter over the keyless :class:`SearchRouter`.
+
+    ``include_domains`` is accepted for callers written against the old search
+    client and ignored: the keyless providers do not support domain filters, and
+    pretending they did would misreport what was searched.
+    """
+
+    def __init__(self, order: tuple[str, ...] | None = None) -> None:
+        self._router = SearchRouter(ProviderRegistry())
+        self._order = order
+
+    def search(self, query: str, *, count: int = 10,
+               include_domains: object = None, **kwargs) -> IntelResult:
+        routed = self._router.search(query, count=count,
+                                     order=self._order or DEFAULT_ORDER)
+        if routed.ok and routed.result is not None:
+            return routed.result
+        result = IntelResult(operation="search", query=query)
+        result.error = ((routed.result.error if routed.result else "")
+                        or "no keyless provider answered")
+        result.error_kind = ErrorKind.UNKNOWN
+        return result
+
+
+class _SearchLike(Protocol):
+    """The narrow search surface discovery needs (a router adapter or a test stub)."""
+
+    def search(self, query: str, *, count: int = 10, **kwargs) -> IntelResult:
+        ...
+
 
 #: Where chain RPC endpoints and ids are authoritatively listed.
 RPC_SOURCE_DOMAINS = [
@@ -204,7 +238,7 @@ def _probe_chain_id(url: str, *, timeout: int = 15) -> tuple[bool, int, str]:
 def discover_rpc_endpoints(
     chain: str,
     *,
-    client: Optional[YouComClient] = None,
+    client: Optional[_SearchLike] = None,
     expect_chain_id: Optional[int] = None,
     count: int = 10,
     probe: bool = True,
@@ -217,7 +251,7 @@ def discover_rpc_endpoints(
     ``candidate``. With ``probe=False`` the search runs but nothing is called --
     every URL is a candidate and ``verified`` is empty, honestly.
     """
-    client = client or YouComClient()
+    client = client or KeylessSearch()
     res = DiscoveryResult(kind="rpc", query=chain)
 
     # 1) The keyless authoritative registry: deterministic RPC URLs, no spend.
@@ -227,7 +261,7 @@ def discover_rpc_endpoints(
     if registry_urls:
         res.notes.append(f"{len(registry_urls)} endpoint(s) from the keyless chain registry")
 
-    # 2) You.com search: fills gaps the registry does not cover, as a lead.
+    # 2) keyless search: fills gaps the registry does not cover, as a lead.
     query = f"{chain} public RPC endpoint JSON-RPC URL chain id"
     r = client.search(query, count=count, include_domains=RPC_SOURCE_DOMAINS)
     if r.ok:
@@ -239,7 +273,7 @@ def discover_rpc_endpoints(
         res.error = r.error or "search failed"
         return res
     else:
-        res.notes.append(f"You.com search failed ({r.error or 'error'}); "
+        res.notes.append(f"keyless search failed ({r.error or 'error'}); "
                          "registry candidates only")
 
     if not res.candidates:
@@ -272,7 +306,7 @@ def discover_contract(
     *,
     chain: str = "",
     rpc_url: str = "",
-    client: Optional[YouComClient] = None,
+    client: Optional[_SearchLike] = None,
     count: int = 10,
 ) -> DiscoveryResult:
     """Find a protocol's on-chain address and verify it holds code.
@@ -280,7 +314,7 @@ def discover_contract(
     ``rpc_url`` is the endpoint to verify against. Without it the result is
     unverified candidates only -- the address is a lead until a call confirms it.
     """
-    client = client or YouComClient()
+    client = client or KeylessSearch()
     res = DiscoveryResult(kind="contract", query=f"{protocol} {chain}".strip())
     query = f"{protocol} {chain} contract address etherscan deployed".strip()
     r = client.search(query, count=count)
@@ -322,7 +356,7 @@ def discover_contract(
 def discover_chain(
     name: str,
     *,
-    client: Optional[YouComClient] = None,
+    client: Optional[_SearchLike] = None,
     count: int = 8,
 ) -> DiscoveryResult:
     """Resolve a chain's numeric id from its name, and report the source.
@@ -333,7 +367,7 @@ def discover_chain(
     then only a *single* id is treated as verified -- several ids (a name shared
     by a testnet) are reported as ambiguous, never guessed.
     """
-    client = client or YouComClient()
+    client = client or KeylessSearch()
     res = DiscoveryResult(kind="chain", query=name)
 
     # 1) The keyless registry: exact and deterministic.
@@ -343,7 +377,7 @@ def discover_chain(
         res.ok = True
         return res
 
-    # 2) You.com search, only if the registry did not have it.
+    # 2) keyless search, only if the registry did not have it.
     r = client.search(f"{name} chain id network id", count=count,
                       include_domains=RPC_SOURCE_DOMAINS)
     if not r.ok:

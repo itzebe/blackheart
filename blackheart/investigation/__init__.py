@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -500,7 +501,9 @@ def _command_for(method: str, hyp: GeneratedHypothesis) -> str:
     project harness substitutes the concrete test path. The command is stated so
     a reviewer can run it, not so it always succeeds unedited.
     """
-    slug = hyp.component.replace(" ", "") or "Target"
+    # The component name comes from the surface (and may come from a model), and
+    # the command runs through a shell, so it is quoted rather than interpolated.
+    slug = shlex.quote(hyp.component.replace(" ", "")) or "Target"
     if method == "stateful-fuzz":
         return f"python3 -m blackheart fuzz --target <target>   # invariant {hyp.invariant_id or hyp.invariant}"
     if method == "fork-harness":

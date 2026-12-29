@@ -24,6 +24,33 @@ from typing import Any, Iterable, Optional
 from .. import doctrine, objectives
 
 
+#: How the repository writes a path, in the order a citation is resolved: the
+#: root, then the package (a module path is written without ``blackheart/``), then
+#: the fixture tree (a fixture is written by its own relative path), then a
+#: dot-directory written without its dot (``github/workflows/ci.yml``).
+SEARCH_ROOTS: tuple[str, ...] = ("", "blackheart", "tests/fixtures")
+
+#: A dot-directory is often written without the dot. These are the ones the
+#: repository's own documents cite that way.
+DOTTED_DIRS: tuple[str, ...] = ("github", "openhands")
+
+
+def _candidate_paths(raw: str, document_dir: Optional[Path] = None) -> list[str]:
+    """Every way this repository writes ``raw``, in resolution order."""
+    candidates: list[str] = []
+    if document_dir is not None and str(document_dir) not in ("", "."):
+        candidates.append(str(document_dir / raw))
+    candidates += [f"{prefix}/{raw}" if prefix else raw for prefix in SEARCH_ROOTS]
+    head = raw.split("/", 1)[0]
+    if head in DOTTED_DIRS:
+        candidates.append(f".{raw}")
+    return candidates
+
+#: A citation written this way names a file in a tree this repository does not
+#: carry (a scanned target, an audit report, another project).
+EXTERNAL_PREFIX = "external:"
+
+
 class GroundingError(Exception):
     """A reference did not resolve. ``status`` is ``UNGROUNDED``/``CONTRADICTED``."""
 
@@ -37,6 +64,25 @@ class GroundingError(Exception):
 @lru_cache(maxsize=4096)
 def _token_re(symbol: str) -> re.Pattern[str]:
     return re.compile(r"(?<![\w$.])" + re.escape(symbol) + r"(?![\w$])")
+
+
+@lru_cache(maxsize=8)
+def _ignored_top_level(root: str = ".") -> frozenset[str]:
+    """The top-level directories the repository's own ``.gitignore`` excludes."""
+    try:
+        text = (Path(root) / ".gitignore").read_text(encoding="utf-8")
+    except OSError:
+        return frozenset()
+    names: set[str] = set()
+    for line in text.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith(("#", "!")):
+            continue
+        head = entry.split("*", 1)[0].strip("/")
+        if not head:
+            continue
+        names.add(head.split("/", 1)[0] + "/")
+    return frozenset(names)
 
 
 @lru_cache(maxsize=1)
@@ -91,35 +137,73 @@ class GroundTruth:
         *,
         findings_root: Optional[str | os.PathLike] = None,
         evidence_root: Optional[str | os.PathLike] = None,
+        document: Optional[str | os.PathLike] = None,
     ) -> None:
         self.root = Path(root).expanduser().resolve()
         self._findings_root = findings_root
         self._evidence_root = evidence_root
+        #: The document being audited, relative to the root. A README cites its
+        #: own files relative to itself (`test/Fork.t.sol` in that harness), so
+        #: its directory is searched before the repository's own conventions.
+        self.document_dir = Path(document).parent if document else None
         self._lines: dict[Path, list[str]] = {}
         self._test_names: Optional[set[str]] = None
+        #: Which search root answered the last ``resolve_path`` call.
+        self.last_resolved: str = ""
 
     # -- files ---------------------------------------------------------- #
     def resolve_path(self, path: str) -> Path:
-        """A path inside the root, or ``UNGROUNDED`` when it is absent/escapes."""
+        """A path inside the root, or ``UNGROUNDED`` when it is absent/escapes.
+
+        The repository writes a module path without its package prefix
+        (``ingest/synthesize.py``), a fixture by its fixture-relative path and a
+        workflow without the leading dot, so each of those roots is tried in
+        order and ``last_resolved`` records which one answered. A citation that
+        names an external tree (``external:<path>``) and a path under a
+        git-ignored store are ``UNVERIFIABLE`` with the reason -- never a false
+        pass and never a false failure.
+        """
         raw = (path or "").strip().strip("`'\"")
         if not raw:
             raise GroundingError("UNGROUNDED", "the claim names no path")
+        if raw.startswith(EXTERNAL_PREFIX):
+            named = raw[len(EXTERNAL_PREFIX):]
+            raise GroundingError(
+                "UNVERIFIABLE",
+                f"{named!r} is relative to an external tree (the target or a "
+                "third-party source), which this repository cannot check")
         if os.path.isabs(raw):
             raise GroundingError(
                 "UNGROUNDED", f"{raw!r} is absolute; a claim is grounded inside the root")
-        candidate = (self.root / raw).resolve()
-        try:
-            inside = os.path.commonpath([str(self.root), str(candidate)]) == str(self.root)
-        except ValueError:
-            inside = False
-        if not inside:
+        for written in _candidate_paths(raw, self.document_dir):
+            candidate = (self.root / written).resolve()
+            try:
+                inside = os.path.commonpath(
+                    [str(self.root), str(candidate)]) == str(self.root)
+            except ValueError:
+                inside = False
+            if not inside:
+                raise GroundingError(
+                    "UNGROUNDED", f"{raw!r} escapes the root {str(self.root)!r}")
+            if not candidate.exists():
+                continue
+            if candidate.is_dir():
+                raise GroundingError("CONTRADICTED", f"{raw!r} is a directory, not a file")
+            self.last_resolved = written
+            return candidate
+        if self._under_ignored_store(raw):
             raise GroundingError(
-                "UNGROUNDED", f"{raw!r} escapes the root {str(self.root)!r}")
-        if not candidate.exists():
-            raise GroundingError("UNGROUNDED", f"{raw!r} does not exist under the root")
-        if candidate.is_dir():
-            raise GroundingError("CONTRADICTED", f"{raw!r} is a directory, not a file")
-        return candidate
+                "UNVERIFIABLE",
+                f"{raw!r} lives under a git-ignored store; it exists only on an "
+                "operator's host and this repository cannot carry it")
+        tried = ", ".join(repr(written) for written in _candidate_paths(raw, self.document_dir))
+        raise GroundingError(
+            "UNGROUNDED", f"{raw!r} does not exist under the root (tried {tried})")
+
+    def _under_ignored_store(self, raw: str) -> bool:
+        """Is the path under a top-level directory ``.gitignore`` excludes?"""
+        first = raw.split("/", 1)[0] + "/"
+        return first in _ignored_top_level(str(self.root))
 
     def lines(self, path: str) -> tuple[Path, list[str]]:
         resolved = self.resolve_path(path)

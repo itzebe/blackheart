@@ -1,4 +1,4 @@
-"""Known-issue lookup for a watch target (You.com duplicate check).
+"""Known-issue lookup for a watch target (keyless duplicate check).
 
 When a watched target changes, the question is not only "what moved" but "has
 this already been reported?". This maps a :class:`~blackheart.watch.registry.Target`

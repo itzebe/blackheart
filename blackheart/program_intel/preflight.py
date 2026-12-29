@@ -184,9 +184,32 @@ def _fetch(url: str, timeout: float) -> str:
         charset = response.headers.get_content_charset() or "utf-8"
         body = raw.decode(charset, errors="replace")
         content_type = (response.headers.get_content_type() or "").lower()
+    if content_type in {"application/pdf", "application/octet-stream"} and raw[:4] == b"%PDF":
+        raise ValueError(
+            "the document is a PDF; this tool reads text, so extract it first "
+            "(for example `pypdf`) and pass the .txt")
     if content_type in {"text/html", "application/xhtml+xml"} or "<html" in body[:2000].lower():
         return html_to_text(body)
-    return body
+    return _require_text(body, url)
+
+
+def _require_text(text: str, source: str) -> str:
+    """Refuse a binary payload: decoding it would record a read that did not happen.
+
+    A PDF, an archive or an image decoded as UTF-8 is mostly replacement
+    characters, and the preflight would then report the document as read while its
+    text is noise -- a silently empty known-issue corpus, which is the one outcome
+    the eligibility gate must never accept.
+    """
+    if not text:
+        return text
+    sample = text[:4096]
+    noise = sample.count("\ufffd") + sample.count("\x00")
+    if noise > max(8, len(sample) // 20):
+        raise ValueError(
+            f"{source} is not text (binary content); extract its text and pass that "
+            "instead -- it cannot be read as a document")
+    return text
 
 
 def _read(source: str, *, kind: str, timeout: float) -> tuple[Document, str]:
@@ -201,7 +224,13 @@ def _read(source: str, *, kind: str, timeout: float) -> tuple[Document, str]:
                 raise FileNotFoundError(f"no such file: {source}")
             if path.stat().st_size > MAX_DOCUMENT_BYTES:
                 raise ValueError(f"document larger than {MAX_DOCUMENT_BYTES} bytes")
-            text = path.read_text(encoding="utf-8", errors="replace")
+            raw = path.read_bytes()
+            if raw[:4] == b"%PDF":
+                raise ValueError(
+                    "the document is a PDF; this tool reads text, so extract it "
+                    "(for example `pypdf`) and pass the .txt -- a PDF decoded as "
+                    "UTF-8 would be recorded as read and its text would be noise")
+            text = _require_text(raw.decode("utf-8", errors="replace"), source)
             if path.suffix.lower() in {".html", ".htm"} or "<html" in text[:2000].lower():
                 text = html_to_text(text)
     except (urllib.error.URLError, urllib.error.HTTPError, OSError, ValueError) as exc:

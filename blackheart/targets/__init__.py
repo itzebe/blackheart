@@ -127,7 +127,7 @@ def rpc_url(target: ForkTarget) -> str:
     """The RPC URL for a fork target: the operator's env var, else a live one.
 
     The operator's ``rpc_env`` value always wins and is used verbatim. Otherwise a
-    live endpoint is resolved (registry -> You.com -> probed fallback) and, if none
+    live endpoint is resolved (registry -> keyless search -> probed fallback) and, if none
     answers, the target's declared default is returned as a last resort -- the
     caller still probes it and reports an unreachable endpoint honestly.
     """

@@ -162,6 +162,17 @@ def classify_statement(statement: str) -> str:
         return "unresolved-internal-call"
     if "[" in s and "=" in s and "(" in s:
         return "struct-literal-write"
+    if re.match(r"^\([^()]*\)\s*=", s):
+        # A tuple destructure the model could not resolve (e.g. a tuple of
+        # ``abi.decode`` results into a struct field and a local): the AST front
+        # reads the tuple type and Slither names it. Named so it is not ``other``.
+        return "tuple-destructure"
+    if re.match(r"^[A-Za-z_]\w*\.[A-Za-z_]\w*\s*=[^=]", s) and "(" in s:
+        # ``swap.amountOut = ISwapRouterV3(router).exactInput(...)``: an external
+        # call (an unmodelled DEX interaction) whose opaque return is written to a
+        # struct field. The result is a bounded input, not a value the model can
+        # derive; named so the blind spot is actionable rather than ``other``.
+        return "struct-field-from-call"
     return "other"
 
 

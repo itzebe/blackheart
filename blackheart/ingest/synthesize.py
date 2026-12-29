@@ -419,6 +419,20 @@ class _Parser:
             node = self._ternary()
             self._eat(")")
             return node
+        if tok == "[":
+            # An array literal ``[a, b, c]`` (a fixed-size memory array's
+            # initialiser). Every element is evaluated exactly, so the list it
+            # builds carries the real values -- ``.length`` and ``x[i]`` then
+            # work through the same paths a ``new T[](n)`` list does.
+            self._eat("[")
+            items: list[tuple] = []
+            if self._peek() != "]":
+                items.append(self._ternary())
+                while self._peek() == ",":
+                    self._eat(",")
+                    items.append(self._ternary())
+            self._eat("]")
+            return ("array", tuple(items))
         if _NUMBER_RE.fullmatch(tok):
             token = self._eat()
             unit = self._peek()
@@ -506,6 +520,31 @@ class _Parser:
                     node = ("member", node, field)
                 elif self._peek() == "(":
                     self._eat("(")
+                    _member = (node[2] if node[0] == "member"
+                               else node[1] if node[0] == "id" else "")
+                    if self._peek() == "{" and _member[:1].isupper():
+                        # ``Lib.Type({...})``: a *qualified* struct literal used as
+                        # a value or an argument (Euler passes
+                        # ``ISwapRouterV3.ExactInputSingleParams({...})`` to the
+                        # router). A named-field literal names the struct's own
+                        # fields, so binding them is exact even when the tree does
+                        # not carry the declaration (an interface's params struct
+                        # lives in a dependency). The unqualified ``Foo({...})``
+                        # form is the cast path above; ``_undeclared_struct_literal``
+                        # still refuses a truly undeclared *unqualified* literal.
+                        self._eat("{")
+                        fields: list[tuple[str, tuple]] = []
+                        while self._peek() != "}":
+                            field = self._eat()
+                            self._eat(":")
+                            fields.append((field, self._ternary()))
+                            if self._peek() != ",":
+                                break
+                            self._eat(",")
+                        self._eat("}")
+                        self._eat(")")
+                        node = ("struct", tuple(fields))
+                        continue
                     args = self._call_args()
                     self._eat(")")
                     if node[0] == "id":
@@ -1321,7 +1360,7 @@ def _split_call(text: str) -> Optional[tuple[str, str, Optional[str], str]]:
     # the whole expression as its receiver, which is not an address the model
     # can resolve -- and reads as an external call to nothing. The receiver is
     # the last operand, after the final operator.
-    cut = max(receiver.rfind(ch) for ch in "&|!,;?")
+    cut = max(receiver.rfind(ch) for ch in "&|!,;?<>=")
     if cut >= 0:
         receiver = receiver[cut + 1:].strip()
     if not receiver:
@@ -1450,6 +1489,12 @@ _LOCAL_DECL_RE = re.compile(
     r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(?:\[[^\]]*\])*)"
     r"(?:\s+(?P<loc>memory|storage|calldata))?\s+"
     r"(?P<name>[A-Za-z_]\w*)\s*(?:=\s*(?P<value>.+))?$", re.S)
+#: A fixed-size array type with a numeric size, ``T[N]`` (single dimension). A
+#: literal-initialised local of this type (``uint24[4] memory fees = [a,b,c,d]``)
+#: binds its exact elements -- the literals are known, so this invents no value,
+#: unlike a zero-filled value array, which stays refused.
+_FIXED_ARRAY_TYPE_RE = re.compile(
+    r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\[\s*\d+\s*\]")
 _IGNORED_CALL_RECEIVERS = frozenset({
     "msg", "block", "tx", "abi", "super", "this", "address", "type", "payable",
 })
@@ -1494,7 +1539,8 @@ _ASSERT_RE = re.compile(r"^assert\s*\((.*)\)$", re.S)
 _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 #: ``revert("msg")`` and a custom-error ``revert SomeError(args)`` both abort
 #: unconditionally; the error payload is not modelled, only the abort.
-_REVERT_RE = re.compile(r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*\s*\(.*\))?$", re.S)
+_REVERT_RE = re.compile(
+    r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\(.*\))?$", re.S)
 #: ``assembly { revert(add(reason, 0x20), mload(reason)) }`` is how a modern
 #: contract bubbles a caught revert. With no stateful opcode in the block, the
 #: revert is all it does, so the path ends and no write survives it.
@@ -2148,6 +2194,21 @@ _STORAGE_ALIAS_RE = re.compile(
     r"^(?P<type>[A-Za-z_]\w*)\s+storage\s+(?P<name>[A-Za-z_$]\w*)\s*=\s*.+$")
 
 
+def _storage_pointer_struct(typ: str, structs) -> Optional[str]:
+    """The struct ``X`` named by an ``X storage y`` declaration, if declared.
+
+    A storage pointer binds a slot, not a value (OZ v5's ``$``, or Euler's
+    ``(, AssetStorage storage assetStorage,,) = CALLER()``). Aliasing it to
+    ``__ns_X`` -- as the single ``X storage y = ...`` form already does -- makes a
+    later ``y.users[a].balance = v`` a real state write instead of an opaque one.
+    """
+    m = re.fullmatch(r"(?P<type>[A-Za-z_]\w*)\s+storage", (typ or "").strip())
+    if m is not None and structs and m.group("type") in structs:
+        return m.group("type")
+    return None
+
+
+
 def _callee_params(names, callee: str) -> Optional[tuple[str, ...]]:
     """The declared parameter names of an internal callee, when they are known."""
     if isinstance(names, dict):
@@ -2647,7 +2708,8 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
                       unmodelled: list[str], *, opaques: Optional[dict[str, tuple]],
                       state_names: Optional[frozenset],
                       wrapping: Optional[bool],
-                      structs: Optional[dict] = None) -> bool:
+                      structs: Optional[dict] = None,
+                      internal_names: frozenset[str] = frozenset()) -> bool:
     """Parse ``lhs op value`` and chained ``a = b = value`` assignments."""
     bit = _BITWISE_ASSIGN_RE.match(stmt)
     if bit is not None:
@@ -2694,7 +2756,7 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
         if not _parse_assignment(
                 f"{inner_lhs} {inner_op} {inner_value}", condition, effects,
                 ordered, unmodelled, opaques=opaques, state_names=state_names,
-                wrapping=wrapping, structs=structs):
+                wrapping=wrapping, structs=structs, internal_names=internal_names):
             return False
     struct_value = _struct_value(value_text, structs) if value_text else None
     try:
@@ -2719,15 +2781,22 @@ def _parse_assignment(stmt: str, condition: Optional[tuple],
             unmodelled.append(stmt)
             return False
         base, path = parsed
+        # An external call's return written into a field is a bounded input,
+        # never an assumed value -- the same over-approximation a plain
+        # ``uint x = extcall(...)`` uses. ``_opaque_value`` keeps the call exact
+        # when a resolver can read it and falls back to a declared input
+        # otherwise; the call's own state effects stay unmodelled.
+        target_value = (_opaque_value(value, target_text, "", opaques, internal_names)
+                        if value is not None else value)
         legacy = _legacy_effect_fields(path)
         if legacy is None:
-            effect = _Effect(kind, base, None, value, condition, local=False,
+            effect = _Effect(kind, base, None, target_value, condition, local=False,
                              wrapping=wrapping, path=path)
         else:
             shape, index, index2, member, index3 = legacy
             target = f"{base}.{member}" if shape == "member_only" else base
             member_field = "" if shape == "member_only" else member
-            effect = _Effect(kind, target, index, value, condition, member_field,
+            effect = _Effect(kind, target, index, target_value, condition, member_field,
                              local=False, index2=index2, index3=index3,
                              wrapping=wrapping)
         effects.append(effect)
@@ -3105,7 +3174,8 @@ def _parse_with_hoisted_increments(
                 local_unmodelled,
                 opaques=kwargs.get("opaques"),
                 state_names=kwargs.get("state_names"),
-                wrapping=kwargs.get("wrapping"), structs=kwargs.get("structs")):
+                wrapping=kwargs.get("wrapping"), structs=kwargs.get("structs"),
+                internal_names=kwargs.get("internal_names", frozenset())):
             # A statement that is a gap must not move state: the caller's lists
             # are extended only once every part of it parsed.
             unmodelled.append(original)
@@ -3333,6 +3403,28 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
                 local_types[name] = _infer_var_type(value_text)
         elif local_types is not None:
             local_types[name] = declared
+        if (value_text is not None and value_text.strip().startswith("[")
+                and (fixed := _FIXED_ARRAY_TYPE_RE.fullmatch(declared))):
+            # ``uint24[4] memory fees = [uint24(3000), 10000, 500, 100]``: a
+            # fixed-size array whose elements are literals. The exact values are
+            # bound as the local (Euler's fee-tier selection loop reads
+            # ``fees.length`` and ``fees[i]``), so nothing is invented -- a value
+            # array with no literal initialiser is still refused below.
+            arr_text = value_text.strip()
+            if arr_text.endswith(";"):
+                arr_text = arr_text[:-1].rstrip()
+            try:
+                arr_node = parse_expression(arr_text)
+            except ValueError:
+                arr_node = None
+            if arr_node is not None and arr_node[0] == "array":
+                if local_types is not None:
+                    local_types[name] = fixed.group(1).strip()
+                effect = _Effect("assign", name, None, arr_node,
+                                 condition, local=True)
+                effects.append(effect)
+                ordered.append(effect)
+                return False
         ternary_text = (_split_top_level_ternary(value_text)
                         if value_text is not None else None)
         if ternary_text is not None and _PRIMITIVE_TYPE_RE.match(type_name):
@@ -4011,18 +4103,48 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         # holds a struct field as the flat key ``vars.balance``, so the path is
         # kept whole; taking only the last token would write an unrelated local.
         paths = tuple(_assign_path(part) for part in parts)
-        if (not any(targets) or receiver in _IGNORED_CALL_RECEIVERS
+        # A tuple target declared ``X storage y`` is a storage pointer, not a
+        # value: alias it to ``__ns_X`` (like the single ``X storage y = ...``
+        # form) so ``y.users[a].balance = v`` becomes a real write. Euler binds
+        # its module storage this way: ``(, AssetStorage storage assetStorage,,)
+        # = CALLER()``. Exclude the pointer from the call's return binding.
+        pointer_bound = False
+        if aliases is not None or local_types is not None:
+            for target, typ in zip(targets, target_types):
+                struct_name = _storage_pointer_struct(typ, structs)
+                if target and struct_name is not None:
+                    if aliases is not None:
+                        aliases[target] = f"__ns_{struct_name}"
+                    if local_types is not None:
+                        local_types[target] = struct_name
+                    pointer_bound = True
+        if pointer_bound:
+            keep = tuple(
+                i for i, (t, typ) in enumerate(zip(targets, target_types))
+                if t and _storage_pointer_struct(typ, structs) is None)
+            targets = tuple(targets[i] for i in keep)
+            target_types = tuple(target_types[i] for i in keep)
+            paths = tuple(paths[i] for i in keep)
+        if ((not pointer_bound and not any(targets))
+                or receiver in _IGNORED_CALL_RECEIVERS
                 or any(path and not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*",
                                                  path)
                        for path in paths)):
             unmodelled.append(stmt)
             return False
         try:
-            args = tuple(_parse_arg(arg, opaques, structs=structs) for arg in _split_args(args_text))
+            args = tuple(_parse_arg(arg, opaques, structs=structs)
+                         for arg in _split_args(args_text) if arg.strip())
             value = _call_value(opts)
         except ValueError:
             unmodelled.append(stmt)
             return False
+        if pointer_bound and not targets:
+            # The statement binds only storage pointers: record the call (a
+            # composition may still link it) but it assigns no value.
+            calls.append(_Call(receiver, op, args, condition, value=value))
+            ordered.append(calls[-1])
+            return True
         if any("." in path for path in paths):
             # An interface call returns values the tree does not declare: each
             # target is a bounded declared input, the same over-approximation a
@@ -4070,23 +4192,27 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             value = _parse_arg(m.group("value"), opaques, structs=structs)
         except ValueError:
             value = None
+        parsed_targets = tuple(_split_lvalue(t) if t else None for t in targets)
         if (value is None or value[0] != "opaque" or not targets
-                or any(not target or not re.fullmatch(r"[A-Za-z_]\w*", target)
-                       for target in targets)):
+                or any(parsed is None for parsed in parsed_targets)):
             unmodelled.append(stmt)
             return False
-        for target, typ in zip(targets, target_types):
-            key = f"__opaque_value_{target}"
+        for target, typ, parsed in zip(targets, target_types, parsed_targets):
+            key = "__opaque_value_" + re.sub(r"[^A-Za-z0-9_]", "_", target)
             while opaques is not None and key in opaques:
                 key += "_"
             if opaques is not None:
                 opaques[key] = tuple(_opaque_domain(typ))
-            local = state_names is None or target not in state_names
+            base, path = parsed
+            # A struct/index field is held under the flat path key the model
+            # writes and reads (``params.payload``); a bare name is a new local
+            # (a typed tuple declaration) unless it is a state variable.
+            local = False if path else (state_names is None or base not in state_names)
             effect = _Effect("assign", target, None, ("opaque", key), condition,
                              local=local)
             effects.append(effect)
             ordered.append(effect)
-            if local_types is not None:
+            if local_types is not None and not path:
                 local_types.setdefault(target, typ)
         return True
     m = _NEW_ARRAY_ASSIGN_RE.match(stmt)
@@ -4306,7 +4432,8 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
         # spelling was modelled.
         return _parse_assignment(
             stmt, condition, effects, ordered, unmodelled, opaques=opaques,
-            state_names=state_names, wrapping=wrapping, structs=structs)
+            state_names=state_names, wrapping=wrapping, structs=structs,
+            internal_names=internal_names)
     if m:
         base = m.group("base")
         index_text = m.group("index")
@@ -4326,7 +4453,9 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             unmodelled.append(stmt)
             return False
         call = _Call(receiver, op, args, condition,
-                     assign_lvalue=(base, index, index2, member or ""))
+                     assign_lvalue=(base, index, index2, member or ""),
+                     assign_fallback=_lvalue_fallback(
+                         base, member or "", op, opaques, internal_names))
         calls.append(call)
         ordered.append(call)
         return True
@@ -4353,7 +4482,8 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             return True
     if _parse_assignment(
             stmt, condition, effects, ordered, unmodelled, opaques=opaques,
-            state_names=state_names, wrapping=wrapping, structs=structs):
+            state_names=state_names, wrapping=wrapping, structs=structs,
+            internal_names=internal_names):
         return True
     try:
         node = parse_expression(stmt)
@@ -4487,6 +4617,28 @@ def _opaque_assignment(name: str, opaques: Optional[dict[str, tuple]],
     while key in opaques:
         key += "_"
     opaques[key] = tuple(_opaque_domain(typ))
+    return ("opaque", key)
+
+
+def _lvalue_fallback(base: str, member: str, op: str,
+                     opaques: Optional[dict[str, tuple]],
+                     internal_names: frozenset[str]) -> Optional[tuple]:
+    """A bounded input for ``base[i].member = recv.op(...)`` when ``op`` is unlinked.
+
+    ``swap.amountOut = router.exactInputSingle(...)`` has no callee the model can
+    read, so the field is set from a declared input the certifier explores -- the
+    same over-approximation a plain ``uint x = extcall(...)`` uses, never a silent
+    zero that would make a downstream ``require(field >= min)`` wrongly
+    unreachable. A link (an in-tree callee) resolves the call exactly and never
+    uses the fallback; an internal helper is left to its own resolution, so a gap
+    stays a gap.
+    """
+    if opaques is None or op in internal_names:
+        return None
+    key = f"__opaque_lvalue_{base}_{member}"
+    while key in opaques:
+        key += "_"
+    opaques[key] = tuple(_opaque_domain(""))
     return ("opaque", key)
 
 
@@ -4950,6 +5102,14 @@ def _parse_try(item: tuple, condition: Optional[tuple],
         # ``catch (bytes memory reason)`` binds the callee's revert payload; the
         # model cannot read a foreign revert, so it is a bounded input.
         declared = catch_params[index].strip()
+        # ``catch Error(string memory err)`` / ``catch Panic(uint256 code)`` bind
+        # the payload *inside* the named error's parentheses; the inner clause is
+        # ``(string memory err)``. Extracting it is what binds ``err`` -- without
+        # it every ``catch Error(...)`` body that reads its reason (Euler's
+        # ``revert(abi.encodePacked(..., err))``) was an unknown identifier.
+        named = re.fullmatch(r"(?:Error|Panic)\s*\((.*)\)", declared, re.S)
+        if named is not None:
+            declared = named.group(1)
         if declared.startswith("(") and declared.endswith(")"):
             declared = declared[1:-1]
         for part in _split_args(declared):
@@ -6472,7 +6632,23 @@ def _return_expressions(body: str) -> tuple[tuple[tuple, ...], str]:
                     return False
                 continue
             if item[0] == "try":
-                # The return extractor does not descend into a try/catch body.
+                # A ``return`` inside the try (success) body is a real function
+                # return; its value is the try call's bound return. Bind the
+                # ``returns (T v)`` names as opaque inputs so the value reads,
+                # then walk the body. Skipping it made every ``try X() returns
+                # (v) { return v; }`` helper a "return value could not be read"
+                # gap (TwapOracle._fetchLatestPrice and every oracle refresh).
+                returns_m = re.search(r"\breturns\s*\(([^)]*)\)", item[1])
+                if returns_m:
+                    for binding in returns_m.group(1).split(","):
+                        nm = re.search(r"([A-Za-z_]\w*)\s*$", binding.strip())
+                        if nm and nm.group(1) not in locals_:
+                            locals_[nm.group(1)] = ("opaque", nm.group(1))
+                if item[2] and not walk(item[2], condition):
+                    return False
+                for cb in item[3]:
+                    if cb and not walk(cb, condition):
+                        return False
                 continue
             _kind, cond_text, then, otherwise = item
             try:
@@ -7178,7 +7354,8 @@ class SynthesizedTarget(Target, PureState):
                  share_price: Optional[tuple[str, str]] = None,
                  array_vars: tuple[tuple[str, str], ...] = (),
                  namespaces: dict[str, tuple[tuple[str, str], ...]] | None = None,
-                 array_length: int = 2) -> None:
+                 array_length: int = 2,
+                 allowance_unmatched: frozenset[str] = frozenset()) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
@@ -7203,6 +7380,9 @@ class SynthesizedTarget(Target, PureState):
         #: executed, never skipped, because the abort is the guard.
         self._may_revert = frozenset(may_revert)
         self._invariants = invariants
+        #: Operations that spend another holder's balance without consuming the
+        #: allowance: the step records it so the invariant can read it.
+        self._allowance_unmatched = allowance_unmatched
         self._owner_var = owner_var
         self._mappings = mappings
         self._scalars = scalars
@@ -7404,6 +7584,25 @@ class SynthesizedTarget(Target, PureState):
         base = min(pool)
         return [v for v in (base // 1000, base // 100, base // 10) if v > 2]
 
+    def _threshold_scales(self) -> list[int]:
+        """Values that cross a threshold the contract compares against.
+
+        A cap invariant asserts ``supply <= cap``, but the declared domain of a
+        mint amount is ``{0, 1, 2, 100}``; against a cap of 1000 no sequence can
+        exceed it, so a cap break is unreachable for a reason that has nothing
+        to do with the code. The values are the cap's own neighbours, derived
+        from the seeded state and offered only when that invariant exists.
+        """
+        scalars = [k for k, v in self.seed.items()
+                   if isinstance(v, int) and not isinstance(v, bool)]
+        pair = _cap_pair(scalars)
+        if pair is None:
+            return []
+        cap = self.seed[pair[1]]
+        if not isinstance(cap, int) or cap <= 2:
+            return []
+        return sorted({cap, cap + 1, cap - 1})
+
     def state_changing_ops(self) -> frozenset[str]:
         """The modelled operations whose mutability allows a state write."""
         return frozenset(
@@ -7414,12 +7613,15 @@ class SynthesizedTarget(Target, PureState):
     def ops(self) -> list[OpSpec]:
         specs: list[OpSpec] = []
         scales = self._rate_scales()
+        thresholds = self._threshold_scales()
         for model in self._op_models.values():
             domain = {}
             for name, decl in zip(model.params, model.param_decls or model.params):
                 domain[name] = _param_domain(decl, wrap=self._wrap)
                 if scales and "int" in decl:
                     domain[name] = sorted({*domain[name], *scales})
+                if thresholds and "int" in decl:
+                    domain[name] = sorted({*domain[name], *thresholds})
                 if name in model.bounded_params:
                     # A loop bound / array length: keep it within the unroll and
                     # array bound so the model never under-counts iterations.
@@ -7798,13 +8000,18 @@ class SynthesizedTarget(Target, PureState):
                                     return fail()
                                 continue
                             if result.unmodelled and item.assign_fallback is not None:
-                                # A condition call whose callee is unmodelled: the
-                                # branch is the declared bounded input (opaque),
-                                # not a guess, and both branches stay reachable.
+                                # A call whose callee is unmodelled: its return is
+                                # the declared bounded input (opaque), not a guess,
+                                # so the field/branch stays reachable.
                                 try:
-                                    ctx.setdefault("locals", {})[item.assign_to] = _eval(
-                                        item.assign_fallback, candidate, actor,
-                                        params, ctx)
+                                    value = _eval(item.assign_fallback, candidate,
+                                                  actor, params, ctx)
+                                    if item.assign_lvalue is not None:
+                                        self._write_lvalue(candidate,
+                                                           item.assign_lvalue,
+                                                           value, actor, params, ctx)
+                                    else:
+                                        ctx.setdefault("locals", {})[item.assign_to] = value
                                 except (ValueError, TypeError, KeyError):
                                     return fail()
                                 continue
@@ -7842,8 +8049,22 @@ class SynthesizedTarget(Target, PureState):
                                                     params, ctx):
                                 return fail()
                     elif item.assign_lvalue is not None:
-                        # An external call with no link is unmodelled: never
-                        # treat an unknown outcome as success.
+                        if item.assign_fallback is not None:
+                            # An unlinked external call's return written into a
+                            # struct/index field is a bounded input: bind it so the
+                            # field is a value the certifier explores, never a
+                            # silent zero that would make a downstream
+                            # ``require(field >= min)`` wrongly unreachable.
+                            try:
+                                value = _eval(item.assign_fallback, candidate,
+                                              actor, params, ctx)
+                                self._write_lvalue(candidate, item.assign_lvalue,
+                                                   value, actor, params, ctx)
+                            except (ValueError, TypeError, KeyError):
+                                return fail()
+                            continue
+                        # Otherwise an external call with no link is unmodelled:
+                        # never treat an unknown outcome as success.
                         return fail()
                     elif (_is_actor_receiver(item, params, actor)
                           or is_native_transfer(item)):
@@ -7899,6 +8120,8 @@ class SynthesizedTarget(Target, PureState):
                 # them a helper that returns a local (Euler's ``dirty``) has no
                 # value the caller can read.
                 frame_out.update(ctx.get("locals") or {})
+            if self._allowance_unmatched and model.name in self._allowance_unmatched:
+                state[_ALLOWANCE_FLAG] = 1
             return True
         finally:
             stack.discard(model.name)
@@ -8493,6 +8716,13 @@ class SynthesizedTarget(Target, PureState):
                         "mapping")
                 root = {}
                 locals_[effect.target] = root
+        elif effect.target in params and isinstance(params.get(effect.target), dict):
+            # A storage-pointer parameter aliases the caller's storage: Euler's
+            # ``increaseBalance(assetStorage, ...)`` writes ``assetStorage.…``
+            # through the pointer, so the write must land in the caller's dict
+            # (``__ns_AssetStorage``), not a detached ``state["assetStorage"]``
+            # that nothing reads.
+            root = params[effect.target]
         else:
             root = state.get(effect.target)
             if not isinstance(root, dict):
@@ -9827,6 +10057,62 @@ def _referenced_libraries(contract: ContractSurface,
     return {lib: libraries[lib] for lib in libraries if lib in named}
 
 
+_SAFECAST_CAST_RE = re.compile(
+    r"\bSafeCast\s*\.\s*("
+    r"toUint(?:\d+)|toInt(?:\d+)|toAddress|toBytes32)\s*\(")
+
+
+def _safecast_as_cast(match: "re.Match") -> str:
+    name = match.group(1)
+    if name.startswith("toUint"):
+        return "uint" + name[6:] + "("
+    if name.startswith("toInt"):
+        return "int" + name[5:] + "("
+    if name == "toAddress":
+        return "address("
+    return "bytes32("   # toBytes32
+
+
+#: OZ ``Math.Rounding`` is ``{Down, Up, Ceil, Floor}`` = 0,1,2,3. A tree without
+#: OZ on disk cannot fold the enum member, so a rounding-up library call
+#: ``Math.mulDiv(a, b, c, Math.Rounding.Ceil)`` read as ``unknown identifier
+#: Math`` -- every such call a gap. Fold the ordinal; the rounding *behaviour*
+#: is not modelled either way (the value is the same over-approximation).
+_MATH_ROUNDING = {"Down": 0, "Up": 1, "Ceil": 2, "Floor": 3}
+_MATH_ROUNDING_RE = re.compile(
+    r"\bMath\s*\.\s*Rounding\s*\.\s*(Down|Up|Ceil|Floor)\b")
+
+
+def _math_rounding_as_int(match: "re.Match") -> str:
+    return str(_MATH_ROUNDING[match.group(1)])
+
+
+def _normalise_canonical_library_calls(contract: ContractSurface) -> ContractSurface:
+    """Spell a known-but-unvendored canonical library call as the cast it is.
+
+    ``SafeCast.toUint48(x)`` is a checked narrowing cast the engine already models
+    as ``uint48(x)`` (a truncation, never a free input), but OZ's ``SafeCast`` is
+    often not on disk -- a dependency the tree does not vendor -- so
+    ``_normalise_library_calls`` has no body to inline and the call read as an
+    unresolved receiver (28 such gaps on a real protocol). Rewriting it to the
+    plain cast keeps the value modelled; the range check ``SafeCast`` adds is the
+    same over-approximation an explicit narrowing cast already carries, and for
+    the values it guards (a timestamp, an amount) the value is in range, so the
+    model is unchanged where it matters.
+    """
+    changed = False
+    funcs = []
+    for func in contract.functions:
+        body = _SAFECAST_CAST_RE.sub(_safecast_as_cast, func.body)
+        body = _MATH_ROUNDING_RE.sub(_math_rounding_as_int, body)
+        if body != func.body:
+            changed = True
+            funcs.append(replace(func, body=body))
+        else:
+            funcs.append(func)
+    return replace(contract, functions=tuple(funcs)) if changed else contract
+
+
 def _normalise_library_calls(contract: ContractSurface,
                              libraries: dict[str, ContractSurface],
                              own_names: frozenset = frozenset(),
@@ -10519,6 +10805,21 @@ def _no_wrap_invariant(state: dict) -> bool:
     return not state.get("__wrapped__")
 
 
+CAP_SLOTS = frozenset({"cap", "maxsupply", "max_supply", "supplycap", "supply_cap",
+                       "maxtokens", "max_tokens", "tokencap", "token_cap"})
+SUPPLY_SLOTS = frozenset({"totalsupply", "totalshares", "supply", "totaltokens",
+                          "total_shares"})
+
+
+def _cap_pair(scalars: Any) -> tuple[str, str] | None:
+    """The one (supply, cap) pair, or ``None`` when the shape is ambiguous."""
+    supplies = [s for s in scalars if s.lower() in SUPPLY_SLOTS]
+    caps = [s for s in scalars if s.lower() in CAP_SLOTS]
+    if len(supplies) != 1 or len(caps) != 1:
+        return None
+    return supplies[0], caps[0]
+
+
 def _cap_invariant(scalars: Any, seeded_preview: dict, models: Any):
     """``cap:<supply>-<cap>`` when a capped supply can be minted past its cap.
 
@@ -10529,15 +10830,10 @@ def _cap_invariant(scalars: Any, seeded_preview: dict, models: Any):
     names only and exactly one of each: a ``feeCap`` or an ambiguous pair derives
     nothing rather than a guess.
     """
-    cap_slots = {"cap", "maxsupply", "max_supply", "supplycap", "supply_cap",
-                 "maxtokens", "max_tokens", "tokencap", "token_cap"}
-    supply_slots = {"totalsupply", "totalshares", "supply", "totaltokens",
-                    "total_shares"}
-    supplies = [s for s in scalars if s.lower() in supply_slots]
-    caps = [s for s in scalars if s.lower() in cap_slots]
-    if len(supplies) != 1 or len(caps) != 1:
+    pair = _cap_pair(scalars)
+    if pair is None:
         return None
-    supply, cap = supplies[0], caps[0]
+    supply, cap = pair
     cap_value = seeded_preview.get(cap, 0)
     if not isinstance(cap_value, int) or isinstance(cap_value, bool) or cap_value <= 0:
         return None
@@ -10558,9 +10854,13 @@ def _cap_invariant(scalars: Any, seeded_preview: dict, models: Any):
 
 def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> list[InvariantSpec]:
     specs: list[InvariantSpec] = []
+    # OZ spells them with a leading underscore (``_totalSupply``); the ledger
+    # names already carry both spellings, so the totals must too or an OZ token
+    # derives no conservation at all.
     totals = [v for v in target_vars if v.lower() in (
         "totalsupply", "totalshares", "supply", "total", "totaltokens",
-        "totalbalance", "totals")]
+        "totalbalance", "totals", "_totalsupply", "_totalshares", "_supply",
+        "_total")]
     balances = [m for m in mappings
                 if "balance" in m.lower() or "share" in m.lower()
                 or "amount" in m.lower()]
@@ -10573,6 +10873,93 @@ def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> li
                 severity_if_broken="high",
             ))
     return specs
+
+
+#: A transfer that spends another holder's balance must consume the allowance
+#: that authorised it. The flag names the step so a state predicate can see it.
+_ALLOWANCE_FLAG = "__allowance_unconsumed__"
+_ALLOWANCE_SLOTS = frozenset({"allowance", "allowances", "_allowance", "_allowances"})
+_LEDGER_SLOTS = frozenset({"balanceof", "balances", "_balances", "_balanceof"})
+
+
+def _effects_with_inlines(model: "OpModel", callables: dict[str, "OpModel"],
+                          depth: int = 4) -> list["_Effect"]:
+    """An operation's effects plus those of the internal helpers it calls.
+
+    OZ 5 spends the allowance in ``_spendAllowance``, so a rule that reads only
+    the operation's own statements would call every OZ token an unconsumed
+    allowance. External calls are not followed: another contract's writes are
+    not this one's.
+    """
+    effects = list(model.effects)
+    if depth <= 0:
+        return effects
+    for call in model.calls:
+        if call.receiver not in ("", "this", "super"):
+            continue
+        callee = callables.get(call.op)
+        if callee is None or callee is model:
+            continue
+        effects.extend(_effects_with_inlines(callee, callables, depth - 1))
+    return effects
+
+
+def _allowance_consumption_spec(
+        models: tuple["OpModel", ...], helpers: tuple["OpModel", ...],
+        mappings: tuple[str, ...]
+) -> tuple[Optional[InvariantSpec], frozenset[str]]:
+    """A spender must consume the allowance that let it move another's balance.
+
+    ``transferFrom`` debits ``balances[from]`` and writes
+    ``allowances[from][msg.sender]`` in the same operation. Drop the second
+    write and the spender can drain the holder up to the limit, repeatedly,
+    while every balance stays consistent -- which is why no conservation or
+    solvency invariant sees it. The shape is read from the model: a transfer (a
+    debit of one holder *and* a credit of another) that writes no allowance for
+    the spender is the bug, and the step records it.
+
+    The write may be a compound debit, a plain assignment or one made by an
+    internal helper. A write to the wrong amount is a different defect; this
+    rule asks only whether the allowance was consumed at all.
+    """
+    table = next((m for m in mappings if m.lower() in _ALLOWANCE_SLOTS), "")
+    book = next((m for m in mappings if m.lower() in _LEDGER_SLOTS), "")
+    if not table or not book:
+        return None, frozenset()
+    callables = {m.name: m for m in (*models, *helpers)}
+    unmatched: list[str] = []
+    for model in models:
+        effects = _effects_with_inlines(model, callables)
+        debits = [e for e in effects
+                  if e.kind == "sub" and e.target == book
+                  and e.index is not None and e.index != ("sender",)]
+        credits = [e for e in effects
+                   if e.kind in ("add", "assign") and e.target == book
+                   and e.index is not None and e.index != ("sender",)]
+        if not debits or not credits:
+            continue
+        for debit in debits:
+            # Any write to the allowance table in this operation counts: the
+            # holder is ``from`` here and ``owner`` inside OZ's
+            # ``_spendAllowance``, so the keys cannot be compared across the
+            # call. ``approve`` writes the table too but moves no balance, so it
+            # is not transfer-shaped and cannot mask the bug.
+            consumed = any(
+                e.kind in ("sub", "add", "assign") and e.target == table
+                for e in effects)
+            if not consumed:
+                unmatched.append(model.name)
+                break
+    if not unmatched:
+        return None, frozenset()
+    spec = InvariantSpec(
+        f"allowance-consumption:{book}-{table}",
+        (f"a transfer from another holder consumes the {table} that authorised "
+         f"it, so no spender can drain a holder past the limit"),
+        lambda state: not state.get(_ALLOWANCE_FLAG),
+        severity_if_broken="high",
+    )
+    return spec, frozenset(unmatched)
 
 
 def _models_use_ether(models: tuple["OpModel", ...]) -> bool:
@@ -12366,7 +12753,8 @@ def synthesize(contract: ContractSurface, *,
     # receiver. Qualifying it here -- before the merge chooses which libraries
     # to inline -- is what puts ``Arrays`` in the closure; the unqualified
     # rewrite below then binds the call to its model.
-    contract = _substitute_library_constants(contract, registry or {})
+    contract = _normalise_canonical_library_calls(
+        _substitute_library_constants(contract, registry or {}))
     contract = _qualify_array_member_calls(contract, registry or {})
     libraries = {name: surface
                  for name, surface in (constants or registry or {}).items()
@@ -12753,6 +13141,10 @@ def synthesize(contract: ContractSurface, *,
         if _ctor_slot in scalars:
             seeded_preview[_ctor_slot] = _ctor_value
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    allowance_spec, allowance_unmatched = _allowance_consumption_spec(
+        tuple(models), tuple(helpers), mappings)
+    if allowance_spec is not None:
+        invariants.append(allowance_spec)
     cap_spec = _cap_invariant(scalars, seeded_preview, models)
     if cap_spec is not None:
         invariants.append(cap_spec)
@@ -12847,7 +13239,8 @@ def synthesize(contract: ContractSurface, *,
                                share_issuance=issuance,
                                share_price=share_price,
                                array_vars=_looped_state_arrays(contract),
-                               namespaces=namespaces)
+                               namespaces=namespaces,
+                               allowance_unmatched=allowance_unmatched)
 
     # A declaration's initialiser is part of the deployed state. Seeding it is
     # what keeps a settlement that divides by an initialised rate from reverting

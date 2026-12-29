@@ -89,6 +89,7 @@ def bmc(
     initial: Optional[dict[str, int]] = None,
     depth: int,
     max_paths: int = 200_000,
+    deadline: Optional[float] = None,
 ) -> BmcResult:
     """Run the symbolic executor at ``depth`` and return one honest verdict.
 
@@ -102,10 +103,13 @@ def bmc(
         initial=initial,
         max_depth=depth,
         max_paths=max_paths,
+        deadline=deadline,
     )
     bound = {"max_depth": depth, "max_paths": max_paths,
+             "deadline": deadline,
              "paths": result.paths, "pruned": result.pruned,
-             "exhausted": result.exhausted, "solver": result.solver}
+             "exhausted": result.exhausted, "solver": result.solver,
+             "unsupported": list(result.unsupported)}
     if result.violations:
         # The shortest witness is the most useful, and the one a replay should
         # re-check; ``execute`` accepted it only with a re-evaluated SAT model.
@@ -124,6 +128,18 @@ def bmc(
             reason=(f"the path budget ({max_paths}) stopped the search before "
                     f"depth {depth}; a wider bound is a next action, not a "
                     f"negative"), bound=bound,
+        )
+    if result.unsupported:
+        # A path the symbolic layer could not apply was never explored, so the
+        # walk's silence about it is not evidence about it. Reporting UNSAT here
+        # was a vacuous clean; the construct is named instead.
+        named = "; ".join(result.unsupported[:3])
+        return BmcResult(
+            verdict=TRUNCATED, depth=depth, paths=result.paths,
+            solver=result.solver,
+            reason=(f"{len(result.unsupported)} path(s) hit a construct the "
+                    f"symbolic layer cannot model ({named}); an unexplored path "
+                    f"is not a proof"), bound=bound,
         )
     if result.unknown:
         return BmcResult(

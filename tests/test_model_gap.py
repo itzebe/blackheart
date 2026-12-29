@@ -426,3 +426,24 @@ def test_every_blind_class_is_a_modelled_objective_category():
     for construct, blinds in CONSTRUCT_BLINDS.items():
         for blind in blinds:
             assert blind == "*" or blind in _OBJECTIVE_CATALOG, (construct, blind)
+
+
+def test_the_two_recurring_other_shapes_are_named():
+    # A struct-field return from an external (unmodelled DEX) call and a tuple
+    # destructure the model cannot resolve were ``other`` -- a bucket that blinds
+    # every class. Each now has a name and a remedy (``tests/test_escalation.py``
+    # binds the classifier's own return literals to ``SHAPE_REMEDIES``).
+    assert classify_statement(
+        "swap.amountOut = ISwapRouterV3(uniswapRouter).exactInput("
+        " ISwapRouterV3.ExactInputParams({path: p, amountIn: a,"
+        " amountOutMinimum: m, recipient: address(this), deadline: 1}))"
+    ) == "struct-field-from-call"
+    assert classify_statement(
+        "(params.payload, path) = __opaque_abi_decode_bytes_bytes"
+    ) == "tuple-destructure"
+
+
+def test_the_new_rules_do_not_swallow_plain_getter_assignments():
+    # ``x = token.balanceOf(a)`` is a modelled external getter, not a struct field
+    # from a call: the new rules must stay narrow and leave it ``other``.
+    assert classify_statement("x = token.balanceOf(a)") == "other"
