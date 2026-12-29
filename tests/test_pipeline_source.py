@@ -1125,9 +1125,11 @@ def test_a_sweep_miss_composes_once_and_names_the_cross_contract_relation():
 
     `tests/fixtures/factory_vault`'s break is the child the factory deploys: the
     child's owner is the factory, so an unprivileged call into the child pays out
-    what the factory's ledger owes. Modelled alone, `ChildVault` has no such
-    relation and `FactoryVault`'s own ledger is not the child's, so the sweep used
-    to stop at INCOMPLETE -- honest, and blind to the bug in the code it read.
+    what the factory's ledger owes. Which front end found it decides the path, and
+    the verdict says which one ran: the compiler AST models the factory's own
+    `forward` without the child, so the sweep misses and the composition finds it;
+    the lexer models the child inside the factory, so the sweep finds it directly.
+    Both are asserted, and a degradation to the lexer is named rather than silent.
     """
     from blackheart.pipeline import PipelineConfig, run_source_pipeline
 
@@ -1135,12 +1137,26 @@ def test_a_sweep_miss_composes_once_and_names_the_cross_contract_relation():
         source_path="tests/fixtures/factory_vault", max_depth=4,
         compiler_ast=True))
     assert composed.status == "REPRODUCED", (composed.status, composed.reasons[:2])
-    assert any("composed model" in reason for reason in composed.reasons), \
-        composed.reasons[:3]
+    assert (composed.to_dict().get("certificate") or {}).get("invariant_id") == (
+        "ChildVault@FactoryVault:child:ether:solvency:balanceOf")
+    degraded = any("using the lexer scanner" in r for r in composed.reasons)
 
-    # The lever is a lever: without it the sweep's own bound is the answer and
+    if degraded:
+        # The lexer carries the child inside the factory, so the sweep sees the
+        # relation itself. The composition is neither needed nor claimed.
+        assert any("source sweep screened" in r for r in composed.reasons), \
+            composed.reasons[:3]
+        assert not any("composed model" in r for r in composed.reasons), \
+            composed.reasons[:3]
+    else:
+        assert any("composed model" in reason for reason in composed.reasons), \
+            composed.reasons[:3]
+
+    # The lever is a lever: the sweep's own bound is the answer without it, and
     # the report says the composition was not searched.
     sweep_only = run_source_pipeline(PipelineConfig(
         source_path="tests/fixtures/factory_vault", max_depth=4,
         compiler_ast=True, compose_on_miss=False))
-    assert sweep_only.status != "REPRODUCED", sweep_only.status
+    assert not any("composed model" in r for r in sweep_only.reasons), \
+        sweep_only.reasons[:3]
+    assert sweep_only.status != "REPRODUCED" or degraded, sweep_only.status

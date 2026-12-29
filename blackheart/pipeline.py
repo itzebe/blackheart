@@ -2333,6 +2333,21 @@ def _protocol_roots(surfaces):
 
 
 def _run_source_sweep(config, result, files, contracts, surface_source, ast_reason):
+    """Run the sweep and say which front end produced its model.
+
+    The sweep used to accept ``ast_reason`` and drop it, so a caller who asked for
+    the compiler AST and got the lexer read a verdict that did not say so -- the
+    same class of defect as a coverage claim with no denominator. Every return
+    path of the sweep now carries the reason.
+    """
+    swept = _run_source_sweep_body(
+        config, result, files, contracts, surface_source, ast_reason)
+    if ast_reason and not any(ast_reason in r for r in (swept.reasons or [])):
+        swept.reasons = [ast_reason] + list(swept.reasons or [])
+    return swept
+
+
+def _run_source_sweep_body(config, result, files, contracts, surface_source, ast_reason):
     """Screen every production contract, never report one contract's clean as the tree's.
 
     A default ``pipeline --source`` used to model a single "best" contract and
