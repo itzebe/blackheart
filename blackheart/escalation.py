@@ -70,6 +70,8 @@ SHAPE_REMEDIES: dict[str, tuple[str, ...]] = {
     "value-array-local": ("engine:slither", "engine:wake"),
     "value-array-write": ("engine:slither", "engine:wake"),
     "struct-literal-write": ("engine:slither", "engine:wake"),
+    "tuple-destructure": ("front-end:ast", "engine:slither"),
+    "struct-field-from-call": ("engine:slither", "engine:wake"),
     "delete-nested-mapping": ("engine:slither", "engine:wake"),
     "membership-guard": ("engine:slither", "engine:wake"),
     "raw-call": ("engine:slither", "engine:wake"),
@@ -397,6 +399,7 @@ CONSTRUCTS: tuple[str, ...] = (
     "type-expression", "unknown-identifier", "return-of-unresolved-call",
     "delete-nested-mapping", "raw-call", "membership-guard", "value-array-local",
     "value-array-write", "unresolved-internal-call", "struct-literal-write", "other",
+    "tuple-destructure", "struct-field-from-call",
 )
 
 
