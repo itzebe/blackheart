@@ -45,10 +45,11 @@ class Neg(Expr):
 
 @dataclass(frozen=True)
 class Index(Expr):
-    """A mapping read: ``base[index]``. ``base`` is the mapping's name."""
+    """A mapping read: ``base[index]`` -- or ``base[index][second]`` when nested."""
 
     base: str
     index: Expr
+    second: Optional[Expr] = None
 
 
 def _as_expr(value: Any) -> Expr:
@@ -80,7 +81,10 @@ def free_vars(expr: Expr) -> set[str]:
     if isinstance(expr, (Not, Neg, BitNot)):
         return free_vars(expr.operand)
     if isinstance(expr, Index):
-        return {expr.base} | free_vars(expr.index)
+        names = {expr.base} | free_vars(expr.index)
+        if expr.second is not None:
+            names |= free_vars(expr.second)
+        return names
     return set()
 
 
@@ -110,10 +114,17 @@ def concretize_indices(expr: Expr) -> Expr:
     """
     if isinstance(expr, Index):
         index = concretize_indices(expr.index)
-        if isinstance(index, Const) and isinstance(index.value, (int, str)) \
-                and not isinstance(index.value, bool):
+        second = (concretize_indices(expr.second)
+                  if expr.second is not None else None)
+        concrete = (isinstance(index, Const) and isinstance(index.value, (int, str))
+                    and not isinstance(index.value, bool))
+        if concrete and second is None:
             return Var(f"{expr.base}[{index.value}]")
-        return Index(expr.base, index)
+        if concrete and isinstance(second, Const) \
+                and isinstance(second.value, (int, str)) \
+                and not isinstance(second.value, bool):
+            return Var(f"{expr.base}[{index.value}][{second.value}]")
+        return Index(expr.base, index, second)
     if isinstance(expr, Bin):
         return Bin(expr.op, concretize_indices(expr.left), concretize_indices(expr.right))
     if isinstance(expr, Not):

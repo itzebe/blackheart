@@ -43,8 +43,9 @@ import time as _time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from ..symbolic.executor import from_op_models
-from ..symbolic.expr import Bin, Const, Expr, Var, eq, ge, le
+from ..symbolic.executor import expand_params, from_op_models
+from ..symbolic.expr import (Bin, Const, Expr, Var, and_, eq, ge, le, ne,
+                             not_, or_)
 from .bmc import SAT, UNKNOWN, UNSAT, TRUNCATED, bmc
 
 UNSUPPORTED = "UNSUPPORTED"
@@ -53,7 +54,8 @@ ETHER = "__balance__"
 
 #: The families this bridge can express, in the order they are reported: an
 #: asset or authority break is the more valuable witness.
-FAMILIES = ("authorization", "solvency", "ether-solvency", "conservation", "cap")
+FAMILIES = ("authorization", "solvency", "ether-solvency", "conservation", "cap",
+            "role-authorization", "unique-binding")
 
 DEFAULT_MAX_PATHS = 200_000
 
@@ -77,6 +79,9 @@ class SourceBmcResult:
     unbridgeable: tuple[str, ...] = ()
     #: What a miss leaves to do next, as a command the operator can run.
     next_action: str = ""
+    #: Operations whose modelled callee was appended inline, so the relation sees
+    #: a composed call's own state effects (`token.transfer` inside `withdraw`).
+    inlined: tuple[str, ...] = ()
 
     @property
     def found(self) -> bool:
@@ -100,6 +105,7 @@ class SourceBmcResult:
             "family": self.family,
             "bridged": list(self.bridged),
             "unbridgeable": list(self.unbridgeable),
+            "inlined": list(self.inlined),
             "next_action": self.next_action,
         }
 
@@ -116,6 +122,8 @@ class SourceBmcResult:
             parts.append(f"bridged: {', '.join(self.bridged)}")
         if self.unbridgeable:
             parts.append(f"not bridged: {', '.join(self.unbridgeable)}")
+        if self.inlined:
+            parts.append(f"inlined: {', '.join(self.inlined)}")
         if self.reason:
             parts.append(self.reason)
         if self.next_action:
@@ -141,6 +149,9 @@ class _Scope:
     state: dict[str, Any]
     names: frozenset[str]
     params: frozenset[str]
+    #: The contract's own name, for `address(this)`; a single-contract scope has
+    #: no key prefix, so the name cannot be recovered from it.
+    name: str = ""
 
     def key(self, name: str) -> str:
         return f"{self.key_prefix}{name}"
@@ -151,7 +162,7 @@ class _Scope:
 
 
 def _scope_of(id_prefix: str, key_prefix: str, target: Any,
-              models: list[Any]) -> _Scope:
+              models: list[Any], name: str = "") -> _Scope:
     try:
         state = dict(target.reset())
     except Exception:  # noqa: BLE001 -- a reset that raises has no state to read
@@ -165,7 +176,8 @@ def _scope_of(id_prefix: str, key_prefix: str, target: Any,
             if name:
                 names.add(name)
     return _Scope(id_prefix=id_prefix, key_prefix=key_prefix, state=state,
-                  names=frozenset(names), params=frozenset(params))
+                  names=frozenset(names), params=frozenset(params),
+                  name=name or key_prefix.rstrip("."))
 
 
 def _named_op_models(target: Any) -> list[tuple[str, Any]]:
@@ -202,9 +214,10 @@ def _scopes(target: Any, named: list[tuple[str, Any]]) -> dict[str, _Scope]:
             models = [model for name, model in named
                       if name.split(".", 1)[0] == contract]
             out[f"{contract}:"] = _scope_of(f"{contract}:", f"{contract}.",
-                                            sub, models)
+                                            sub, models, name=contract)
         return out
-    return {"": _scope_of("", "", target, [model for _, model in named])}
+    return {"": _scope_of("", "", target, [model for _, model in named],
+                          name=str(getattr(target, "name", "") or ""))}
 
 
 def _prefix_node(node: Any, scope: _Scope) -> Any:
@@ -217,6 +230,9 @@ def _prefix_node(node: Any, scope: _Scope) -> Any:
         if name in scope.names and name not in scope.params:
             return ("id", scope.key(name))
         return node
+    if kind == "id" and node[1] == "this":
+        # `address(this)` is the contract the code belongs to, not a variable.
+        return ("num", scope.name or scope.contract)
     if kind == "index":
         return ("index", _prefix_node(node[1], scope), _prefix_node(node[2], scope))
     if kind == "bin":
@@ -264,6 +280,208 @@ def _scoped_models(target: Any, named: list[tuple[str, Any]],
                               for e in getattr(model, "effects", ()) or ())
         out.append(model)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Inlining a modelled call, and the finite address domain
+# --------------------------------------------------------------------------- #
+
+def _require_template() -> Any:
+    """A blank effect to clone into a ``require`` step (shape only)."""
+    from ..ingest.synthesize import _Effect
+
+    return _Effect(kind="require", target="", index=None, value=None)
+
+
+def _subst_node(node: Any, env: dict[str, Any]) -> Any:
+    """Replace ``("id", name)`` nodes named in ``env`` -- a callee's parameters."""
+    if not isinstance(node, tuple) or not node:
+        return node
+    kind = node[0]
+    if kind == "id":
+        return env.get(str(node[1]), node)
+    if kind == "index":
+        return ("index", _subst_node(node[1], env), _subst_node(node[2], env))
+    if kind == "bin":
+        return ("bin", node[1], _subst_node(node[2], env), _subst_node(node[3], env))
+    if kind in ("not", "neg"):
+        return (kind, _subst_node(node[1], env))
+    if kind == "member":
+        return ("member", _subst_node(node[1], env), node[2])
+    return node
+
+
+def _subst_sender(node: Any, value: Any) -> Any:
+    """Replace a ``msg.sender`` read with ``value`` (a caller-frame constant)."""
+    if not isinstance(node, tuple) or not node:
+        return node
+    kind = node[0]
+    if kind == "sender":
+        return value
+    if kind == "index":
+        return ("index", _subst_sender(node[1], value), _subst_sender(node[2], value))
+    if kind == "bin":
+        return ("bin", node[1], _subst_sender(node[2], value),
+                _subst_sender(node[3], value))
+    if kind in ("not", "neg"):
+        return (kind, _subst_sender(node[1], value))
+    if kind == "member":
+        return ("member", _subst_sender(node[1], value), node[2])
+    return node
+
+
+def _param_names(model: Any) -> tuple[str, ...]:
+    names: list[str] = []
+    for decl in getattr(model, "param_decls", ()) or ():
+        tokens = [t for t in str(decl).replace(",", " ").split()
+                  if t not in ("memory", "calldata", "storage", "payable")]
+        if tokens:
+            names.append(tokens[-1])
+    return tuple(names)
+
+
+def _halt_value(model: Any) -> Any:
+    for effect in getattr(model, "effects", ()) or ():
+        if getattr(effect, "kind", "") == "halt":
+            return getattr(effect, "value", None)
+    return None
+
+
+def _inline_calls(target: Any, named: list[tuple[str, Any]],
+                  models: list[Any]) -> tuple[list[Any], list[str]]:
+    """Append a *modelled* callee's guard and effects at its call site.
+
+    `from_op_models` refuses an operation that carries a call, because a call
+    whose outcome is unknown cannot be half-simulated. When the call resolves
+    through the composition's own ``links`` to a callee whose body is modelled,
+    the outcome is not unknown: its guards become ``require`` steps and its state
+    effects follow, placed **where the call is** (the model's own statement
+    order), with the callee's parameters bound to the call's arguments and its
+    own ``msg.sender`` bound to the calling contract. That is what makes a
+    composed ``token.transfer`` inside ``withdraw`` visible to a solvency
+    relation -- including the caller's real balance being the one checked.
+
+    Anything that does not resolve exactly (an unlinked receiver, a delegatecall,
+    a gated call whose callee does not return a literal true, a parameter the
+    call does not bind, a callee that itself calls) is left alone and stays a
+    named gap.
+    """
+    # The *prefixed* copies: an inlined callee must write its own namespaced
+    # state (`SolvencyToken.balanceOf`), never a bare `balanceOf` the relation
+    # does not sum.
+    by_name = {str(model.name): model for model in models}
+    links = tuple(getattr(target, "links", ()) or ())
+    out: list[Any] = []
+    inlined: list[str] = []
+    for model in models:
+        calls = tuple(getattr(model, "calls", ()) or ())
+        if not calls:
+            out.append(model)
+            continue
+        name = str(model.name)
+        if "." not in name:
+            out.append(model)
+            continue
+        caller, _sep, caller_op = name.rpartition(".")
+        ordered = tuple(getattr(model, "ordered", ()) or ())
+        if not ordered:
+            out.append(model)
+            continue
+
+        def _bind(call: Any) -> Optional[tuple[Any, tuple[Any, ...], dict[str, Any]]]:
+            """The callee, its call-condition, and the substitution env."""
+            link = next((l for l in links
+                         if getattr(l, "caller", "") == caller
+                         and getattr(l, "caller_op", "") == caller_op
+                         and getattr(l, "callee_op", "") == getattr(call, "op", "")
+                         and not getattr(l, "delegate", False)), None)
+            if link is None:
+                return None
+            callee = by_name.get(f"{link.callee}.{link.callee_op}")
+            if callee is None or not getattr(callee, "modelled", True) \
+                    or getattr(callee, "calls", ()):
+                return None
+            params = _param_names(callee)
+            args = tuple(getattr(call, "args", ()) or ())
+            param_map = dict(getattr(link, "param_map", ()) or ())
+            env: dict[str, Any] = {}
+            for index, param in enumerate(params):
+                bound = param_map.get(param)
+                if bound is None and index < len(args):
+                    bound = args[index]
+                if bound is None:
+                    return None
+                env[param] = ("id", bound) if isinstance(bound, str) else bound
+            if getattr(call, "require_return", False):
+                value = _halt_value(callee)
+                if not (isinstance(value, tuple) and value and value[0] == "num"
+                        and value[1]):
+                    # The caller branches on the return value; a callee whose
+                    # return is not a literal true cannot be inlined soundly.
+                    return None
+            return callee, tuple(getattr(call, "condition", ()) or ()), env
+
+        rebuilt: list[Any] = []
+        ok = True
+        for stmt in ordered:
+            if getattr(stmt, "op", None) is None:      # an effect
+                rebuilt.append(stmt)
+                continue
+            bound = _bind(stmt)
+            if bound is None:
+                ok = False
+                break
+            callee, condition, env = bound
+            define = (lambda node: _subst_node(_subst_sender(node, ("num", caller)), env))
+            for guard in getattr(callee, "guards", ()) or ():
+                require = dataclasses.replace(
+                    callee.effects[0] if callee.effects else _require_template(),
+                    kind="require", target="", index=None, index2=None, index3=None,
+                    path=(), member="", local=False, value=define(guard),
+                    condition=condition or None)
+                rebuilt.append(require)
+            for effect in getattr(callee, "effects", ()) or ():
+                if getattr(effect, "kind", "") == "halt":
+                    continue
+                changes = {}
+                for field in ("index", "index2", "index3", "value"):
+                    node = getattr(effect, field, None)
+                    if isinstance(node, tuple):
+                        changes[field] = define(node)
+                if condition:
+                    changes["condition"] = condition
+                rebuilt.append(dataclasses.replace(effect, **changes)
+                               if changes else effect)
+        if not ok:
+            out.append(model)
+            continue
+        inlined_model = copy.copy(model)
+        inlined_model.effects = tuple(rebuilt)
+        inlined_model.calls = ()
+        out.append(inlined_model)
+        inlined.append(name)
+    return out, inlined
+
+
+def _address_values(target: Any, named: list[tuple[str, Any]]) -> dict[str, tuple]:
+    """The finite domain each string-valued parameter ranges over.
+
+    It is the target's own declared domain (``OpSpec.param_domain``), so the
+    symbolic search enumerates exactly the alphabet the concrete certifier does
+    -- never a guessed address, and never a symbolic mapping key.
+    """
+    domains: dict[str, dict[str, tuple]] = {}
+    for spec in getattr(target, "ops", lambda: [])():
+        name = str(getattr(spec, "name", ""))
+        domain = getattr(spec, "param_domain", None)
+        if not isinstance(domain, dict):
+            continue
+        values = {param: tuple(v for v in vals if isinstance(v, str))
+                  for param, vals in domain.items()}
+        values = {param: vals for param, vals in values.items() if vals}
+        if values:
+            domains[name] = values
+    return domains
 
 
 # --------------------------------------------------------------------------- #
@@ -324,6 +542,11 @@ class Bridged:
     #: them outside ``keys`` makes a negative a miss, not a proof.
     mappings: tuple[str, ...] = ()
     keys: tuple[str, ...] = ()
+    #: The violation predicates, each a conjunction the linear solver can decide.
+    #: A table relation ("no one joins a role") is not one scalar comparison but
+    #: a disjunction over its cells; the search runs one goal at a time, and any
+    #: goal that holds is a witness. Empty means ``not(expr)``.
+    goals: tuple[Expr, ...] = ()
 
 
 def _sum(exprs: list[Expr]) -> Expr:
@@ -343,11 +566,28 @@ def _keys_for(state: dict[str, Any], mapping: str,
     return tuple(sorted(keys))
 
 
+def _all_of(exprs: list[Expr]) -> Expr:
+    """A conjunction (``and_`` is binary)."""
+    total = exprs[0]
+    for expr in exprs[1:]:
+        total = and_(total, expr)
+    return total
+
+
+def _any_of(exprs: list[Expr]) -> Expr:
+    """A disjunction (``or_`` is binary)."""
+    total = exprs[0]
+    for expr in exprs[1:]:
+        total = or_(total, expr)
+    return total
+
+
 def _clean_name(name: str) -> bool:
     return bool(name) and not any(ch in name for ch in "[](). ")
 
 
-def _bridge(inv_id: str, scope: _Scope) -> Optional[Bridged]:
+def _bridge(inv_id: str, scope: _Scope,
+            actors: tuple[str, ...] = ACTORS) -> Optional[Bridged]:
     """The relation for ``inv_id`` inside ``scope``, or ``None`` when unsupported."""
     body = inv_id[len(scope.id_prefix):] if scope.id_prefix else inv_id
     state = scope.state
@@ -357,7 +597,7 @@ def _bridge(inv_id: str, scope: _Scope) -> Optional[Bridged]:
             return None
         if not isinstance(state.get(total), int):
             return None
-        keys = _keys_for(state, mapping, ACTORS)
+        keys = _keys_for(state, mapping, actors)
         return Bridged(inv_id, "conservation",
                        eq(_sum([Var(f"{scope.key(mapping)}[{k}]") for k in keys]),
                           Var(scope.key(total))),
@@ -373,6 +613,68 @@ def _bridge(inv_id: str, scope: _Scope) -> Optional[Bridged]:
             return None
         return Bridged(inv_id, "authorization",
                        eq(Var(scope.key(slot)), Const(expected)))
+    if body.startswith("role-authorization:"):
+        table, sep, _rest = body.split(":", 1)[1].partition(":")
+        if not _clean_name(table) or not isinstance(state.get(table), dict):
+            return None
+        rows = state[table]
+        if not isinstance(rows, dict):
+            return None
+        keys = _keys_for(state, table, actors)
+        # A membership table is two levels (``hasRole[role][account]``); the
+        # violation is any cell that was not set at deployment and is set now.
+        goals: list[Expr] = []
+        for role, row in sorted(rows.items()):
+            if not isinstance(row, dict):
+                continue
+            for account, granted in sorted(row.items()):
+                key = f"{scope.key(table)}[{role}][{account}]"
+                if isinstance(granted, bool) and granted:
+                    continue          # already a member at deployment
+                goals.append(eq(Var(key), Const(1)))
+        if not goals:
+            # Every cell is either a member or unwritten: read the *unwritten*
+            # cells too, or the search would have nothing to try.
+            for role in sorted({str(k) for k in rows} | set(actors)):
+                for account in keys:
+                    key = f"{scope.key(table)}[{role}][{account}]"
+                    goals.append(eq(Var(key), Const(1)))
+        if not goals:
+            return None
+        return Bridged(inv_id, "role-authorization", _all_of(goals),
+                       mappings=(scope.key(table),), keys=keys,
+                       goals=tuple(goals))
+
+    if body.startswith("unique-binding:"):
+        pair = body.split(":", 1)[1]
+        forward, sep, reverse = pair.rpartition("-")
+        if not sep or not _clean_name(forward) or not _clean_name(reverse):
+            return None
+        forward_rows = state.get(forward)
+        reverse_rows = state.get(reverse)
+        if not isinstance(forward_rows, dict) or not isinstance(reverse_rows, dict):
+            return None
+        # A handle is a *value* of the forward map as well as a key of the
+        # reverse one, so the domain is both.
+        keys = tuple(sorted({str(a) for a in actors}
+                            | {str(k) for k in forward_rows}
+                            | {str(v) for v in forward_rows.values()}
+                            | {str(k) for k in reverse_rows}))
+        goals: list[Expr] = []
+        for holder in keys:
+            for handle in keys:
+                if handle == holder:
+                    continue      # a self-binding is not a clash
+                goals.append(_all_of([
+                    eq(Var(f"{scope.key(forward)}[{holder}]"), Const(handle)),
+                    ne(Var(f"{scope.key(reverse)}[{handle}]"), Const(holder)),
+                    ne(Var(f"{scope.key(reverse)}[{handle}]"), Const(0))]))
+        if not goals:
+            return None
+        return Bridged(inv_id, "unique-binding", _any_of(goals),
+                       mappings=(scope.key(forward), scope.key(reverse)),
+                       keys=keys, goals=tuple(goals))
+
     if body.startswith("cap:"):
         supply, sep, cap = body.split(":", 1)[1].rpartition("-")
         if not sep or not _clean_name(supply) or not _clean_name(cap):
@@ -385,7 +687,7 @@ def _bridge(inv_id: str, scope: _Scope) -> Optional[Bridged]:
         mapping = body.split(":", 2)[2]
         if not _clean_name(mapping) or not isinstance(state.get(mapping), dict):
             return None
-        keys = _keys_for(state, mapping, ACTORS)
+        keys = _keys_for(state, mapping, actors)
         balance = Var(scope.key(ETHER)) if scope.key_prefix else Var(ETHER)
         return Bridged(inv_id, "ether-solvency",
                        ge(balance, _sum([Var(f"{scope.key(mapping)}[{k}]")
@@ -407,7 +709,7 @@ def _bridge(inv_id: str, scope: _Scope) -> Optional[Bridged]:
         holder = head or scope.contract
         if not holder:
             return None
-        keys = _keys_for(state, mapping, ACTORS)
+        keys = _keys_for(state, mapping, actors)
         return Bridged(inv_id, "solvency",
                        ge(Var(f"{token}.balanceOf[{holder}]"),
                           _sum([Var(f"{scope.key(mapping)}[{k}]") for k in keys])),
@@ -430,7 +732,8 @@ def symbolic_invariants(target: Any,
         if not inv_id:
             continue
         scope = next((scopes[p] for p in prefixes if inv_id.startswith(p)), None)
-        relation = _bridge(inv_id, scope) if scope is not None else None
+        relation = (_bridge(inv_id, scope, actors)
+                    if scope is not None else None)
         if relation is None:
             unbridgeable.append(inv_id)
         else:
@@ -552,12 +855,42 @@ def _influence(ops: list[Any], relation: Bridged) -> list[Any]:
     operation outside it cannot change the answer without going through one that
     is inside.
     """
-    from ..symbolic.expr import free_vars
+    from ..symbolic.expr import Const, Var, free_vars
 
+    # The relation's own variables are exactly what it reads: the sum is over
+    # concrete keys, so a write to any other key cannot move it. (Widening this
+    # to every key of every mapping it mentions pulled a six-address domain's
+    # whole token surface into the cone: 58 operations, 116 branches per step.)
     watched = set(free_vars(relation.expr))
-    for mapping in relation.mappings:
-        watched |= {f"{mapping}[{key}]" for key in relation.keys}
-        watched.add(mapping)
+    keys = {key for key in relation.keys}
+
+    def _names(effect: Any) -> set[str]:
+        """What an effect can write, as concrete state names.
+
+        A write at a *concrete* key names exactly that key, so a relation over a
+        sum of keys is not moved by a write to some other key -- and treating it
+        as influential is what made a six-address domain drag every token
+        operation into the cone (58 operations, 116 branches per step). A
+        symbolic key may hit a watched one, so it keeps the operation.
+        """
+        target = effect[1]
+        if target not in relation.mappings:
+            return {target}
+        index = effect[3] if len(effect) > 3 else None
+        if index is None:
+            return {target}
+        if isinstance(index, tuple):
+            if all(isinstance(k, Const) for k in index):
+                return {target + "".join(f"[{k.value}]" for k in index)}
+            return {target}
+        if isinstance(index, Const):
+            return {f"{target}[{index.value}]"}
+        if isinstance(index, Var) and index.name == "sender":
+            # `mapping[msg.sender]` is one key per actor, all of them known.
+            return {f"{target}[{key}]" for key in keys}
+        if isinstance(index, tuple):
+            return {target}
+        return {target}
     cone: list[Any] = []
     changed = True
     while changed:
@@ -565,8 +898,11 @@ def _influence(ops: list[Any], relation: Bridged) -> list[Any]:
         for op in ops:
             if op in cone:
                 continue
-            writes = {effect[1] for effect in op.effects
-                      if effect[0] not in ("require", "push")}
+            writes: set[str] = set()
+            for effect in op.effects:
+                if effect[0] in ("require", "push"):
+                    continue
+                writes |= _names(effect)
             if not (writes & watched):
                 continue
             cone.append(op)
@@ -606,7 +942,16 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
     ``TRUNCATED`` with the narrowing named -- a partial model cannot prove a
     negative. ``time_budget`` of ``None`` or ``0`` means no wall clock.
     """
-    relations, unbridgeable, scopes = symbolic_invariants(target, actors)
+    named = _named_op_models(target)
+    # Every address the model can supply is a key some operation may write, so a
+    # sum relation must include them: a write to a key outside the sum would make
+    # a false witness (the replay refuses it, at the cost of an answer).
+    extras: list[str] = []
+    for values in _address_values(target, named).values():
+        for domain in values.values():
+            extras.extend(v for v in domain if isinstance(v, str))
+    keys = tuple(dict.fromkeys(actors + tuple(extras)))
+    relations, unbridgeable, scopes = symbolic_invariants(target, keys)
     bridged_ids = tuple(r.inv_id for r in relations)
     unbridgeable_ids = tuple(unbridgeable)
     if not relations:
@@ -617,9 +962,14 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
                     + (f"the target derives {', '.join(unbridgeable[:4])}"
                        if unbridgeable else "the target derives no invariant")),
         )
-    named = _named_op_models(target)
     models = _scoped_models(target, named, scopes)
+    models, inlined = _inline_calls(target, named, models)
     ops, skipped = from_op_models(models, actors=actors)
+    # A mapping key must be concrete, so a string-valued parameter is expanded
+    # over the target's own declared domain -- the alphabet the concrete
+    # certifier enumerates, never a guessed address.
+    ops, unexpanded = expand_params(ops, _address_values(target, named))
+    skipped = list(skipped) + list(unexpanded)
     if not ops:
         return SourceBmcResult(
             verdict=UNSUPPORTED, depth=depth, bridged=bridged_ids,
@@ -645,7 +995,8 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
         return SourceBmcResult(
             verdict=verdict, invariant_id=relation.inv_id, depth=at or depth,
             solver=solver, witness=witness, replayed=replayed,
-            family=relation.family, reason=reason, bound=bound,
+            family=relation.family, reason=reason, inlined=tuple(inlined),
+            bound=bound,
             bridged=bridged_ids, unbridgeable=unbridgeable_ids,
             next_action=(_next_action(depth, time_budget)
                          if verdict in (TRUNCATED, UNKNOWN) else ""),
@@ -703,10 +1054,27 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
                     continue
                 share = left / max(1, len(pending))
             try:
-                result = bmc(cone, relation.expr, domains=domains,
-                             initial=initial, depth=bound_depth,
-                             max_paths=attempt_paths,
-                             deadline=(_time.monotonic() + share) if share else deadline)
+                # Each relation is searched for *one goal at a time*: a table
+                # relation is a disjunction of cell violatations, and the linear
+                # solver decides a conjunction. ``not(goal)`` is the property the
+                # search tries to falsify, so the shape of the older families is
+                # unchanged (their single goal is ``not(expr)``).
+                goals = relation.goals or (not_(relation.expr),)
+                result = None
+                for goal in goals:
+                    attempt = bmc(cone, not_(goal), domains=domains,
+                                  initial=initial, depth=bound_depth,
+                                  max_paths=attempt_paths,
+                                  deadline=((_time.monotonic() + share) if share
+                                            else deadline))
+                    if attempt.verdict == SAT and attempt.witness:
+                        result = attempt
+                        break
+                    if result is None or (_ORDER.get(attempt.verdict, 5)
+                                          < _ORDER.get(result.verdict, 5)):
+                        result = attempt
+                if result is None:                      # no goals (never: guarded above)
+                    raise ValueError("relation carries no goal")
             except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
                 candidate = result_for(
                     relation, verdict=UNKNOWN,
@@ -780,6 +1148,7 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
 
 
 _ORDER = {SAT: 0, TRUNCATED: 1, UNKNOWN: 2, UNSUPPORTED: 3, UNSAT: 4}
+
 
 
 def _better(candidate: "SourceBmcResult", best: Optional["SourceBmcResult"]) -> bool:

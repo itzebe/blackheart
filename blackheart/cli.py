@@ -1132,21 +1132,33 @@ def cmd_assure(args: argparse.Namespace) -> int:
             surfaces = [surface for rel, text in
                         load_source_tree(args.source).items()
                         for surface in scan_source(text, rel)]
-            named = [s for s in surfaces
-                     if getattr(args, "contract", None) in (None, s.name)]
-            if args.contract:
-                named = [s for s in surfaces if s.name == args.contract]
-            if not named:
-                print(f"assure bmc: no contract "
-                      f"{getattr(args, 'contract', '')!r} under {args.source}",
-                      file=sys.stderr)
-                return 2
-            try:
-                target, _report = synthesize(named[0])
-            except Exception as exc:  # noqa: BLE001 -- an unreadable tree is a gap
-                print(f"assure bmc: cannot model {named[0].name}: {exc}",
-                      file=sys.stderr)
-                return 2
+            contract = getattr(args, "contract", None)
+            if contract:
+                named = [s for s in surfaces if s.name == contract]
+                if not named:
+                    print(f"assure bmc: no contract {contract!r} under "
+                          f"{args.source}", file=sys.stderr)
+                    return 2
+                try:
+                    target, _report = synthesize(named[0])
+                except Exception as exc:  # noqa: BLE001 -- an unreadable tree is a gap
+                    print(f"assure bmc: cannot model {named[0].name}: {exc}",
+                          file=sys.stderr)
+                    return 2
+            else:
+                # No contract named: the whole tree, composed. A single contract's
+                # model cannot see a call edge, so a cross-contract solvency
+                # relation would not exist to escalate (and the first contract in
+                # file order is not the tree).
+                from .ingest.source_model import (ModelNotDerivable,
+                                                 derive_model_target)
+
+                try:
+                    derived = derive_model_target(args.source)
+                except ModelNotDerivable as exc:
+                    print(f"assure bmc: {exc}", file=sys.stderr)
+                    return 2
+                target = derived.target
             if smt_available():
                 with use_smt():
                     result = escalate(target, depth=depth, max_paths=max_paths)
@@ -1155,11 +1167,14 @@ def cmd_assure(args: argparse.Namespace) -> int:
             # A tree holds a target and its guarded twin side by side, and a
             # verdict about the twin is not a verdict about the target: say which
             # contract the answer is about instead of leaving it to the reader.
-            payload = dict(result.to_dict(), contract=named[0].name)
+            label = target.name if not contract else named[0].name
+            payload = dict(result.to_dict(), contract=label,
+                           contracts=len(surfaces))
             if args.json:
                 print(json.dumps(payload, indent=2))
             else:
-                print(f"contract {named[0].name} of {len(surfaces)} modelled: "
+                scope = "composed" if not contract else "of"
+                print(f"contract {label} {scope} {len(surfaces)} modelled: "
                       f"{result.line()}",
                       file=sys.stdout)
             return 0 if result.found else 2

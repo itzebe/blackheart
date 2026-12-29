@@ -262,15 +262,19 @@ def test_an_unbridgeable_family_is_named_never_guessed():
 
 
 def test_a_partial_model_never_reports_a_negative():
-    """The bank's operations carry a call this layer cannot follow, so the
-    composed solvency relation may only be truncated -- never called safe."""
+    """A model narrower than the target may only be truncated -- never 'safe'.
+
+    The bank's calls are followed inline now, so the truncation names the *path
+    budget* at this depth instead of the call it could not follow. Both are a
+    real bound; neither is a negative.
+    """
     from blackheart.ingest.source_model import derive_model_target
     from blackheart.assurance.source_bmc import TRUNCATED, escalate
 
     target = derive_model_target("tests/fixtures/solvency").target
     result = escalate(target, depth=6)
     assert result.verdict == TRUNCATED, result.line()
-    assert "not a proof" in result.reason
+    assert "not a proof" in result.reason or "not a negative" in result.reason
     assert result.next_action
 
 

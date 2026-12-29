@@ -3763,6 +3763,56 @@ load-bearing because it replaces a *sample* with a *statement*:
   PoC (`BLACKHEART_REQUIRE_FORGE=1`, so a tool that installs but cannot run fails
   there), not only `engines doctor`.
 
+- **A two-level table is a namespace, a call has a body, and a `return` is not a
+  wall.** `assure bmc` refused every relation built on a two-level mapping and
+  every operation that called another contract, and both refusals hid a family
+  the engine claims to model. Six defects, each pinned by a test:
+  (1) `from_op_models` **dropped a nested write's second key**, so
+  `allowance[a][b] = x` landed on `allowance[a]` -- a wrong model, worse than the
+  gap it replaced; `index2` is now carried as a **key pair** and the state spells
+  `allowance[a][b]`, and `index3`/`path` stay **fail-closed** (a third key or a
+  generic member path is refused rather than collapsed). (2) A **`return`** was an
+  unmodelled effect, so every function that returned a value was dropped; a
+  `halt` now **ends the operation** (the effects after it never run) and the
+  operation stays modelled. (3) `address(this)` stayed a **symbolic variable**;
+  the bridge now rewrites it to the contract's own name (`_Scope.name`, which a
+  single-contract scope cannot recover from its empty prefix). (4) A **modelled
+  callee is inlined at its call site**: the composition's own `links` resolve the
+  call, its guards become `require` steps and its state effects follow **in the
+  caller's statement order** (`OpModel.ordered`), its parameters bound to the
+  call's arguments (evaluated in the caller's frame) and its **own `msg.sender`
+  bound to the calling contract** -- the substitution order is load-bearing (the
+  other order made `token.transfer(msg.sender, x)` pay the caller to itself). An
+  unlinked receiver, a `delegatecall`, a gated call whose callee does not return a
+  literal `true`, or a callee that itself calls stays a **named gap**.
+  (5) A **string-valued parameter** is expanded over the model's own declared
+  domain (`OpSpec.param_domain`) -- the alphabet the concrete certifier
+  enumerates, never a guessed address -- and the relation's key set is that same
+  domain, so a write to a key outside a sum cannot invent a witness.
+  (6) The two table families are now **bridged**: `role-authorization:<table>`
+  (one goal per cell that was not a member at deployment) and
+  `unique-binding:<fwd>-<rev>` (one goal per `(holder, handle)` clash), searched
+  **one conjunction at a time** (`Bridged.goals`) because a table violation is a
+  disjunction of cells and the linear solver decides a conjunction. A `SAT` is
+  still accepted only after a **replay** on the concrete target, so an
+  approximation can only miss.
+  Speed is part of the fix: the decision is **memoised** (a pure function of the
+  conjunction and the domain, and a guard-failed branch revisits the parent's
+  conjunction for every operation) and an operation that **moved no state** skips
+  the invariant check. Measured on `tests/fixtures/solvency`: **875 -> 6 000
+  paths/s** (~7x; 80 504 paths in 92 s before, 518 234 in 87 s after).
+  Measured on the three shapes: `tests/fixtures/roles` bridges
+  `RoleVault:role-authorization:hasRole`, `tests/fixtures/registry` bridges
+  `IdentityRegistry:unique-binding:identities-owners` (both were **UNSUPPORTED**),
+  and `tests/fixtures/solvency` bridges the composed
+  `VulnerableBank:solvency:balanceOf-SolvencyToken` with
+  `inlined: VulnerableBank.deposit, VulnerableBank.withdraw, ...` -- it was
+  `UNSUPPORTED` ("the layer does not follow calls"). A miss still names its bound
+  (the path budget at that depth), and `--source` with no `--contract` now
+  composes the whole tree, because the first contract in file order is not the
+  tree and a single contract cannot see a call edge.
+  Acceptance bar: `tests/test_source_bmc_tables.py`.
+
 - **A deep witness is solved, not enumerated** (`blackheart/assurance/bmc.py`,
   `assure bmc --spec FILE --depth N`). The certifier's cost is
   `branching ** depth`, so a twelve-step bug is out of reach at depth six however

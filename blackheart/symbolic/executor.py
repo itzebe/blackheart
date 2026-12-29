@@ -119,8 +119,30 @@ def _and_all(exprs: Iterable[Expr]) -> Expr:
     return out
 
 
+_DECIDE_CACHE: dict[tuple, SolveResult] = {}
+_DECIDE_CACHE_LIMIT = 200_000
+
+
 def _decide(constraints: list[Expr], domains: dict[str, tuple[int, int]]) -> SolveResult:
-    """Decide a constant conjunction exactly before asking the solver."""
+    """Decide a constant conjunction exactly before asking the solver.
+
+    A search revisits the same constraint conjunction from many prefixes (a
+    guard-failed branch keeps the parent's state), and the decision is a pure
+    function of the conjunction and the domain, so it is memoised. That is what
+    lets a deep ladder finish instead of spending its budget re-deciding.
+    """
+    key = (tuple(repr(c) for c in constraints), tuple(sorted(domains.items())))
+    cached = _DECIDE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    answer = _decide_uncached(constraints, domains)
+    if len(_DECIDE_CACHE) < _DECIDE_CACHE_LIMIT:
+        _DECIDE_CACHE[key] = answer
+    return answer
+
+
+def _decide_uncached(constraints: list[Expr],
+                     domains: dict[str, tuple[int, int]]) -> SolveResult:
     if not any(free_vars(c) for c in constraints):
         try:
             truth = all(bool(eval_expr(c, {})) for c in constraints)
@@ -179,6 +201,9 @@ def _apply_effect(state: dict[str, Expr], effect: tuple, actor: str) -> dict[str
         return new
     if index is None:
         target_key = target
+    elif isinstance(index, tuple):
+        target_key = target + "".join(
+            f"[{_mapping_key(key, state, actor)}]" for key in index)
     else:
         target_key = f"{target}[{_mapping_key(index, state, actor)}]"
     new = dict(state)
@@ -203,6 +228,8 @@ def _apply(state: dict[str, Expr], op: SymOp, actor: str) -> dict[str, Expr]:
     """Apply an unconditional operation; a conditional one needs ``_apply_paths``."""
     new = dict(state)
     for effect in op.effects:
+        if effect[0] == "halt":
+            break
         if _effect_condition(effect) is not None:
             raise UnsupportedEffect("conditional effect needs a path split")
         new = _apply_effect(new, effect, actor)
@@ -235,6 +262,10 @@ def _apply_paths(
             results.append((st, cons))
             return
         effect = op.effects[i]
+        if effect[0] == "halt":
+            # A `return` ends the operation: the effects after it never run.
+            results.append((st, cons))
+            return
         condition = _effect_condition(effect)
         if condition is None:
             branches = [(True, None)]
@@ -277,7 +308,12 @@ def _op_vars(op: SymOp) -> set[str]:
     for effect in op.effects:
         names |= free_vars(effect[2])
         if len(effect) > 3 and effect[3] is not None:
-            names |= free_vars(effect[3])
+            index = effect[3]
+            if isinstance(index, tuple):
+                for key in index:
+                    names |= free_vars(key)
+            else:
+                names |= free_vars(index)
         condition = _effect_condition(effect)
         if condition is not None:
             names |= free_vars(condition)
@@ -305,6 +341,22 @@ def _state_vars(ops: Iterable[SymOp], invariant: Expr) -> set[str]:
                     names |= free_vars(condition)
                 continue
             index = effect[3] if len(effect) > 3 else None
+            if isinstance(index, tuple):
+                keys = [k for k in index]
+                if all(isinstance(k, Const) for k in keys):
+                    names.add(target + "".join(f"[{k.value}]" for k in keys))
+                mappings.add(target)
+                names |= free_vars(value)
+                continue
+            if isinstance(index, tuple):
+                if all(isinstance(k, Const) for k in index):
+                    names.add(target + "".join(f"[{k.value}]" for k in index))
+                mappings.add(target)
+                names |= free_vars(value)
+                condition = _effect_condition(effect)
+                if condition is not None:
+                    names |= free_vars(condition)
+                continue
             if index is None:
                 names.add(target)
             else:
@@ -398,6 +450,14 @@ def execute(
                             result.unsupported.append(str(exc))
                     else:
                         for new_state, branch_constraints in applied:
+                            if new_state == current:
+                                # An operation that moved no state cannot change
+                                # whether the invariant holds; re-deciding it is
+                                # pure cost (and the guard-failed branch does it
+                                # for every operation).
+                                walk(new_state, branch_constraints,
+                                     path + [f"{op.name}({actor})"], depth + 1)
+                                continue
                             bad = not_(subst(invariant, new_state))
                             check = _decide(branch_constraints + [bad], domains)
                             if check.sat:
@@ -447,9 +507,14 @@ def _convert(node: tuple) -> Expr:
     if kind == "bin":
         return Bin(node[1], _convert(node[2]), _convert(node[3]))
     if kind == "index":
-        if not isinstance(node[1], tuple) or node[1][0] != "id":
-            raise ValueError(f"nested index base {node[1]!r} is not modelled")
-        return Index(node[1][1], _convert(node[2]))
+        base = node[1]
+        if isinstance(base, tuple) and base and base[0] == "id":
+            return Index(base[1], _convert(node[2]))
+        inner = _convert(base)
+        if isinstance(inner, Index) and inner.second is None:
+            # ``allowance[a][b]``: the base is itself a mapping read.
+            return Index(inner.base, inner.index, _convert(node[2]))
+        raise ValueError(f"nested index base {base!r} is not modelled")
     if kind == "member":
         base = node[1]
         if not isinstance(base, tuple) or base[0] != "id":
@@ -492,10 +557,23 @@ def from_op_models(
                         f"array-of-struct member write {effect.target}[...]."
                         f"{effect.member} is not modelled symbolically"
                     )
+                # A third index or a generic ``base.member[key]`` path carries a
+                # key this converter does not represent. Dropping it would write
+                # the *first* level of a deeper table and read as a modelled
+                # write -- a wrong model, worse than the gap it replaces. A second
+                # index (``allowance[owner][spender]``) is carried as a key pair.
+                if getattr(effect, "index3", None) is not None \
+                        or getattr(effect, "path", ()):
+                    raise ValueError(
+                        f"nested storage write {effect.target}[...][...] is not "
+                        "modelled symbolically"
+                    )
                 value = _convert(effect.value)
                 condition = (_convert(effect.condition)
                              if effect.condition is not None else None)
-                index = _convert(effect.index) if effect.index is not None else None
+                index: Any = _convert(effect.index) if effect.index is not None else None
+                if index is not None and getattr(effect, "index2", None) is not None:
+                    index = (index, _convert(effect.index2))
                 if condition is None and index is None:
                     effects.append((effect.kind, effect.target, value))
                 elif condition is None:
@@ -509,6 +587,28 @@ def from_op_models(
                          effects=tuple(effects), actors=tuple(actors),
                          params=tuple(model.params)))
     return ops, unsupported
+
+
+def expand_params(
+    ops: Iterable[SymOp], values: dict[str, dict[str, tuple[Any, ...]]],
+) -> tuple[list[SymOp], list[str]]:
+    """Specialise each operation's named parameters over a finite value domain.
+
+    A mapping key must be concrete to be read or written, so an ``address``
+    parameter left symbolic makes every ``balances[to] += amount`` an
+    unmodelled construct. The domain is the model's own declared one (the same
+    alphabet the concrete certifier enumerates); a parameter whose values cannot
+    be enumerated is reported, never dropped.
+    """
+    out: list[SymOp] = []
+    problems: list[str] = []
+    for op in ops:
+        variants = _variants(op, values.get(op.name) or {})
+        if not variants:
+            problems.append(f"{op.name}: parameter values could not be enumerated")
+            continue
+        out.extend(variant for variant, _fixed in variants)
+    return out, problems
 
 
 # --------------------------------------------------------------------------- #
@@ -525,10 +625,14 @@ def _specialize(op: SymOp, fixed: dict[str, Any]) -> tuple[SymOp, dict[str, Any]
         kind, target, value = effect[0], effect[1], effect[2]
         index = effect[3] if len(effect) > 3 else None
         condition = _effect_condition(effect)
+        if isinstance(index, tuple):
+            index = tuple(subst(key, env) for key in index)
         if condition is None and index is None:
             effects.append((kind, target, subst(value, env)))
         elif condition is None:
-            effects.append((kind, target, subst(value, env), subst(index, env)))
+            effects.append((kind, target, subst(value, env), subst(index, env)
+                            if not isinstance(index, tuple)
+                            else tuple(subst(k, env) for k in index)))
         else:
             effects.append((kind, target, subst(value, env),
                             subst(index, env) if index is not None else None,
