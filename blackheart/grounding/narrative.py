@@ -31,9 +31,9 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
 
-from .audit import GROUNDED, audit_text, dumps
+from .audit import GROUNDED, audit_text
 
 #: The outcome vocabulary the engine decides with. Ordered by strength inside a
 #: family, so a text that names a stronger outcome than the record decided can be
