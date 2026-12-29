@@ -7337,7 +7337,8 @@ class SynthesizedTarget(Target, PureState):
                  share_price: Optional[tuple[str, str]] = None,
                  array_vars: tuple[tuple[str, str], ...] = (),
                  namespaces: dict[str, tuple[tuple[str, str], ...]] | None = None,
-                 array_length: int = 2) -> None:
+                 array_length: int = 2,
+                 allowance_unmatched: frozenset[str] = frozenset()) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
         self._op_models = {m.name: m for m in op_models}
@@ -7362,6 +7363,9 @@ class SynthesizedTarget(Target, PureState):
         #: executed, never skipped, because the abort is the guard.
         self._may_revert = frozenset(may_revert)
         self._invariants = invariants
+        #: Operations that spend another holder's balance without consuming the
+        #: allowance: the step records it so the invariant can read it.
+        self._allowance_unmatched = allowance_unmatched
         self._owner_var = owner_var
         self._mappings = mappings
         self._scalars = scalars
@@ -8099,6 +8103,8 @@ class SynthesizedTarget(Target, PureState):
                 # them a helper that returns a local (Euler's ``dirty``) has no
                 # value the caller can read.
                 frame_out.update(ctx.get("locals") or {})
+            if self._allowance_unmatched and model.name in self._allowance_unmatched:
+                state[_ALLOWANCE_FLAG] = 1
             return True
         finally:
             stack.discard(model.name)
@@ -10775,9 +10781,13 @@ def _cap_invariant(scalars: Any, seeded_preview: dict, models: Any):
 
 def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> list[InvariantSpec]:
     specs: list[InvariantSpec] = []
+    # OZ spells them with a leading underscore (``_totalSupply``); the ledger
+    # names already carry both spellings, so the totals must too or an OZ token
+    # derives no conservation at all.
     totals = [v for v in target_vars if v.lower() in (
         "totalsupply", "totalshares", "supply", "total", "totaltokens",
-        "totalbalance", "totals")]
+        "totalbalance", "totals", "_totalsupply", "_totalshares", "_supply",
+        "_total")]
     balances = [m for m in mappings
                 if "balance" in m.lower() or "share" in m.lower()
                 or "amount" in m.lower()]
@@ -10790,6 +10800,93 @@ def _conservation_invariants(target_vars: dict, mappings: tuple[str, ...]) -> li
                 severity_if_broken="high",
             ))
     return specs
+
+
+#: A transfer that spends another holder's balance must consume the allowance
+#: that authorised it. The flag names the step so a state predicate can see it.
+_ALLOWANCE_FLAG = "__allowance_unconsumed__"
+_ALLOWANCE_SLOTS = frozenset({"allowance", "allowances", "_allowance", "_allowances"})
+_LEDGER_SLOTS = frozenset({"balanceof", "balances", "_balances", "_balanceof"})
+
+
+def _effects_with_inlines(model: "OpModel", callables: dict[str, "OpModel"],
+                          depth: int = 4) -> list["_Effect"]:
+    """An operation's effects plus those of the internal helpers it calls.
+
+    OZ 5 spends the allowance in ``_spendAllowance``, so a rule that reads only
+    the operation's own statements would call every OZ token an unconsumed
+    allowance. External calls are not followed: another contract's writes are
+    not this one's.
+    """
+    effects = list(model.effects)
+    if depth <= 0:
+        return effects
+    for call in model.calls:
+        if call.receiver not in ("", "this", "super"):
+            continue
+        callee = callables.get(call.op)
+        if callee is None or callee is model:
+            continue
+        effects.extend(_effects_with_inlines(callee, callables, depth - 1))
+    return effects
+
+
+def _allowance_consumption_spec(
+        models: tuple["OpModel", ...], helpers: tuple["OpModel", ...],
+        mappings: tuple[str, ...]
+) -> tuple[Optional[InvariantSpec], frozenset[str]]:
+    """A spender must consume the allowance that let it move another's balance.
+
+    ``transferFrom`` debits ``balances[from]`` and writes
+    ``allowances[from][msg.sender]`` in the same operation. Drop the second
+    write and the spender can drain the holder up to the limit, repeatedly,
+    while every balance stays consistent -- which is why no conservation or
+    solvency invariant sees it. The shape is read from the model: a transfer (a
+    debit of one holder *and* a credit of another) that writes no allowance for
+    the spender is the bug, and the step records it.
+
+    The write may be a compound debit, a plain assignment or one made by an
+    internal helper. A write to the wrong amount is a different defect; this
+    rule asks only whether the allowance was consumed at all.
+    """
+    table = next((m for m in mappings if m.lower() in _ALLOWANCE_SLOTS), "")
+    book = next((m for m in mappings if m.lower() in _LEDGER_SLOTS), "")
+    if not table or not book:
+        return None, frozenset()
+    callables = {m.name: m for m in (*models, *helpers)}
+    unmatched: list[str] = []
+    for model in models:
+        effects = _effects_with_inlines(model, callables)
+        debits = [e for e in effects
+                  if e.kind == "sub" and e.target == book
+                  and e.index is not None and e.index != ("sender",)]
+        credits = [e for e in effects
+                   if e.kind in ("add", "assign") and e.target == book
+                   and e.index is not None and e.index != ("sender",)]
+        if not debits or not credits:
+            continue
+        for debit in debits:
+            # Any write to the allowance table in this operation counts: the
+            # holder is ``from`` here and ``owner`` inside OZ's
+            # ``_spendAllowance``, so the keys cannot be compared across the
+            # call. ``approve`` writes the table too but moves no balance, so it
+            # is not transfer-shaped and cannot mask the bug.
+            consumed = any(
+                e.kind in ("sub", "add", "assign") and e.target == table
+                for e in effects)
+            if not consumed:
+                unmatched.append(model.name)
+                break
+    if not unmatched:
+        return None, frozenset()
+    spec = InvariantSpec(
+        f"allowance-consumption:{book}-{table}",
+        (f"a transfer from another holder consumes the {table} that authorised "
+         f"it, so no spender can drain a holder past the limit"),
+        lambda state: not state.get(_ALLOWANCE_FLAG),
+        severity_if_broken="high",
+    )
+    return spec, frozenset(unmatched)
 
 
 def _models_use_ether(models: tuple["OpModel", ...]) -> bool:
@@ -12970,6 +13067,10 @@ def synthesize(contract: ContractSurface, *,
         if _ctor_slot in scalars:
             seeded_preview[_ctor_slot] = _ctor_value
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    allowance_spec, allowance_unmatched = _allowance_consumption_spec(
+        tuple(models), tuple(helpers), mappings)
+    if allowance_spec is not None:
+        invariants.append(allowance_spec)
     cap_spec = _cap_invariant(scalars, seeded_preview, models)
     if cap_spec is not None:
         invariants.append(cap_spec)
@@ -13064,7 +13165,8 @@ def synthesize(contract: ContractSurface, *,
                                share_issuance=issuance,
                                share_price=share_price,
                                array_vars=_looped_state_arrays(contract),
-                               namespaces=namespaces)
+                               namespaces=namespaces,
+                               allowance_unmatched=allowance_unmatched)
 
     # A declaration's initialiser is part of the deployed state. Seeding it is
     # what keeps a settlement that divides by an initialised rate from reverting
