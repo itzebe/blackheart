@@ -48,6 +48,12 @@ def _path_for(paths: Any, index: int, fallback: str) -> str:
     """The file's name for evidence. A surface must never carry its own text."""
     if isinstance(paths, str):
         return paths
+    if len(paths) == 1:
+        # One supplied path is the file this AST *is*. ``src``'s third field is
+        # the compiler's global source index, which cannot select from a
+        # one-element list: it produced the placeholder ``<source>`` in every
+        # evidence line of a single-unit compile.
+        return paths[0]
     if 0 <= index < len(paths):
         return paths[index]
     return fallback

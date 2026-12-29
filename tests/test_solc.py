@@ -175,10 +175,13 @@ def test_entry_files_compile_only_the_import_closure(tmp_path):
     )
     assert outcome.status == "OK", outcome.reason
     # The entry closure is what the compiler is asked to build: A and its import
-    # B, never the unrelated broken file.
+    # B, never the unrelated broken file. The staged *name* is the caller's own
+    # path (solc folds every source name into the metadata hash, so a ``src/``
+    # prefix changed the trailer of an otherwise identical build); the closure is
+    # what this test pins.
     sent = set(seen["input"]["sources"])
-    assert any(path.endswith("src/contracts/A.sol") for path in sent)
-    assert any(path.endswith("src/contracts/B.sol") for path in sent)
+    assert any(path.endswith("contracts/A.sol") for path in sent)
+    assert any(path.endswith("contracts/B.sol") for path in sent)
     assert not any(path.endswith("Broken.sol") for path in sent)
 
 

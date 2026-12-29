@@ -540,6 +540,25 @@ read in the tree must not be assumed deployed there. Acceptance bar: `tests/test
 (a local source binds against the implementation, not the proxy; a match on the
 proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare).
 
+**The contract's own build input is the binding's source of truth.**
+`deployment bind --solc-input FILE` (and `pipeline`/`mission --solc-input`) read a
+contract's own solc standard-JSON build input -- the `deployments/<chain>/solcInputs/
+<hash>.json` a Hardhat deployment publishes -- and bind from *that*: its source list
+verbatim (so a bare `@openzeppelin/...` import resolves by name) and the settings the
+build actually used. Four defects each produced a false `STALE_SOURCE`, and each was
+found by measuring byte lengths, not by reading: the input was never read at all; the
+`debug.revertStrings` setting was dropped (**1,105 bytes** on Across's Optimism
+SpokePool -- 22,813 vs 21,708); `compile_sources` staged sources under `src/`, and
+solc folds every source *name* into the `ipfs` metadata hash, so an identical build
+differed in the trailer; and `bind_deployment` re-ran its own equivalence check with
+entry-file filtering and without the setting, overwriting a correct
+`IMMUTABLES_MASKED` with `MISMATCH`. Measured: Across `Optimism_SpokePool`
+(`0xD51099ac…`, chain 10) `BOUND`, `IMMUTABLES_MASKED`, 21,708 bytes, compiler
+0.8.23, `source_origin=solc-input`. Acceptance bar: `tests/test_solc_input.py` (its
+fixture is compiled with solc 0.8.23, so the artifact and the input are real) and
+`tests/test_solc.py` (the staged *name* is the caller's own path; what it pins is the
+import closure).
+
 ## Repository facts (avoid re-learning these)
 
 - **Stdlib-only Python** package `blackheart/` (requires-python >=3.11; no runtime
@@ -1983,6 +2002,22 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `_update`) plus the 30 function and ~90 call-edge cascades those cause -- which
   is the model backlog, not 158 unknowns.
   Acceptance bar: `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
+- **The ledger counts the operations the model runs, not the lines this file
+  declares.** Measured on Across's `Optimism_SpokePool` (2026-12-29): the contract
+  is a thin subclass -- it declares two functions and inherits every relay operation
+  from `SpokePool` -- and a model of **40 operations** was reported as
+  "`0/1` reachable functions modelled". The denominator was the file's declarations,
+  so a coverage claim was being made about the wrong population. Every operation the
+  model carries or refused is now counted (attributed to the surface that *declares*
+  it, ancestors before the merged inheritance closure, which is what lets the gap name
+  `SpokePool.sol` rather than the child's file), and an AST surface carries its real
+  path: `_path_for` took `src`'s third field -- the compiler's *global* source index --
+  as an index into a one-element path list, so every evidence line of a single-unit
+  compile read `<source>:49`. Measured after: 25 of 40 modelled, 15 named gaps, first
+  at `contracts/Optimism_SpokePool.sol`. Acceptance bar:
+  `tests/test_model_coverage.py` (an inherited modelled operation is counted and names
+  its declaring file; an inherited refusal is a named gap),
+  `tests/test_ast_surface.py` (a single supplied path names the file the AST is).
 - **Every bug class is counted, and a gap is never silent** (`blackheart/taxonomy/`,
   `blackheart taxonomy`). 144 attack classes across nine sections (**110
   modelled, 30 lead, 0 named gaps, 4 out of scope**), each `MODELLED`

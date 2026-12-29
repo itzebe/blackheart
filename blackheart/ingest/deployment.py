@@ -129,6 +129,7 @@ def bind_deployment(
     source_root: str = "",
     compile_settings: Optional[dict] = None,
     constructor_args: bytes = b"",
+    solc_input: str = "",
 ) -> DeploymentBinding:
     """Bind a deployment to a component and emit a compatibility record.
 
@@ -164,6 +165,27 @@ def bind_deployment(
 
     settings = dict(compile_settings or {})
     project_root = source_root or None
+    if solc_input:
+        # The contract's own build input wins over every guess: it carries the
+        # sources at the paths their imports name and the settings that change
+        # bytecode. A binding from it is the deployment's own build, recompiled.
+        from .solc_input import SolcInputError, load_solc_input
+        try:
+            build = load_solc_input(solc_input, compiler_version=compiler)
+        except SolcInputError as exc:
+            return _blocked(address=address, chain_id=chain_id,
+                            repository=repository, commit=commit,
+                            reason=f"the solc build input is unusable: {exc}",
+                            missing=["solc_input"])
+        local_source = dict(build.sources)
+        settings = build.compile_settings()
+        compiler = compiler or build.compiler_version
+        source_origin = source_origin or "solc-input"
+        if not remappings:
+            remappings = build.remappings
+        # No project root: the input is self-contained, and naming the directory
+        # it sits in would make ``compile_sources`` treat it as a project -- whose
+        # ``src/`` keying changes the metadata hash and the runtime with it.
     if local_source and not settings and source_root:
         from .solc import discover_compile_settings
         settings = discover_compile_settings(source_root)
@@ -174,7 +196,7 @@ def bind_deployment(
     # pragma no single compiler satisfies. Its imports still resolve from the
     # whole tree.
     entry_files: tuple[str, ...] = ()
-    if local_source and component:
+    if local_source and component and not solc_input:
         for path, text in sorted(local_source.items()):
             if any(s.name == component for s in scan_source(text, path)):
                 entry_files = (path,)
@@ -258,6 +280,7 @@ def bind_deployment(
                          bundle.bytecode_hash if bundle is not None else "")
     cbor = settings.get("cbor_metadata",
                         getattr(bundle, "cbor_metadata", None) if bundle is not None else None)
+    reverts = str(settings.get("revert_strings") or "")
     if not remappings and bundle is not None and bundle.remappings:
         remappings = list(bundle.remappings)
     smoke = smoke_test
@@ -265,7 +288,7 @@ def bind_deployment(
     # A local tree can hold files at different pragmas (a V2 contract at 0.8.33
     # beside a legacy 0.8.26 one), so the build is narrowed to the component's
     # own file; its imports still resolve from the whole tree.
-    if local_source and chosen.path in files:
+    if local_source and chosen.path in files and not solc_input:
         entry_files = (chosen.path,)
     if smoke == "auto":
         compiled = compile_sources(
@@ -274,7 +297,7 @@ def bind_deployment(
             include_paths=include_paths, remappings=remappings,
             project_root=compile_root, optimizer=opt, optimizer_runs=opt_runs,
             via_ir=via, evm_version=evm, bytecode_hash=bhash,
-            cbor_metadata=cbor)
+            cbor_metadata=cbor, revert_strings=reverts)
         smoke = "passed" if compiled.ok else "failed"
         smoke_detail = compiled.reason
         compiler = compiler or compiled.compiler_version
@@ -299,7 +322,7 @@ def bind_deployment(
         report = check_equivalence(
             files, runtime, compiler=compiler, timeout=timeout,
             optimizer=opt, optimizer_runs=opt_runs, via_ir=via, evm_version=evm,
-            bytecode_hash=bhash, cbor_metadata=cbor,
+            bytecode_hash=bhash, cbor_metadata=cbor, revert_strings=reverts,
             include_paths=include_paths, remappings=remappings,
             project_root=compile_root, entry_files=entry_files,
             contract_name=component,

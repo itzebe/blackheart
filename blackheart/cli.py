@@ -2892,6 +2892,7 @@ def cmd_deployment(args: argparse.Namespace) -> int:
         # A tree is also the project: its foundry.toml/remappings.txt and its
         # pinned compiler are what make the recompile reproduce the runtime.
         source_root=args.source if local_source and Path(args.source).is_dir() else "",
+        solc_input=getattr(args, "solc_input", ""),
     )
     if args.out:
         write_binding(binding, args.out)
@@ -12511,6 +12512,7 @@ def cmd_mission(args: argparse.Namespace) -> int:
         source_path=args.source,
         contract_name=args.contract or "",
         compiler_ast=getattr(args, "compiler_ast", False),
+        solc_input=getattr(args, "solc_input", "") or "",
         project_root=getattr(args, "project_root", "") or "",
         max_depth=args.depth,
         certify_max_sequences=getattr(args, "certify_budget", 1_000_000),
@@ -12821,6 +12823,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         protocol_max_contracts=getattr(args, "protocol_max_contracts", 16),
         ast_path=getattr(args, "ast", "") or "",
         compiler_ast=getattr(args, "compiler_ast", False),
+        solc_input=getattr(args, "solc_input", "") or "",
         compiler=getattr(args, "compiler", "") or "",
         project_root=getattr(args, "project_root", "") or "",
         include_paths=tuple(getattr(args, "include_path", []) or ()),
@@ -15583,6 +15586,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="bind this local Solidity file/tree instead of an "
                          "explorer-verified bundle; the runtime comparison is "
                          "still required and recorded as source_origin=local-source")
+    db.add_argument("--solc-input", default="", dest="solc_input",
+                    help="bind from the contract's own solc standard-JSON build "
+                         "input (e.g. deployments/<chain>/solcInputs/<hash>.json): "
+                         "its sources and settings are used verbatim, so the "
+                         "recompile is the deployment's own build")
     db.add_argument("--smoke-test", choices=["auto", "passed", "failed", "not-run"],
                     default="auto")
     db.add_argument("--timeout", type=int, default=300)
@@ -20003,6 +20011,9 @@ def build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--contract", default="")
     ms.add_argument("--compiler-ast", action="store_true", default=True,
                     help="compile locally and use solc's AST (default)")
+    ms.add_argument("--solc-input", default="", dest="solc_input",
+                    help="model the contract's own solc standard-JSON build input "
+                         "(source list and settings used verbatim)")
     ms.add_argument("--scanner", dest="compiler_ast", action="store_false",
                     help="force the dependency-free lexer")
     ms.add_argument("--provision", action="store_true",
@@ -20171,6 +20182,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --source, compile locally and use solc's AST (default); "
                          "falls back to the lexer with the compiler's reason when "
                          "unavailable")
+    pl.add_argument("--solc-input", default="", dest="solc_input",
+                    help="with --source, model the contract's own solc standard-JSON "
+                         "build input (a Hardhat deployments/<chain>/solcInputs/<hash>.json): "
+                         "its source list and settings are the surface, so the run models "
+                         "the deployed build rather than a checkout plus guessed settings")
     pl.add_argument("--scanner", dest="compiler_ast", action="store_false",
                     help="with --source, force the dependency-free lexer instead of "
                          "compiling an AST")

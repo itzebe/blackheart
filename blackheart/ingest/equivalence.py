@@ -307,6 +307,7 @@ def check_equivalence(
     evm_version: str = "",
     bytecode_hash: str = "",
     cbor_metadata: Optional[bool] = None,
+    revert_strings: str = "",
     include_paths: Iterable[str] = (),
     remappings: Iterable[str] = (),
     project_root: str | Path | None = None,
@@ -339,7 +340,7 @@ def check_equivalence(
         entry_files=entry_files,
         optimizer=optimizer, optimizer_runs=optimizer_runs, via_ir=via_ir,
         evm_version=evm_version, bytecode_hash=bytecode_hash,
-        cbor_metadata=cbor_metadata,
+        cbor_metadata=cbor_metadata, revert_strings=revert_strings,
         include_paths=include_paths,
         remappings=remappings, project_root=project_root)
     if not outcome.ok:

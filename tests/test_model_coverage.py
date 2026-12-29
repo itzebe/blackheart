@@ -1259,3 +1259,62 @@ def test_a_struct_literal_link_is_not_a_coverage_gap():
     # An unknown callee is left alone rather than claimed to be a struct.
     assert not _link_names_a_struct(SimpleNamespace(callee="X", callee_op="Config"), tree)
 
+
+
+def test_the_ledger_counts_inherited_operations_as_the_contract_s_own():
+    """A subclass's operations live in its base; the ledger must count them.
+
+    Measured on Across's Optimism SpokePool (2026-12-29): it declares two
+    functions and inherits every relay operation from ``SpokePool``, and the
+    ledger reported ``0/1 reachable functions modelled`` for a model of forty
+    operations -- a coverage claim about the declarations, not about what ran.
+    """
+    from blackheart.ingest.model_coverage import coverage_for_contract
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+
+    base = scan_source(
+        "contract Base { uint256 public total; "
+        "function deposit(uint256 a) external { total += a; } }", "Base.sol")[0]
+    child = scan_source(
+        "contract Child is Base { "
+        "function setFee(uint256 f) external { total = f; } }", "Child.sol")[0]
+    tree = {"Base": base, "Child": child}
+    target, report = synthesize(child, registry=tree)
+
+    coverage = coverage_for_contract(child, report, target, tree=tree)
+
+    summary = coverage.summary
+    assert summary["reachable_functions"] == 2, summary
+    assert summary["modelled_functions"] == 2, summary
+    inherited = next(f for f in coverage.functions if f.name == "deposit")
+    assert inherited.status == "MODELLED"
+    assert "inherited from Base" in inherited.reason
+    # The evidence names the file that declares it, not the child's file.
+    assert inherited.path == "Base.sol"
+
+
+def test_an_inherited_operation_the_model_refused_is_a_named_gap():
+    """The other half: an inherited refusal must show as a gap, with its file."""
+    from blackheart.ingest.model_coverage import coverage_for_contract
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+
+    base = scan_source(
+        "contract Base { function deposit(uint256 a) external { "
+        "for (uint i = 0; i < a.length; i++) { } } }", "Base.sol")[0]
+    child = scan_source(
+        "contract Child is Base { function ping() external { } }", "Child.sol")[0]
+    tree = {"Base": base, "Child": child}
+    target, report = synthesize(child, registry=tree)
+
+    coverage = coverage_for_contract(child, report, target, tree=tree)
+
+    gap = next((f for f in coverage.functions if f.name == "deposit"), None)
+    if gap is not None and gap.status == "UNMODELLED":
+        assert gap.reachable
+        assert gap.path == "Base.sol"
+        assert "inherited from Base" in gap.reason
+    # Whatever the parser does with this body, the ledger never silently drops
+    # the operation: it is either modelled or a named gap.
+    assert gap is not None

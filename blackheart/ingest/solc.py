@@ -1277,6 +1277,7 @@ def compile_sources(
     evm_version: str = "",
     bytecode_hash: str = "",
     cbor_metadata: Optional[bool] = None,
+    revert_strings: str = "",
 ) -> SourceCompile:
     """Compile ``files`` and return runtime bytecode per contract.
 
@@ -1477,10 +1478,21 @@ def compile_sources(
                         allowed.append(candidate)
             sources: dict[str, str] = {}
             origins: dict[str, Path] = {}
-            for written in src.rglob("*.sol"):
-                key = str(written.relative_to(root))
-                sources[key] = written.read_text(encoding="utf-8", errors="replace")
-                origins[key] = written
+            # ``_write_project`` writes the whole caller tree when the import
+            # closure is empty, so the compile reads the same set. Keyed by the
+            # caller's own name, not the staged ``src/`` path: solc folds every
+            # source *name* into the ``ipfs`` metadata hash, so a prefix makes an
+            # otherwise identical build differ by the 13-byte trailer and reads as
+            # METADATA_ONLY instead of EXACT (measured on Across's build input).
+            # Canonical mode keeps the staged key, because its remappings point
+            # at ``src/...``.
+            for key in (list(written) or list(files)):
+                staged_path = src / _clean_key(key)
+                if key not in files or not staged_path.is_file():
+                    continue
+                name = (str(staged_path.relative_to(root)) if canonical else key)
+                sources[name] = files[key]
+                origins[name] = staged_path
             # The import closure is inlined under the name each import writes,
             # so the compiler resolves every dependency by source name instead of
             # searching a path -- the search failed for a standard Foundry ``lib``
@@ -1490,7 +1502,13 @@ def compile_sources(
                     sources,
                     remap_pairs=[*remaps, *solc_remaps],
                     roots=[str(project) if project else str(root),
-                           *includes, str(root)],
+                           *includes, str(root),
+                           # ``_write_project`` nests every source under
+                           # ``<root>/src``, so a bare import (``@openzeppelin/...``,
+                           # ``src/...``) has to be looked up there too: without it
+                           # the file is on disk and the compile still says "not
+                           # found" (measured on Across's own build input).
+                           str(root / "src")],
                     origins=origins,
                 )
             # storageLayout is a 0.6.0+ output; asking an older compiler for it
@@ -1509,6 +1527,7 @@ def compile_sources(
                 via_ir=via_ir,
                 evm_version=evm_version, outputs=outputs,
                 bytecode_hash=bytecode_hash, cbor_metadata=cbor_metadata,
+                revert_strings=revert_strings,
                 timeout=timeout, runner=runner,
             )
             if outcome.status != "OK":
