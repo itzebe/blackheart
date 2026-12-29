@@ -1167,13 +1167,14 @@ def cmd_assure(args: argparse.Namespace) -> int:
             # The builtin interval solver is about twice as fast per path; z3
             # decides conjunctions the interval domain leaves UNKNOWN. Fast by
             # default, and `--smt` is the decidability lever.
+            use_plan = getattr(args, "plan", True)
             if getattr(args, "smt", False) and smt_available():
                 with use_smt():
                     result = escalate(target, depth=depth, max_paths=max_paths,
-                                      time_budget=time_budget)
+                                      time_budget=time_budget, use_plan=use_plan)
             else:
                 result = escalate(target, depth=depth, max_paths=max_paths,
-                                  time_budget=time_budget)
+                                  time_budget=time_budget, use_plan=use_plan)
             # A tree holds a target and its guarded twin side by side, and a
             # verdict about the twin is not a verdict about the target: say which
             # contract the answer is about instead of leaving it to the reader.
@@ -18294,6 +18295,12 @@ def build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--smt", action="store_true",
                     help="decide with z3 (slower per path, but decides conjunctions "
                          "the builtin interval domain leaves UNKNOWN)")
+    ab.add_argument("--plan", dest="plan", action="store_true", default=True,
+                    help="when the enumeration truncates, take an operation ORDER "
+                         "from the planner (or the bounded certifier) and solve the "
+                         "values symbolically over it (default: on)")
+    ab.add_argument("--no-plan", dest="plan", action="store_false",
+                    help="the enumeration only: a truncated ladder stays truncated")
     ab.add_argument("--json", action="store_true")
     ab.set_defaults(func=cmd_assure, assure_action="bmc")
     al = asub.add_parser(
