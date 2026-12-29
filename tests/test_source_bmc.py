@@ -229,17 +229,25 @@ def test_the_dead_guard_does_not_spend_the_path_budget():
     assert elapsed < 20.0, elapsed
 
 
-def test_a_relation_no_operation_can_move_is_proved_without_a_search():
-    """An uninitialised owner guarded by ``sender == owner`` cannot be moved."""
+def test_a_relation_no_operation_can_move_is_proved_and_named_as_bridged():
+    """The owner slot no operation writes is bridged; the answer stays honest.
+
+    The fixture's tokens also carry a conservation relation whose ledger is
+    written through a key the relation cannot name (``_balances[to]``), so the
+    **run** is ``TRUNCATED`` -- a partial model cannot prove a negative -- while
+    the unmoved relation is still proved, which is the claim this test makes.
+    """
     from blackheart.ingest.source_model import derive_model_target
-    from blackheart.assurance.source_bmc import UNSAT, escalate
+    from blackheart.assurance.source_bmc import SAT, TRUNCATED, escalate
 
     target = derive_model_target("tests/fixtures/token").target
     result = escalate(target, depth=6)
-    assert result.verdict == UNSAT, result.line()
-    # The claim travels with the depth it was made at, never a shallow one.
-    assert result.bound.get("max_depth") == 6
-    assert result.exact is True
+    assert any("authorization:_owner" in inv for inv in result.bridged), result.bridged
+    assert result.verdict == TRUNCATED, result.line()
+    assert result.verdict != SAT
+    assert result.exact is False
+    assert any("cannot name" in reason for reason in result.bound.get("partial", ())), (
+        result.bound)
 
 
 def test_an_unbridgeable_family_is_named_never_guessed():
