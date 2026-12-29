@@ -11,13 +11,19 @@ That ordering is deliberate: a hand-typed selector table can be wrong in a way
 nobody notices, while a signature that hashes to the wrong selector is a test
 failure.
 
-``cast 4byte`` (Foundry) can resolve a selector the table does not know. It needs
-the network, so it is opt-in and its absence is ``UNAVAILABLE``, never a guessed
-name.
+``cast 4byte`` (Foundry) and the keyless OpenChain signature database can
+resolve a selector the table does not know. Both need the network, so they are
+opt-in and their absence is ``UNAVAILABLE``, never a guessed name. A selector can
+collide with several signatures, and that is reported as ``AMBIGUOUS``.
 """
 
 from __future__ import annotations
 
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 
 from ..deployed import keccak256
@@ -26,6 +32,10 @@ from ..engines.solidity.base import resolve_tool
 KNOWN = "KNOWN"
 UNRESOLVED = "UNRESOLVED"
 UNAVAILABLE = "UNAVAILABLE"
+AMBIGUOUS = "AMBIGUOUS"
+
+_OPENCHAIN_URL = "https://api.openchain.xyz/signature-database/v1/lookup"
+_USER_AGENT = "blackheart-reverse/1.0 (+https://github.com/itzebe/blackheart)"
 
 #: Standard signatures worth naming offline. Ordered by family, so a reviewer can
 #: see what the table claims to cover.
@@ -179,6 +189,80 @@ def resolve_signature(selector: str) -> SignatureResolution:
                                    status=KNOWN, source="built-in standard table")
     return SignatureResolution(selector=f"0x{key}", signature="", status=UNRESOLVED,
                                source="not in the built-in table")
+
+
+def _openchain_payload(selector: str, *, timeout: int) -> object:
+    """One read-only OpenChain lookup; separated so tests never need a socket."""
+    params = urllib.parse.urlencode({"function": selector, "filter": "true"})
+    request = urllib.request.Request(
+        f"{_OPENCHAIN_URL}?{params}", headers={"User-Agent": _USER_AGENT})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8", "replace"))
+
+
+def lookup_signature_openchain(selector: str, *, timeout: int = 15) -> SignatureResolution:
+    """Ask the keyless OpenChain signature database for a selector's name.
+
+    Read-only and opt-in like :func:`lookup_signature_online`. A name is chosen
+    only when it is unique; two verified names for one selector are
+    ``AMBIGUOUS`` and the selector stays unresolved, because picking one would
+    invent a function that may not be the one deployed.
+    """
+    local = resolve_signature(selector)
+    if local.status == KNOWN:
+        return local
+    key = local.selector
+    if not re.fullmatch(r"0x[0-9a-f]{8}", key):
+        return SignatureResolution(selector=key, signature="",
+                                   status=UNRESOLVED,
+                                   source="not a 4-byte selector")
+    try:
+        payload = _openchain_payload(key, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        return SignatureResolution(selector=key, signature="",
+                                   status=UNAVAILABLE,
+                                   source=f"OpenChain HTTP {exc.code}")
+    except (urllib.error.URLError, TimeoutError, OSError,
+            json.JSONDecodeError) as exc:
+        return SignatureResolution(selector=key, signature="",
+                                   status=UNAVAILABLE,
+                                   source=f"OpenChain failed: {exc}")
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        return SignatureResolution(selector=key, signature="",
+                                   status=UNRESOLVED,
+                                   source="OpenChain returned no usable answer")
+    table = payload.get("result") or {}
+    functions = table.get("function") if isinstance(table, dict) else {}
+    entries = functions.get(key) if isinstance(functions, dict) else None
+    if not isinstance(entries, list):
+        entries = []
+
+    names: list[str] = []
+    verified: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        if name not in names:
+            names.append(name)
+        if entry.get("hasVerifiedContract") and name not in verified:
+            verified.append(name)
+    if len(verified) == 1:
+        return SignatureResolution(selector=key, signature=verified[0],
+                                   status=KNOWN,
+                                   source="OpenChain (verified contract)")
+    if len(names) == 1:
+        return SignatureResolution(selector=key, signature=names[0],
+                                   status=KNOWN, source="OpenChain")
+    if not names:
+        return SignatureResolution(selector=key, signature="",
+                                   status=UNRESOLVED,
+                                   source="OpenChain has no signature")
+    return SignatureResolution(
+        selector=key, signature="", status=AMBIGUOUS,
+        source="OpenChain: " + ", ".join(names[:5]))
 
 
 def lookup_signature_online(selector: str, *, timeout: int = 15) -> SignatureResolution:

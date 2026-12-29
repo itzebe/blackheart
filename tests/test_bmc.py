@@ -82,7 +82,7 @@ def test_a_wall_clock_deadline_is_a_truncation_not_a_hang():
                   depth=TICKS + 2, max_paths=200_000,
                   deadline=time.monotonic() - 1)
     assert outcome.verdict == TRUNCATED, outcome
-    assert outcome.bound.get("deadline") is True
+    assert outcome.bound.get("stopped_by") == "deadline"
     assert "wall-clock deadline" in outcome.reason
     assert "not a negative" in outcome.reason
 

@@ -614,7 +614,11 @@ def cmd_reverse(args: argparse.Namespace) -> int:
         print("reverse: pass --code HEX|@FILE or --address ADDR")
         return 2
 
-    report = reverse_report(code, with_cfg=args.cfg)
+    resolve = None
+    if args.online_selectors:
+        from .reverse.abi import lookup_signature_openchain
+        resolve = lookup_signature_openchain
+    report = reverse_report(code, with_cfg=args.cfg, resolve=resolve)
     print(_reverse_render(report, as_json=args.json))
     if args.json and args.cfg and report.cfg is not None:
         import json as _json
@@ -1148,7 +1152,16 @@ def cmd_assure(args: argparse.Namespace) -> int:
                     result = escalate(target, depth=depth, max_paths=max_paths)
             else:
                 result = escalate(target, depth=depth, max_paths=max_paths)
-            print(json.dumps(result.to_dict(), indent=2) if args.json else result.line())
+            # A tree holds a target and its guarded twin side by side, and a
+            # verdict about the twin is not a verdict about the target: say which
+            # contract the answer is about instead of leaving it to the reader.
+            payload = dict(result.to_dict(), contract=named[0].name)
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"contract {named[0].name} of {len(surfaces)} modelled: "
+                      f"{result.line()}",
+                      file=sys.stdout)
             return 0 if result.found else 2
 
         from .assurance.bmc import bmc, load_spec
@@ -12768,10 +12781,10 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
+        bmc_depth=getattr(args, "bmc_depth", 14),
+        bmc_complete=not getattr(args, "no_bmc_complete", False),
+        bmc_time_budget=getattr(args, "bmc_budget", 20.0),
         time_budget=getattr(args, "time_budget", 0.0),
-        bmc=not getattr(args, "no_bmc", False),
-        bmc_depth=getattr(args, "bmc_depth", 0),
-        bmc_seconds=getattr(args, "bmc_seconds", 120.0),
         plan=getattr(args, "plan", False),
         plan_depth=getattr(args, "plan_depth", 6),
         plan_attempts=getattr(args, "plan_attempts", 20_000),
@@ -13675,11 +13688,10 @@ def cmd_solve(args: argparse.Namespace) -> int:
         protocol=args.protocol,
         auto_install=getattr(args, "auto_install", None),
         max_depth=args.certify_depth,
-        # `solve` is the failure-directed planner; the symbolic escalation is
-        # `pipeline --bmc` (or `assure bmc`). Running both deep searches in one
-        # command doubles the cost for no second verdict, and an unbounded
-        # symbolic walk turned a four-operation fixture into a 15-minute run.
-        bmc=False,
+        # `solve` is the failure-directed planner; the symbolic escalation belongs
+        # to `pipeline` (and `assure bmc`). Asking both in one command runs two
+        # deep searches for one verdict.
+        bmc_complete=False,
         plan=True,
         plan_goals=tuple(args.goal or ()),
         plan_depth=args.depth,
@@ -17795,6 +17807,8 @@ def build_parser() -> argparse.ArgumentParser:
     rev.add_argument("--chain", default="mainnet", help="chain name or id for --address")
     rev.add_argument("--rpc", default=None, help="RPC endpoint for --address")
     rev.add_argument("--cfg", action="store_true", help="include the control-flow graph")
+    rev.add_argument("--online-selectors", action="store_true",
+                     help="name unknown selectors through the keyless OpenChain database")
     rev.add_argument("--json", action="store_true", help="render the report as JSON")
     rev.set_defaults(func=cmd_reverse)
 
@@ -20141,19 +20155,19 @@ def build_parser() -> argparse.ArgumentParser:
                     dest="certify_budget",
                     help="bounded-exhaustive sequence cap; raise it if a deeper "
                          "bound truncates (default 200,000)")
+    pl.add_argument("--bmc-depth", type=int, default=14,
+                    help="depth the symbolic solver escalates a truncated search "
+                         "to before the directed beam runs (0 disables; default 14)")
+    pl.add_argument("--no-bmc-complete", action="store_true",
+                    help="ask the solver only when the enumeration truncated, not "
+                         "also when it completed shallower than --bmc-depth")
+    pl.add_argument("--bmc-budget", type=float, default=20.0, dest="bmc_budget",
+                    help="wall-clock seconds the solver may spend; on expiry the "
+                         "search is TRUNCATED (never clean), so a large model "
+                         "cannot stall the run (default 20)")
     pl.add_argument("--time-budget", type=float, default=0.0,
                     help="wall-clock seconds for the source run; on expiry it stops "
                          "between contracts and reports INCOMPLETE (0 = no budget)")
-    pl.add_argument("--no-bmc", action="store_true",
-                    help="do not escalate a bounded negative to the symbolic "
-                         "search (it solves the conservation family at a depth "
-                         "the enumeration cannot afford)")
-    pl.add_argument("--bmc-depth", type=int, default=0,
-                    help="depth for the symbolic escalation (0 derives "
-                         "max(max_depth + 6, 12))")
-    pl.add_argument("--bmc-seconds", type=float, default=120.0,
-                    help="wall-clock seconds the symbolic escalation may spend "
-                         "(a path budget is not a time budget; default 120)")
     pl.add_argument("--plan", action="store_true",
                     help="escalate a bounded negative to failure-directed planning: "
                          "plan backwards from each refused guard instead of "

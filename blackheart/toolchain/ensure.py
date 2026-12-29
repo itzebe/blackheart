@@ -34,6 +34,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -43,6 +44,23 @@ from .provision import PROVISION_SPECS, ProvisionSpec, plan_provision
 
 #: Where a run's installed binaries live. ``resolve_tool`` searches both roots.
 HOME_ROOT = Path.home() / ".blackheart"
+
+
+def venv_path(tool: str) -> Path:
+    """The isolated venv a tool is installed into, named by the registry.
+
+    The installer named the directory after the tool while the verifier resolved
+    the registry's declared ``venv``, so a correctly installed ``myth`` (in
+    ``venvs/myth``) read as **missing** (the registry looked in
+    ``venvs/mythril``). One name, resolved from ``tools.ISOLATED_TOOLS``.
+    """
+    from ..tools import ISOLATED_TOOLS
+
+    lowered = tool.lower()
+    for spec in ISOLATED_TOOLS:
+        if spec.name == lowered and spec.venv:
+            return VENV_ROOT / str(spec.venv)
+    return VENV_ROOT / lowered
 BIN_ROOT = HOME_ROOT / "bin"
 VENV_ROOT = HOME_ROOT / "venvs"
 NPM_ROOT = HOME_ROOT / "npm"
@@ -69,6 +87,15 @@ PIP_PACKAGES: dict[str, str] = {
     "wafw00f": "wafw00f",
     "arjun": "arjun",
 }
+
+#: A pip venv is created from the stock interpreter, and since Python 3.12 that
+#: venv no longer ships ``setuptools`` -- so a package whose dependency imports
+#: ``pkg_resources`` (mythril's ``eth`` does) installs cleanly and then cannot
+#: start, which ``tools verify`` reports as missing. Bootstrapping the build
+#: tooling with the package is what makes the install operational -- pinned
+#: below 81 because setuptools 81 **removed** ``pkg_resources``, so an unpinned
+#: bootstrap reinstalls the same failure with a newer version number.
+PIP_BOOTSTRAP: tuple[str, ...] = ("setuptools<81", "wheel")
 
 #: npm package for a tool installed through npm.
 NPM_PACKAGES: dict[str, str] = {"retire": "retire"}
@@ -209,6 +236,83 @@ def _resolve(tool: str) -> Optional[str]:
 
     paths = resolve_tool(tool)
     return paths.binary if paths is not None else None
+
+
+#: How long a failed install is remembered, so a run that cannot install a tool
+#: does not spend the install budget again on the next run. A host with no
+#: network, or a release host that is down, otherwise pays the full timeout on
+#: every run -- measured at ~95 s on a four-tool stack.
+FAILURE_TTL_SECONDS = 3600.0
+
+
+def failure_ttl() -> float:
+    """The negative-cache lifetime. ``BLACKHEART_INSTALL_RETRY_TTL`` overrides."""
+    raw = os.environ.get("BLACKHEART_INSTALL_RETRY_TTL", "").strip()
+    if not raw:
+        return FAILURE_TTL_SECONDS
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return FAILURE_TTL_SECONDS
+
+
+def force_install() -> bool:
+    """Whether a remembered failure must be retried anyway."""
+    return os.environ.get("BLACKHEART_FORCE_INSTALL", "").strip().lower() in {
+        "1", "on", "yes", "true"}
+
+
+def _failure_cache_path() -> Path:
+    return HOME_ROOT / "install-attempts.json"
+
+
+def _load_failures() -> dict[str, dict[str, Any]]:
+    try:
+        import json
+
+        payload = json.loads(_failure_cache_path().read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_failures(entries: dict[str, dict[str, Any]]) -> None:
+    try:
+        import json
+
+        path = _failure_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(entries, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def recent_failure(tool: str) -> Optional[dict[str, Any]]:
+    """The remembered failure for ``tool`` if it is still inside its TTL."""
+    entry = _load_failures().get(tool.casefold())
+    if not isinstance(entry, dict):
+        return None
+    try:
+        age = time.time() - float(entry.get("at", 0.0))
+    except (TypeError, ValueError):
+        return None
+    if age < 0 or age > failure_ttl():
+        return None
+    return entry
+
+
+def _record_failure(tool: str, reason: str) -> None:
+    entries = _load_failures()
+    entries[tool.casefold()] = {"at": time.time(), "reason": reason}
+    _save_failures(entries)
+
+
+def _clear_failure(tool: str) -> None:
+    entries = _load_failures()
+    if entries.pop(tool.casefold(), None) is not None:
+        _save_failures(entries)
 
 
 def _run(command: list[str], *, timeout: int = 1800) -> tuple[int, str]:
@@ -366,9 +470,10 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
         package = PIP_PACKAGES[lowered]
         pin = _pinned(lowered)
         requirement = f"{package}=={pin}" if pin and "==" not in package else package
-        venv = VENV_ROOT / lowered
+        venv = venv_path(lowered)
         python = venv / "bin" / "python"
-        return ([str(python), "-m", "pip", "install", "--quiet", requirement],
+        return ([str(python), "-m", "pip", "install", "--quiet",
+                 *PIP_BOOTSTRAP, requirement],
                 f"pip install {requirement} into {venv}")
     if lowered in NPM_PACKAGES:
         package = NPM_PACKAGES[lowered]
@@ -399,12 +504,13 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
         # A spec without a PIP/NPM/GO/CARGO entry: use its recorded command,
         # which is an official package-manager line and carries no shell pipe.
         if spec.kind == "pip":
-            venv = VENV_ROOT / lowered
+            venv = venv_path(lowered)
             python = venv / "bin" / "python"
             pin = _pinned(lowered)
             package = PIP_PACKAGES.get(lowered, lowered)
             requirement = f"{package}=={pin}" if pin and "==" not in package else package
-            return ([str(python), "-m", "pip", "install", "--quiet", requirement],
+            return ([str(python), "-m", "pip", "install", "--quiet",
+                     *PIP_BOOTSTRAP, requirement],
                     f"pip install {requirement} into {venv}")
         return spec.command.split(), spec.command
     if spec.kind == "apt":
@@ -444,6 +550,15 @@ def _rustc_compatible_version(detail: str) -> str:
     return match.group(2) if match else ""
 
 
+#: A crate whose newest release needs a newer rustc than the host's, with the
+#: older releases to try, newest first. Pinned, not guessed: each entry is a
+#: published release, and it is tried only after cargo itself says the newest
+#: cannot build here (``cargo-platform@0.3.5 requires rustc 1.97``).
+CARGO_TOOLCHAIN_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "cargo-fuzz": ("0.12.0", "0.11.3"),
+}
+
+
 def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str]]] = None,
              resolver: Optional[Callable[[str], Optional[str]]] = None) -> dict:
     """Run the recipe for ``tool`` and report whether the resolver now finds it."""
@@ -467,7 +582,7 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
     if lowered in PIP_PACKAGES or bool(
             PROVISION_SPECS.get(lowered)
             and PROVISION_SPECS[lowered].kind == "pip"):
-        venv = VENV_ROOT / lowered
+        venv = venv_path(lowered)
         python = venv / "bin" / "python"
         if not python.is_file():
             import sys
@@ -520,6 +635,22 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
             code, detail = run(retry)
             attempts.append({"command": " ".join(retry), "exit": code,
                              "detail": detail})
+        elif "requires rustc" in detail:
+            # The host's rustc is older than the crate's newest dependencies
+            # allow and cargo named no release to fall back to. Try the pinned
+            # older releases, newest first, keeping ``--locked`` so each one
+            # builds the dependencies its own lockfile pins.
+            for version in CARGO_TOOLCHAIN_FALLBACKS.get(lowered, ()):
+                retry = list(command)
+                if "--version" in retry:
+                    retry[retry.index("--version") + 1] = version
+                else:
+                    retry = [*retry, "--version", version]
+                code, detail = run(retry)
+                attempts.append({"command": " ".join(retry), "exit": code,
+                                 "detail": detail})
+                if code == 0:
+                    break
     if code != 0 and "Unable to locate package" in detail and "apt-get" in command:
         # A fresh host has no package index, so the package looks absent rather
         # than the install failing. Refresh once and retry the same command.
@@ -536,7 +667,7 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
     # only searches the repository's install roots, so link them once.
     _link_binaries(NPM_ROOT / "bin")
     _link_binaries(CARGO_ROOT / "bin")
-    _link_binaries(VENV_ROOT / lowered / "bin")
+    _link_binaries(venv_path(lowered) / "bin")
 
     resolve = resolver or _resolve
     binary = resolve(tool)
@@ -569,6 +700,8 @@ def ensure_tool(tool: str, *, install: Optional[bool] = None,
     binary = resolve(tool)
     if binary is not None:
         report.update(present=True, binary=binary, reason="already present")
+        if runner is None:
+            _clear_failure(tool)
         return report
     allowed = auto_install_enabled() if install is None else bool(install)
     if not allowed:
@@ -577,6 +710,19 @@ def ensure_tool(tool: str, *, install: Optional[bool] = None,
                             "(BLACKHEART_AUTO_INSTALL=off or install=False); "
                             f"install manually: {spec.command if spec else tool}")
         return report
+    # A failure this host already proved (no network, a package that does not
+    # exist for it, a release host that is down) is not re-paid on every run.
+    # Only a real host is cached: an injected ``runner`` is a simulation, and a
+    # test that expects a retry must see one.
+    if runner is None and not force_install():
+        remembered = recent_failure(tool)
+        if remembered is not None:
+            report["reason"] = (f"a recent install attempt failed: "
+                                f"{remembered.get('reason', '')}; retrying in "
+                                f"{int(failure_ttl())}s or set "
+                                f"BLACKHEART_FORCE_INSTALL=1")
+            report["cached_failure"] = True
+            return report
     # One installer per tool at a time, across processes: a second run that
     # needs the same binary waits, then finds it, instead of replacing the file
     # under the first one (which read as "installed but the resolver cannot
@@ -589,6 +735,8 @@ def ensure_tool(tool: str, *, install: Optional[bool] = None,
                 report.update(present=True, binary=binary, installed=False,
                               reason="installed by another process while this run "
                                      "waited for the install lock")
+                if runner is None:
+                    _clear_failure(tool)
                 return report
             outcome = _install(tool, runner=runner, resolver=resolve)
     except InstallLockTimeout as exc:
@@ -603,6 +751,11 @@ def ensure_tool(tool: str, *, install: Optional[bool] = None,
                           reason="installed, but the resolver still cannot find it")
         else:
             report["binary"] = binary
+    if runner is None:
+        if report.get("present"):
+            _clear_failure(tool)
+        else:
+            _record_failure(tool, str(report.get("reason", "")))
     return report
 
 

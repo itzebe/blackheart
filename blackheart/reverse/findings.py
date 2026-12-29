@@ -258,13 +258,21 @@ def _sibling_findings(
     return out
 
 
-def reverse_report(code: str | bytes, *, with_cfg: bool = False) -> ReverseReport:
-    """Summarise a closed component and list the leads its bytecode supports."""
+def reverse_report(code: str | bytes, *, with_cfg: bool = False,
+                   resolve=None) -> ReverseReport:
+    """Summarise a closed component and list the leads its bytecode supports.
+
+    ``resolve`` maps a selector to a :class:`SignatureResolution`; the default is
+    the built-in table. A caller may pass ``lookup_signature_openchain`` to name
+    selectors the table does not know, which is explicit and opt-in because it
+    needs the network.
+    """
+    resolve = resolve or resolve_signature
     raw = bytes(code) if isinstance(code, (bytes, bytearray)) else None
     cfg = build_cfg(code)
     proxy = detect_proxy(code)
     dispatch = analyse_selectors(code)
-    functions = summarise(code, cfg=cfg)
+    functions = summarise(code, cfg=cfg, resolve=resolve)
 
     proxy_slots: set[int] = set()
     for slot in proxy.slots:
@@ -284,7 +292,7 @@ def reverse_report(code: str | bytes, *, with_cfg: bool = False) -> ReverseRepor
         functions=list(functions),
         findings=findings,
         unresolved_selectors=[f"0x{s.selector}" for s in dispatch.reachable
-                              if resolve_signature(s.selector).status != "KNOWN"],
+                              if resolve(s.selector).status != "KNOWN"],
         cfg=cfg if with_cfg else None,
     )
     if cfg.incomplete_reason:

@@ -7,6 +7,7 @@ contract AsmBank {
     mapping(address => uint256) public balanceOf;
 
     function deposit(uint256 amount) external payable {
+        require(msg.value == amount);
         balanceOf[msg.sender] += amount;
     }
 
@@ -20,6 +21,7 @@ contract SafeAsmBank {
     mapping(address => uint256) public balanceOf;
 
     function deposit(uint256 amount) external payable {
+        require(msg.value == amount);
         balanceOf[msg.sender] += amount;
     }
 

@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import copy
 import json
+import os
 import re
 import time
 from contextlib import contextmanager
@@ -124,6 +125,20 @@ class PipelineConfig:
     #: recorded ``NOT_APPLICABLE`` with its reason, never masked.
     patch: bool = False
     max_depth: int = 4
+    #: Depth the symbolic (BMC) escalation solves at when the enumeration
+    #: truncates. Deeper than ``max_depth`` on purpose: the enumeration is
+    #: ``branching ** depth`` and cannot reach an ordered lifecycle, while the
+    #: solver walks paths. A bounded miss there is TRUNCATED, never clean.
+    bmc_depth: int = 14
+    #: Ask the solver even when the enumeration *completed*, as long as it
+    #: completed shallower than ``bmc_depth``. A complete depth-6 enumeration is
+    #: a bounded negative, and an ordered lifecycle that needs twelve steps is
+    #: exactly what it cannot see; the solver can. ``--no-bmc-complete`` turns
+    #: this off when only a truncation should escalate.
+    bmc_complete: bool = True
+    #: Wall-clock seconds the solver may spend. A clocked search is truncated by
+    #: its own clock and says so, so a large model cannot stall the run.
+    bmc_time_budget: float = 20.0
     #: Hard cap on sequences the bounded-exhaustive certifier may execute. A
     #: deeper bound needs a larger cap or it truncates and reports INCONCLUSIVE;
     #: the default matches the certifier so a direct caller is unchanged.
@@ -158,20 +173,6 @@ class PipelineConfig:
     #: run stops between contracts and reports INCOMPLETE with the budget as its
     #: reason; it never returns NO_VIOLATION for work it did not do.
     time_budget: float = 0.0
-    #: Escalate a bounded negative to the *symbolic* search
-    #: (``assurance.source_bmc``) at a greater depth. The certifier enumerates
-    #: ``branching ** depth`` sequences, so a lifecycle longer than its depth is
-    #: invisible to it however complete it is inside the bound; the symbolic
-    #: solve reaches a deep ordered break and accepts a witness only when it
-    #: replays on the concrete target. It bridges the conservation family only.
-    bmc: bool = True
-    #: Depth for the symbolic escalation (0 derives ``max(max_depth + 6, 12)``).
-    bmc_depth: int = 0
-    bmc_max_paths: int = 200_000
-    #: Wall-clock seconds the symbolic escalation may spend. A path budget is not
-    #: a time budget -- one deep path can take seconds -- and an unbounded stage
-    #: hung a `solve` run for a quarter of an hour on a four-operation fixture.
-    bmc_seconds: float = 120.0
     #: Escalate a bounded negative to failure-directed *planning*
     #: (:func:`blackheart.discovery.certify.certify_planned`): plan backwards
     #: from each operation's refused guard instead of enumerating forwards. It is
@@ -389,8 +390,7 @@ class PipelineResult:
     #: The failure-directed plan when ``plan`` was asked (a candidate, proven or
     #: not by the certificate it produced).
     plan: dict = field(default_factory=dict)
-    #: The symbolic escalation (``assurance.source_bmc``) over a bounded
-    #: negative: its verdict, depth, solver and witness.
+    #: The symbolic (BMC) escalation attempted when the enumeration truncated.
     bmc: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
     verification: dict = field(default_factory=dict)
@@ -550,6 +550,7 @@ class PipelineResult:
             "mutation": self.mutation,
             "auto_control": self.auto_control,
             "patch": self.patch,
+            "bmc": self.bmc,
             "economic": self.economic,
             "verification": self.verification,
             "finding_id": self.finding_id,
@@ -1313,6 +1314,23 @@ def _make_record(config: PipelineConfig, model: VerifiedModel, steps: list[Attac
     )
 
 
+def _certificate_cache_dir() -> str:
+    """Where the deterministic certificate cache lives, or ``""`` when disabled.
+
+    The certifier is the expensive, deterministic stage, so the same surface and
+    budgets always reach the same certificate. Reusing it turns a re-run after a
+    one-line change into the work of that change. ``BLACKHEART_CERT_CACHE=off``
+    disables it; ``BLACKHEART_CERT_CACHE_DIR`` relocates it.
+    """
+    if os.environ.get("BLACKHEART_CERT_CACHE", "on").strip().lower() in {
+            "0", "off", "no", "false", "disabled"}:
+        return ""
+    override = os.environ.get("BLACKHEART_CERT_CACHE_DIR", "").strip()
+    if override:
+        return override
+    return str(Path.home() / ".blackheart" / "cache" / "certificates")
+
+
 def _scaled_sequence_budget(config: "PipelineConfig", target: Any) -> int:
     """The sequence budget for a target, scaled so the *work* is bounded.
 
@@ -1346,7 +1364,8 @@ def _conditioned_certify_config(config: "PipelineConfig",
     from .assurance.certify import CertifyConfig
 
     base = dict(max_sequences=_scaled_sequence_budget(config, target),
-                price_findings=False, time_budget=config.time_budget)
+                price_findings=False, time_budget=config.time_budget,
+                cache_dir=_certificate_cache_dir())
     if not config.profile:
         return CertifyConfig(max_depth=config.max_depth,
                              actor=config.actor or "attacker", **base), {}
@@ -2437,80 +2456,6 @@ class _PortfolioCertificate:
         self.complete_for_all_depths = None
 
 
-def _bmc_escalation(result: "PipelineResult", target: Any, config: "PipelineConfig",
-                    started: Optional[float] = None) -> Any:
-    """Escalate a bounded negative to the symbolic search, deeper than the bound.
-
-    The certifier enumerates every sequence up to its depth, which is what makes
-    it complete *inside* the bound -- and why a lifecycle longer than the bound is
-    invisible to it. ``assure bmc`` solves the same model symbolically at a
-    greater depth and accepts a witness only after it **replays** on the concrete
-    target, so an approximate symbolic relation can only miss. Only the
-    conservation family is bridged; any other invariant is ``UNSUPPORTED`` with
-    its reason, never guessed. A witness found here continues through the same
-    downstream stages as any other.
-    """
-    if not config.bmc:
-        return None
-    from .assurance.source_bmc import derived_depth
-
-    derived, derivation = derived_depth(target)
-    depth = config.bmc_depth or max(config.max_depth + 6, derived)
-    if depth <= config.max_depth:
-        result.bmc = {"verdict": "SKIPPED", "depth": depth,
-                      "reason": "the symbolic depth is not greater than the "
-                                "certifier's, so it cannot add a witness"}
-        _stage(result, "bmc", "SKIPPED", result.bmc["reason"])
-        return None
-    if config.time_budget > 0 and started is not None:
-        if time.monotonic() - started >= config.time_budget:
-            result.bmc = {"verdict": "SKIPPED", "depth": depth,
-                          "reason": "the run spent its wall-clock budget before "
-                                    "the symbolic escalation"}
-            _stage(result, "bmc", "SKIPPED", result.bmc["reason"])
-            return None
-    from .assurance.source_bmc import UNSUPPORTED, escalate
-
-    try:
-        outcome = escalate(target, depth=depth, max_paths=config.bmc_max_paths,
-                           seconds=config.bmc_seconds)
-    except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
-        result.bmc = {"verdict": "ERROR", "depth": depth,
-                      "detail": f"{type(exc).__name__}: {exc}"}
-        _stage(result, "bmc", "ERROR", result.bmc["detail"])
-        return None
-    result.bmc = outcome.to_dict()
-    result.bmc["seconds"] = config.bmc_seconds
-    if not (outcome.found and outcome.all_steps_applied):
-        if outcome.verdict == UNSUPPORTED:
-            status, reason = "UNSUPPORTED", outcome.reason
-        elif outcome.found:
-            status, reason = "NO_WITNESS", (
-                "the symbolic witness needs a step the model refuses, which the "
-                "downstream stages cannot re-run; recorded as a miss, never a "
-                "finding")
-        else:
-            status, reason = "NO_WITNESS", (outcome.reason
-                                            or f"no symbolic witness at depth {depth}")
-        _stage(result, "bmc", status, reason, result.bmc)
-        return None
-    steps = list((outcome.witness or {}).get("steps") or ())
-    result.bmc["derivation"] = derivation
-    _stage(result, "bmc", "WITNESS",
-           f"{outcome.invariant_id}: {len(steps)} step(s) at depth {depth} "
-           f"({derivation}), replayed on the concrete target", result.bmc)
-    return _PortfolioCertificate([{
-        "invariant_id": outcome.invariant_id,
-        "minimal_sequence": [{"index": i, "action": s["action"], "actor": s["actor"],
-                              "params": dict(s.get("params") or {}),
-                              "target_contract": ""}
-                             for i, s in enumerate(steps)],
-        "reachable_by_attacker": bool(steps)
-        and steps[-1].get("actor") == (config.actor or "attacker"),
-        "reason": f"symbolic witness at depth {depth}, replayed on the concrete target",
-    }])
-
-
 def _plan_escalation(result: "PipelineResult", target: Any, config: "PipelineConfig") -> Any:
     """Escalate a bounded negative to failure-directed planning (``plan``).
 
@@ -2562,7 +2507,121 @@ def _plan_escalation(result: "PipelineResult", target: Any, config: "PipelineCon
     }])
 
 
-def _portfolio_fallback(target, config, identity, cert, started=None):
+def _bmc_should_escalate(cert, config) -> bool:
+    """Whether the solver should be asked, before the beam.
+
+    Two cases, and both are honest. A **truncated** enumeration proved nothing
+    past its budget, so the solver gets the first chance. A **complete but
+    shallow** enumeration proved only up to ``max_depth`` -- a deep ordered
+    lifecycle that needs twelve steps is a bounded negative at depth six, not a
+    safe target -- so the solver is asked at ``bmc_depth`` too. A certificate
+    that already broke needs no escalation, and a run whose proven depth already
+    reaches ``bmc_depth`` has nothing left to ask.
+    """
+    if getattr(cert, "broke", False):
+        return False
+    depth = int(getattr(config, "bmc_depth", 0) or 0)
+    if depth <= 0:
+        return False
+    if _certificate_truncation(cert, config):
+        return True
+    if not getattr(config, "bmc_complete", True):
+        return False
+    proven = getattr(cert, "complete_to_depth", None)
+    if getattr(cert, "complete_for_all_depths", False):
+        return False
+    return proven is not None and proven < depth
+
+
+def _bmc_escalation(result: "PipelineResult", target: Any,
+                    config: "PipelineConfig", cert: Any) -> Any:
+    """Solve a deep witness symbolically before the beam spends its budget.
+
+    The certifier enumerates ``branching ** depth``, so an ordered lifecycle that
+    needs a dozen steps is out of reach however large the budget. ``assure bmc``
+    solves the same model at a deeper bound and **replays** any symbolic witness
+    on the concrete target, so a witness is accepted only when the target's own
+    predicate breaks on it. It runs first -- on a truncated enumeration and on a
+    complete-but-shallow one alike (see ``_bmc_should_escalate``) -- and it is
+    cheap enough to try first: a 13-step witness solved and replayed in 0.8 s
+    where the enumeration could not reach it at all, and a depth-1 authorization
+    break in under 0.1 s. It expresses five families (conservation,
+    authorization, cap, ether solvency and a composed token solvency); a family
+    outside them is ``UNSUPPORTED`` with the ids named, never a clean result.
+    """
+    if not _bmc_should_escalate(cert, config):
+        return None
+    from .assurance.source_bmc import escalate
+
+    depth = max(config.max_depth, getattr(config, "bmc_depth", config.max_depth))
+    try:
+        outcome = escalate(target, depth=depth,
+                           time_budget=getattr(config, "bmc_time_budget", 20.0))
+    except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+        result.bmc = {"verdict": "ERROR",
+                      "reason": f"{type(exc).__name__}: {exc}"}
+        _stage(result, "bmc", "ERROR", result.bmc["reason"])
+        return None
+    result.bmc = outcome.to_dict()
+    _stage(result, "bmc", "CERTIFIED" if outcome.found else outcome.verdict,
+           outcome.line(), result.bmc)
+    if not outcome.found:
+        return None
+    steps = []
+    for raw in outcome.witness.get("steps", ()):
+        action = str(raw.get("action", ""))
+        steps.append({
+            "index": int(raw.get("index", len(steps))),
+            "actor": str(raw.get("actor", "")),
+            "action": action,
+            "params": dict(raw.get("params") or {}),
+            "target_contract": action.split(".", 1)[0] if "." in action else "",
+            "expected_effect": "",
+        })
+    return _PortfolioCertificate([{
+        "invariant_id": outcome.invariant_id,
+        "minimal_sequence": steps,
+        "reachable_by_attacker": bool(steps)
+        and steps[-1]["actor"] == (config.actor or "attacker"),
+        "reason": outcome.reason,
+    }])
+
+
+def _portfolio_key(target: Any, cfg: Any) -> str:
+    """A stable key over the model and every portfolio knob that changes a result.
+
+    The portfolio is a deterministic pure-Python search over the model (no tool
+    and no network), so an identical key means an identical answer. A wall-clock
+    budget is deliberately excluded from the key and disables the cache instead:
+    a clocked search is not deterministic, so it must not be remembered.
+    """
+    from .assurance.certify import CertifyConfig
+    from .assurance.incremental import target_fingerprint
+
+    base = target_fingerprint(target, CertifyConfig(
+        max_depth=getattr(cfg, "directed_depth", 3),
+        max_sequences=getattr(cfg, "certify_max_sequences", 200_000),
+        actor=getattr(cfg, "actor", "attacker"),
+        actor_filter=tuple(getattr(cfg, "actor_filter", ()) or ())))
+    payload = {
+        "schema": 1,
+        "target": base,
+        "strategies": list(getattr(cfg, "strategies", ())),
+        "strategy_order": list(getattr(cfg, "strategy_order", ()) or ()),
+        "adaptive_depth": getattr(cfg, "adaptive_depth", 0),
+        "guided_depth": getattr(cfg, "guided_depth", 0),
+        "directed_depth": getattr(cfg, "directed_depth", 0),
+        "certify_depth": getattr(cfg, "certify_depth", 0),
+        "certify_max_sequences": getattr(cfg, "certify_max_sequences", 0),
+        "corpus_sequences": getattr(cfg, "corpus_sequences", 0),
+        "random_runs": getattr(cfg, "random_runs", 0),
+        "seed": getattr(cfg, "seed", 0),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _portfolio_fallback(target, config, identity, cert, started=None, result=None):
     """A bounded guided search when the exhaustive bound truncated.
 
     The certifier is the only search allowed to say "no counterexample within
@@ -2622,6 +2681,32 @@ def _portfolio_fallback(target, config, identity, cert, started=None):
         time_budget=(max(1.0, config.time_budget - (time.monotonic() - started))
                      if budgeted else 0.0),
     )
+    cache_path: Optional[Path] = None
+    cache_key = ""
+    if not budgeted:
+        # A clocked search is not deterministic, so it is never remembered; an
+        # unclocked one is, because an identical model and identical knobs always
+        # produce the identical answer.
+        root = _certificate_cache_dir()
+        if root:
+            try:
+                cache_key = _portfolio_key(target, cfg)
+            except Exception:  # noqa: BLE001 -- an unkeyable target is not cached
+                cache_key = ""
+        if cache_key:
+            cache_path = Path(root) / "portfolio" / f"{cache_key}.json"
+            try:
+                stored = json.loads(cache_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                stored = None
+            if isinstance(stored, dict) and stored.get("key") == cache_key:
+                cached = list(stored.get("violations") or [])
+                if result is not None:
+                    _stage(result, "portfolio", "CACHED",
+                           f"portfolio result served from cache "
+                           f"({len(cached)} counterexample(s), key {cache_key[:12]})",
+                           {"key": cache_key, "violations": len(cached)})
+                return _PortfolioCertificate(cached) if cached else None
     try:
         if config.compatibility is not None:
             with _guard(config.compatibility, identity):
@@ -2631,9 +2716,18 @@ def _portfolio_fallback(target, config, identity, cert, started=None):
                 res = run_portfolio(target, cfg)
     except Exception:  # noqa: BLE001 -- a fallback that fails is not a verdict
         return None
-    if not getattr(res, "violations", None):
+    violations = list(getattr(res, "violations", ()) or ())
+    if cache_path is not None:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(
+                {"schema": 1, "key": cache_key, "violations": violations},
+                default=str), encoding="utf-8")
+        except OSError:  # a cache that cannot write is not a verdict
+            pass
+    if not violations:
         return None
-    return _PortfolioCertificate(list(res.violations))
+    return _PortfolioCertificate(violations)
 
 
 _SOLVENCY_MARKERS = ("solvency:",)
@@ -3066,14 +3160,14 @@ def _run_protocol_source_pipeline(
         return result
 
     if not cert.broke:
+        solved = _bmc_escalation(result, target, config, cert)
+        if solved is not None:
+            cert = solved
+    if not cert.broke:
         fallback = _portfolio_fallback(target, config, identity, cert,
-                                       started=_started)
+                                       started=_started, result=result)
         if fallback is not None:
             cert = fallback
-    if not cert.broke:
-        symbolic = _bmc_escalation(result, target, config, started=_started)
-        if symbolic is not None:
-            cert = symbolic
     if not cert.broke:
         planned = _plan_escalation(result, target, config)
         if planned is not None:
@@ -3288,7 +3382,8 @@ def _run_protocol_source_pipeline(
                         seeds[_cn] = dict(_ct.seed)
             candidate = render_protocol_poc(
                 poc_files, poc_surfaces, steps, invariant_id,
-                control_name=control_name, seeds=seeds)
+                control_name=control_name, seeds=seeds,
+                default_target=(config.contract_name or witness_contract or ""))
             if not candidate.rendered:
                 result.poc = candidate.to_dict()
                 _stage(result, "poc", candidate.status, candidate.reason,
@@ -4083,16 +4178,14 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         return result
 
     if not cert.broke:
+        solved = _bmc_escalation(result, target, config, cert)
+        if solved is not None:
+            cert = solved
+    if not cert.broke:
         fallback = _portfolio_fallback(target, config, identity, cert,
-                                       started=_started)
+                                       started=_started, result=result)
         if fallback is not None:
             cert = fallback
-    if not cert.broke:
-        # A deep ordered lifecycle is invisible to an enumeration bound, so the
-        # symbolic solve gets its chance before the run is called a negative.
-        symbolic = _bmc_escalation(result, target, config, started=_started)
-        if symbolic is not None:
-            cert = symbolic
     if not cert.broke:
         # The same escalation the deployment path has. Without it ``config.plan``
         # was honoured only by ``run_pipeline``, so ``blackheart solve --source``
@@ -4283,7 +4376,7 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                     for step in steps]
                 candidate = render_protocol_poc(
                     poc_files, surfaces, render_steps, invariant_id,
-                    control_name=control_name)
+                    control_name=control_name, default_target=contract.name)
                 if not candidate.rendered:
                     result.reasons.append(
                         f"the guarded twin {control_name!r} could not be rendered "

@@ -50,19 +50,12 @@ All notable changes to BLACKHEART are recorded here. The format follows
   happen. The callback now binds `__value__` from the call that reached it, so the
   actor sends back what it was just paid. Acceptance bar:
   `tests/test_callback_value.py`.
-- The symbolic escalation was unbounded in *time*: a path budget is not a time
-  budget, one deep path can take seconds, and an un-deadlined walk turned a
-  four-operation `solve` run into a fifteen-minute hang (the planner suite timed
-  out at 900 s). `symbolic.executor.execute` now takes a `deadline`,
-  `assurance.bmc`/`source_bmc.escalate` thread it through and report the same
-  honest `TRUNCATED` a path budget produces, the pipeline stage is bounded by
-  `bmc_seconds` (`--bmc-seconds`, default 120), and `solve` leaves the symbolic
-  escalation to `pipeline --bmc` instead of running two deep searches per
-  command. Acceptance bars: `tests/test_bmc.py`,
-  `tests/test_pipeline_bmc.py`, `tests/test_failure_planning.py`.
-- `derived_depth` (BMC escalation) derives the depth from the model's own guards
-  instead of a fixed floor, and `bmc`/`bmc_depth` are carried on `PipelineConfig`
-  from the CLI. Acceptance bar: `tests/test_pipeline_bmc.py`.
+- A `TRUNCATED` symbolic search now names **which** bound stopped it
+  (`bound["stopped_by"]` is `deadline` or `paths`), because a path budget is
+  raised and a wall clock is extended: reading a deadline expiry as a path
+  truncation sends the operator to the wrong knob. `solve` asks only the
+  planner (`bmc_complete=False`) instead of running two deep searches for one
+  verdict. Acceptance bars: `tests/test_bmc.py`, `tests/test_failure_planning.py`.
 - The grounding gate (`blackheart/grounding/`, `blackheart ground`). Every claim
   an agent or a model writes about an artifact is resolved against it: a file and
   line, a symbol, a verbatim quote, a command, an engine, an objective class, an

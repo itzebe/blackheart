@@ -235,6 +235,25 @@ CATALOGUE: tuple[SourceMutation, ...] = (
         replacement=r"\1\2\n\1\2",
     ),
     SourceMutation(
+        key="drop-allowance-debit",
+        title="a transferFrom spends a holder's balance without consuming the allowance",
+        category="access-control",
+        expects=("allowance-consumption",),
+        requires=("allowance", "transferFrom"),
+        pattern=r"^[ \t]*allowance\[\s*[^\]]+\]\[\s*msg\.sender\s*\]\s*-=\s*[^;\n]+;[ \t]*$",
+        replacement="",
+    ),
+    SourceMutation(
+        key="drop-allowance-assignment",
+        title="a transferFrom spends a holder's balance without consuming the allowance (assignment spelling)",
+        category="access-control",
+        expects=("allowance-consumption",),
+        requires=("allowance", "transferFrom"),
+        pattern=(r"^[ \t]*allowance\[\s*(?!msg\.sender\b)[A-Za-z_]\w*\s*\]\[\s*msg\.sender\s*\]"
+                 r"\s*=[^=;][^;]*;[ \t]*$"),
+        replacement="",
+    ),
+    SourceMutation(
         key="inject-unauthorized-mint",
         title="an unguarded mint is injected into the contract",
         category="unbacked-debt",

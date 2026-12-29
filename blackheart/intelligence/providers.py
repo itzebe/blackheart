@@ -16,6 +16,12 @@ Providers:
                           catalogue. A CVE here is exploited in the wild.
   * ``osv``            -- the keyless OSV.dev package-advisory query
                           (``pypi:requests``, ``npm:lodash``, or a CVE id).
+  * ``ghsa``           -- the keyless GitHub Advisory Database (package or
+                          CVE id; ``GITHUB_TOKEN`` only raises the rate limit).
+  * ``defillama``      -- the keyless DeFiLlama incident corpus (hacks, their
+                          technique, chain and loss), for learning from failures.
+  * ``openchain``      -- the keyless OpenChain signature database (a 4-byte
+                          selector to a function name), for closed components.
   * ``stackexchange``  -- the keyless Stack Exchange search API. Technical Q&A,
                           useful as prior art on a technique, framework or error.
   * ``hackernews``     -- the keyless Hacker News (Algolia) search API. Incident
@@ -725,6 +731,256 @@ class OsvProvider(_KeylessProvider):
         return result
 
 
+class GhsaProvider(_KeylessProvider):
+    """GitHub Advisory Database (keyless; ``GITHUB_TOKEN`` raises the rate limit).
+
+    ``GET https://api.github.com/advisories`` has no free-text search: it accepts
+    an ecosystem package (``lodash``, ``pypi:requests``) or an exact CVE id. A
+    sentence is refused locally because the API would otherwise return its
+    unfiltered global feed, and comparing a candidate against that would be a
+    fabricated novelty signal. The search itself lives in
+    :mod:`blackheart.prior_art`, so the novelty gate and this provider cannot
+    drift apart.
+    """
+
+    name = "ghsa"
+    description = ("Keyless GitHub Advisory Database (package or CVE id; "
+                   "GITHUB_TOKEN raises the rate limit).")
+    probe_query = "lodash"
+
+    #: GitHub's ecosystem spellings, keyed by the package prefix a user types.
+    ECOSYSTEMS = {
+        "pypi": "pip", "pip": "pip", "npm": "npm", "cargo": "rust",
+        "crates": "rust", "rust": "rust", "go": "go", "golang": "go",
+        "maven": "maven", "nuget": "nuget", "rubygems": "rubygems",
+        "gem": "rubygems", "composer": "composer", "packagist": "composer",
+        "pub": "pub", "hex": "hex", "swift": "swift",
+    }
+
+    def search(self, query: str, *, count: int = 10, timeout: int = DEFAULT_TIMEOUT,
+               **kwargs) -> IntelResult:
+        from ..prior_art import GitHubAdvisorySearch
+
+        result = IntelResult(operation="search", query=query, provider=self.name)
+        raw = (query or "").strip()
+        if not raw:
+            result.error = "empty query"
+            result.error_kind = ErrorKind.UNKNOWN
+            return result
+
+        ecosystem = ""
+        package = raw
+        prefixed = re.match(r"^([a-z0-9.]+):(.+)$", raw, re.I)
+        if prefixed and prefixed.group(1).lower() in self.ECOSYSTEMS:
+            ecosystem = self.ECOSYSTEMS[prefixed.group(1).lower()]
+            package = prefixed.group(2).strip()
+
+        found = GitHubAdvisorySearch(timeout=float(timeout),
+                                     ecosystem=ecosystem)(package, count=count)
+        if not found.ok:
+            result.error = found.error
+            low = found.error.lower()
+            if "rate limit" in low or "forbidden" in low:
+                result.error_kind = ErrorKind.RATE_LIMITED
+            elif "urlerror" in low or "timeout" in low or "network" in low:
+                result.error_kind = ErrorKind.NETWORK
+            elif "http 5" in low:
+                result.error_kind = ErrorKind.SERVER_ERROR
+            else:
+                result.error_kind = ErrorKind.INVALID_REQUEST
+            return result
+
+        result.ok = True
+        result.raw_status = 200
+        sources: list[Source] = []
+        for advisory in found.sources[:count]:
+            extras = [x for x in (advisory.severity, advisory.cve,
+                                  advisory.published[:10]) if x]
+            description = advisory.description or advisory.title
+            if extras:
+                description = f"{description} | " + " | ".join(extras)
+            sources.append(Source(
+                url=advisory.url,
+                title=advisory.title[:200] or advisory.identifier,
+                snippets=[description] if description else [],
+                description=description, provider=self.name))
+        result.sources = sources
+        if not sources:
+            result.warnings = [
+                f"GitHub Advisory Database returned no advisory for {raw!r}"]
+        return result
+
+
+class DefiLlamaProvider(_KeylessProvider):
+    """DeFiLlama incident corpus (keyless, opt-in for a routed search).
+
+    The ``/hacks`` feed is a dated record of on-chain incidents with their
+    classification, technique, chain and loss. It is the corpus
+    ``blackheart lessons incidents`` reads; exposing it as a provider lets a
+    hypothesis carry the real failures it resembles. It sits **last** in the
+    default order: the feed is large, so it is fetched only when the specific
+    sources have no result, never on every query. It can also be selected alone
+    with ``blackheart intel route "<query>" --order defillama``.
+    """
+
+    name = "defillama"
+    description = ("Keyless DeFiLlama incident corpus (hacks, technique, chain, "
+                   "loss); last-resort fallback in the routed order.")
+    URL = "https://api.llama.fi/hacks"
+    probe_query = "reentrancy"
+
+    def search(self, query: str, *, count: int = 10, timeout: int = DEFAULT_TIMEOUT,
+               **kwargs) -> IntelResult:
+        from ..lessons.incident_classes import fetch_hacks
+
+        result = IntelResult(operation="search", query=query, provider=self.name)
+        terms = [w.lower() for w in
+                 re.findall(r"[A-Za-z0-9_.\-]+", query or "") if len(w) >= 3]
+        if not terms:
+            result.error = "empty query"
+            result.error_kind = ErrorKind.UNKNOWN
+            return result
+
+        status, records, detail = fetch_hacks(self.URL, timeout=float(timeout))
+        result.raw_status = 200 if status != "SOURCE_UNAVAILABLE" else 0
+        if status == "SOURCE_UNAVAILABLE":
+            result.error = detail or "the incident feed is unavailable"
+            result.error_kind = ErrorKind.NETWORK
+            return result
+
+        result.ok = True
+        matches: list[dict] = []
+        fields = ("name", "classification", "technique", "description",
+                  "chain", "targetType")
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            chain = record.get("chain")
+            if isinstance(chain, list):
+                chain_text = " ".join(str(c) for c in chain)
+            else:
+                chain_text = str(chain or "")
+            haystack = " ".join(
+                [str(record.get(k) or "") for k in fields] + [chain_text]).lower()
+            if all(term in haystack for term in terms):
+                matches.append(record)
+
+        def _date_key(record: dict) -> float:
+            try:
+                return float(record.get("date") or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        matches.sort(key=_date_key, reverse=True)
+
+        sources: list[Source] = []
+        for record in matches[:count]:
+            name = str(record.get("name") or "").strip()
+            if not name:
+                continue
+            date = record.get("date")
+            try:
+                when = time.strftime("%Y-%m-%d", time.gmtime(float(date)))
+            except (TypeError, ValueError, OSError):
+                when = "undated"
+            technique = str(record.get("technique") or "").strip()
+            classification = str(record.get("classification") or "").strip()
+            chain = record.get("chain")
+            chain_text = ", ".join(str(c) for c in chain) \
+                if isinstance(chain, list) else str(chain or "")
+            amount = record.get("amount")
+            try:
+                amount_text = f"${float(amount):,.0f}"
+            except (TypeError, ValueError):
+                amount_text = ""
+            body = " ".join(str(record.get("description") or "").split())
+            facts = [x for x in (technique, classification, chain_text,
+                                 amount_text) if x]
+            description = f"{name} ({when})"
+            if facts:
+                description += ": " + "; ".join(facts)
+            if body:
+                description += ". " + body[:500]
+            source = str(record.get("source") or "").strip()
+            url = source if source.startswith(("http://", "https://")) \
+                else "https://defillama.com/hacks"
+            sources.append(Source(
+                url=url, title=f"{name} ({when})"[:200],
+                snippets=[body[:600]] if body else [description],
+                description=description, provider=self.name))
+        result.sources = sources
+        if not sources:
+            result.warnings = [
+                f"DeFiLlama's incident corpus has no hack matching {query!r}"]
+        return result
+
+
+class OpenChainProvider(_KeylessProvider):
+    """OpenChain signature database (keyless).
+
+    A recovered 4-byte selector is opaque until it is named. OpenChain's public
+    signature database resolves one without a key (the API is read-only), which
+    is what makes a closed component's dispatch surface readable when Foundry's
+    ``cast 4byte`` is not installed. A selector can collide with several
+    signatures; all names are reported rather than one being guessed.
+    """
+
+    name = "openchain"
+    description = ("Keyless OpenChain signature database "
+                   "(4-byte selector -> function name).")
+    URL = "https://api.openchain.xyz/signature-database/v1/lookup"
+    probe_query = "0x70a08231"
+
+    def search(self, query: str, *, count: int = 10, timeout: int = DEFAULT_TIMEOUT,
+               **kwargs) -> IntelResult:
+        result = IntelResult(operation="search", query=query, provider=self.name)
+        raw = (query or "").strip().lower()
+        if not re.fullmatch(r"0x[0-9a-f]{8}", raw):
+            result.error = "not a 4-byte selector (expected 0x plus 8 hex digits)"
+            result.error_kind = ErrorKind.INVALID_REQUEST
+            return result
+        params = urllib.parse.urlencode({"function": raw, "filter": "true"})
+        payload, status, error, kind = self._get_json(
+            f"{self.URL}?{params}", timeout=timeout)
+        result.raw_status = status
+        if payload is None:
+            result.error = error
+            result.error_kind = kind
+            return result
+        if not isinstance(payload, dict):
+            result.error = "unexpected response shape"
+            result.error_kind = ErrorKind.UNKNOWN
+            return result
+        if payload.get("ok") is False:
+            result.error = "OpenChain returned ok=false"
+            result.error_kind = ErrorKind.UNKNOWN
+            return result
+
+        result.ok = True
+        entries = (((payload.get("result") or {}).get("function") or {})
+                   .get(raw) or [])
+        names: list[str] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "").strip()
+            if name and name not in names:
+                names.append(name)
+        sources = [Source(
+            url=f"{self.URL}?{params}",
+            title=f"{raw} -> {name}"[:200],
+            snippets=[f"OpenChain resolves {raw} to {name}"],
+            description=(f"OpenChain signature database: {raw} -> {name}"
+                         + ("" if len(names) == 1
+                            else f" (one of {len(names)} colliding names)")),
+            provider=self.name) for name in names[:count]]
+        result.sources = sources
+        if not sources:
+            result.warnings = [
+                f"OpenChain has no signature recorded for selector {raw}"]
+        return result
+
+
 class StackExchangeProvider(_KeylessProvider):
     """Stack Exchange search (keyless).
 
@@ -875,6 +1131,9 @@ class ProviderRegistry:
         self.register(NvdProvider())
         self.register(CisaKevProvider())
         self.register(OsvProvider())
+        self.register(GhsaProvider())
+        self.register(DefiLlamaProvider())
+        self.register(OpenChainProvider())
         self.register(StackExchangeProvider())
         self.register(HackerNewsProvider())
         self.register(DuckDuckGoProvider())
@@ -925,7 +1184,8 @@ class ProviderRegistry:
                 description=getattr(provider, "description", ""),
             )
             if probe and st.available:
-                r = provider.search("security", count=1, timeout=timeout)
+                query = getattr(provider, "probe_query", "security")
+                r = provider.search(query, count=1, timeout=timeout)
                 st.live_ok = r.ok
                 st.live_status = r.raw_status
                 st.live_error = r.error
@@ -939,18 +1199,22 @@ class ProviderRegistry:
 # --------------------------------------------------------------------------- #
 
 #: Default preference order. The substantive keyless sources come first (GitHub
-#: issues, NVD CVEs, CISA KEV exploitation status, OSV advisories), then technical
-#: prior art (Stack Exchange, Hacker News), then the thin entity APIs. A caller
-#: may override with ``order=``.
-DEFAULT_ORDER = ("github", "nvd", "cisa-kev", "osv", "stackexchange",
-                 "hackernews", "duckduckgo", "wikipedia")
+#: issues, NVD CVEs, CISA KEV exploitation status, OSV and GitHub advisories),
+#: then technical prior art (Stack Exchange, Hacker News), then the thin entity
+#: APIs, and only last the large DeFiLlama incident corpus -- it is a real
+#: fallback, reached when the specific sources have no result, not a fetch on
+#: every query. ``openchain`` is cheap for a non-selector query and answers only
+#: selectors. A caller may override with ``order=``.
+DEFAULT_ORDER = ("github", "nvd", "cisa-kev", "osv", "ghsa", "openchain",
+                 "stackexchange", "hackernews", "duckduckgo", "wikipedia",
+                 "defillama")
 
 #: Providers that index public reports for software. A "no result" from one of
 #: these is evidence; a "no result" from an entity/definition API is not, and a
 #: duplicate check that only reached the thin providers must say so. NVD is the
-#: authoritative public CVE record, so its empty answer is a real search of a
-#: real corpus, not a thin lookup.
-SUBSTANTIVE_PROVIDERS = frozenset({"github", "nvd", "cisa-kev", "osv"})
+#: authoritative public CVE record, and GHSA is the authoritative open-source
+#: advisory database, so their empty answers are real searches of real corpora.
+SUBSTANTIVE_PROVIDERS = frozenset({"github", "nvd", "cisa-kev", "osv", "ghsa"})
 
 
 @dataclass
@@ -970,6 +1234,22 @@ class RoutedSearch:
             "attempts": list(self.attempts),
             "disagreements": list(self.disagreements),
         }
+
+
+_SELECTOR_QUERY = re.compile(r"^0x[0-9a-fA-F]{8}$")
+
+
+def _order_for_query(query: str, order: tuple[str, ...]) -> tuple[str, ...]:
+    """A selector-shaped query asks OpenChain first, not GitHub issue search.
+
+    A 4-byte selector is not a sentence: GitHub's issue search would answer it
+    with unrelated issues and hide the database that exists for it. The reorder
+    only moves a provider that is already in ``order``, so an explicit order is
+    still honoured.
+    """
+    if _SELECTOR_QUERY.fullmatch((query or "").strip()) and "openchain" in order:
+        return ("openchain",) + tuple(n for n in order if n != "openchain")
+    return order
 
 
 class SearchRouter:
@@ -1016,7 +1296,7 @@ class SearchRouter:
         first_empty: Optional[IntelResult] = None   # ok but no sources
         last_failure: Optional[IntelResult] = None
 
-        effective = order
+        effective = _order_for_query(query, order)
 
         for name in effective:
             # A provider named in the order may not be registered here (a project
@@ -1060,7 +1340,8 @@ class SearchRouter:
 
         disagreements: list[dict] = []
         if cross_check:
-            disagreements = self._cross_check(query, chosen, count, order, timeout)
+            disagreements = self._cross_check(query, chosen, count, effective,
+                                               timeout)
 
         return RoutedSearch(ok=True, provider=chosen.provider, result=chosen,
                             attempts=attempts, disagreements=disagreements)

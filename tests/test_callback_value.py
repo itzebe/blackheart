@@ -22,6 +22,7 @@ contract CallbackBank {
     mapping(address => uint256) public balanceOf;
 
     function deposit(uint256 amount) external payable {
+        require(msg.value == amount);
         balanceOf[msg.sender] += amount;
     }
 
@@ -37,6 +38,7 @@ contract LeakyCallbackBank {
     mapping(address => uint256) public balanceOf;
 
     function deposit(uint256 amount) external payable {
+        require(msg.value == amount);
         balanceOf[msg.sender] += amount;
     }
 

@@ -2114,6 +2114,51 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `CONFIRMED` only when the verifier's disposition is `INDEPENDENTLY_VERIFIED`
   **and** the caller established scope/authorization; otherwise it is
   `STRONGLY_SUPPORTED`.
+- **A search that stopped short solves before it beams, and the deterministic
+  stages are computed once.** The enumeration costs `branching ** depth`, so a
+  deep ordered lifecycle is unreachable however large the budget.
+  `pipeline._bmc_escalation` runs `assurance.source_bmc.escalate` at
+  `PipelineConfig.bmc_depth` (default 14, `0` disables) inside a wall clock
+  (`bmc_time_budget`, `--bmc-budget`, default 20 s: on expiry the verdict is
+  `TRUNCATED`, never clean) *first*, and accepts a
+  `SAT` only when the symbolic witness **replays** on the concrete target. The
+  bridge expresses five families -- `conservation`, `authorization`, `cap`,
+  `ether:solvency` and a composed `<contract>:solvency:<mapping>-<token>` -- with
+  a composed target's state namespaced per contract (`Bank.balanceOf[...]`,
+  because the symbolic state is flat), and an unbridgeable family is
+  `UNSUPPORTED` with the ids named. A miss is `UNSAT` only over the whole model:
+  a skipped operation or an unapplied path is `TRUNCATED` with the construct
+  named, never the vacuous `UNSAT` it used to report. The search runs over each
+  relation's influence cone, skips a guard-failed branch whose negation is
+  implied (that duplication once spent a 200 000-path budget before a depth-1
+  operation was tried) and deepens shallow-first. Measured: the 13-step break
+  solves and replays in 0.8 s, and `tests/fixtures/privileged_config`'s unguarded
+  `setFeeUnsafe` is `SAT VulnerableConfig:authorization:feeBps` at depth 1 in
+  under 0.1 s. Two cases ask the solver
+  (`_bmc_should_escalate`): a **truncated** enumeration, and a **complete but
+  shallow** one — a depth-6 proof is a bounded negative, and the twelve-step
+  lifecycle is outside it (`--no-bmc-complete` restricts escalation to the
+  truncated case). The directed beam runs only if the solver misses. Measured on
+  a fixture whose break needs twelve ticks plus one unbacked credit: `--max-depth
+  6` alone reads `NO_VIOLATION`, the same command with `--bmc-depth 13` reports
+  `SAT ... at depth 13 (replayed)`, renders the 13-step PoC and reaches
+  `REPRODUCED`, and with a guarded twin `poc PASS` / `poc-control FAIL`; the
+  target test must deploy the **target**, not the control (`default_target` in
+  `pocgen.render_protocol_poc`, because a bare step name once resolved to the
+  twin and the target test failed for the wrong reason). Both the certificate (`~/.blackheart/cache/certificates`) and the
+  portfolio result (`.../portfolio`) are cached under a content key — model
+  fingerprint plus every knob and seed — because both are deterministic pure-model
+  searches; a **clocked** run is never cached, and a cache hit is a `CACHED`
+  stage, so a re-run says why it was fast. Measured on `harnesses/dvdf/src
+  --protocol --max-depth 3`: 70.4 s cold, 0.1 s warm, same `INCOMPLETE` — a cached
+  bounded negative is still a bounded negative, never a clean target.
+  `BLACKHEART_CERT_CACHE=off` / `_DIR` control it. Acceptance bars:
+  `tests/test_source_bmc.py` (the pipeline escalates a truncated search),
+  `tests/test_pipeline_bmc.py` (the decision in each case, the 13-step break found
+  where depth 6 is a bounded negative, and the counterfactual with the solver
+  off), `tests/test_pocgen.py` (a bare witness step runs on the target, never the
+  control), `tests/test_pipeline_cache.py` (on by default, off, relocatable, a
+  clocked search never cached, a counterexample round-trips).
 - **Automatic deployment binding** lives in `blackheart/ingest/deployment.py` and
   is driven by `blackheart deployment bind`. One command resolves a live RPC,
   fetches the verified source, proves it is bound to the deployed runtime, recovers
@@ -2333,6 +2378,23 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   report "not found" on a host where all of them were installed. Acceptance bar:
   `tests/test_toolchain.py`, and `blackheart tools verify` must report 0 missing.
   A stack with no verified tool is `BLOCKED` at `compat check`, never "clean".
+  Measured on a bare host this round: `engines bootstrap` brought the seven
+  pinned engines and the Foundry/solc toolchain, `tools install` brought the
+  scanners, and **`tools verify` reports 36 functional, 3 version-verified and
+  exactly one missing -- `codeql`, which is licence-gated and prints its own
+  docs rather than being auto-installed**. Three defects made tools read as
+  missing while they worked, each fixed where it lives: a pip venv created from
+  a stock Python 3.13 has no `setuptools`, so a package whose dependency imports
+  `pkg_resources` (mythril's `eth`) installed and could not start -- and the fix
+  is `setuptools<81`, because 81 *removed* `pkg_resources`; the installer named
+  the isolated venv after the tool (`venvs/myth`) while the verifier resolved the
+  registry's declared name (`venvs/mythril`), so a working `myth` was reported
+  missing -- `toolchain.ensure.venv_path` is now the one name, resolved from
+  `tools.ISOLATED_TOOLS`; and a tool whose recipe needs a C library (`naabu`
+  needs libpcap) installs only after the official `apt-get install libpcap-dev`,
+  which `install.sh` would have done and a bare `tools install` does not. A
+  negative install result is cached for an hour, so a retry after fixing the
+  cause needs `BLACKHEART_FORCE_INSTALL=1`.
 - **CodeQL is an engine, and its licence is a gate** (`engines/codeql.py`). It is
   the first adapter whose run is **two processes** (`codeql database create` then
   `codeql database analyze`), so it records both command lines on
@@ -3004,6 +3066,33 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `outflow`, while `EthosVouchV2` keeps `solvency:_activeBalance-EthosWhuffie`
   and gains no `vouches` sum. Acceptance bar:
   `tests/test_claim_ledger_shape.py`.
+
+## An allowance must be spent, and the factory generates the bugs
+
+`ingest/synthesize.py` derives `allowance-consumption:<ledger>-<allowance>` when
+a modelled operation transfers from one holder to another and writes no
+allowance for the spender — approval abuse, where every balance stays consistent
+so no conservation or solvency invariant sees it. The step records the fact
+(`_ALLOWANCE_FLAG`) and the invariant reads it, as the `outflow` rule does. The
+derivation follows internal calls, so OZ 5's `_spendAllowance` counts, and it
+accepts every spelling real tokens use (compound debit, plain assignment, a
+helper); a correct token deriving it would be a false positive on code the
+engine must never accuse, so all three are pinned by
+`test_a_correct_allowance_is_not_flagged_in_any_spelling`. Measured: both
+`transferFrom` mutants are `CAUGHT` and the three correct tokens derive nothing.
+
+`blackheart/bugfactory/` (`blackheart bugfactory --source PATH [--emit DIR]
+[--all-contracts]`) is the inverse instrument: it mutates a target's source with
+a catalogue of bug classes and scores the engine on what it catches. It adds no
+engine — every mutant is ingested by the normal front end and certified by the
+normal certifier. The catalogue is explicit (twelve entries) and holds only
+mutations that create a bug; `--emit` writes each mutant as a compilable
+contract whose header carries the run's own status, `--all-contracts` sweeps a
+tree (interfaces, libraries and abstract contracts skipped, `--time-budget`
+names what it could not afford), and a mutant whose new operation the model
+cannot read is `MISSED_UNMODELLED` with the operation named, never a silent
+miss. Measured on `harnesses/dvdf/src`: 6 of 8 at depth 2, the two survivors
+`INCOMPLETE` at depth 3. See `docs/BUGFACTORY.md`.
 
 ## Capability depth: proven, not modelled (W0–W10)
 

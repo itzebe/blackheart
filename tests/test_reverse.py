@@ -14,6 +14,7 @@ from blackheart.deployed import function_selector
 from blackheart.reverse import (
     build_cfg,
     detect_proxy,
+    lookup_signature_openchain,
     resolve_signature,
     reverse_report,
 )
@@ -303,6 +304,60 @@ def test_no_foundry_makes_the_online_lookup_unavailable_never_a_guess(monkeypatc
     result = abi.lookup_signature_online("0xdeadbeef")
     assert result.status == "UNAVAILABLE"
     assert result.signature == ""
+
+
+def test_openchain_names_a_selector_the_offline_table_does_not_know(monkeypatch):
+    import blackheart.reverse.abi as abi
+
+    monkeypatch.setattr(abi, "_openchain_payload", lambda selector, **kw: {
+        "ok": True,
+        "result": {"function": {"0xdeadbeef": [{
+            "name": "withdraw()", "hasVerifiedContract": True,
+        }]}},
+    })
+    result = lookup_signature_openchain("0xDEADBEEF")
+    assert result.status == "KNOWN"
+    assert result.signature == "withdraw()"
+    assert result.source.startswith("OpenChain")
+
+
+def test_openchain_collision_is_ambiguous_not_a_guessed_name(monkeypatch):
+    import blackheart.reverse.abi as abi
+
+    monkeypatch.setattr(abi, "_openchain_payload", lambda selector, **kw: {
+        "ok": True,
+        "result": {"function": {"0xdeadbeef": [
+            {"name": "alpha()", "hasVerifiedContract": True},
+            {"name": "beta()", "hasVerifiedContract": True},
+        ]}},
+    })
+    result = lookup_signature_openchain("0xdeadbeef")
+    assert result.status == "AMBIGUOUS"
+    assert result.signature == ""
+
+
+def test_openchain_failure_is_unavailable_never_a_guess(monkeypatch):
+    import blackheart.reverse.abi as abi
+
+    def fail(selector, **kw):
+        raise OSError("offline")
+
+    monkeypatch.setattr(abi, "_openchain_payload", fail)
+    result = lookup_signature_openchain("0xdeadbeef")
+    assert result.status == "UNAVAILABLE"
+    assert result.signature == ""
+
+
+def test_reverse_report_accepts_a_resolver_for_a_closed_component():
+    import blackheart.reverse.abi as abi
+
+    def resolve(selector):
+        return abi.SignatureResolution(selector=selector, signature="withdraw()",
+                                       status="KNOWN", source="test resolver")
+
+    report = reverse_report(runtime("deadbeef", UNGUARDED_WRITE), resolve=resolve)
+    assert report.functions[0].signature == "withdraw()"
+    assert "0xdeadbeef" not in report.unresolved_selectors
 
 
 def test_a_closed_component_is_never_clean():

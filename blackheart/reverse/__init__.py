@@ -24,7 +24,7 @@ Every output is a **lead**, never a finding. A body recovered this way is
 ``UNMODELLED``: the report says so on every function it summarises.
 """
 
-from .abi import SIGNATURES, resolve_signature
+from .abi import SIGNATURES, lookup_signature_openchain, resolve_signature
 from .behaviour import ExternalCall, FunctionBehaviour, summarise
 from .disasm import BasicBlock, ControlFlowGraph, Instruction, build_cfg
 from .findings import ReverseFinding, ReverseReport, reverse_report
@@ -42,6 +42,7 @@ __all__ = [
     "ReverseReport",
     "build_cfg",
     "detect_proxy",
+    "lookup_signature_openchain",
     "resolve_signature",
     "reverse_report",
     "summarise",
