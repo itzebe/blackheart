@@ -261,6 +261,7 @@ def standard_json_input(
     evm_version: str = "",
     bytecode_hash: str = "",
     cbor_metadata: Optional[bool] = None,
+    revert_strings: str = "",
     outputs: tuple[str, ...] = STANDARD_JSON_OUTPUTS,
 ) -> dict[str, Any]:
     """Build a solc standard-JSON input from in-memory sources.
@@ -302,6 +303,12 @@ def standard_json_input(
         metadata["bytecodeHash"] = bytecode_hash
     if metadata:
         settings["metadata"] = metadata
+    if revert_strings:
+        # ``debug.revertStrings`` decides whether panic/reason strings stay in
+        # the runtime: ``strip`` is worth ~1 KB per contract. A build that used
+        # it cannot be reproduced without it (measured on Across's SpokePool:
+        # 22,866 bytes without the setting, 21,708 with it).
+        settings["debug"] = {"revertStrings": revert_strings}
     return {
         "language": "Solidity",
         "sources": {path: {"content": text} for path, text in chosen.items()},
@@ -412,6 +419,7 @@ def compile_standard_json(
     evm_version: str = "",
     bytecode_hash: str = "",
     cbor_metadata: Optional[bool] = None,
+    revert_strings: str = "",
     outputs: tuple[str, ...] = STANDARD_JSON_OUTPUTS,
     timeout: int = 180,
     runner=None,
@@ -441,6 +449,7 @@ def compile_standard_json(
         evm_version=evm_version,
         bytecode_hash=bytecode_hash,
         cbor_metadata=cbor_metadata,
+        revert_strings=revert_strings,
         outputs=outputs,
     )
     cmd = [compiler, "--standard-json"]
@@ -479,6 +488,54 @@ def compile_standard_json(
                               output=(proc.stdout or proc.stderr or "")[:2000])
     return CompileOutcome("solc", "OK", artifacts=artifacts,
                           reason=f"compiled {len(artifacts)} contract(s) with solc")
+
+
+def compile_solc_input(
+    build_input: Any,
+    compiler: str,
+    *,
+    timeout: int = 180,
+    runner=None,
+) -> CompileOutcome:
+    """Compile a published standard-JSON input **verbatim**.
+
+    The input carries its own ``outputSelection`` and settings, so nothing is
+    reconstructed: the compile is the deployment's own build, which is what makes
+    a byte-identical result meaningful. A compiler that prints no parseable
+    artifact, or reports an error, is ``INCOMPLETE`` with the compiler's own
+    reason.
+    """
+    invoke = runner or subprocess.run
+    payload_in = {
+        "language": "Solidity",
+        "sources": {path: {"content": text}
+                    for path, text in build_input.sources.items()},
+        "settings": dict(build_input.settings or {}),
+    }
+    try:
+        proc = invoke([compiler, "--standard-json"], input=json.dumps(payload_in),
+                      capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return CompileOutcome("solc", "INCOMPLETE", reason=f"compiler failed: {exc}")
+    payload = _loads(proc.stdout or "")
+    artifacts = parse_solc_output(payload)
+    errors = solc_errors(payload)
+    if getattr(proc, "returncode", 0) != 0 or errors or not artifacts:
+        reason = ("the build input produced no parseable artifacts "
+                  "(a build failure is not a clean build)")
+        detail = errors[0] if errors else ""
+        if not detail:
+            for line in (proc.stderr or proc.stdout or "").splitlines():
+                if line.strip():
+                    detail = line.strip()[:500]
+                    break
+        if detail:
+            reason += ": " + detail
+        return CompileOutcome("solc", "INCOMPLETE", artifacts=artifacts,
+                              reason=reason,
+                              output=(proc.stdout or proc.stderr or "")[:2000])
+    return CompileOutcome("solc", "OK", artifacts=artifacts,
+                          reason=f"compiled {len(artifacts)} contract(s) from its own build input")
 
 
 def compile_project(

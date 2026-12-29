@@ -1,0 +1,36 @@
+{
+  "language": "Solidity",
+  "sources": {
+    "contracts/Vault.sol": {
+      "content": "// SPDX-License-Identifier: MIT\npragma solidity 0.8.23;\n\nimport {Math} from \"@lib/Math.sol\";\n\ncontract Vault {\n    uint256 public total;\n\n    function deposit(uint256 amount) external {\n        require(amount > 0, \"Vault: zero amount\");\n        total = Math.add(total, amount);\n    }\n}\n"
+    },
+    "@lib/Math.sol": {
+      "content": "// SPDX-License-Identifier: MIT\npragma solidity 0.8.23;\n\nlibrary Math {\n    function add(uint256 a, uint256 b) internal pure returns (uint256) {\n        return a + b;\n    }\n}\n"
+    }
+  },
+  "settings": {
+    "optimizer": {
+      "enabled": true,
+      "runs": 200
+    },
+    "evmVersion": "shanghai",
+    "debug": {
+      "revertStrings": "strip"
+    },
+    "metadata": {
+      "bytecodeHash": "ipfs"
+    },
+    "outputSelection": {
+      "*": {
+        "*": [
+          "abi",
+          "evm.bytecode.object",
+          "evm.deployedBytecode.object"
+        ],
+        "": [
+          "ast"
+        ]
+      }
+    }
+  }
+}

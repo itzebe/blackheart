@@ -103,6 +103,11 @@ class PipelineConfig:
     #: Use a solc AST instead of the lexer when a surface is available.
     ast_path: str = ""
     compiler_ast: bool = False
+    #: A contract's own solc standard-JSON build input. When set, the model's
+    #: surface *is* that build: the input's source list and settings are used
+    #: verbatim, so the run models exactly what was deployed rather than a
+    #: checkout and a guessed setting set.
+    solc_input: str = ""
     #: Explicit compiler binary for ``compiler_ast`` (forge, solc or a path).
     compiler: str = ""
     #: Project root used to discover foundry.toml / remappings / libs. Empty
@@ -1721,6 +1726,14 @@ def _unsupported_source_reason(path: str) -> str:
     limitation = f" Limitation: {entry.limitation}" if entry.limitation else ""
     return (f"no Solidity source found at {str(path)!r}: its language is "
             f"{language!r} (tier {entry.tier}).{command}{limitation}").strip()
+
+
+def _solc_binary(requested: str) -> str:
+    """Resolve a compiler request (a version, or a path) to a binary."""
+    from .ingest.solc import _resolve_compiler
+
+    resolved = _resolve_compiler(requested, ())
+    return resolved[1] if resolved else ""
 
 
 def _read_source_files(path: str) -> dict[str, str]:
@@ -3807,11 +3820,35 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     from .ingest import assess_coverage
 
     files = _read_source_files(config.source_path)
-    coverage = assess_coverage(
-        config.source_path, "solidity", allow_unscanned=tuple(config.allow_unscanned)
-    )
-    result.coverage = coverage.to_dict()
-    if coverage.blocked and not files:
+    if config.solc_input:
+        from .ingest.solc_input import SolcInputError, load_solc_input
+        try:
+            build = load_solc_input(config.solc_input)
+        except SolcInputError as exc:
+            result.status = "ERROR"
+            result.reasons = [f"could not read the solc build input: {exc}"]
+            _stage(result, "model", "ERROR", result.reasons[0])
+            return result
+        files = dict(build.sources)
+        # The build input's own source list *is* the surface; the tree's other
+        # languages are outside this build, and saying so is not a coverage claim.
+        result.coverage = {
+            "status": "SOLC_INPUT",
+            "root": build.path,
+            "sources": len(files),
+            "detail": ("the run's surface is the build input's own source list; "
+                       "the tree's other files were not read"),
+            "settings": build.compile_settings(),
+        }
+        _stage(result, "coverage", "SOLC_INPUT", result.coverage["detail"],
+               result.coverage)
+        coverage = None
+    else:
+        coverage = assess_coverage(
+            config.source_path, "solidity",
+            allow_unscanned=tuple(config.allow_unscanned))
+        result.coverage = coverage.to_dict()
+    if coverage is not None and coverage.blocked and not files:
         # The tree carries no Solidity at all, so "Scanned: solidity" would
         # describe a scan that never happened. Name the language the registry
         # models and the command that runs it instead.
@@ -3820,7 +3857,7 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         result.reasons = [reason]
         _stage(result, "language", "BLOCKED", reason, coverage.to_dict())
         return result
-    if coverage.blocked:
+    if coverage is not None and coverage.blocked:
         result.status = "BLOCKED"
         result.reasons = [coverage.block_message()]
         _stage(result, "coverage", "BLOCKED", coverage.block_message(), coverage.to_dict())
@@ -3862,7 +3899,36 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     #: stand in for the tree and reported a clean result over an unexamined
     #: sibling.
     scanned_contracts = _source_contracts(files)
-    if config.ast_path:
+    if config.solc_input:
+        from .ingest.compile import compile_solc_input
+        from .ingest.solc_input import load_solc_input
+
+        build = load_solc_input(config.solc_input)
+        compiler = config.compiler or build.compiler_version
+        if not compiler:
+            ast_reason = ("the build input names no compiler; pass --compiler "
+                          "with the version the deployment was built with")
+        else:
+            binary = _solc_binary(compiler)
+            compiled = compile_solc_input(build, binary) if binary else None
+            if compiled is None:
+                ast_reason = (f"the compiler {compiler!r} could not be resolved; "
+                              "the lexer scanner was used")
+            elif compiled.ok:
+                contracts = _with_declaration_surfaces(
+                    _ast_contracts_from_artifacts(compiled.artifacts, files), files)
+                if contracts:
+                    surface_source = "ast"
+                    ast_units = sorted(
+                        {str(a.path).split(":", 1)[0]: a.ast
+                         for a in compiled.artifacts.values()
+                         if getattr(a, "ast", None)}.items())
+                else:
+                    ast_reason = "the build input produced no source-unit AST"
+            else:
+                ast_reason = (f"compiler AST unavailable ({compiled.status}): "
+                              f"{compiled.reason}; using the lexer scanner")
+    elif config.ast_path:
         try:
             ast_units = _load_ast_units(config.ast_path)
             contracts = _with_declaration_surfaces(

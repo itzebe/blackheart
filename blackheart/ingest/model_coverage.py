@@ -976,6 +976,64 @@ def _coverage_for_contract(
             guards=len(model.guards) if model is not None else 0,
         ))
 
+    # An inherited operation is an operation of the *deployed* contract. The
+    # ledger above walks this file's declarations only, so a subclass that
+    # declares two functions and inherits forty reported ``0/1 reachable
+    # functions modelled`` for a model of forty operations (measured on Across's
+    # Optimism SpokePool, whose ``SpokePool`` base carries every relay operation).
+    # The model's own operations are counted here, and the surface that declares
+    # each one supplies its ``file:line``.
+    counted = {f.name for f in function_cov}
+    # The declaring surface is a real one from the tree, an ancestor first: the
+    # inheritance closure is a *merged* copy named after the child, so reading it
+    # first attributed an inherited operation to the child's own file.
+    ancestors = {str(getattr(s, "name", "")) for s in contexts}
+    ordered = ([s for s in tree.values() if str(s.name) in ancestors]
+               + [s for s in tree.values() if str(s.name) not in ancestors])
+    declaring: dict[str, tuple[Any, Any]] = {}
+    for surface in ordered:
+        for fn in getattr(surface, "functions", ()) or ():
+            declaring.setdefault(fn.name, (surface, fn))
+    model_names = list(op_models)
+    for name in getattr(report, "unmodelled_ops", ()) or ():
+        if name not in model_names:
+            model_names.append(name)
+    for name in model_names:
+        if name in counted or name in getters:
+            continue
+        surface, fn = declaring.get(name, (contract, None))
+        model = op_models.get(name)
+        modelled = model is not None and getattr(model, "modelled", False)
+        inherited = str(getattr(surface, "name", "")) != contract.name
+        if fn is not None and not getattr(fn, "state_changing", True):
+            status, reason = MODELLED, (
+                "read-only function: it cannot change state and is not part of "
+                "the state search")
+        elif modelled:
+            status, reason = MODELLED, (
+                f"modelled operation inherited from {surface.name}" if inherited
+                else "modelled operation")
+        else:
+            status = UNMODELLED
+            reason = ("the statement parser rejected at least one statement"
+                      if model is not None
+                      else "no executable operation was synthesized")
+            if inherited:
+                reason += f" (inherited from {surface.name})"
+        function_cov.append(FunctionCoverage(
+            contract=contract.name,
+            name=name,
+            signature=str(getattr(fn, "signature", "") or name),
+            path=str(getattr(surface, "path", "") or contract.path),
+            line=int(getattr(fn, "line", 0) or 0),
+            visibility=str(getattr(fn, "visibility", "") or "external"),
+            reachable=True,
+            status=status,
+            reason=reason,
+            modelled_statements=(len(getattr(model, "effects", ()))
+                                 + len(getattr(model, "calls", ()))) if modelled else 0,
+        ))
+
     if not contract.functions:
         notes.append("the contract exposes no function surface")
     if any(f.status == UNMODELLED and f.reachable for f in function_cov):

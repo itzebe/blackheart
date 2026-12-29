@@ -177,6 +177,15 @@ def language_dimension(coverage: object) -> Dimension:
     if status == "UNKNOWN" and scanned and not unscanned:
         return _dimension("language", CLOSED,
                           f"single path opened by the {scanned} scanner")
+    if status == "SOLC_INPUT":
+        # The run's surface is the contract's own build input: every source that
+        # build compiled was read. The tree's other files are outside this build,
+        # and the dimension says which surface it judged.
+        return _dimension(
+            "language", CLOSED,
+            f"surface is the contract's own build input "
+            f"({_get(coverage, 'sources', 0)} source(s)); the tree's other files "
+            "are outside this build")
     evidence = f"language coverage status={status}"
     if unscanned:
         evidence += f"; not scanned: {', '.join(unscanned)}"

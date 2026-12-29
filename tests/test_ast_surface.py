@@ -424,3 +424,14 @@ def test_a_multibyte_comment_does_not_shift_a_sliced_body():
     (surface,) = surfaces_from_ast(ast, [source])
     assert dict(surface.modifier_bodies)["whenNotPaused"].strip() == "require(!paused); _;"
     assert dict(surface.state_inits)["start"].strip() == "7"
+
+
+def test_a_single_supplied_path_names_the_file_the_ast_is():
+    # ``src``'s third field is the compiler's *global* source index, so a
+    # one-element path list could not select from it and every surface carried
+    # the placeholder ``<source>`` -- including the file:line of every gap.
+    from blackheart.ingest.ast_surface import _path_for
+
+    assert _path_for(["contracts/Vault.sol"], 41, "<source>") == "contracts/Vault.sol"
+    assert _path_for(["a.sol", "b.sol"], 1, "<source>") == "b.sol"
+    assert _path_for([], 0, "<source>") == "<source>"
