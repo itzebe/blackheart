@@ -61,6 +61,33 @@ requires the file's own signature, because a single-page app answers `200` for
 every path. And a family that observes nothing returns a negative result with
 the status it saw, so a clean run is a recorded observation rather than silence.
 
+A third rule, learned on live programs: **a refusal is not a negative.** A WAF or
+edge answering `403`/`429`/`503` with a mitigation signature (`x-vercel-mitigated`,
+`error code: 1010`, `Attention Required`, `cf-mitigated`, a challenge page) means
+that request proved nothing, so the result is marked `blocked` and the CLI prints
+`BLOCK` rather than `clean`. The distinction between a *per-path* rule and a
+*client* wall is decided by evidence, not by guesswork: after two consecutive
+mitigation refusals the prober asks the base URL once, and only if the base is
+refused too is the run a wall — then it stops instead of hammering the site. A
+Cloudflare rule on `/.git/config` while the homepage still answers `200` is one
+refused request (Route4Me, 2026-12-29), and the rest of the probes still run.
+
+The client also identifies itself: `User-Agent: blackheart-security-research/1.1
+(authorized bug-bounty testing)`. urllib's default is on the banned-agent lists,
+and Cloudflare answers it with `error code: 1010` — every probe then reads as a
+clean negative on a host that never saw the request. `--header` overrides it when
+a program asks for a specific label. A challenge is never defeated by spoofing a
+browser: a `BLOCK` is reported, and the operator decides whether to ask the
+program.
+
+The client asks for `Accept-Encoding: identity` and decodes `gzip`/`deflate`
+anyway, because a CDN may compress a response the client never asked to have
+compressed. Measured on jumpseller.com: CloudFront sent 73 KB of HTML as 14 KB of
+gzip, the client read it as text, and the crawl found zero links on a page with a
+hundred and six of them. A body left compressed is not a page, and every
+signature, reflection and SQL-error check run against it is a false negative
+invented by the client rather than found in the target.
+
 `--header NAME:VALUE` (repeatable) supplies a session cookie or API token, so an
 authenticated surface can be probed without a login flow.
 
@@ -256,3 +283,39 @@ A web finding carries the same objective `category` mapping as a contract findin
 (`web/record.py`), so `blackheart learn bounty` attributes an accepted or paid web
 outcome to its class exactly as it does a contract outcome -- one learning loop,
 both domains. See `docs/BOUNTY.md` ("Learning from the outcome").
+
+## The dApp frontend (web3)
+
+`blackheart web3 <path>` reads a frontend's own source and flags the class where a
+connected wallet is made to sign or send something the user did not intend: a
+transaction whose `to`/`data`/`value` is derived from an untrusted source
+(`tx-construction`), `eth_sign` (`signature-raw-hash`), a typed-data domain with no
+`chainId`/`verifyingContract` (`signature-domain`), an unbounded approval
+(`approval-unbounded`), and an approval whose spender is a variable
+(`approval-spender-variable`). A lead is never a finding, and the guarded twin must
+stay clean.
+
+**A bundled asset is refused, not read.** These rules match identifiers and
+statement structure, and a minifier renames and flattens both, so on a bundle every
+match is a coincidence. Measured on a real Next.js build (89 chunks): the rules
+produced 59 leads and **all 59 were false positives** -- a React dialog read as a
+signature domain, a library's `AbiParameters` error text as a transaction, the
+Turbopack runtime as a raw-hash signer. `is_minified` now refuses such a file on two
+signals, either sufficient: the bundler's own preamble (Turbopack, webpack, SystemJS,
+Vite -- present in 88 of those 89 chunks and in no hand-written source), or whitespace
+density below 0.10 (bundled code measured 0.005-0.079, source 0.116-0.211). Density
+rather than line length, because a minified file re-wrapped with short lines stays dense
+while a real source file carrying one long data URI stays sparse -- so the rule neither
+misses the first nor refuses the second. A refused file is named in the report
+(`files_minified`, `minified_files`), and only what is source is analysed. The
+residual limit is a bundle from an unknown bundler that has also been re-formatted with
+normal indentation: it carries neither signal and is read. `files_read` is printed beside
+the leads, so what was read is always visible. The same 89
+chunks now yield **0 leads, verdict `UNSUPPORTED`, exit 2**.
+
+`UNSUPPORTED` is also the verdict when nothing analysable was read at all, because a
+rule that read nothing has not examined a surface: a tree of bundles, or an empty
+directory, must never read as `NO_LEADS`. The guarded direction is pinned too -- the
+vulnerable and guarded source fixtures are never refused, and a real lead beside a
+bundle is still reported. Acceptance bar: `tests/test_web3.py`; fixture:
+`tests/fixtures/web3_minified/bundle.min.js`; the detector is `blackheart/web3/__init__.py`.

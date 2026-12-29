@@ -15068,7 +15068,9 @@ def cmd_web3(args: argparse.Namespace) -> int:
         written = write_report_findings(repo, report)
         if not args.json:
             print(f"  recorded: {len(written)} UNCONFIRMED lead record(s) under {repo.root}")
-    return 0
+    # A run that read no analysable source has not examined a surface: exit 2 so a
+    # caller cannot read it as "no leads".
+    return 2 if report.verdict() == "UNSUPPORTED" else 0
 
 
 def cmd_guard_trace(args: argparse.Namespace) -> int:
