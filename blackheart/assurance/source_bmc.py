@@ -46,7 +46,7 @@ from typing import Any, Optional
 from ..symbolic.executor import expand_params, from_op_models
 from ..symbolic.expr import (Bin, Const, Expr, Var, and_, eq, ge, le, ne,
                              not_, or_)
-from .bmc import SAT, UNKNOWN, UNSAT, TRUNCATED, bmc
+from .bmc import SAT, UNKNOWN, UNSAT, TRUNCATED, BmcResult, bmc
 
 UNSUPPORTED = "UNSUPPORTED"
 ACTORS = ("attacker", "victim")
@@ -290,7 +290,7 @@ def _require_template() -> Any:
     """A blank effect to clone into a ``require`` step (shape only)."""
     from ..ingest.synthesize import _Effect
 
-    return _Effect(kind="require", target="", index=None, value=None)
+    return _Effect(kind="require", target="", index=None, value=())
 
 
 def _subst_node(node: Any, env: dict[str, Any]) -> Any:
@@ -425,7 +425,7 @@ def _inline_calls(target: Any, named: list[tuple[str, Any]], models: list[Any],
                 return None
             callee = by_name.get(f"{link.callee}.{link.callee_op}")
             if callee is None or not getattr(callee, "modelled", True) \
-                    or getattr(callee, "calls", ()):
+                    or getattr(callee, "calls", None):
                 return None
             params = _param_names(callee)
             args = tuple(getattr(call, "args", ()) or ())
@@ -499,7 +499,8 @@ def _inline_calls(target: Any, named: list[tuple[str, Any]], models: list[Any],
     return out, inlined
 
 
-def _address_values(target: Any, named: list[tuple[str, Any]]) -> dict[str, tuple]:
+def _address_values(target: Any, named: list[tuple[str, Any]]
+                    ) -> dict[str, dict[str, tuple[Any, ...]]]:
     """The finite domain each string-valued parameter ranges over.
 
     It is the target's own declared domain (``OpSpec.param_domain``), so the
@@ -659,7 +660,7 @@ def _bridge(inv_id: str, scope: _Scope,
         keys = _keys_for(state, table, actors)
         # A membership table is two levels (``hasRole[role][account]``); the
         # violation is any cell that was not set at deployment and is set now.
-        goals: list[Expr] = []
+        goals = []
         for role, row in sorted(rows.items()):
             if not isinstance(row, dict):
                 continue
@@ -696,7 +697,7 @@ def _bridge(inv_id: str, scope: _Scope,
                             | {str(k) for k in forward_rows}
                             | {str(v) for v in forward_rows.values()}
                             | {str(k) for k in reverse_rows}))
-        goals: list[Expr] = []
+        goals = []
         for holder in keys:
             for handle in keys:
                 if handle == holder:
@@ -1099,21 +1100,22 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
                 # search tries to falsify, so the shape of the older families is
                 # unchanged (their single goal is ``not(expr)``).
                 goals = relation.goals or (not_(relation.expr),)
-                result = None
+                chosen: Optional[BmcResult] = None
                 for goal in goals:
-                    attempt = bmc(cone, not_(goal), domains=domains,
-                                  initial=initial, depth=bound_depth,
-                                  max_paths=attempt_paths,
-                                  deadline=((_time.monotonic() + share) if share
-                                            else deadline))
-                    if attempt.verdict == SAT and attempt.witness:
-                        result = attempt
+                    trial = bmc(cone, not_(goal), domains=domains,
+                                initial=initial, depth=bound_depth,
+                                max_paths=attempt_paths,
+                                deadline=((_time.monotonic() + share) if share
+                                          else deadline))
+                    if trial.verdict == SAT and trial.witness:
+                        chosen = trial
                         break
-                    if result is None or (_ORDER.get(attempt.verdict, 5)
-                                          < _ORDER.get(result.verdict, 5)):
-                        result = attempt
-                if result is None:                      # no goals (never: guarded above)
+                    if chosen is None or (_ORDER.get(trial.verdict, 5)
+                                          < _ORDER.get(chosen.verdict, 5)):
+                        chosen = trial
+                if chosen is None:                      # no goals (never: guarded above)
                     raise ValueError("relation carries no goal")
+                result = chosen
             except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
                 candidate = result_for(
                     relation, verdict=UNKNOWN,

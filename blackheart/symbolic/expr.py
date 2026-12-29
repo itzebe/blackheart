@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Iterable, Optional
 
 
 class Expr:
@@ -50,6 +50,11 @@ class Index(Expr):
     base: str
     index: Expr
     second: Optional[Expr] = None
+
+
+def _is_key(value: Any) -> bool:
+    """A mapping key that is a value, not a boolean flag."""
+    return isinstance(value, (int, str)) and not isinstance(value, bool)
 
 
 def _as_expr(value: Any) -> Expr:
@@ -116,14 +121,11 @@ def concretize_indices(expr: Expr) -> Expr:
         index = concretize_indices(expr.index)
         second = (concretize_indices(expr.second)
                   if expr.second is not None else None)
-        concrete = (isinstance(index, Const) and isinstance(index.value, (int, str))
-                    and not isinstance(index.value, bool))
-        if concrete and second is None:
-            return Var(f"{expr.base}[{index.value}]")
-        if concrete and isinstance(second, Const) \
-                and isinstance(second.value, (int, str)) \
-                and not isinstance(second.value, bool):
-            return Var(f"{expr.base}[{index.value}][{second.value}]")
+        if isinstance(index, Const) and _is_key(index.value):
+            if second is None:
+                return Var(f"{expr.base}[{index.value}]")
+            if isinstance(second, Const) and _is_key(second.value):
+                return Var(f"{expr.base}[{index.value}][{second.value}]")
         return Index(expr.base, index, second)
     if isinstance(expr, Bin):
         return Bin(expr.op, concretize_indices(expr.left), concretize_indices(expr.right))
