@@ -37,6 +37,20 @@ _SSRF_SIGNATURES = re.compile(
     re.I,
 )
 
+#: Statuses an edge returns when it refuses the client rather than answering.
+_REFUSAL_STATUSES = frozenset({403, 429, 503})
+
+#: A refusal that carries one of these is a *mitigation*, not an application
+#: answer: the site stopped talking to us. Treating that as "probe found nothing"
+#: would report a blocked run as a clean one.
+_BLOCK_SIGNATURE = re.compile(
+    r"x-vercel-mitigated|vercel security checkpoint|cf-mitigated|cf-error|"
+    r"error code: 10\d\d|attention required|just a moment|access denied|"
+    r"request blocked|request rejected|captcha|incapsula|sucuri|"
+    r"security checkpoint|bot detection",
+    re.I,
+)
+
 #: Sensitive paths a deployment leaks by accident, each with the signature that
 #: proves the response is the file and not a soft-404 page. A 200 alone is never
 #: a finding: a single-page app answers 200 for every path.
@@ -73,6 +87,9 @@ class WebProbeResult:
     finding: bool = False
     detail: str = ""
     evidence: str = ""
+    #: True when the site refused this client (a WAF/rate-limit mitigation)
+    #: instead of answering. A blocked result is evidence of nothing.
+    blocked: bool = False
     #: The response body the observation came from. Not serialised: it is the
     #: input to the truth record's hash, not report content.
     body: bytes = field(default=b"", repr=False, compare=False)
@@ -82,6 +99,7 @@ class WebProbeResult:
             "kind": self.kind, "url": self.url, "sent": self.sent,
             "status": self.status, "finding": self.finding,
             "detail": self.detail, "evidence": self.evidence,
+            "blocked": self.blocked,
         }
 
 
@@ -97,14 +115,80 @@ class WebProbe:
         self.allow_private = allow_private
         self.timeout = timeout
         self.headers = dict(headers or {})
+        # Wall tracking: a mitigation that starts mid-run means every later
+        # refusal is the edge talking, not the application. A *single* refusal is
+        # not a wall -- a WAF rule on one sensitive path is a per-path refusal,
+        # and the rest of the run is still worth making -- so a wall is confirmed
+        # by asking the site's base URL once whether it is still answering.
+        self._wall: Optional[str] = None
+        self._saw_success = False
+        self._requests = 0
+        self._refused_urls: set[str] = set()
+        self._refusal_streak = 0
+        self._needs_wall_check = False
+        self._wall_checks = 0
 
     def _authorize(self) -> None:
         authorize(self.record, self.base_url, self.allow_private)
 
+    def _observe(self, status: int, headers, body: bytes, url: str) -> None:
+        """Record a response, and notice when the site stops answering us.
+
+        A refusal carrying a mitigation signature, or a refusal after this run
+        already got a real answer, means *this request* proved nothing. It is
+        never read as "the probe found nothing".
+        """
+        self._requests += 1
+        if 200 <= status < 400:
+            self._saw_success = True
+            self._refusal_streak = 0
+            return
+        if status not in _REFUSAL_STATUSES:
+            return
+        try:
+            head = " ".join(f"{k}: {v}" for k, v in headers.items())
+        except AttributeError:
+            head = ""
+        text = head + " " + body[:2048].decode("utf-8", "replace")
+        if not (_BLOCK_SIGNATURE.search(text) or self._saw_success):
+            return  # an ordinary 403 (an access-controlled path), not a mitigation
+        self._refused_urls.add(url)
+        self._refusal_streak += 1
+        if self._refusal_streak >= 2:
+            self._needs_wall_check = True
+
+    def _confirm_wall(self) -> None:
+        """Ask the base URL whether the *client* is refused, or only a path was."""
+        self._needs_wall_check = False
+        self._wall_checks += 1
+        status, headers, body = get(self.base_url, headers=dict(self.headers),
+                                    timeout=self.timeout)
+        self._requests += 1
+        if 200 <= status < 400:
+            self._refusal_streak = 0  # the site still answers: per-path refusals
+            return
+        try:
+            head = " ".join(f"{k}: {v}" for k, v in headers.items())
+        except AttributeError:
+            head = ""
+        text = head + " " + body[:2048].decode("utf-8", "replace")
+        if status in _REFUSAL_STATUSES and _BLOCK_SIGNATURE.search(text):
+            self._wall = (
+                f"the site refused this client (HTTP {status} on the base URL after "
+                f"{self._requests} request(s)); blocked, not a negative"
+            )
+
+    def _maybe_check_wall(self) -> None:
+        """Confirm a suspected wall, at most twice per run (it costs a request)."""
+        if self._needs_wall_check and self._wall is None and self._wall_checks < 2:
+            self._confirm_wall()
+
     def _get(self, url: str, headers: Optional[dict] = None):
         merged = dict(self.headers)
         merged.update(headers or {})
-        return get(url, headers=merged, timeout=self.timeout)
+        status, hdrs, body = get(url, headers=merged, timeout=self.timeout)
+        self._observe(status, hdrs, body, url)
+        return status, hdrs, body
 
     def reflected_xss(self, payload: str = _XSS_PAYLOAD) -> WebProbeResult:
         url = with_param(self.base_url, self.param, payload)
@@ -223,6 +307,9 @@ class WebProbe:
         origin = f"{parts.scheme}://{parts.netloc}"
         results: list[WebProbeResult] = []
         for path, signature, label in _EXPOSED_FILES:
+            self._maybe_check_wall()
+            if self._wall:
+                break
             url = origin + path
             self._authorize()
             status, headers, body = self._get(url)
@@ -311,7 +398,23 @@ class WebProbe:
             names = tuple(include)
         results: list[WebProbeResult] = []
         for name in names:
+            self._maybe_check_wall()
+            if self._wall:
+                break
             results.extend(families[name]())
+        for result in results:
+            if result.url in self._refused_urls and result.status in _REFUSAL_STATUSES:
+                result.blocked = True
+                result.finding = False
+                result.detail = (f"refused by a mitigation ({result.detail}); "
+                                 "this request proved nothing")
+        if self._wall:
+            results.append(WebProbeResult(
+                "blocked", self.base_url, False, status=0, blocked=True,
+                detail=self._wall,
+                evidence="a mitigation refused the client at the base URL, so every "
+                         "refusal above is the edge answering, not the application, "
+                         "and this run proves nothing"))
         return results
 
 

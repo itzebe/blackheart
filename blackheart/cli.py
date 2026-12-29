@@ -15195,7 +15195,8 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
         print(json.dumps(payload, indent=2))
     else:
         for result, triage in zip(results, payload["triage"]):
-            print(f"{'LEAD' if result.finding else 'clean':5} {result.kind:22} "
+            label = "LEAD" if result.finding else ("BLOCK" if result.blocked else "clean")
+            print(f"{label:5} {result.kind:22} "
                   f"HTTP {result.status:3} {result.detail}")
             if result.finding:
                 print(f"      triage={triage['verdict']} severity={triage['severity']} "

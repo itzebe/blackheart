@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import pytest
 
 from blackheart.models import AuthorizationRecord
-from blackheart.web.probe import WebProbe
+from blackheart.web.probe import WebProbe, WebProbeResult
 
 
 _VERIFIED_NOW = datetime.now(timezone.utc).isoformat()
@@ -113,7 +113,9 @@ def test_the_default_run_does_not_touch_the_new_families(monkeypatch):
         monkeypatch.setattr(WebProbe, name, record(name))
     for name in ("reflected_xss", "open_redirect", "cors_credentials",
                  "sql_injection", "ssrf"):
-        monkeypatch.setattr(WebProbe, name, lambda self: None)
+        monkeypatch.setattr(
+            WebProbe, name,
+            lambda self: WebProbeResult("stub", "https://app.example", False))
 
     probe.probe_all()
     assert calls == []
