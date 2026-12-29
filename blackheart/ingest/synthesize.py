@@ -1360,7 +1360,7 @@ def _split_call(text: str) -> Optional[tuple[str, str, Optional[str], str]]:
     # the whole expression as its receiver, which is not an address the model
     # can resolve -- and reads as an external call to nothing. The receiver is
     # the last operand, after the final operator.
-    cut = max(receiver.rfind(ch) for ch in "&|!,;?")
+    cut = max(receiver.rfind(ch) for ch in "&|!,;?<>=")
     if cut >= 0:
         receiver = receiver[cut + 1:].strip()
     if not receiver:
