@@ -266,7 +266,11 @@ def test_formulate_is_offered_and_never_calls_a_lead_a_witness(tmp_path: Path) -
 def test_a_prior_is_never_invented_from_no_run() -> None:
     from blackheart.brain.calibrate import calibrate
 
-    report = calibrate(pairs=1, option_keys=("bmc",), depth=1, max_sequences=1_000)
+    # The registry leg cannot exercise `bmc`: its models name their invariants
+    # ("no-material-attacker-profit"), so no family can be bridged. That is a
+    # measurement of zero runnable targets, which is not evidence of anything.
+    report = calibrate(pairs=1, option_keys=("bmc",), depth=1, max_sequences=1_000,
+                       corpus="registry")
     (measurement,) = report.measurements
     assert measurement.vulnerable_runs == 0
     assert measurement.prior is None, "no runnable target is no evidence"
@@ -303,6 +307,11 @@ def test_the_shipped_priors_are_measured_and_their_provenance_names_the_corpus()
     assert all(0.0 <= p <= 1.0 for p in MEASURED.values())
     assert PROVENANCE.get("corpus") and PROVENANCE.get("date")
     assert PROVENANCE.get("pairs", 0) >= 1
+    # Both legs are named, and `bmc` is measured on the source leg -- the reason
+    # it had no prior at all was that the registry names its invariants.
+    assert "source" in PROVENANCE["corpus"]
+    assert PROVENANCE.get("source_pairs", 0) >= 1
+    assert "bmc" in MEASURED
     for option in OPTIONS:
         assert option.key in MEASURED or option.key in UNMEASURED, (
             f"{option.key} has neither a measurement nor a stated reason")
@@ -339,3 +348,146 @@ def test_invention_names_a_reader_that_already_exists(tmp_path: Path) -> None:
                       out=str(tmp_path / "s"))
     text = Path(with_out.proposals[0].scaffold).read_text(encoding="utf-8")
     assert "Already readable by" in text
+
+
+# --------------------------------------------------------------------------- #
+# Round 5: no engine silently absent, the source leg measures bmc, a witness
+# carries the value engine's ledger, and invention's loop closes.
+# --------------------------------------------------------------------------- #
+def test_no_engine_in_the_register_is_silently_absent() -> None:
+    from blackheart.brain.inventory import ROLES, check, inventory, render
+    from blackheart.semantics import SEMANTICS
+
+    rows, unclassified = inventory()
+    assert unclassified == [], f"unclassified engines: {unclassified}"
+    assert {r.name for r in rows} == set(SEMANTICS)
+    assert check() == [], check()
+    # Every engine gets a role, and every non-option role states its reason.
+    for row in rows:
+        assert row.role in ROLES
+        assert row.detail, row.name
+    assert "UNCLASSIFIED" not in render()
+
+
+def test_a_new_engine_cannot_land_without_a_decision(monkeypatch) -> None:
+    import sys
+
+    from blackheart.brain.inventory import check
+
+    # The register is patched on the module object: the package re-exports a
+    # function per module, so `import blackheart.brain.inventory as x` would bind
+    # the function rather than the module.
+    module = sys.modules["blackheart.brain.inventory"]
+    monkeypatch.setitem(module.SEMANTICS, "brand-new-engine", "declarative-model")
+    problems = check()
+    assert any("unclassified: brand-new-engine" in p for p in problems), problems
+
+
+def test_the_register_names_every_options_engine() -> None:
+    from blackheart.brain.inventory import OPTION, inventory
+    from blackheart.brain.options import NOT_OPTIONS, OPTIONS
+    from blackheart.semantics import SEMANTICS
+
+    rows, _ = inventory()
+    claimed = {r.detail for r in rows if r.role == OPTION}
+    assert claimed == {o.key for o in OPTIONS}
+    # The brain's own four choosers were absent from the register entirely, so a
+    # witness from one of them had no semantics family at all.
+    for name in ("relations", "metamorphic", "flash", "formulate"):
+        assert SEMANTICS.get(name) == "declarative-model", name
+    assert claimed & set(NOT_OPTIONS) == set(), (
+        "an instrument and an option must not share a name")
+
+
+def test_the_source_leg_measures_bmc_and_skips_a_pair_that_is_not_a_control(
+        monkeypatch) -> None:
+    import sys
+
+    from blackheart.brain.calibrate import SourcePair, calibrate
+
+    # ``blackheart.brain.calibrate`` resolves to the function, not the module, so
+    # the pair list is patched on the module object itself.
+    cal = sys.modules["blackheart.brain.calibrate"]
+
+    # One real pair, so the family engine has something it can act on: the
+    # registry models name their invariants and `bmc` cannot bridge them.
+    monkeypatch.setattr(cal, "SOURCE_PAIRS", (SourcePair(
+        "privileged-config", "privileged_config", "VulnerableConfig",
+        "GuardedConfig", "authorization"),))
+    report = calibrate(pairs=0, depth=2, max_sequences=4000,
+                       bmc_seconds=15.0, option_keys=("bmc",), corpus="source")
+    (measurement,) = report.measurements
+    assert report.source_pairs == 1
+    assert measurement.prior is not None, "the source leg measured bmc"
+    assert measurement.vulnerable_hits >= 1, "it certified the vulnerable twin"
+    assert measurement.guarded_flags == 0, "and stayed quiet on the guarded twin"
+
+    # A twin that does not declare the pair's family is not a control: the pair is
+    # skipped with its reason instead of being counted as a miss.
+    monkeypatch.setattr(cal, "SOURCE_PAIRS", (SourcePair(
+        "mispaired", "solvency", "VulnerableBank", "SafeBank",
+        "role-authorization"),))
+    skipped = calibrate(pairs=0, depth=2, option_keys=("bmc",), corpus="source")
+    assert skipped.source_pairs == 0
+    assert any("role-authorization" in reason for reason in skipped.skipped_pairs)
+
+
+def test_a_witness_carries_the_value_engines_own_ledger(tmp_path: Path) -> None:
+    result = think(str(FIXTURES / "roles"), budget=1, depth=3,
+                   ledger=OutcomeLedger(tmp_path / "l.jsonl"))
+    assert result.status == "WITNESS"
+    assert result.impact, "the certifier prices its counterexample"
+    for key in ("attacker_profit", "victim_loss", "protocol_loss",
+                "financial_impact_established"):
+        assert key in result.impact, key
+    rendered = result.render()
+    assert "impact:" in rendered and "the value engine's ledger" in rendered
+    # The ledger's numbers are the engine's, not a number the brain invented.
+    assert result.impact["invariant_id"] == result.witness["invariant_id"]
+    # And the number is still not a decision: the next step is the gate.
+    assert "bounty gate" in result.next_action.get("then", "")
+
+
+def test_the_brain_never_reads_or_writes_an_eligibility_decision() -> None:
+    import ast
+
+    root = Path(__file__).parent.parent / "blackheart" / "brain"
+    for path in sorted(root.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            elif isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            for name in names:
+                assert "bounty" not in name and "findings" not in name, (
+                    f"{path.name} imports {name}: eligibility is the gate's "
+                    f"decision, never the brain's")
+    from blackheart.brain.deliberate import BrainResult
+
+    assert not (set(BrainResult.__dataclass_fields__)
+                & {"eligible", "payable", "payout", "disposition"})
+
+
+def test_invent_verify_closes_the_loop_on_the_implementation() -> None:
+    from blackheart.brain.invent import verify_construct
+
+    tree = str(FIXTURES / "brain" / "invent_target")
+    open_gap = verify_construct(tree, "inline-assembly", was=3, contract="Heavy")
+    assert open_gap.status == "OPEN" and open_gap.now == 3
+    closed = verify_construct(tree, "inline-assembly", was=3, contract="Readable")
+    assert closed.status == "CLOSED" and closed.now == 0
+    assert "modelled or gone" in closed.note
+    regressed = verify_construct(tree, "inline-assembly", was=1, contract="Heavy")
+    assert regressed.status == "REGRESSED"
+    assert "grew from 1 to 3" in regressed.note
+
+
+def test_a_construct_that_vanished_is_not_a_coverage_claim(tmp_path: Path) -> None:
+    from blackheart.brain.invent import verify_construct
+
+    unknown = verify_construct(str(tmp_path), "inline-assembly", was=2)
+    assert unknown.status == "UNKNOWN" and "nothing was verified" in unknown.note
+    rendered = unknown.render()
+    assert "never by itself a claim of coverage" in rendered

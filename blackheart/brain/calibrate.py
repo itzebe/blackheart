@@ -1,16 +1,32 @@
 """Measure the priors instead of declaring them.
 
 A prior that nobody measured is an opinion with a decimal point. This module runs
-every option over the repository's **own** registered vulnerable/guarded pairs --
-the same corpus the differential and the metamorphic sweep use -- and computes,
-per option, the hit rate on the vulnerable models and the false-positive rate on
-their twins. The shipped prior is the difference, floored and capped, so an engine
-that flags everything scores zero rather than one.
+every option over vulnerable/guarded pairs and computes, per option, the hit rate
+on the vulnerable models and the false-positive rate on their twins. The shipped
+prior is the difference, floored and capped, so an engine that flags everything
+scores zero rather than one.
 
-What this measures, and what it does not: it is a calibration of the *chooser*
-over the repository's own models. It is not a claim about real targets, and the
-provenance records the corpus, the size, the bounds and the date so a reader can
-tell the two apart.
+There are two legs, because one is not enough:
+
+* the **registry** leg uses ``invariants.registry.differential_pairs()`` -- the
+  hand-declared vulnerable/guarded models the differential and the metamorphic
+  sweep share. They name their invariants (``no-material-attacker-profit``), so an
+  engine that needs a *family* (``bmc``) can never act on one;
+* the **source** leg derives a model from a real fixture tree with
+  ``ingest.source_model.derive_model_target``, for a **named contract** and its
+  guarded twin. Those ids are namespaced (``VulnerableConfig:authorization:...``),
+  so the family engines are measurable, and every option runs through the same
+  derivation a real target would.
+
+Without the source leg `bmc` had no measurement and every prior was calibrated on
+declarative models only. A declared source pair that no longer derives (a moved
+fixture, a twin that declares no invariant) is **skipped with its reason**, never
+silently counted as a miss.
+
+What this measures, and what it does not: it calibrates the *chooser* on the
+repository's own models and fixtures. It is not a claim about real targets, and
+the provenance records both corpora, the sizes, the bounds and the date so a
+reader can tell the two apart.
 """
 
 from __future__ import annotations
@@ -29,6 +45,36 @@ from .priors import render
 #: and none is certain.
 FLOOR = 0.05
 CEILING = 0.95
+
+
+#: A declared vulnerable/guarded pair in the repository's own fixtures: two
+#: contracts in one tree, where the first is the known-unsecured twin. ``family``
+#: is what the pair is *about*, and the calibration refuses a pair whose two
+#: targets do not both declare it -- a twin that is not the same interface is not
+#: a control.
+@dataclass(frozen=True)
+class SourcePair:
+    name: str
+    tree: str
+    vulnerable: str
+    guarded: str
+    family: str
+
+    def path(self) -> Path:
+        root = Path(__file__).resolve().parents[2]
+        return root / "tests" / "fixtures" / self.tree
+
+
+SOURCE_PAIRS: tuple[SourcePair, ...] = (
+    SourcePair("privileged-config", "privileged_config", "VulnerableConfig",
+               "GuardedConfig", "authorization"),
+    SourcePair("role-vault", "roles", "RoleVault", "RoleVaultGuarded",
+               "role-authorization"),
+    SourcePair("vulnerable-roles", "role_guard", "VulnerableRoles",
+               "GuardedRoles", "role-authorization"),
+    SourcePair("identity-registry", "registry", "IdentityRegistry",
+               "IdentityRegistryGuarded", "unique-binding"),
+)
 
 
 @dataclass(frozen=True)
@@ -66,8 +112,13 @@ class CalibrationReport:
     max_sequences: int
     attempts_cap: int
     measurements: list[OptionMeasurement] = field(default_factory=list)
-    corpus: str = "invariants.registry differential pairs (vulnerable + guarded)"
+    corpus: str = ("invariants.registry differential pairs (vulnerable + guarded) + "
+                   "derived source pairs (vulnerable contract + guarded twin)")
     written: str = ""
+    #: Pairs the source leg could not use, each with its reason.
+    skipped_pairs: list[str] = field(default_factory=list)
+    #: How many source pairs the measurement actually ran.
+    source_pairs: int = 0
 
     @property
     def measured(self) -> dict[str, float]:
@@ -80,7 +131,8 @@ class CalibrationReport:
                 for m in self.measurements if m.prior is None}
 
     def provenance(self) -> dict[str, Any]:
-        return {"corpus": self.corpus, "pairs": self.pairs, "depth": self.depth,
+        return {"corpus": self.corpus, "pairs": self.pairs,
+                "source_pairs": self.source_pairs, "depth": self.depth,
                 "max_sequences": self.max_sequences,
                 "attempts_cap": self.attempts_cap, "date": date.today().isoformat(),
                 "note": ("a calibration of the chooser over the repository's own "
@@ -95,7 +147,8 @@ class CalibrationReport:
                 "written": self.written}
 
     def render(self) -> str:
-        lines = [f"brain calibrate: {self.pairs} pair(s), depth {self.depth}, "
+        lines = [f"brain calibrate: {self.pairs} registry pair(s), "
+                 f"{self.source_pairs} source pair(s), depth {self.depth}, "
                  f"bound {self.max_sequences}",
                  f"  corpus: {self.corpus}",
                  f"  {'option':<12} {'prior':>6} {'vuln hits':>10} "
@@ -110,6 +163,8 @@ class CalibrationReport:
         notes = [n for m in self.measurements for n in m.notes]
         for note in notes[:6]:
             lines.append(f"  note: {note}")
+        for skipped in self.skipped_pairs:
+            lines.append(f"  skipped pair: {skipped}")
         for option, reason in self.unmeasured.items():
             lines.append(f"  unmeasured: {option} -- {reason} (its declared prior "
                          "stands, and `prior_source` says so)")
@@ -121,35 +176,98 @@ class CalibrationReport:
 
 
 def _option_run(option: Option, target: Any, belief: Belief, *,
-                depth: int, max_sequences: int,
-                attempts_cap: int) -> tuple[Optional[Any], str]:
+                depth: int, max_sequences: int, attempts_cap: int,
+                bmc_seconds: float = 20.0) -> tuple[Optional[Any], str]:
     ctx = Context(target=target, belief=belief, depth=depth,
-                  max_sequences=max_sequences, attempts_cap=attempts_cap)
+                  max_sequences=max_sequences, attempts_cap=attempts_cap,
+                  bmc_seconds=bmc_seconds)
     try:
         return option.run(ctx), ""
     except Exception as exc:  # noqa: BLE001 -- an engine that raises is data, not a stop
         return None, f"{option.key}: {type(exc).__name__}: {exc}"
 
 
+def _account(bucket: dict[str, Any], option: Option, target: Any,
+             belief: Belief, *, depth: int, max_sequences: int,
+             attempts_cap: int, bmc_seconds: float, kind: str,
+             pairs: int) -> bool:
+    """Run one option on one target and charge the outcome to its bucket.
+
+    ``kind`` is ``"vulnerable"`` or ``"guarded"``: a hit on the first is the
+    engine finding a real break, a hit on the second is a false positive, and the
+    prior is the difference between the two rates.
+    """
+    if kind == "vulnerable" and pairs and bucket["vr"] >= pairs:
+        return False
+    bucket["scanned"] += 1
+    if option.needs(belief):
+        bucket["refused"] += 1
+        return False
+    started = time.monotonic()
+    observation, error = _option_run(option, target, belief, depth=depth,
+                                     max_sequences=max_sequences,
+                                     attempts_cap=attempts_cap,
+                                     bmc_seconds=bmc_seconds)
+    bucket["seconds"] += time.monotonic() - started
+    if error:
+        bucket["errors"] += 1
+        bucket["notes"].append(error[:200])
+        return False
+    found = int(bool(observation and observation.found))
+    if kind == "vulnerable":
+        bucket["vr"] += 1
+        bucket["vh"] += found
+    else:
+        bucket["gr"] += 1
+        bucket["gf"] += found
+    return True
+
+
+def _source_targets(pair: SourcePair) -> tuple[Any, Belief, Any, Belief] | str:
+    """Derive the pair's two targets, or return the reason it cannot be used."""
+    from ..ingest.source_model import derive_model_target
+
+    try:
+        vulnerable = derive_model_target(str(pair.path()), contract=pair.vulnerable)
+        guarded = derive_model_target(str(pair.path()), contract=pair.guarded)
+    except Exception as exc:  # noqa: BLE001 - a moved fixture is skipped, not a crash
+        return f"{pair.name}: not derivable ({type(exc).__name__}: {exc})"
+    v_belief = Belief.from_model(vulnerable.target, language=vulnerable.language)
+    g_belief = Belief.from_model(guarded.target, language=guarded.language)
+    for label, belief in (("vulnerable", v_belief), ("guarded", g_belief)):
+        if pair.family not in belief.families:
+            return (f"{pair.name}: the {label} target does not declare "
+                    f"{pair.family!r} (families {belief.families}), so it is not "
+                    f"a control for that class")
+    return vulnerable.target, v_belief, guarded.target, g_belief
+
+
 def calibrate(*, pairs: int = 8, depth: int = 2, max_sequences: int = 20_000,
               attempts_cap: int = 5_000,
+              bmc_seconds: float = 20.0,
               option_keys: Optional[tuple[str, ...]] = None,
-              write: bool = False) -> CalibrationReport:
-    """Run every option over ``pairs`` registered pairs and measure its prior.
+              corpus: str = "all", write: bool = False) -> CalibrationReport:
+    """Run every option over the registry and source pairs and measure its prior.
 
-    The runs happen under the repository's own self-test authority: the corpus is
-    the repository's own models, so it is the same record the fixture commands
-    use -- never a grant for a third-party target.
+    ``corpus`` is ``registry``, ``source`` or ``all`` (default). The runs happen
+    under the repository's own self-test authority: the corpus is the repository's
+    own models and fixtures, so it is the same record the fixture commands use --
+    never a grant for a third-party target.
     """
     from ..invariants.registry import differential_pairs, make_target
     from ..toolchain.enforce import self_test_authority
 
+    if corpus not in ("registry", "source", "all"):
+        raise ValueError(f"corpus must be registry, source or all, not {corpus!r}")
     chosen = [o for o in OPTIONS if not option_keys or o.key in option_keys]
     # Spread the sample across the corpus instead of taking the first family: the
     # registry is ordered by module, so a prefix would measure one kind of target.
-    available = differential_pairs()
-    stride = max(1, len(available) // max(1, pairs))
-    selected = available[::stride]
+    selected: list[tuple[str, str]] = []
+    if corpus in ("registry", "all"):
+        available = differential_pairs()
+        stride = max(1, len(available) // max(1, pairs))
+        selected = available[::stride]
+    source = list(SOURCE_PAIRS) if corpus in ("source", "all") else []
     report = CalibrationReport(pairs=len(selected), depth=depth,
                                max_sequences=max_sequences,
                                attempts_cap=attempts_cap)
@@ -166,39 +284,31 @@ def calibrate(*, pairs: int = 8, depth: int = 2, max_sequences: int = 20_000,
             g_belief = Belief.from_model(guarded, language="model")
             for option in chosen:
                 bucket = stats[option.key]
-                # A prior answers "when this engine can act, how often does it
-                # find something", so stop scanning an option once it has been run
-                # on enough targets it can act on -- but never invent one from none.
-                if bucket["vr"] >= pairs:
-                    continue
-                bucket["scanned"] += 1
-                if option.needs(v_belief):
-                    bucket["refused"] += 1
-                    continue
-                started = time.monotonic()
-                observation, error = _option_run(
-                    option, vulnerable, v_belief, depth=depth,
-                    max_sequences=max_sequences, attempts_cap=attempts_cap)
-                bucket["seconds"] += time.monotonic() - started
-                if error:
-                    bucket["errors"] += 1
-                    bucket["notes"].append(error[:200])
-                    continue
-                bucket["vr"] += 1
-                bucket["vh"] += int(bool(observation and observation.found))
-                if option.needs(g_belief):
-                    continue
-                started = time.monotonic()
-                control, error = _option_run(
-                    option, guarded, g_belief, depth=depth,
-                    max_sequences=max_sequences, attempts_cap=attempts_cap)
-                bucket["seconds"] += time.monotonic() - started
-                if error:
-                    bucket["errors"] += 1
-                    bucket["notes"].append(error[:200])
-                    continue
-                bucket["gr"] += 1
-                bucket["gf"] += int(bool(control and control.found))
+                if _account(bucket, option, vulnerable, v_belief, depth=depth,
+                            max_sequences=max_sequences,
+                            attempts_cap=attempts_cap, bmc_seconds=bmc_seconds,
+                            kind="vulnerable", pairs=pairs):
+                    _account(bucket, option, guarded, g_belief, depth=depth,
+                             max_sequences=max_sequences,
+                             attempts_cap=attempts_cap, bmc_seconds=bmc_seconds,
+                             kind="guarded", pairs=pairs)
+        for pair in source:
+            built = _source_targets(pair)
+            if isinstance(built, str):
+                report.skipped_pairs.append(built)
+                continue
+            vulnerable_t, v_belief, guarded_t, g_belief = built
+            report.source_pairs += 1
+            for option in chosen:
+                bucket = stats[option.key]
+                if _account(bucket, option, vulnerable_t, v_belief, depth=depth,
+                            max_sequences=max_sequences,
+                            attempts_cap=attempts_cap, bmc_seconds=bmc_seconds,
+                            kind="vulnerable", pairs=pairs):
+                    _account(bucket, option, guarded_t, g_belief, depth=depth,
+                             max_sequences=max_sequences,
+                             attempts_cap=attempts_cap, bmc_seconds=bmc_seconds,
+                             kind="guarded", pairs=pairs)
     for option in chosen:
         bucket = stats[option.key]
         prior: Optional[float] = None
@@ -222,4 +332,5 @@ def calibrate(*, pairs: int = 8, depth: int = 2, max_sequences: int = 20_000,
     return report
 
 
-__all__ = ["CalibrationReport", "OptionMeasurement", "calibrate"]
+__all__ = ["CalibrationReport", "OptionMeasurement", "SOURCE_PAIRS",
+           "SourcePair", "calibrate"]

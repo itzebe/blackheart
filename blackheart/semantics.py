@@ -47,6 +47,11 @@ SEMANTICS: dict[str, str] = {
     "pallet": "declarative-model",
     "js-ts": "declarative-model",
     "python-model": "declarative-model",
+    # the brain's own choosers: each reasons over the same declarative model
+    "relations": "declarative-model",
+    "metamorphic": "declarative-model",
+    "flash": "declarative-model",
+    "formulate": "declarative-model",
     # symbolic
     "symbolic": "symbolic",
     "symbolic-evm": "symbolic",

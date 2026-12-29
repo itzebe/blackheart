@@ -18,22 +18,31 @@ This package adds no search of its own. It adds judgement:
   yet, as a plan with a failing-first test -- or the reader that already covers
   it;
 * :func:`~blackheart.brain.calibrate.calibrate` -- the priors, measured on the
-  repository's own pairs rather than declared.
+  repository's own pairs -- the declarative registry models *and* derived source
+  pairs, so a family engine such as ``bmc`` is measurable at all;
+* :func:`~blackheart.brain.inventory.inventory` -- every engine the repository
+  declares in ``semantics.SEMANTICS``, classified, so the chooser cannot be
+  silently blind to one;
+* :func:`~blackheart.brain.invent.verify_construct` -- the other end of the
+  invention loop: whether the model now reads the construct the proposal named.
 
-None of them can produce a finding. A verdict is the engine's own word, and every
-positive outcome names what it still needs.
+None of them can produce a finding. A verdict is the engine's own word, a witness
+carries the value engine's ledger (``impact``) rather than the brain's guess, and
+every positive outcome names what it still needs -- including the gate that
+decides eligibility, which the brain never does.
 """
 
 from .belief import Belief, BeliefUnavailable
 from .calibrate import CalibrationReport, calibrate
 from .deliberate import STATUSES, BrainResult, Decision, think
-from .invent import InventionReport, Proposal, invent
+from .inventory import EngineRow
+from .invent import InventionReport, Proposal, Verification, invent, verify_construct
 from .ledger import Outcome, OutcomeLedger
 from .options import NOT_OPTIONS, OPTIONS, Context, Observation, Option
 
 __all__ = [
     "Belief", "BeliefUnavailable", "BrainResult", "CalibrationReport", "Context",
-    "Decision", "InventionReport", "NOT_OPTIONS", "OPTIONS", "Observation",
-    "Option", "Outcome", "OutcomeLedger", "Proposal", "STATUSES", "calibrate",
-    "invent", "think",
+    "Decision", "EngineRow", "InventionReport", "NOT_OPTIONS", "OPTIONS",
+    "Observation", "Option", "Outcome", "OutcomeLedger", "Proposal", "STATUSES",
+    "Verification", "calibrate", "invent", "think", "verify_construct",
 ]

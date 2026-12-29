@@ -4446,9 +4446,9 @@ re-entrant). Acceptance bar: `tests/test_bugfactory.py`; see
 ## The brain: decide, learn, invent
 
 The organs existed; the part that *chooses* between them did not.
-`blackheart/brain/` (`blackheart brain {think,invent,calibrate,status,ledger}`)
-adds no search of its own — it adds judgement, in five pieces, each read from a
-module that ran:
+`blackheart/brain/` (`blackheart brain
+{think,invent,calibrate,status,ledger,inventory}`) adds no search of its own — it
+adds judgement, in seven pieces, each read from a module that ran:
 
 - **`Belief.observe(source)`** reads the model (`derive_model_target`, the same one
   `drive`/`hunt`/`pipeline` use), the coverage ledger, the invariants it derived,
@@ -4497,24 +4497,59 @@ module that ran:
   (`escalation.SHAPE_REMEDIES`): a construct an engine or front end already reads
   is work to *run* (`model-gaps --escalate`), not a model to build. It never
   appends to the registry and never declares coverage.
-- **`calibrate()`** measures the priors instead of declaring them, over the
-  repository's **own** registered vulnerable/guarded pairs
-  (`invariants.registry.differential_pairs`), spread across the corpus and
-  stratified to targets each option can act on. The prior is the hit rate on the
-  vulnerable models **minus the false-positive rate on their guarded twins**
-  (floored/capped), so an engine that flags everything measures zero; the number
-  and its provenance (corpus, pairs, depth, bound, date) are written together into
-  `brain/priors_data.py` and printed by `brain status`. An option the corpus could
-  not exercise is **unmeasured with its reason**, never given a floor it did not
-  earn — `bmc` is that case today. Measured with `--pairs 20` at depth 3:
-  `certify` 0.86 (19/20), `formulate` 0.67 (9/10), `plan` 0.25, `flash` 0.25,
-  `relations` 0.17, `metamorphic` 0.05. This is a calibration of the chooser on
-  the repository's own models, **not** a claim about real targets.
+- **`calibrate()`** measures the priors instead of declaring them, over **two
+  legs**: the repository's own registered vulnerable/guarded pairs
+  (`invariants.registry.differential_pairs`, spread across the corpus) **and**
+  derived source pairs (`calibrate.SOURCE_PAIRS`: a fixture tree, a named contract
+  and its guarded twin, derived through `derive_model_target` the way a real
+  target is). The registry models *name* their invariants
+  (`no-material-attacker-profit`), so a family engine cannot act on one — the
+  source leg's namespaced ids (`VulnerableConfig:authorization:...`) are what made
+  `bmc` measurable at all. The prior is the hit rate on the vulnerable models
+  **minus the false-positive rate on their guarded twins** (floored/capped), and
+  a twin is only charged when its vulnerable counterpart actually ran, so the two
+  denominators agree. The number and its provenance (both corpora, pairs, depth,
+  bound, date) are written together into `brain/priors_data.py` and printed by
+  `brain status`; a declared pair that no longer derives, or whose twin does not
+  declare the pair's family, is **skipped with its reason**, never counted as a
+  miss. Measured with `--corpus all --pairs 20` at depth 3: `certify` 0.86
+  (19/20), `formulate` 0.75 (13/14), `plan` 0.44 (7/14), `flash` 0.18 (3/9),
+  `bmc` 0.17 (1/4), `relations` 0.12 (6/14, 4 guarded twins flagged),
+  `metamorphic` 0.05 — every option measured, none given a floor it did not earn.
+  This is a calibration of the chooser on the repository's own models and
+  fixtures, **not** a claim about real targets.
+- **`inventory()`** derives the engine list from `semantics.SEMANTICS` — the one
+  register `distinct_semantics` reads — and classifies every entry as `OPTION`
+  (with its key), `ORCHESTRATOR`, `ADAPTER` (external tool behind the
+  compatibility gate), `RUNTIME`, `MODEL` (a target family or the class registry:
+  what the brain believes about, never what it chooses) or `INSTRUMENT` (a
+  falsifier on bytecode, live HTTP or a browser DOM). `blackheart brain inventory`
+  exits 2 on an unclassified name, and `check()` also fails on a phantom engine,
+  an option with no engine row, a row naming a key no option carries, a runner
+  that is not callable, an out-of-range prior, and a name that is an instrument in
+  `NOT_OPTIONS` and an option here. The register gained the brain's own four
+  choosers (`relations`, `metamorphic`, `flash`, `formulate`), which it never
+  named — so a witness from one of them now carries a semantics family.
+- **A witness carries the value engine's ledger.** `Observation.impact` and
+  `BrainResult.impact` hold the engine's own priced counterexample (the certifier
+  prices every witness with the universal value engine): `attacker_profit`,
+  `victim_loss`, `protocol_loss`, `financial_impact_established`,
+  `unbacked_liability`. An engine that did not price its witness reports an empty
+  impact — never a zero — and `financial_impact_established: false` renders as
+  `NO financial impact established`. It is still not a decision: the next action
+  ends at `bounty gate`.
+- **`invent --verify CONSTRUCT [--was N]`** closes the invention loop:
+  `verify_construct` re-reads the model's backlog and reports `CLOSED` /
+  `REDUCED` / `OPEN` / `REGRESSED`, with the classes the construct blinded and how
+  many now have a modelled pair, exit 0/1/2. A construct that vanished may be
+  modelled or gone from the code; the note says both and never claims coverage.
 
 The engine boundary is not bypassed: `think` takes `--compatibility`, installs it
 against a `local:<path>` identity, and without a record or an installed authority
 returns `BLOCKED` naming the remedy. Do not add an option without a real runner,
-a feasibility rule, a declared cost and a prior; do not let a status become
+a feasibility rule, a declared cost and a prior; do not add an engine to
+`semantics.SEMANTICS` without classifying it in `brain/inventory.py` (a test
+fails closed); do not let a status become
 
 ## When you add anything
 

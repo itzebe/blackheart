@@ -54,11 +54,16 @@ class Observation:
     verdict: str
     detail: str = ""
     witness: dict = field(default_factory=dict)
+    #: The engine's **own** priced ledger for the counterexample, when it produced
+    #: one (the bounded certifier prices every witness with the universal value
+    #: engine). Empty means the engine did not price it -- never that the impact is
+    #: zero, and never a number the brain invented.
+    impact: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {"option": self.option, "found": self.found,
                 "verdict": self.verdict, "detail": self.detail,
-                "witness": self.witness}
+                "witness": self.witness, "impact": self.impact}
 
 
 def _needs(target: int) -> Callable[[Belief], Optional[str]]:
@@ -99,9 +104,13 @@ def _run_certify(ctx: Context) -> Observation:
         max_depth=ctx.depth, max_sequences=ctx.max_sequences))
     if cert.violations:
         first = dict(cert.violations[0])
+        breached = str(first.get("invariant_id", ""))
+        priced = next((dict(e) for e in cert.economic
+                       if str(e.get("invariant_id", "")) == breached),
+                      dict(cert.economic[0]) if cert.economic else {})
         return Observation("certify", True, "CERTIFIED",
                            f"{len(cert.violations)} counterexample(s) at depth "
-                           f"{cert.max_depth}", first)
+                           f"{cert.max_depth}", first, priced)
     if not cert.exhaustive:
         return Observation("certify", False, "INCOMPLETE",
                            f"truncated: {cert.truncated_reason or 'budget'}; "
@@ -269,7 +278,9 @@ def prior_for(key: str, declared: float) -> float:
 def prior_source(key: str) -> str:
     """Where this option's prior came from, in words a report can print."""
     if key in MEASURED:
-        return (f"measured on runnable pair(s) of the registry corpus "
+        corpora = PROVENANCE.get("corpus", "the calibration corpus")
+        legs = ("registry + source" if "source" in corpora else "registry")
+        return (f"measured on runnable pair(s) of the {legs} corpus "
                 f"({PROVENANCE.get('date', 'undated')})")
     if key in UNMEASURED:
         return f"declared -- unmeasured: {UNMEASURED[key]}"
@@ -280,7 +291,9 @@ def prior_provenance() -> str:
     """One line a report can print: how many priors are measured, how many not."""
     measured = [o.key for o in _declared() if o.key in MEASURED]
     unmeasured = [o.key for o in _declared() if o.key in UNMEASURED]
-    text = (f"priors: {len(measured)} measured "
+    legs = ("registry + source" if "source" in PROVENANCE.get("corpus", "")
+            else "registry")
+    text = (f"priors: {len(measured)} measured on the {legs} corpus "
             f"({PROVENANCE.get('date', 'undated')})")
     if unmeasured:
         text += f", {len(unmeasured)} unmeasured ({', '.join(unmeasured)})"

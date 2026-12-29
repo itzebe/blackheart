@@ -74,6 +74,10 @@ class BrainResult:
     status: str = ""
     witness: dict = field(default_factory=dict)
     witness_option: str = ""
+    #: The value engine's measured ledger for the witness, as the engine reported
+    #: it. A ranking weight never substitutes for it, and it is never a decision:
+    #: eligibility belongs to ``bounty gate``.
+    impact: dict = field(default_factory=dict)
     residual: dict = field(default_factory=dict)
     next_action: dict = field(default_factory=dict)
     trace: list[str] = field(default_factory=list)
@@ -83,7 +87,8 @@ class BrainResult:
             "source": self.source, "status": self.status, "belief": self.belief,
             "decisions": [d.to_dict() for d in self.decisions],
             "outcomes": self.outcomes, "witness": self.witness,
-            "witness_option": self.witness_option, "residual": self.residual,
+            "witness_option": self.witness_option, "impact": self.impact,
+            "residual": self.residual,
             "next_action": self.next_action, "trace": self.trace,
         }
 
@@ -108,20 +113,55 @@ class BrainResult:
             if len(text) > 300:
                 text = text[:300] + " ..."
             lines.append(f"witness ({self.witness_option}): {text}")
+        if self.impact:
+            lines.append("impact: " + _impact_line(self.impact))
         if self.next_action:
             lines.append(f"next: {self.next_action.get('command', '')}")
             lines.append(f"      {self.next_action.get('reason', '')}")
+            if self.next_action.get("then"):
+                lines.append(f"then: {self.next_action['then']}")
         if self.residual:
             lines.append(f"residual: {self.residual.get('kind', '')} "
                          f"-- {self.residual.get('detail', '')}")
         return "\n".join(lines)
 
 
+def _impact_line(impact: dict) -> str:
+    """The engine's own numbers, in the operator's language.
+
+    ``financial_impact_established is False`` is printed as such: a witness whose
+    gain the value engine could not back is a lead about the model, and the line
+    must not read like a payout.
+    """
+    def amount(key: str, sign: str = "") -> str:
+        value = impact.get(key)
+        if value is None:
+            return "unknown"
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return str(value)
+        return f"{sign if number else ''}{number:,}"
+
+    line = (f"attacker {amount('attacker_profit')}, "
+            f"victim {amount('victim_loss', '-')}, "
+            f"protocol {amount('protocol_loss', '-')} "
+            f"(the value engine's ledger)")
+    if impact.get("financial_impact_established") is False:
+        line += "; NO financial impact established (unbacked value is not a gain)"
+    if impact.get("unbacked_liability"):
+        line += "; an unpayable claim was written off (unbacked liability)"
+    return line
+
+
 def _next_action(status: str, source: str, option: str,
                  depth: int) -> dict:
     if status == "WITNESS":
         return {"command": f"blackheart pipeline --source {source} --poc",
-                "reason": "a model witness is a lead until a Foundry test runs it"}
+                "reason": "a model witness is a lead until a Foundry test runs it",
+                "then": ("blackheart bounty gate --record <candidate.json> "
+                         "(an independent reviewer and the program's own policy "
+                         "decide eligibility -- the brain never does)")}
     if status == "CANDIDATE":
         return {"command": f"blackheart assure certify --source {source} "
                            f"--depth {depth + 1}",
@@ -272,6 +312,7 @@ def _deliberate(ctx: Context, belief: Belief, result: BrainResult,
                              "LEAD": "LEAD"}.get(observation.verdict, "LEAD")
             result.witness = observation.witness
             result.witness_option = best.key
+            result.impact = observation.impact
             break
 
     if not result.status:
