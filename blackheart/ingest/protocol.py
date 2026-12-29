@@ -139,6 +139,18 @@ _ASSET_TOTAL_HINTS = (
     "totallocked", "totalcollateral", "totalprincipal",
 )
 
+#: A scalar a contract holds as *available* liquidity (decremented as it pays
+#: out), as opposed to an aggregate that also counts what it has lent. A
+#: scalar-ledger pool (``totalPrincipal`` / ``totalExternalLiquidity`` beside a
+#: token) derives neither a claim solvency (no mapping) nor a reserve-backing
+#: (the names are not ``reserve``); this set is what the ``ledger <= balance``
+#: accounting-drift rule sums. ``totalLent`` is deliberately absent: it is out
+#: on loan, so it is not covered by the balance the contract holds.
+_AVAILABLE_LEDGER_HINTS = (
+    "totalprincipal", "totalexternalliquidity", "totalliquidity",
+    "totalidle", "totalavailable", "availableliquidity", "totalavailableliquidity",
+)
+
 
 #: A contract a factory deployed: the address is symbolic, the type is real.
 _CREATED_ADDRESS_RE = re.compile(r"^__new__([A-Za-z_]\w*)$")
@@ -585,6 +597,7 @@ class ProtocolTarget(Target, PureState):
             ))
         out.extend(self._solvency_invariants())
         out.extend(self._reserve_backing_invariants())
+        out.extend(self._ledger_balance_invariants())
         out.extend(self._outflow_invariants())
         return out
 
@@ -739,6 +752,13 @@ class ProtocolTarget(Target, PureState):
                 continue
             if self.struct_ledgers and self.struct_ledgers.get(contract):
                 continue
+            # A scalar-ledger pool (``totalPrincipal``/``totalExternalLiquidity``,
+            # ...) keeps its accounts in scalars, not a per-actor mapping, so a
+            # payout it makes is a claim it settles -- not the gift this rule is
+            # about. Its drift is what ``ledger-balance`` covers.
+            if any(isinstance(value, int) and name.lower() in _AVAILABLE_LEDGER_HINTS
+                   for name, value in self.targets[contract].reset().items()):
+                continue
             # Any ERC20 link is enough: a receiver whose only token call is an
             # ``approve`` still holds tokens, and the drain happens in another
             # contract's frame.
@@ -792,6 +812,61 @@ class ProtocolTarget(Target, PureState):
                     continue
                 if int(now.get(holder, 0) or 0) < int(was.get(holder, 0) or 0):
                     sub[_OUTFLOW_FLAG] = 1
+
+    def _ledger_balance_pairs(self) -> list[tuple[str, str, tuple[str, ...]]]:
+        """``(contract, token, available-ledger scalars)`` for a scalar-only pool.
+
+        A contract that keeps its liquidity in *scalars* (``totalPrincipal``,
+        ``totalExternalLiquidity``, ...) rather than a per-account mapping derives
+        neither a claim solvency (no mapping) nor a reserve-backing (the names are
+        not ``reserve``). Its recorded available liquidity must still be covered by
+        the token balance it holds -- the ``ledger <= balance`` accounting-drift
+        rule. Derived only for exactly one transfer link, only when no claim mapping
+        already covers the contract, and only when it already holds at reset (a
+        shape false at reset is a different model, not an immediate flag).
+        """
+        pairs: list[tuple[str, str, tuple[str, ...]]] = []
+        for contract, target in self.targets.items():
+            reset = target.reset()
+            ledgers = tuple(sorted(
+                name for name, value in reset.items()
+                if isinstance(value, int) and name.lower() in _AVAILABLE_LEDGER_HINTS))
+            if not ledgers:
+                continue
+            if self._claim_mappings(contract):
+                continue
+            tokens = sorted(token for token, ops in self._token_links(contract).items()
+                            if ops & {"transfer", "transferFrom"})
+            if len(tokens) != 1:
+                continue
+            token = tokens[0]
+            held = int((reset.get(token) or {}).get("balanceOf", {}).get(contract, 0) or 0) \
+                if isinstance(reset.get(token), dict) else 0
+            if sum(int(reset.get(name, 0) or 0) for name in ledgers) > held:
+                continue
+            pairs.append((contract, token, ledgers))
+        return pairs
+
+    def _ledger_balance_invariants(self) -> list[InvariantSpec]:
+        """The token balance a contract holds covers the available liquidity it records."""
+        return [
+            InvariantSpec(
+                f"{contract}:ledger-balance:{token}",
+                (f"{contract}: {token}.balanceOf({contract}) covers "
+                 f"sum({', '.join(ledgers)}), the available liquidity it records"),
+                self._ledger_balance(contract, token, ledgers),
+                severity_if_broken="high",
+            )
+            for contract, token, ledgers in self._ledger_balance_pairs()
+        ]
+
+    def _ledger_balance(self, contract: str, token: str, ledgers: tuple[str, ...]):
+        def predicate(state: dict) -> bool:
+            sub = state.get(contract) or {}
+            held = int((state.get(token) or {}).get("balanceOf", {}).get(contract, 0) or 0)
+            owed = sum(int(sub.get(name, 0) or 0) for name in ledgers)
+            return held >= owed
+        return predicate
 
     def _solvency(self, contract: str, token: str, mapping: str):
         def predicate(state: dict) -> bool:
@@ -1763,7 +1838,18 @@ def _link_closure(roots: tuple[str, ...], graph: CallGraph,
     callees_of: dict[str, list[str]] = {}
     for caller, callee in pairs:
         callees_of.setdefault(caller, []).append(callee)
+    # A contract that calls the target is part of its attack surface, and its
+    # own callees are part of it too: a debt token (Btc4Stable) calls a vault, an
+    # oracle and a loan manager, and dropping them made every call into one an
+    # "unresolved receiver". One hop of callers, roots only, only while the
+    # composition stays small enough to search; their callees are then walked
+    # exactly like the root's.
+    callers = {caller for caller, callee in pairs if callee in roots}
     queue = deque(root for root in roots if root)
+    if callers and len(seen | callers) <= _MAX_COMPOSED:
+        for caller in sorted(callers):
+            if add(caller):
+                queue.append(caller)
     skipped: set[str] = set()
     while queue:
         caller = queue.popleft()
@@ -1779,14 +1865,6 @@ def _link_closure(roots: tuple[str, ...], graph: CallGraph,
             queue.append(callee)
     dropped = sorted({callee for caller, callee in pairs
                       if caller in seen and callee not in seen} - skipped)
-    # A contract that calls the target is part of its attack surface: a
-    # flash-loan receiver is drained by anyone calling the *lender*, so a
-    # callee-only closure would hide the entry point. One hop, roots only, and
-    # only while the composition stays small enough to search.
-    callers = {caller for caller, callee in pairs if callee in roots}
-    if len(seen | callers) <= _MAX_COMPOSED:
-        for caller in sorted(callers):
-            add(caller)
     closure = set(searchable)
     # A base contract is part of the target even though it is not a callee.
     frontier = list(searchable)

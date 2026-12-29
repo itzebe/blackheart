@@ -602,3 +602,48 @@ def test_a_pip_venv_bootstraps_a_setuptools_that_still_has_pkg_resources() -> No
 
     pinned = [item for item in PIP_BOOTSTRAP if item.startswith("setuptools")]
     assert pinned == ["setuptools<81"], PIP_BOOTSTRAP
+
+
+def test_a_plan_step_is_ensured_by_its_binary_not_its_label() -> None:
+    """`ensure_tool("Foundry")` can never resolve: the binary is `forge`.
+
+    The plan names the tool the way the language registry does ("Foundry"), so
+    the installer installed a tool that already existed, failed to resolve it,
+    cached that failure for an hour and reported a working Foundry as missing in
+    the pipeline's verdict. `wanted_tools` expands each step to its binaries.
+    """
+    from blackheart.toolchain.ensure import wanted_tools
+    from blackheart.toolchain.provision import plan_provision
+
+    plan = plan_provision("tests/fixtures/solvency", resolver=lambda _binary: False)
+    wanted = wanted_tools(plan)
+    assert wanted, "the false resolver makes every binary-checkable step missing"
+    assert all(name == name.casefold() for name in wanted), wanted
+    assert "forge" in wanted and "Foundry" not in wanted
+
+
+def test_an_isolated_venv_never_shadows_the_host_interpreter(tmp_path) -> None:
+    """`BIN_ROOT` is searched first, so a linked `python` breaks every child run.
+
+    A venv's `bin` holds its own `python`, `pip` and `activate`; linking them
+    into the toolchain path shadowed the host interpreter, so a `pip install
+    --user` wrote into a tool's venv and nothing behaved as it read.
+    """
+    from blackheart.toolchain import ensure
+
+    venv_bin = tmp_path / "bin"
+    venv_bin.mkdir()
+    for name in ("python", "python3", "pip", "activate", "tool"):
+        path = venv_bin / name
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+    root = tmp_path / "links"
+    original = ensure.BIN_ROOT
+    ensure.BIN_ROOT = root
+    try:
+        ensure._link_binaries(venv_bin)
+        assert (root / "tool").is_symlink()
+        for name in ("python", "python3", "pip", "activate"):
+            assert not (root / name).exists(), name
+    finally:
+        ensure.BIN_ROOT = original
