@@ -50,29 +50,44 @@ router. All providers are keyless; an optional token only raises a rate limit.
 | `nvd` | none | NVD CVE keyword search; the authoritative public known-vulnerability record | no |
 | `cisa-kev` | none | CISA Known Exploited Vulnerabilities catalogue; CVE ids exploited in the wild | no |
 | `osv` | none | OSV.dev package advisories (`pypi:requests`, `npm:lodash`, …) | no |
+| `ghsa` | none (`GITHUB_TOKEN` raises the limit) | GitHub Advisory Database; package (`pypi:requests`, `lodash`) or exact CVE id | no |
+| `defillama` | none | DeFiLlama incident corpus (hacks, technique, chain, loss); last-resort fallback | no |
+| `openchain` | none | OpenChain signature database; a 4-byte selector to a function name | no |
 | `stackexchange` | none | Stack Exchange search; technical Q&A prior art (`BLACKHEART_STACKEXCHANGE_SITE` picks the site) | no |
 | `hackernews` | none | Hacker News (Algolia) search; incident write-ups and security discussion | no |
 | `duckduckgo` | none | DuckDuckGo Instant Answer API | no |
 | `wikipedia` | none | Wikipedia search API | no |
 
-`github`, `nvd`, `cisa-kev` and `osv` are **substantive**: they index public
-vulnerability records, so an empty answer from any of them is a real search of a
-real corpus. `nvd` is the keyless authoritative source for a novelty check: a CVE
-keyword match is a published report, and a zero result is reported as an empty
+`github`, `nvd`, `cisa-kev`, `osv` and `ghsa` are **substantive**: they index
+public vulnerability records, so an empty answer from any of them is a real search
+of a real corpus. `nvd` is the keyless authoritative source for a novelty check: a
+CVE keyword match is a published report, and a zero result is reported as an empty
 (not failed) search with `totalResults`. `stackexchange`, `hackernews`,
 `duckduckgo` and `wikipedia` are prior-art/background providers — an empty answer
 from them is not evidence of novelty, and a duplicate check that only reached
-them is `UNKNOWN`, never `NO_MATCH`.
+them is `UNKNOWN`, never `NO_MATCH`. `defillama` is an incident corpus, not a
+vulnerability record for arbitrary code; an empty answer from it proves nothing
+about a target.
 
 `blackheart intel providers` reports each provider's real availability;
 `--probe` makes one cheap real request each.
 
 `blackheart intel route "<query>"` searches the keyless order
-(`github → nvd → cisa-kev → osv → stackexchange → hackernews → duckduckgo →
-wikipedia`). The router **skips** an unavailable provider, tries the next on
-failure, and keeps looking past a provider that returned an empty-but-ok result.
-It never substitutes a fabricated or cached result for a failed live request: if
-every provider fails, the routed result is `ok: False` with no sources.
+(`github → nvd → cisa-kev → osv → ghsa → openchain → stackexchange →
+hackernews → duckduckgo → wikipedia → defillama`). `defillama` is last because
+its incident feed is large: it is fetched only when the specific sources have no
+result, never on every query. It is the same corpus the `lessons incidents`
+command reads. The router **skips** an unavailable
+provider, tries the next on failure, and keeps looking past a provider that
+returned an empty-but-ok result. It never substitutes a fabricated or cached
+result for a failed live request: if every provider fails, the routed result is
+`ok: False` with no sources.
+
+`ghsa` accepts a package (`lodash`, `pypi:requests`) or an exact CVE id and
+refuses a sentence before making a request, because `/advisories` has no
+free-text search. `openchain` accepts a 4-byte selector; the same database is
+available to `blackheart reverse --online-selectors` for a closed component,
+where a selector collision is reported as ambiguous rather than guessed.
 
 Each attempt records **provenance**: the provider that answered, the error kind
 on failure, and — with `--cross-check` — the per-provider disagreement (URLs seen
@@ -199,6 +214,11 @@ The provider layer is wired into a real workflow, not just exposed as a command:
 - **Verified live (2026-12-28, keyless):** the CISA KEV feed
   (`https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json`)
   and the OSV query API (`https://api.osv.dev/v1/query`) answer without a key.
+- **Verified live (2026-12-28, keyless):** the OpenChain signature database
+  (`https://api.openchain.xyz/signature-database/v1/lookup?function=0x70a08231`)
+  returned `balanceOf(address)` for a known selector; the DeFiLlama incident feed
+  (`https://api.llama.fi/hacks`) returned dated records; the GitHub Advisory
+  Database (`https://api.github.com/advisories`) answered a package query.
 - **Unverified here:** live provider availability is reported per host; a network
   failure is `UNAVAILABLE`, never a fabricated result.
 
@@ -208,5 +228,10 @@ The provider layer is wired into a real workflow, not just exposed as a command:
 - An empty answer from a thin provider is not novelty.
 - The providers are public and rate-limited; a 429/403 is reported as the error
   kind it is, not as "no results".
-- `nvd`, `cisa-kev` and `osv` cover published records, not a target's unpublished
-  bug; a miss there proves nothing about the target.
+- `nvd`, `cisa-kev`, `osv` and `ghsa` cover published records, not a target's
+  unpublished bug; a miss there proves nothing about the target.
+- A selector name from `openchain` is a **hypothesis about a closed component**,
+  not a decoded ABI; a collision is `AMBIGUOUS`, and the bytecode is still
+  unmodelled.
+- The DeFiLlama incident corpus is a record of failures, not a checklist; a
+  matching incident is a lead to reproduce, never proof this target is vulnerable.
