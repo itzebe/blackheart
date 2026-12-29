@@ -20136,9 +20136,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="wall-clock seconds the solver may spend; on expiry the "
                          "search is TRUNCATED (never clean), so a large model "
                          "cannot stall the run (default 20)")
-    pl.add_argument("--time-budget", type=float, default=0.0,
+    pl.add_argument("--time-budget", type=float, default=180.0,
                     help="wall-clock seconds for the source run; on expiry it stops "
-                         "between contracts and reports INCOMPLETE (0 = no budget)")
+                         "between contracts and reports INCOMPLETE (default 180; "
+                         "0 = no budget). A 12-contract composition with no bound ran "
+                         "for many minutes -- an unbounded default is the wall this fixes")
     pl.add_argument("--plan", action="store_true",
                     help="escalate a bounded negative to failure-directed planning: "
                          "plan backwards from each refused guard instead of "
