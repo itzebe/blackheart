@@ -593,9 +593,19 @@ def synthesize_ast_units(
         notes.append(f"{len(external_calls)} external call(s) recorded; their effects "
                      "are applied only by a protocol composition, never by a "
                      "single-contract step")
+    # A creation's constructor is what the child's deployed state *is*, and the
+    # lexer's front end binds it (``_creation_bindings``). Without the same
+    # binding here the AST front end -- the CLI default -- modelled a factory's
+    # child with an unseeded owner, so a relation that spans the two contracts
+    # (`tests/fixtures/factory_vault`) was invisible to it while the lexer
+    # reproduced it. One derivation, both fronts.
+    from .synthesize import _creation_bindings
+
+    creations = _creation_bindings(resolved, registry or {})
     report = SynthesisReport(
         contract=resolved.name,
         path=resolved.path,
+        creations=creations,
         modelled_ops=modelled,
         unmodelled_ops=unmodelled,
         unmodelled_statements=statements,

@@ -28,7 +28,7 @@ from ..pursuit import residual_for_status
 from ..toolchain.enforce import RecordSource
 from .belief import Belief, BeliefUnavailable
 from .ledger import Outcome, OutcomeLedger
-from .options import OPTIONS, Context, Option
+from .options import OPTIONS, Context, Option, prior_provenance
 
 #: The only words this module returns. None of them is a clean target.
 STATUSES = ("WITNESS", "CANDIDATE", "LEAD", "NO_WITNESS", "BUDGET",
@@ -127,6 +127,10 @@ def _next_action(status: str, source: str, option: str,
                            f"--depth {depth + 1}",
                 "reason": "a plan is a candidate; certify the path before believing it"}
     if status == "LEAD":
+        if option == "relations":
+            return {"command": f"blackheart relations --source {source} --execute",
+                    "reason": "lift the broken relation to the real source, then "
+                              "price it; a relation is a lead until it runs there"}
         return {"command": f"blackheart value analyse --source {source}",
                 "reason": "price the lead and prove a matched loss before it is a finding"}
     return {"command": f"blackheart brain think --source {source} "
@@ -200,7 +204,7 @@ def think(source: str, *, contract: str = "", budget: int = 5, depth: int = 3,
         # every call, so the brain inherits it rather than re-deriving a record.
         _deliberate(ctx, belief, result, led,
                     pool_keys=set(allow) if allow else None,
-                    budget=budget, stake=1.0 + min(belief.value_paths, 4))
+                    budget=budget, stake=belief.exposure)
     else:
         identity = ExecutionTarget(name=component,
                                    repository=f"local:{_resolve(source)}",
@@ -209,11 +213,11 @@ def think(source: str, *, contract: str = "", budget: int = 5, depth: int = 3,
             with guarded(compatibility, identity, "brain", grants=(component,)):
                 _deliberate(ctx, belief, result, led,
                             pool_keys=set(allow) if allow else None,
-                            budget=budget,
-                            stake=1.0 + min(belief.value_paths, 4))
+                            budget=budget, stake=belief.exposure)
         except CompatibilityError as exc:
             _blocked_by_gate(result, str(exc))
             return result
+    result.trace.append(prior_provenance())
     result.residual = residual_for_status(
         _RESIDUAL_WORD.get(result.status, "UNVERIFIED"),
         notes=[o["detail"] for o in result.outcomes][:3]).to_dict()
@@ -226,8 +230,9 @@ def _deliberate(ctx: Context, belief: Belief, result: BrainResult,
                 led: OutcomeLedger, *, pool_keys: Optional[set[str]],
                 budget: int, stake: float) -> None:
     pool = [o for o in OPTIONS if not pool_keys or o.key in pool_keys]
-    # A target's exposure is a ranking weight, not a claim: a model with more
-    # value-bearing invariants is worth more of the budget.
+    # A target's exposure is a ranking weight, not a claim: it is read from the
+    # value-bearing invariants the model derived and the asset families its reset
+    # state holds (``Belief.exposure``), and it is printed beside every price.
     used: set[str] = set()
 
     while len(ctx.calls) < budget:

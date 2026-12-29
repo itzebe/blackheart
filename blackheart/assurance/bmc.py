@@ -34,7 +34,7 @@ from __future__ import annotations
 import time
 
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Sequence
 
 from ..symbolic.executor import SymOp, execute
 from ..symbolic.expr import Expr
@@ -92,6 +92,7 @@ def bmc(
     depth: int,
     max_paths: int = 200_000,
     deadline: Optional[float] = None,
+    script: Optional[Sequence[str]] = None,
 ) -> BmcResult:
     """Run the symbolic executor at ``depth`` and return one honest verdict.
 
@@ -106,6 +107,7 @@ def bmc(
         max_depth=depth,
         max_paths=max_paths,
         deadline=deadline,
+        script=script,
     )
     stopped_by = None
     if not result.exhausted:
@@ -118,6 +120,7 @@ def bmc(
         stopped_by = "deadline" if expired else "paths"
     bound = {"max_depth": depth, "max_paths": max_paths,
              "deadline": deadline, "stopped_by": stopped_by,
+             "script": list(script) if script else None,
              "paths": result.paths, "pruned": result.pruned,
              "exhausted": result.exhausted, "solver": result.solver,
              "unsupported": list(result.unsupported)}

@@ -18,7 +18,7 @@ from __future__ import annotations
 import itertools
 from collections import deque
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Sequence
 
 from .expr import (
     Bin,
@@ -397,12 +397,20 @@ def execute(
     max_depth: int = 3,
     max_paths: int = 500,
     deadline: Optional[float] = None,
+    script: Optional[Sequence[str]] = None,
 ) -> SymbolicResult:
     """Explore symbolic paths up to ``max_depth``; a SAT witness is a violation.
 
     ``deadline`` (a ``time.monotonic()`` value) stops the walk when a wall clock
     budget is exhausted; the result is then ``exhausted = False``, which every
     caller already reports as a truncated search, never as clean.
+
+    ``script`` fixes the *order* of operations (one name per step) and leaves only
+    the actors and values symbolic. An ordered lifecycle costs
+    ``branches ** depth`` when every operation is visited at every step, so a
+    caller who already knows a plausible order spends its budget on the values
+    instead. The order is a guess about the target, so a miss over it is reported
+    as a miss over that order -- never as a property of the target.
     """
     import time as _time
 
@@ -448,7 +456,15 @@ def execute(
             result.deduped += 1
             return
         level.add(key)
-        for op in ops:
+        eligible = ops
+        if script:
+            if depth >= len(script):
+                return
+            want = script[depth]
+            eligible = [op for op in ops if op.name == want]
+            if not eligible:
+                return
+        for op in eligible:
             for actor in op.actors:
                 result.paths += 1
                 if result.paths > max_paths:
