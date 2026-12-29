@@ -2718,6 +2718,21 @@ import closure).
   OAuth code exchange and a JSON-RPC `tools/call`. The vulnerable server must
   cross all three and the guarded one none, or the command exits 1. Acceptance
   bars: `tests/test_mcp_probe.py`, `tests/test_mcp_live.py`.
+  **A consent gate is only a gate where it is applied.** `blackheart mcp consent
+  --tools FILE` audits a `tools/list` payload and names every state-changing tool
+  that carries no boolean confirmation parameter, because a server that states
+  "financial tools require user confirmation" and implements it as a hand-written
+  set of method names drifts from the SDK surface it wraps. Classification is by
+  the **first** verb in the tool's own name, so `get_deposit_address` is a read
+  and `confirm_sub_account_withdrawal` is a write, and a *string* parameter named
+  `confirmed` is not a gate. An empty payload is `NO_TOOLS` (exit 2), never
+  clean; a gap is a lead about the server's design, never a finding without a
+  demonstrated impact. Measured on the 118-tool capture in
+  `tests/fixtures/mcp_tools/whitebit_mcp_tools.json`: 44 state-changing, 29
+  gated, 15 ungated -- including the fund-releasing
+  `sub_account__confirm_sub_account_withdrawal`, which executes on the first
+  call while its gated sibling `withdraw__create_withdraw` returns a preview.
+  Acceptance bar: `tests/test_mcp_consent.py`.
 - **Coverage-guided corpus fuzzing** lives in `blackheart/fuzz/` and is driven by
   `blackheart fuzz --strategy corpus` (and `blackheart fuzz-bench` for the
   corpus-vs-random ablation). It is the *third* search strategy beside the
