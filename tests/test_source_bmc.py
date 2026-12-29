@@ -50,10 +50,14 @@ def _target(name: str):
     return target
 
 
+def _bridged(target):
+    relations, unbridgeable, _scopes = symbolic_invariants(target)
+    return relations, unbridgeable
+
+
 def test_the_bridge_expresses_the_conservation_invariant():
-    target = _target("DeepMint")
-    ids = [inv_id for inv_id, _expr in symbolic_invariants(target)]
-    assert "conservation:balances-totalSupply" in ids
+    relations, _unbridgeable = _bridged(_target("DeepMint"))
+    assert "conservation:balances-totalSupply" in [r.inv_id for r in relations]
 
 
 def test_depth_six_cannot_reach_a_thirteen_step_break():
@@ -142,3 +146,174 @@ def test_the_pipeline_does_not_escalate_a_complete_certificate():
     assert _bmc_escalation(result, _target("DeepMint"), PipelineConfig(max_depth=6),
                            _Complete()) is None
     assert result.bmc == {}
+
+
+# --------------------------------------------------------------------------- #
+# The widened bridge: more families, a composed target, and a sound negative
+# --------------------------------------------------------------------------- #
+
+CAP_SRC = """
+pragma solidity ^0.8.0;
+contract Capped {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    uint256 public cap = 10;
+    function mint(uint256 amount) external {
+        totalSupply += amount;
+        balances[msg.sender] += amount;
+    }
+}
+"""
+
+
+def _capped():
+    contract = next(c for c in scan_source(CAP_SRC, "Capped.sol") if c.name == "Capped")
+    return synthesize(contract)[0]
+
+
+def test_the_cap_family_is_bridged_and_a_mint_past_it_is_found():
+    from blackheart.assurance.source_bmc import escalate
+
+    relations, _ = _bridged(_capped())
+    assert any(r.family == "cap" for r in relations), [r.inv_id for r in relations]
+    result = escalate(_capped(), depth=4)
+    assert result.found, result.line()
+    assert result.invariant_id.startswith("cap:")
+    assert result.replayed
+
+
+def test_the_bridge_namespaces_a_composed_target():
+    """A composed state is per contract, so the relation's keys carry the name."""
+    from blackheart.ingest.source_model import derive_model_target
+    from blackheart.symbolic.expr import free_vars
+
+    target = derive_model_target("tests/fixtures/solvency").target
+    relations, unbridgeable = _bridged(target)
+    by_id = {r.inv_id: r for r in relations}
+    solvency = by_id.get("VulnerableBank:solvency:balanceOf-SolvencyToken")
+    assert solvency is not None, (sorted(by_id), unbridgeable)
+    names = free_vars(solvency.expr)
+    assert "SolvencyToken.balanceOf[VulnerableBank]" in names, names
+    assert "VulnerableBank.balanceOf[attacker]" in names, names
+
+
+def test_an_authorization_relation_breaks_in_one_step_and_replays():
+    from blackheart.ingest.source_model import derive_model_target
+    from blackheart.assurance.source_bmc import escalate
+
+    target = derive_model_target("tests/fixtures/privileged_config").target
+    result = escalate(target, depth=6)
+    assert result.found, result.line()
+    assert result.invariant_id == "VulnerableConfig:authorization:feeBps"
+    assert result.replayed and len(result.witness["steps"]) == 1
+    assert result.witness["steps"][0]["action"] == "VulnerableConfig.setFeeUnsafe"
+
+
+def test_the_dead_guard_does_not_spend_the_path_budget():
+    """A guard that can never hold must not repeat its own subtree.
+
+    Measured: before the implied-negation pruning this fixture (one unguarded
+    setter beside a guarded one) burned a 200 000-path budget per relation and
+    never reached the depth-1 witness.
+    """
+    import time
+
+    from blackheart.ingest.source_model import derive_model_target
+    from blackheart.assurance.source_bmc import escalate
+
+    target = derive_model_target("tests/fixtures/privileged_config").target
+    start = time.monotonic()
+    result = escalate(target, depth=8)
+    elapsed = time.monotonic() - start
+    assert result.found, result.line()
+    assert elapsed < 20.0, elapsed
+
+
+def test_a_relation_no_operation_can_move_is_proved_without_a_search():
+    """An uninitialised owner guarded by ``sender == owner`` cannot be moved."""
+    from blackheart.ingest.source_model import derive_model_target
+    from blackheart.assurance.source_bmc import UNSAT, escalate
+
+    target = derive_model_target("tests/fixtures/token").target
+    result = escalate(target, depth=6)
+    assert result.verdict == UNSAT, result.line()
+    # The claim travels with the depth it was made at, never a shallow one.
+    assert result.bound.get("max_depth") == 6
+    assert result.exact is True
+
+
+def test_an_unbridgeable_family_is_named_never_guessed():
+    from blackheart.ingest.source_model import derive_model_target
+    from blackheart.assurance.source_bmc import UNSUPPORTED, escalate
+
+    target = derive_model_target("tests/fixtures/registry").target
+    result = escalate(target, depth=6)
+    assert result.verdict == UNSUPPORTED, result.line()
+    assert any("unique-binding" in inv for inv in result.unbridgeable)
+    assert "conservation" in result.reason
+
+
+def test_a_partial_model_never_reports_a_negative():
+    """The bank's operations carry a call this layer cannot follow, so the
+    composed solvency relation may only be truncated -- never called safe."""
+    from blackheart.ingest.source_model import derive_model_target
+    from blackheart.assurance.source_bmc import TRUNCATED, escalate
+
+    target = derive_model_target("tests/fixtures/solvency").target
+    result = escalate(target, depth=6)
+    assert result.verdict == TRUNCATED, result.line()
+    assert "not a proof" in result.reason
+    assert result.next_action
+
+
+def test_an_unexplored_path_is_never_a_negative():
+    """``bmc`` reported UNSAT when a path hit an unmodelled construct."""
+    from blackheart.assurance.bmc import TRUNCATED, bmc
+    from blackheart.symbolic.executor import SymOp
+    from blackheart.symbolic.expr import Var, ge
+
+    # A mapping write keyed by a symbolic parameter cannot be applied, so the
+    # path it would have taken was never explored.
+    op = SymOp("write", effects=(("assign", "slot", Var("v"), Var("key")),),
+               params=("v", "key"))
+    result = bmc([op], ge(Var("slot[0]"), 0),
+                 domains={"v": (0, 1), "key": (0, 1)}, depth=2, max_paths=500)
+    assert result.verdict == TRUNCATED, result.line()
+    assert "unexplored path is not a proof" in result.reason
+
+
+def test_a_guard_on_state_the_relation_does_not_name_reads_the_deployment():
+    """``require(sender == owner)`` with ``owner = "admin"`` must be decided.
+
+    Seeding only the relation's own variables left ``owner`` at 0, so the guard
+    was UNKNOWN, both branches were walked and a guarded twin was reported as a
+    50 000-path truncation instead of a proof.
+    """
+    from blackheart.assurance.source_bmc import SAT, UNSAT, escalate
+    from blackheart.control import load_source_tree
+
+    surfaces = [surface for rel, text
+                in load_source_tree("tests/fixtures/privileged_config").items()
+                for surface in scan_source(text, rel)]
+    guarded = next(s for s in surfaces if s.name == "GuardedConfig")
+    vulnerable = next(s for s in surfaces if s.name == "VulnerableConfig")
+    twin = escalate(synthesize(guarded)[0], depth=6)
+    assert twin.verdict == UNSAT, twin.line()
+    assert twin.bound.get("paths", 0) <= 8, twin.bound
+    result = escalate(synthesize(vulnerable)[0], depth=6)
+    assert result.verdict == SAT and tuple(result.witness["steps"])[0]["action"] != ""
+    assert len(result.witness["steps"]) == 1
+
+
+def test_the_cli_names_the_contract_it_analysed(tmp_path):
+    (tmp_path / "Config.sol").write_text(
+        "pragma solidity ^0.8.0;\n"
+        "contract A { address public owner = address(1); uint256 public fee; }\n"
+        "contract B { address public owner = address(1); uint256 public fee; }\n",
+        encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-m", "blackheart", "assure", "bmc",
+         "--source", str(tmp_path), "--depth", "4", "--json"],
+        capture_output=True, text=True, timeout=120)
+    payload = json.loads(proc.stdout)
+    assert payload["contract"] == "A", payload

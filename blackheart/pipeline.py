@@ -2543,10 +2543,11 @@ def _bmc_escalation(result: "PipelineResult", target: Any,
     on the concrete target, so a witness is accepted only when the target's own
     predicate breaks on it. It runs first -- on a truncated enumeration and on a
     complete-but-shallow one alike (see ``_bmc_should_escalate``) -- and it is
-    cheap enough to try first: a 13-step witness solved and replayed in about
-    fourteen seconds where the enumeration could not reach it at all. A family
-    the bridge cannot express is ``UNSUPPORTED`` with its reason, never a clean
-    result.
+    cheap enough to try first: a 13-step witness solved and replayed in 0.8 s
+    where the enumeration could not reach it at all, and a depth-1 authorization
+    break in under 0.1 s. It expresses five families (conservation,
+    authorization, cap, ether solvency and a composed token solvency); a family
+    outside them is ``UNSUPPORTED`` with the ids named, never a clean result.
     """
     if not _bmc_should_escalate(cert, config):
         return None

@@ -1152,7 +1152,16 @@ def cmd_assure(args: argparse.Namespace) -> int:
                     result = escalate(target, depth=depth, max_paths=max_paths)
             else:
                 result = escalate(target, depth=depth, max_paths=max_paths)
-            print(json.dumps(result.to_dict(), indent=2) if args.json else result.line())
+            # A tree holds a target and its guarded twin side by side, and a
+            # verdict about the twin is not a verdict about the target: say which
+            # contract the answer is about instead of leaving it to the reader.
+            payload = dict(result.to_dict(), contract=named[0].name)
+            if args.json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"contract {named[0].name} of {len(surfaces)} modelled: "
+                      f"{result.line()}",
+                      file=sys.stdout)
             return 0 if result.found else 2
 
         from .assurance.bmc import bmc, load_spec

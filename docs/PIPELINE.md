@@ -218,10 +218,22 @@ The ordered escalation, where neither step may upgrade a miss to clean:
    the answer is `TRUNCATED`, never clean, so a large model cannot stall the
    run), and **replays** any symbolic witness on the concrete target. A
    witness is accepted only when the target's own predicate breaks on the
-   replayed sequence, so the bridge can only miss, never invent. It covers the
-   conservation family (`sum(<ledger>) == <total>`); any other family is
-   `UNSUPPORTED` with its reason, and the invariant is checked before the
-   operations are converted so an unbridgeable target is refused cheaply.
+   replayed sequence, so the bridge can only miss, never invent. It expresses
+   five families -- `conservation` (`sum(<ledger>) == <total>`),
+   `authorization` (`<slot> == the deployment's value`, including a string
+   sentinel), `cap` (`<supply> <= <cap>`), `ether:solvency`, and a composed
+   `<contract>:solvency:<mapping>-<token>` -- and namespaces a composed target's
+   state per contract (`Bank.balanceOf[...]`), because the symbolic layer's state
+   is flat and two contracts would otherwise share one key. A family outside the
+   table is `UNSUPPORTED` **with the ids named**, so the wall is a work item, not
+   a silence. A miss is `UNSAT` only when the converted model is the whole
+   target's model; a skipped operation, an unnameable key or a path the layer
+   could not apply makes it `TRUNCATED` with the construct named, and every
+   truncation carries the next bound to try. The search is the operations'
+   *influence cone* (what can move the relation, transitively through the guards
+   of what moves it), a dead guard branch is not re-explored when its negation is
+   implied, and the depth loop is shallow-first, so a depth-1 break is found in a
+   handful of paths and a thirteen-step one still gets the whole budget.
 2. **`portfolio`** — the directed beam over the same alphabet, unchanged.
 
 A `SAT` from step 1 becomes the run's witness and the pipeline continues through
@@ -233,6 +245,10 @@ Measured on a fixture whose break needs twelve ticks plus one unbacked credit:
 renders the 13-step PoC, and reaches `REPRODUCED`; with a guarded twin the run
 also reports `poc PASS` and `poc-control FAIL`. Setting `--bmc-depth 0` restores
 the `NO_VIOLATION` — the counterfactual that names what the escalation buys.
+That 13-step solve takes **0.8 s**; on `tests/fixtures/privileged_config` an
+unguarded `setFeeUnsafe` beside a guarded `setFee` is
+`SAT VulnerableConfig:authorization:feeBps` at depth 1 in **under 0.1 s**, where
+the earlier bridge could not express the family at all.
 
 ## Caching: the deterministic stages are computed once
 

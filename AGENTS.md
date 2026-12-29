@@ -2102,10 +2102,20 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `PipelineConfig.bmc_depth` (default 14, `0` disables) inside a wall clock
   (`bmc_time_budget`, `--bmc-budget`, default 20 s: on expiry the verdict is
   `TRUNCATED`, never clean) *first*, and accepts a
-  `SAT` only when the symbolic witness **replays** on the concrete target (the
-  bridge covers `sum(<ledger>) == <total>` and is `UNSUPPORTED` with its reason
-  otherwise; the invariant is checked before the operations are converted, so an
-  unbridgeable target is refused cheaply). Two cases ask the solver
+  `SAT` only when the symbolic witness **replays** on the concrete target. The
+  bridge expresses five families -- `conservation`, `authorization`, `cap`,
+  `ether:solvency` and a composed `<contract>:solvency:<mapping>-<token>` -- with
+  a composed target's state namespaced per contract (`Bank.balanceOf[...]`,
+  because the symbolic state is flat), and an unbridgeable family is
+  `UNSUPPORTED` with the ids named. A miss is `UNSAT` only over the whole model:
+  a skipped operation or an unapplied path is `TRUNCATED` with the construct
+  named, never the vacuous `UNSAT` it used to report. The search runs over each
+  relation's influence cone, skips a guard-failed branch whose negation is
+  implied (that duplication once spent a 200 000-path budget before a depth-1
+  operation was tried) and deepens shallow-first. Measured: the 13-step break
+  solves and replays in 0.8 s, and `tests/fixtures/privileged_config`'s unguarded
+  `setFeeUnsafe` is `SAT VulnerableConfig:authorization:feeBps` at depth 1 in
+  under 0.1 s. Two cases ask the solver
   (`_bmc_should_escalate`): a **truncated** enumeration, and a **complete but
   shallow** one — a depth-6 proof is a bounded negative, and the twelve-step
   lifecycle is outside it (`--no-bmc-complete` restricts escalation to the
@@ -2349,6 +2359,23 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   report "not found" on a host where all of them were installed. Acceptance bar:
   `tests/test_toolchain.py`, and `blackheart tools verify` must report 0 missing.
   A stack with no verified tool is `BLOCKED` at `compat check`, never "clean".
+  Measured on a bare host this round: `engines bootstrap` brought the seven
+  pinned engines and the Foundry/solc toolchain, `tools install` brought the
+  scanners, and **`tools verify` reports 36 functional, 3 version-verified and
+  exactly one missing -- `codeql`, which is licence-gated and prints its own
+  docs rather than being auto-installed**. Three defects made tools read as
+  missing while they worked, each fixed where it lives: a pip venv created from
+  a stock Python 3.13 has no `setuptools`, so a package whose dependency imports
+  `pkg_resources` (mythril's `eth`) installed and could not start -- and the fix
+  is `setuptools<81`, because 81 *removed* `pkg_resources`; the installer named
+  the isolated venv after the tool (`venvs/myth`) while the verifier resolved the
+  registry's declared name (`venvs/mythril`), so a working `myth` was reported
+  missing -- `toolchain.ensure.venv_path` is now the one name, resolved from
+  `tools.ISOLATED_TOOLS`; and a tool whose recipe needs a C library (`naabu`
+  needs libpcap) installs only after the official `apt-get install libpcap-dev`,
+  which `install.sh` would have done and a bare `tools install` does not. A
+  negative install result is cached for an hour, so a retry after fixing the
+  cause needs `BLACKHEART_FORCE_INSTALL=1`.
 - **CodeQL is an engine, and its licence is a gate** (`engines/codeql.py`). It is
   the first adapter whose run is **two processes** (`codeql database create` then
   `codeql database analyze`), so it records both command lines on

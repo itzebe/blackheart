@@ -579,3 +579,26 @@ def test_the_statespace_evm_resolves_foundry_through_the_engine_resolver(monkeyp
     monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
     assert evm._foundry_bin("anvil") == "/opt/toolchain/anvil"
     assert calls == ["anvil"]
+
+
+def test_the_installer_and_the_verifier_name_the_same_venv() -> None:
+    """A tool installed into one directory and looked for in another is missing.
+
+    The installer named the venv after the tool (`venvs/myth`) while the registry
+    resolved its declared `venv` (`venvs/mythril`), so a working `myth` was
+    reported missing and every engine run over Solidity lost it.
+    """
+    from blackheart.toolchain.ensure import VENV_ROOT, venv_path
+    from blackheart.tools import ISOLATED_TOOLS
+
+    for spec in ISOLATED_TOOLS:
+        assert venv_path(spec.name) == VENV_ROOT / spec.venv
+    assert venv_path("not-isolated") == VENV_ROOT / "not-isolated"
+
+
+def test_a_pip_venv_bootstraps_a_setuptools_that_still_has_pkg_resources() -> None:
+    """`setuptools` 81 removed `pkg_resources`, and mythril's `eth` imports it."""
+    from blackheart.toolchain.ensure import PIP_BOOTSTRAP
+
+    pinned = [item for item in PIP_BOOTSTRAP if item.startswith("setuptools")]
+    assert pinned == ["setuptools<81"], PIP_BOOTSTRAP

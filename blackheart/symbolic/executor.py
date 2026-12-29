@@ -355,8 +355,20 @@ def execute(
     result = SymbolicResult(bound={"max_depth": max_depth, "max_paths": max_paths},
                             solver="z3" if current_backend() is not None else "builtin")
     state_names = _state_vars(ops, invariant) - set(domains)
+    # A guard may read state the invariant never mentions (`require(sender ==
+    # owner)`), and that variable is not a state var of this *relation*. Seeding
+    # only the relation's own names left such a slot at 0, so a guard that is
+    # decidable against the deployment (`sender == "admin"`) was read as an
+    # undecided one and both branches were explored -- wrong model and an
+    # exponential walk. The caller's declared initial state is the deployment:
+    # it is used for every name it carries, except one an operation takes as a
+    # parameter (a parameter is the caller's choice, never the deployment's).
+    params = {name for op in ops for name in op.params}
+    seeded = {name: value for name, value in (initial or {}).items()
+              if name not in params}
     state: dict[str, Expr] = {
-        name: Const((initial or {}).get(name, 0)) for name in sorted(state_names)
+        name: Const(seeded.get(name, 0))
+        for name in sorted(state_names | set(seeded))
     }
 
     def walk(current: dict[str, Expr], constraints: list[Expr], path: list[str], depth: int) -> None:
@@ -398,7 +410,15 @@ def execute(
                                 walk(new_state, branch_constraints,
                                      path + [f"{op.name}({actor})"], depth + 1)
 
-                if guards:
+                if guards and decision.status != "UNSAT":
+                    # The guard-failed branch keeps the parent's state and adds
+                    # only the negation of the guard. When the guard is provably
+                    # impossible under the parent's own constraints, that
+                    # negation is implied: the child is the parent, and
+                    # recursing repeats the whole subtree under a redundant
+                    # constraint. That duplication is what let one dead guard
+                    # spend an entire path budget before a depth-1 operation was
+                    # ever tried.
                     failed = constraints + [not_(_and_all(guards))]
                     if _decide(failed, domains).status != "UNSAT":
                         walk(current, failed, path + [f"{op.name}!guard({actor})"], depth + 1)

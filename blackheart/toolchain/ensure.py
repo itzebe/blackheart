@@ -44,6 +44,23 @@ from .provision import PROVISION_SPECS, ProvisionSpec, plan_provision
 
 #: Where a run's installed binaries live. ``resolve_tool`` searches both roots.
 HOME_ROOT = Path.home() / ".blackheart"
+
+
+def venv_path(tool: str) -> Path:
+    """The isolated venv a tool is installed into, named by the registry.
+
+    The installer named the directory after the tool while the verifier resolved
+    the registry's declared ``venv``, so a correctly installed ``myth`` (in
+    ``venvs/myth``) read as **missing** (the registry looked in
+    ``venvs/mythril``). One name, resolved from ``tools.ISOLATED_TOOLS``.
+    """
+    from ..tools import ISOLATED_TOOLS
+
+    lowered = tool.lower()
+    for spec in ISOLATED_TOOLS:
+        if spec.name == lowered and spec.venv:
+            return VENV_ROOT / str(spec.venv)
+    return VENV_ROOT / lowered
 BIN_ROOT = HOME_ROOT / "bin"
 VENV_ROOT = HOME_ROOT / "venvs"
 NPM_ROOT = HOME_ROOT / "npm"
@@ -70,6 +87,15 @@ PIP_PACKAGES: dict[str, str] = {
     "wafw00f": "wafw00f",
     "arjun": "arjun",
 }
+
+#: A pip venv is created from the stock interpreter, and since Python 3.12 that
+#: venv no longer ships ``setuptools`` -- so a package whose dependency imports
+#: ``pkg_resources`` (mythril's ``eth`` does) installs cleanly and then cannot
+#: start, which ``tools verify`` reports as missing. Bootstrapping the build
+#: tooling with the package is what makes the install operational -- pinned
+#: below 81 because setuptools 81 **removed** ``pkg_resources``, so an unpinned
+#: bootstrap reinstalls the same failure with a newer version number.
+PIP_BOOTSTRAP: tuple[str, ...] = ("setuptools<81", "wheel")
 
 #: npm package for a tool installed through npm.
 NPM_PACKAGES: dict[str, str] = {"retire": "retire"}
@@ -444,9 +470,10 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
         package = PIP_PACKAGES[lowered]
         pin = _pinned(lowered)
         requirement = f"{package}=={pin}" if pin and "==" not in package else package
-        venv = VENV_ROOT / lowered
+        venv = venv_path(lowered)
         python = venv / "bin" / "python"
-        return ([str(python), "-m", "pip", "install", "--quiet", requirement],
+        return ([str(python), "-m", "pip", "install", "--quiet",
+                 *PIP_BOOTSTRAP, requirement],
                 f"pip install {requirement} into {venv}")
     if lowered in NPM_PACKAGES:
         package = NPM_PACKAGES[lowered]
@@ -477,12 +504,13 @@ def _command_for(tool: str) -> tuple[Optional[list[str]], str]:
         # A spec without a PIP/NPM/GO/CARGO entry: use its recorded command,
         # which is an official package-manager line and carries no shell pipe.
         if spec.kind == "pip":
-            venv = VENV_ROOT / lowered
+            venv = venv_path(lowered)
             python = venv / "bin" / "python"
             pin = _pinned(lowered)
             package = PIP_PACKAGES.get(lowered, lowered)
             requirement = f"{package}=={pin}" if pin and "==" not in package else package
-            return ([str(python), "-m", "pip", "install", "--quiet", requirement],
+            return ([str(python), "-m", "pip", "install", "--quiet",
+                     *PIP_BOOTSTRAP, requirement],
                     f"pip install {requirement} into {venv}")
         return spec.command.split(), spec.command
     if spec.kind == "apt":
@@ -554,7 +582,7 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
     if lowered in PIP_PACKAGES or bool(
             PROVISION_SPECS.get(lowered)
             and PROVISION_SPECS[lowered].kind == "pip"):
-        venv = VENV_ROOT / lowered
+        venv = venv_path(lowered)
         python = venv / "bin" / "python"
         if not python.is_file():
             import sys
@@ -639,7 +667,7 @@ def _install(tool: str, *, runner: Optional[Callable[[list[str]], tuple[int, str
     # only searches the repository's install roots, so link them once.
     _link_binaries(NPM_ROOT / "bin")
     _link_binaries(CARGO_ROOT / "bin")
-    _link_binaries(VENV_ROOT / lowered / "bin")
+    _link_binaries(venv_path(lowered) / "bin")
 
     resolve = resolver or _resolve
     binary = resolve(tool)
