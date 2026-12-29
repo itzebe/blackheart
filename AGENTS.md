@@ -3785,11 +3785,17 @@ load-bearing because it replaces a *sample* with a *statement*:
   other order made `token.transfer(msg.sender, x)` pay the caller to itself). An
   unlinked receiver, a `delegatecall`, a gated call whose callee does not return a
   literal `true`, or a callee that itself calls stays a **named gap**.
-  (5) A **string-valued parameter** is expanded over the model's own declared
+  (5) The **caller's own statements are namespaced too**: `OpModel.ordered` holds
+  the *raw* effects, so rebuilding an inlined operation from it wrote a bare
+  `balanceOf` that no composed relation reads (a false negative, found by
+  replaying a witness the concrete certifier already had); argument nodes are
+  evaluated in the caller's frame, so `address(this)` in an argument is the
+  calling contract rather than a phantom `Var('this')` key.
+  (6) A **string-valued parameter** is expanded over the model's own declared
   domain (`OpSpec.param_domain`) -- the alphabet the concrete certifier
   enumerates, never a guessed address -- and the relation's key set is that same
   domain, so a write to a key outside a sum cannot invent a witness.
-  (6) The two table families are now **bridged**: `role-authorization:<table>`
+  (7) The two table families are now **bridged**: `role-authorization:<table>`
   (one goal per cell that was not a member at deployment) and
   `unique-binding:<fwd>-<rev>` (one goal per `(holder, handle)` clash), searched
   **one conjunction at a time** (`Bridged.goals`) because a table violation is a
@@ -3798,9 +3804,20 @@ load-bearing because it replaces a *sample* with a *statement*:
   approximation can only miss.
   Speed is part of the fix: the decision is **memoised** (a pure function of the
   conjunction and the domain, and a guard-failed branch revisits the parent's
-  conjunction for every operation) and an operation that **moved no state** skips
-  the invariant check. Measured on `tests/fixtures/solvency`: **875 -> 6 000
-  paths/s** (~7x; 80 504 paths in 92 s before, 518 234 in 87 s after).
+  conjunction for every operation), an operation that **moved no state** skips
+  the invariant check, and a node reached twice with the same
+  (state, constraints) at the same depth is walked once (`ExecResult.deduped`).
+  Measured on `tests/fixtures/solvency`: **875 -> 6 000 paths/s** (~7x; 80 504
+  paths in 92 s before, 518 234 in 87 s after). The **z3 backend now translates a
+  mapping read at a concrete key** (`Index` -> `Int("base[key]")`, the same name
+  `concretize_indices` produces); refusing it made `--smt` unusable on contract
+  code, where every read is a mapping read. On this fixture the builtin solver is
+  about twice as fast, so z3 is a *decidability* lever, not a speed one. What is
+  left is the **branch factor**: a composed alphabet is ~33 branches/step, so a
+  three-step witness costs ~40 000 paths inside the cone -- the pipeline's
+  concrete certifier is the instrument that finds it (`REPRODUCED` at depth 3),
+  and the bridge is the instrument for the deep gated path the certifier cannot
+  reach (`tests/test_bmc.py`, 13 steps at depth 13, `UNSAT` at depth 6).
   Measured on the three shapes: `tests/fixtures/roles` bridges
   `RoleVault:role-authorization:hasRole`, `tests/fixtures/registry` bridges
   `IdentityRegistry:unique-binding:identities-owners` (both were **UNSUPPORTED**),

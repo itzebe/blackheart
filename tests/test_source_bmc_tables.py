@@ -21,8 +21,10 @@ and the linear solver decides a conjunction.
 from blackheart.assurance.bmc import SAT
 from blackheart.assurance.source_bmc import (TRUNCATED, UNSUPPORTED, escalate,
                                              symbolic_invariants)
+import blackheart.assurance.source_bmc as source_bmc
 from blackheart.ingest.source_model import derive_model_target
-from blackheart.symbolic.executor import SymOp, _apply, _apply_effect
+from blackheart.symbolic.executor import (SymOp, _apply, _apply_effect,
+                                          expand_params, from_op_models)
 from blackheart.symbolic.expr import Bin, Const, Var
 
 
@@ -99,3 +101,44 @@ def test_the_bridge_never_claims_a_witness_it_did_not_replay():
         assert result.witness and result.witness["steps"]
     else:
         assert result.verdict in (TRUNCATED, "UNKNOWN", "UNSAT"), result.line()
+
+
+def _solvency_ops():
+    target = derive_model_target("tests/fixtures/solvency").target
+    named = source_bmc._named_op_models(target)
+    scopes = source_bmc._scopes(target, named)
+    models, _inlined = source_bmc._inline_calls(
+        target, named, source_bmc._scoped_models(target, named, scopes), scopes)
+    ops, _skipped = from_op_models(models, actors=("attacker", "victim"))
+    ops, _expanded = expand_params(ops, source_bmc._address_values(target, named))
+    return {op.name: op for op in ops if op.name.count(".") == 1}
+
+
+def test_an_inlined_callee_credits_the_calling_contract():
+    """``token.transferFrom(..., address(this), ...)`` credits the *bank*.
+
+    The argument is the caller's ``address(this)``; leaving it symbolic made the
+    deposit credit a phantom ``balanceOf[this]`` key, so the bank's token balance
+    never rose and no solvency relation could break -- a false negative over the
+    fixture's own bug.
+    """
+    deposit = _solvency_ops()["VulnerableBank.deposit"]
+    credits = [(effect[0], effect[1], effect[3]) for effect in deposit.effects
+               if effect[0] == "add" and effect[1] == "SolvencyToken.balanceOf"]
+    assert ("add", "SolvencyToken.balanceOf", Const("VulnerableBank")) in credits, (
+        credits)
+
+
+def test_an_inlined_operation_keeps_the_callers_own_namespaced_writes():
+    """The caller's statements come from ``ordered``, and must be prefixed.
+
+    They were taken raw, so an inlined ``deposit`` wrote a bare ``balanceOf``
+    that the composed relation never reads.
+    """
+    deposit = _solvency_ops()["VulnerableBank.deposit"]
+    written = {effect[1] for effect in deposit.effects
+               if effect[0] not in ("require", "halt")}
+    assert "VulnerableBank.balanceOf" in written, written
+    assert "VulnerableBank.totalAssets" in written, written
+    assert "balanceOf" not in written, written
+    assert "totalAssets" not in written, written

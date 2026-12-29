@@ -70,6 +70,8 @@ class SymbolicResult:
     violations: list[Violation] = field(default_factory=list)
     paths: int = 0
     pruned: int = 0
+    #: Nodes reached twice with the same (state, constraints) and not re-walked.
+    deduped: int = 0
     unknown: int = 0
     unsupported: list[str] = field(default_factory=list)
     exhausted: bool = True
@@ -93,6 +95,8 @@ class ReachabilityResult:
     reachable: dict[str, dict] = field(default_factory=dict)
     paths: int = 0
     pruned: int = 0
+    #: Nodes reached twice with the same (state, constraints) and not re-walked.
+    deduped: int = 0
     unknown: int = 0
     unsupported: list[str] = field(default_factory=list)
     exhausted: bool = True
@@ -423,6 +427,8 @@ def execute(
         for name in sorted(state_names | set(seeded))
     }
 
+    seen: dict[int, set] = {}
+
     def walk(current: dict[str, Expr], constraints: list[Expr], path: list[str], depth: int) -> None:
         if deadline is not None and _time.monotonic() > deadline:
             result.exhausted = False
@@ -431,6 +437,17 @@ def execute(
             if result.paths >= max_paths:
                 result.exhausted = False
             return
+        # The future of a node is a function of (state, constraints, depth) only,
+        # so a node reached twice is explored once. Without this, a guard-failed
+        # continuation re-walks the parent's whole subtree for every operation --
+        # which is most of the tree, and the reason a three-step witness needs a
+        # six-figure path budget.
+        key = (tuple(sorted(current.items())), tuple(constraints))
+        level = seen.setdefault(depth, set())
+        if key in level:
+            result.deduped += 1
+            return
+        level.add(key)
         for op in ops:
             for actor in op.actors:
                 result.paths += 1

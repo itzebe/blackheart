@@ -311,6 +311,30 @@ def _subst_node(node: Any, env: dict[str, Any]) -> Any:
     return node
 
 
+def _subst_this(node: Any, contract: str) -> Any:
+    """Replace an ``address(this)`` read with the contract's own name."""
+    return _walk_id(node, "this", ("num", contract))
+
+
+def _walk_id(node: Any, name: str, value: Any) -> Any:
+    if not isinstance(node, tuple) or not node:
+        return node
+    kind = node[0]
+    if kind == "id" and node[1] == name:
+        return value
+    if kind == "index":
+        return ("index", _walk_id(node[1], name, value),
+                _walk_id(node[2], name, value))
+    if kind == "bin":
+        return ("bin", node[1], _walk_id(node[2], name, value),
+                _walk_id(node[3], name, value))
+    if kind in ("not", "neg"):
+        return (kind, _walk_id(node[1], name, value))
+    if kind == "member":
+        return ("member", _walk_id(node[1], name, value), node[2])
+    return node
+
+
 def _subst_sender(node: Any, value: Any) -> Any:
     """Replace a ``msg.sender`` read with ``value`` (a caller-frame constant)."""
     if not isinstance(node, tuple) or not node:
@@ -347,8 +371,9 @@ def _halt_value(model: Any) -> Any:
     return None
 
 
-def _inline_calls(target: Any, named: list[tuple[str, Any]],
-                  models: list[Any]) -> tuple[list[Any], list[str]]:
+def _inline_calls(target: Any, named: list[tuple[str, Any]], models: list[Any],
+                  scopes: Optional[dict[str, _Scope]] = None,
+                  ) -> tuple[list[Any], list[str]]:
     """Append a *modelled* callee's guard and effects at its call site.
 
     `from_op_models` refuses an operation that carries a call, because a call
@@ -383,6 +408,7 @@ def _inline_calls(target: Any, named: list[tuple[str, Any]],
             out.append(model)
             continue
         caller, _sep, caller_op = name.rpartition(".")
+        scope = (scopes or {}).get(f"{caller}:")
         ordered = tuple(getattr(model, "ordered", ()) or ())
         if not ordered:
             out.append(model)
@@ -411,7 +437,13 @@ def _inline_calls(target: Any, named: list[tuple[str, Any]],
                     bound = args[index]
                 if bound is None:
                     return None
-                env[param] = ("id", bound) if isinstance(bound, str) else bound
+                if isinstance(bound, str):
+                    bound = ("id", bound)
+                # An argument is evaluated in the *caller's* frame, so
+                # ``address(this)`` there is the calling contract -- the same
+                # rewrite the caller's own effects get, and without it a deposit
+                # credits a phantom `balanceOf[this]` key and no relation moves.
+                env[param] = _subst_this(bound, caller)
             if getattr(call, "require_return", False):
                 value = _halt_value(callee)
                 if not (isinstance(value, tuple) and value and value[0] == "num"
@@ -425,7 +457,11 @@ def _inline_calls(target: Any, named: list[tuple[str, Any]],
         ok = True
         for stmt in ordered:
             if getattr(stmt, "op", None) is None:      # an effect
-                rebuilt.append(stmt)
+                # ``ordered`` holds the *raw* statements, so the caller's own
+                # writes must be namespaced here exactly as ``_scoped_models``
+                # namespaces ``model.effects``. Without it every inlined
+                # operation wrote a bare ``balanceOf`` the relation never reads.
+                rebuilt.append(_prefix_effect(stmt, scope) if scope else stmt)
                 continue
             bound = _bind(stmt)
             if bound is None:
@@ -963,7 +999,7 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
                        if unbridgeable else "the target derives no invariant")),
         )
     models = _scoped_models(target, named, scopes)
-    models, inlined = _inline_calls(target, named, models)
+    models, inlined = _inline_calls(target, named, models, scopes)
     ops, skipped = from_op_models(models, actors=actors)
     # A mapping key must be concrete, so a string-valued parameter is expanded
     # over the target's own declared domain -- the alphabet the concrete

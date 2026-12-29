@@ -17,7 +17,7 @@ import contextlib
 import contextvars
 from typing import Any, Iterable, Optional
 
-from .expr import Bin, Const, Expr, Index, Neg, Not, Var
+from .expr import Bin, Const, Expr, Index, Neg, Not, Var, concretize_indices
 from .solver import SolveResult, solve
 
 try:  # optional, never a runtime dependency
@@ -61,7 +61,15 @@ def _translate(expr: Expr) -> Any:
     if isinstance(expr, Var):
         return z3.Int(expr.name)
     if isinstance(expr, Index):
-        raise ValueError("symbolic mapping indices are not translated to SMT")
+        # A mapping read at a concrete key is a state variable, exactly what
+        # `concretize_indices` names -- and refusing it made the z3 backend
+        # unusable on contract code, where every read is a mapping read. A
+        # symbolic key is a *different* variable, so it stays unsupported rather
+        # than being guessed at.
+        concrete = concretize_indices(expr)
+        if isinstance(concrete, Var):
+            return z3.Int(concrete.name)
+        raise ValueError("a symbolic mapping index is not translated to SMT")
     if isinstance(expr, Neg):
         return -_translate(expr.operand)
     if isinstance(expr, Not):
