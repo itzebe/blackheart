@@ -158,6 +158,20 @@ class PipelineConfig:
     #: run stops between contracts and reports INCOMPLETE with the budget as its
     #: reason; it never returns NO_VIOLATION for work it did not do.
     time_budget: float = 0.0
+    #: Escalate a bounded negative to the *symbolic* search
+    #: (``assurance.source_bmc``) at a greater depth. The certifier enumerates
+    #: ``branching ** depth`` sequences, so a lifecycle longer than its depth is
+    #: invisible to it however complete it is inside the bound; the symbolic
+    #: solve reaches a deep ordered break and accepts a witness only when it
+    #: replays on the concrete target. It bridges the conservation family only.
+    bmc: bool = True
+    #: Depth for the symbolic escalation (0 derives ``max(max_depth + 6, 12)``).
+    bmc_depth: int = 0
+    bmc_max_paths: int = 200_000
+    #: Wall-clock seconds the symbolic escalation may spend. A path budget is not
+    #: a time budget -- one deep path can take seconds -- and an unbounded stage
+    #: hung a `solve` run for a quarter of an hour on a four-operation fixture.
+    bmc_seconds: float = 120.0
     #: Escalate a bounded negative to failure-directed *planning*
     #: (:func:`blackheart.discovery.certify.certify_planned`): plan backwards
     #: from each operation's refused guard instead of enumerating forwards. It is
@@ -375,6 +389,9 @@ class PipelineResult:
     #: The failure-directed plan when ``plan`` was asked (a candidate, proven or
     #: not by the certificate it produced).
     plan: dict = field(default_factory=dict)
+    #: The symbolic escalation (``assurance.source_bmc``) over a bounded
+    #: negative: its verdict, depth, solver and witness.
+    bmc: dict = field(default_factory=dict)
     economic: dict = field(default_factory=dict)
     verification: dict = field(default_factory=dict)
     finding_id: str = ""
@@ -2420,6 +2437,80 @@ class _PortfolioCertificate:
         self.complete_for_all_depths = None
 
 
+def _bmc_escalation(result: "PipelineResult", target: Any, config: "PipelineConfig",
+                    started: Optional[float] = None) -> Any:
+    """Escalate a bounded negative to the symbolic search, deeper than the bound.
+
+    The certifier enumerates every sequence up to its depth, which is what makes
+    it complete *inside* the bound -- and why a lifecycle longer than the bound is
+    invisible to it. ``assure bmc`` solves the same model symbolically at a
+    greater depth and accepts a witness only after it **replays** on the concrete
+    target, so an approximate symbolic relation can only miss. Only the
+    conservation family is bridged; any other invariant is ``UNSUPPORTED`` with
+    its reason, never guessed. A witness found here continues through the same
+    downstream stages as any other.
+    """
+    if not config.bmc:
+        return None
+    from .assurance.source_bmc import derived_depth
+
+    derived, derivation = derived_depth(target)
+    depth = config.bmc_depth or max(config.max_depth + 6, derived)
+    if depth <= config.max_depth:
+        result.bmc = {"verdict": "SKIPPED", "depth": depth,
+                      "reason": "the symbolic depth is not greater than the "
+                                "certifier's, so it cannot add a witness"}
+        _stage(result, "bmc", "SKIPPED", result.bmc["reason"])
+        return None
+    if config.time_budget > 0 and started is not None:
+        if time.monotonic() - started >= config.time_budget:
+            result.bmc = {"verdict": "SKIPPED", "depth": depth,
+                          "reason": "the run spent its wall-clock budget before "
+                                    "the symbolic escalation"}
+            _stage(result, "bmc", "SKIPPED", result.bmc["reason"])
+            return None
+    from .assurance.source_bmc import UNSUPPORTED, escalate
+
+    try:
+        outcome = escalate(target, depth=depth, max_paths=config.bmc_max_paths,
+                           seconds=config.bmc_seconds)
+    except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+        result.bmc = {"verdict": "ERROR", "depth": depth,
+                      "detail": f"{type(exc).__name__}: {exc}"}
+        _stage(result, "bmc", "ERROR", result.bmc["detail"])
+        return None
+    result.bmc = outcome.to_dict()
+    result.bmc["seconds"] = config.bmc_seconds
+    if not (outcome.found and outcome.all_steps_applied):
+        if outcome.verdict == UNSUPPORTED:
+            status, reason = "UNSUPPORTED", outcome.reason
+        elif outcome.found:
+            status, reason = "NO_WITNESS", (
+                "the symbolic witness needs a step the model refuses, which the "
+                "downstream stages cannot re-run; recorded as a miss, never a "
+                "finding")
+        else:
+            status, reason = "NO_WITNESS", (outcome.reason
+                                            or f"no symbolic witness at depth {depth}")
+        _stage(result, "bmc", status, reason, result.bmc)
+        return None
+    steps = list((outcome.witness or {}).get("steps") or ())
+    result.bmc["derivation"] = derivation
+    _stage(result, "bmc", "WITNESS",
+           f"{outcome.invariant_id}: {len(steps)} step(s) at depth {depth} "
+           f"({derivation}), replayed on the concrete target", result.bmc)
+    return _PortfolioCertificate([{
+        "invariant_id": outcome.invariant_id,
+        "minimal_sequence": [{"index": i, "action": s["action"], "actor": s["actor"],
+                              "params": dict(s.get("params") or {}),
+                              "target_contract": ""}
+                             for i, s in enumerate(steps)],
+        "reachable_by_attacker": bool(steps)
+        and steps[-1].get("actor") == (config.actor or "attacker"),
+        "reason": f"symbolic witness at depth {depth}, replayed on the concrete target",
+    }])
+
+
 def _plan_escalation(result: "PipelineResult", target: Any, config: "PipelineConfig") -> Any:
     """Escalate a bounded negative to failure-directed planning (``plan``).
 
@@ -2979,6 +3070,10 @@ def _run_protocol_source_pipeline(
                                        started=_started)
         if fallback is not None:
             cert = fallback
+    if not cert.broke:
+        symbolic = _bmc_escalation(result, target, config, started=_started)
+        if symbolic is not None:
+            cert = symbolic
     if not cert.broke:
         planned = _plan_escalation(result, target, config)
         if planned is not None:
@@ -3992,6 +4087,12 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
                                        started=_started)
         if fallback is not None:
             cert = fallback
+    if not cert.broke:
+        # A deep ordered lifecycle is invisible to an enumeration bound, so the
+        # symbolic solve gets its chance before the run is called a negative.
+        symbolic = _bmc_escalation(result, target, config, started=_started)
+        if symbolic is not None:
+            cert = symbolic
     if not cert.broke:
         # The same escalation the deployment path has. Without it ``config.plan``
         # was honoured only by ``run_pipeline``, so ``blackheart solve --source``

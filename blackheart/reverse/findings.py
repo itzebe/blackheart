@@ -20,6 +20,7 @@ jump table was not read.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Sequence
 
 from ..deployed_selectors import analyse_selectors
 from .abi import resolve_signature
@@ -34,6 +35,7 @@ INCOMPLETE = "INCOMPLETE"
 #: A rule id -> the objective category it feeds, so the taxonomy cannot drift.
 RULE_CATEGORIES = {
     "delegatecall-controlled": "auth-bypass",
+    "unguarded-sibling-write": "access-control",
     "selfdestruct-reachable": "denial-of-service",
     "unguarded-state-write": "access-control",
     "unchecked-call-value": "silent-transfer-failure",
@@ -213,6 +215,49 @@ def _findings_for(behaviour: FunctionBehaviour, proxy_kind: str,
     return out
 
 
+def _sibling_findings(
+        functions: "Sequence[FunctionBehaviour]") -> list[ReverseFinding]:
+    """One authority slot, one guarded writer, one unguarded sibling.
+
+    The per-function rule fires only when a function never reads ``CALLER`` at
+    all. A bypass is usually the other way round: the guarded writer establishes
+    that a slot *is* an authority slot, and a sibling writes the same slot without
+    the check. That shape is invisible to a per-function summary, and it is the
+    one the source-level ``siblings`` rule finds -- here with no source at all.
+    """
+    writers: dict[int, list[FunctionBehaviour]] = {}
+    for behaviour in functions:
+        if behaviour.summary_unknown:
+            continue
+        for slot in behaviour.storage_writes:
+            if slot is None:
+                continue
+            writers.setdefault(slot, []).append(behaviour)
+    out: list[ReverseFinding] = []
+    for slot in sorted(writers):
+        group = writers[slot]
+        guarded = [b for b in group if b.caller_checked]
+        unguarded = [b for b in group if not b.caller_checked]
+        if not guarded or not unguarded:
+            continue
+        guarded_names = ", ".join(sorted(b.signature or b.selector for b in guarded))
+        for behaviour in unguarded:
+            out.append(ReverseFinding(
+                rule="unguarded-sibling-write", category=RULE_CATEGORIES[
+                    "unguarded-sibling-write"], severity_hint="high",
+                selector=behaviour.selector, signature=behaviour.signature,
+                offset=behaviour.entry, evidence=(
+                    f"{behaviour.selector} {behaviour.signature or '?'} writes slot "
+                    f"{hex(slot)} with no caller check, while {guarded_names} "
+                    f"writes the same slot behind one"),
+                question="Can any caller take the authority this slot gates by "
+                         "calling the sibling that skips the check?",
+                limit="the slot's meaning is unmodelled: this proves one writer "
+                      "checks CALLER and another does not, not that the slot gates "
+                      "value or ownership"))
+    return out
+
+
 def reverse_report(code: str | bytes, *, with_cfg: bool = False) -> ReverseReport:
     """Summarise a closed component and list the leads its bytecode supports."""
     raw = bytes(code) if isinstance(code, (bytes, bytearray)) else None
@@ -231,6 +276,7 @@ def reverse_report(code: str | bytes, *, with_cfg: bool = False) -> ReverseRepor
     findings: list[ReverseFinding] = []
     for behaviour in functions:
         findings.extend(_findings_for(behaviour, proxy.kind, proxy_slots))
+    findings.extend(_sibling_findings(functions))
 
     report = ReverseReport(
         code_size=cfg.code_size if raw is None else len(raw),

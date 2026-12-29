@@ -143,6 +143,12 @@ class _Program:
     params: tuple[str, ...]          # every declared parameter, in order
     used: frozenset[str]             # the parameters the model reads or writes
     accounts: frozenset[str]
+    #: Names the source reads that are **not** the caller's choice: a struct
+    #: field (Go's ``b.admin``) or a declared constant. They are seeded to their
+    #: own value, never offered to the certifier as an input -- a caller-chosen
+    #: authority would let the search hand the attacker a privilege the code
+    #: never gives it.
+    fixed: tuple[tuple[str, Any], ...] = ()
 
 
 def _parse_condition(text: str, env: dict[str, Any]) -> tuple:
@@ -202,7 +208,8 @@ def _parse_statement(stmt: str, env: dict[str, Any]) -> Optional[tuple]:
     raise ValueError(f"unsupported statement: {stmt}")
 
 
-def _parse_method(name: str, params: list[str], body: str) -> _Program:
+def _parse_method(name: str, params: list[str], body: str,
+                  fixed: dict[str, Any] | None = None) -> _Program:
     env: dict[str, Any] = {"accounts": set(), "values": set()}
     actions: list[tuple] = []
     for stmt in _split_top(body, ";"):
@@ -211,12 +218,14 @@ def _parse_method(name: str, params: list[str], body: str) -> _Program:
             actions.append(action)
     if not actions:
         raise ValueError("no modelled statement")
+    fixed = dict(fixed or {})
     used = set(env["accounts"]) | set(env["values"])
-    unknown = used - set(params) - {"who"}
+    unknown = used - set(params) - set(fixed) - {"who"}
     if unknown:
         raise ValueError(f"uses undeclared identifiers: {sorted(unknown)}")
-    accounts = frozenset(env["accounts"] - {"who"})
-    return _Program(tuple(actions), tuple(params), frozenset(used), accounts)
+    accounts = frozenset(env["accounts"] - {"who"} - set(fixed))
+    return _Program(tuple(actions), tuple(params), frozenset(used), accounts,
+                    tuple(sorted(fixed.items())))
 
 
 # --------------------------------------------------------------------------- #
@@ -299,6 +308,8 @@ class TokenTarget(PureState):
         if program is None:
             return
         env: dict[str, Any] = {"who": actor}
+        for name, value in program.fixed:
+            env[name] = value
         for name in program.params:
             if name in params:
                 env[name] = params[name]

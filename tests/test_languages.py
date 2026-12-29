@@ -165,11 +165,17 @@ def test_a_leads_only_language_is_refused_by_name(tmp_path: Path):
     assert "A rule pack only" in message
 
 
-def test_a_model_behind_another_command_names_that_command(tmp_path: Path):
+def test_a_go_tree_without_the_ledger_shape_is_refused_with_its_own_reason(
+        tmp_path: Path):
+    """Go derives from the tree now, so the refusal is the deriver's, not a shrug.
+
+    A Go tree with no balances-shaped struct yields no model, and the reason names
+    what was looked for -- never a clean result over code no model opened.
+    """
     (tmp_path / "main.go").write_text("package main\nfunc main(){}\n")
     with pytest.raises(source_model.ModelNotDerivable) as caught:
         source_model.derive_model_target(str(tmp_path))
-    assert "blackheart cosmos from-go" in str(caught.value)
+    assert "no go class with a balances map" in str(caught.value)
 
 
 def test_vyper_now_derives_a_certifiable_target(tmp_path: Path):
@@ -336,12 +342,24 @@ def test_the_derivable_families_are_exactly_the_source_seam_derivers():
     assert set(languages.DERIVABLE_FAMILIES) == set(DERIVERS)
 
 
-def test_a_model_behind_another_command_is_routed_to_it():
-    """Go's model lives behind ``blackheart cosmos``; TON is now derivable through
-    the ledger (accounting) family, while ``ton hunt`` stays the authorization path."""
-    assert languages.models_for("Go") == ("cosmos",)
-    assert not languages.has_model("Go")
-    assert languages.model_via("Go").startswith("blackheart cosmos")
+def test_every_executable_language_derives_from_its_own_tree():
+    """Go was the last language whose model lived behind another command.
+
+    ``cosmos from-go`` maps a tree's handlers onto a *reference* accounting model,
+    so ``hunt --source`` refused a Go tree. The ledger dialect now derives a model
+    from the struct's own accounting, so every EXECUTABLE language reaches
+    ``derive_model_target`` and none is routed elsewhere.
+    """
+    from blackheart.ingest.source_model import DERIVERS
+
+    assert languages.models_for("Go") == ("cosmos", "ledger")
+    assert languages.has_model("Go")
+    assert languages.model_via("Go").startswith("blackheart hunt --source")
+    for name in languages.MODELS:
+        entry = languages.get(name)
+        if entry.tier != languages.TIER_EXECUTABLE:
+            continue
+        assert any(family in DERIVERS for family in entry.models), name
     # TON: the seam derives the accounting model (ledger); ton hunt is the
     # authorization surface, still named on the entry.
     assert languages.models_for("TON FunC/Tact") == ("ton-derive", "ledger")

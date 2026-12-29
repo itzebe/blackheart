@@ -1383,6 +1383,18 @@ class ProtocolTarget(Target, PureState):
                          if name in root_params}
         callee_params.update({name: params[name] for name in model.params
                               if name in params and name not in callee_params})
+        if call.value is not None and "__value__" not in callee_params:
+            # A payable callback receives the value the call carried: the actor
+            # sends back what it was just paid, never an invented amount. Without
+            # this the re-entered operation credited its ledger and no ether
+            # arrived, so a *guarded* bank's callback read as an unbacked claim.
+            try:
+                callee_params["__value__"] = _eval(
+                    call.value, caller_state, real_actor, params, call_ctx)
+            except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                # An unreadable value is not zero: leave it missing so the
+                # re-entry is not offered and the reason names the gap.
+                pass
         missing = [name for name in model.params if name not in callee_params]
         if missing:
             reason = (f"{where}: re-entry {choice} needs {', '.join(missing)}, "

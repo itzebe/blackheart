@@ -1507,6 +1507,15 @@ _ASM_TRAILING_PARAM_RE = re.compile(
     r"^(?:let\s+)?(?P<target>[A-Za-z_]\w*)\s*:=\s*shr\s*\(\s*96\s*,\s*"
     r"calldataload\s*\(\s*sub\s*\(\s*calldatasize\s*\(\s*\)\s*,\s*\d+\s*\)\s*\)"
     r"\s*\)$", re.S)
+#: ``ok := call(gas(), <receiver>, <value>, ...)`` -- a low-level call written in
+#: assembly. The receiver is a name the model resolves (a state variable, a
+#: parameter, ``msg.sender``); an indexed or computed receiver refuses the block.
+_ASM_CALL_RE = re.compile(
+    r"^(?:let\s+)?(?:(?P<result>[A-Za-z_$]\w*)\s*:=\s*)?"
+    r"(?P<op>call|staticcall|delegatecall)\s*\((?P<args>.*)\)$", re.S)
+_ASM_RECEIVER_RE = re.compile(
+    r"^(?:payable\s*\(\s*)?(?P<name>[A-Za-z_$][\w$]*(?:\.[A-Za-z_]\w*)?)"
+    r"(?:\s*\))?$")
 #: ``chainId := chainid()`` reads the EIP-155 chain id, a constant per chain. The
 #: model treats it as a bounded declared input (it cannot know which chain the
 #: target runs on) rather than guessing one, so a chain-id comparison is explored.
@@ -2997,9 +3006,75 @@ def _model_dispatch_result(body: str, condition: Optional[tuple], effects: list,
     return True
 
 
+def _asm_call(line: str, condition: tuple, opaques: Optional[dict],
+              state_names: Optional[frozenset]) -> Optional[_Call]:
+    """An assembly ``call``/``staticcall``/``delegatecall`` as a modelled call.
+
+    ``call(gas(), to, value, ...)`` moves ``value`` to ``to`` and runs its code;
+    with no calldata that is a native payment (the model already prices
+    ``x.call{value: v}("")`` the same way), and with a receiver the caller chose it
+    is a bounded callback. ``delegatecall`` is accepted only through a **declared
+    state variable** -- an actor-chosen delegate is arbitrary code the model
+    cannot bound, so it stays a gap rather than becoming a silent no-op. The
+    success flag, when bound to a local, is a bounded input (0/1), so a
+    ``switch``/``if`` on it explores both arms.
+    """
+    text = line.strip()
+    # ``pop(call(...))`` discards the success flag; the call still happens.
+    while text.startswith("pop(") and text.endswith(")"):
+        text = text[len("pop("):-1].strip()
+    match = _ASM_CALL_RE.match(text)
+    if match is None:
+        return None
+    op = match.group("op")
+    args = _split_args(match.group("args"))
+    if len(args) < 2:
+        return None
+    raw_receiver = args[1].strip()
+    # ``sload(implementation.slot)`` reads the delegation slot: the receiver is
+    # the state variable the slot names, never a guessed address.
+    sload = re.fullmatch(r"sload\s*\(\s*(?P<name>[A-Za-z_$][\w$]*)"
+                         r"(?:\.slot)?\s*\)", raw_receiver)
+    if sload is not None:
+        raw_receiver = sload.group("name")
+    # Yul's own names for the sender: ``caller()``/``origin()``.
+    raw_receiver = {"caller()": "msg.sender", "origin()": "tx.origin",
+                    "caller ()": "msg.sender", "origin ()": "tx.origin"}.get(
+        raw_receiver, raw_receiver)
+    receiver_match = _ASM_RECEIVER_RE.match(raw_receiver)
+    if receiver_match is None:
+        return None
+    receiver = receiver_match.group("name")
+    if receiver.startswith(("address.", "type.")) or "[" in receiver:
+        return None
+    if op == "delegatecall" and (state_names is None or receiver not in state_names):
+        return None
+    value: Optional[tuple] = None
+    if op == "call" and len(args) >= 3:
+        raw = args[2].strip()
+        if raw not in ("", "0", "0x0"):
+            try:
+                value = _parse_value(raw)
+            except ValueError:
+                return None
+    result = match.group("result") or ""
+    fallback: Optional[tuple] = None
+    if result:
+        if opaques is None:
+            return None
+        key = "__opaque_asm_call_"
+        while key in opaques:
+            key += "_"
+        opaques[key] = (0, 1)
+        fallback = ("opaque", key)
+    return _Call(receiver, op, (), condition, assign_to=result,
+                 assign_fallback=fallback, value=value)
+
+
 def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
                      unmodelled: list, opaques: Optional[dict],
-                     state_names: Optional[frozenset]) -> bool:
+                     state_names: Optional[frozenset],
+                     calls: Optional[list] = None) -> bool:
     """Model an assembly block made only of the recognised shapes.
 
     A trailing-parameter read is an address the caller appended to the calldata,
@@ -3012,16 +3087,33 @@ def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
     """
     # The statement text is whitespace-collapsed, so a second assignment starts
     # after whitespace rather than on its own line.
-    lines = [line.strip() for line in re.split(
+    raw_lines = [line.strip() for line in re.split(
         r"[;\n]|\s+(?=[A-Za-z_$]\w*\s*:=)", body or "") if line.strip()]
+    # ``let x := ...`` is split after the keyword by the declaration rule; a
+    # bare ``let`` belongs to the statement that follows it.
+    lines: list[str] = []
+    for line in raw_lines:
+        if line == "let":
+            lines.append("let")
+            continue
+        if lines and lines[-1] == "let":
+            lines[-1] = f"let {line}"
+        else:
+            lines.append(line)
+    lines = [line for line in lines if line != "let"]
     if not lines:
         return False
     pending: list[tuple] = []
     for line in lines:
+        call = _asm_call(line, condition, opaques, state_names)
+        if call is not None:
+            pending.append(("call", call))
+            continue
         if _ASM_FREEMEM_STORE_RE.match(line):
             continue
         if _ASM_FREEMEM_LOAD_RE.match(line):
-            pending.append(("assign", _ASM_FREEMEM_LOAD_RE.match(line).group("target"),
+            pending.append(("effect", "assign",
+                            _ASM_FREEMEM_LOAD_RE.match(line).group("target"),
                             None, ("num", 0), True))
             continue
         match = _ASM_SSTORE_RE.match(line)
@@ -3037,21 +3129,23 @@ def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
                 value = _parse_value(match.group("value"))
             except ValueError:
                 return False
-            pending.append(("assign", slot, None, value, False))
+            pending.append(("effect", "assign", slot, None, value, False))
             continue
         match = _ASM_TRAILING_PARAM_RE.match(line)
         if match is not None:
             value = _opaque_assignment(match.group("target"), opaques, "address")
             if value is None:
                 return False
-            pending.append(("assign", match.group("target"), None, value, True))
+            pending.append(("effect", "assign", match.group("target"), None,
+                            value, True))
             continue
         match = _ASM_CHAINID_RE.match(line)
         if match is not None:
             value = _opaque_assignment(match.group("target"), opaques, "num")
             if value is None:
                 return False
-            pending.append(("assign", match.group("target"), None, value, True))
+            pending.append(("effect", "assign", match.group("target"), None,
+                            value, True))
             continue
         match = _ASM_LOCAL_DECL_RE.match(line)
         if match is not None:
@@ -3060,10 +3154,18 @@ def _model_asm_block(body: str, condition: tuple, effects: list, ordered: list,
                 value = _opaque_assignment(match.group("target"), opaques, "address")
                 if value is None:
                     return False
-                pending.append(("assign", match.group("target"), None, value, True))
+                pending.append(("effect", "assign", match.group("target"),
+                                None, value, True))
                 continue
         return False
-    for kind, target, _index, value, local in pending:
+    for item in pending:
+        if item[0] == "call":
+            call = item[1]
+            if calls is not None:
+                calls.append(call)
+            ordered.append(call)
+            continue
+        _tag, kind, target, _index, value, local = item
         effect = _Effect(kind, target, None, value, condition, local=local)
         effects.append(effect)
         ordered.append(effect)
@@ -3277,7 +3379,7 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             # opcode refuses the block inside ``_model_asm_block``, so a
             # literal-slot ``sstore`` or a ``call`` cannot pass as inert.
             if _model_asm_block(block, condition, effects, ordered, unmodelled,
-                                opaques, state_names):
+                                opaques, state_names, calls):
                 return False
         unmodelled.append(stmt)
         return False

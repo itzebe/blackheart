@@ -476,6 +476,25 @@ total. A citation is never softened into a
 plausible one, and a bounded negative is still never clean. Acceptance bar:
 `tests/test_grounding.py`; see `docs/GROUNDING.md` and `skills/grounding-gate/`.
 
+**A rendered report may not outrun the record it renders**
+(`grounding/narrative.py`). A citation is only half of what a report can get
+wrong; the other half cites nothing -- `MISSION.md` saying `CONFIRMED` over a
+record that holds `STRONGLY_SUPPORTED`, or `PAYABLE` over `POTENTIALLY PAYABLE`,
+which is the sentence a submission reviewer reads first. Every outcome word in the
+text must be one the record's own **decision fields** carry (`status`, `verdict`,
+`disposition`, `determination`, `payable`, `gate`, `confirmed`, `decision`); a
+word the record does not carry is `UNSUPPORTED_VERDICT`, a word carried only in a
+note is `CONTRADICTED_VERDICT`, and a compound outcome is one claim -- reporting
+`PAYABLE` over `POTENTIALLY PAYABLE` has strengthened it, not restated it. A
+negated outcome (`REPRODUCED, NOT CONFIRMED`) is the absence of a claim, and
+reading it as one made the gate fire on the honest line; a cited `file:line` is
+resolved through the claim gate; an absent record grounds nothing. `mission`
+records the answer in `mission.json` (`narrative_grounding`) and appends a
+`## Narrative grounding` section to `MISSION.md` when the text failed, and
+`blackheart ground --report FILE --record-json FILE` audits any rendered artifact.
+The gate can only refuse a sentence, never upgrade a verdict. Acceptance bar:
+`tests/test_narrative_grounding.py`; see `docs/GROUNDING.md`.
+
 ## How to work here
 
 1. **Read the mindset first.** `python3 -m blackheart mindset` before anything

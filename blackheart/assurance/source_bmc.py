@@ -16,6 +16,8 @@ A family it cannot express is ``UNSUPPORTED`` with the reason, never guessed.
 
 from __future__ import annotations
 
+import time
+
 import copy
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -38,6 +40,11 @@ class SourceBmcResult:
     solver: str = "builtin"
     witness: Optional[dict] = None
     replayed: bool = False
+    #: True when every witness step *applied*. The symbolic search may use a
+    #: guard-false transition (an operation the model refuses); a caller that
+    #: re-runs the sequence through the executor cannot replay one, so it must
+    #: know rather than assume.
+    all_steps_applied: bool = True
     reason: str = ""
     bound: dict = field(default_factory=dict)
 
@@ -53,6 +60,7 @@ class SourceBmcResult:
             "solver": self.solver,
             "witness": dict(self.witness) if self.witness else None,
             "replayed": self.replayed,
+            "all_steps_applied": self.all_steps_applied,
             "reason": self.reason,
             "bound": dict(self.bound),
         }
@@ -94,6 +102,36 @@ def _conservation_expr(inv_id: str, actors: tuple[str, ...]) -> Optional[Expr]:
     if any(ch in mapping + total for ch in "[](). "):
         return None
     return eq(_sum([Var(f"{mapping}[{a}]") for a in actors]), Var(total))
+
+
+_INT = __import__("re").compile(r"\b(\d+)\b")
+
+
+def derived_depth(target: Any, floor: int = 12, cap: int = 40) -> tuple[int, str]:
+    """A depth the model's own gates need, derived and capped.
+
+    A guard ``epochs >= 12`` cannot be satisfied in fewer than twelve operations
+    before the gated one, so a bound below that is a bound the code guarantees to
+    be empty -- the search would spend its path budget proving what the literal
+    already says. The largest integer in the model's guard texts is the threshold
+    the code compares against; the depth is that plus the operation that crosses
+    it, never below ``floor`` and never above ``cap`` (a timestamp threshold is
+    not reachable by depth, and the run reports the cap as its bound).
+    """
+    models = tuple(getattr(target, "op_models", lambda: ())() or ())
+    needed = 0
+    for spec in models:
+        for text in getattr(spec, "guard_text", ()) or ():
+            for raw in _INT.findall(str(text)):
+                value = int(raw)
+                if value > needed:
+                    needed = value
+    depth = min(max(floor, needed + 2), cap)
+    reason = (f"depth {depth} derived from the model's guard threshold {needed}"
+              if needed else f"depth {depth} (no guard threshold; the floor)")
+    if needed + 2 > cap:
+        reason += f", capped at {cap}"
+    return depth, reason
 
 
 def symbolic_invariants(target: Any,
@@ -170,7 +208,8 @@ def _replay(target: Any, steps: list[dict]) -> Optional[str]:
 
 
 def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
-             max_paths: int = 200_000) -> SourceBmcResult:
+             max_paths: int = 200_000,
+             seconds: float = 0.0) -> SourceBmcResult:
     """Run the deep SMT search over ``target``'s conservation invariants.
 
     A ``SAT`` is accepted only with a replay on the concrete target; a symbolic
@@ -193,10 +232,11 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
         )
     domains = _domains(target)
     initial = _initial_scalars(target)
+    deadline = (time.monotonic() + seconds) if seconds > 0 else None
     best: Optional[SourceBmcResult] = None
     for inv_id, expr in invs:
         result = bmc(ops, expr, domains=domains, initial=initial,
-                     depth=depth, max_paths=max_paths)
+                     depth=depth, max_paths=max_paths, deadline=deadline)
         if result.verdict == SAT and result.witness:
             steps = _steps(result.witness["sequence"], result.witness["assignment"],
                            op_models)
@@ -204,12 +244,14 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
             if broken:
                 clean_steps = [{k: v for k, v in s.items() if not k.startswith("_")}
                                for s in steps]
+                applied = not any(s.get("_guard_false") for s in steps)
                 return SourceBmcResult(
                     verdict=SAT, invariant_id=broken, depth=depth,
                     solver=result.solver,
                     witness={"steps": clean_steps,
                              "assignment": dict(result.witness["assignment"])},
                     replayed=True,
+                    all_steps_applied=applied,
                     reason="the symbolic witness replays on the concrete target",
                     bound=result.bound,
                 )

@@ -46,11 +46,35 @@ from .records import (
     record_claims,
     record_grounding_summary,
 )
+from .narrative import (
+    CONTRADICTED_VERDICT,
+    UNRESOLVED_CLAIM,
+    UNSUPPORTED_VERDICT,
+    VERDICT_FAMILIES,
+    VERDICT_PHRASES,
+    VERDICT_WORDS,
+    NarrativeFinding,
+    NarrativeReport,
+    ground_narrative,
+    ground_report_file,
+    render_section,
+)
 from .resolve import GroundTruth, GroundingError
 
 __all__ = [
     "CLAIM_KINDS",
     "CONTRADICTED",
+    "CONTRADICTED_VERDICT",
+    "NarrativeFinding",
+    "NarrativeReport",
+    "UNRESOLVED_CLAIM",
+    "UNSUPPORTED_VERDICT",
+    "VERDICT_FAMILIES",
+    "VERDICT_PHRASES",
+    "VERDICT_WORDS",
+    "ground_narrative",
+    "ground_report_file",
+    "render_section",
     "Claim",
     "ClaimResult",
     "FORBIDDEN_CONCLUSION_WORDS",

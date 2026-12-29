@@ -89,6 +89,7 @@ def bmc(
     initial: Optional[dict[str, int]] = None,
     depth: int,
     max_paths: int = 200_000,
+    deadline: Optional[float] = None,
 ) -> BmcResult:
     """Run the symbolic executor at ``depth`` and return one honest verdict.
 
@@ -102,10 +103,13 @@ def bmc(
         initial=initial,
         max_depth=depth,
         max_paths=max_paths,
+        deadline=deadline,
     )
     bound = {"max_depth": depth, "max_paths": max_paths,
              "paths": result.paths, "pruned": result.pruned,
              "exhausted": result.exhausted, "solver": result.solver}
+    if result.bound.get("deadline"):
+        bound["deadline"] = True
     if result.violations:
         # The shortest witness is the most useful, and the one a replay should
         # re-check; ``execute`` accepted it only with a re-evaluated SAT model.
@@ -118,12 +122,14 @@ def bmc(
             reason=best.reason, bound=bound,
         )
     if not result.exhausted:
+        stopped = ("the wall-clock deadline stopped the search"
+                   if result.bound.get("deadline") else
+                   f"the path budget ({max_paths}) stopped the search")
         return BmcResult(
             verdict=TRUNCATED, depth=depth, paths=result.paths,
             solver=result.solver,
-            reason=(f"the path budget ({max_paths}) stopped the search before "
-                    f"depth {depth}; a wider bound is a next action, not a "
-                    f"negative"), bound=bound,
+            reason=(f"{stopped} before depth {depth}; a wider bound or more time "
+                    f"is a next action, not a negative"), bound=bound,
         )
     if result.unknown:
         return BmcResult(

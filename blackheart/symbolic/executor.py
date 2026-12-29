@@ -16,6 +16,7 @@ operation is not half-applied.
 from __future__ import annotations
 
 import itertools
+import time
 from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Optional
@@ -340,9 +341,18 @@ def execute(
     initial: Optional[dict[str, int]] = None,
     max_depth: int = 3,
     max_paths: int = 500,
+    deadline: Optional[float] = None,
 ) -> SymbolicResult:
-    """Explore symbolic paths up to ``max_depth``; a SAT witness is a violation."""
+    """Explore symbolic paths up to ``max_depth``; a SAT witness is a violation.
+
+    ``deadline`` is a ``time.monotonic()`` instant. A path budget is not a time
+    budget: one symbolic path can take seconds, so a deep run bounded only by
+    paths can hang for a quarter of an hour. Hitting the deadline stops the walk
+    with ``exhausted = False`` -- the same honest ``TRUNCATED`` a path budget
+    produces, never a clean result.
+    """
     ops = list(ops)
+    timed_out = False
     from .smt import current_backend
     result = SymbolicResult(bound={"max_depth": max_depth, "max_paths": max_paths},
                             solver="z3" if current_backend() is not None else "builtin")
@@ -352,6 +362,11 @@ def execute(
     }
 
     def walk(current: dict[str, Expr], constraints: list[Expr], path: list[str], depth: int) -> None:
+        nonlocal timed_out
+        if deadline is not None and time.monotonic() >= deadline:
+            timed_out = True
+            result.exhausted = False
+            return
         if depth >= max_depth or result.paths >= max_paths:
             if result.paths >= max_paths:
                 result.exhausted = False
@@ -393,6 +408,8 @@ def execute(
                         walk(current, failed, path + [f"{op.name}!guard({actor})"], depth + 1)
 
     walk(state, [], [], 0)
+    if timed_out:
+        result.bound["deadline"] = True
     return result
 
 

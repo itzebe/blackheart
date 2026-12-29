@@ -12769,6 +12769,9 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
         time_budget=getattr(args, "time_budget", 0.0),
+        bmc=not getattr(args, "no_bmc", False),
+        bmc_depth=getattr(args, "bmc_depth", 0),
+        bmc_seconds=getattr(args, "bmc_seconds", 120.0),
         plan=getattr(args, "plan", False),
         plan_depth=getattr(args, "plan_depth", 6),
         plan_attempts=getattr(args, "plan_attempts", 20_000),
@@ -13672,6 +13675,11 @@ def cmd_solve(args: argparse.Namespace) -> int:
         protocol=args.protocol,
         auto_install=getattr(args, "auto_install", None),
         max_depth=args.certify_depth,
+        # `solve` is the failure-directed planner; the symbolic escalation is
+        # `pipeline --bmc` (or `assure bmc`). Running both deep searches in one
+        # command doubles the cost for no second verdict, and an unbounded
+        # symbolic walk turned a four-operation fixture into a 15-minute run.
+        bmc=False,
         plan=True,
         plan_goals=tuple(args.goal or ()),
         plan_depth=args.depth,
@@ -14067,9 +14075,19 @@ def cmd_logic_review(args: argparse.Namespace) -> int:
 
 def cmd_ground(args: argparse.Namespace) -> int:
     """Ground every claim in an artifact: nothing false passes, nothing unverified passes."""
-    from .grounding import audit_claims, audit_text, dumps, ground_record, parse_claims
+    from .grounding import (audit_claims, audit_text, dumps, ground_record,
+                            ground_report_file, parse_claims)
 
     root = args.root or "."
+    if args.report:
+        if not args.record_json:
+            print("--report needs --record-json: a narrative is grounded against "
+                  "the record it renders", file=sys.stderr)
+            return 2
+        narrative = ground_report_file(args.report, args.record_json, root=root)
+        print(json.dumps(narrative.to_dict(), indent=2) if args.json
+              else narrative.render())
+        return narrative.exit_code
     if args.record:
         from .findings import FindingRepository
         from .store_paths import findings_root
@@ -17384,6 +17402,12 @@ def build_parser() -> argparse.ArgumentParser:
                      help="findings repository root (default: the configured store)")
     gnd.add_argument("--evidence-root", default="",
                      help="evidence store root (default: the configured store)")
+    gnd.add_argument("--report", default="",
+                     help="a rendered artifact to ground against --record-json: no "
+                          "outcome word may be one the record did not decide")
+    gnd.add_argument("--record-json", default="",
+                     help="the JSON record the report renders (mission.json, "
+                          "driver.json, a candidate record)")
     gnd.add_argument("--json", action="store_true", help="render the report as JSON")
     gnd.set_defaults(func=cmd_ground)
 
@@ -20120,6 +20144,16 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--time-budget", type=float, default=0.0,
                     help="wall-clock seconds for the source run; on expiry it stops "
                          "between contracts and reports INCOMPLETE (0 = no budget)")
+    pl.add_argument("--no-bmc", action="store_true",
+                    help="do not escalate a bounded negative to the symbolic "
+                         "search (it solves the conservation family at a depth "
+                         "the enumeration cannot afford)")
+    pl.add_argument("--bmc-depth", type=int, default=0,
+                    help="depth for the symbolic escalation (0 derives "
+                         "max(max_depth + 6, 12))")
+    pl.add_argument("--bmc-seconds", type=float, default=120.0,
+                    help="wall-clock seconds the symbolic escalation may spend "
+                         "(a path budget is not a time budget; default 120)")
     pl.add_argument("--plan", action="store_true",
                     help="escalate a bounded negative to failure-directed planning: "
                          "plan backwards from each refused guard instead of "

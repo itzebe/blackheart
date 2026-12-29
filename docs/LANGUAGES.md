@@ -41,6 +41,13 @@ infrastructure**.
 - **Executable:** Solidity, Vyper, Rust/Substrate (pallet *and* Anchor), Go
   (Cosmos SDK), JavaScript/TypeScript, Python, Java, C#, PHP, Ruby, TON
   FunC/Tact, **Cairo**, **Move**.
+
+Go was the last language whose model lived behind another command:
+`cosmos from-go` maps a tree's handlers onto a *reference* accounting model, so
+`hunt --source` refused a Go tree. The shared ledger dialect now derives a model
+from the struct's own accounting (a `balances` map and a value-moving method),
+and a struct field a guard compares against (`b.admin`) is seeded as a third
+party rather than offered as an operation input. See `docs/GO_COSMOS.md`.
 - **Repro-only:** none. Cairo and Move were the last two; both now derive the
   shared ledger model (`ingest/ledger_synth.py`) from their own source, so a
   witness can be produced from the tree rather than only replayed from a spec.

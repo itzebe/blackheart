@@ -7,6 +7,62 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- The narrative gate (`grounding/narrative.py`, `blackheart ground --report FILE
+  --record-json FILE`). The claim gate resolves what a sentence cites; this gate
+  refuses the sentence that cites nothing but reports an outcome the run never
+  decided -- `MISSION.md` saying `CONFIRMED` over a record holding
+  `STRONGLY_SUPPORTED`, or `PAYABLE` over `POTENTIALLY PAYABLE`. Every outcome
+  word in the text must be one the record's own decision fields carry; a word it
+  does not carry is `UNSUPPORTED_VERDICT`, a word carried only in a note is
+  `CONTRADICTED_VERDICT`, a compound outcome is one claim (`PAYABLE` over
+  `POTENTIALLY PAYABLE` strengthens it), a negated outcome (`REPRODUCED, NOT
+  CONFIRMED`) is the absence of a claim, a cited `file:line` is resolved through
+  the claim gate, and an absent record grounds nothing. `mission` records the
+  answer in `mission.json` and appends a `## Narrative grounding` section to
+  `MISSION.md` when the text failed. The gate can only refuse a sentence, never
+  upgrade a verdict. Acceptance bar: `tests/test_narrative_grounding.py`; see
+  `docs/GROUNDING.md`.
+- A Go ledger model (`ingest/ledger_synth.py`). Go was `EXECUTABLE` only through
+  the Cosmos *reference* accounting model, so `hunt --source` refused a Go tree.
+  A Go struct with a `balances` map whose methods move value now derives the same
+  ledger model Java/C#/PHP/Ruby/Move/Cairo use (the receiver is stripped, `:=`
+  declares, `if cond { return err }` is a guard), asserting `conservation` and
+  `supply-authorization`; a struct field a guard compares against (`b.admin`) is
+  seeded as a third party, never an operation input, and a `_test.go` file is a
+  harness. Measured: `tests/fixtures/go_ledger/vulnerable` reproduces both
+  invariants and the guarded twin holds. Acceptance bar:
+  `tests/test_golang_ledger.py`; see `docs/GO_COSMOS.md` and `docs/LANGUAGES.md`.
+- Assembly payout calls are modelled (`synthesize._ASM_CALL_RE`): an
+  `ok := call(gas(), receiver, value, ...)` Yul block is a value-carrying call with
+  its Yul `caller()`/`origin()` mapped to `msg.sender`/`tx.origin`, so a contract
+  that pays out through inline assembly reaches the model instead of reading as an
+  opaque gap. Acceptance bar: `tests/test_asm_payout.py`.
+- `reverse` derives `unguarded-sibling-write`: one function writes a storage slot
+  behind a `CALLER` check and another writes the same slot without one -- the
+  source-level sibling-asymmetry rule, on bytecode alone, with no source. A lead,
+  never a finding. Acceptance bar: `tests/test_reverse.py`; see `docs/REVERSE.md`.
+
+### Fixed
+- A payable **callback** received no ether: a re-entered payable operation credited
+  its ledger while the frame carried no `__value__`, so a *guarded* bank (claim
+  debits then pays; deposit is payable) read as an unbacked claim and its guarded
+  twin was reported vulnerable -- a false positive in the one place it must not
+  happen. The callback now binds `__value__` from the call that reached it, so the
+  actor sends back what it was just paid. Acceptance bar:
+  `tests/test_callback_value.py`.
+- The symbolic escalation was unbounded in *time*: a path budget is not a time
+  budget, one deep path can take seconds, and an un-deadlined walk turned a
+  four-operation `solve` run into a fifteen-minute hang (the planner suite timed
+  out at 900 s). `symbolic.executor.execute` now takes a `deadline`,
+  `assurance.bmc`/`source_bmc.escalate` thread it through and report the same
+  honest `TRUNCATED` a path budget produces, the pipeline stage is bounded by
+  `bmc_seconds` (`--bmc-seconds`, default 120), and `solve` leaves the symbolic
+  escalation to `pipeline --bmc` instead of running two deep searches per
+  command. Acceptance bars: `tests/test_bmc.py`,
+  `tests/test_pipeline_bmc.py`, `tests/test_failure_planning.py`.
+- `derived_depth` (BMC escalation) derives the depth from the model's own guards
+  instead of a fixed floor, and `bmc`/`bmc_depth` are carried on `PipelineConfig`
+  from the CLI. Acceptance bar: `tests/test_pipeline_bmc.py`.
 - The grounding gate (`blackheart/grounding/`, `blackheart ground`). Every claim
   an agent or a model writes about an artifact is resolved against it: a file and
   line, a symbol, a verbatim quote, a command, an engine, an objective class, an

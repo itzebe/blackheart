@@ -435,3 +435,32 @@ def test_a_summary_that_reaches_another_entry_is_unknown_not_attributed():
     assert not any(f.selector == "11111111" for f in report.findings), \
         "a rule must not fire on code this selector may never run"
     assert "cannot be attributed" in " ".join(report.incomplete)
+
+
+def test_one_guarded_writer_beside_an_unguarded_sibling_is_a_lead():
+    """The guarded writer establishes that the slot is an authority slot; the
+    sibling that writes the same slot with no caller check is the bypass. That
+    shape is invisible to a per-function rule, and it needs no source."""
+    code = _two_selector("11111111", GUARDED_WRITE, "22222222", UNGUARDED_WRITE)
+    report = reverse_report(code)
+    leads = [lead for lead in report.findings
+             if lead.rule == "unguarded-sibling-write"]
+    assert [lead.selector for lead in leads] == ["22222222"], report.findings
+    lead = leads[0]
+    assert "0x7" in lead.evidence and "11111111" in lead.evidence
+    assert lead.severity_hint == "high"
+    assert RULE_CATEGORIES["unguarded-sibling-write"] == "access-control"
+    assert not report.clean
+
+
+def test_two_guarded_writers_of_one_slot_are_not_a_lead():
+    code = _two_selector("11111111", GUARDED_WRITE, "22222222", GUARDED_WRITE)
+    report = reverse_report(code)
+    assert "unguarded-sibling-write" not in [lead.rule for lead in report.findings]
+
+
+def test_unguarded_writers_of_different_slots_are_not_siblings():
+    other_slot = [("push", 1, 1), ("push", 1, 8), ("op", "SSTORE"), ("op", "STOP")]
+    code = _two_selector("11111111", GUARDED_WRITE, "22222222", other_slot)
+    report = reverse_report(code)
+    assert "unguarded-sibling-write" not in [lead.rule for lead in report.findings]
