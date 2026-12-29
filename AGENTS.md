@@ -2028,8 +2028,8 @@ import closure).
   `SpokePool.sol` rather than the child's file), and an AST surface carries its real
   path: `_path_for` took `src`'s third field -- the compiler's *global* source index --
   as an index into a one-element path list, so every evidence line of a single-unit
-  compile read `<source>:49`. Measured after: 25 of 40 modelled, 15 named gaps, first
-  at `contracts/Optimism_SpokePool.sol`. Acceptance bar:
+  compile read `<source>:49`. Measured after: 25 of 40 modelled, 15 named gaps, the first in the fetched
+  Across tree's own `Optimism_SpokePool.sol`. Acceptance bar:
   `tests/test_model_coverage.py` (an inherited modelled operation is counted and names
   its declaring file; an inherited refusal is a named gap),
   `tests/test_ast_surface.py` (a single supplied path names the file the AST is).
