@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20",
+  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29",
   "note": "Every record is independent. Participation gates default to false; monitoring is always allowed.",
   "targets": [
     {
@@ -4292,6 +4292,263 @@
       ],
       "value_class": "high",
       "notes": "Verified 2026-12-20 from the official policy, the official contract list (21 contracts on Base, 3/5 owner Safe, 2/5 admin Safe) and the audit page (Sherlock 2024 x3, Guardian 2026). Contract rewards are the largest: Critical = 10% of contract value, High = $5,000. Web rewards are $1,000/$500/$50. Known issues include the two contract-specific entries above."
+    },
+    {
+      "slug": "fyxer",
+      "name": "Fyxer (AI email assistant)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://fyxer.com/vulnerability-disclosure-policy",
+          "kind": "program",
+          "official": true,
+          "note": "In/out-of-scope assets, exclusions, severity tiers, reward ranges and the reporting channel; read 2026-12-29 (the page redirects to https://www.fyxer.com/vulnerability-disclosure-policy)."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Tiers from the policy: Critical $5,000-$10,000, High $1,000-$5,000, Medium $100-$1,000, Low swag or thanks.",
+          "Reporting channel stated by the policy: security@fyxer.com.",
+          "AI-agent participation is not addressed as a permission, but the policy says reports that appear AI-generated and unvalidated 'will not receive a response'; the permission therefore stays unknown, not permitted."
+        ]
+      },
+      "restrictions": [
+        "In scope is exactly fyxer.com and app.fyxer.com; every other site is out of scope.",
+        "Every report needs a working example the researcher validated by hand: the policy excludes 'reports from automated scanners with no working example' and will not triage AI-generated, unvalidated reports.",
+        "Excluded classes: physical access, social engineering, DoS/DDoS, spam or email bombing, third-party vulnerabilities, best-practice findings (missing headers) with no tangible impact, and attacks that only affect the reporter's own account."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "high",
+      "notes": "Added 2026-12-29 from the operator's program list; policy URL and scope verified by reading the official page. No repository or deployment is in scope, so this record is policy monitoring only until a written permission is read."
+    },
+    {
+      "slug": "route4me",
+      "name": "Route4Me (Route Planning)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://support.route4me.com/bug-bounty-program/",
+          "kind": "program",
+          "official": true,
+          "note": "In-scope assets, qualifying vulnerabilities, rules of engagement, safe-harbor terms and reward tiers; read 2026-12-29."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Tiers stated by the operator and matching the policy page's reward section: Low $100-$500, Medium $500-$1,000, High $1,000-$3,000, Critical $3,000-$10,000.",
+          "Reporting channel stated by the policy: security@route4me.com; the program promises to confirm receipt within 3 business days.",
+          "AI-agent participation is not addressed by the policy; permission stays unknown."
+        ]
+      },
+      "restrictions": [
+        "In scope: the route4me.com web platform, the customer-facing subdomains Route4Me operates, the REST API, and the official iOS and Android apps. An asset that is not listed is out of scope.",
+        "Unverified automated scanner output with no demonstrated exploitable impact is excluded, as are missing headers/cookie flags, version disclosure without a working exploit, DoS, and social engineering or physical attacks.",
+        "The acknowledgment window is a promise of receipt confirmation only, never of triage or payment."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "high",
+      "notes": "Added 2026-12-29 from the operator's program list; policy URL and scope verified by reading the official page. Testing requires the operator's authorization record before any asset is touched."
+    },
+    {
+      "slug": "coda",
+      "name": "Coda (Codashop, Codacash, Coda Payments)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://coda.co/policy/coda-payments-vulnerability-disclosure-policy",
+          "kind": "program",
+          "official": true,
+          "note": "Full policy: scope list, exclusions, severity method, response windows and reward process; read 2026-12-29 (the page redirects to https://www.coda.co/policy/coda-payments-vulnerability-disclosure-policy/)."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Reward bands from the operator's list: Medium $250-$500, High $1,000-$3,000, Critical $5,000-$7,000; the operator states payment via Payoneer or PayPal, which the policy page does not confirm, so it is recorded as operator-supplied and unverified.",
+          "Response windows the policy states: acknowledge within 7 days, offer rewards for eligible vulnerabilities within 15 days.",
+          "AI-agent participation is not addressed by the policy; permission stays unknown."
+        ]
+      },
+      "restrictions": [
+        "In scope per the policy: *.codashop.com, *.codacash.com, *.codapayments.com, *.coda.co, plus the listed Giftcloud and Startselect URL patterns.",
+        "Authenticated testing is out of scope unless the target offers public sign-up.",
+        "Support and marketing hosts (for example the codapayment Zendesk and codapay hosts the policy names) are excluded; a URL the policy does not list is not in scope.",
+        "Duplicates are not rewarded; only the first reporter of a valid finding is paid."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "high",
+      "notes": "Added 2026-12-29 from the operator's program list; policy URL and scope verified by reading the official page. The submission form and payment method in the operator's note are unconfirmed and must be read from the program page before any submission."
+    },
+    {
+      "slug": "range",
+      "name": "Range (Financial Risk Platform)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://docs.range.org/resources/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "Scope, exclusions, eligibility and testing rules, disclosure timeline and safe harbor; read 2026-12-29."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Reward ceilings from the operator's list: Critical up to $5,000, High up to $1,000, Medium up to $250, Low up to $50; the policy page states it pays for verified findings and that final amounts are the Range team's decision.",
+          "The policy accepts reports only at security@range.org; reports sent through sales forms, support channels, social media or employee inboxes are not eligible, and a test or spam entry through a marketing form voids eligibility and safe harbor.",
+          "AI-agent participation is not addressed by the policy; permission stays unknown."
+        ]
+      },
+      "restrictions": [
+        "In scope: app.range.org, api.range.org, explorer.range.org and explorer.money, plus any Range-owned host or IP that is unintentionally exposed.",
+        "The main website range.org is not in the in-scope list, so it is treated as out of scope.",
+        "Out of scope: DoS/DDoS and volumetric testing, third-party SaaS Range does not operate (HubSpot, the support desk, the status page, the CDN), automated scanner output without a working proof of concept, and best-practice advice or missing headers with no demonstrated exploit.",
+        "Use only your own test accounts, do not access other users' data, and do not run automated scanners at high volume against production."
+      ],
+      "known_issues": [],
+      "focus": [],
+      "value_class": "medium",
+      "notes": "Added 2026-12-29 from the operator's program list; policy URL, scope and exclusion list verified by reading the official page. The in-scope list governs, so a host outside it needs a written scope confirmation before testing."
+    },
+    {
+      "slug": "jumpseller",
+      "name": "Jumpseller (E-commerce)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://jumpseller.com/security/bug-bounty-program/",
+          "kind": "program",
+          "official": true,
+          "note": "Scope, exclusions, the known-issue list, rules of engagement, reward tiers and the disclosure window; read 2026-12-29."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Tiers from the policy: Low $0, Medium $60-$150, High $300-$500, Critical $1,500-$2,500; the policy states payment via PayPal only.",
+          "Reporting channel stated by the policy: the Report Vulnerability form; the machine-readable contact is /.well-known/security.txt.",
+          "AI-agent participation is not addressed by the policy, but the rules forbid automated scans at a rate that affects other users, so any automated engine must be paced; permission stays unknown."
+        ]
+      },
+      "restrictions": [
+        "Test only against a store you created yourself (free trial), taking the store code, login and auth token from Account Options in the admin; never test a store you do not own, on *.jumpseller.com or on a merchant's own domain.",
+        "In scope: jumpseller.com and its regional domains, the merchant admin at <store_code>.jumpseller.com/admin, storefronts, api.jumpseller.com and the OAuth2 server, and apps and themes authored by Jumpseller.",
+        "Out of scope: merchant-authored content, theme code, apps and configuration; third-party services; DoS, rate limiting, spamming and volumetric testing; social engineering and physical attempts; self-XSS and anything needing a compromised device; App Studio and any feature marked Beta; raw scanner output or missing hardening headers without a demonstrated attack.",
+        "Disclosure: 90 days from the report or until a fix ships, whichever comes first."
+      ],
+      "known_issues": [
+        {
+          "id": "JS-KI-01",
+          "summary": "CSRF tokens are not enabled on some admin controllers.",
+          "status": "EXCLUDED",
+          "keywords": [
+            "csrf token"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://jumpseller.com/security/bug-bounty-program/"
+        },
+        {
+          "id": "JS-KI-02",
+          "summary": "XSS originating from a store's own admin panel: a store administrator can already rewrite that storefront's HTML, so it crosses no boundary. XSS from a storefront into the admin panel is in scope.",
+          "status": "EXCLUDED",
+          "keywords": [
+            "admin panel xss",
+            "self-xss"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://jumpseller.com/security/bug-bounty-program/"
+        },
+        {
+          "id": "JS-KI-03",
+          "summary": "Email addresses are not validated everywhere, deliberately; the resulting denial of service and email flooding are known.",
+          "status": "EXCLUDED",
+          "keywords": [
+            "email validation",
+            "email flooding"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://jumpseller.com/security/bug-bounty-program/"
+        },
+        {
+          "id": "JS-KI-04",
+          "summary": "Click-jacking on jumpseller.com: the CDN does not support the custom headers that would prevent it.",
+          "status": "EXCLUDED",
+          "keywords": [
+            "clickjacking",
+            "click-jacking"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://jumpseller.com/security/bug-bounty-program/"
+        }
+      ],
+      "focus": [
+        "xss",
+        "csrf",
+        "oauth2",
+        "idor",
+        "rce"
+      ],
+      "value_class": "medium",
+      "notes": "Added 2026-12-29 from the operator's program list; policy URL, scope, known issues and reward tiers verified by reading the official page. Four known issues are recorded so they are never re-reported."
     }
   ]
 }

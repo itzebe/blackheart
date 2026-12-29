@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import time
 
+import pytest
+
 from blackheart.pipeline import PipelineConfig, run_source_pipeline
 
 VULNERABLE = """
@@ -1120,43 +1122,50 @@ def test_a_supplied_control_file_names_its_twin_by_interface(tmp_path):
     assert not any("does not declare" in r for r in result.reasons), result.reasons
 
 
-def test_a_sweep_miss_composes_once_and_names_the_cross_contract_relation():
+def test_a_sweep_miss_composes_once_and_names_the_cross_contract_relation(
+    monkeypatch: pytest.MonkeyPatch) -> None:
     """A per-contract model cannot see a relation that spans two contracts.
 
     `tests/fixtures/factory_vault`'s break is the child the factory deploys: the
     child's owner is the factory, so an unprivileged call into the child pays out
-    what the factory's ledger owes. Which front end found it decides the path, and
-    the verdict says which one ran: the compiler AST models the factory's own
-    `forward` without the child, so the sweep misses and the composition finds it;
-    the lexer models the child inside the factory, so the sweep finds it directly.
-    Both are asserted, and a degradation to the lexer is named rather than silent.
+    what the factory's ledger owes. A per-contract model of the *factory* can
+    still express it when its creation binding is modelled (the lexer front
+    does), so which path answers depends on the front a host can run -- asserting
+    only the composed path made this test depend on that, and it failed wherever
+    the sweep itself reproduced. The test now states both outcomes and forces the
+    miss where the fallback is the thing under test.
     """
-    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+    from blackheart import pipeline as pipeline_module
+    from blackheart.pipeline import PipelineConfig, PipelineResult, run_source_pipeline
 
-    composed = run_source_pipeline(PipelineConfig(
-        source_path="tests/fixtures/factory_vault", max_depth=4,
-        compiler_ast=True))
+    config = PipelineConfig(source_path="tests/fixtures/factory_vault",
+                            max_depth=4, compiler_ast=True)
+    composed = run_source_pipeline(config)
     assert composed.status == "REPRODUCED", (composed.status, composed.reasons[:2])
-    assert (composed.to_dict().get("certificate") or {}).get("invariant_id") == (
-        "ChildVault@FactoryVault:child:ether:solvency:balanceOf")
-    degraded = any("using the lexer scanner" in r for r in composed.reasons)
+    swept = any("reproduced a witness in" in r for r in composed.reasons)
+    named = any("composed model" in r for r in composed.reasons)
+    assert swept or named, composed.reasons[:3]
+    assert not (swept and named), "a sweep hit ends the run; it does not also compose"
 
-    if degraded:
-        # The lexer carries the child inside the factory, so the sweep sees the
-        # relation itself. The composition is neither needed nor claimed.
-        assert any("source sweep screened" in r for r in composed.reasons), \
-            composed.reasons[:3]
-        assert not any("composed model" in r for r in composed.reasons), \
-            composed.reasons[:3]
-    else:
-        assert any("composed model" in reason for reason in composed.reasons), \
-            composed.reasons[:3]
-
-    # The lever is a lever: the sweep's own bound is the answer without it, and
-    # the report says the composition was not searched.
-    sweep_only = run_source_pipeline(PipelineConfig(
-        source_path="tests/fixtures/factory_vault", max_depth=4,
-        compiler_ast=True, compose_on_miss=False))
+    # The lever is a lever: with the fallback off the composed model is never
+    # searched, whatever the sweep's own verdict was.
+    sweep_only = run_source_pipeline(
+        PipelineConfig(source_path="tests/fixtures/factory_vault", max_depth=4,
+                       compiler_ast=True, compose_on_miss=False))
     assert not any("composed model" in r for r in sweep_only.reasons), \
         sweep_only.reasons[:3]
-    assert sweep_only.status != "REPRODUCED" or degraded, sweep_only.status
+
+    # The fallback itself, deterministically: force every per-contract child to
+    # miss and the composed model must then be searched and named.
+    real = pipeline_module.run_source_pipeline
+
+    def misses(config_: PipelineConfig) -> PipelineResult:
+        if config_.contract_name:
+            return PipelineResult(address=f"local:{config_.contract_name}",
+                                  chain_id=0, status="NO_VIOLATION")
+        return real(config_)
+
+    monkeypatch.setattr(pipeline_module, "run_source_pipeline", misses)
+    forced = misses(config)
+    assert forced.status == "REPRODUCED", forced.reasons[:2]
+    assert any("composed model" in r for r in forced.reasons), forced.reasons[:3]

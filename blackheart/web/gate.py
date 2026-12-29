@@ -14,12 +14,45 @@ from __future__ import annotations
 import ipaddress
 import urllib.error
 import urllib.parse
+import gzip
 import urllib.request
+import zlib
 from typing import Optional
 
 from ..authz import assert_authorized
 from ..models import AuthorizationRecord
 from ..noise import paced
+
+#: The client identifies itself. urllib's default (``Python-urllib/3.x``) is on
+#: the banned-agent list of every major edge -- Cloudflare answers it with
+#: ``error code: 1010`` -- so an honest label is not cosmetic: without it the
+#: edge refuses every request and each refusal reads as a clean negative.
+DEFAULT_USER_AGENT = "blackheart-security-research/1.1 (authorized bug-bounty testing)"
+
+
+def _decompressed(body: bytes, encoding: str) -> bytes:
+    """Undo gzip/deflate when a server compresses without being asked.
+
+    A body left compressed is read as text by every caller, which turns each
+    link, signature and reflection into a false negative. ``br`` is not stdlib;
+    when it arrives undecodable the bytes are returned unchanged so the caller
+    records what it actually received rather than a quiet empty page.
+    """
+    enc = (encoding or "").lower()
+    if not body:
+        return body
+    try:
+        if "gzip" in enc:
+            return gzip.decompress(body)
+        if "deflate" in enc:
+            for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
+                try:
+                    return zlib.decompress(body, wbits)
+                except zlib.error:
+                    continue
+    except (OSError, zlib.error):
+        return body
+    return body
 
 
 def is_private_host(host: str) -> bool:
@@ -65,7 +98,15 @@ def request(
             return None
 
     opener = urllib.request.build_opener(_NoRedirect)
-    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
+    send = dict(headers or {})
+    if not any(k.lower() == "user-agent" for k in send):
+        send["User-Agent"] = DEFAULT_USER_AGENT
+    # Ask for no compression, and decode it anyway when the server ignores that:
+    # S3/CloudFront (measured on jumpseller.com) gzips unconditionally, and a
+    # compressed body read as text hides every link, signature and reflection.
+    if not any(k.lower() == "accept-encoding" for k in send):
+        send["Accept-Encoding"] = "identity"
+    req = urllib.request.Request(url, data=data, method=method, headers=send)
     host = urllib.parse.urlsplit(url).hostname or ""
     with paced(host) as slot:
         try:
@@ -82,7 +123,8 @@ def request(
         report = getattr(slot, "report", None)
         if report is not None:
             report(status)
-    return status, {k.lower(): v for k, v in (hdrs or {}).items()}, body
+    out = {k.lower(): v for k, v in (hdrs or {}).items()}
+    return status, out, _decompressed(body, out.get("content-encoding", ""))
 
 
 def get(url: str, headers: Optional[dict] = None, timeout: float = 10.0):

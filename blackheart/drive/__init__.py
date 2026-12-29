@@ -881,10 +881,11 @@ def drive(path: str, *, budget: int = 20, run_poc: bool = False,
 
         web3_report = _analyze_web3(frontend or _discover_frontend(str(path)))
         result.web3_leads = [lead.to_dict() for lead in web3_report.leads]
-        if web3_report.files_read:
+        if web3_report.files_read or web3_report.files_minified:
             fams = ", ".join(f"{k}={v}" for k, v in sorted(web3_report.by_family().items()))
+            detail = f" -- {fams}" if fams else (f" -- {web3_report.reason()}" if web3_report.reason() else "")
             trace.append(f"web3: {web3_report.verdict()} on {web3_report.files_read} "
-                         f"frontend file(s)" + (f" -- {fams}" if fams else ""))
+                         f"frontend file(s){detail}")
     except Exception as exc:  # noqa: BLE001 -- reported, never hidden
         trace.append(f"web3: ERROR {exc}")
 
