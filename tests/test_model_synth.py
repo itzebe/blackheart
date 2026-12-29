@@ -226,3 +226,15 @@ def test_lessons_audit_synthesizes_an_unmapped_mechanism(tmp_path, capsys, monke
     assert payload["new_or_unmapped"] == 1
     assert payload["synthesis"][0]["status"] == PROVEN
     assert list_generated(tmp_path / "models")
+
+
+def test_a_generated_module_that_raises_is_invalid_not_incomplete(tmp_path):
+    bad = PROVEN_MODULE.replace(
+        'OpSpec("mint", ["attacker"], {"amount": [1, 10]})',
+        'OpSpec("mint", ["attacker"], params={"amount": [1, 10]})')
+    result = synthesize(_tactic(), out_dir=tmp_path,
+                        completer=lambda _prompt: _reply(bad),
+                        depth=3, max_sequences=2000, timeout=30)
+    assert result.status == INVALID
+    assert "params" in result.detail
+    assert not list_generated(tmp_path)

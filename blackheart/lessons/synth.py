@@ -100,12 +100,31 @@ def _prompt(tactic: Any) -> str:
         f"Mechanism:\n{mechanism}\n"
         f"Signals: {', '.join(signals) or '(none)'}\n\n"
         "Write one self-contained Python module following the contract exactly. "
-        "Use `OpSpec(name, [actors], {param: [values]}, description=...)`, "
-        "`InvariantSpec(inv_id, title, predicate)` and a plain dataclass state. "
-        "`snapshot(state)` returns a JSON-safe dict of integers. The vulnerable "
-        "class must leave one value-changing path unguarded; the guarded class "
-        "must close exactly that control. Return JSON with `model_name`, `module` "
-        "and `control_change`."
+        "The exact constructor shapes are:\n"
+        "  OpSpec(name='mint', actors=['attacker'], param_domain={'amount': [1, 10]}, "
+        "description='...')\n"
+        "  InvariantSpec(inv_id='...', title='...', predicate=invariant)\n"
+        "Use the keyword `param_domain`, never `params`; the third positional "
+        "argument is the parameter-domain dict. `ops()` must explicitly return a "
+        "non-empty list of OpSpec objects, and `invariants()` a non-empty list. "
+        "Use a plain dataclass state and `snapshot(state)` returning a JSON-safe "
+        "dict of integers. A minimal shape is:\n"
+        "  @dataclass\n"
+        "  class State:\n"
+        "      balances: dict = field(default_factory=dict)\n"
+        "      total: int = 0\n"
+        "  def invariant(s):\n"
+        "      return s.total >= sum(s.balances.values())\n"
+        "  class Vulnerable(Target):\n"
+        "      name = 'generated-vulnerable'\n"
+        "      def reset(self): return State({'attacker': 0, 'victim': 100}, 100)\n"
+        "      def ops(self): return [OpSpec('mint', ['attacker'], {'amount': [1, 10]}, description='...')]\n"
+        "      def invariants(self): return [InvariantSpec('...', '...', invariant)]\n"
+        "      def step(self, s, op, actor, params): ...\n"
+        "      def snapshot(self, s): return {'total': s.total, **s.balances}\n"
+        "The vulnerable class must leave one value-changing path unguarded; the "
+        "guarded class must close exactly that control. Return JSON with "
+        "`model_name`, `module` and `control_change`."
     )
 
 
@@ -180,7 +199,7 @@ def validate_module(source: str) -> str:
         if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
             return f"attribute {node.attr!r} is not allowed"
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
-                node.name.startswith("__"):
+                node.name.startswith("__") and node.name != "__init__":
             return f"function {node.name!r} is not allowed"
         if isinstance(node, ast.ClassDef):
             classes.append(node.name)
@@ -191,7 +210,7 @@ def validate_module(source: str) -> str:
 
 
 def _prove(module: str, *, cwd: Path, timeout: int, depth: int,
-           max_sequences: int) -> tuple[Optional[dict], str]:
+           max_sequences: int) -> tuple[Optional[dict], str, str]:
     """Run the proposed pair in a subprocess and return the proof result."""
     repo = Path(__file__).resolve().parents[2]
     model = cwd / "generated_model.py"
@@ -240,16 +259,16 @@ def _prove(module: str, *, cwd: Path, timeout: int, depth: int,
         proc = subprocess.run([sys.executable, str(runner)], cwd=cwd, env=env,
                               capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return None, f"proof timed out after {timeout}s"
+        return None, f"proof timed out after {timeout}s", INCOMPLETE
     if proc.returncode != 0:
-        return None, (proc.stderr or proc.stdout or "proof failed")[-1200:]
+        return None, (proc.stderr or proc.stdout or "proof failed")[-1200:], INVALID
     for line in proc.stdout.splitlines():
         if line.startswith("__RESULT__"):
             try:
-                return json.loads(line[len("__RESULT__"):]), ""
+                return json.loads(line[len("__RESULT__"):]), "", ""
             except json.JSONDecodeError:
-                return None, "proof emitted unparsable JSON"
-    return None, "proof emitted no result"
+                return None, "proof emitted unparsable JSON", INVALID
+    return None, "proof emitted no result", INVALID
 
 
 def _proof_status(proof: dict) -> tuple[str, str, str]:
@@ -359,12 +378,14 @@ def synthesize(tactic: Any, *, out_dir: Optional[str] = None,
                            control_change=control_change,
                            detail="a generated model with this name already exists")
     with tempfile.TemporaryDirectory(prefix="blackheart-synth-") as tmp:
-        proof, error = _prove(module, cwd=Path(tmp), timeout=timeout, depth=depth,
-                              max_sequences=max_sequences)
+        proof, error, proof_status = _prove(
+            module, cwd=Path(tmp), timeout=timeout, depth=depth,
+            max_sequences=max_sequences)
     if proof is None:
-        return SynthResult(tactic_id, INCOMPLETE, model_name=model_name,
-                           provider=provider, model=model, module=module,
-                           control_change=control_change, detail=error)
+        return SynthResult(tactic_id, proof_status or INCOMPLETE,
+                           model_name=model_name, provider=provider, model=model,
+                           module=module, control_change=control_change,
+                           detail=error)
     state, invariant, detail = _proof_status(proof)
     result = SynthResult(
         tactic_id, state, model_name=model_name, provider=provider, model=model,
