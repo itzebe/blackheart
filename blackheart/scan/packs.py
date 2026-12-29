@@ -89,7 +89,15 @@ _SOLIDITY: tuple[ScanRule, ...] = (
        rationale="An unlimited approval lets a compromised or malicious spender drain the balance.",
        question="Can the spender be changed, or the approval reused, to move more than intended?"),
     _r("sol-timestamp-dependence", "ordering-timing", "low", ("Solidity",),
-       r"\bblock\.timestamp\b",
+       # Fire only where the timestamp GATES a decision -- a comparison or a
+       # require/if/while/assert condition ("a deadline or price that depends on
+       # it"). Merely recording `x = block.timestamp` (a default timestamp, a
+       # model-update stamp, an event argument) is not gameable, and was 58 false
+       # leads on a real protocol; a timestamp read only in arithmetic is left to
+       # the model, not this low static rule.
+       (r"(?:[<>]=?|==|!=)\s*[^;{}]*?\bblock\.timestamp\b"
+        r"|\bblock\.timestamp\b\s*(?:[<>]=?|==|!=)"
+        r"|\b(?:require|if|while|assert)\s*\([^;{}]*\bblock\.timestamp\b"),
        rationale="A validator can nudge block.timestamp within a window; a deadline or price that depends on it is gameable.",
        question="Can a validator shift the timestamp enough to cross the boundary that matters?"),
     _r("sol-gasprice", "ordering-timing", "low", ("Solidity",),
@@ -241,7 +249,11 @@ _SOLIDITY: tuple[ScanRule, ...] = (
        # docs/SCAN.md: a modifier named ``only*`` that gates a *state condition*
        # (``onlyWhenPaused``) is a declared false negative.
        guard=(r"nonReentrant|ReentrancyGuard|_status\b|_entered\b|_locked\b|mutex"
-              r"|\bview\b|\bpure\b|\bonly[A-Z]\w*|\binitializer\b|\breinitializer\b"),
+              r"|\bview\b|\bpure\b|\bonly[A-Z]\w*|\binitializer\b|\breinitializer\b"
+              # OZ AccessManaged's role gate: a `restricted` function is reached
+              # only by an authorized role, so it is not the unprivileged surface
+              # this rule asks about (SaabFi's restricted setters were 4 leads).
+              r"|\brestricted\b"),
        guard_lines=2,
        # The header says nothing about whether the function hands control to a
        # callee *and then* keeps writing, which is the shape a re-entrant callee

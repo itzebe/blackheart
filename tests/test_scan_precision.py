@@ -181,3 +181,66 @@ contract Router {
 """
     flags = [f for f in _scan(source) if f.rule == "sol-multicall-msgvalue"]
     assert flags and flags[0].function == "multicall"
+
+
+# --- SaabFi small-loans-v2: timestamp gating vs recording, `restricted` guard -
+# 67 generic leads (~all noise) on a carefully-guarded protocol:
+#  * sol-timestamp-dependence fired on 58 *recordings* of block.timestamp
+#    (defaults, model stamps, event args) -- benign; it must fire on a gated
+#    decision only.
+#  * sol-call-out-no-guard missed OZ AccessManaged's `restricted`, flagging 4
+#    privileged setters as the unprivileged surface.
+
+def _callout_fires(modifier: str) -> bool:
+    source = f"""
+pragma solidity 0.8.20;
+interface B{{function setThing(uint)external;function getX()external;}}
+contract A{{
+    uint t; B o;
+    function f(uint v)
+        external
+        {modifier}
+    {{
+        o.getX();
+        o.setThing(v);
+        t += 1;
+    }}
+}}
+"""
+    return any(f.rule == "sol-call-out-no-guard" for f in _scan(source))
+
+
+def test_timestamp_recording_is_not_a_lead():
+    src = "pragma solidity 0.8.20; contract A{ uint t; function f() external { t = block.timestamp; } }"
+    assert not any(f.rule == "sol-timestamp-dependence" for f in _scan(src))
+
+
+def test_timestamp_event_argument_is_not_a_lead():
+    src = "pragma solidity 0.8.20; contract A{ event E(uint); function f() external { emit E(block.timestamp); } }"
+    assert not any(f.rule == "sol-timestamp-dependence" for f in _scan(src))
+
+
+def test_timestamp_gated_require_is_a_lead():
+    src = "pragma solidity 0.8.20; contract A{ uint d; function f() external { require(block.timestamp > d); } }"
+    assert any(f.rule == "sol-timestamp-dependence" for f in _scan(src))
+
+
+def test_timestamp_gated_if_is_a_lead():
+    src = "pragma solidity 0.8.20; contract A{ uint d; function f() external { if (block.timestamp >= d) { d = 0; } } }"
+    assert any(f.rule == "sol-timestamp-dependence" for f in _scan(src))
+
+
+def test_unguarded_call_then_write_is_a_lead():
+    assert _callout_fires("") is True
+
+
+def test_restricted_call_then_write_is_not_a_lead():
+    assert _callout_fires("restricted") is False
+
+
+def test_nonreentrant_call_then_write_is_not_a_lead():
+    assert _callout_fires("nonReentrant") is False
+
+
+def test_onlyowner_call_then_write_is_not_a_lead():
+    assert _callout_fires("onlyOwner") is False
