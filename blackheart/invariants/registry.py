@@ -1784,7 +1784,20 @@ def get_spec(name: str) -> TargetSpec:
 
 
 def make_target(name: str):
-    """Instantiate a target by name."""
+    """Instantiate a target by name.
+
+    The static corpus is authoritative. A name it does not know may be a
+    *proven* generated model in the content-addressed store; the fallback is lazy
+    so an empty store has no effect on the static registry.
+    """
+    if name in _BY_NAME:
+        return get_spec(name).cls()
+    try:
+        from ..lessons.generated import make_generated_target
+
+        return make_generated_target(name)
+    except KeyError:
+        pass
     return get_spec(name).cls()
 
 

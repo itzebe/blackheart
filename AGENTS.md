@@ -3554,6 +3554,13 @@ close. Register: `docs/ROAD_TO_9.md`.
   writes a synthetic Target: a tree with no executable model is `BLIND`, and a
   relation with no oracle is `UNVERIFIED`. Acceptance bars: `tests/test_tactics.py`,
   `tests/test_lessons.py`; see `docs/TACTICS.md` and `docs/LESSONS.md`.
+  `lessons synthesize --tactic ID` is the optional **synthetic** path: a
+  configured model provider proposes one module with vulnerable/guarded targets;
+  only a restricted module is run, the proof must show an attacker-reachable
+  break on the vulnerable target and an exhaustive clean search on the guarded
+  twin, and only a proven pair is written to the generated-model store
+  (`make_target` can then load it). No provider is `NO_PROVIDER`, never a silent
+  rule-based model. Acceptance bar: `tests/test_model_synth.py`.
 - **The control is derived when it can be.** `blackheart patch`
   (`blackheart/patch.py`) manufactures the guarded twin a certificate implies:
   for an `authorization:<slot>` witness, the operation that wrote the slot must

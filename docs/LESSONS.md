@@ -24,6 +24,9 @@ vulnerable/guarded pair.
 blackheart lessons sync                       # ingest public sources, map lessons to models
 blackheart lessons audit                      # newest judged audit reports: known classes and new candidates
 blackheart lessons audit --record             # put those findings in the corpus for backlog/scaffold
+blackheart lessons audit --synthesize         # ask a provider for a proven model pair for each new mechanism
+blackheart lessons synthesize --tactic ID     # synthesize and prove one learned mechanism
+blackheart lessons models                     # list proven generated models
 blackheart lessons auto --source path/to/protocol  # install the stack, derive its model, generate relations
 blackheart lessons sync --feed https://...    # one more document, this run only
 blackheart lessons digest path/to/protocol    # languages, sinks, gates, chain primitives
@@ -68,11 +71,35 @@ contest API, or an operator feed whose kind is `audit-api` / `audit-org`) and
 sorts every judged finding into a class the engine already models or a
 **new/unmapped mechanism** with its nearest class and next action.
 
-It is a lead generator, not a model generator: `--record` puts the findings in
-the tactic corpus, after which `lessons backlog` names the implementation task
-and `lessons scaffold` writes the failing-first test. Nothing about a target is
-claimed. A feed that cannot be read exits 2, and a contest with no report is
-skipped rather than read as "nothing new".
+By default it is a lead generator, not a model generator: `--record` puts the
+findings in the tactic corpus, after which `lessons backlog` names the
+implementation task and `lessons scaffold` writes the failing-first test.
+`--synthesize` is the opt-in exception described below; it still registers only a
+proven pair. Nothing about a target is claimed. A feed that cannot be read exits
+2, and a contest with no report is skipped rather than read as "nothing new".
+
+### `lessons synthesize` / `lessons audit --synthesize`
+
+The optional synthetic path. A configured model provider is asked for one Python
+module containing a vulnerable `Target`, a guarded `Target`, and a shared
+invariant. The proposal is not trusted:
+
+1. **the module is restricted** -- only the model primitives may be imported,
+   dunder attributes and process/file/network builtins are refused;
+2. **it is proven in a subprocess** -- the vulnerable class must break the shared
+   invariant with an attacker-reachable sequence; the guarded class must share the
+   invariant, break none, and close its search exhaustively at the stated depth;
+3. **only a proven pair is registered** -- under
+   `~/.blackheart/generated-models` (or `--out`), content-addressed, with its
+   invariant and control change. The core `invariants.registry` is never edited;
+   `make_target` can load the stored name after the proof.
+
+Statuses are `PROVEN`, `NO_PROVIDER`, `INVALID`, `INCOMPLETE`, `REFUSED` and
+`PROVIDER_ERROR`; a timeout/truncation is never `PROVEN`.
+
+`lessons audit --synthesize` runs the same path for the new/unmapped mechanisms
+it just found (`--model-limit`, `--model-out`), and `lessons models` lists the
+registered set.
 
 ### `lessons auto`
 

@@ -14589,6 +14589,34 @@ def cmd_lessons(args: argparse.Namespace) -> int:
             return 2
         return 0
 
+    if sub == "synthesize":
+        from .lessons.synth import render as render_synth, synthesize
+
+        tactic = next((t for t in corpus.tactics if t.id == args.tactic), None)
+        if tactic is None:
+            print(f"no such tactic in the corpus: {args.tactic}", file=sys.stderr)
+            return 2
+        result = synthesize(
+            tactic, out_dir=args.out or None, depth=args.depth,
+            max_sequences=args.max_sequences, timeout=args.timeout)
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True)
+              if args.json else render_synth(result))
+        return 0 if result.proven else 2
+
+    if sub == "models":
+        from .lessons.generated import list_generated
+
+        entries = list_generated(args.root or None)
+        payload = {"root": args.root or "", "count": len(entries),
+                   "models": [entry.to_dict() for entry in entries]}
+        if args.json:
+            print(json.dumps(payload, indent=2, sort_keys=True))
+        else:
+            print(f"generated models: {len(entries)}")
+            for entry in entries:
+                print(f"  {entry.name}  {entry.invariant_id}  {entry.path}")
+        return 0
+
     if sub == "auto":
         from .lessons.auto import auto_ingest, render as render_auto
 
@@ -14655,12 +14683,26 @@ def cmd_lessons(args: argparse.Namespace) -> int:
             tactics = list(corpus.usable()) + list(report.tactics)
             plan = formulate(digest(source_path), tactics=tactics, corpus=corpus,
                              max_conjectures=args.max)
+        synthesis = []
+        if getattr(args, "synthesize", False):
+            from .lessons.synth import render as render_synth, synthesize
+
+            gap_tactics = [t for t in report.tactics if not t.usable]
+            for tactic in gap_tactics[:args.model_limit]:
+                result = synthesize(
+                    tactic, out_dir=args.model_out or None,
+                    depth=args.model_depth, max_sequences=args.model_max_sequences,
+                    timeout=args.model_timeout)
+                synthesis.append(result)
+                if not args.json:
+                    print(render_synth(result))
         payload = {
             "feeds": report.to_dict(),
             "mapped": {kind: len(items) for kind, items in sorted(mapped.items())},
             "new_or_unmapped": len(gaps),
             "gaps": gaps,
             "recorded": bool(args.record),
+            "synthesis": [result.to_dict() for result in synthesis],
             "plan": plan.to_dict() if plan is not None else None,
             "note": ("a finding maps to a modelled class or becomes a candidate "
                      "for a new one; neither is a finding about any target"),
@@ -14690,6 +14732,10 @@ def cmd_lessons(args: argparse.Namespace) -> int:
                 print(render_plan(plan))
         if report.unavailable:
             print(f"SOURCE_UNAVAILABLE: {', '.join(r.feed for r in report.unavailable)}",
+                  file=sys.stderr)
+            return 2
+        if synthesis and not any(result.proven for result in synthesis):
+            print("SYNTHESIS_INCOMPLETE: no proposed pair was proven and registered",
                   file=sys.stderr)
             return 2
         return 0
@@ -17517,6 +17563,30 @@ def build_parser() -> argparse.ArgumentParser:
                           help="cap on entries read from a listing feed")
     les_sync.add_argument("--json", action="store_true", help="render the report as JSON")
 
+    les_synth = lessub.add_parser(
+        "synthesize", help="generate a model pair from a tactic, prove it, and register "
+                           "it only after the proof")
+    les_synth.add_argument("--tactic", required=True,
+                           help="the tactic id in the learned corpus")
+    les_synth.add_argument("--out", default="",
+                           help="generated-model store (default: ~/.blackheart/generated-models)")
+    les_synth.add_argument("--depth", type=int, default=3,
+                           help="proof depth (default: 3)")
+    les_synth.add_argument("--max-sequences", type=int, default=20000,
+                           dest="max_sequences",
+                           help="proof sequence cap (default: 20000)")
+    les_synth.add_argument("--timeout", type=int, default=45,
+                           help="proof subprocess timeout in seconds (default: 45)")
+    les_synth.add_argument("--json", action="store_true",
+                           help="render the result as JSON")
+
+    les_models = lessub.add_parser(
+        "models", help="list proven generated models")
+    les_models.add_argument("--root", default="",
+                            help="generated-model store (default: ~/.blackheart/generated-models)")
+    les_models.add_argument("--json", action="store_true",
+                            help="render the list as JSON")
+
     les_auto = lessub.add_parser(
         "auto", help="ingest a tree automatically: install its stack, derive its "
                      "model, generate relations")
@@ -17555,6 +17625,22 @@ def build_parser() -> argparse.ArgumentParser:
                            help="also match the fresh findings against this tree")
     les_audit.add_argument("--max", type=int, default=40,
                            help="cap on conjectures shown for --source (default: 40)")
+    les_audit.add_argument("--synthesize", action="store_true",
+                           help="ask a configured model to write each new mechanism as "
+                                "a vulnerable/guarded pair, prove it, and register only "
+                                "a proven pair")
+    les_audit.add_argument("--model-out", default="", dest="model_out",
+                           help="generated-model store (default: ~/.blackheart/generated-models)")
+    les_audit.add_argument("--model-limit", type=int, default=3, dest="model_limit",
+                           help="cap on new mechanisms synthesized (default: 3)")
+    les_audit.add_argument("--model-depth", type=int, default=3, dest="model_depth",
+                           help="proof depth for synthesized pairs (default: 3)")
+    les_audit.add_argument("--model-max-sequences", type=int, default=20000,
+                           dest="model_max_sequences",
+                           help="proof sequence cap (default: 20000)")
+    les_audit.add_argument("--model-timeout", type=int, default=45,
+                           dest="model_timeout",
+                           help="proof subprocess timeout in seconds (default: 45)")
     les_audit.add_argument("--json", action="store_true", help="render the radar as JSON")
 
     les_daily = lessub.add_parser(
@@ -17643,8 +17729,8 @@ def build_parser() -> argparse.ArgumentParser:
     les_back.add_argument("--scaffolded", default="",
                           help="directory of scaffolds; skip tactics that already have one")
     les_back.add_argument("--json", action="store_true", help="render the tasks as JSON")
-    for les_sub in (les_sync, les_audit, les_daily, les_digest, les_plan, les_back,
-                    les_reach, les_cert, les_scaffold):
+    for les_sub in (les_sync, les_audit, les_synth, les_daily, les_digest, les_plan,
+                    les_back, les_reach, les_cert, les_scaffold):
         les_sub.add_argument("--corpus", default="",
                              help="the tactic corpus file (default: ~/.blackheart/tactics.json)")
         les_sub.add_argument("--cache", default="",
