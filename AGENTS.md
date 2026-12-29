@@ -4306,6 +4306,50 @@ shape would accuse a correct model of missing a bug that is not there, and
 re-entrant). Acceptance bar: `tests/test_bugfactory.py`; see
 `docs/BUGFACTORY.md`.
 
+## The brain: decide, learn, invent
+
+The organs existed; the part that *chooses* between them did not.
+`blackheart/brain/` (`blackheart brain {think,invent,status,ledger}`) adds no
+search of its own — it adds judgement, in four pieces, each read from a module
+that ran:
+
+- **`Belief.observe(source)`** reads the model (`derive_model_target`, the same one
+  `drive`/`hunt`/`pipeline` use), the coverage ledger, the invariants it derived,
+  the scanner leads, and derives a **structural signature** (language,
+  completeness, invariant families, operation bucket, gap constructs — never a
+  hash of the source). A tree with no model raises `BeliefUnavailable`; it never
+  returns an empty belief that would read as clean.
+- **`OutcomeLedger`** appends one hash-chained row per engine call
+  (`~/.blackheart/brain/outcomes.jsonl`, `$BLACKHEART_BRAIN_LEDGER`) and answers
+  "what has this engine been worth on a shape like this?" with a **Beta mean
+  shrunk toward the option's declared prior until three observations exist** —
+  one lucky run must not reorder the plan, one miss must not bury an engine, and
+  the sample size travels with every decision.
+- **`think()`** prices each option it can actually execute —
+  `posterior x stake - cost`, `stake = 1 + min(value_paths, 4)` — runs the best
+  one, records the outcome and re-plans. Five options wrap tested engines:
+  `certify` (bounded-exhaustive), `plan` (failure-directed), `relations`
+  (undeduced relations), `metamorphic` (relative divergence), `flash` (atomic
+  capital-funded bundle). Each declares what it can act on; a refusal is recorded
+  with its reason and **the engine is never invoked**. The statuses are the only
+  words it returns — `WITNESS`/`CANDIDATE`/`LEAD`/`NO_WITNESS`/`BUDGET`/
+  `EXHAUSTED`/`BLOCKED` — and none is a clean target: a `WITNESS` is a model
+  counterexample that still needs `--poc` and a deployment binding, a `PLANNED`
+  path is a candidate nothing proved, a `LEAD` is a divergence a human must price.
+- **`invent()`** mines the coverage ledger's own `gap_summary` for a construct
+  that recurs and proposes the bug class no invariant expresses — with the classes
+  it blinds, the family that would express it and a **skipped failing-first
+  test scaffold**. It never appends to the registry and never declares coverage:
+  generating a model is exactly the work that must not be automated into
+  existence.
+
+The engine boundary is not bypassed: `think` takes `--compatibility`, installs it
+against a `local:<path>` identity, and without a record or an installed authority
+returns `BLOCKED` naming the remedy. Do not add an option without a real runner,
+a feasibility rule, a declared cost and a prior; do not let a status become
+"clean"; do not let `invent` register anything. Acceptance bar:
+`tests/test_brain.py`; see `docs/BRAIN.md`.
+
 ## When you add anything
 
 - New attack classes, objectives, and hypotheses **must answer the question**: an

@@ -7229,6 +7229,54 @@ def cmd_funnel(args: argparse.Namespace) -> int:
     return 2 if report.blocked() else 0
 
 
+def cmd_brain(args: argparse.Namespace) -> int:
+    """Observe what the engine knows, then decide which engine to run next.
+
+    ``think`` is the deliberation: it prices every engine it can actually execute
+    against what this target exposes, runs the best one, records what that was
+    worth, and re-plans -- so the second run on a shape is smarter than the first.
+    ``invent`` mines the model's own backlog for a bug class no invariant can
+    express yet and writes a failing-first scaffold for it. Neither can produce a
+    finding: a verdict is the engine's own word.
+    """
+    import json as _json
+
+    from .brain import BeliefUnavailable, invent, think
+    from .brain.ledger import OutcomeLedger
+
+    ledger = OutcomeLedger(args.ledger or None)
+    if args.brain_action == "status":
+        summary = ledger.summary()
+        print(_json.dumps(summary, indent=2) if args.json else
+              "\n".join([f"ledger: {summary['path']}",
+                         f"runs: {summary['runs']}"] +
+                        [f"  {k:<12} {v['found']}/{v['runs']} found"
+                         for k, v in sorted(summary["options"].items())]))
+        return 0
+    if args.brain_action == "ledger":
+        report = ledger.verify()
+        print(_json.dumps(report, indent=2) if args.json else
+              f"ledger integrity: {'ok' if report.get('ok') else 'BROKEN'}")
+        return 0 if report.get("ok") else 2
+    if args.brain_action == "invent":
+        report = invent(args.source, contract=args.contract, out=args.out,
+                        min_count=args.min_count)
+        print(_json.dumps(report.to_dict(), indent=2) if args.json
+              else report.render())
+        return 0 if report.proposals else 1
+    try:
+        result = think(args.source, contract=args.contract, budget=args.budget,
+                       depth=args.depth, max_sequences=args.max_sequences,
+                       ledger=ledger, allow=tuple(args.allow),
+                       compatibility=args.compatibility or None)
+    except BeliefUnavailable as exc:
+        print(f"brain: {exc}", file=sys.stderr)
+        return 2
+    print(_json.dumps(result.to_dict(), indent=2) if args.json
+          else result.render())
+    return {"WITNESS": 0, "CANDIDATE": 0, "LEAD": 0}.get(result.status, 1)
+
+
 def cmd_bugfactory(args: argparse.Namespace) -> int:
     """Create bugs in an ingested tree and score the engine on them.
 
@@ -16795,6 +16843,34 @@ def build_parser() -> argparse.ArgumentParser:
                          "witness and reproduction (never an upgrade)")
     fn.add_argument("--json", action="store_true")
     fn.set_defaults(func=cmd_funnel)
+
+    br = sub.add_parser(
+        "brain",
+        help="decide which engine to run next, learn from the answer, propose new classes",
+    )
+    br.add_argument("brain_action", nargs="?", default="think",
+                    choices=("think", "invent", "status", "ledger"),
+                    help="think (default) | invent | status | ledger")
+    br.add_argument("--source", default="", help="the local source tree")
+    br.add_argument("--contract", default="", help="restrict to one contract")
+    br.add_argument("--budget", type=int, default=5,
+                    help="engine calls the deliberation may spend (default 5)")
+    br.add_argument("--depth", type=int, default=3,
+                    help="sequence depth handed to each engine (default 3)")
+    br.add_argument("--max-sequences", type=int, default=200_000)
+    br.add_argument("--allow", action="append", default=[],
+                    help="consider only this option (repeatable)")
+    br.add_argument("--compatibility", default="",
+                    help="a compatibility record; without one (and without an "
+                         "installed authority) every engine refuses")
+    br.add_argument("--ledger", default="",
+                    help="the outcome ledger (default ~/.blackheart/brain/outcomes.jsonl)")
+    br.add_argument("--out", default="",
+                    help="invent: write the failing-first scaffolds here")
+    br.add_argument("--min-count", type=int, default=2,
+                    help="invent: a construct must recur this often (default 2)")
+    br.add_argument("--json", action="store_true")
+    br.set_defaults(func=cmd_brain)
 
     bf = sub.add_parser(
         "bugfactory",
