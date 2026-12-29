@@ -34,6 +34,15 @@ blackheart tactics explain --id TACTIC        # one tactic, with its provenance 
 | `swc-registry` | one entry per weakness (archived 2020) | a mechanism, a class, code-shaped signals |
 | `defi-hacks` | a dated incident write-up per entry | the mechanism of what is being exploited *now* |
 | `not-so-smart-contracts` | a two-column catalogue | class-level tactics |
+| `sherlock-audit` | the newest finished contest reports from the keyless Sherlock API (`/api/contests`) | fresh mechanisms, severities and the calls they name |
+
+The audit feed is **one keyless API call**, not a crawl. `api/contests` lists the
+newest contests and each finished contest's detail carries the judged report as
+Markdown; `from_audit_report` reads every `# Issue H-1:` section, keeps the
+severity and the calls named, and skips an issue whose prose carries no
+code-shaped signal. A contest still judging is skipped, not read as "no
+findings". This is the freshest public source: a taxonomy written once goes stale
+in months, while contest findings track what is being paid for now.
 
 Fetching is GET-only, ETag-aware and cached per URL, so a second ingest is cheap
 (about two seconds) and an offline host keeps what it learned. **A feed that
@@ -109,7 +118,7 @@ with a probe attached: *this class of mechanism leaves these tokens in source; i
 they are here, run that model.* Only a certified witness — reproduced on the
 target and rejected by the guarded control — becomes evidence.
 
-Measured on the live feeds at the time of writing: 169 tactics, **117 usable**
+Measured on the fixed feeds at the time of writing: 169 tactics, **117 usable**
 across 22 modelled categories, 52 `UNMAPPED` and named as gaps, 25 composed
 chains, ingest ~2 s, re-ingest adds 0.
 
@@ -122,4 +131,19 @@ never modifies the repository and never contacts a target; a feed it cannot read
 fails the job rather than passing as "nothing new". In practice a run also learns
 while it works: `blackheart pursue --learn` ingests first, then pursues.
 
-Acceptance bar: `tests/test_tactics.py`.
+## What the fresh corpus is for
+
+`blackheart lessons audit` reads only the audit feeds and separates the newest
+judged findings into:
+
+* **modelled classes** — how many findings map onto a class the engine can
+  already execute;
+* **new / unmapped mechanisms** — findings with a code-shaped signal but no
+  executable class, each with its nearest modelled category and the next action.
+
+`--record` merges them into the tactic corpus, so `lessons backlog` turns them
+into implementation tasks and `lessons scaffold` writes the failing-first test.
+The radar outputs *candidates*, never a model: a model is added by a human, with
+a vulnerable/guarded pair and a differential test.
+
+Acceptance bars: `tests/test_tactics.py`, `tests/test_lessons.py`.

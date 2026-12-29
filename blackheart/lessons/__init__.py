@@ -11,7 +11,9 @@ The package adds no search engine. It composes what exists:
 * :mod:`.reach` -- say whether a conjecture's sink is reachable or gated;
 * :mod:`.certify` -- certify a compound objective's model pair to a depth;
 * :mod:`.scaffold` -- write the failing-first test for a backlog entry;
-* :mod:`.feeds` -- add lesson sources without a code change.
+* :mod:`.feeds` -- add lesson sources without a code change;
+* :mod:`.synth` -- ask a provider for a vulnerable/guarded pair and register it
+  only after the proof (:mod:`.generated` is the proven-model store).
 
 Nothing here is a finding. A conjecture is a question with a model; a model
 firing says the model works, not that a target is vulnerable.

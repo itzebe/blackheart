@@ -796,3 +796,96 @@ def test_the_chain_is_chosen_by_sink_shape_not_extension():
                        ["solana", "stellar"]) == "solana"
     assert _best_chain("token::transfer_from(&env, &from, &to, 1)",
                        ["solana", "stellar"]) == "stellar"
+
+
+# --------------------------------------------------------------------------- #
+# lessons audit: the fresh-bug-type radar
+# --------------------------------------------------------------------------- #
+
+def test_lessons_audit_offline_without_cache_is_a_gap(tmp_path, capsys):
+    from blackheart.cli import main
+
+    code = main(["lessons", "audit", "--corpus", str(tmp_path / "c.json"),
+                 "--cache", str(tmp_path / "cache"), "--offline", "--json"])
+    assert code == 2
+    assert "SOURCE_UNAVAILABLE" in capsys.readouterr().err
+
+
+def test_lessons_audit_reads_a_cached_report_and_names_new_mechanisms(
+        tmp_path, capsys):
+    from blackheart.cli import main
+    from blackheart.tactics.feeds import FEEDS, FeedCache
+
+    feed = next(f for f in FEEDS if f.id == "sherlock-audit")
+    cache = FeedCache(tmp_path / "cache")
+    cache.put(feed.url, body=json.dumps({"items": [
+        {"id": 7, "status": "FINISHED", "title": "Example Contest"}]}))
+    cache.put("https://audits.sherlock.xyz/api/contests/7", body=json.dumps({
+        "report": "# Issue H-1: Withdraw has no owner check\n\n"
+                  "`withdraw(uint256)` pays `msg.sender` without checking owner. "
+                  "The function never compares the position owner with the caller, "
+                  "so any unprivileged caller can drain the position.\n"}))
+    code = main(["lessons", "audit", "--corpus", str(tmp_path / "c.json"),
+                 "--cache", str(tmp_path / "cache"), "--offline", "--limit", "2",
+                 "--source", "tests/fixtures/solvency", "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["feeds"]["feeds"][0]["status"] == "CACHED"
+    assert payload["mapped"].get("access-control") == 1
+    assert payload["plan"] is not None
+
+
+# --------------------------------------------------------------------------- #
+# lessons auto: install the stack, derive the model, generate relations
+# --------------------------------------------------------------------------- #
+
+def test_auto_ingest_derives_a_relation_model_without_installing(tmp_path):
+    from blackheart.lessons.auto import auto_ingest
+
+    result = auto_ingest("tests/fixtures/solvency", depth=2, budget=3000,
+                         install_tools=False)
+    assert result.install["install"] is False
+    assert result.install["languages"] == ["Solidity"]
+    assert result.model_derived
+    assert result.status != "BLIND"
+
+
+def test_auto_ingest_reports_a_tree_with_no_model_as_blind(tmp_path):
+    from blackheart.lessons.auto import auto_ingest
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    (empty / "README.md").write_text("# nothing to model\n", encoding="utf-8")
+    result = auto_ingest(str(empty), install_tools=False)
+    assert result.status == "BLIND"
+    assert not result.model_derived
+    assert result.detail
+
+
+def test_auto_ingest_can_run_the_pinned_installer(tmp_path):
+    from blackheart.lessons.auto import auto_ingest
+
+    calls: list[str] = []
+
+    def runner(command: str) -> int:
+        calls.append(command)
+        return 0
+
+    result = auto_ingest("tests/fixtures/solvency", depth=1, budget=500,
+                         install_tools=True, runner=runner,
+                         resolver=lambda _tool: False)
+    assert result.install["install"] is True
+    assert calls, "the pinned installer must be invoked when tools are missing"
+    assert result.install["ran"]
+
+
+def test_lessons_auto_cli_is_one_command(tmp_path, capsys):
+    from blackheart.cli import main
+
+    code = main(["lessons", "auto", "--source", "tests/fixtures/solvency",
+                 "--no-install-tools", "--depth", "2", "--budget", "3000",
+                 "--json"])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["model_derived"] is True
+    assert payload["install"]["install"] is False
