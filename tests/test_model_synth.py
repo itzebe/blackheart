@@ -238,3 +238,12 @@ def test_a_generated_module_that_raises_is_invalid_not_incomplete(tmp_path):
     assert result.status == INVALID
     assert "params" in result.detail
     assert not list_generated(tmp_path)
+
+
+def test_prompt_names_the_exact_model_api():
+    from blackheart.lessons.synth import _prompt
+
+    text = _prompt(_tactic())
+    assert "param_domain" in text
+    assert "op == 'withdraw'" in text
+    assert "step(self, state, op, actor, params)" in text
