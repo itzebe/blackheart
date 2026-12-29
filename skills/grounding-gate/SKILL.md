@@ -62,6 +62,14 @@ something unverified (`PARTIAL`), `2` ungrounded, contradicted or empty.
    reference is refused even when its evidence ids exist.
 6. **Record what stayed unverified.** A truthful `UNVERIFIABLE` line beats a
    confident sentence that cannot be backed up.
+7. **Audit the documents you write, not only the ones you are asked about.**
+   `blackheart ground --self` audits the whole documentation set
+   (`README.md`, `AGENTS.md`, `CHANGELOG.md`, `docs/`, `skills/`, `agents/`) and
+   runs in CI, so a doc that cites a path, a test or a command that does not
+   exist fails the build. A false claim is exit 2; a reference to a third-party
+   tree (`external:...`) is counted as unverifiable, never failed. If your
+   summary cites something, put the citation in a document and let this run --
+   a citation that only exists in chat is the one nobody checks.
 
 ## The failure directions this catches (all pinned by tests)
 

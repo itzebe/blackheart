@@ -7,6 +7,17 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- The grounding self-audit (`grounding/selfaudit.py`, `blackheart ground --self`).
+  The claim gate audited the document an operator named, which is the wrong shape
+  for the failure it exists to stop: the documents an agent writes are the ones
+  nobody audits. The whole documentation set (`README.md`, `AGENTS.md`,
+  `CHANGELOG.md`, `docs/`, `skills/`, `agents/`) is now audited in one pass and in
+  CI. Exit 2 is reserved for a **false** claim (`UNGROUNDED` -- the path, test or
+  command does not exist; `CONTRADICTED` -- it exists and says something else, such
+  as a line past the end of its file); an `external:` reference to a third-party
+  tree is `UNVERIFIABLE` and is counted and printed, never failed, because a gate
+  that fires on what it cannot check is a gate the operator learns to ignore.
+  Acceptance bar: `tests/test_grounding_selfaudit.py`; see `docs/GROUNDING.md`.
 - The narrative gate (`grounding/narrative.py`, `blackheart ground --report FILE
   --record-json FILE`). The claim gate resolves what a sentence cites; this gate
   refuses the sentence that cites nothing but reports an outcome the run never

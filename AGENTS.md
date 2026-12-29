@@ -495,6 +495,19 @@ records the answer in `mission.json` (`narrative_grounding`) and appends a
 The gate can only refuse a sentence, never upgrade a verdict. Acceptance bar:
 `tests/test_narrative_grounding.py`; see `docs/GROUNDING.md`.
 
+**The repository's own documents are audited as claims** (`grounding/selfaudit.py`,
+`blackheart ground --self`), because the documents an agent writes are the ones
+nobody remembers to audit and a hallucinated path, test or command in them is read
+by the next agent as fact. Every backticked path, `file:line`, test name and
+`blackheart <command>` in `README.md`, `AGENTS.md`, `CHANGELOG.md`, `docs/`,
+`skills/` and `agents/` must resolve. Exit 2 is reserved for a **false** claim
+(`UNGROUNDED`: the artifact does not exist; `CONTRADICTED`: it exists and says
+something else, such as a line past the end of its file); a reference to a
+third-party tree (`external:...`) or a URL is `UNVERIFIABLE` and is counted and
+printed, never failed, because failing on it would teach the operator to ignore
+the gate. It is a CI step, so a document cannot merge with an invented citation.
+Acceptance bar: `tests/test_grounding_selfaudit.py`.
+
 ## How to work here
 
 1. **Read the mindset first.** `python3 -m blackheart mindset` before anything

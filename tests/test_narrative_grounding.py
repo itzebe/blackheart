@@ -21,7 +21,6 @@ Pinned here, because each is a way the gate could be either useless or a nuisanc
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from blackheart.grounding import (
     CONTRADICTED_VERDICT,

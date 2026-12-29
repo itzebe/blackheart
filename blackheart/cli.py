@@ -14091,6 +14091,14 @@ def cmd_ground(args: argparse.Namespace) -> int:
                             ground_report_file, parse_claims)
 
     root = args.root or "."
+    if getattr(args, "self_audit", False):
+        from .grounding import audit_repository, documentation_paths
+
+        globs = (args.docs,) if args.docs else None
+        paths = documentation_paths(root, globs) if globs else None
+        report = audit_repository(root, paths=paths)
+        print(json.dumps(report.to_dict(), indent=2) if args.json else report.render())
+        return report.exit_code
     if args.report:
         if not args.record_json:
             print("--report needs --record-json: a narrative is grounded against "
@@ -17420,6 +17428,13 @@ def build_parser() -> argparse.ArgumentParser:
     gnd.add_argument("--record-json", default="",
                      help="the JSON record the report renders (mission.json, "
                           "driver.json, a candidate record)")
+    gnd.add_argument("--self", dest="self_audit", action="store_true",
+                     help="audit this repository's own documentation "
+                          "(README, AGENTS.md, CHANGELOG, docs/, skills/): a cited "
+                          "path, test or command that does not exist fails the run")
+    gnd.add_argument("--docs", default="",
+                     help="with --self, a glob of documents to audit instead of "
+                          "the default documentation set")
     gnd.add_argument("--json", action="store_true", help="render the report as JSON")
     gnd.set_defaults(func=cmd_ground)
 

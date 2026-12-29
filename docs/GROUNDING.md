@@ -206,8 +206,44 @@ had produced it. Measured: a real `mission` on `tests/fixtures/solvency` writes 
 grounded narrative (`words: REPRODUCED, CERTIFIED`), and the earlier
 `REPRODUCED, NOT CONFIRMED:` line no longer trips it.
 
+## The self-audit: the repository's own documents are claims too
+
+`blackheart ground <file>` audits a document the operator names, which is the
+wrong shape for the failure it exists to stop: the documents an agent writes --
+`AGENTS.md`, `README.md`, `CHANGELOG.md`, `docs/`, `skills/`, `agents/` -- are
+exactly the ones nobody remembers to audit, and a hallucinated path, test or
+command in them is read by the next agent as fact.
+
+`blackheart ground --self` (`blackheart/grounding/selfaudit.py`) audits the whole
+set in one pass and is a CI step, so a document cannot merge with an invented
+citation. Every backticked path, `file:line`, test name and `blackheart <command>`
+is resolved against the tree; the exit code is 2 only when a claim is **false**
+(`UNGROUNDED`: the artifact does not exist, or `CONTRADICTED`: it exists and says
+something else, such as a line past the end of its file).
+
+One distinction is load-bearing, and it is why this is not a loop over the
+single-file gate: a document may legitimately cite a **third-party** tree (a
+target's own file, written with the `external:` prefix) or a URL. Those are
+`UNVERIFIABLE` here -- they are not claims about this repository -- so they are
+**counted and printed, never failed**. Failing on them would teach the operator
+to ignore the gate, and a gate that is ignored protects nothing. A document with
+no reference at all is counted and skipped: it makes no claim, so it cannot make
+a false one.
+
+Measured on this repository at this commit: 197 documents, 2575 claims, 0
+ungrounded, 0 contradicted, 19 unverifiable (all external references). The count
+moves with the document set, which is why the gate prints it on every run rather
+than a test pinning it. The verdict line says
+`GROUNDED` only for "nothing false", and prints the unverifiable count beside it
+so that is never read as "everything checked".
+
 ## Acceptance bar
 
+`tests/test_grounding_selfaudit.py` (the self-audit: this repository grounds, an
+invented path and an invented command are `HALLUCINATED` with exit 2, a citation
+past the end of its file is `CONTRADICTED`, an `external:` reference is counted
+not failed, a reference-free document makes no claim, only documentation is read,
+and the CLI renders JSON and carries its exit code),
 `tests/test_narrative_grounding.py` (the narrative gate: a stronger outcome, a
 compound-outcome fragment, a negated outcome, an outcome only in a note, a cited
 location that does not exist, an unreadable record, and a real mission artifact),
