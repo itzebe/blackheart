@@ -7224,12 +7224,20 @@ def cmd_bugfactory(args: argparse.Namespace) -> int:
     model miss. The unmutated tree must be clean first, and a run that could not
     evaluate a mutant fails closed -- a truncated clean is not a clean.
     """
-    from .bugfactory import run_bug_factory
+    from .bugfactory import run_bug_factory, run_sweep
 
     try:
+        if args.all_contracts:
+            sweep = run_sweep(args.source, depth=args.depth,
+                              max_sequences=args.max_sequences,
+                              time_budget=args.time_budget, only=args.only,
+                              emit_dir=args.emit)
+            print(json.dumps(sweep.to_dict(), indent=2) if args.json else sweep.render())
+            return {"ALL_CAUGHT": 0, "SURVIVORS": 1}.get(sweep.verdict(), 2)
         report = run_bug_factory(args.source, contract=args.contract,
                                  depth=args.depth, max_sequences=args.max_sequences,
-                                 time_budget=args.time_budget, only=args.only)
+                                 time_budget=args.time_budget, only=args.only,
+                                 emit_dir=args.emit)
     except ValueError as exc:
         print(f"bugfactory: {exc}", file=sys.stderr)
         return 2
@@ -16764,6 +16772,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="wall-clock cap for the whole run (0 = none)")
     bf.add_argument("--only", action="append", default=[],
                     help="run only this catalogue entry (repeatable)")
+    bf.add_argument("--emit", default="",
+                    help="write each generated vulnerable contract into this directory")
+    bf.add_argument("--all-contracts", action="store_true",
+                    help="score every concrete contract the tree declares")
     bf.add_argument("--json", action="store_true")
     bf.set_defaults(func=cmd_bugfactory)
 

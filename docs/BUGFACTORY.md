@@ -1,14 +1,17 @@
 # The bug factory: create the bug, then measure whether the engine catches it
 
-`blackheart bugfactory --source PATH [--contract NAME]` answers a question a
-recall claim cannot: **on code the engine has just ingested, which bug classes
-does it actually catch, and which does it miss?**
+`blackheart bugfactory --source PATH [--contract NAME] [--emit DIR]` does two
+things a recall claim cannot do for itself:
 
-A capability statement is a claim. A claim needs a denominator. This command
-supplies one by *creating* bugs: it derives the model of a local tree, mutates
-the source once per catalogue entry (each a real bug class), and certifies every
-mutant with the same engine that grades a real target. It adds no search engine
-— derive, certify and compare are modules that already exist.
+1. **Generates real vulnerabilities** in a contract the engine has ingested — one
+   mutated, compilable source per bug class (`--emit DIR`), clearly labelled as
+   deliberately vulnerable.
+2. **Measures the engine on them** — each mutant is certified by the same engine
+   that grades a real target, so the run answers *which classes does the engine
+   catch on this code, and which does it miss?*
+
+It adds no search engine: derive, certify and compare are modules that already
+exist.
 
 ## What a run produces
 
@@ -16,7 +19,7 @@ mutant with the same engine that grades a real target. It adds no search engine
 |---|---|---|
 | `CAUGHT` | the mutant broke an invariant the entry predicted | nothing; the family is sensitive |
 | `MISSED` | the model changed, the certifier ran, nothing fired | the search or the oracle |
-| `MISSED_UNMODELLED` | the derived model is *identical*, so the statement was never modelled | the model |
+| `MISSED_UNMODELLED` | the mutated code is not modelled (a new operation the model cannot read, or an identical model) | the model |
 | `NOT_APPLICABLE` | the shape is not in this tree | nothing; it is not a miss |
 | `UNEVALUATED` | the run truncated at its bound, or ran out of time | raise the bound |
 
@@ -26,11 +29,11 @@ different modules. A count that merged them would send the operator to the wrong
 file.
 
 Verdicts: `ALL_CAUGHT`, `SURVIVORS`, `INCOMPLETE`, `NO_MUTANTS`, `BLOCKED`.
-Exit codes: `0` all caught, `1` survivors, `2` blocked, incomplete, or nothing
-applicable. `NO_MUTANTS` is exit 2 because measuring nothing is not a clean
-result.
+Exit codes: `0` all caught, `1` survivors, `2` blocked, incomplete, unknown
+catalogue entry, or nothing applicable. `NO_MUTANTS` is exit 2 because measuring
+nothing is not a clean result.
 
-## The three honesty rules
+## The four honesty rules
 
 1. **The unmutated tree must be clean.** If the baseline already violates an
    invariant, no mutant result can be attributed to the mutation, so the run is
@@ -40,6 +43,8 @@ result.
 3. **A mutation that is not a bug on this pragma is not scored.** Removing a
    balance precondition creates no bug on `^0.8` (the subtraction reverts), so
    the entry is `NOT_APPLICABLE` there rather than a false accusation.
+4. **A named contract the tree does not declare is refused.** Mutating whichever
+   file sorts first would report a number about a contract nobody asked about.
 
 ## The catalogue
 
@@ -47,76 +52,132 @@ Each entry names its objective category (validated at import against
 `objectives._OBJECTIVE_CATALOG`, so the catalogue cannot drift) and the
 invariant family that must catch it.
 
-| key | bug created | category | caught by |
+| key | bug created | category | caught by | applies |
+|---|---|---|---|---|
+| `drop-owner-guard` | an authority setter loses its owner check | access-control | `authorization` | any `owner` guard |
+| `drop-balance-check` | a withdrawal loses its balance precondition | accounting-manipulation | `solvency`/`conservation` | pre-`0.8` only |
+| `flip-ledger-debit` | a ledger debit becomes a credit | accounting-manipulation | `solvency`/`conservation` | any `balanceOf` ledger |
+| `duplicate-credit` | a ledger credit is applied twice | accounting-manipulation | `conservation`/`solvency` | any `balanceOf` ledger |
+| `drop-supply-cap` | a mint loses its supply cap | unbacked-debt | `cap` | a seeded cap |
+| `reorder-debit-after-call` | a debit moves after the external call (reentrancy) | callback-reentrancy | `solvency` | pre-`0.8` with `call{value:}` |
+| `duplicate-supply-credit` | a mint raises the supply twice | accounting-manipulation | `conservation`/`cap` | any `totalSupply` |
+| `inject-unauthorized-mint` | an unguarded mint is injected, naming the source's own ledger and supply | unbacked-debt | `conservation`/`cap` | any contract that writes a ledger and a supply |
+| `inject-owner-overwrite` | an unguarded authority overwrite is injected, naming the source's own slot | access-control | `authorization` | any contract that writes an authority slot |
+| `drop-nonzero-amount` | a zero-amount check is removed | accounting-manipulation | *(none)* | any `amount > 0` |
+
+The last row has no expected family on purpose. It is the honest survivor: it
+demonstrates that the report says "no invariant expresses this class" instead of
+inventing a defect. A zero-amount input is a real but low-severity edge, and no
+state invariant over the model expresses it.
+
+## Measured
+
+| tree | applicable mutants | caught | verdict |
 |---|---|---|---|
-| `drop-owner-guard` | an authority setter loses its owner check | access-control | `authorization` |
-| `drop-balance-check` | a withdrawal loses its balance precondition (wrapping arithmetic only) | accounting-manipulation | `solvency`/`conservation` |
-| `flip-ledger-debit` | a ledger debit becomes a credit | accounting-manipulation | `solvency`/`conservation` |
-| `duplicate-credit` | a ledger credit is applied twice | accounting-manipulation | `conservation`/`solvency` |
-| `drop-supply-cap` | a mint loses its supply cap | unbacked-debt | `cap` |
-| `drop-nonzero-amount` | a zero-amount check is removed | accounting-manipulation | *(no invariant: an admitted survivor)* |
+| `tests/fixtures/bugfactory` — `AuthVault` | 7 | 6 | `SURVIVORS` (the admitted one) |
+| `tests/fixtures/bugfactory` — `CappedToken` | 5 | 5 | `ALL_CAUGHT` |
+| `tests/fixtures/bugfactory/token` — `AllowanceToken` | 3 | 3 | `ALL_CAUGHT` |
+| `tests/fixtures/bugfactory/legacy` — `LegacyBank` | 4 | 4 | `ALL_CAUGHT` |
 
-`drop-nonzero-amount` has no expected family on purpose. It is the honest
-survivor: it demonstrates that the report says "no invariant expresses this
-class" instead of inventing a defect.
+## Measured on code it did not write
 
-## What it already found
+`harnesses/dvdf/src` (Damn Vulnerable DeFi), depth 2, five-minute budget:
 
-The first run on `tests/fixtures/bugfactory/CappedToken.sol` reported
-`drop-supply-cap` as `MISSED` even though the model derived
-`CappedToken:cap:totalSupply-cap`. The cause was not the oracle: the declared
-parameter domain topped out at 100 while the cap is 1000, so no sequence could
-exceed it. The fix is in the synthesiser — `_threshold_scales` derives the cap's
-own neighbours from the seeded state and offers them only when a cap invariant
-exists — and the mutant is now `CAUGHT`. That is the loop this command exists
-for: create the bug, measure the miss, repair the named module, measure again.
+| contract | caught | survivors |
+|---|---|---|
+| `DamnValuableToken` | 3/3 | — |
+| `UnstoppableMonitor` | 1/1 | — |
+| `UnstoppableVault` | 2/4 | `flip-ledger-debit`, `inject-unauthorized-mint` — model changed, no invariant fired |
 
-## What it does not claim
+6 of 8 at depth 2. The two vault survivors are honest bounded misses: at depth 3
+with a 60 000-sequence budget the search **truncates**, so both become
+`UNEVALUATED` and the run is `INCOMPLETE` — never "clean". That is the whole
+point of the split: a bound that stopped is named, not hidden.
+
+Running it there found two defects in the factory itself, both fixed:
+
+- The injected backdoor used hardcoded `balanceOf`/`totalSupply`. DVDF's token
+  spells its state `_balances`/`_totalSupply`, so the mutation wrote a phantom
+  slot — a bug nobody wrote, scored as a miss. The names now come from the
+  source's own writes (`inject_unauthorized_mint` derives the ledger and the
+  supply it assigns), so the injection is a real bug on any spelling.
+- The injection inserted before the file's **last** brace. A file that declares
+  an interface after the contract received the backdoor, and the run reported
+  `the mutated code is not modelled: IFlasher.__bfMint` — a mutation of code
+  nobody asked about. Insertion is scoped to the named contract's own block.
+
+## Generating the bugs
+
+`--emit DIR` writes each generated contract as `<Contract>__<entry>.sol`,
+prefixed with a header saying it was generated and is deliberately vulnerable.
+That is the "create bugs for any ingested contract" half: the output is a
+compilable, vulnerable copy an engine, a test suite or a training set can
+consume, while the same run scores the engine against it.
+
+## A whole tree at once
+
+`--all-contracts` scores every concrete contract the tree declares (interfaces,
+libraries and abstract contracts are skipped — they are not deployable, so a
+mutant of one is not a bug in a contract). Each contract gets its own report and
+the sweep aggregates: `BLOCKED` if every contract blocked, `INCOMPLETE` if any
+run truncated, `SURVIVORS` if any class escaped anywhere, else `ALL_CAUGHT`.
+`--time-budget` bounds the whole sweep; a contract the budget cannot afford is
+named in `skipped` and never reported as clean.
+
+Measured on `tests/fixtures/bugfactory` (five contracts, depth 2): 19 of 21
+applicable mutants caught. The two survivors are both honest — the zero-amount
+class no invariant expresses, and the legacy reentrancy reorder at depth 2, which
+is a search bound (`--depth 3` catches it).
+
+A statement **reorder** is a model change, not an unmodelled gap: the model
+signature carries each step's kind and target in order, so a reorder reads as
+`MISSED` (the search did not reach it) rather than `MISSED_UNMODELLED` (the
+statement was never read). Those two send the operator to different modules, so
+the distinction is load-bearing.
+
+## The reentrancy class: caught exactly where it is a bug
+
+The checks-effects reorder (`call{value:}` before the debit) is the canonical
+reentrancy shape, and the result depends on the arithmetic — which is the point:
+
+- On **`^0.7.6`**, the second debit wraps instead of reverting, so the attacker
+  walks away with a wrapped balance. The engine **catches** it at depth 3 on
+  `ether:solvency:balanceOf`.
+- On **`^0.8.20`**, the same reorder is **not exploitable** with a per-actor
+  ledger: the second debit underflows and the whole transaction reverts. The
+  engine stays silent, correctly, and the entry is `NOT_APPLICABLE` by design
+  (`wrapping_only`).
+
+A catalogue entry that scored the `^0.8` shape as a miss would accuse a correct
+model of missing a bug that is not there. Both directions are pinned by tests.
+
+`payable(x).transfer(v)` is also deliberately absent from the catalogue: it
+forwards 2300 gas, so it is not re-entrant, and the engine is right to stay
+silent on it.
+
+## Known limits
 
 - A mutant is a probe of the *engine*, not a finding about the target.
 - `ALL_CAUGHT` is a statement about this catalogue at this bound, never a claim
   that the target is safe or that every bug class is covered.
-- The catalogue is small and explicit. A class with no entry is unmeasured, not
-  clean; adding entries is the way to widen it, and each entry must map to a
-  real objective category.
+- The catalogue is explicit and small. A class with no entry is unmeasured, not
+  clean. **Approval abuse** (a `transferFrom` that never decrements the
+  allowance) is such a class: the spender can drain `from` repeatedly while
+  balances stay consistent, so no state invariant over the model expresses it.
+  It is a named gap, not a silent omission.
+- `MISSED` on a tree whose model is incomplete is still a miss *within the
+  model*; the pipeline's coverage ledger is the authority on what the model read.
 
 ## Acceptance bar
 
-`tests/test_bugfactory.py` pins: the category mapping, a caught guard removal,
-the admitted survivor, the pragma-aware non-applicability, the cap mutant that
-the alphabet fix made reachable, a dirty baseline blocking attribution, a
-truncated clean never counting, and the rendered bound and survivors.
-
-## The next measured gap (not yet closed)
-
-The factory was also asked for the canonical reentrancy class. Measured on an
-ingested payable bank at depth 3:
-
-```solidity
-function withdraw(uint256 amount) external {
-    require(balanceOf[msg.sender] >= amount);
-    (bool ok, ) = payable(msg.sender).call{value: amount}("");   // call first
-    require(ok);
-    balanceOf[msg.sender] -= amount;                             // debit after
-}
-```
-
-The model derives `ether:solvency:balanceOf` and certifies the tree **clean**,
-for both the safe order and the reordered one. Two findings came out of checking
-it, and both matter:
-
-- `payable(msg.sender).transfer(amount)` is **not** re-entrant (2300 gas), and
-  the engine is right to stay silent on it. A catalogue entry built on that shape
-  would have been a false accusation, so it is deliberately absent.
-- The `call{value:}` shape *is* re-entrant and is **not** caught. That is a real
-  engine gap in how an ingested target models a callback into the actor, not a
-  catalogue gap. It is named here rather than shipped as a permanently-red entry,
-  because an entry that can never be caught makes every run report `SURVIVORS`
-  for a reason the operator cannot act on.
-
-The next step is the executor's re-entry path on an ingested payable target, and
-the acceptance bar is this exact fixture turning `CAUGHT` while the safe order
-stays clean.
+`tests/test_bugfactory.py` (20 tests) pins: the category mapping, a caught guard
+removal, the admitted survivor, the pragma-aware non-applicability (both the
+balance check and the reentrancy reorder), the reentrancy reorder caught on
+legacy arithmetic, the cap mutant the alphabet fix made reachable, the
+duplicated supply credit, both injected backdoors, a dirty baseline blocking
+attribution, a truncated clean never counting, an unknown catalogue entry
+refused, a named contract the tree does not declare refused, a nested tree
+mutated at its own path, and `--emit` writing a labelled vulnerable contract.
 
 ## Independent review
 
