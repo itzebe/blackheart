@@ -104,7 +104,10 @@ class BrainResult:
             for o in self.outcomes:
                 lines.append(f"  {o['option']:<12} {o['verdict']:<14} {o['detail']}")
         if self.witness:
-            lines.append(f"witness ({self.witness_option}): {self.witness}")
+            text = str(self.witness)
+            if len(text) > 300:
+                text = text[:300] + " ..."
+            lines.append(f"witness ({self.witness_option}): {text}")
         if self.next_action:
             lines.append(f"next: {self.next_action.get('command', '')}")
             lines.append(f"      {self.next_action.get('reason', '')}")
@@ -147,7 +150,10 @@ def think(source: str, *, contract: str = "", budget: int = 5, depth: int = 3,
     result = BrainResult(source=source)
     led = ledger or OutcomeLedger()
     try:
-        belief = Belief.observe(source, contract=contract)
+        from ..ingest.source_model import derive_model_target
+
+        derived = derive_model_target(source, contract=contract)
+        belief = Belief.observe(source, contract=contract, derived=derived)
     except BeliefUnavailable as exc:
         result.trace.append(f"BeliefUnavailable: {exc}")
         result.residual = residual_for_status("BLOCKED").to_dict()
@@ -167,7 +173,7 @@ def think(source: str, *, contract: str = "", budget: int = 5, depth: int = 3,
                                         "propose one"}
         return result
 
-    target = _target_of(source, contract)
+    target = derived.target
     component = str(getattr(target, "name", "") or
                     (belief.contracts[0] if belief.contracts else ""))
     ctx = Context(target=target, belief=belief, depth=depth,
@@ -285,12 +291,6 @@ def _resolve(source: str) -> str:
     from pathlib import Path
 
     return str(Path(source).expanduser().resolve())
-
-
-def _target_of(source: str, contract: str):
-    from ..ingest.source_model import derive_model_target
-
-    return derive_model_target(source, contract=contract).target
 
 
 __all__ = ["BrainResult", "Decision", "STATUSES", "think"]

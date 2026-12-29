@@ -11,7 +11,7 @@ empty one that would read as clean.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ..ingest.source_model import ModelNotDerivable, derive_model_target
@@ -60,11 +60,7 @@ class Belief:
     signature: str
     #: The full coverage ledger, kept so invention can profile it without a
     #: second pass over the tree.
-    coverage: dict = None  # type: ignore[assignment]
-
-    def __post_init__(self) -> None:
-        if self.coverage is None:
-            object.__setattr__(self, "coverage", {})
+    coverage: dict = field(default_factory=dict)
 
     @property
     def value_paths(self) -> int:
@@ -94,11 +90,15 @@ class Belief:
 
     @classmethod
     def observe(cls, source: str, *, contract: str = "",
-                scan: bool = True) -> "Belief":
-        try:
-            derived = derive_model_target(source, contract=contract)
-        except ModelNotDerivable as exc:
-            raise BeliefUnavailable(str(exc)) from exc
+                scan: bool = True, derived: Any = None) -> "Belief":
+        """Read what the engines produced. ``derived`` reuses a model a caller
+        already built, so a deliberation does not derive one twice (a real tree
+        can take seconds to model)."""
+        if derived is None:
+            try:
+                derived = derive_model_target(source, contract=contract)
+            except ModelNotDerivable as exc:
+                raise BeliefUnavailable(str(exc)) from exc
         target = derived.target
         coverage = dict(getattr(target, "model_coverage", {}) or {})
         sub_targets = getattr(target, "targets", None) or {}

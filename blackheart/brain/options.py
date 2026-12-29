@@ -137,10 +137,10 @@ def _run_metamorphic(ctx: Context) -> Observation:
 
 
 def _run_flash(ctx: Context) -> Observation:
-    from ..value.flash import flash_bundles
+    from ..value.flash import PROFITABLE, flash_bundles
 
     report = flash_bundles(ctx.target, depth=max(ctx.depth, 3))
-    if report.best is not None and report.status == "PROFITABLE":
+    if report.best is not None and report.status == PROFITABLE:
         return Observation("flash", True, "LEAD",
                            f"profitable bundle: {report.status}",
                            report.best.to_dict())
