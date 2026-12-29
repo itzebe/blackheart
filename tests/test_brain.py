@@ -491,3 +491,15 @@ def test_a_construct_that_vanished_is_not_a_coverage_claim(tmp_path: Path) -> No
     assert unknown.status == "UNKNOWN" and "nothing was verified" in unknown.note
     rendered = unknown.render()
     assert "never by itself a claim of coverage" in rendered
+
+
+def test_a_lead_is_labelled_a_lead_and_never_a_witness(tmp_path: Path) -> None:
+    result = think(str(FIXTURES / "solvency"), budget=4, depth=2,
+                   ledger=OutcomeLedger(tmp_path / "l.jsonl"))
+    if result.status == "WITNESS":  # pragma: no cover - the fixture is a lead
+        assert "witness (" in result.render()
+        return
+    assert result.witness, "the engine's evidence still travels with the result"
+    rendered = result.render()
+    assert "witness (" not in rendered, "a lead is never printed as a witness"
+    assert "lead (" in rendered or "evidence (" in rendered

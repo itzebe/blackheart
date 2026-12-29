@@ -249,6 +249,10 @@ the observation and the result as `impact`:
 impact: attacker 1,000, victim -1,000, protocol -0 (the value engine's ledger)
 ```
 
+A `LEAD` prints its evidence as `lead (…)`, never `witness (…)`: the word is
+reserved for a counterexample the engine certified, and the status already says
+which one it is.
+
 The keys are the engine's own (`attacker_profit`, `victim_loss`,
 `protocol_loss`, `financial_impact_established`, `unbacked_liability`,
 `repeatable`, `max_extraction`). Two rules keep it honest: an engine that did not
@@ -320,27 +324,32 @@ note says both, and neither is by itself a coverage claim.
 
 ## 6. Worked example
 
-On `tests/fixtures/solvency` (6 operations, 2 value invariants) with a fresh
-ledger:
+On `tests/fixtures/solvency` with a fresh ledger and the measured priors:
 
 ```text
 decisions:
-  certify      expected value 0.65 = 0.55 x 3.0 stake - 1.0 cost (n=0)
-  plan         expected value -0.15 = 0.45 x 3.0 stake - 1.5 cost (n=0)
-  metamorphic  expected value -0.25 = 0.25 x 3.0 stake - 1.0 cost (n=0)
-  relations    expected value -0.60 = 0.30 x 3.0 stake - 1.5 cost (n=0)
+  certify      expected value 4.18 = 0.86 x 6.0 stake - 1.0 cost (n=0)
+  formulate    expected value 2.50 = 0.75 x 6.0 stake - 2.0 cost (n=0)
+  plan         expected value 1.13 = 0.44 x 6.0 stake - 1.5 cost (n=0)
+  flash        expected value -0.41 = 0.18 x 6.0 stake - 1.5 cost (n=0)
 outcomes:
-  certify      NO_VIOLATION   exhaustive to depth 2, 4464 sequences
-  plan         NO_PLAN        every goal was given 3333 attempt(s) of the 20000 budget
-  metamorphic  NO_DIVERGENCE  12 relation(s) run, none dominant
-  relations    LEAD           2 relation(s) broken beyond the declared invariants
+  certify      NO_VIOLATION   exhaustive to depth 2, 6384 sequences
+  formulate    INCOMPLETE     1 untestable lead(s); a shape no model can run is a hand-off, not a negative
+  plan         NO_PLAN        every goal was given 2500 attempt(s) of the 20000 budget and none produced a plan; this is not a proof that no plan exists
+  flash        LEAD           profitable bundle: PROFITABLE
+lead (flash): {'sequence': [['SolvencyToken.mint', 'attacker', {'amount': 100, 'to': 'attacker'}], ...
 next: blackheart value analyse --source tests/fixtures/solvency
+      price the lead and prove a matched loss before it is a finding
+residual: NO_CONTROL -- exhaustive to depth 2, 6384 sequences
 ```
 
 The certifier ran first and said *bounded negative at depth 2*, the planner said
-*no plan in its half of the budget*, and a relation said *the model does not
-express this* — three different answers, each in its engine's own word, with the
-next action named.
+*no plan in its share of the budget*, the bug factory said *a shape no model can
+run is a hand-off*, and the flash search said *a profitable bundle* — four
+different answers, each in its engine's own word, with the next action named. The
+`flash` line is printed as a **lead**, not a witness: a bundle that mints the
+fixture's own token is a lead about the model, and the value engine's ledger is
+what decides whether there is a matched loss.
 
 ## 7. Honest limits
 

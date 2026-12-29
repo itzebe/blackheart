@@ -112,7 +112,11 @@ class BrainResult:
             text = str(self.witness)
             if len(text) > 300:
                 text = text[:300] + " ..."
-            lines.append(f"witness ({self.witness_option}): {text}")
+            # A LEAD carries the engine's evidence, but it is not a witness: that
+            # word is reserved for a counterexample the engine certified.
+            label = {"WITNESS": "witness", "LEAD": "lead"}.get(self.status,
+                                                               "evidence")
+            lines.append(f"{label} ({self.witness_option}): {text}")
         if self.impact:
             lines.append("impact: " + _impact_line(self.impact))
         if self.next_action:
