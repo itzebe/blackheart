@@ -899,7 +899,7 @@ def _influence(ops: list[Any], relation: Bridged,
     operation outside it cannot change the answer without going through one that
     is inside.
     """
-    from ..symbolic.expr import Const, Var, free_vars
+    from ..symbolic.expr import free_vars
 
     # The relation's own variables are exactly what it reads: the sum is over
     # concrete keys, so a write to any other key cannot move it. (Widening this
