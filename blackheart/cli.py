@@ -12768,6 +12768,9 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         control_address=args.control_address or "",
         max_depth=args.max_depth,
         certify_max_sequences=getattr(args, "certify_budget", 200_000),
+        bmc_depth=getattr(args, "bmc_depth", 14),
+        bmc_complete=not getattr(args, "no_bmc_complete", False),
+        bmc_time_budget=getattr(args, "bmc_budget", 20.0),
         time_budget=getattr(args, "time_budget", 0.0),
         plan=getattr(args, "plan", False),
         plan_depth=getattr(args, "plan_depth", 6),
@@ -20117,6 +20120,16 @@ def build_parser() -> argparse.ArgumentParser:
                     dest="certify_budget",
                     help="bounded-exhaustive sequence cap; raise it if a deeper "
                          "bound truncates (default 200,000)")
+    pl.add_argument("--bmc-depth", type=int, default=14,
+                    help="depth the symbolic solver escalates a truncated search "
+                         "to before the directed beam runs (0 disables; default 14)")
+    pl.add_argument("--no-bmc-complete", action="store_true",
+                    help="ask the solver only when the enumeration truncated, not "
+                         "also when it completed shallower than --bmc-depth")
+    pl.add_argument("--bmc-budget", type=float, default=20.0, dest="bmc_budget",
+                    help="wall-clock seconds the solver may spend; on expiry the "
+                         "search is TRUNCATED (never clean), so a large model "
+                         "cannot stall the run (default 20)")
     pl.add_argument("--time-budget", type=float, default=0.0,
                     help="wall-clock seconds for the source run; on expiry it stops "
                          "between contracts and reports INCOMPLETE (0 = no budget)")

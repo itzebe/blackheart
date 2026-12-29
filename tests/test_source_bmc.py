@@ -100,3 +100,45 @@ def test_the_cli_exits_two_at_the_shallow_depth(tmp_path):
     assert proc.returncode == 2, (proc.returncode, proc.stderr[-300:])
     payload = json.loads(proc.stdout)
     assert payload["verdict"] != "SAT"
+
+
+class _Truncated:
+    """A certificate-shaped object that says the enumeration stopped early."""
+
+    truncated_reason = "sequence budget reached at depth 6"
+    complete_to_depth = 6
+    complete_for_all_depths = False
+    broke = False
+    violations: list = []
+
+
+def test_the_pipeline_escalates_a_truncated_search_to_the_symbolic_solver():
+    """A deep witness is solved from `pipeline`, not only from `assure bmc`."""
+    from blackheart.pipeline import PipelineConfig, PipelineResult, _bmc_escalation
+
+    result = PipelineResult(address="", chain_id=0)
+    config = PipelineConfig(max_depth=6)
+    cert = _bmc_escalation(result, _target("DeepMint"), config, _Truncated())
+    assert cert is not None, result.bmc
+    assert result.bmc["verdict"] == "SAT"
+    violation = cert.violations[0]
+    assert violation["invariant_id"] == "conservation:balances-totalSupply"
+    assert len(violation["minimal_sequence"]) == 13
+    assert violation["minimal_sequence"][-1]["action"] == "grant"
+
+
+def test_the_pipeline_does_not_escalate_a_complete_certificate():
+    """A complete certificate needs no solver, so the stage never runs."""
+    from blackheart.pipeline import PipelineConfig, PipelineResult, _bmc_escalation
+
+    class _Complete:
+        truncated_reason = ""
+        complete_to_depth = 6
+        complete_for_all_depths = True
+        broke = False
+        violations: list = []
+
+    result = PipelineResult(address="", chain_id=0)
+    assert _bmc_escalation(result, _target("DeepMint"), PipelineConfig(max_depth=6),
+                           _Complete()) is None
+    assert result.bmc == {}

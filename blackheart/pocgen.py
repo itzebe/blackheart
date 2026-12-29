@@ -1145,7 +1145,10 @@ def _protocol_body(
                     contract = prefix
                 action = suffix
         if not contract:
-            contract = target_name if len(concrete) == 1 else ""
+            # A witness that names no contract -- a single-contract model, or the
+            # solver's bare operation name -- belongs to the target the caller
+            # resolved, never to a control deployed beside it.
+            contract = target_name
         if contract not in concrete:
             return [], "", "", PocCandidate(
                 "UNSUPPORTED", invariant_id=invariant_id,
@@ -1248,6 +1251,7 @@ def render_protocol_poc(
     constructor_args: Optional[dict[str, list[Any]]] = None,
     control_name: str = "",
     seeds: Optional[dict[str, dict]] = None,
+    default_target: str = "",
 ) -> PocCandidate:
     """Render a multi-contract witness as one Foundry test.
 
@@ -1268,6 +1272,13 @@ def render_protocol_poc(
         return PocCandidate("UNSUPPORTED", invariant_id=invariant_id,
                             reason="the certificate has no witness steps")
     target_name, assertion_id = _split_protocol_invariant(invariant_id, contracts)
+    if not target_name:
+        # An invariant with no contract prefix (a single-contract model) leaves
+        # the target to the caller, which knows which contract the witness came
+        # from. Without it the resolution below can only guess, and a control
+        # deployed beside the target was once chosen -- the target test then
+        # asserted on the safe contract and failed for the wrong reason.
+        target_name = default_target
     conservation = _CONSERVATION.match(assertion_id)
     authorization = _AUTHORIZATION.match(assertion_id)
     solvency = _SOLVENCY.match(assertion_id)
@@ -1393,7 +1404,12 @@ def render_protocol_poc(
                     name = prefix
             if name and name not in called:
                 called.append(name)
-        target_name = called[0] if len(called) == 1 else next(iter(concrete))
+        # The guarded twin is never the target: a target test that deploys the
+        # control asserts on the safe contract and fails for a reason unrelated
+        # to the vulnerability.
+        fallback = next((n for n in concrete if n != control_name),
+                        next(iter(concrete)))
+        target_name = called[0] if len(called) == 1 else fallback
 
     args_by_contract = constructor_args or {}
     order, rendered_args, deploy_error = _plan_protocol_deploys(

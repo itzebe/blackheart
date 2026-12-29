@@ -340,8 +340,16 @@ def execute(
     initial: Optional[dict[str, int]] = None,
     max_depth: int = 3,
     max_paths: int = 500,
+    deadline: Optional[float] = None,
 ) -> SymbolicResult:
-    """Explore symbolic paths up to ``max_depth``; a SAT witness is a violation."""
+    """Explore symbolic paths up to ``max_depth``; a SAT witness is a violation.
+
+    ``deadline`` (a ``time.monotonic()`` value) stops the walk when a wall clock
+    budget is exhausted; the result is then ``exhausted = False``, which every
+    caller already reports as a truncated search, never as clean.
+    """
+    import time as _time
+
     ops = list(ops)
     from .smt import current_backend
     result = SymbolicResult(bound={"max_depth": max_depth, "max_paths": max_paths},
@@ -352,6 +360,9 @@ def execute(
     }
 
     def walk(current: dict[str, Expr], constraints: list[Expr], path: list[str], depth: int) -> None:
+        if deadline is not None and _time.monotonic() > deadline:
+            result.exhausted = False
+            return
         if depth >= max_depth or result.paths >= max_paths:
             if result.paths >= max_paths:
                 result.exhausted = False

@@ -772,3 +772,49 @@ def test_is_renderable_knows_its_forms():
         "",
     ):
         assert not is_renderable(bad), bad
+
+
+def test_a_witness_with_no_contract_prefix_runs_on_the_target_not_the_control():
+    """A bare step (a single-contract model, or the solver's own operation name)
+    belongs to the target the caller names. Resolving it to a control deployed
+    beside the target made the target test assert on the safe contract and fail
+    for a reason unrelated to the vulnerability."""
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.pocgen import render_protocol_poc
+
+    files = {
+        "DeepMint.sol": """
+contract DeepMint {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    function tick() external { totalSupply += 0; }
+    function grant() external { balances[msg.sender] += 5; }
+}
+""",
+        "SafeMint.sol": """
+contract SafeMint {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    function tick() external { totalSupply += 0; }
+    function grant() external { balances[msg.sender] += 5; totalSupply += 5; }
+}
+""",
+    }
+    surfaces = {}
+    for path, text in files.items():
+        for surface in scan_source(text, path):
+            surfaces[surface.name] = surface
+    steps = [
+        AttackStep(index=0, actor="attacker", action="tick", params={}),
+        AttackStep(index=1, actor="attacker", action="grant", params={}),
+    ]
+    candidate = render_protocol_poc(
+        files, surfaces, steps, "conservation:balances-totalSupply",
+        control_name="SafeMint", default_target="DeepMint")
+    assert candidate.rendered, candidate.reason
+    target, control = candidate.solidity.split("function test_control_rejects")
+    assert "new DeepMint()" in target, target
+    assert "deepMint.grant()" in target, target
+    assert "SafeMint" not in target.split("import")[0], target
+    assert "new SafeMint()" in control, control
+    assert "safeMint.grant()" in control, control

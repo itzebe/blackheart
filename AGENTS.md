@@ -2095,6 +2095,41 @@ proxy's own bytes still blocks), `tests/test_immutables.py` (the masked compare)
   `CONFIRMED` only when the verifier's disposition is `INDEPENDENTLY_VERIFIED`
   **and** the caller established scope/authorization; otherwise it is
   `STRONGLY_SUPPORTED`.
+- **A search that stopped short solves before it beams, and the deterministic
+  stages are computed once.** The enumeration costs `branching ** depth`, so a
+  deep ordered lifecycle is unreachable however large the budget.
+  `pipeline._bmc_escalation` runs `assurance.source_bmc.escalate` at
+  `PipelineConfig.bmc_depth` (default 14, `0` disables) inside a wall clock
+  (`bmc_time_budget`, `--bmc-budget`, default 20 s: on expiry the verdict is
+  `TRUNCATED`, never clean) *first*, and accepts a
+  `SAT` only when the symbolic witness **replays** on the concrete target (the
+  bridge covers `sum(<ledger>) == <total>` and is `UNSUPPORTED` with its reason
+  otherwise; the invariant is checked before the operations are converted, so an
+  unbridgeable target is refused cheaply). Two cases ask the solver
+  (`_bmc_should_escalate`): a **truncated** enumeration, and a **complete but
+  shallow** one — a depth-6 proof is a bounded negative, and the twelve-step
+  lifecycle is outside it (`--no-bmc-complete` restricts escalation to the
+  truncated case). The directed beam runs only if the solver misses. Measured on
+  a fixture whose break needs twelve ticks plus one unbacked credit: `--max-depth
+  6` alone reads `NO_VIOLATION`, the same command with `--bmc-depth 13` reports
+  `SAT ... at depth 13 (replayed)`, renders the 13-step PoC and reaches
+  `REPRODUCED`, and with a guarded twin `poc PASS` / `poc-control FAIL`; the
+  target test must deploy the **target**, not the control (`default_target` in
+  `pocgen.render_protocol_poc`, because a bare step name once resolved to the
+  twin and the target test failed for the wrong reason). Both the certificate (`~/.blackheart/cache/certificates`) and the
+  portfolio result (`.../portfolio`) are cached under a content key — model
+  fingerprint plus every knob and seed — because both are deterministic pure-model
+  searches; a **clocked** run is never cached, and a cache hit is a `CACHED`
+  stage, so a re-run says why it was fast. Measured on `harnesses/dvdf/src
+  --protocol --max-depth 3`: 70.4 s cold, 0.1 s warm, same `INCOMPLETE` — a cached
+  bounded negative is still a bounded negative, never a clean target.
+  `BLACKHEART_CERT_CACHE=off` / `_DIR` control it. Acceptance bars:
+  `tests/test_source_bmc.py` (the pipeline escalates a truncated search),
+  `tests/test_pipeline_bmc.py` (the decision in each case, the 13-step break found
+  where depth 6 is a bounded negative, and the counterfactual with the solver
+  off), `tests/test_pocgen.py` (a bare witness step runs on the target, never the
+  control), `tests/test_pipeline_cache.py` (on by default, off, relocatable, a
+  clocked search never cached, a counterexample round-trips).
 - **Automatic deployment binding** lives in `blackheart/ingest/deployment.py` and
   is driven by `blackheart deployment bind`. One command resolves a live RPC,
   fetches the verified source, proves it is bound to the deployed runtime, recovers

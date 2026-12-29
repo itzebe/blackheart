@@ -435,3 +435,131 @@ def test_tools_install_defaults_to_every_registered_tool(monkeypatch):
     expected = set(names) - {"clippy", "rustfmt"}
     assert set(seen) == expected, (sorted(expected - set(seen)),
                                    sorted(set(seen) - expected))
+
+
+def _isolate_cache(monkeypatch, tmp_path):
+    """Point the negative cache at a temp HOME so the host's own cache is untouched."""
+    monkeypatch.setattr(_ensure, "HOME_ROOT", tmp_path)
+    monkeypatch.setenv("BLACKHEART_AUTO_INSTALL", "on")
+    monkeypatch.delenv("BLACKHEART_FORCE_INSTALL", raising=False)
+    monkeypatch.delenv("BLACKHEART_INSTALL_RETRY_TTL", raising=False)
+
+
+def test_a_failed_install_is_remembered_and_not_paid_again(monkeypatch, tmp_path):
+    """A host that cannot install a tool does not re-run the recipe every run."""
+    _isolate_cache(monkeypatch, tmp_path)
+    _ensure._record_failure("fake-tool", "no such package")
+
+    def _explode(*_a, **_k):  # pragma: no cover - must never run
+        raise AssertionError("the install recipe ran despite a remembered failure")
+
+    monkeypatch.setattr(_ensure, "_install", _explode)
+    report = ensure_tool("fake-tool", install=True, resolver=lambda _n: None)
+    assert report["present"] is False
+    assert report.get("cached_failure") is True
+    assert "recent install attempt failed" in report["reason"]
+
+
+def test_a_remembered_failure_expires_after_its_ttl(monkeypatch, tmp_path):
+    _isolate_cache(monkeypatch, tmp_path)
+    _ensure._record_failure("fake-tool", "no such package")
+    monkeypatch.setenv("BLACKHEART_INSTALL_RETRY_TTL", "0")
+    assert _ensure.recent_failure("fake-tool") is None
+
+
+def test_force_install_retries_a_remembered_failure(monkeypatch, tmp_path):
+    _isolate_cache(monkeypatch, tmp_path)
+    _ensure._record_failure("fake-tool", "no such package")
+    monkeypatch.setenv("BLACKHEART_FORCE_INSTALL", "1")
+    calls = {"n": 0}
+
+    def fake_install(tool, runner=None, resolver=None):
+        calls["n"] += 1
+        return {"installed": False, "command": "x", "reason": "still broken",
+                "attempts": []}
+
+    monkeypatch.setattr(_ensure, "_install", fake_install)
+    report = ensure_tool("fake-tool", install=True, resolver=lambda _n: None)
+    assert calls["n"] == 1
+    assert report["present"] is False
+    assert "still broken" in report["reason"]
+
+
+def test_a_successful_install_clears_the_remembered_failure(monkeypatch, tmp_path):
+    _isolate_cache(monkeypatch, tmp_path)
+    _ensure._record_failure("fake-tool", "no such package")
+    monkeypatch.setenv("BLACKHEART_FORCE_INSTALL", "1")
+    state = {"installed": False}
+
+    def resolver(name: str):
+        return "/usr/local/bin/fake-tool" if state["installed"] else None
+
+    def fake_install(tool, runner=None, resolver=None):
+        state["installed"] = True
+        return {"installed": True, "command": "x", "reason": "", "attempts": []}
+
+    monkeypatch.setattr(_ensure, "_install", fake_install)
+    report = ensure_tool("fake-tool", install=True, resolver=resolver)
+    assert report["present"] is True
+    assert report["installed"] is True
+    assert _ensure.recent_failure("fake-tool") is None
+
+
+def test_an_injected_runner_is_never_served_from_the_cache(monkeypatch, tmp_path):
+    """A simulated host must see the retry its test is asserting on."""
+    _isolate_cache(monkeypatch, tmp_path)
+    _ensure._record_failure("fake-tool", "no such package")
+    calls = {"n": 0}
+
+    def fake_install(tool, runner=None, resolver=None):
+        calls["n"] += 1
+        return {"installed": False, "command": "x", "reason": "boom", "attempts": []}
+
+    monkeypatch.setattr(_ensure, "_install", fake_install)
+    report = ensure_tool("fake-tool", install=True, resolver=lambda _n: None,
+                         runner=lambda _c: (1, "boom"))
+    assert calls["n"] == 1
+    assert not report.get("cached_failure")
+
+
+def test_a_crate_whose_deps_need_a_newer_rustc_falls_back_to_a_pinned_release(
+        monkeypatch, tmp_path):
+    """cargo-fuzz's newest deps need rustc 1.97; the pinned older release builds.
+
+    The fallback is a real published release, tried only after cargo itself says
+    the newest cannot build here -- never a guessed downgrade.
+    """
+    monkeypatch.setattr(_ensure, "HOME_ROOT", tmp_path)
+    monkeypatch.setattr(_ensure, "CARGO_ROOT", tmp_path / "cargo")
+    state = {"installed": False}
+
+    def runner(command):
+        text = " ".join(command)
+        if "--version" in command:
+            version = command[command.index("--version") + 1]
+            if version == "0.12.0":
+                state["installed"] = True
+                return 0, "installed cargo-fuzz 0.12.0"
+        return 1, ("error: rustc 1.85.1 is not supported by the following packages:\n"
+                   "  cargo-platform@0.3.5 requires rustc 1.97")
+
+    def resolver(name):
+        return str(tmp_path / "cargo" / "bin" / "cargo-fuzz") if state["installed"] else None
+
+    report = _ensure._install("cargo-fuzz", runner=runner, resolver=resolver)
+    assert report["installed"] is True, report
+    commands = [a["command"] for a in report["attempts"]]
+    assert any("--version 0.12.0" in c for c in commands), commands
+
+
+def test_a_crate_with_no_pinned_fallback_reports_the_failure_verbatim(
+        monkeypatch, tmp_path):
+    monkeypatch.setattr(_ensure, "HOME_ROOT", tmp_path)
+    monkeypatch.setattr(_ensure, "CARGO_ROOT", tmp_path / "cargo")
+
+    def runner(command):
+        return 1, "error: rustc 1.85.1 is not supported by cargo-platform@0.3.5"
+
+    report = _ensure._install("cargo-deny", runner=runner, resolver=lambda _n: None)
+    assert report["installed"] is False
+    assert "requires rustc" in report["reason"] or "not supported" in report["reason"]

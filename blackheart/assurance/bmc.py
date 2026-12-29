@@ -89,6 +89,7 @@ def bmc(
     initial: Optional[dict[str, int]] = None,
     depth: int,
     max_paths: int = 200_000,
+    deadline: Optional[float] = None,
 ) -> BmcResult:
     """Run the symbolic executor at ``depth`` and return one honest verdict.
 
@@ -102,8 +103,10 @@ def bmc(
         initial=initial,
         max_depth=depth,
         max_paths=max_paths,
+        deadline=deadline,
     )
     bound = {"max_depth": depth, "max_paths": max_paths,
+             "deadline": deadline,
              "paths": result.paths, "pruned": result.pruned,
              "exhausted": result.exhausted, "solver": result.solver}
     if result.violations:

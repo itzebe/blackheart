@@ -128,9 +128,38 @@ def _domains(target: Any) -> dict[str, tuple[int, int]]:
     return domains
 
 
+def _named_op_models(target: Any) -> list[tuple[str, Any]]:
+    """``(action_name, model)`` for every op, namespaced when the target composes.
+
+    A single-contract target names its operations bare; a composed protocol names
+    them ``Contract.op``. The symbolic layer keys an operation by its model name,
+    so a composed model is renamed to the name the target's own ``step`` accepts.
+    """
+    getter = getattr(target, "op_models", None)
+    if callable(getter):
+        return [(model.name, model) for model in getter()]
+    named: list[tuple[str, Any]] = []
+    lookup = getattr(target, "op_model", None)
+    if not callable(lookup):
+        return named
+    for spec in target.ops():
+        name = str(getattr(spec, "name", ""))
+        model = lookup(name)
+        if model is None:
+            continue
+        if getattr(model, "name", name) != name:
+            model = copy.copy(model)
+            model.name = name
+        named.append((name, model))
+    return named
+
+
 def _steps(sequence: list[str], assignment: dict[str, int],
-           op_models: tuple[Any, ...]) -> list[dict]:
-    by_name = {model.name: model for model in op_models}
+           op_models: Any) -> list[dict]:
+    if op_models and isinstance(op_models[0], tuple):
+        by_name = dict(op_models)
+    else:
+        by_name = {model.name: model for model in op_models}
     out: list[dict] = []
     for index, raw in enumerate(sequence):
         guard_false = "!guard" in raw
@@ -144,6 +173,18 @@ def _steps(sequence: list[str], assignment: dict[str, int],
     return out
 
 
+def _step_ok(target: Any, state: dict, step: dict) -> bool:
+    """Whether one replayed step completed, for both target shapes.
+
+    ``SynthesizedTarget.step`` returns a bool; ``ProtocolTarget.step`` returns
+    ``None`` and records the outcome on ``last_outcome``.
+    """
+    ok = target.step(state, step["action"], step["actor"], dict(step["params"]))
+    if ok is not None:
+        return bool(ok)
+    return getattr(target, "last_outcome", None) == "COMPLETED"
+
+
 def _replay(target: Any, steps: list[dict]) -> Optional[str]:
     """Re-run ``steps`` on the concrete target; return the invariant it breaks.
 
@@ -155,7 +196,7 @@ def _replay(target: Any, steps: list[dict]) -> Optional[str]:
     state = target.reset()
     for step in steps:
         trial = copy.deepcopy(state)
-        ok = target.step(trial, step["action"], step["actor"], dict(step["params"]))
+        ok = _step_ok(target, trial, step)
         if step.get("_guard_false"):
             if ok:
                 return None
@@ -170,15 +211,16 @@ def _replay(target: Any, steps: list[dict]) -> Optional[str]:
 
 
 def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
-             max_paths: int = 200_000) -> SourceBmcResult:
+             max_paths: int = 200_000,
+             time_budget: Optional[float] = None) -> SourceBmcResult:
     """Run the deep SMT search over ``target``'s conservation invariants.
 
     A ``SAT`` is accepted only with a replay on the concrete target; a symbolic
     witness that does not replay is a miss (never a finding), and a bounded miss
     is never read as clean.
     """
-    op_models = tuple(target.op_models())
-    ops, unsupported = from_op_models(op_models, actors=actors)
+    # The invariant check is cheap and the operation build is not: a target the
+    # bridge cannot express must be refused before its ops are converted.
     invs = symbolic_invariants(target, actors)
     if not invs:
         return SourceBmcResult(
@@ -186,6 +228,9 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
             reason=("no conservation invariant this bridge can express; only "
                     "sum(<ledger>) == <total> is bridged, never guessed"),
         )
+    named = _named_op_models(target)
+    op_models = tuple(model for _, model in named)
+    ops, unsupported = from_op_models(op_models, actors=actors)
     if not ops:
         return SourceBmcResult(
             verdict=UNSUPPORTED, depth=depth,
@@ -194,12 +239,14 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
     domains = _domains(target)
     initial = _initial_scalars(target)
     best: Optional[SourceBmcResult] = None
+    import time as _time
+    deadline = (_time.monotonic() + float(time_budget)) if time_budget else None
     for inv_id, expr in invs:
         result = bmc(ops, expr, domains=domains, initial=initial,
-                     depth=depth, max_paths=max_paths)
+                     depth=depth, max_paths=max_paths, deadline=deadline)
         if result.verdict == SAT and result.witness:
             steps = _steps(result.witness["sequence"], result.witness["assignment"],
-                           op_models)
+                           named)
             broken = _replay(target, steps)
             if broken:
                 clean_steps = [{k: v for k, v in s.items() if not k.startswith("_")}
