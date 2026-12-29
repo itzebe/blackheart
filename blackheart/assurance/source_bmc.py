@@ -480,10 +480,10 @@ def _inline_calls(target: Any, named: list[tuple[str, Any]], models: list[Any],
                 if getattr(effect, "kind", "") == "halt":
                     continue
                 changes = {}
-                for field in ("index", "index2", "index3", "value"):
-                    node = getattr(effect, field, None)
+                for slot in ("index", "index2", "index3", "value"):
+                    node = getattr(effect, slot, None)
                     if isinstance(node, tuple):
-                        changes[field] = define(node)
+                        changes[slot] = define(node)
                 if condition:
                     changes["condition"] = condition
                 rebuilt.append(dataclasses.replace(effect, **changes)
