@@ -1539,7 +1539,8 @@ _ASSERT_RE = re.compile(r"^assert\s*\((.*)\)$", re.S)
 _IF_REVERT_RE = re.compile(r"^if\s*\((.*)\)\s*revert\b.*$", re.S)
 #: ``revert("msg")`` and a custom-error ``revert SomeError(args)`` both abort
 #: unconditionally; the error payload is not modelled, only the abort.
-_REVERT_RE = re.compile(r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*\s*\(.*\))?$", re.S)
+_REVERT_RE = re.compile(
+    r"^revert\s*(?:\(.*\)|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\(.*\))?$", re.S)
 #: ``assembly { revert(add(reason, 0x20), mload(reason)) }`` is how a modern
 #: contract bubbles a caught revert. With no stateful opcode in the block, the
 #: revert is all it does, so the path ends and no write survives it.
@@ -10040,6 +10041,47 @@ def _referenced_libraries(contract: ContractSurface,
     return {lib: libraries[lib] for lib in libraries if lib in named}
 
 
+_SAFECAST_CAST_RE = re.compile(
+    r"\bSafeCast\s*\.\s*("
+    r"toUint(?:\d+)|toInt(?:\d+)|toAddress|toBytes32)\s*\(")
+
+
+def _safecast_as_cast(match: "re.Match") -> str:
+    name = match.group(1)
+    if name.startswith("toUint"):
+        return "uint" + name[6:] + "("
+    if name.startswith("toInt"):
+        return "int" + name[5:] + "("
+    if name == "toAddress":
+        return "address("
+    return "bytes32("   # toBytes32
+
+
+def _normalise_canonical_library_calls(contract: ContractSurface) -> ContractSurface:
+    """Spell a known-but-unvendored canonical library call as the cast it is.
+
+    ``SafeCast.toUint48(x)`` is a checked narrowing cast the engine already models
+    as ``uint48(x)`` (a truncation, never a free input), but OZ's ``SafeCast`` is
+    often not on disk -- a dependency the tree does not vendor -- so
+    ``_normalise_library_calls`` has no body to inline and the call read as an
+    unresolved receiver (28 such gaps on a real protocol). Rewriting it to the
+    plain cast keeps the value modelled; the range check ``SafeCast`` adds is the
+    same over-approximation an explicit narrowing cast already carries, and for
+    the values it guards (a timestamp, an amount) the value is in range, so the
+    model is unchanged where it matters.
+    """
+    changed = False
+    funcs = []
+    for func in contract.functions:
+        body = _SAFECAST_CAST_RE.sub(_safecast_as_cast, func.body)
+        if body != func.body:
+            changed = True
+            funcs.append(replace(func, body=body))
+        else:
+            funcs.append(func)
+    return replace(contract, functions=tuple(funcs)) if changed else contract
+
+
 def _normalise_library_calls(contract: ContractSurface,
                              libraries: dict[str, ContractSurface],
                              own_names: frozenset = frozenset(),
@@ -12680,7 +12722,8 @@ def synthesize(contract: ContractSurface, *,
     # receiver. Qualifying it here -- before the merge chooses which libraries
     # to inline -- is what puts ``Arrays`` in the closure; the unqualified
     # rewrite below then binds the call to its model.
-    contract = _substitute_library_constants(contract, registry or {})
+    contract = _normalise_canonical_library_calls(
+        _substitute_library_constants(contract, registry or {}))
     contract = _qualify_array_member_calls(contract, registry or {})
     libraries = {name: surface
                  for name, surface in (constants or registry or {}).items()

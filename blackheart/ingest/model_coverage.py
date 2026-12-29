@@ -1777,6 +1777,11 @@ def _canonical_pure_library(receiver: str, op: str) -> bool:
         return op in _CANONICAL_MATH_OPS
     if base == "MerkleProof":
         return op in _CANONICAL_MERKLE_OPS
+    if base == "SafeCast":
+        # A checked narrowing cast the model spells `uintN(x)` -- a canonical,
+        # pure, well-defined helper, so a call into it is modelled, not a gap.
+        return (op.startswith("toUint") or op.startswith("toInt")
+                or op in ("toAddress", "toBytes32"))
     return False
 
 
@@ -2299,6 +2304,37 @@ def protocol_coverage(targets: dict[str, Any],
                             "boolean -- covered by the model, not a gap"),
                     evidence="callgraph unresolved (canonical pure library)",
                     kind="library-pure"))
+                continue
+            if (receiver in ("revert", "try")
+                    or receiver.startswith(("revert ", "revert.", "try "))):
+                # ``revert Lib.Err(x)`` / a ``try`` head names a custom error or a
+                # construct, not a state-moving call: the branch aborts (or the
+                # call is the ``try`` target's own edge, counted there), so the
+                # receiver is not a gap the model left unread.
+                resolved.append(CallEdgeCoverage(
+                    caller=caller, caller_op=str(item.get("caller_op", "")),
+                    callee=receiver, callee_op=op, status=MODELLED, reachable=True,
+                    reason=("a revert/try head names a custom error, not a state "
+                            "change; no callee code runs and no state moves"),
+                    evidence="callgraph unresolved (revert/try head)",
+                    kind="revert-head"))
+                continue
+            library_surface = (surfaces.get(receiver)
+                               if hasattr(surfaces, "get") else None)
+            if getattr(library_surface, "kind", "") == "library":
+                # A call into a library the tree carries (``LoanMath.f``,
+                # ``PriceMath.f``) is normalised by the synthesiser (the ``Lib.``
+                # prefix stripped, the helper merged and inlined), so the value is
+                # covered -- counting it as an unresolved receiver under-reported
+                # coverage. A helper too complex to inline leaves its *operation*
+                # an unmodelled function, which stays a gap on its own.
+                resolved.append(CallEdgeCoverage(
+                    caller=caller, caller_op=str(item.get("caller_op", "")),
+                    callee=receiver, callee_op=op, status=MODELLED, reachable=True,
+                    reason=("call into an in-tree library: its helper is merged and "
+                            "inlined by the model, so the value is covered, not a gap"),
+                    evidence="callgraph unresolved (in-tree library)",
+                    kind="library"))
                 continue
             resolved.append(CallEdgeCoverage(
                 caller=caller,

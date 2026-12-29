@@ -1826,7 +1826,18 @@ def _link_closure(roots: tuple[str, ...], graph: CallGraph,
     callees_of: dict[str, list[str]] = {}
     for caller, callee in pairs:
         callees_of.setdefault(caller, []).append(callee)
+    # A contract that calls the target is part of its attack surface, and its
+    # own callees are part of it too: a debt token (Btc4Stable) calls a vault, an
+    # oracle and a loan manager, and dropping them made every call into one an
+    # "unresolved receiver". One hop of callers, roots only, only while the
+    # composition stays small enough to search; their callees are then walked
+    # exactly like the root's.
+    callers = {caller for caller, callee in pairs if callee in roots}
     queue = deque(root for root in roots if root)
+    if callers and len(seen | callers) <= _MAX_COMPOSED:
+        for caller in sorted(callers):
+            if add(caller):
+                queue.append(caller)
     skipped: set[str] = set()
     while queue:
         caller = queue.popleft()
@@ -1842,14 +1853,6 @@ def _link_closure(roots: tuple[str, ...], graph: CallGraph,
             queue.append(callee)
     dropped = sorted({callee for caller, callee in pairs
                       if caller in seen and callee not in seen} - skipped)
-    # A contract that calls the target is part of its attack surface: a
-    # flash-loan receiver is drained by anyone calling the *lender*, so a
-    # callee-only closure would hide the entry point. One hop, roots only, and
-    # only while the composition stays small enough to search.
-    callers = {caller for caller, callee in pairs if callee in roots}
-    if len(seen | callers) <= _MAX_COMPOSED:
-        for caller in sorted(callers):
-            add(caller)
     closure = set(searchable)
     # A base contract is part of the target even though it is not a callee.
     frontier = list(searchable)
