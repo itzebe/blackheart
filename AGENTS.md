@@ -3547,8 +3547,13 @@ close. Register: `docs/ROAD_TO_9.md`.
   new/unmapped mechanisms, and with `--record` feeds them to `backlog` and
   `scaffold`; `--source PATH` also matches them against a tree. It generates
   candidates, never a model: a class is added by a human with a vulnerable/
-  guarded pair. Acceptance bars: `tests/test_tactics.py`, `tests/test_lessons.py`;
-  see `docs/TACTICS.md`.
+  guarded pair. `lessons auto --source PATH` is the automatic end: it installs
+  the stack's pinned tools, derives the model from the tree's own source, and
+  generates its state relations with an oracle resolved automatically
+  (`--promote DIR` writes the UNNAMED class records and scaffolds). It never
+  writes a synthetic Target: a tree with no executable model is `BLIND`, and a
+  relation with no oracle is `UNVERIFIED`. Acceptance bars: `tests/test_tactics.py`,
+  `tests/test_lessons.py`; see `docs/TACTICS.md` and `docs/LESSONS.md`.
 - **The control is derived when it can be.** `blackheart patch`
   (`blackheart/patch.py`) manufactures the guarded twin a certificate implies:
   for an `authorization:<slot>` witness, the operation that wrote the slot must

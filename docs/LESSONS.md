@@ -24,6 +24,7 @@ vulnerable/guarded pair.
 blackheart lessons sync                       # ingest public sources, map lessons to models
 blackheart lessons audit                      # newest judged audit reports: known classes and new candidates
 blackheart lessons audit --record             # put those findings in the corpus for backlog/scaffold
+blackheart lessons auto --source path/to/protocol  # install the stack, derive its model, generate relations
 blackheart lessons sync --feed https://...    # one more document, this run only
 blackheart lessons digest path/to/protocol    # languages, sinks, gates, chain primitives
 blackheart lessons plan path/to/protocol      # ranked conjectures, each with its model
@@ -72,6 +73,25 @@ the tactic corpus, after which `lessons backlog` names the implementation task
 and `lessons scaffold` writes the failing-first test. Nothing about a target is
 claimed. A feed that cannot be read exits 2, and a contest with no report is
 skipped rather than read as "nothing new".
+
+### `lessons auto`
+
+One command from a tree to capability, with no hand-written model:
+
+1. **install** what the detected stack needs, through the repository's pinned /
+   official recipes (a plan is always printed; `--no-install-tools` plans only);
+2. **derive** the model from the tree's own source (`derive_model_target`);
+3. **generate** the state relations from that model's behaviour and resolve an
+   oracle automatically (a guarded twin, a peer in the tree, or a registered
+   model implementing the same operations);
+4. optionally **promote** the `UNNAMED` relations to class records and
+   failing-first scaffolds (`--promote DIR`).
+
+It is automatic modelling of the *real* source, not synthetic model generation:
+a language with no executable model is `BLIND`, a relation with no oracle is
+`UNVERIFIED`, and a bounded/truncated search is `INCOMPLETE`. Exit 0 means a model
+and its relations were derived; exit 2 means the tree was blind or incomplete.
+The result is a lead about the model, never a finding.
 
 ### `lessons digest`
 

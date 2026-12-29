@@ -14589,6 +14589,21 @@ def cmd_lessons(args: argparse.Namespace) -> int:
             return 2
         return 0
 
+    if sub == "auto":
+        from .lessons.auto import auto_ingest, render as render_auto
+
+        if not args.source:
+            print("auto needs --source PATH", file=sys.stderr)
+            return 2
+        result = auto_ingest(
+            args.source, contract=args.contract, depth=args.depth,
+            budget=args.budget, promote_dir=args.promote,
+            install_tools=getattr(args, "install_tools", False),
+            allow_repo_installer=getattr(args, "allow_repo_installer", False))
+        print(json.dumps(result.to_dict(), indent=2, sort_keys=True)
+              if args.json else render_auto(result))
+        return 0 if result.status not in ("BLIND", "INCOMPLETE") else 2
+
     if sub == "audit":
         from .tactics.compose import nearest_category
 
@@ -17501,6 +17516,26 @@ def build_parser() -> argparse.ArgumentParser:
     les_sync.add_argument("--limit", type=int, default=None,
                           help="cap on entries read from a listing feed")
     les_sync.add_argument("--json", action="store_true", help="render the report as JSON")
+
+    les_auto = lessub.add_parser(
+        "auto", help="ingest a tree automatically: install its stack, derive its "
+                     "model, generate relations")
+    les_auto.add_argument("--source", required=True,
+                          help="source tree or file to ingest")
+    les_auto.add_argument("--contract", default="",
+                          help="the root contract in a multi-contract tree")
+    les_auto.add_argument("--depth", type=int, default=3,
+                          help="relation search depth (default: 3)")
+    les_auto.add_argument("--budget", type=int, default=20000,
+                          help="relation search state budget (default: 20000)")
+    les_auto.add_argument("--promote", default="",
+                          help="write UNNAMED class records and scaffolds here")
+    les_auto.add_argument("--no-install-tools", dest="install_tools",
+                          action="store_false",
+                          help="plan missing tools but do not install them")
+    les_auto.add_argument("--allow-repo-installer", action="store_true",
+                          help="allow the repository installer for apt/scanner tools")
+    les_auto.add_argument("--json", action="store_true", help="render the result as JSON")
 
     les_audit = lessub.add_parser(
         "audit", help="read the newest judged audit reports: modelled classes and "
