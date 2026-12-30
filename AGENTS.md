@@ -1407,10 +1407,20 @@ import closure).
   `if (msg.sender == evc) return; assembly { ... }`, an identity check written in
   assembly, and `_msgSender()` decides the caller's identity from
   `evc.getCurrentOnBehalfOfAccount(...)` — a tuple-returning external call. Both
-  are the EVC's *dispatch* semantics, so the honest next step is to model the EVC
-  as the entry point (the actor calls `evc.batch([...])`, which calls the vault
-  with `msg.sender == evc` and `onBehalfOfAccount` = the actor), not to soften
-  either reader.
+  are the EVC's *dispatch* semantics — and both are now **read**, from their own
+  bodies (`normalise_evc_semantics`): `_msgSender()` is `msg.sender` on every path
+  an unprivileged caller can take (acting for another account needs an operator
+  authorization the attacker does not have), and `_callThroughEVC()` *forwards*
+  (`EVC.call(address(this), caller(), msg.value, msg.data)`) rather than gating,
+  so it is a no-op. Neither rewrite is a guess and neither grants a privilege.
+  Measured on the live tree: functions modelled **148 → 180 of 337**, unmodelled
+  statements **20 → 7**, `CollateralVaultBase` fully modelled; what remains in the
+  derived vaults is their own arithmetic (`_getC`, `_getExtLiqLTV`, `Math`), not
+  the EVC. The `modifier m() virtual { … }` spelling had also been dropped by the
+  scanner's modifier regex, so an inherited guard read as *"not declared"* — fixed,
+  and `onlyEVCWithChecksInProgress` now resolves. Acceptance bar:
+  `tests/test_evc_dispatch.py` (a payout behind `callThroughEVC` is a witness; its
+  guarded twin holds; a contract without the helpers is untouched).
   Acceptance bars: `tests/test_reserve_claim.py` (an inherited predicate guards a
   derived operation; a mid-body guard is a step condition).
 

@@ -10832,6 +10832,68 @@ def _inline_guard_only_calls(body: str,
     return body
 
 
+#: The EVC's identity helper is recognised by what it *reads*: the account on
+#: whose behalf the call is made. A contract that declares this body has the
+#: documented EVC identity rule, whatever the helper is called.
+_EVC_IDENTITY_BODY = "getCurrentOnBehalfOfAccount"
+#: The EVC's forwarding helper is recognised by the selector it calls itself
+#: with (``EVC.call``, 0x1f8b5215) in the assembly block it re-enters through.
+_EVC_FORWARD_MARKERS = ("1f8b5215", "call(gas(), _evc")
+_EVC_MSG_SENDER_RE = re.compile(r"\b_msgSender\s*\(\s*\)")
+_EVC_FORWARD_CALL_RE = re.compile(r"\b_callThroughEVC\s*\(\s*\)\s*;")
+
+
+def normalise_evc_semantics(contract: ContractSurface
+                            ) -> tuple[ContractSurface, tuple[str, ...]]:
+    """Model the Ethereum Vault Connector's identity and forwarding helpers.
+
+    Both are *semantics*, not guesses, and each is recognised from its own body:
+
+    ``_msgSender()`` returns the account on whose behalf the call is made --
+    ``msg.sender`` directly, or the EVC's ``onBehalfOfAccount`` when the caller
+    is the EVC. An unprivileged caller can only be acting for itself (acting for
+    another account needs an operator authorization the attacker does not have),
+    so the value is ``msg.sender`` on every path the attacker can take.
+
+    ``_callThroughEVC()`` does not reject: when the caller is not the EVC it
+    re-enters through ``EVC.call(address(this), caller(), msg.value, msg.data)``,
+    so the same call runs with ``onBehalfOfAccount = caller()``. It forwards and
+    neither gates nor changes the effective sender, so it is a no-op for the
+    model.
+
+    A contract without either body is untouched, and the rewrite is recorded in
+    the report's notes: a declared semantic is named, never silent.
+    """
+    bodies = {func.name: (func.body or "") for func in contract.functions}
+    identity = _EVC_IDENTITY_BODY in bodies.get("_msgSender", "")
+    forward = any(marker in bodies.get("_callThroughEVC", "")
+                  for marker in _EVC_FORWARD_MARKERS)
+    if not identity and not forward:
+        return contract, ()
+
+    def fix(text: str) -> str:
+        if identity:
+            text = _EVC_MSG_SENDER_RE.sub("msg.sender", text)
+        if forward:
+            text = _EVC_FORWARD_CALL_RE.sub("", text)
+        return text
+
+    notes: list[str] = []
+    if identity:
+        notes.append("EVC identity: `_msgSender()` reads `msg.sender` (the account "
+                     "an unprivileged caller acts for is itself)")
+    if forward:
+        notes.append("EVC forwarding: `_callThroughEVC()` re-enters through the EVC "
+                     "with `onBehalfOfAccount = caller()`, so it is a no-op here")
+    return replace(
+        contract,
+        functions=tuple(replace(func, body=fix(func.body or ""))
+                        for func in contract.functions),
+        modifier_bodies=tuple((name, fix(body))
+                              for name, body in contract.modifier_bodies),
+    ), tuple(notes)
+
+
 def _resolve_inheritance(contract: ContractSurface,
                          registry: dict[str, ContractSurface],
                          seen: tuple[str, ...] = ()) -> ContractSurface:
@@ -12986,6 +13048,10 @@ def synthesize(contract: ContractSurface, *,
     if wrap is None:
         wrap = _derive_wrap(contract, solc_version)
     contract = _resolve_inheritance(contract, registry or {})
+    # The EVC's identity and forwarding helpers are semantics, read from their
+    # own bodies; without them every operation behind `callThroughEVC` is an
+    # unmodelled call.
+    contract, evc_notes = normalise_evc_semantics(contract)
     # Inherited overloads are disambiguated before anything else reads the
     # functions: a name-keyed model would otherwise run one overload's body for
     # every call to the name.
@@ -13637,6 +13703,7 @@ def synthesize(contract: ContractSurface, *,
             f"{len(opaque_ops)} operation(s) branch on an external call return value; "
             f"the call is modelled as a bounded input (both branches explored), not as "
             f"a proof: {', '.join(opaque_ops)}")
+    notes.extend(evc_notes)
     notes.extend(fork_notes)
     notes.extend(factory_notes)
     if bodyless_surface:
