@@ -2098,6 +2098,33 @@ def enum_value_table(contract, registry: dict) -> dict[str, int]:
             for index, member in enumerate(members):
                 values.setdefault(
                     f"{surface.name}.{enum_name}.{member}", index)
+    # An enum declared in *another file of the tree* is imported by name, so the
+    # importing file writes it bare (``PauseState.Frozen``). It is a declaration,
+    # not a guess, but a bare spelling is only safe when exactly one imported
+    # enum declares that member: with two, the model cannot tell which one the
+    # source means and leaves the gap.
+    imported_paths = frozenset(getattr(contract, "imports", ()) or ())
+    if imported_paths:
+        def _imported(path: str) -> bool:
+            # A surface's path is relative to the source root and an import
+            # specifier is relative to the project, so they agree only on the
+            # tail: ``src/TwyneFactory/F.sol`` imports ``TwyneFactory/F.sol``.
+            return any(path == value
+                       or value.endswith("/" + path)
+                       or path.endswith("/" + value)
+                       for value in imported_paths)
+
+        candidates: dict[str, set[int]] = {}
+        for surface in registry.values():
+            path = getattr(surface, "path", None)
+            if not path or not _imported(path):
+                continue
+            for enum_name, members in getattr(surface, "enums", ()):
+                for index, member in enumerate(members):
+                    candidates.setdefault(f"{enum_name}.{member}", set()).add(index)
+        for bare, indices in candidates.items():
+            if len(indices) == 1 and bare not in values:
+                values[bare] = next(iter(indices))
     return values
 
 
@@ -6995,7 +7022,8 @@ def interpret(func: FunctionSurface, owner_var: str,
               modifier_bodies: Optional[dict[str, str]] = None,
               modifier_params: Optional[dict[str, tuple[str, ...]]] = None,
               expand_struct_params: bool = False,
-              loop_notes: Optional[list[str]] = None
+              loop_notes: Optional[list[str]] = None,
+              enums: Optional[dict[str, int]] = None
               ) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
@@ -7078,6 +7106,13 @@ def interpret(func: FunctionSurface, owner_var: str,
             invocation = invocations.get(mod)
             if mod_params and invocation:
                 body_text = bind_modifier_arguments(body_text, mod_params, invocation)
+            # A modifier argument is the call site's own text, so an enum member
+            # it names (``whenNotPaused(PauseState.Frozen)``) is only readable
+            # after the binding: folding the function body first and the
+            # modifier last left ``pauseState < PauseState.Frozen`` as an unknown
+            # identifier and took the whole operation down with it.
+            if enums:
+                body_text = normalise_enum_members(body_text, enums)
             # Inline the modifier faithfully: its body runs before the function
             # body, and its ``if (...) throw`` is a precondition. Assuming every
             # ``only*`` modifier guards the owner slot is wrong for a guard like
@@ -13072,7 +13107,7 @@ def synthesize(contract: ContractSurface, *,
                                         | public_names | no_effect},
                        modifier_bodies=modifier_bodies,
                        modifier_params=modifier_param_map,
-                       loop_notes=loop_notes))
+                       loop_notes=loop_notes, enums=enum_values))
                    for f in helper_funcs]
         names = frozenset(m.name for m in helpers if m.modelled)
         if names == internal_names:
@@ -13108,7 +13143,7 @@ def synthesize(contract: ContractSurface, *,
                                   for n in super_internal},
                               modifier_bodies=modifier_bodies,
                               modifier_params=modifier_param_map,
-                              loop_notes=loop_notes)
+                              loop_notes=loop_notes, enums=enum_values)
             if model.modelled:
                 super_models.append(replace(model, name=f"super.{model.name}"))
     bare_names = {name: callee_params.get(name, ())
@@ -13142,7 +13177,8 @@ def synthesize(contract: ContractSurface, *,
                               bare_call_names=bare_names,
                               modifier_bodies=modifier_bodies,
                               modifier_params=modifier_param_map,
-                              expand_struct_params=True, loop_notes=loop_notes)
+                              expand_struct_params=True, loop_notes=loop_notes,
+                              enums=enum_values)
             tail = _tail_call_name(func.body)
             if tail and tail in by_name and tail not in internal_names:
                 # The body delegates to an internal helper this model could not

@@ -232,3 +232,130 @@ def test_a_constant_and_a_signature_outside_the_closure_still_resolve():
     assert model is not None and model.modelled
     assert model.guard_text == ("require(kind == 1)",)
     assert [(call.receiver, call.op) for call in model.calls] == [("token", "burn")]
+
+
+#: An enum declared in another file of the tree is imported **by name**, so the
+#: importing file writes it bare. ``harnesses/twyne-cv`` guards its whole vault
+#: this way (``import {CollateralVaultFactory, PauseState} from "src/..."``) and
+#: the bare member was an unknown identifier, which took ``liquidate`` with it.
+FACTORY_WITH_ENUM = """
+pragma solidity ^0.8.20;
+
+enum PauseState { Active, Frozen, Paused }
+
+contract CollateralVaultFactory {
+    PauseState public pauseState;
+}
+"""
+
+VAULT_WITH_SEVERITY_GUARD = """
+pragma solidity ^0.8.20;
+
+import {PauseState} from "src/TwyneFactory/CollateralVaultFactory.sol";
+
+contract Vault {
+    mapping(address => uint256) public balances;
+    PauseState public pauseState;
+
+    modifier whenNotPaused(PauseState threshold) {
+        require(pauseState < threshold, "paused");
+        _;
+    }
+
+    function deposit(uint256 amount) external whenNotPaused(PauseState.Frozen) {
+        balances[msg.sender] = balances[msg.sender] + amount;
+    }
+}
+"""
+
+
+def _tree(*files: tuple[str, str]) -> dict:
+    surfaces = []
+    for path, source in files:
+        surfaces.extend(scan_source(source, path))
+    return {surface.name: surface for surface in surfaces}
+
+
+def test_an_enum_used_as_a_modifier_argument_is_folded():
+    """The argument is the call site's text, so it must fold *after* binding."""
+    source = """
+pragma solidity ^0.8.20;
+
+enum PauseState { Active, Frozen, Paused }
+
+contract Threshold {
+    mapping(address => uint256) public balances;
+    PauseState public pauseState;
+
+    modifier whenNotPaused(PauseState threshold) {
+        require(pauseState < threshold, "paused");
+        _;
+    }
+
+    function deposit(uint256 amount) external whenNotPaused(PauseState.Frozen) {
+        balances[msg.sender] = balances[msg.sender] + amount;
+    }
+}
+"""
+    target, report = _report(source, "Threshold")
+    assert report.modelled_ops == ("deposit",)
+    model = target.op_model("deposit")
+    assert model is not None
+    # ``threshold`` bound to ``PauseState.Frozen``, then folded to its ordinal.
+    assert model.guard_text == ("require(pauseState < 1)",)
+
+
+def test_an_enum_imported_from_another_file_is_folded():
+    registry = _tree(
+        ("TwyneFactory/CollateralVaultFactory.sol", FACTORY_WITH_ENUM),
+        ("Twyne/Vault.sol", VAULT_WITH_SEVERITY_GUARD),
+    )
+    target, report = synthesize(registry["Vault"], registry=registry,
+                                constants=registry)
+    assert report.modelled_ops == ("deposit",)
+    model = target.op_model("deposit")
+    assert model is not None
+    assert model.guard_text == ("require(pauseState < 1)",)
+
+
+def test_two_imported_enums_with_the_same_member_are_not_guessed():
+    """Two files declare ``PauseState.Frozen`` at different ordinals: a gap."""
+    other = """
+pragma solidity ^0.8.20;
+
+enum PauseState { Frozen, Active }
+
+contract OtherFactory {
+    PauseState public pauseState;
+}
+"""
+    vault = """
+pragma solidity ^0.8.20;
+
+import "src/TwyneFactory/CollateralVaultFactory.sol";
+import "src/Other/Other.sol";
+
+contract Ambiguous {
+    mapping(address => uint256) public balances;
+    PauseState public pauseState;
+
+    modifier whenNotPaused(PauseState threshold) {
+        require(pauseState < threshold, "paused");
+        _;
+    }
+
+    function deposit(uint256 amount) external whenNotPaused(PauseState.Frozen) {
+        balances[msg.sender] = balances[msg.sender] + amount;
+    }
+}
+"""
+    registry = _tree(
+        ("TwyneFactory/CollateralVaultFactory.sol", FACTORY_WITH_ENUM),
+        ("Other/Other.sol", other),
+        ("Twyne/Ambiguous.sol", vault),
+    )
+    _, report = synthesize(registry["Ambiguous"], registry=registry,
+                           constants=registry)
+    assert report.modelled_ops == ()
+    assert any("PauseState" in statement
+               for statement in report.unmodelled_statements)

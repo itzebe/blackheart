@@ -1341,6 +1341,30 @@ import closure).
   of 20 (the two left are the admin-only UUPS upgrade path). Acceptance bar:
   `tests/test_enum_and_library_calls.py`.
 
+- **An enum the contract imports is folded where it is spelled, and a modifier
+  argument is the call site's own text.** Two folding gaps kept a whole vault
+  unmodelled on the live Twyne collateral-vault tree, and both are declarations
+  rather than guesses. (1) `enum_value_table` folded a bare `Enum.Member` only
+  for an enum the contract declares or inherits, so `CollateralVaultBase` —
+  which writes `import {CollateralVaultFactory, PauseState} from
+  "src/TwyneFactory/CollateralVaultFactory.sol"` and then guards nine functions
+  with `whenNotPaused(PauseState.Frozen)` — read `PauseState.Frozen` as an
+  unknown identifier. A bare member of an enum declared in a file this contract
+  imports is now folded, and only when exactly one imported enum declares that
+  member: two files that spell the same member at different ordinals leave the
+  gap, because the source's meaning is genuinely ambiguous. (2) A modifier body
+  is normalised for enums *after* `bind_modifier_arguments`, because
+  `whenNotPaused(PauseState.Frozen)` puts the member into the guard text only
+  at the binding. Measured on `harnesses/twyne-cv` (tag 1.0.7, its own
+  submodules checked out): `unknown-guard-identifier` **8 → 1** (the survivor is
+  Euler's `onlyEVCWithChecksInProgress`, honestly named), unmodelled statements
+  **26 → 22**, modelled functions **131 → 134**, and `liquidate` /
+  `handleExternalLiquidation` / `checkVaultStatus` now fail only on the EVC
+  indirection (`_callThroughEVC()`), which is the next named wall — never on a
+  guard the model could not read. Acceptance bars:
+  `tests/test_enum_and_library_calls.py` (a modifier argument folds; an imported
+  enum folds; two imported spellings that disagree stay a gap).
+
 - **A call site lives in a modifier body too, and an overload is chosen by its
   arguments.** Four defects on the live Ethos tree were one mistake in different
   clothes. The library normaliser rewrote **function** bodies only, so
