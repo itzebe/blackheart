@@ -704,15 +704,45 @@ class ProtocolTarget(Target, PureState):
         pairs: list[tuple[str, str, str]] = []
         for contract, target in self.targets.items():
             reset = target.reset()
+            # A slot the contract's own predicate asserts is covered by the
+            # balance it holds is a reserve by the author's statement, whatever
+            # it is called. The claim is looked up on the bases too: the live
+            # Twyne vault declares the reserve and its predicate in
+            # ``CollateralVaultBase`` and holds the token link in the derived
+            # contract, and the composition namespaces state per surface name,
+            # so a derived contract that inherits both must see the claim.
+            claimed = {slot for slot, _token in
+                       self._claimed_reserves(contract, target)}
             reserves = sorted(name for name, value in reset.items()
                               if isinstance(value, int)
-                              and _RESERVE_SLOT_RE.match(name))
+                              and (_RESERVE_SLOT_RE.match(name)
+                                   or name in claimed))
             tokens = sorted(self._token_links(contract))
             if len(reserves) != 1 or len(tokens) != 1:
                 continue
             pairs.append((contract, tokens[0], reserves[0]))
         self._reserve_pairs = tuple(pairs)
         return self._reserve_pairs
+
+    def _claimed_reserves(self, contract: str,
+                          target) -> tuple[tuple[str, str], ...]:
+        """``(reserve, token)`` the contract's predicates claim, inherited too."""
+        claims: set[tuple[str, str]] = set(
+            getattr(target, "reserve_claims", ()) or ())
+        seen: set[str] = set()
+        stack = list(getattr(getattr(target, "contract", None), "bases", ()) or ())
+        while stack:
+            name = stack.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            base = self.targets.get(name)
+            if base is None:
+                continue
+            claims.update(getattr(base, "reserve_claims", ()) or ())
+            stack.extend(
+                getattr(getattr(base, "contract", None), "bases", ()) or ())
+        return tuple(sorted(claims))
 
     def _reserve_backing_invariants(self) -> list[InvariantSpec]:
         """The token balance a contract holds covers the reserve it records."""
