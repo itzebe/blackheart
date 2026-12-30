@@ -1,0 +1,15 @@
+{
+  "programs": [
+    {
+      "slug": "example",
+      "name": "Example Protocol",
+      "site": "example.org",
+      "policy_urls": ["https://example.org/security"],
+      "scope_urls": ["https://example.org/security/scope"],
+      "repos": ["example/protocol"],
+      "focus": ["vault accounting", "share pricing"],
+      "value_class": "high",
+      "notes": "copy this file, delete the example, and run: blackheart recruit auto --brief FILE"
+    }
+  ]
+}

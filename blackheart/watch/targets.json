@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29",
+  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29; pickle and raydium policies verified 2026-12-30",
   "note": "Every record is independent. Participation gates default to false; monitoring is always allowed.",
   "targets": [
     {
@@ -4549,6 +4549,110 @@
       ],
       "value_class": "medium",
       "notes": "Added 2026-12-29 from the operator's program list; policy URL, scope, known issues and reward tiers verified by reading the official page. Four known issues are recorded so they are never re-reported."
+    },
+    {
+      "slug": "pickle",
+      "name": "Pickle Finance",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [],
+      "policy_urls": [
+        {
+          "url": "https://github.com/pickle-finance/protocol/blob/master/SECURITY.md",
+          "kind": "security-policy",
+          "official": true,
+          "note": "the in-scope repository's own SECURITY.md, read 2026-12-30"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "pickle-finance/protocol",
+          "role": "in-scope Solidity contracts (src/ on master, plus historical mainnet deployments still in active use)",
+          "provenance": "https://github.com/pickle-finance/protocol"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "direct disclosure by email; no platform gate",
+          "rewards are discretionary and the $100,000 pool is rolling, not guaranteed"
+        ]
+      },
+      "restrictions": [
+        "reproducible proof of concept required",
+        "rewards and validity are at the security team's sole discretion"
+      ],
+      "known_issues": [],
+      "focus": [
+        "vault accounting",
+        "strategy interactions",
+        "share pricing",
+        "authorization"
+      ],
+      "value_class": "medium",
+      "notes": "Policy read 2026-12-30: Low 100-1,000 / Medium 1,000-5,000 / High 5,000-20,000 / Severe 20,000-50,000 USDC, with a $100,000 rolling pool; contact larrythecucumber321 at gmail.com (Keybase @larrythecucumber). Scope is src/ on master plus historical deployments still in active use; which historical jars remain live was not enumerated, so that is a named gap rather than an assumption. Repository last pushed 2023-04-13. DeFiLlama TVL ~$3.6M, of which ~$3.33M is pool2/staking, which bounds the realistic severity band."
+    },
+    {
+      "slug": "raydium",
+      "name": "Raydium",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "immunefi"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://github.com/raydium-io/raydium-amm/blob/master/SECURITY.md",
+          "kind": "security-policy",
+          "official": true,
+          "note": "the in-scope repository's own SECURITY.md, read 2026-12-30"
+        },
+        {
+          "url": "https://immunefi.com/bug-bounty/raydium/",
+          "kind": "program",
+          "official": true,
+          "note": "named by SECURITY.md as the full program; the page is client-rendered and was not machine-read, so its asset list is unconfirmed here"
+        }
+      ],
+      "repos": [
+        {
+          "repo": "raydium-io/raydium-amm",
+          "role": "in-scope AMM program (program/src)",
+          "provenance": "https://github.com/raydium-io/raydium-amm"
+        }
+      ],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Immunefi recommended; email fallback security@reactorlabs.io",
+          "the policy states a reply to an emailed report is not guaranteed"
+        ]
+      },
+      "restrictions": [
+        "proof of concept with code required; explanations are not accepted",
+        "privileged-key, leaked-credential and validator-executed attacks are excluded",
+        "do not submit the same finding through more than one channel",
+        "critical reward is capped at 10% of direct funds at risk, minimum $50,000"
+      ],
+      "known_issues": [],
+      "focus": [
+        "AMM invariant violations",
+        "token-account validation",
+        "instruction composition",
+        "arithmetic"
+      ],
+      "value_class": "high",
+      "notes": "Policy read 2026-12-30: Medium $5,000, High $40,000, Critical $50,000-$505,000, with critical capped at 10% of direct funds at risk and a $50,000 floor; paid in RAY/SOL/USDC. SECURITY.md names program/src/lib.rs, entrypoint.rs and instruction.rs as the assets. Repository active (pushed 2026-12-23). Solana/Rust stack, so the model tier is the SVM/Anchor path rather than the EVM synthesiser. Solana TVL ~$681M, so the $505,000 ceiling needs ~$5.05M of direct funds at risk."
     }
   ]
 }

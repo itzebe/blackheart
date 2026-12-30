@@ -3634,6 +3634,46 @@ def cmd_recruit_run(args: argparse.Namespace) -> int:
     return 0 if result.worked and result.status not in {"BLOCKED", "INCOMPLETE"} else 2
 
 
+def cmd_recruit_auto(args: argparse.Namespace) -> int:
+    """Register every program in a brief from its own policy, then work it."""
+    from .recruit import auto_work
+
+    out = args.out or "research/recruit/auto"
+    try:
+        result = auto_work(
+            args.brief, out_dir=out, registry_root=args.registry_root or None,
+            run=not args.no_run, contract=args.contract, severity=args.severity,
+            protocol=args.protocol, time_budget=args.time_budget)
+    except ValueError as exc:
+        print(f"brief refused: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        print(f"auto: {result.status} "
+              f"({len(result.registered)}/{len(result.registrations)} registered)")
+        for registration in result.registrations:
+            print(f"  {registration.slug}: {registration.status}"
+                  + (" (updated)" if registration.updated else ""))
+            for reason in registration.reasons:
+                print(f"    - {reason}")
+        for slug, payload in result.runs.items():
+            decision = (payload.get("decision") or {}).get("status", "")
+            mission = payload.get("mission") or {}
+            print(f"  run {slug}: {decision} -> {mission.get('status', 'not run')}"
+                  f" finding {mission.get('finding_id', '—')} "
+                  f"({mission.get('finding_status', '—')})")
+            if mission.get("determination"):
+                print(f"    payable: {mission['determination']} "
+                      f"({mission.get('disposition', '')})")
+            for blocker in mission.get("blockers", [])[:3]:
+                print(f"    blocker: {blocker}")
+        for note in result.notes:
+            print(f"  note: {note}")
+        print(f"artifacts: {out}/auto.json")
+    return {"COMPLETE": 0, "PARTIAL": 1, "REFUSED": 2}.get(result.status, 2)
+
+
 def cmd_watch_discover(args: argparse.Namespace) -> int:
     """Find NEW candidate targets before they trend (read-only, no testing)."""
     from .watch.discover import (
@@ -16426,6 +16466,29 @@ def build_parser() -> argparse.ArgumentParser:
                          "INCOMPLETE rather than a clean result)")
     rr.add_argument("--json", action="store_true")
     rr.set_defaults(func=cmd_recruit_run)
+
+    ra = rsub.add_parser(
+        "auto",
+        help="register programs from their own verified policy, then work them",
+    )
+    ra.add_argument("--brief", required=True,
+                    help="operator JSON: {\"programs\": [{slug, site, "
+                         "policy_urls, repos, ...}]}")
+    ra.add_argument("--out", help="artifact directory (default: research/recruit/auto)")
+    ra.add_argument("--registry-root",
+                    help="where the registration records are written (default: "
+                         "$BLACKHEART_REGISTRY_ROOT or research/private/registry)")
+    ra.add_argument("--no-run", action="store_true",
+                    help="register only; do not start the mission")
+    ra.add_argument("--contract", default="", help="restrict each run to one contract")
+    ra.add_argument("--severity", default="", help="asserted impact, priced by the policy")
+    ra.add_argument("--protocol", action="store_true",
+                    help="compose each target's call closure into one protocol model")
+    ra.add_argument("--time-budget", type=float, default=900.0, metavar="SECONDS",
+                    help="wall-clock bound per mission (default 900; 0 keeps it "
+                         "unbounded, and a run that spends it reports INCOMPLETE)")
+    ra.add_argument("--json", action="store_true")
+    ra.set_defaults(func=cmd_recruit_auto)
 
     uni = sub.add_parser(
         "universal",

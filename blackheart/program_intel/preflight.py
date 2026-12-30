@@ -154,6 +154,11 @@ class Document:
     chars: int = 0
     issues_found: int = 0
     error: str = ""
+    #: The URL the server finally served, after redirects. Empty for a local file
+    #: and for a document that failed. A policy URL that redirects to another
+    #: site was not read first-party, and a path that redirects to the site's home
+    #: page is a catch-all, not a policy.
+    final_url: str = ""
 
     @property
     def ok(self) -> bool:
@@ -168,6 +173,7 @@ class Document:
             "chars": self.chars,
             "issues_found": self.issues_found,
             "error": self.error,
+            "final_url": self.final_url,
         }
 
 
@@ -175,9 +181,18 @@ def _is_url(source: str) -> bool:
     return bool(re.match(r"^https?://", source, re.IGNORECASE))
 
 
-def _fetch(url: str, timeout: float) -> str:
+def _fetch(url: str, timeout: float) -> tuple[str, str]:
+    """Fetch one URL, returning ``(text, effective URL)``.
+
+    The effective URL is what the server finally served after redirects, and it is
+    recorded so a caller can tell a document from a site's catch-all page: several
+    single-page applications answer ``200`` with the home page for every path, and
+    reading that as the program's policy would verify a document nobody published.
+    """
     request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+        geturl = getattr(response, "geturl", None)
+        final_url = (geturl() if callable(geturl) else "") or url
         raw = response.read(MAX_DOCUMENT_BYTES + 1)
         if len(raw) > MAX_DOCUMENT_BYTES:
             raise ValueError(f"document larger than {MAX_DOCUMENT_BYTES} bytes")
@@ -189,8 +204,8 @@ def _fetch(url: str, timeout: float) -> str:
             "the document is a PDF; this tool reads text, so extract it first "
             "(for example `pypdf`) and pass the .txt")
     if content_type in {"text/html", "application/xhtml+xml"} or "<html" in body[:2000].lower():
-        return html_to_text(body)
-    return _require_text(body, url)
+        return html_to_text(body), final_url
+    return _require_text(body, url), final_url
 
 
 def _require_text(text: str, source: str) -> str:
@@ -215,9 +230,10 @@ def _require_text(text: str, source: str) -> str:
 def _read(source: str, *, kind: str, timeout: float) -> tuple[Document, str]:
     """Read one document once, returning its record and its text."""
     retrieved = utcnow()
+    final_url = ""
     try:
         if _is_url(source):
-            text = _fetch(source, timeout)
+            text, final_url = _fetch(source, timeout)
         else:
             path = Path(source).expanduser()
             if not path.is_file():
@@ -241,6 +257,7 @@ def _read(source: str, *, kind: str, timeout: float) -> tuple[Document, str]:
         sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
         retrieved_at=retrieved,
         chars=len(text),
+        final_url=final_url,
     ), text
 
 

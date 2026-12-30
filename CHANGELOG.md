@@ -7,6 +7,24 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Unattended intake (`recruit/auto.py`, `blackheart recruit auto --brief FILE`).
+  The slow step was never the analysis: it was reading a program's page by hand
+  and copying its rules into a record without mistyping a payout tier. One brief
+  (slug, site, policy URLs, repositories) now becomes a registry record and then a
+  mission, with no hand-transcription. Four refusals make it safe: a non-HTTPS
+  policy, a policy that is not first-party (the program's own site, a bounty
+  platform, or the program's own repository -- an aggregator's copy is somebody's
+  summary), a path that serves a site's home page, which `read_policy` can now
+  detect because `Document.final_url` records the URL the server actually served,
+  and a document that is unreadable or empty.
+  A registration is a fact about the program and never an authorization: the
+  participation gates stay false, a policy that forbids automated source analysis
+  is still registered while the run refuses it, and a program the package registry
+  already carries is never shadowed by a thinner auto-derived record. Records are
+  written to `$BLACKHEART_REGISTRY_ROOT` (default `research/private/registry`) in
+  the registry's own `Target` shape and read back by `load_registry`, so a
+  registered program is immediately monitored and recruitable.
+  Acceptance bar: `tests/test_auto_intake.py`; see `docs/AUTO_INTAKE.md`.
 - The grounding self-audit (`grounding/selfaudit.py`, `blackheart ground --self`).
   The claim gate audited the document an operator named, which is the wrong shape
   for the failure it exists to stop: the documents an agent writes are the ones
