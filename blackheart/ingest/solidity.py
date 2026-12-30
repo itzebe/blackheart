@@ -36,8 +36,12 @@ _SPECIAL_FUNCTION_RE = re.compile(
     r"\b(receive|fallback|constructor)\s*(?P<paren>\()")
 #: A pre-0.6 fallback has no name: ``function () public payable { ... }``.
 _UNNAMED_FALLBACK_RE = re.compile(r"\bfunction\s*(?P<paren>\()\s*\)")
+#: ``modifier m() virtual {`` and ``modifier m() override(A) {`` are the OZ/EVC
+#: spelling: requiring the brace immediately after the parameter list dropped
+#: every one of them, so an inherited guard modifier read as "not declared".
 _MODIFIER_RE = re.compile(
-    r"\bmodifier\s+(?P<name>[A-Za-z_]\w*)\s*(?:\((?P<params>[^)]*)\))?\s*\{")
+    r"\bmodifier\s+(?P<name>[A-Za-z_]\w*)\s*(?:\((?P<params>[^)]*)\))?"
+    r"(?:\s+(?:virtual|override(?:\s*\([^)]*\))?))*\s*\{")
 _STATE_RE = re.compile(
     r"((?:mapping\s*\([^;]*\)|[A-Za-z_][\w\.\[\]]*))\s+"
     r"(?:(?:public|private|internal|external|constant|immutable|override|virtual|transient)\s+)*"
