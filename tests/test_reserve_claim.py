@@ -75,3 +75,19 @@ def test_a_claim_inherited_from_a_base_still_derives():
 def test_a_predicate_that_reads_no_balance_claims_nothing():
     target, _ = _certify("UnclaimedVault")
     assert not [inv for inv in target.invariants() if ":reserve-backing:" in inv.inv_id]
+
+
+def test_an_inherited_predicate_guards_a_derived_operation():
+    """The base's body is gone from the merged surface: follow the bases."""
+    registry = _surfaces()
+    target, report = synthesize(registry["DerivedGuardedVault"], registry=registry)
+    assert "withdrawAll" in report.modelled_ops
+    model = target.op_model("withdrawAll")
+    assert model is not None
+    assert ("opaque", "__solvency__isNotExternallyLiquidated") in model.guards
+
+
+def test_a_mid_body_guard_on_the_predicate_is_a_step_condition():
+    registry = _surfaces()
+    target, report = synthesize(registry["MidBodyClaimVault"], registry=registry)
+    assert "skim" in report.modelled_ops

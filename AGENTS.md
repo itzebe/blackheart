@@ -1392,8 +1392,19 @@ import closure).
   `AaveV3CollateralVault:reserve-backing:IAaveV3ATokenWrapper`. Honest limit: the
   whole-tree `pipeline --source harnesses/twyne-cv/vendor/src --protocol` run
   exceeded this host's memory, so the *search* on that tree is unmeasured — the
-  derivation is measured, the witness there is not. Acceptance bar:
-  `tests/test_reserve_claim.py`.
+  derivation is measured, the witness there is not. Two more rules finish the
+  read: the lookup **follows bases** (a derived contract's own function guarded
+  by its base's predicate: the merged surface no longer carries the base's body),
+  and a **mid-body** `require(predicate())` is a step condition, not a guard --
+  lowering only the guards left `liquidate`/`rebalance` refused for a reason the
+  model had already solved. Measured on `harnesses/twyne-cv/vendor/src` after
+  them: unmodelled statements **22 -> 20**, modelled functions **148 -> 152** of
+  337, and `liquidate`/`rebalance` model where they were refused. What is left on
+  that tree is one class, named: the EVC's own bodies (`_callThroughEVC()`, 9,
+  and `_msgSender`, 4 -- both inherited from `euler-vault-kit`/`EVCUtil`, a
+  resolved dependency whose *bodies* the model still reads as declarations).
+  Acceptance bars: `tests/test_reserve_claim.py` (an inherited predicate guards a
+  derived operation; a mid-body guard is a step condition).
 
 - **A call site lives in a modifier body too, and an overload is chosen by its
   arguments.** Four defects on the live Ethos tree were one mistake in different

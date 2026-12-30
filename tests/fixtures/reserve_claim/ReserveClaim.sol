@@ -146,3 +146,45 @@ contract UnclaimedVault {
         totalAssetsDepositedOrReserved += amount;
     }
 }
+
+/// The predicate guards a function the derived contract declares itself: the
+/// base's body is gone from the merged surface, so the lookup must follow bases.
+contract DerivedGuardedVault is InheritedVaultBase {
+    constructor(ReserveToken t) {
+        token = t;
+    }
+
+    function withdrawAll() external {
+        require(_isNotExternallyLiquidated());
+        uint256 amount = deposits[msg.sender];
+        deposits[msg.sender] = 0;
+        require(token.transfer(msg.sender, amount));
+    }
+}
+
+/// A mid-body ``require`` on the predicate is a step condition, not a guard.
+contract MidBodyClaimVault {
+    ReserveToken public token;
+    mapping(address => uint256) public deposits;
+    uint256 public totalAssetsDepositedOrReserved;
+
+    constructor(ReserveToken t) {
+        token = t;
+    }
+
+    function _isNotExternallyLiquidated() internal view returns (bool) {
+        return totalAssetsDepositedOrReserved <= token.balanceOf(address(this));
+    }
+
+    function deposit(uint256 amount) external {
+        require(token.transferFrom(msg.sender, address(this), amount));
+        deposits[msg.sender] += amount;
+        totalAssetsDepositedOrReserved += amount;
+    }
+
+    function skim(uint256 amount) external {
+        deposits[msg.sender] -= amount;
+        require(_isNotExternallyLiquidated());
+        require(token.transfer(msg.sender, amount));
+    }
+}
