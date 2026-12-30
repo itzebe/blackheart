@@ -1418,9 +1418,22 @@ import closure).
   derived vaults is their own arithmetic (`_getC`, `_getExtLiqLTV`, `Math`), not
   the EVC. The `modifier m() virtual { … }` spelling had also been dropped by the
   scanner's modifier regex, so an inherited guard read as *"not declared"* — fixed,
-  and `onlyEVCWithChecksInProgress` now resolves. Acceptance bar:
-  `tests/test_evc_dispatch.py` (a payout behind `callThroughEVC` is a witness; its
-  guarded twin holds; a contract without the helpers is untouched).
+  and `onlyEVCWithChecksInProgress` now resolves.
+  **A registered status check is the check itself** (`inline_evc_status_checks`):
+  `evc.requireVaultStatusCheck()` moves no state — the EVC invokes the contract's
+  own `checkVaultStatus()` after the operation and reverts the call if it fails —
+  so the model runs that callback where it is registered, with its
+  `onlyEVCWithChecksInProgress` modifier dropped (running it *is* the assertion
+  that the EVC did). A registrar whose callback the tree does not carry stays in
+  place, so the gap is named rather than silently dropped: on Twyne the vaults
+  register `requireAccountAndVaultStatusCheck(address(this))` but declare no
+  `checkAccountStatus`, and those edges stay gaps. Measured: blocking items
+  **297 → 263**, modelled items **982 → 1085** (the 40 vault-check edges resolve
+  and the check's own calls become edges from the operation that runs it).
+  Acceptance bar: `tests/test_evc_dispatch.py` (a payout behind `callThroughEVC`
+  is a witness; its guarded twin holds; a contract without the helpers is
+  untouched; a borrow the vault's health rule would reject is rejected by the
+  model and the funded one completes; a registrar with no callback stays a gap).
   Acceptance bars: `tests/test_reserve_claim.py` (an inherited predicate guards a
   derived operation; a mid-body guard is a step condition).
 

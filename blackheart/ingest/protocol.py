@@ -2106,7 +2106,14 @@ def build_protocol(
         # ``rewardAccount.payOut`` is an unresolved receiver and the callback is
         # never composed.
         resolution = _merge_declarations(declarations, contracts)
-        graph = (infer_calls({n: _resolve_inheritance(s, resolution)
+        # The rewrite the synthesiser applies must reach the graph too: a
+        # registrar replaced by the check it schedules is no longer an
+        # unresolved receiver, and the check's own calls are edges from the
+        # operation that runs it.
+        from .synthesize import inline_evc_status_checks
+
+        graph = (infer_calls({n: inline_evc_status_checks(
+                                  _resolve_inheritance(s, resolution))[0]
                               for n, s in contracts.items()},
                              types=declarations)
                  if infer_links else CallGraph())
@@ -2128,7 +2135,8 @@ def build_protocol(
             # declares nothing itself), so the link to its `transferFrom`
             # vanished after the closure was computed.
             graph = infer_calls(
-                {n: _resolve_inheritance(s, _merge_declarations(declarations, before))
+                {n: inline_evc_status_checks(_resolve_inheritance(
+                        s, _merge_declarations(declarations, before)))[0]
                  for n, s in contracts.items()},
                 types=declarations)
     targets: dict[str, SynthesizedTarget] = {}

@@ -24,6 +24,7 @@ from blackheart.ingest.protocol import build_protocol
 from blackheart.ingest.solidity import scan_source, tree_registry
 from blackheart.ingest.synthesize import (
     _resolve_inheritance,
+    inline_evc_status_checks,
     normalise_evc_semantics,
     synthesize,
 )
@@ -84,3 +85,51 @@ def test_an_unbacked_payout_behind_the_evc_is_a_witness():
 def test_the_guarded_twin_holds():
     _, cert = _certify("SafeEvcVault")
     assert not cert.broke, cert.to_dict()
+
+
+def test_a_registered_status_check_is_the_check_itself():
+    """`evc.requireVaultStatusCheck()` schedules the vault's own health rule."""
+    registry = _surfaces()
+    merged = _resolve_inheritance(registry["HealthVault"], registry)
+    surface, notes = inline_evc_status_checks(merged)
+    bodies = {func.name: (func.body or "") for func in surface.functions}
+
+    assert "requireVaultStatusCheck" not in bodies["borrow"]
+    assert "totalCollateral >= totalDebt" in bodies["borrow"]
+    # the callback's own EVC-only modifier is not inlined: the model is the EVC
+    assert "areChecksInProgress" not in bodies["borrow"]
+    assert any("checkVaultStatus" in note for note in notes)
+
+
+def test_the_model_rejects_an_operation_the_health_rule_would_reject():
+    registry = _surfaces()
+    target, report = synthesize(registry["HealthVault"], registry=registry)
+    assert target.op_model("borrow") is not None
+    assert target.op_model("borrow").modelled
+    assert any("EVC status check" in note for note in report.notes)
+
+    state = target.reset()
+    actor = "attacker"
+    # a borrow with no collateral leaves the vault unhealthy: the check reverts
+    assert target.step(dict(state), "borrow", actor, {"amount": 100}) is False
+    # funded first, the same borrow passes its own health rule
+    funded = dict(state)
+    assert target.step(funded, "deposit", actor, {"amount": 100}) is True
+    assert target.step(funded, "borrow", actor, {"amount": 50}) is True
+
+
+def test_a_registrar_with_no_callback_stays_a_named_gap():
+    from blackheart.ingest.solidity import ContractSurface, FunctionSurface
+
+    body = "evc.requireVaultStatusCheck(); total += 1;"
+    surface = ContractSurface(
+        name="NoCheck", kind="contract", path="NoCheck.sol", line=1,
+        functions=(
+            FunctionSurface(contract="NoCheck", name="poke", signature="poke()",
+                            visibility="external", mutability="", modifiers=(),
+                            params=(), body=body, line=1),
+        ),
+    )
+    rewritten, notes = inline_evc_status_checks(surface)
+    assert rewritten.functions[0].body == body
+    assert notes == ()
