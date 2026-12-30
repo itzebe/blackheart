@@ -191,7 +191,8 @@ def _modifier_calls(node: dict, text: str) -> tuple[str, ...]:
     return tuple(calls)
 
 
-def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]:
+def _function(node: dict, contract: str, text: str,
+              path: str = "") -> Optional[FunctionSurface]:
     if node.get("nodeType") != "FunctionDefinition":
         return None
     kind = str(node.get("kind") or "function")
@@ -237,6 +238,7 @@ def _function(node: dict, contract: str, text: str) -> Optional[FunctionSurface]
         params=params,
         body=_body(text, node),
         line=_line(text, node.get("src")),
+        file=path,
         returns=returns,
         declaration_only=declaration_only,
     )
@@ -308,7 +310,9 @@ def _contract(node: dict, sources: list[str],
             if event:
                 events.append(event)
         elif kind == "FunctionDefinition":
-            func = _function(child, name, text)
+            func = _function(
+                child, name, text,
+                path=_path_for(paths or [], _src(node.get("src"))[2], "<source>"))
             if func is not None:
                 functions.append(func)
     if not name:

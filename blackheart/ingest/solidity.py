@@ -81,6 +81,12 @@ class FunctionSurface:
     params: tuple[str, ...]
     body: str
     line: int
+    #: The file that *declares* this function. A merged-inheritance closure keeps
+    #: the base's function object, so without this the ledger paired the child's
+    #: path with the base's line -- an evidence line that does not exist in the
+    #: file it named (measured on PickleJar, whose inherited ``transfer`` was
+    #: reported as ``src/pickle-jar.sol:359`` in a 135-line file).
+    file: str = ""
     returns: tuple[str, ...] = ()
     #: True for an interface/abstract declaration with no body. It is an external
     #: entry point and must be reported, but it is not an implementation to model.
@@ -367,7 +373,7 @@ def _function_heads(region: str) -> list[tuple[int, str, int, bool]]:
 
 def _scan_functions(
     stripped: str, contract: str, body_start: int, body_end: int,
-    *, legacy_constructor: bool = False,
+    *, legacy_constructor: bool = False, path: str = "",
 ) -> Iterator[FunctionSurface]:
     region = stripped[body_start:body_end]
     for start, name, paren_open, unnamed in _function_heads(region):
@@ -407,6 +413,7 @@ def _scan_functions(
             params=params,
             body=body,
             line=line_of(stripped, body_start + start),
+            file=path,
             returns=returns,
             declaration_only=declaration_only,
             is_constructor=(not declaration_only
@@ -830,7 +837,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                               or (not pragma and _looks_pre_05(stripped, name)))
         functions = tuple(_scan_functions(
             stripped, name, open_brace + 1, close,
-            legacy_constructor=legacy_constructor))
+            legacy_constructor=legacy_constructor, path=path))
         state_types = _scan_state_types(stripped, open_brace + 1, close)
         state_vars = tuple(var for var, _typ in state_types)
         mods = tuple(mm.group(1) for mm in _MODIFIER_RE.finditer(stripped[open_brace + 1:close]))
