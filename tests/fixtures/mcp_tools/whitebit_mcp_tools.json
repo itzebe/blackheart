@@ -1,0 +1,2100 @@
+{
+ "source": "whitebit-exchange/whitebit-mcp@5aa97b0c00bb9ef4d2826e9355a947d4c7f3d6a6",
+ "captured": "tools/list via FastMCP list_tools(); descriptions trimmed to 120 chars",
+ "tools": [
+  {
+   "name": "account_collateral__get_balance",
+   "description": "The endpoint returns the current collateral balance for one or all assets. The response maps each asset ticker to its co",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "account_collateral__get_open_positions",
+   "description": "The endpoint returns all open collateral positions for the authenticated account. Each position includes entry price, un",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "account_collateral__get_positions_history",
+   "description": "The endpoint returns the history of collateral position state changes for the authenticated account. Each record represe",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     },
+     "position_id": {
+      "type": ""
+     },
+     "start_date": {
+      "type": ""
+     },
+     "end_date": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "account_collateral__get_summary_balance",
+   "description": "The endpoint returns a detailed collateral balance summary with a per-asset breakdown. Each record includes the current ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "account_trade__get_balance",
+   "description": "The endpoint retrieves the trade balance by currency ticker or all balances. When the `ticker` parameter is provided, th",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "account_trade__get_executed_history",
+   "description": "The endpoint retrieves executed order history for all trading types \u2014 spot, margin, and futures \u2014 across all markets. Ca",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "start_date": {
+      "type": ""
+     },
+     "end_date": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "account_trade__get_history",
+   "description": "The endpoint retrieves the history of executed and cancelled orders. The response groups orders by market name. Use the ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "order_id": {
+      "type": ""
+     },
+     "status": {
+      "type": ""
+     },
+     "start_date": {
+      "type": ""
+     },
+     "end_date": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "account_trade__get_oco_orders",
+   "description": "Get open OCO (one-cancels-the-other) orders for a market. Requires API key + secret key.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "account_trade__get_order",
+   "description": "Get the deal/fill records of a specific active order by its ID. Requires API key + secret key.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "order_id": {
+      "type": "integer"
+     },
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "account_trade__get_orders",
+   "description": "The endpoint retrieves active orders (orders not yet executed). The response includes limit, stop-limit, and stop-market",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     },
+     "order_id": {
+      "type": ""
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "assets__get_assets",
+   "description": "The endpoint retrieves the deposit and withdrawal status for every supported asset. Use the response to check whether de",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "calc_position_size",
+   "description": "Deterministically size a position from a risk budget: qty = risk_usd / |entry - stop_loss|, floored to the market's amou",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": "string"
+     },
+     "entry": {
+      "type": "number"
+     },
+     "stop_loss": {
+      "type": "number"
+     },
+     "risk_usd": {
+      "type": "number"
+     },
+     "market_type": {
+      "type": "string"
+     },
+     "leverage_cap": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "codes__apply_code",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "code": {
+      "type": "string"
+     },
+     "passphrase": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "codes__create_code",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "string"
+     },
+     "passphrase": {
+      "type": ""
+     },
+     "description": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "codes__get_codes_history",
+   "description": "The endpoint retrieves the whole codes history for the account.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "codes__get_my_codes",
+   "description": "The endpoint retrieves the list of WhiteBIT codes created by my account.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral__cancel_oco_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "order_id": {
+      "type": "integer"
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral__cancel_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "order_id": {
+      "type": ""
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral__create_limit_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "price": {
+      "type": "string"
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "stop_loss": {
+      "type": ""
+     },
+     "take_profit": {
+      "type": ""
+     },
+     "post_only": {
+      "type": ""
+     },
+     "ioc": {
+      "type": ""
+     },
+     "rpi": {
+      "type": ""
+     },
+     "position_side": {
+      "type": ""
+     },
+     "reduce_only": {
+      "type": ""
+     },
+     "stp": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral__create_market_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "stop_loss": {
+      "type": ""
+     },
+     "take_profit": {
+      "type": ""
+     },
+     "position_side": {
+      "type": ""
+     },
+     "reduce_only": {
+      "type": ""
+     },
+     "stp": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral__create_oco_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "price": {
+      "type": "string"
+     },
+     "activation_price": {
+      "type": "string"
+     },
+     "stop_limit_price": {
+      "type": "string"
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "reduce_only": {
+      "type": ""
+     },
+     "position_side": {
+      "type": ""
+     },
+     "stp": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__cancel_conditional_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "id": {
+      "type": "integer"
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__cancel_oto_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "oto_id": {
+      "type": "integer"
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__change_collateral_account_leverage",
+   "description": "The endpoint changes the leverage level for the collateral trading account. Leverage determines the ratio of borrowed fu",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "leverage": {
+      "type": "integer"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__close_position",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "position_id": {
+      "type": "integer"
+     },
+     "market": {
+      "type": "string"
+     },
+     "position_side": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__collateral_account_summary",
+   "description": "The endpoint returns a collateral account summary including total equity, used margin, free margin, unrealized profit an",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "collateral_trading__create_collateral_bulk_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "orders": {
+      "type": ""
+     },
+     "stop_on_fail": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__create_collateral_stop_limit_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "price": {
+      "type": "string"
+     },
+     "activation_price": {
+      "type": "string"
+     },
+     "stop_loss": {
+      "type": ""
+     },
+     "take_profit": {
+      "type": ""
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "position_side": {
+      "type": ""
+     },
+     "reduce_only": {
+      "type": ""
+     },
+     "stp": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__create_collateral_trigger_market_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "activation_price": {
+      "type": "string"
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "stop_loss": {
+      "type": ""
+     },
+     "take_profit": {
+      "type": ""
+     },
+     "position_side": {
+      "type": ""
+     },
+     "reduce_only": {
+      "type": ""
+     },
+     "stp": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__get_collateral_account_adl_quantile",
+   "description": "The endpoint returns the Auto-Deleveraging (ADL) quantile for each perpetual market in which the authenticated account h",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "collateral_trading__get_collateral_hedge_mode",
+   "description": "The endpoint returns the current hedge mode status for the collateral trading account. When hedge mode is enabled (`true",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "collateral_trading__get_conditional_orders",
+   "description": "The endpoint returns active (unexecuted) conditional orders for the authenticated account. Conditional orders include OC",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__get_funding_history",
+   "description": "The endpoint returns the funding rate payment history for collateral positions. Each record includes the funding rate, s",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__get_oco_orders",
+   "description": "The endpoint returns active (unexecuted) OCO orders for the authenticated account. Each OCO order contains a `stop_loss`",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "collateral_trading__update_hedge_mode",
+   "description": "The endpoint enables or disables hedge mode for the collateral trading account. When hedge mode is enabled (`true`), the",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "hedge_mode": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "convert_confirm",
+   "description": "The endpoint confirms an estimated quote.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "quote_id": {
+      "type": "string"
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "convert_estimate",
+   "description": "The endpoint creates a quote for converting one currency to another. Quote lifetime is 10 seconds, then quote will be ex",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "from_": {
+      "type": "string"
+     },
+     "to": {
+      "type": "string"
+     },
+     "direction": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "convert_history",
+   "description": "The endpoint returns convert history, sorted by `id` descending (newest first).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "from_ticker": {
+      "type": ""
+     },
+     "to_ticker": {
+      "type": ""
+     },
+     "from_": {
+      "type": ""
+     },
+     "to": {
+      "type": ""
+     },
+     "quote_id": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "credit_line__get_credit_line_info",
+   "description": "The endpoint returns an active loan.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "deals__get_trade_history",
+   "description": "The endpoint retrieves the trades that have been executed recently on the requested market.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "type": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "deposit__create_new_address",
+   "description": "The endpoint creates a new address even when the last created address is not used. The endpoint is not available by defa",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": "string"
+     },
+     "network": {
+      "type": ""
+     },
+     "type": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "deposit__get_deposit_address",
+   "description": "The endpoint retrieves a deposit address of the cryptocurrency.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": "string"
+     },
+     "network": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "deposit__get_fiat_deposit_url",
+   "description": "The endpoint retrieves a deposit url of the fiat invoice.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": "string"
+     },
+     "provider": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "string"
+     },
+     "unique_id": {
+      "type": "string"
+     },
+     "customer": {
+      "type": ""
+     },
+     "success_link": {
+      "type": ""
+     },
+     "failure_link": {
+      "type": ""
+     },
+     "return_link": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "deposit__issue_card_token",
+   "description": "The endpoint issues a card token for the specified card number.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "card_number": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "deposit__refund_deposit",
+   "description": "Refund a deposit.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "transaction_id": {
+      "type": "string"
+     },
+     "address": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "depth__get_order_book",
+   "description": "The endpoint retrieves the current order book as two arrays (bids / asks) with additional parameters.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "limit": {
+      "type": ""
+     },
+     "level": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "fees__get_fees",
+   "description": "Returns an array of objects containing deposit/withdrawal fees for the corresponding currencies.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "futures__get_markets",
+   "description": "The endpoint returns detailed information for all available futures markets. Use the response to read current pricing, o",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "get_credentials_status",
+   "description": "Check whether WhiteBit API credentials are configured by echoing masked values.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "jwt__get_web_socket_token",
+   "description": "The V4 endpoint can be used to retrieve the WebSocket token for user.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "jwt__issue_jwt_token",
+   "description": "The endpoint issues a JWT token for the Fiat Gateway service.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "nonce_window": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "kline__get_kline",
+   "description": "Get candlestick (OHLCV) data for a market. Public endpoint \u2014 no credentials needed. interval is one of: 1m, 3m, 5m, 15m,",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "interval": {
+      "type": "string"
+     },
+     "limit": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "main_account__get_balance",
+   "description": "The endpoint retrieves the main balance by currency ticker or all balances.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "main_account__get_deposit_withdraw_history",
+   "description": "The endpoint retrieves the history of deposits and withdraws.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "transaction_method": {
+      "type": ""
+     },
+     "ticker": {
+      "type": ""
+     },
+     "address": {
+      "type": ""
+     },
+     "memo": {
+      "type": ""
+     },
+     "addresses": {
+      "type": ""
+     },
+     "unique_id": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     },
+     "status": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "market__get_markets",
+   "description": "The endpoint retrieves configuration and trading rules for all available spot, futures, and TradFi futures markets. Use ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "market_fee__get_market_fee",
+   "description": "Returns the account's default spot and futures maker and taker fees, plus any custom per-market overrides.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "public_api_v4__collateral_markets_list",
+   "description": "The endpoint returns the list of market pair names available for collateral trading. Use the response to determine which",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "public_api_v4__depth",
+   "description": "The endpoint retrieves depth price levels within \u00b12% of the market last price. Use when lightweight order book data is n",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "public_api_v4__fee",
+   "description": "The endpoint retrieves the fee schedule and deposit/withdrawal limits for every supported asset. Use the response to dis",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "public_api_v4__funding_history",
+   "description": "The endpoint returns the funding rate history for a specified futures market. Use the response to analyze historical fun",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "start_date": {
+      "type": ""
+     },
+     "end_date": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "public_api_v4__maintenance_status",
+   "description": "The endpoint retrieves the current maintenance status of the WhiteBIT platform. Use the response to detect scheduled dow",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "server__get_time",
+   "description": "The endpoint retrieves the current server time as a Unix timestamp. Use the response to synchronize local clocks before ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "server__ping",
+   "description": "The endpoint checks API availability by returning a simple health-check response. Use the endpoint to verify network con",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_agent",
+   "description": "Supervised trading agent for WhiteBit. Runs one observe -> analyze -> decide -> guardrail -> act -> review cycle by comp",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_algo_orders",
+   "description": "Executes OCO (one-cancels-other) orders and agent-orchestrated TWAP strategies on WhiteBit. Use when managing complex en",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_dca_bot",
+   "description": "Runs a Dollar Cost Averaging strategy on WhiteBit \u2014 buys a fixed amount on a schedule or on price dips, tracks cycles, a",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_healthcheck",
+   "description": "Verifies that the WhiteBit MCP server is reachable and all tool categories respond correctly. Runs automatically before ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_market_data",
+   "description": "Fetches live prices, order books, candles, and 24h stats from the WhiteBit MCP server. Use before any trade decision or ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_order_execution",
+   "description": "Places, modifies, and cancels spot and collateral orders on WhiteBit via MCP tools. Use when executing a buy or sell dec",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_portfolio",
+   "description": "Reads account balances, open orders, positions, and trade history from WhiteBit MCP. Use before any trade decision or wh",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_sentiment",
+   "description": "Fetches crypto news from CryptoPanic and scores market sentiment per coin traded on WhiteBit. Use when a price move need",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_smart_money",
+   "description": "Detects large orders and volume anomalies in WhiteBit markets using public order book and candle data, and produces a co",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_technical_analysis",
+   "description": "Computes technical indicators (RSI, MACD, Bollinger Bands, EMA) from WhiteBit OHLCV data and produces a scored market si",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_trade_review",
+   "description": "Analyzes closed WhiteBit trades and computes win rate, net P&L, R:R ratio, fee drag, and behavioral patterns from trade ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "skill_user_support",
+   "description": "Answers an end-user's WhiteBit question using only the Help Center (help.whitebit.com) and official docs (docs.whitebit.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "spot__cancel_all_orders",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     },
+     "type": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "spot__cancel_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "order_id": {
+      "type": ""
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "spot__create_bulk_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "orders": {
+      "type": ""
+     },
+     "stop_on_fail": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "spot__create_limit_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "price": {
+      "type": "string"
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "post_only": {
+      "type": ""
+     },
+     "ioc": {
+      "type": ""
+     },
+     "bbo_role": {
+      "type": ""
+     },
+     "stp": {
+      "type": ""
+     },
+     "rpi": {
+      "type": ""
+     },
+     "retail": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "spot__create_market_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "stp": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "spot__create_stock_market_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "stp": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "spot__create_stop_limit_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "price": {
+      "type": "string"
+     },
+     "activation_price": {
+      "type": "string"
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "bbo_role": {
+      "type": ""
+     },
+     "stp": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "spot__modify_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "order_id": {
+      "type": ""
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "amount": {
+      "type": ""
+     },
+     "total": {
+      "type": ""
+     },
+     "price": {
+      "type": ""
+     },
+     "activation_price": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "spot_trading__cancel_bulk_orders",
+   "description": "The endpoint cancels up to 100 orders in a single request. Each item identifies a target order by `market` plus exactly ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "orders": {
+      "type": "array"
+     }
+    }
+   }
+  },
+  {
+   "name": "spot_trading__create_stop_market_order",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "side": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "activation_price": {
+      "type": "string"
+     },
+     "client_order_id": {
+      "type": ""
+     },
+     "stp": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "spot_trading__get_delisting_order_history",
+   "description": "The endpoint returns the authenticated account's delisting-related order history from the order-history index. The respo",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     },
+     "status": {
+      "type": ""
+     },
+     "start_date": {
+      "type": ""
+     },
+     "end_date": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "spot_trading__get_kill_switch_status",
+   "description": "The endpoint retrieves the status of active kill-switch timers. The response returns an array of timer objects for the s",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "spot_trading__get_order_deals",
+   "description": "The endpoint retrieves individual trade fills (deals) for a specific order. Each deal represents a partial or full execu",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "order_id": {
+      "type": "integer"
+     },
+     "offset": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "spot_trading__set_kill_switch",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     },
+     "timeout": {
+      "type": "string"
+     },
+     "types": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__block_sub_account",
+   "description": "The endpoint blocks sub-account.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__confirm_sub_account_withdrawal",
+   "description": "The endpoint confirms a single withdrawal transaction created by a sub-account",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__create_sub_account",
+   "description": "The endpoint creates new sub-account.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "alias": {
+      "type": "string"
+     },
+     "permissions": {
+      "type": ""
+     },
+     "email": {
+      "type": ""
+     },
+     "share_kyc": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__delete_sub_account",
+   "description": "The endpoint deletes sub-account.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__edit_sub_account",
+   "description": "The endpoint edits sub-account.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "alias": {
+      "type": "string"
+     },
+     "permissions": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__get_sub_account_balances",
+   "description": "The endpoint returns sub-account balances.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "ticker": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__get_sub_account_kyc_url",
+   "description": "The endpoint generates a temporary KYC verification link for a sub-account.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__get_sub_account_transfer_history",
+   "description": "The endpoint returns history of transfers between main account and sub-account.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "direction": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__list_sub_accounts",
+   "description": "The endpoint returns list of current user sub-accounts.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "search": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__list_unconfirmed_sub_account_withdrawals",
+   "description": "The endpoint returns a paginated list of withdrawal transactions in `unconfirmed_by_main_account` status,",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     },
+     "sub_account_id": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__transfer",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "direction": {
+      "type": ""
+     },
+     "amount": {
+      "type": "string"
+     },
+     "ticker": {
+      "type": "string"
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account__unblock_sub_account",
+   "description": "The endpoint unblocks sub-account.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account_api_keys__create_sub_account_api_key",
+   "description": "The endpoint creates a new API key for a sub-account. Each sub-account supports up to 50 API keys, independent from the ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "type": {
+      "type": "integer"
+     },
+     "sub_account_id": {
+      "type": "string"
+     },
+     "title": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account_api_keys__create_sub_account_api_key_ip_address",
+   "description": "The endpoint adds a new IP address to the allowed list for a sub-account API key.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "api_key_id": {
+      "type": "string"
+     },
+     "ip": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account_api_keys__delete_sub_account_api_key",
+   "description": "The endpoint deletes a sub-account API key.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "api_key_id": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account_api_keys__delete_sub_account_api_key_ip_address",
+   "description": "The endpoint removes an IP address from the allowed list for a sub-account API key.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "api_key_id": {
+      "type": "string"
+     },
+     "ip": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account_api_keys__edit_sub_account_api_key",
+   "description": "The endpoint updates an existing sub-account API key.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "api_key_id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "urls": {
+      "type": "array"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account_api_keys__list_sub_account_api_key_ip_addresses",
+   "description": "The endpoint retrieves the list of IP addresses allowed for a sub-account API key.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "api_key_id": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account_api_keys__list_sub_account_api_keys",
+   "description": "The endpoint retrieves a list of API keys for a sub-account.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sub_account_id": {
+      "type": ""
+     },
+     "limit": {
+      "type": ""
+     },
+     "offset": {
+      "type": ""
+     }
+    }
+   }
+  },
+  {
+   "name": "sub_account_api_keys__reset_sub_account_api_key",
+   "description": "The endpoint resets (regenerates) an existing sub-account API key.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "api_key_id": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "tickers__get_single_market_activity",
+   "description": "Get ticker activity (last price, volume, high/low, etc.) for a single market. Public endpoint \u2014 no credentials needed.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "market": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "tickers__get_tickers",
+   "description": "The endpoint retrieves a 24-hour pricing and volume summary for each market pair available on the exchange.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "transfer__between_balances",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "string"
+     },
+     "method": {
+      "type": ""
+     },
+     "from_": {
+      "type": ""
+     },
+     "to": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "travel_rule__get_travel_rule_vasps",
+   "description": "Retrieves the list of Virtual Asset Service Providers (VASPs) that can be used when submitting travel rule data for depo",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "travel_rule__submit_travel_rule_deposit_verification",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "unique_id": {
+      "type": "string"
+     },
+     "wallet_type": {
+      "type": ""
+     },
+     "originator": {
+      "type": ""
+     },
+     "vasp_data": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "whitebit_guide",
+   "description": "Start here. Returns a concise guide: account types, which tools to use for common tasks, and how authentication works.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "withdraw__create_express_withdraw_token",
+   "description": "The endpoint creates a signed, single-use Express Withdraw payment token that charges a specific amount from a WhiteBIT ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "string"
+     },
+     "external_id": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "withdraw__create_withdraw",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "string"
+     },
+     "address": {
+      "type": "string"
+     },
+     "unique_id": {
+      "type": "string"
+     },
+     "memo": {
+      "type": ""
+     },
+     "provider": {
+      "type": ""
+     },
+     "network": {
+      "type": ""
+     },
+     "partial_enable": {
+      "type": ""
+     },
+     "customer_ip": {
+      "type": ""
+     },
+     "beneficiary": {
+      "type": ""
+     },
+     "travel_rule": {
+      "type": ""
+     },
+     "payment_description": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  {
+   "name": "withdraw__create_withdraw_pay",
+   "description": "Two-step confirmation required: call without confirmed=True to preview parameters (no action taken), then call again wit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ticker": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "string"
+     },
+     "address": {
+      "type": "string"
+     },
+     "unique_id": {
+      "type": "string"
+     },
+     "memo": {
+      "type": ""
+     },
+     "provider": {
+      "type": ""
+     },
+     "network": {
+      "type": ""
+     },
+     "partial_enable": {
+      "type": ""
+     },
+     "customer_ip": {
+      "type": ""
+     },
+     "beneficiary": {
+      "type": ""
+     },
+     "travel_rule": {
+      "type": ""
+     },
+     "confirmed": {
+      "type": "boolean"
+     }
+    }
+   }
+  }
+ ]
+}

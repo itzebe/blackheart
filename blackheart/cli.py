@@ -6078,7 +6078,21 @@ def cmd_arsenal(args: argparse.Namespace) -> int:
                     for o in outcomes) else 1
 
 def cmd_mcp(args: argparse.Namespace) -> int:
-    """Read-only MCP study, one explicit tool probe, or the local fixture suite."""
+    """Read-only MCP study, one explicit tool probe, the local fixture, or consent audit."""
+    if getattr(args, "mcp_command", "study") == "consent":
+        from .mcp.consent import audit_file, render
+
+        try:
+            report = audit_file(args.tools)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"mcp consent: {exc}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+        else:
+            print("\n".join(render(report)))
+        return report.exit_code
+
     if getattr(args, "mcp_command", "study") == "fixture":
         from .mcp.live_fixture import demonstrate
 
@@ -17414,6 +17428,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="live-validate the three authorization classes on a local server")
     mcpf.add_argument("--json", action="store_true")
     mcpf.set_defaults(func=cmd_mcp, mcp_command="fixture")
+    mcpc = mcpsub.add_parser(
+        "consent",
+        help="audit a tools/list payload for state-changing tools with no "
+             "confirmation gate")
+    mcpc.add_argument("--tools", required=True, metavar="FILE",
+                      help="a tools/list JSON file (result, wrapper, or bare array)")
+    mcpc.add_argument("--json", action="store_true")
+    mcpc.set_defaults(func=cmd_mcp, mcp_command="consent")
 
     frp = sub.add_parser(
         "fork-repro",
