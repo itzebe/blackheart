@@ -1434,6 +1434,14 @@ import closure).
   is a witness; its guarded twin holds; a contract without the helpers is
   untouched; a borrow the vault's health rule would reject is rejected by the
   model and the funded one completes; a registrar with no callback stays a gap).
+  A helper that **delegates** (`return EVCUtil._msgSender();`) is the same
+  semantic one level up: the base is resolved in the tree and must carry the
+  marker itself, so an override that forwards is not a fresh gap. Measured on
+  Twyne: `CollateralVaultFactory` goes to **18 modelled / 2 unmodelled**
+  (`renounceOwnership`, `transferOwnership`, `setVaultManager`, `setAdmin`,
+  `createEulerCollateralVault` and `createAaveV3CollateralVault` all model), and
+  the tree's blocking items **263 → 255**. Acceptance bar:
+  `tests/test_evc_dispatch.py` (the delegating helper's `poke` models).
   Acceptance bars: `tests/test_reserve_claim.py` (an inherited predicate guards a
   derived operation; a mid-body guard is a step condition).
 

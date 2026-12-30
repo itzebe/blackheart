@@ -133,3 +133,19 @@ def test_a_registrar_with_no_callback_stays_a_named_gap():
     rewritten, notes = inline_evc_status_checks(surface)
     assert rewritten.functions[0].body == body
     assert notes == ()
+
+
+def test_a_helper_that_delegates_to_the_base_is_the_same_semantic():
+    """`return EVCUtil._msgSender();` is the base's identity helper."""
+    registry = _surfaces()
+    merged = _resolve_inheritance(registry["DelegatingVault"], registry)
+    surface, notes = normalise_evc_semantics(merged, registry)
+    bodies = {func.name: (func.body or "") for func in surface.functions}
+
+    assert "EVCUtil._msgSender" not in bodies["poke"]
+    assert "_msgSender" not in bodies["_msgSender"]
+    assert notes
+
+    target, _ = synthesize(registry["DelegatingVault"], registry=registry)
+    assert target.op_model("poke") is not None
+    assert target.op_model("poke").modelled

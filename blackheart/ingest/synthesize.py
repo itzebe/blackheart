@@ -32,7 +32,7 @@ import re
 from functools import lru_cache
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 from .semantics import CallResult
@@ -10843,7 +10843,35 @@ _EVC_MSG_SENDER_RE = re.compile(r"\b_msgSender\s*\(\s*\)")
 _EVC_FORWARD_CALL_RE = re.compile(r"\b_callThroughEVC\s*\(\s*\)\s*;")
 
 
-def normalise_evc_semantics(contract: ContractSurface
+def _delegates_to(contract: ContractSurface, name: str,
+                  registry: Optional[Mapping[str, ContractSurface]],
+                  marker: str) -> str:
+    """The base a contract's own helper forwards to, when that base carries
+    ``marker`` in *its* body.
+
+    A project overrides the helper to delegate (``return EVCUtil._msgSender();``),
+    so the contract's own body says nothing and the semantic lives one level up.
+    Only a base the tree carries and that carries the marker qualifies.
+    """
+    if registry is None:
+        return ""
+    body = next((func.body or "" for func in contract.functions
+                 if func.name == name), "")
+    match = re.search(rf"return\s+([A-Za-z_]\w*)\s*\.\s*{name}\s*\(\s*\)\s*;",
+                      body)
+    if match is None:
+        return ""
+    base = registry.get(match.group(1))
+    if base is None:
+        return ""
+    if any(func.name == name and marker in (func.body or "")
+           for func in base.functions):
+        return match.group(1)
+    return ""
+
+
+def normalise_evc_semantics(contract: ContractSurface,
+                            registry: Optional[Mapping[str, ContractSurface]] = None,
                             ) -> tuple[ContractSurface, tuple[str, ...]]:
     """Model the Ethereum Vault Connector's identity and forwarding helpers.
 
@@ -10865,17 +10893,33 @@ def normalise_evc_semantics(contract: ContractSurface
     the report's notes: a declared semantic is named, never silent.
     """
     bodies = {func.name: (func.body or "") for func in contract.functions}
-    identity = _EVC_IDENTITY_BODY in bodies.get("_msgSender", "")
-    forward = any(marker in bodies.get("_callThroughEVC", "")
-                  for marker in _EVC_FORWARD_MARKERS)
+    identity_base = _delegates_to(contract, "_msgSender", registry,
+                                  _EVC_IDENTITY_BODY)
+    forward_base = _delegates_to(contract, "_callThroughEVC", registry,
+                                 _EVC_FORWARD_MARKERS[0])
+    identity = (_EVC_IDENTITY_BODY in bodies.get("_msgSender", "")
+                or bool(identity_base))
+    forward = (any(marker in bodies.get("_callThroughEVC", "")
+                   for marker in _EVC_FORWARD_MARKERS)
+               or bool(forward_base))
     if not identity and not forward:
         return contract, ()
+
+    qualified_sender = (re.compile(rf"\b{identity_base}\s*\.\s*_msgSender\s*\(\s*\)")
+                        if identity_base else None)
+    qualified_forward = (re.compile(rf"\b{forward_base}\s*\.\s*_callThroughEVC"
+                                    r"\s*\(\s*\)\s*;")
+                         if forward_base else None)
 
     def fix(text: str) -> str:
         if identity:
             text = _EVC_MSG_SENDER_RE.sub("msg.sender", text)
+            if qualified_sender is not None:
+                text = qualified_sender.sub("msg.sender", text)
         if forward:
             text = _EVC_FORWARD_CALL_RE.sub("", text)
+            if qualified_forward is not None:
+                text = qualified_forward.sub("", text)
         return text
 
     notes: list[str] = []
@@ -13132,7 +13176,7 @@ def synthesize(contract: ContractSurface, *,
     # The EVC's identity and forwarding helpers are semantics, read from their
     # own bodies; without them every operation behind `callThroughEVC` is an
     # unmodelled call.
-    contract, evc_notes = normalise_evc_semantics(contract)
+    contract, evc_notes = normalise_evc_semantics(contract, registry)
     # A registered EVC status check is the check itself: the callback runs where
     # the operation registers it, so a vault the health rule would reject is
     # rejected by the model too.
