@@ -1400,9 +1400,17 @@ import closure).
   model had already solved. Measured on `harnesses/twyne-cv/vendor/src` after
   them: unmodelled statements **22 -> 20**, modelled functions **148 -> 152** of
   337, and `liquidate`/`rebalance` model where they were refused. What is left on
-  that tree is one class, named: the EVC's own bodies (`_callThroughEVC()`, 9,
-  and `_msgSender`, 4 -- both inherited from `euler-vault-kit`/`EVCUtil`, a
-  resolved dependency whose *bodies* the model still reads as declarations).
+  that tree is one class, and it is **not** a declaration problem: the resolver
+  supplies `EVCUtil`'s real bodies and `_resolve_inheritance` merges them (checked
+  by hand — `_callThroughEVC`, `_msgSender`, `_onlyEVCWithChecksInProgress` are in
+  the merged surface). They are refused for what they *do*: `_callThroughEVC()` is
+  `if (msg.sender == evc) return; assembly { ... }`, an identity check written in
+  assembly, and `_msgSender()` decides the caller's identity from
+  `evc.getCurrentOnBehalfOfAccount(...)` — a tuple-returning external call. Both
+  are the EVC's *dispatch* semantics, so the honest next step is to model the EVC
+  as the entry point (the actor calls `evc.batch([...])`, which calls the vault
+  with `msg.sender == evc` and `onBehalfOfAccount` = the actor), not to soften
+  either reader.
   Acceptance bars: `tests/test_reserve_claim.py` (an inherited predicate guards a
   derived operation; a mid-body guard is a step condition).
 
@@ -3240,6 +3248,27 @@ names what it could not afford), and a mutant whose new operation the model
 cannot read is `MISSED_UNMODELLED` with the operation named, never a silent
 miss. Measured on `harnesses/dvdf/src`: 6 of 8 at depth 2, the two survivors
 `INCOMPLETE` at depth 3. See `docs/BUGFACTORY.md`.
+
+- **A search that runs out of memory is not a bound — it is no verdict at all.**
+  The state-dedup certifier deep-copies every new state into the frontier, so a
+  composed target with a wide alphabet grows until the host kills the process:
+  `pipeline --source harnesses/twyne-cv/vendor/src --contract
+  AaveV3CollateralVault --protocol` **restarted the runtime** with no verdict, and
+  a three-contract fixture reached 128 226 states before 1 000 000 sequences. The
+  sequence budget never bounded it, because one sequence is one application while
+  a state is a whole composition snapshot. `CertifyConfig.max_states` (0 =
+  unlimited, so a direct caller is unchanged) stops at the bound and sets
+  `truncated_reason = "state bound N reached at depth D after S sequence(s)"`, and
+  `PipelineConfig.certify_max_states` (default 60 000) passes it through
+  `_conditioned_certify_config`, so a CLI run returns INCOMPLETE with its reason
+  instead of dying. Measured: the same live command now finishes in about seven
+  minutes under a 6 GB cap and reports `INCOMPLETE MODEL COVERAGE` with **441**
+  reachable items outside the model, led by `126x unresolved: receiver cannot be
+  resolved to one known contract`, `61x external`, `29x unresolved-internal-call`;
+  its `bmc` stage names `AaveV3CollateralVault:reserve-backing:IAaveV3ATokenWrapper`
+  as **not bridged** ("no modelled operation writes what this relation reads"), so
+  the artifact says exactly which wall it hit. Acceptance bar:
+  `tests/test_certify_state_bound.py`.
 
 ## Capability depth: proven, not modelled (W0–W10)
 
