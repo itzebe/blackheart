@@ -4,6 +4,10 @@ pragma solidity ^0.8.0;
 interface IEVC {
     function getCurrentOnBehalfOfAccount(address controller)
         external view returns (address onBehalfOfAccount, bool controllerEnabled);
+
+    function requireVaultStatusCheck() external;
+
+    function areChecksInProgress() external view returns (bool);
 }
 
 /// The EVC's own base, reduced to the two helpers that decide the model: the
@@ -85,5 +89,29 @@ contract SafeEvcVault is EVCUtil {
         deposits[msg.sender] = 0;
         total -= amount;
         payable(msg.sender).transfer(amount);
+    }
+}
+
+/// A vault whose health rule lives in the EVC status-check callback: `borrow`
+/// registers the check, and the EVC runs `checkVaultStatus` after it.
+contract HealthVault is EVCUtil {
+    uint256 public totalCollateral;
+    uint256 public totalDebt;
+
+    constructor(address _evc) EVCUtil(_evc) {}
+
+    function deposit(uint256 amount) external callThroughEVC {
+        totalCollateral += amount;
+        evc.requireVaultStatusCheck();
+    }
+
+    function borrow(uint256 amount) external callThroughEVC {
+        totalDebt += amount;
+        evc.requireVaultStatusCheck();
+    }
+
+    function checkVaultStatus() external onlyEVCWithChecksInProgress returns (bytes4) {
+        require(totalCollateral >= totalDebt, "undercollateralised");
+        return 0x12345678;
     }
 }

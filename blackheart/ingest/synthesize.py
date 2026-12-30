@@ -10894,6 +10894,87 @@ def normalise_evc_semantics(contract: ContractSurface
     ), tuple(notes)
 
 
+#: The EVC's status-check registrars and the callback each one schedules. The
+#: EVC invokes the callback after the operation, on this contract.
+_EVC_STATUS_REGISTRARS = {
+    "requireVaultStatusCheck": ("checkVaultStatus",),
+    "requireAccountAndVaultStatusCheck": ("checkAccountStatus", "checkVaultStatus"),
+    "requireAccountStatusCheck": ("checkAccountStatus",),
+}
+_EVC_STATUS_CALL_RE = re.compile(
+    r"(?P<recv>[A-Za-z_][\w\.]*)\s*\.\s*(?P<fn>requireVaultStatusCheck"
+    r"|requireAccountAndVaultStatusCheck|requireAccountStatusCheck)"
+    r"\s*\((?P<arg>(?:[^()]|\([^()]*\))*)\)\s*;")
+_RETURN_STMT_RE = re.compile(r"\breturn\b[^;]*;")
+
+
+def inline_evc_status_checks(contract: ContractSurface
+                             ) -> tuple[ContractSurface, tuple[str, ...]]:
+    """``evc.requireVaultStatusCheck()`` *is* the check it schedules.
+
+    The EVC does not move the vault's state on that call: it registers a
+    callback and invokes the contract's own ``checkVaultStatus()`` (or
+    ``checkAccountStatus(account)``) after the operation, reverting the whole
+    call if the check fails. The model runs the check where it is registered, so
+    an operation the vault's own health rule would reject is rejected here too.
+
+    Only a check the contract actually declares is inlined, and only the body --
+    the callback's ``onlyEVCWithChecksInProgress`` modifier is the EVC's own
+    guard, which the model is asserting by running the check at all. A registrar
+    whose callback the tree does not carry is left in place, so the gap stays
+    named instead of disappearing. ``checkAccountStatus``'s parameter is bound to
+    ``msg.sender``, the account the EVC checks for this operation.
+    """
+    functions = {func.name: func for func in contract.functions}
+    checks: dict[str, str] = {}
+    for name in ("checkVaultStatus", "checkAccountStatus"):
+        func = functions.get(name)
+        body = (func.body or "") if func is not None else ""
+        if body.strip():
+            checks[name] = _RETURN_STMT_RE.sub("", body)
+    if not checks:
+        return contract, ()
+    if not any(_EVC_STATUS_CALL_RE.search(func.body or "")
+               for func in contract.functions):
+        return contract, ()
+
+    notes: list[str] = []
+
+    def fix(text: str) -> str:
+        def repl(match: re.Match[str]) -> str:
+            names = _EVC_STATUS_REGISTRARS[match.group("fn")]
+            # A registrar whose callback the tree does not carry stays in place:
+            # dropping it would widen reachability past a check the code
+            # registers, and a partial inline would hide which half is missing.
+            if any(name not in checks for name in names):
+                return match.group(0)
+            pieces: list[str] = []
+            for name in names:
+                body = checks[name]
+                if name == "checkAccountStatus":
+                    params = functions[name].params or ()
+                    if params:
+                        bound = (match.group("arg") or "msg.sender").strip() or "msg.sender"
+                        body = re.sub(rf"\b{params[0].split()[-1]}\b", bound, body)
+                pieces.append("{" + body + "}")
+                note = (f"EVC status check: `{name}()` runs where "
+                        f"`{match.group('fn')}()` is registered (the EVC invokes "
+                        "it after the operation)")
+                if note not in notes:
+                    notes.append(note)
+            return " ".join(pieces)
+
+        return _EVC_STATUS_CALL_RE.sub(repl, text)
+
+    return replace(
+        contract,
+        functions=tuple(replace(func, body=fix(func.body or ""))
+                        for func in contract.functions),
+        modifier_bodies=tuple((name, fix(body))
+                              for name, body in contract.modifier_bodies),
+    ), tuple(notes)
+
+
 def _resolve_inheritance(contract: ContractSurface,
                          registry: dict[str, ContractSurface],
                          seen: tuple[str, ...] = ()) -> ContractSurface:
@@ -13052,6 +13133,10 @@ def synthesize(contract: ContractSurface, *,
     # own bodies; without them every operation behind `callThroughEVC` is an
     # unmodelled call.
     contract, evc_notes = normalise_evc_semantics(contract)
+    # A registered EVC status check is the check itself: the callback runs where
+    # the operation registers it, so a vault the health rule would reject is
+    # rejected by the model too.
+    contract, check_notes = inline_evc_status_checks(contract)
     # Inherited overloads are disambiguated before anything else reads the
     # functions: a name-keyed model would otherwise run one overload's body for
     # every call to the name.
@@ -13704,6 +13789,7 @@ def synthesize(contract: ContractSurface, *,
             f"the call is modelled as a bounded input (both branches explored), not as "
             f"a proof: {', '.join(opaque_ops)}")
     notes.extend(evc_notes)
+    notes.extend(check_notes)
     notes.extend(fork_notes)
     notes.extend(factory_notes)
     if bodyless_surface:
