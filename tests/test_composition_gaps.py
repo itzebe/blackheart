@@ -205,3 +205,37 @@ contract Caller {
     from blackheart.ingest.model_coverage import _composed_implementation
 
     assert _composed_implementation(target.targets, "IToken", "permit") is None
+
+
+def test_a_library_helper_names_its_own_remedy_never_contract_name():
+    """A library is inlined, not composed: ``--contract NAME`` cannot admit one.
+
+    Measured on Pickle Finance's PickleJar: its ``x.sub(y)`` calls read as
+    unresolved receivers, and the gap pointed at three ``BoringMath`` copies the
+    tree carries for *other* contracts with the remedy "name it as a root". A
+    library cannot be a root, so the advice sent the operator after a bug that
+    does not exist.
+    """
+    root = """pragma solidity ^0.8.19;
+contract Root {
+    uint256 public total;
+    function run(uint256 a) external { total = a.sub(1); }
+}
+"""
+    lib = """pragma solidity ^0.8.19;
+library LibMath {
+    function sub(uint256 a, uint256 b) internal pure returns (uint256) {
+        require(b <= a, "underflow");
+        return a - b;
+    }
+}
+"""
+    surfaces = _surfaces(root, lib)
+    _target, report = build_protocol(surfaces, roots=("Root",), infer_links=True)
+    reasons = [str(item.get("reason", ""))
+               for item in report.callgraph.get("unresolved", ())
+               if item.get("callee_op") == "sub"]
+    assert reasons, report.callgraph
+    assert any("library helper" in reason for reason in reasons), reasons
+    assert any("LibMath" in reason for reason in reasons), reasons
+    assert not any("--contract NAME" in reason for reason in reasons), reasons
