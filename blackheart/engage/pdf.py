@@ -2,7 +2,9 @@
 
 The repository is stdlib-only, so this writes the PDF format directly instead of
 depending on reportlab. It is deliberately small: text blocks, headings, monospace
-code and a page footer. No images, no embedded fonts.
+code and a page footer. A `pagebreak` block starts a new page, so a caller can keep a
+section (a code appendix, say) whole instead of letting the flow split it. No images,
+no embedded fonts.
 """
 from __future__ import annotations
 
@@ -65,6 +67,9 @@ class PDF:
             y = PAGE_H - MARGIN_TOP
 
         for b in blocks:
+            if b.kind == "pagebreak":
+                flush()
+                continue
             font, size, leading, rgb, before, after = STYLES.get(b.kind, STYLES["body"])
             y -= before
             if b.kind == "spacer":
@@ -95,9 +100,11 @@ class PDF:
             f"BT /F1 7.5 Tf 0.353 0.420 0.522 rg 1 0 0 1 {MARGIN_X:.2f} 30 Tm "
             f"({_esc(self.footer)}) Tj ET"
         )
+        label = f"Page {index + 1} of {total}"
         out.append(
-            f"BT /F1 7.5 Tf 0.353 0.420 0.522 rg 1 0 0 1 {PAGE_W - MARGIN_X - 40:.2f} 30 Tm "
-            f"(Page {index + 1} of {total}) Tj ET"
+            f"BT /F1 7.5 Tf 0.353 0.420 0.522 rg 1 0 0 1 "
+            f"{PAGE_W - MARGIN_X - 0.5 * 7.5 * len(label):.2f} 30 Tm "
+            f"({_esc(label)}) Tj ET"
         )
         return "\n".join(out).encode("latin-1", "replace")
 
