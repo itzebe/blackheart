@@ -150,6 +150,33 @@ def test_a_difference_outside_the_immutable_ranges_still_blocks():
     assert "outside" in binding.detail
 
 
+def test_a_masked_comparison_ignores_the_differing_metadata_tail():
+    """The CBOR metadata tail is not code, so a masked compare must strip it.
+
+    A real deployment's metadata hash differs from a local rebuild (remappings
+    change it), so masking the immutable ranges alone still left the two
+    bytecodes unequal at the tail and reported a false ``MISMATCH`` -- the bug
+    that made ``deployment bind --source`` block a contract that is byte-equal
+    apart from its immutables. The masked comparison strips the tail first,
+    exactly as ``bind_runtime`` does; a difference outside the ranges still
+    blocks (``test_a_difference_outside_the_immutable_ranges_still_blocks``).
+    """
+    import struct
+
+    from blackheart.ingest.equivalence import masked_runtime_binding
+
+    body = bytes.fromhex("60006000600060006000")
+    deployed_body = bytearray(body)
+    deployed_body[4:6] = b"\xaa\xbb"  # an immutable slot the constructor fills
+    meta = lambda tag: b"\xa1" + bytes([tag]) + b"\x82\x00\x01" + struct.pack(">H", 5)
+    recompiled = body + meta(2)  # local rebuild: zero slots + its own metadata
+    deployed = bytes(deployed_body) + meta(3)  # deployment: value + different metadata
+    references = {"7": [{"start": 4, "length": 2}]}
+    binding = masked_runtime_binding(recompiled, deployed, references)
+    assert binding.bound, binding.detail
+    assert binding.status == "IMMUTABLES_MASKED"
+
+
 def test_a_masked_comparison_needs_a_range_and_matching_lengths():
     from blackheart.ingest.equivalence import masked_runtime_binding
 

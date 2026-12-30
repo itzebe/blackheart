@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
 from .solc import compile_sources
-from .verified import RuntimeBinding, bind_runtime
+from .verified import RuntimeBinding, bind_runtime, strip_metadata
 
 STATUSES = ("EQUIVALENT", "METADATA_ONLY", "SELECTOR_MISMATCH",
             "LAYOUT_MISMATCH", "AST_MISMATCH", "BYTECODE_MISMATCH", "INCOMPLETE",
@@ -193,6 +193,11 @@ def masked_runtime_binding(recompiled: bytes, deployed: bytes,
     if not ranges:
         return RuntimeBinding("MISMATCH", "no immutable ranges were reported",
                               len(recompiled), len(deployed))
+    # The CBOR metadata tail is not code: two builds of the same source differ in
+    # it (remappings change the hash), so it must be dropped before the masked
+    # comparison or every immutable-bearing contract reads as a mismatch. solc's
+    # immutable ranges are body offsets, unaffected by stripping the tail.
+    recompiled, deployed = strip_metadata(bytes(recompiled)), strip_metadata(bytes(deployed))
     if len(recompiled) != len(deployed):
         return RuntimeBinding(
             "MISMATCH",
