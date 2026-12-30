@@ -78,6 +78,16 @@ def test_pdf_is_valid_and_carries_text():
     assert b"Hello" in data and b"a body line" in data
 
 
+def test_a_pagebreak_starts_a_new_page_and_never_leaves_an_empty_one():
+    data = PDF(footer="f", title="T").render(
+        [Block("body", "first page"), Block("pagebreak"), Block("body", "second page")]
+    )
+    assert data.count(b"/Type /Page /Parent") == 2
+    assert b"first page" in data and b"second page" in data
+    lead = PDF(footer="f", title="T").render([Block("pagebreak"), Block("body", "only page")])
+    assert lead.count(b"/Type /Page /Parent") == 1
+
+
 def test_render_report_writes_markdown_email_pdf(tmp_path):
     paths = render_report(_record(), tmp_path, force=True)
     assert set(paths) == {"markdown", "email", "pdf"}
