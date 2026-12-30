@@ -2059,7 +2059,9 @@ _SOLVENCY_PREDICATE_RE = re.compile(
     r"address\s*\(\s*this\s*\)\s*\)\s*;")
 
 
-def _solvency_predicates(contract) -> dict[str, tuple[str, str]]:
+def _solvency_predicates(contract,
+                         registry: Optional[dict] = None
+                         ) -> dict[str, tuple[str, str]]:
     """``helper -> (reserve slot, token expression)`` from the helper's own body.
 
     Only a ``view``/``pure`` helper whose body is a single ``return S <=
@@ -2067,15 +2069,30 @@ def _solvency_predicates(contract) -> dict[str, tuple[str, str]]:
     property down, so the claim is read (not guessed) and the caller's guard on
     that helper is a precondition the model evaluates symbolically, never a
     value it invents.
+
+    An inherited helper counts: the live Twyne vault declares the predicate in
+    ``CollateralVaultBase`` and guards its own functions from the derived
+    contract, where a merged surface no longer carries the base's body.
     """
     out: dict[str, tuple[str, str]] = {}
-    for func in contract.functions:
-        if func.mutability not in ("view", "pure"):
+    seen: set[str] = set()
+    stack = [contract]
+    while stack:
+        surface = stack.pop()
+        name = getattr(surface, "name", "")
+        if name in seen:
             continue
-        match = _SOLVENCY_PREDICATE_RE.search(func.body or "")
-        if match is None:
-            continue
-        out[func.name] = (match.group(1), match.group(3))
+        seen.add(name)
+        for func in getattr(surface, "functions", ()):
+            if func.mutability not in ("view", "pure"):
+                continue
+            match = _SOLVENCY_PREDICATE_RE.search(func.body or "")
+            if match is not None:
+                out.setdefault(func.name, (match.group(1), match.group(3)))
+        for base in getattr(surface, "bases", ()) or ():
+            resolved = (registry or {}).get(base)
+            if resolved is not None:
+                stack.append(resolved)
     return out
 
 
@@ -4858,6 +4875,38 @@ def _opaque_foreign(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple:
     return ("opaque", key)
 
 
+def _lower_solvency_node(node, predicates: dict[str, tuple[str, str]],
+                         opaques: dict[str, tuple]):
+    """Replace a call to a solvency predicate with a declared input."""
+    if isinstance(node, tuple):
+        if node[:1] == ("call",) and len(node) > 1 and node[1] in predicates:
+            key = f"__solvency_{node[1]}"
+            opaques.setdefault(key, (0, 1))
+            return ("opaque", key)
+        return tuple(_lower_solvency_node(part, predicates, opaques)
+                     for part in node)
+    if isinstance(node, list):
+        return [_lower_solvency_node(part, predicates, opaques) for part in node]
+    return node
+
+
+def _lower_solvency_steps(effects, ordered, predicates, opaques):
+    """A mid-body ``require(predicate())`` is a step condition, not a guard."""
+    def lower(step):
+        changed: dict[str, object] = {}
+        for slot in ("value", "condition", "index", "index2", "index3"):
+            piece = getattr(step, slot, None)
+            if piece is None:
+                continue
+            new = _lower_solvency_node(piece, predicates, opaques)
+            if new is not piece:
+                changed[slot] = new
+        return replace(step, **changed) if changed else step
+
+    return (tuple(lower(step) for step in effects),
+            tuple(lower(step) for step in ordered))
+
+
 def _lower_solvency_guards(guards: list, guard_text: list[str],
                            predicates: dict[str, tuple[str, str]],
                            opaques: dict[str, tuple]) -> tuple[list, list[str]]:
@@ -4870,18 +4919,8 @@ def _lower_solvency_guards(guards: list, guard_text: list[str],
     refusing the operation -- made every solvency-guarded payout a gap, which is
     the one class this rule exists to reach.
     """
-    def lower(node):
-        if isinstance(node, tuple):
-            if node[:1] == ("call",) and len(node) > 1 and node[1] in predicates:
-                key = f"__solvency_{node[1]}"
-                opaques.setdefault(key, (0, 1))
-                return ("opaque", key)
-            return tuple(lower(part) for part in node)
-        if isinstance(node, list):
-            return [lower(part) for part in node]
-        return node
-
-    lowered = [lower(guard) for guard in guards]
+    lowered = [_lower_solvency_node(guard, predicates, opaques)
+               for guard in guards]
     text = list(guard_text)
     for index, line in enumerate(text):
         for name in predicates:
@@ -7255,6 +7294,8 @@ def interpret(func: FunctionSurface, owner_var: str,
     if solvency_predicates:
         guards, guard_text = _lower_solvency_guards(
             guards, guard_text, solvency_predicates, opaques)
+        effects, ordered = _lower_solvency_steps(
+            effects, ordered, solvency_predicates, opaques)
 
     if state_names is not None and not unmodelled:
         # A name the model itself writes is in scope, even when it was
@@ -12992,7 +13033,8 @@ def synthesize(contract: ContractSurface, *,
     enum_values = enum_value_table(contract, dict(constants or registry or {}))
     #: ``helper -> (reserve, token)`` from a helper whose own body asserts the
     #: reserve is covered by the token balance this contract holds.
-    solvency_claims = _solvency_predicates(contract)
+    solvency_claims = _solvency_predicates(
+        contract, dict(constants or registry or {}))
     contract = _normalise_library_calls(
         contract, libraries, own_before_merge, enums=enum_values,
         registry={**declared, contract.name: contract})
