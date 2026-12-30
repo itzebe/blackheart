@@ -2049,6 +2049,36 @@ def _rewrite_named_call(
     return f"{target_op}(" + ", ".join(provided[name] for name in names) + ")", None
 
 
+#: ``return totalAssetsDepositedOrReserved <= IERC20(asset).balanceOf(address(this));``
+#: A predicate helper is the source's *own statement* that the reserve it records
+#: is covered by the token balance it holds -- stronger evidence than a slot name,
+#: which is only a guess.
+_SOLVENCY_PREDICATE_RE = re.compile(
+    r"return\s+([A-Za-z_]\w*)\s*(<=|<)\s*"
+    r"(?:I?ERC20\w*\s*\(\s*)?([A-Za-z_][\w.]*)\s*\)?\s*\.\s*balanceOf\s*\(\s*"
+    r"address\s*\(\s*this\s*\)\s*\)\s*;")
+
+
+def _solvency_predicates(contract) -> dict[str, tuple[str, str]]:
+    """``helper -> (reserve slot, token expression)`` from the helper's own body.
+
+    Only a ``view``/``pure`` helper whose body is a single ``return S <=
+    token.balanceOf(address(this))`` qualifies: the author has written the
+    property down, so the claim is read (not guessed) and the caller's guard on
+    that helper is a precondition the model evaluates symbolically, never a
+    value it invents.
+    """
+    out: dict[str, tuple[str, str]] = {}
+    for func in contract.functions:
+        if func.mutability not in ("view", "pure"):
+            continue
+        match = _SOLVENCY_PREDICATE_RE.search(func.body or "")
+        if match is None:
+            continue
+        out[func.name] = (match.group(1), match.group(3))
+    return out
+
+
 def enum_value_table(contract, registry: dict) -> dict[str, int]:
     """``Type.Enum.Member`` and ``Enum.Member`` -> the member's index.
 
@@ -4828,6 +4858,40 @@ def _opaque_foreign(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple:
     return ("opaque", key)
 
 
+def _lower_solvency_guards(guards: list, guard_text: list[str],
+                           predicates: dict[str, tuple[str, str]],
+                           opaques: dict[str, tuple]) -> tuple[list, list[str]]:
+    """A guard on a solvency predicate is a precondition, both ways explored.
+
+    ``require(_isNotExternallyLiquidated())`` compares a recorded reserve with a
+    live token balance. Its value cannot be computed (it is a call out), but the
+    claim it makes is derivable, so the branch becomes a declared input with the
+    domain ``{0, 1}`` and the search explores both outcomes. The alternative --
+    refusing the operation -- made every solvency-guarded payout a gap, which is
+    the one class this rule exists to reach.
+    """
+    def lower(node):
+        if isinstance(node, tuple):
+            if node[:1] == ("call",) and len(node) > 1 and node[1] in predicates:
+                key = f"__solvency_{node[1]}"
+                opaques.setdefault(key, (0, 1))
+                return ("opaque", key)
+            return tuple(lower(part) for part in node)
+        if isinstance(node, list):
+            return [lower(part) for part in node]
+        return node
+
+    lowered = [lower(guard) for guard in guards]
+    text = list(guard_text)
+    for index, line in enumerate(text):
+        for name in predicates:
+            if f"{name}()" in line:
+                text[index] = (f"{line} [the predicate {name}() reads a live "
+                               "balance; both outcomes are explored]")
+                break
+    return lowered, text
+
+
 def _opaque_condition(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple:
     """Replace an external call inside a condition with a bounded input.
 
@@ -7023,7 +7087,8 @@ def interpret(func: FunctionSurface, owner_var: str,
               modifier_params: Optional[dict[str, tuple[str, ...]]] = None,
               expand_struct_params: bool = False,
               loop_notes: Optional[list[str]] = None,
-              enums: Optional[dict[str, int]] = None
+              enums: Optional[dict[str, int]] = None,
+              solvency_predicates: Optional[dict[str, tuple[str, str]]] = None
               ) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
@@ -7186,6 +7251,10 @@ def interpret(func: FunctionSurface, owner_var: str,
             # parser could not read. Falling back to the declaration made the
             # getter return the identifier ``uint256`` -- a silent wrong model.
             unmodelled.append(f"{func.name}: return value could not be read")
+
+    if solvency_predicates:
+        guards, guard_text = _lower_solvency_guards(
+            guards, guard_text, solvency_predicates, opaques)
 
     if state_names is not None and not unmodelled:
         # A name the model itself writes is in scope, even when it was
@@ -7492,9 +7561,13 @@ class SynthesizedTarget(Target, PureState):
                  array_vars: tuple[tuple[str, str], ...] = (),
                  namespaces: dict[str, tuple[tuple[str, str], ...]] | None = None,
                  array_length: int = 2,
-                 allowance_unmatched: frozenset[str] = frozenset()) -> None:
+                 allowance_unmatched: frozenset[str] = frozenset(),
+                 reserve_claims: tuple[tuple[str, str], ...] = ()) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
+        #: ``(reserve slot, token expression)`` the contract's own predicate
+        #: asserts. The composition derives ``reserve-backing`` from it.
+        self.reserve_claims = tuple(reserve_claims)
         self._op_models = {m.name: m for m in op_models}
         #: Why the last attempted operation could not apply, innermost first.
         #: The clean-search report names it instead of a generic refusal.
@@ -12917,6 +12990,9 @@ def synthesize(contract: ContractSurface, *,
         contract = merged
     declared = dict(constants or registry or {})
     enum_values = enum_value_table(contract, dict(constants or registry or {}))
+    #: ``helper -> (reserve, token)`` from a helper whose own body asserts the
+    #: reserve is covered by the token balance this contract holds.
+    solvency_claims = _solvency_predicates(contract)
     contract = _normalise_library_calls(
         contract, libraries, own_before_merge, enums=enum_values,
         registry={**declared, contract.name: contract})
@@ -13107,7 +13183,8 @@ def synthesize(contract: ContractSurface, *,
                                         | public_names | no_effect},
                        modifier_bodies=modifier_bodies,
                        modifier_params=modifier_param_map,
-                       loop_notes=loop_notes, enums=enum_values))
+                       loop_notes=loop_notes, enums=enum_values,
+                       solvency_predicates=solvency_claims))
                    for f in helper_funcs]
         names = frozenset(m.name for m in helpers if m.modelled)
         if names == internal_names:
@@ -13143,7 +13220,8 @@ def synthesize(contract: ContractSurface, *,
                                   for n in super_internal},
                               modifier_bodies=modifier_bodies,
                               modifier_params=modifier_param_map,
-                              loop_notes=loop_notes, enums=enum_values)
+                              loop_notes=loop_notes, enums=enum_values,
+                              solvency_predicates=solvency_claims)
             if model.modelled:
                 super_models.append(replace(model, name=f"super.{model.name}"))
     bare_names = {name: callee_params.get(name, ())
@@ -13178,7 +13256,8 @@ def synthesize(contract: ContractSurface, *,
                               modifier_bodies=modifier_bodies,
                               modifier_params=modifier_param_map,
                               expand_struct_params=True, loop_notes=loop_notes,
-                              enums=enum_values)
+                              enums=enum_values,
+                              solvency_predicates=solvency_claims)
             tail = _tail_call_name(func.body)
             if tail and tail in by_name and tail not in internal_names:
                 # The body delegates to an internal helper this model could not
@@ -13383,7 +13462,9 @@ def synthesize(contract: ContractSurface, *,
                                share_price=share_price,
                                array_vars=_looped_state_arrays(contract),
                                namespaces=namespaces,
-                               allowance_unmatched=allowance_unmatched)
+                               allowance_unmatched=allowance_unmatched,
+                               reserve_claims=tuple(sorted(set(
+                                   solvency_claims.values()))))
 
     # A declaration's initialiser is part of the deployed state. Seeding it is
     # what keeps a settlement that divides by an initialised rate from reverting

@@ -1365,6 +1365,36 @@ import closure).
   `tests/test_enum_and_library_calls.py` (a modifier argument folds; an imported
   enum folds; two imported spellings that disagree stay a gap).
 
+- **A property the source itself states is read, never guessed — and it is what
+  turns a guarded payout into a witness.** The reserve rule paired a slot by its
+  *name* (`reserve`, `poolBacking`), so the live Twyne vault — which records
+  `totalAssetsDepositedOrReserved` and asserts the covering property itself in
+  `_isNotExternallyLiquidated()`, `return totalAssetsDepositedOrReserved <=
+  IERC20(asset).balanceOf(address(this))`, the guard on nine functions — derived
+  no property at all and every guarded operation was an unmodelled call. Two
+  rules, both narrow. (1) A `view`/`pure` helper whose body is a single
+  `return S <= token.balanceOf(address(this))` is a **claim**, so the caller's
+  guard on that helper is lowered to a declared input with the domain `{0, 1}`
+  (both outcomes explored, said so in the guard text) and `S`/`token` are
+  recorded on `SynthesizedTarget.reserve_claims`; nothing else in the tree is
+  treated that way, because an opaque *access-control* guard would let the search
+  assume a permission it does not have. (2) `reserve-backing:<token>` is derived
+  from a claim, including one inherited from a base — the live vault declares the
+  reserve and the predicate in `CollateralVaultBase` and holds the token link in
+  `AaveV3CollateralVault`, and the composition namespaces state per surface name,
+  so a derived contract must see its base's claim. The exactly-one-reserve /
+  exactly-one-token discipline is unchanged. Measured: on
+  `tests/fixtures/reserve_claim` the vulnerable twin breaks
+  `VulnerableClaimVault:reserve-backing:ReserveToken` on a payout that leaves the
+  recorded total untouched, the guarded twin holds it, the inherited shape
+  derives, and a predicate that reads no balance claims nothing; on the live tree
+  `build_protocol(…, roots=("AaveV3CollateralVault",))` derives
+  `AaveV3CollateralVault:reserve-backing:IAaveV3ATokenWrapper`. Honest limit: the
+  whole-tree `pipeline --source harnesses/twyne-cv/vendor/src --protocol` run
+  exceeded this host's memory, so the *search* on that tree is unmeasured — the
+  derivation is measured, the witness there is not. Acceptance bar:
+  `tests/test_reserve_claim.py`.
+
 - **A call site lives in a modifier body too, and an overload is chosen by its
   arguments.** Four defects on the live Ethos tree were one mistake in different
   clothes. The library normaliser rewrote **function** bodies only, so
