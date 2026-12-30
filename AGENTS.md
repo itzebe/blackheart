@@ -2745,7 +2745,13 @@ import closure).
   gated, 15 ungated -- including the fund-releasing
   `sub_account__confirm_sub_account_withdrawal`, which executes on the first
   call while its gated sibling `withdraw__create_withdraw` returns a preview.
-  Acceptance bar: `tests/test_mcp_consent.py`.
+  `--url URL --authorization RECORD` reads the list live through `mcp study`, so
+  the audit carries the same gate and the same promise (initialize and
+  `tools/list`, never a `tools/call`); a refused or unreadable study is
+  `BLOCKED`, because a surface nobody could read is not a surface with nothing to
+  gate -- only an answered `tools/list` that came back empty is `NO_TOOLS`.
+  Acceptance bar: `tests/test_mcp_consent.py` (a loopback server drives both
+  verdicts, and a URL outside the authorization sends no request at all).
 - **Coverage-guided corpus fuzzing** lives in `blackheart/fuzz/` and is driven by
   `blackheart fuzz --strategy corpus` (and `blackheart fuzz-bench` for the
   corpus-vs-random ablation). It is the *third* search strategy beside the

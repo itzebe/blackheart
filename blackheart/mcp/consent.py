@@ -48,7 +48,7 @@ READ_VERBS = frozenset({
 _SPLIT_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
-STATUSES = ("CONSENT_COMPLETE", "CONSENT_GAPS", "NO_TOOLS")
+STATUSES = ("CONSENT_COMPLETE", "CONSENT_GAPS", "NO_TOOLS", "BLOCKED")
 
 
 def _method_segment(name: str) -> str:
@@ -107,6 +107,12 @@ class ToolConsent:
 @dataclass
 class ConsentReport:
     tools: list[ToolConsent] = field(default_factory=list)
+    #: Where the surface came from: ``file:<path>`` or ``url:<url>``.
+    source: str = ""
+    #: The study's own status and reasons when the surface was read live, so a
+    #: blocked or unreachable study is never rendered as a clean audit.
+    notes: list[str] = field(default_factory=list)
+    blocked: bool = False
 
     @property
     def ungated(self) -> list[ToolConsent]:
@@ -114,6 +120,8 @@ class ConsentReport:
 
     @property
     def status(self) -> str:
+        if self.blocked:
+            return "BLOCKED"
         if not self.tools:
             return "NO_TOOLS"
         return "CONSENT_GAPS" if self.ungated else "CONSENT_COMPLETE"
@@ -125,6 +133,8 @@ class ConsentReport:
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
+            "source": self.source,
+            "notes": list(self.notes),
             "tools": len(self.tools),
             "state_changing": sum(1 for t in self.tools if t.state_changing),
             "ungated": [t.name for t in self.ungated],
@@ -149,9 +159,9 @@ def _tool_list(payload: Any) -> list[Mapping[str, Any]]:
     return []
 
 
-def audit_tools(payload: Any) -> ConsentReport:
+def audit_tools(payload: Any, *, source: str = "") -> ConsentReport:
     """Classify every tool in a `tools/list` payload (result, wrapper or bare list)."""
-    report = ConsentReport()
+    report = ConsentReport(source=source)
     for tool in _tool_list(payload):
         name = str(tool.get("name", ""))
         report.tools.append(ToolConsent(name=name, state_changing=is_state_changing(name),
@@ -160,13 +170,38 @@ def audit_tools(payload: Any) -> ConsentReport:
 
 
 def audit_file(path: str | Path) -> ConsentReport:
-    return audit_tools(json.loads(Path(path).read_text(encoding="utf-8")))
+    return audit_tools(json.loads(Path(path).read_text(encoding="utf-8")),
+                       source=f"file:{path}")
+
+
+def audit_url(url: str, authorization: Any, *, timeout: float = 10.0) -> ConsentReport:
+    """Read a live server's `tools/list` (read-only) and audit what it lists.
+
+    The read goes through `mcp.study`, so it carries the same authorization gate
+    and the same promise: no `tools/call`. A refused or unreachable study is
+    `BLOCKED`, never "no tools" and never clean.
+    """
+    from .study import study
+
+    studied = study(url, authorization, timeout=timeout)
+    report = audit_tools(studied.tools, source=f"url:{url}")
+    report.notes.append(f"study status {studied.status}")
+    report.notes.extend(f"study: {reason}" for reason in studied.reasons)
+    # A surface nobody could read is not a surface with nothing to gate: only an
+    # answered `tools/list` that came back empty is `NO_TOOLS`.
+    if studied.status == "BLOCKED" or "tools/list" not in studied.methods:
+        report.blocked = True
+    return report
 
 
 def render(report: ConsentReport) -> Iterable[str]:
     yield f"MCP consent: {report.status}"
+    if report.source:
+        yield f"source: {report.source}"
     yield (f"tools: {len(report.tools)} "
            f"({sum(1 for t in report.tools if t.state_changing)} state-changing)")
+    for note in report.notes:
+        yield f"  {note}"
     for tool in report.ungated:
         yield f"  UNGATED {tool.name}"
     gated = [t for t in report.tools if t.state_changing and t.gate]
