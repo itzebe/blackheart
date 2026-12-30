@@ -2183,20 +2183,39 @@ def build_protocol(
     # operator "cannot be resolved" sent them hunting a typing bug. Name the
     # implementation and the remedy instead.
     outside_ops: dict[str, list[str]] = {}
+    library_ops: dict[str, list[str]] = {}
     composed_names = set(contracts)
     for outside_name, surface in before.items():
         if outside_name in composed_names:
             continue
+        target_map = (library_ops if getattr(surface, "kind", "") == "library"
+                      else outside_ops)
         for func in surface.functions:
             if not func.declaration_only:
-                outside_ops.setdefault(func.name, []).append(outside_name)
+                target_map.setdefault(func.name, []).append(outside_name)
     for item in list(getattr(graph, "unresolved", ()) or ()):
         if "outside the composition" in str(item.get("reason", "")):
             continue
-        owners = outside_ops.get(str(item.get("callee_op", "")))
+        callee_op = str(item.get("callee_op", ""))
+        reason = str(item.get("reason", ""))
+        # A library helper is inlined at its call site, never composed as a
+        # target: `--contract NAME` cannot admit one, and telling the operator to
+        # try sent them after a bug that does not exist. Measured on Pickle's
+        # PickleJar, whose `x.sub(y)` calls read as unresolved receivers on three
+        # BoringMath copies the tree carries for other contracts.
+        libraries = library_ops.get(callee_op)
+        if libraries and not outside_ops.get(callee_op):
+            item["reason"] = (
+                f"{reason}; the name is a library helper ("
+                f"{', '.join(sorted(set(libraries))[:3])}), and a library helper "
+                "is inlined at its call site rather than composed, so naming it "
+                "as a root cannot admit it -- the copy the call site's `using` "
+                "clause names must be the one the model reads (check the tree "
+                "hygiene and the import closure)")
+            continue
+        owners = outside_ops.get(callee_op)
         if not owners:
             continue
-        reason = str(item.get("reason", ""))
         item["reason"] = (
             f"{reason}; the callee is declared by {', '.join(sorted(set(owners))[:3])}, "
             "which the composition did not include -- name it as a root "

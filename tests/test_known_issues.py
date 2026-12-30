@@ -759,7 +759,10 @@ def test_a_text_response_over_http_is_read_and_a_pdf_is_refused(monkeypatch):
 
     monkeypatch.setattr(pf.urllib.request, "urlopen",
                         lambda request, timeout=0: _Response(b"policy text", "text/plain"))
-    assert pf._fetch("https://example.test/policy", 5) == "policy text"
+    text, final_url = pf._fetch("https://example.test/policy", 5)
+    assert text == "policy text"
+    # A stub response cannot report a redirect, so the requested URL is recorded.
+    assert final_url == "https://example.test/policy"
 
     monkeypatch.setattr(pf.urllib.request, "urlopen",
                         lambda request, timeout=0: _Response(b"%PDF-1.7", "application/pdf"))

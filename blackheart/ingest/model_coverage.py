@@ -776,7 +776,7 @@ def _coverage_for_contract(
             contract=contract.name,
             name=func.name,
             signature=func.signature,
-            path=contract.path,
+            path=func.file or contract.path,
             line=func.line,
             visibility=func.visibility,
             reachable=reachable,
@@ -790,7 +790,7 @@ def _coverage_for_contract(
                 statement_cov.append(StatementCoverage(
                     contract=contract.name,
                     function=func.name,
-                    path=contract.path,
+                    path=func.file or contract.path,
                     line=_statement_line(func, statement),
                     statement=statement,
                     # A statement inherits its function's reachability: a guard
@@ -967,7 +967,7 @@ def _coverage_for_contract(
         path_cov.append(PathCoverage(
             contract=contract.name,
             function=func.name,
-            path=contract.path,
+            path=func.file or contract.path,
             line=func.line,
             status=status,
             reason=("function-level path coverage only; branch enumeration is "

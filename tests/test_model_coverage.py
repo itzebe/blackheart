@@ -1318,3 +1318,38 @@ def test_an_inherited_operation_the_model_refused_is_a_named_gap():
     # Whatever the parser does with this body, the ledger never silently drops
     # the operation: it is either modelled or a named gap.
     assert gap is not None
+
+
+def test_an_inherited_gap_names_a_line_that_exists_in_the_file_it_names():
+    """An evidence line must resolve in the file it names, not only in a sibling.
+
+    Measured on Pickle Finance's `PickleJar` (2026-12-30): its inherited
+    `transfer` was reported as `src/pickle-jar.sol:359` -- a 135-line file -- while
+    line 359 is `src/lib/erc20.sol`'s `transfer`. A coverage claim whose evidence
+    cannot be opened is a claim nobody can check, so the declaring file travels on
+    the function surface.
+    """
+    from blackheart.ingest.model_coverage import coverage_for_contract
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+
+    base_src = ("contract Base {\n"
+                "    uint256 public total;\n"
+                "    function deposit(uint256 a) external {\n"
+                "        assembly { let y := a }\n"
+                "    }\n"
+                "}\n")
+    child_src = ("contract Child is Base {\n"
+                 "    function ping() external { }\n"
+                 "}\n")
+    base = scan_source(base_src, "src/Base.sol")[0]
+    child = scan_source(child_src, "src/Child.sol")[0]
+    tree = {"Base": base, "Child": child}
+    target, report = synthesize(child, registry=tree)
+    coverage = coverage_for_contract(child, report, target, tree=tree)
+
+    rows = [f for f in coverage.functions if f.name == "deposit"]
+    assert rows, "the inherited operation must be counted"
+    for row in rows:
+        assert row.path == "src/Base.sol", row
+        assert 1 <= row.line <= len(base_src.splitlines()), row

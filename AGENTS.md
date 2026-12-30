@@ -344,7 +344,7 @@ fails. Do not raise a level without a measurement, and do not rank a capability
 up because its module got bigger.
 
 **One command finds a program and gets to work.** `blackheart recruit
-{list,plan,run}` (`blackheart/recruit/`) is the intake layer: it reads candidate
+{list,plan,run,auto}` (`blackheart/recruit/`) is the intake layer: it reads candidate
 programs from the watchlist registry or an operator file, fetches each one's
 *official* policy, decides from that policy alone, materializes the in-scope
 repository read-only, builds the program's own known-issue corpus with
@@ -361,7 +361,21 @@ scope with no repository is `NO_SOURCE`, and a non-HTTPS repository spec is
 refused because it would read the operator's host. `READ_ONLY_SOURCE_REVIEW` is
 the only permission it grants; `ACTIVE_TESTING` is copied from the program's
 participation facts and never exercised -- no code path here sends a transaction
-or probes a live endpoint. Measured on a live program
+or probes a live endpoint. `recruit auto --brief FILE` is the unattended form:
+one short brief (slug, site, policy URLs, repositories) becomes a registry record
+and then a mission, with no hand-transcription of the program's rules. Four
+refusals make auto-registration safe: a non-HTTPS policy, a policy that is not
+first-party (the program's own site, a bounty platform, or the program's own
+repository -- an aggregator's copy is somebody's summary), a path that serves
+a site's home page (a single-page app answers `200` for every path, which is how
+an unpublished document would otherwise be "read"), and a document that is
+unreadable or empty (`BLOCKED_POLICY`, which names what failed). The record is the registry's
+own `Target`, written to `$BLACKHEART_REGISTRY_ROOT` (default
+`research/private/registry`) and read back by `load_registry`, so a registered
+program is immediately monitored and recruitable; an overlay record with the same
+slug replaces the package record. Registration is a fact about the program, never
+an authorization: the participation gates stay false and a policy that forbids
+automated source analysis is still registered while the run refuses it. Measured on a live program
 (`whitechain-labs/bridge-contracts`, 143 files, commit `a9b7a82e`): policy read,
 9 known issues excluded, `Bridge` modelled 6 of 20 operations, certify
 `INCOMPLETE` with 34 reachable gaps, payable `UNRESOLVED` -- the honest wall,
@@ -813,7 +827,7 @@ import closure).
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
   `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/FUNNEL.md`, `docs/PROOF.md`,
-  `docs/DELIVERY.md`, `docs/GROUNDING.md`.
+  `docs/DELIVERY.md`, `docs/GROUNDING.md`, `docs/AUTO_INTAKE.md`.
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`

@@ -40,6 +40,8 @@ __all__ = [
     "Target",
     "RegistryError",
     "load_registry",
+    "load_overlay",
+    "load_package_registry",
     "validate_targets",
     "write_target_records",
 ]
@@ -347,8 +349,13 @@ def validate_targets(targets: tuple[Target, ...]) -> list[str]:
     return problems
 
 
-def load_registry(path: Optional[str | Path] = None) -> tuple[Target, ...]:
-    """Load and validate ``targets.json``. Raises :class:`RegistryError` on drift."""
+def load_package_registry(path: Optional[str | Path] = None) -> tuple[Target, ...]:
+    """The reviewed records only -- no operator overlay.
+
+    An unattended registrar asks this before it writes anything, so it can tell a
+    program it is adding from one the repository already carries: a thinner
+    auto-derived record must never shadow a reviewed one.
+    """
     p = Path(path) if path is not None else Path(__file__).with_name("targets.json")
     if not p.is_file():
         raise RegistryError(f"registry not found: {p}")
@@ -360,13 +367,66 @@ def load_registry(path: Optional[str | Path] = None) -> tuple[Target, ...]:
     if not isinstance(records, list) or not records:
         raise RegistryError("registry has no targets")
     try:
-        targets = tuple(target_from_dict(d) for d in records)
+        return tuple(target_from_dict(d) for d in records)
     except (KeyError, TypeError, ValueError) as exc:
         raise RegistryError(f"registry record malformed: {exc}") from exc
+
+
+def load_registry(path: Optional[str | Path] = None,
+                  overlay: Optional[str | Path] = None) -> tuple[Target, ...]:
+    """Load and validate ``targets.json`` plus the operator's overlay.
+
+    The overlay is :func:`load_overlay`'s directory: targets auto-registered from
+    their own verified policy. A target with the same slug *replaces* the package
+    record, because the only reason to write one is a fact the package record got
+    wrong or did not know; every other program is appended. The merged set is
+    validated as one registry, so a bad overlay record fails closed instead of
+    disappearing. Raises :class:`RegistryError` on drift.
+    """
+    targets = load_package_registry(path)
+    extra = load_overlay(_overlay_dir(overlay))
+    if extra:
+        by_slug = {t.slug: t for t in targets}
+        order = [t.slug for t in targets]
+        for target in extra:
+            if target.slug not in by_slug:
+                order.append(target.slug)
+            by_slug[target.slug] = target
+        targets = tuple(by_slug[slug] for slug in order)
     problems = validate_targets(targets)
     if problems:
         raise RegistryError("registry invalid:\n  " + "\n  ".join(problems))
     return targets
+
+
+def _overlay_dir(overlay: Optional[str | Path]) -> Path:
+    if overlay is not None:
+        return Path(overlay)
+    from ..store_paths import registry_root
+
+    return Path(registry_root())
+
+
+def load_overlay(directory: str | Path) -> tuple[Target, ...]:
+    """Read every auto-registered target record; an absent directory is empty.
+
+    A record that cannot be parsed raises, because a corrupted overlay read as
+    "no extra programs" is a monitoring gap nobody would notice. ``index.json`` is
+    the writer's summary, not a target.
+    """
+    root = Path(directory)
+    if not root.is_dir():
+        return ()
+    targets: list[Target] = []
+    for path in sorted(root.rglob("*.json")):
+        if path.name == "index.json":
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            targets.append(target_from_dict(data))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise RegistryError(f"overlay record unreadable: {path}: {exc}") from exc
+    return tuple(targets)
 
 
 def write_target_records(

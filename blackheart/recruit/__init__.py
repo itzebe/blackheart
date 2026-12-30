@@ -19,6 +19,11 @@ This package answers it in three steps, each fail-closed:
   VERIFIED"), a policy that forbids automated analysis of the source is
   ``BLOCKED_AUTOMATION``, and a program whose scope is a live URL only is
   ``NO_SOURCE`` -- never "probably fine".
+* **register** -- :mod:`blackheart.recruit.auto` turns a short operator brief
+  into a registry record once the program's own policy has been read and judged
+  first-party, then works it. A third-party copy of a policy never registers, a
+  path that serves a site's home page never registers, and registration is never
+  an authorization.
 * **work** -- materialize the in-scope repository read-only, build the
   program's known-issue corpus from its own documents, and run the existing
   mission. It adds no engine: the run is ``mission.run_mission`` and the
@@ -50,6 +55,17 @@ from .assess import (
     automation_restriction,
     verify_policy,
 )
+from .auto import (
+    AUTO_STATUSES,
+    AutoResult,
+    Brief,
+    Registration,
+    auto_work,
+    first_party,
+    load_brief,
+    register_program,
+    render_auto,
+)
 from .materialize import MaterializedSource, clone_read_only, tree_digest
 from .programs import (
     ProgramCandidate,
@@ -61,22 +77,31 @@ from .programs import (
 from .run import RecruitResult, recruit_plan, recruit_run
 
 __all__ = [
+    "AUTO_STATUSES",
     "PERMISSIONS",
     "STATUSES",
+    "AutoResult",
+    "Brief",
     "MaterializedSource",
     "PolicyFacts",
     "ProgramCandidate",
     "RecruitDecision",
     "RecruitResult",
+    "Registration",
     "assess",
+    "auto_work",
     "automation_restriction",
     "candidate_from_target",
     "clone_read_only",
+    "first_party",
+    "load_brief",
     "load_candidates",
     "load_file_candidates",
     "load_registry_candidates",
     "recruit_plan",
     "recruit_run",
+    "register_program",
+    "render_auto",
     "tree_digest",
     "verify_policy",
 ]

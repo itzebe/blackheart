@@ -32,3 +32,15 @@ def evidence_root() -> str:
 
 def reports_root() -> str:
     return _root("reports", "research/private/reports")
+
+
+def registry_root() -> str:
+    """Where auto-registered targets live, one record per program.
+
+    Separate from the package registry on purpose: an unattended run must not
+    rewrite the repository's own reviewed data. A record written here is read back
+    by :func:`blackheart.watch.registry.load_registry` (the overlay wins on the
+    same slug, so a correction is possible) and can be promoted into
+    ``targets.json`` by review.
+    """
+    return _root("registry", "research/private/registry")
