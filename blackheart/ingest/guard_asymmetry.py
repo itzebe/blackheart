@@ -55,10 +55,17 @@ class GuardAsymmetry:
     unguarded: tuple[str, ...]
     guard_kinds: tuple[str, ...]
     line: int
+    #: ``LEAD`` when a writer is genuinely unguarded; ``UNKNOWN`` when the only
+    #: non-guarded writer applies a guard-shaped modifier whose body is nowhere in
+    #: the tree (an unvendored dependency), so "unguarded" would be a guess.
+    status: str = "LEAD"
+    unknown: tuple[str, ...] = ()
+    unknown_modifiers: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "kind": "guard_asymmetry",
+            "status": self.status,
             "contract": self.contract,
             "path": self.path,
             "line": self.line,
@@ -66,20 +73,49 @@ class GuardAsymmetry:
             "guarded": list(self.guarded),
             "unguarded": list(self.unguarded),
             "guard_kinds": list(self.guard_kinds),
-            "reason": (
+            "unknown": list(self.unknown),
+            "unknown_modifiers": list(self.unknown_modifiers),
+        }
+        if self.status == "LEAD":
+            out["reason"] = (
                 f"authority slot {self.slot!r} is written by guarded "
                 f"{', '.join(self.guarded)} but also by unguarded "
                 f"{', '.join(self.unguarded)}; the unguarded sibling is a likely "
                 f"access-control omission (a lead, not a finding)"
-            ),
-        }
+                + (
+                    f"; {', '.join(self.unknown)} could not be judged because "
+                    f"{', '.join(self.unknown_modifiers)} is not declared in the "
+                    f"tree (vendor the dependency that declares it)"
+                    if self.unknown else ""
+                )
+            )
+        else:
+            out["reason"] = (
+                f"authority slot {self.slot!r} is written by guarded "
+                f"{', '.join(self.guarded)} and by {', '.join(self.unknown)}, whose "
+                f"guard cannot be resolved because "
+                f"{', '.join(self.unknown_modifiers)} is not declared in the tree; "
+                f"this is UNKNOWN, not an unguarded writer and not a clean result "
+                f"(vendor the dependency that declares the modifier)"
+            )
+        return out
 
     def render(self) -> str:
         kinds = "/".join(self.guard_kinds)
+        if self.status != "LEAD":
+            return (
+                f"{self.path}:{self.line} {self.contract}.{self.slot} - guarded "
+                f"({kinds}) by {', '.join(self.guarded)} but UNKNOWN by "
+                f"{', '.join(self.unknown)}: {', '.join(self.unknown_modifiers)} "
+                f"is not declared in the tree (not a finding, not a clean result)"
+            )
+        extra = (f"; {', '.join(self.unknown)} UNKNOWN "
+                 f"({', '.join(self.unknown_modifiers)} unresolved)"
+                 if self.unknown else "")
         return (
             f"{self.path}:{self.line} {self.contract}.{self.slot} - guarded "
             f"({kinds}) by {', '.join(self.guarded)} but unguarded by "
-            f"{', '.join(self.unguarded)} (lead, not a finding)"
+            f"{', '.join(self.unguarded)}{extra} (lead, not a finding)"
         )
 
 
@@ -287,25 +323,48 @@ def _helper_text(contract: ContractSurface, text: str, depth: int = 0) -> str:
     return " ".join([text, *extra]) if extra else text
 
 
+#: A modifier name that *looks* like access control. Only such a modifier can make a
+#: writer UNKNOWN when its body is absent: an unvendored ``nonReentrant`` must never
+#: silence a real omission.
+_GUARD_MODIFIER_RE = re.compile(
+    r"(?i)(only|auth|owner|admin|role|guardian|governance|permission|restrict|signer)")
+
+
+def _modifier_declared(contract: ContractSurface, name: str) -> bool:
+    return any(mod_name == name for mod_name, _ in contract.modifier_bodies)
+
+
 def guard_kind(func: FunctionSurface, contract: ContractSurface) -> "str | None":
     """The strongest recognised access-control guard on ``func`` (modifiers first).
 
     A modifier whose body only calls a guard-only helper (``onlyAdmin`` ->
     ``_onlyAdmin()``) is resolved through that helper, because the guard is one
     hop away from the modifier, not absent.
+
+    A guard-shaped modifier that is applied but declared nowhere in the tree means
+    the dependency that declares it is not vendored: the guard may well exist, so
+    the writer is ``unresolved:<mod>`` (UNKNOWN) and never "unguarded".
     """
     state_vars = set(contract.state_vars)
+    unresolved: "str | None" = None
     for mod in func.modifiers:
         if _ONE_SHOT_RE.fullmatch(mod or ""):
             return "one-shot"
         body = _modifier_body(contract, mod)
+        if (not body and mod and _GUARD_MODIFIER_RE.search(mod)
+                and not _modifier_declared(contract, mod)):
+            unresolved = unresolved or mod
+            continue
         kind = (_guard_kind(_helper_text(contract, body), state_vars)
                 or _helper_modifier_guard(contract, body, state_vars))
         if kind:
             return kind
     body = func.body or ""
-    return (_guard_kind(_helper_text(contract, body), state_vars)
+    kind = (_guard_kind(_helper_text(contract, body), state_vars)
             or _helper_modifier_guard(contract, body, state_vars))
+    if kind:
+        return kind
+    return f"unresolved:{unresolved}" if unresolved else None
 
 
 def _helper_modifier_guard(contract: ContractSurface, text: str,
@@ -413,9 +472,12 @@ def find_contract_asymmetries(contract: ContractSurface) -> list[GuardAsymmetry]
                 continue
             if not all(is_config for _, _, is_config in entries):
                 continue
-        guarded = [(f, k) for f, k, _ in entries if k]
+        guarded = [(f, k) for f, k, _ in entries
+                   if k and not k.startswith("unresolved:")]
+        unknown = [(f, k) for f, k, _ in entries
+                   if k and k.startswith("unresolved:")]
         unguarded = [(f, k) for f, k, _ in entries if not k]
-        if not guarded or not unguarded:
+        if not guarded or not (unguarded or unknown):
             continue
         leads.append(
             GuardAsymmetry(
@@ -424,8 +486,12 @@ def find_contract_asymmetries(contract: ContractSurface) -> list[GuardAsymmetry]
                 slot=slot,
                 guarded=tuple(sorted({f.name for f, _ in guarded})),
                 unguarded=tuple(sorted({f.name for f, _ in unguarded})),
-                guard_kinds=tuple(sorted({k for _, k in guarded if k})),
-                line=min(f.line for f, _ in unguarded),
+                guard_kinds=tuple(sorted({k for _, k in guarded})),
+                line=min(f.line for f, _ in (unguarded or unknown)),
+                status="LEAD" if unguarded else "UNKNOWN",
+                unknown=tuple(sorted({f.name for f, _ in unknown})),
+                unknown_modifiers=tuple(sorted(
+                    {k.split(":", 1)[1] for _, k in unknown})),
             )
         )
     return leads

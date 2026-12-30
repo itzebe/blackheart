@@ -4672,7 +4672,18 @@ guarded `mint` beside an unguarded `transfer` is not noise. It also closes the
 nested-argument guard gap: `_authorizeUpgrade(address(impl));` now resolves its
 guard in `model_coverage._slot_from_body`. Acceptance bars:
 `tests/test_guard_asymmetry.py`, `tests/test_uups_guard_coverage.py`; see
-`docs/SIBLINGS.md`. Three guard forms are load-bearing because missing one made
+`docs/SIBLINGS.md`. A guard the command cannot read is **UNKNOWN, never absent**: a
+guard-shaped modifier applied but declared nowhere in the tree (an unvendored
+dependency) makes its writer `UNKNOWN` with the remedy named, so a correctly
+guarded contract is never reported "unguarded" -- measured on Twyne's
+`twyne-contracts-v1` tree (`VaultManager`, `CollateralVaultFactory`), where three
+`onlyOwner` setters read as unguarded until the OpenZeppelin submodule was
+fetched; a genuinely unguarded writer beside an
+UNKNOWN one is still a LEAD, and a non-guard modifier (`nonReentrant`) never makes
+a writer UNKNOWN. The same rule reaches the certifier: `synthesize` derives
+`authorization:<slot>` only from writers it can judge, so an UNKNOWN writer no
+longer certifies a violation on a correctly guarded contract.
+Three guard forms are load-bearing because missing one made
 the command report **no asymmetry** on code that had one: an **inherited**
 modifier (`onlyRole`/`onlyOwner` live in an OpenZeppelin base, so `scan_tree`
 resolves the contract's inheritance against its tree *and* its resolved

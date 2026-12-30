@@ -76,6 +76,43 @@ A hand-rolled role table indexed by a role *and* the caller
 (`require(roles[ADMIN_ROLE][msg.sender])`) is a membership guard, like the
 single-index form.
 
+## A guard it cannot read is UNKNOWN, never absent
+
+The inherited-modifier resolution needs the dependency on disk. Measured on
+Twyne's `twyne-contracts-v1` tree (`VaultManager`, `CollateralVaultFactory`) with
+its OpenZeppelin submodule **not** vendored: `setAdmin` and
+`setCollateralVaultFactory` are `onlyOwner`, but the base that
+declares `onlyOwner` was nowhere, so the modifier body was empty and the command
+reported three writers as "unguarded" on a correctly guarded contract — a false
+lead of exactly the kind this command must not produce. Fetching the submodule
+made all three disappear, which proved the leads were the missing dependency and
+not the code.
+
+A guard-shaped modifier (`only*`, `*Owner`, `*Admin`, `*Role`, `auth*`,
+`guard*`, `restrict*`, `signer*`) that is applied but declared nowhere in the tree
+now makes the writer `UNKNOWN`:
+
+```
+twyne/VaultManager.sol:249 VaultManager.admin - guarded (one-shot) by initialize
+but UNKNOWN by setAdmin: onlyOwner is not declared in the tree
+(not a finding, not a clean result)
+```
+
+Three rules keep it honest. A slot with a genuinely unguarded writer is still a
+**LEAD**, and the UNKNOWN writer is named beside it rather than dropped. A slot
+whose only non-guarded writer is UNKNOWN is reported as `UNKNOWN` (exit status
+unchanged; the record carries `status`), so the answer is "vendor the dependency",
+never "clean". And a non-guard modifier from an unvendored dependency
+(`nonReentrant`, `whenNotPaused`) never makes a writer UNKNOWN, because otherwise
+every OpenZeppelin-using tree would go quiet — only a guard-shaped name can.
+
+The same rule reaches the **certifier**: `synthesize` derives
+`authorization:<slot>` only when every writer *sets* the slot and one is gated, so
+an UNKNOWN writer used to be counted as unguarded and the invariant was certified
+broken on a correctly guarded contract. A slot with an `unresolved:` writer now
+derives nothing (`_config_authorization_specs`), because a guard that cannot be
+read is not a missing guard.
+
 Measured on `trust-ethos/ethos-smart-contracts` (77 files, `AccessControlV2`
 over OpenZeppelin 5.4, Soldeer dependencies verified by checksum): before these
 forms, **3 false leads** (all three two-step handovers or initialisers) and a

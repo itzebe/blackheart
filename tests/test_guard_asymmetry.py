@@ -537,3 +537,88 @@ contract S {
     assert guard_kind(guarded, contract) == "owner"
     leads = _leads(src)
     assert [name for lead in leads for name in lead.unguarded] == ["setL1GasLimitUnsafe"]
+
+
+# --- a guard-shaped modifier whose dependency is not vendored ------------------
+# Measured on a real tree (Twyne's `AaveV3CollateralVault`): `setAdmin` and
+# `setCollateralVaultFactory` are `onlyOwner`, but the OpenZeppelin base that
+# declares `onlyOwner` was not vendored, so the modifier body was nowhere. The
+# module reported three "unguarded" writers on a correctly guarded contract -- a
+# false lead of exactly the kind this command must not produce. A guard it cannot
+# resolve is UNKNOWN, never absent.
+
+_UNVENDORED_GUARD = """
+pragma solidity ^0.8.28;
+contract VaultManager {
+    address public owner;
+    address public admin;
+    address public collateralVaultFactory;
+    uint256 public fee;
+    bool private _initialised;
+    constructor() { owner = msg.sender; admin = msg.sender; }
+    modifier initializer() {
+        require(!_initialised, "init"); _initialised = true; _;
+    }
+    function initialize(address a) external initializer { admin = a; }
+    function setAdmin(address _admin) external onlyOwner { admin = _admin; }
+    function setCollateralVaultFactory(address f) external onlyOwner {
+        collateralVaultFactory = f;
+    }
+    function setFeeSafe(uint256 f) external { require(msg.sender == owner, "no"); fee = f; }
+    function setFee(uint256 f) external { fee = f; }
+}
+"""
+
+
+def test_a_guard_shaped_modifier_absent_from_the_tree_is_unknown():
+    contract = _contract(_UNVENDORED_GUARD)
+    set_admin = next(f for f in contract.functions if f.name == "setAdmin")
+    assert guard_kind(set_admin, contract) == "unresolved:onlyOwner"
+
+    records = find_contract_asymmetries(contract)
+    unknown = [r for r in records if r.slot == "admin"]
+    assert len(unknown) == 1
+    record = unknown[0]
+    assert record.status == "UNKNOWN"
+    assert record.unguarded == ()
+    assert record.unknown == ("setAdmin",)
+    assert record.unknown_modifiers == ("onlyOwner",)
+    assert "not declared in the tree" in record.render()
+    assert "not a finding, not a clean result" in record.render()
+    assert record.to_dict()["status"] == "UNKNOWN"
+
+
+def test_an_unvendored_guard_does_not_silence_a_real_omission():
+    # `fee` is guarded by a declared inline require and written by a genuinely
+    # unguarded `setFee`, so the omission must still be reported beside the
+    # UNKNOWN writer of `admin` -- the unresolvable guard never suppresses it.
+    records = find_contract_asymmetries(_contract(_UNVENDORED_GUARD))
+    by_slot = {r.slot: r for r in records}
+    assert set(by_slot) == {"fee", "admin"}
+    assert by_slot["fee"].status == "LEAD"
+    assert by_slot["fee"].unguarded == ("setFee",)
+    assert by_slot["admin"].status == "UNKNOWN"
+    assert by_slot["admin"].unknown == ("setAdmin",)
+
+
+def test_an_unvendored_nonreentrant_does_not_hide_an_omission():
+    # A non-guard modifier from an unvendored dependency must not make a writer
+    # UNKNOWN: only a guard-shaped name can, or every OZ-using tree would go quiet.
+    src = """
+pragma solidity ^0.8.28;
+contract G {
+    address public owner;
+    address public admin;
+    constructor() { owner = msg.sender; }
+    function setAdminSafe(address a) external nonReentrant {
+        require(msg.sender == owner, "no"); admin = a;
+    }
+    function setAdmin(address a) external nonReentrant { admin = a; }
+}
+"""
+    contract = _contract(src)
+    assert guard_kind(next(f for f in contract.functions if f.name == "setAdmin"),
+                      contract) is None
+    records = find_contract_asymmetries(contract)
+    assert [r.status for r in records] == ["LEAD"]
+    assert records[0].unguarded == ("setAdmin",)

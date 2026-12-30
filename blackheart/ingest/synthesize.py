@@ -12230,6 +12230,11 @@ def _config_authorization_specs(models: tuple["OpModel", ...],
     for slot, entries in sorted(writers.items()):
         if not any(kind in _AC_GUARD_KINDS for _, _, kind in entries):
             continue
+        # A writer whose guard-shaped modifier is not declared in the tree is
+        # UNKNOWN, not unguarded: deriving the invariant would certify a violation
+        # on a correctly guarded contract whose dependency is simply not vendored.
+        if any((kind or "").startswith("unresolved:") for _, _, kind in entries):
+            continue
         if any(effect.kind != "assign" or _reads_slot([effect.value], slot, {})
                or _value_computed(model, effect.value)
                for model, effect, _ in entries):

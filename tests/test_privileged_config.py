@@ -137,3 +137,22 @@ contract Config {
     assert inv.holds(target.reset())                       # 950000, not 0
     assert [v for v in _certify(target).violations
             if v["invariant_id"] == "authorization:slippage"] == []
+
+
+def test_a_guard_whose_dependency_is_not_vendored_derives_nothing():
+    # `onlyOwner` declared nowhere in the tree (an unvendored OpenZeppelin base)
+    # is UNKNOWN, not absent: deriving ``authorization:feeBps`` here would certify
+    # an access-control violation on a correctly guarded contract. Measured on
+    # Twyne's `twyne-contracts-v1`, whose OZ submodule was not vendored.
+    src = """
+pragma solidity ^0.8.28;
+contract UnvendoredGuard {
+    address public owner;
+    uint256 public feeBps;
+    constructor() { owner = msg.sender; }
+    function setFeeBps(uint256 f) external onlyOwner { feeBps = f; }
+    function setFeeBpsUnsafe(uint256 f) external { feeBps = f; }
+}
+"""
+    _, report = _model("UnvendoredGuard", src)
+    assert "authorization:feeBps" not in report.invariants
