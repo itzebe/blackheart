@@ -10,6 +10,8 @@ missed and must not invent one from a read whose name contains a write verb.
 from __future__ import annotations
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 from blackheart.cli import main
@@ -18,10 +20,12 @@ from blackheart.mcp.consent import (
     ConsentReport,
     audit_file,
     audit_tools,
+    audit_url,
     consent_gate,
     is_state_changing,
     render,
 )
+from blackheart.mcp.study import McpAuthorization
 
 FIXTURE = "tests/fixtures/mcp_tools/whitebit_mcp_tools.json"
 
@@ -142,3 +146,129 @@ def test_the_fixture_is_the_real_capture():
     names = {t["name"] for t in doc["tools"]}
     assert "sub_account__confirm_sub_account_withdrawal" in names
     assert audit_file(FIXTURE).status == "CONSENT_GAPS"
+
+
+class _McpServer:
+    """A loopback MCP endpoint that answers initialize and tools/list only.
+
+    It records every POST, so a test can assert that a refused study sent none.
+    """
+
+    def __init__(self, tools: list[dict]) -> None:
+        self.tools = tools
+        self.posts: list[str] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):  # noqa: D401 -- quiet server
+                pass
+
+            def _send(self, status: int, payload: dict) -> None:
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:  # noqa: N802
+                self._send(404, {"error": "no metadata"})
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                method = str(body.get("method", ""))
+                outer.posts.append(method)
+                if method == "initialize":
+                    self._send(200, {"jsonrpc": "2.0", "id": body.get("id"),
+                                     "result": {"protocolVersion": "2025-06-18",
+                                                "capabilities": {},
+                                                "serverInfo": {"name": "fixture"}}})
+                elif method == "tools/list":
+                    self._send(200, {"jsonrpc": "2.0", "id": body.get("id"),
+                                     "result": {"tools": outer.tools}})
+                else:
+                    self._send(202, {})
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self) -> "_McpServer":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    @property
+    def url(self) -> str:
+        host, port = self.httpd.server_address[:2]
+        return f"http://{host}:{port}/mcp"
+
+
+def _authorization(tmp_path, url: str) -> McpAuthorization:
+    path = tmp_path / "authorization.json"
+    path.write_text(json.dumps({"program": "local fixture", "authorized_by": "test",
+                                "in_scope": [url]}))
+    return McpAuthorization.load(path)
+
+
+def test_a_live_read_audits_what_the_server_lists(tmp_path):
+    tools = [_tool("spot__create_order", confirmed="boolean"),
+             _tool("sub_account__confirm_sub_account_withdrawal", id="string")]
+    with _McpServer(tools) as server:
+        report = audit_url(server.url, _authorization(tmp_path, server.url))
+    assert report.status == "CONSENT_GAPS"
+    assert [t.name for t in report.ungated] == [
+        "sub_account__confirm_sub_account_withdrawal"]
+    assert report.source == f"url:{server.url}"
+    assert any(note.startswith("study status") for note in report.notes)
+    # read-only: initialize and tools/list, never a tools/call
+    assert server.posts == ["initialize", "notifications/initialized", "tools/list"]
+
+
+def test_a_live_read_of_a_gated_surface_is_complete(tmp_path):
+    with _McpServer([_tool("spot__create_order", confirmed="boolean")]) as server:
+        report = audit_url(server.url, _authorization(tmp_path, server.url))
+    assert report.status == "CONSENT_COMPLETE"
+    assert report.exit_code == 0
+
+
+def test_a_url_outside_the_authorization_is_blocked_before_any_request(tmp_path):
+    with _McpServer([_tool("spot__create_order")]) as server:
+        elsewhere = McpAuthorization.load(_write(tmp_path, ["https://example.invalid"]))
+        report = audit_url(server.url, elsewhere)
+    assert report.status == "BLOCKED"
+    assert report.exit_code == 2
+    assert server.posts == []
+    assert any("not in the authorization" in note for note in report.notes)
+
+
+def test_an_unreachable_server_is_blocked_not_an_empty_surface(tmp_path):
+    report = audit_url("http://127.0.0.1:1/mcp",
+                       McpAuthorization.load(_write(tmp_path, ["http://127.0.0.1:1"])))
+    assert report.status == "BLOCKED"
+    assert report.status != "NO_TOOLS"
+
+
+def _write(tmp_path, scope: list[str]) -> str:
+    path = tmp_path / "scope.json"
+    path.write_text(json.dumps({"program": "local", "authorized_by": "test",
+                                "in_scope": scope}))
+    return str(path)
+
+
+def test_the_cli_reads_a_live_server_and_refuses_a_bare_url(tmp_path, capsys):
+    tools = [_tool("sub_account__confirm_sub_account_withdrawal", id="string")]
+    with _McpServer(tools) as server:
+        auth = _write(tmp_path, [server.url])
+        assert main(["mcp", "consent", "--url", server.url,
+                     "--authorization", auth]) == 2
+        assert "sub_account__confirm_sub_account_withdrawal" in capsys.readouterr().out
+
+    assert main(["mcp", "consent", "--url", "http://127.0.0.1:1/mcp"]) == 2
+    assert "--authorization" in capsys.readouterr().err
+    assert main(["mcp", "consent", "--tools", FIXTURE,
+                 "--url", "http://127.0.0.1:1/mcp"]) == 2
+    assert "exactly one" in capsys.readouterr().err

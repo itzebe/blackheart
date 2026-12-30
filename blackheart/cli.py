@@ -6080,10 +6080,24 @@ def cmd_arsenal(args: argparse.Namespace) -> int:
 def cmd_mcp(args: argparse.Namespace) -> int:
     """Read-only MCP study, one explicit tool probe, the local fixture, or consent audit."""
     if getattr(args, "mcp_command", "study") == "consent":
-        from .mcp.consent import audit_file, render
+        from .mcp.consent import audit_file, audit_url, render
 
+        if bool(args.tools) == bool(args.url):
+            print("mcp consent: give exactly one of --tools FILE or --url URL",
+                  file=sys.stderr)
+            return 2
         try:
-            report = audit_file(args.tools)
+            if args.url:
+                from .mcp.study import McpAuthorization
+
+                if not args.authorization:
+                    print("mcp consent: --url needs --authorization (the operator's "
+                          "record covering the URL)", file=sys.stderr)
+                    return 2
+                report = audit_url(args.url, McpAuthorization.load(args.authorization),
+                                   timeout=args.timeout)
+            else:
+                report = audit_file(args.tools)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f"mcp consent: {exc}", file=sys.stderr)
             return 2
@@ -17432,8 +17446,13 @@ def build_parser() -> argparse.ArgumentParser:
         "consent",
         help="audit a tools/list payload for state-changing tools with no "
              "confirmation gate")
-    mcpc.add_argument("--tools", required=True, metavar="FILE",
+    mcpc.add_argument("--tools", metavar="FILE",
                       help="a tools/list JSON file (result, wrapper, or bare array)")
+    mcpc.add_argument("--url", help="read the tool list from a live MCP server "
+                                    "(read-only: initialize and tools/list only)")
+    mcpc.add_argument("--authorization",
+                      help="operator authorization JSON covering --url")
+    mcpc.add_argument("--timeout", type=float, default=10.0)
     mcpc.add_argument("--json", action="store_true")
     mcpc.set_defaults(func=cmd_mcp, mcp_command="consent")
 
