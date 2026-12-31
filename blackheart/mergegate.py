@@ -1,0 +1,709 @@
+"""The unattended chain: open the pull request, verify it, merge it, rescue a red main.
+
+Three things had to be true before a change could land without a human, and only
+the middle one existed:
+
+``open``
+    A pushed branch becomes a pull request on its own. A branch with no pull
+    request is work nobody reviews; the workflow used to depend on an operator
+    (or an agent) remembering to open one.
+
+``merge``
+    A pull request merges itself when ``ci`` on *its own head* concluded
+    successfully. The gate is the run, never an opinion about the change: a fork
+    is refused, a draft waits, ``no-automerge`` is the operator's veto, and a
+    change that carries a finding or a submission package is never merged --
+    those decisions stay human because the evidence and bounty gates exist so
+    that they are not automatic. The merge names the head it verified, so a
+    commit pushed after ``ci`` finished is not merged by the run that checked the
+    older head.
+
+``rescue``
+    A red ``main`` repairs itself. The workflow that merged the change is the
+    one that has to answer for it: when ``ci`` fails on ``main``, the failing
+    head is re-run once (a flake is not a breakage), and if it fails again the
+    commit is *reverted* rather than patched. A machine may restore the last
+    known-good state; it may not invent a fix to a defect it does not
+    understand. The revert travels as its own pull request, so it passes the
+    same gate as any other change.
+
+The decision logic lives here, not in YAML, because a shell script cannot be
+unit-tested and this repository does not ship gates it cannot test. Every
+function that decides returns a :class:`Decision` whose ``action`` is one word
+and whose ``reason`` is a sentence an operator can act on; the ``Gh`` class is
+the only thing that touches the network, and it takes an injected runner so the
+tests drive it with a recorded transcript instead of a live repository.
+
+Fail-closed rules, in the order they are applied:
+
+* an unreadable pull request, run or commit is a refusal, never a pass;
+* a fork is refused (its author never had push access to this repository);
+* an artifact-bearing change is refused (evidence and bounty decisions are
+  human);
+* no ``ci`` run for the head is a *wait*, never a merge;
+* a red ``ci`` is a refusal;
+* a rescue with no attributable parent, or one that already ran for this head,
+  escalates instead of reverting -- a revert loop is worse than a red main.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import time
+from dataclasses import dataclass
+from typing import Callable, Optional, Sequence
+
+# The one veto an operator keeps. A label that *grants* merging was removed
+# because it added a human step without adding a check; a label that *stops* it
+# is the operator's word, and the operator's word is the mission.
+VETO_LABEL = "no-automerge"
+CI_WORKFLOW = "ci"
+DEFAULT_BRANCH = "main"
+
+# A change that carries one of these is never merged unattended: the evidence
+# gate and the bounty gate exist so that those calls are made by a person.
+FORBIDDEN_PATH = re.compile(
+    r"(^|/)(research/private/|findings/|evidence/|reports/)"
+    r"|MISSION\.md$"
+    r"|submission[^/]*\.(json|md|pdf)$"
+    r"|\.finding\.json$"
+)
+
+# Actions a decision can carry. ``WAIT`` is not a failure: an event will arrive.
+MERGE = "MERGE"
+WAIT = "WAIT"
+REFUSE = "REFUSE"
+NOOP = "NOOP"
+OPEN = "OPEN"
+RERUN = "RERUN"
+REVERT = "REVERT"
+ESCALATE = "ESCALATE"
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: str
+    reason: str
+
+    @property
+    def is_failure(self) -> bool:
+        return self.action in (REFUSE, ESCALATE)
+
+
+@dataclass(frozen=True)
+class PullRequest:
+    number: int
+    url: str
+    state: str
+    draft: bool
+    head_sha: str
+    head_ref: str
+    cross_repository: bool
+    labels: tuple[str, ...] = ()
+    base_ref: str = DEFAULT_BRANCH
+    title: str = ""
+
+    @classmethod
+    def from_gh(cls, payload: dict) -> "PullRequest":
+        return cls(
+            number=int(payload["number"]),
+            url=payload.get("url", ""),
+            state=str(payload.get("state", "")).upper(),
+            draft=bool(payload.get("isDraft")),
+            head_sha=str(payload.get("headRefOid", "")),
+            head_ref=str(payload.get("headRefName", "")),
+            cross_repository=bool(payload.get("isCrossRepository")),
+            labels=tuple(sorted(str(label["name"]) for label in payload.get("labels") or [])),
+            base_ref=str(payload.get("baseRefName", DEFAULT_BRANCH)),
+            title=str(payload.get("title", "")),
+        )
+
+
+@dataclass(frozen=True)
+class Run:
+    database_id: int
+    event: str
+    status: str
+    conclusion: Optional[str]
+    head_sha: str
+    head_branch: str = ""
+
+    @classmethod
+    def from_gh(cls, payload: dict) -> "Run":
+        return cls(
+            database_id=int(payload.get("databaseId") or payload.get("id") or 0),
+            event=str(payload.get("event", "")),
+            status=str(payload.get("status", "")),
+            conclusion=payload.get("conclusion"),
+            head_sha=str(payload.get("headSha") or payload.get("head_sha") or ""),
+            head_branch=str(payload.get("headBranch") or payload.get("head_branch") or ""),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Pure decisions
+# ---------------------------------------------------------------------------
+
+
+def artifacts_in(paths: Sequence[str]) -> tuple[str, ...]:
+    """The changed paths that make a change ineligible for an unattended merge."""
+    return tuple(sorted(p for p in paths if p and FORBIDDEN_PATH.search(p)))
+
+
+def merge_decision(
+    pr: Optional[PullRequest],
+    run: Optional[Run],
+    *,
+    changed_paths: Sequence[str] = (),
+    veto_label: str = VETO_LABEL,
+) -> Decision:
+    """Decide whether this pull request merges now, waits, or is refused.
+
+    The order matters: an unreadable pull request is refused before anything
+    about its checks is considered, and a fork is refused before its run is
+    read, because a fork's green run proves a tree this repository does not own.
+    """
+    if pr is None:
+        return Decision(REFUSE, "the pull request could not be read")
+    if pr.state in ("MERGED", "CLOSED"):
+        return Decision(NOOP, f"the pull request is already {pr.state.lower()}")
+    if pr.state != "OPEN":
+        return Decision(REFUSE, f"the pull request state is {pr.state or 'unknown'}")
+    if pr.cross_repository:
+        return Decision(
+            REFUSE,
+            "the head is a fork: its author never had push access to this "
+            "repository, so its green run is not evidence about this tree",
+        )
+    if pr.draft:
+        return Decision(WAIT, "the pull request is a draft; mark it ready and it merges itself")
+    if veto_label in pr.labels:
+        return Decision(WAIT, f"the operator vetoed this change with the {veto_label!r} label")
+    artifacts = artifacts_in(changed_paths)
+    if artifacts:
+        return Decision(
+            REFUSE,
+            "the change carries finding, evidence or submission artifacts, which "
+            "are never merged unattended: " + ", ".join(artifacts[:5]),
+        )
+    if run is None:
+        return Decision(WAIT, "no ci run exists for this head yet")
+    if run.head_sha and pr.head_sha and run.head_sha != pr.head_sha:
+        return Decision(
+            WAIT,
+            f"the newest ci run is for {run.head_sha[:8]}, not this head "
+            f"{pr.head_sha[:8]}; the run that matters is still to come",
+        )
+    if run.status != "completed":
+        return Decision(WAIT, f"ci on this head is {run.status or 'queued'}")
+    if run.conclusion != "success":
+        return Decision(REFUSE, f"ci on this head concluded {run.conclusion or 'unknown'}")
+    return Decision(MERGE, f"ci on {pr.head_sha[:8]} concluded success")
+
+
+def open_pr_decision(
+    *,
+    branch: str,
+    existing: Optional[PullRequest],
+    message: str,
+    base: str = DEFAULT_BRANCH,
+) -> Decision:
+    """Decide whether a pushed branch should get a pull request of its own."""
+    if not branch:
+        return Decision(NOOP, "no branch was named")
+    if branch == base:
+        return Decision(NOOP, f"{base} is the base branch, not a change")
+    if branch.startswith("dependabot/"):
+        return Decision(NOOP, "dependabot opens its own pull request")
+    if existing is not None:
+        return Decision(NOOP, f"the branch already has pull request #{existing.number}")
+    if "[no-pr]" in message:
+        return Decision(NOOP, "the commit message asks for no pull request")
+    if not message.strip():
+        return Decision(REFUSE, "the head commit has no message to title the pull request with")
+    return Decision(OPEN, f"{branch} has no pull request")
+
+
+def rescue_decision(
+    *,
+    head_sha: str,
+    main_sha: str,
+    head_conclusion: Optional[str],
+    parent_conclusion: Optional[str],
+    rerun_conclusion: Optional[str] = None,
+    rescue_exists: bool = False,
+    rerun_allowed: bool = True,
+) -> Decision:
+    """Decide whether a red ``main`` is repaired by reverting its head commit.
+
+    The commit is only reverted when the breakage is attributable to it: its
+    parent must have been green, the failure must survive one re-run, and no
+    rescue may already exist for this head. Anything else escalates to a person,
+    because a machine that keeps reverting is a machine that can walk main back
+    through a week of work.
+    """
+    if not head_sha or not main_sha:
+        return Decision(REFUSE, "the failing head or the current main head is unknown")
+    if head_sha != main_sha:
+        return Decision(
+            NOOP,
+            f"main has moved to {main_sha[:8]}; the failing commit {head_sha[:8]} no "
+            "longer owns the verdict",
+        )
+    if head_conclusion != "failure":
+        return Decision(NOOP, f"ci on main concluded {head_conclusion or 'unknown'}, not a failure")
+    if rescue_exists:
+        return Decision(
+            ESCALATE,
+            f"a rescue already exists for {head_sha[:8]}; a second revert would "
+            "revert the revert, so a person decides what happens next",
+        )
+    if rerun_allowed and rerun_conclusion is None:
+        return Decision(RERUN, "re-running the failed jobs once before blaming the commit")
+    if rerun_conclusion == "success":
+        return Decision(NOOP, "the re-run passed: the failure was a flake, main is green")
+    if parent_conclusion != "success":
+        return Decision(
+            ESCALATE,
+            f"the parent commit's ci concluded {parent_conclusion or 'unknown'}, so "
+            "main was already red: reverting one commit would not restore green",
+        )
+    return Decision(
+        REVERT,
+        f"ci failed twice on {head_sha[:8]} and its parent was green: reverting "
+        "the commit restores the last known-good state",
+    )
+
+
+def revert_branch_name(head_sha: str) -> str:
+    return f"rescue/revert-{head_sha[:7]}"
+
+
+def revert_title(pr_title: str, head_sha: str) -> str:
+    subject = pr_title.strip() or "the commit that reddened main"
+    return f"rescue: revert {subject} ({head_sha[:7]})"
+
+
+# ---------------------------------------------------------------------------
+# The only thing that touches the network
+# ---------------------------------------------------------------------------
+
+Runner = Callable[[Sequence[str]], "Completed"]
+
+
+@dataclass(frozen=True)
+class Completed:
+    returncode: int
+    stdout: str = ""
+    stderr: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.returncode == 0
+
+
+def _subprocess_runner(command: Sequence[str]) -> Completed:
+    result = subprocess.run(  # noqa: S603 - argv only, never a shell
+        list(command), capture_output=True, text=True, check=False
+    )
+    return Completed(result.returncode, result.stdout, result.stderr)
+
+
+class Gh:
+    """The GitHub surface the gate needs, in one place, over an injected runner."""
+
+    def __init__(self, repo: str, runner: Runner = _subprocess_runner, *, sleep=time.sleep):
+        self.repo = repo
+        self._run = runner
+        self._sleep = sleep
+
+    # -- primitives ---------------------------------------------------------
+    def call(self, *args: str) -> Completed:
+        return self._run(["gh", *args])
+
+    def json(self, *args: str) -> Optional[dict]:
+        result = self.call(*args)
+        if not result.ok:
+            return None
+        try:
+            return json.loads(result.stdout or "null")
+        except json.JSONDecodeError:
+            return None
+
+    def json_list(self, *args: str) -> list[dict]:
+        payload = self.json(*args)
+        return payload if isinstance(payload, list) else []
+
+    # -- reads --------------------------------------------------------------
+    def pull_request(self, number: int) -> Optional[PullRequest]:
+        fields = "number,url,state,isDraft,headRefOid,headRefName,isCrossRepository,labels,baseRefName,title"
+        payload = self.json("pr", "view", str(number), "--repo", self.repo, "--json", fields)
+        return PullRequest.from_gh(payload) if payload else None
+
+    def pull_request_by_branch(self, branch: str) -> Optional[PullRequest]:
+        """The open pull request whose head is ``branch``, if there is one."""
+        for candidate in self.json_list(
+            "pr", "list", "--repo", self.repo, "--head", branch, "--state", "open",
+            "--limit", "1", "--json", "number",
+        ):
+            return self.pull_request(int(candidate["number"]))
+        return None
+
+    def pull_request_for_commit(self, sha: str) -> Optional[PullRequest]:
+        """The pull request a commit belongs to, in any state (merged included)."""
+        payload = self.json("api", f"repos/{self.repo}/commits/{sha}/pulls")
+        if not isinstance(payload, list) or not payload:
+            return None
+        first = payload[0]
+        number = first.get("number")
+        if number is None:
+            return None
+        pr = self.pull_request(int(number))
+        if pr is not None:
+            return pr
+        return PullRequest(
+            number=int(number),
+            url=str(first.get("html_url", "")),
+            state=str(first.get("state", "")).upper(),
+            draft=bool(first.get("draft")),
+            head_sha=str((first.get("head") or {}).get("sha", "")),
+            head_ref=str((first.get("head") or {}).get("ref", "")),
+            cross_repository=bool((first.get("head") or {}).get("repo") or False) is False,
+        )
+
+    def pull_request_for_head(self, head_sha: str) -> Optional[PullRequest]:
+        for candidate in self.json_list(
+            "pr", "list", "--repo", self.repo, "--state", "open", "--limit", "50",
+            "--json", "number",
+        ):
+            pr = self.pull_request(int(candidate["number"]))
+            if pr is not None and pr.head_sha == head_sha:
+                return pr
+        return None
+
+    def changed_paths(self, number: int) -> tuple[str, ...]:
+        result = self.call("pr", "diff", str(number), "--repo", self.repo, "--name-only")
+        if not result.ok:
+            return ()
+        return tuple(line.strip() for line in result.stdout.splitlines() if line.strip())
+
+    def runs_for(self, sha: str) -> list[Run]:
+        payload = self.json_list(
+            "run", "list", "--repo", self.repo, "--workflow", CI_WORKFLOW,
+            "--commit", sha, "--limit", "20",
+            "--json", "databaseId,event,status,conclusion,headSha",
+        )
+        return [Run.from_gh(entry) for entry in payload]
+
+    def newest_run(self, sha: str, *, prefer_event: Optional[str] = None) -> Optional[Run]:
+        runs = self.runs_for(sha)
+        if not runs:
+            return None
+        if prefer_event is not None:
+            preferred = [r for r in runs if r.event == prefer_event]
+            if preferred:
+                return preferred[0]
+        return runs[0]
+
+    def commit_parent(self, sha: str) -> Optional[str]:
+        payload = self.json("api", f"repos/{self.repo}/commits/{sha}")
+        if not payload:
+            return None
+        parents = payload.get("parents") or []
+        return str(parents[0]["sha"]) if parents else None
+
+    def default_branch(self) -> str:
+        payload = self.json("repo", "view", self.repo, "--json", "defaultBranchRef")
+        if payload and payload.get("defaultBranchRef"):
+            return str(payload["defaultBranchRef"]["name"])
+        return DEFAULT_BRANCH
+
+    def head_sha(self, branch: str) -> Optional[str]:
+        payload = self.json("api", f"repos/{self.repo}/git/ref/heads/{branch}")
+        if payload and payload.get("object"):
+            return str(payload["object"]["sha"])
+        return None
+
+    def branch_exists(self, branch: str) -> bool:
+        return self.head_sha(branch) is not None
+
+    def commit_message(self, sha: str) -> str:
+        payload = self.json("api", f"repos/{self.repo}/commits/{sha}")
+        return str((payload or {}).get("commit", {}).get("message", ""))
+
+    # -- writes -------------------------------------------------------------
+    def merge(self, number: int, head_sha: str) -> Completed:
+        return self.call(
+            "pr", "merge", str(number), "--repo", self.repo,
+            "--squash", "--match-head-commit", head_sha,
+        )
+
+    def open_pull_request(self, *, head: str, base: str, title: str, body: str) -> Completed:
+        return self.call(
+            "pr", "create", "--repo", self.repo, "--base", base, "--head", head,
+            "--title", title, "--body", body,
+        )
+
+    def dispatch_ci(self, ref: str) -> Completed:
+        return self.call("workflow", "run", CI_WORKFLOW, "--repo", self.repo, "--ref", ref)
+
+    def rerun_failed(self, run_id: int) -> Completed:
+        return self.call("run", "rerun", str(run_id), "--repo", self.repo, "--failed")
+
+    def run_state(self, run_id: int) -> Optional[Run]:
+        payload = self.json(
+            "run", "view", str(run_id), "--repo", self.repo,
+            "--json", "databaseId,event,status,conclusion,headSha,headBranch",
+        )
+        return Run.from_gh(payload) if payload else None
+
+    def wait_for_run(self, run_id: int, *, minutes: int, poll_seconds: int = 60) -> Optional[Run]:
+        deadline = time.monotonic() + minutes * 60
+        while time.monotonic() < deadline:
+            run = self.run_state(run_id)
+            if run is not None and run.status == "completed":
+                return run
+            self._sleep(poll_seconds)
+        return None
+
+
+# ---------------------------------------------------------------------------
+# The three operations the workflows call
+# ---------------------------------------------------------------------------
+
+
+class Git:
+    """The local checkout the rescue needs, over an injected runner."""
+
+    def __init__(self, root: str = ".", runner: Runner = _subprocess_runner):
+        self.root = root
+        self._run = runner
+
+    def call(self, *args: str) -> Completed:
+        return self._run(["git", "-C", self.root, *args])
+
+    def checkout_branch_at(self, branch: str, sha: str) -> Completed:
+        return self.call("checkout", "-B", branch, sha)
+
+    def revert(self, sha: str) -> Completed:
+        return self.call("revert", "--no-edit", sha)
+
+    def push(self, branch: str) -> Completed:
+        return self.call("push", "origin", f"{branch}:{branch}")
+
+
+def decide_and_merge(
+    gh: Gh,
+    *,
+    number: Optional[int] = None,
+    head_sha: Optional[str] = None,
+    wait_minutes: int = 0,
+    apply: bool = True,
+) -> Decision:
+    """Read the pull request and its run, then merge it if the gate allows."""
+    pr = gh.pull_request(number) if number is not None else None
+    if pr is None and head_sha:
+        pr = gh.pull_request_for_head(head_sha)
+        if pr is None:
+            # A run can finish *after* its pull request was merged (two runs for
+            # one head: the pull request's own and a dispatched one). That is not
+            # a failure to merge; there is simply nothing left to merge.
+            closed = gh.pull_request_for_commit(head_sha)
+            if closed is not None and closed.state in ("MERGED", "CLOSED"):
+                return Decision(NOOP, f"the pull request for this head is already {closed.state.lower()}")
+    if pr is None:
+        return Decision(REFUSE, "no pull request matches this head")
+
+    run = gh.newest_run(pr.head_sha)
+    if run is not None and run.status != "completed" and wait_minutes > 0:
+        waited = gh.wait_for_run(run.database_id, minutes=wait_minutes)
+        if waited is not None:
+            run = waited
+
+    decision = merge_decision(pr, run, changed_paths=gh.changed_paths(pr.number))
+    if decision.action != MERGE:
+        return decision
+    if not apply:
+        return decision
+
+    merged = gh.merge(pr.number, pr.head_sha)
+    if merged.ok:
+        return Decision(MERGE, f"merged #{pr.number} at {pr.head_sha[:8]}")
+
+    # A concurrent run may have merged the same head between the decision and
+    # the merge; that is success, not a failure.
+    after = gh.pull_request(pr.number)
+    if after is not None and after.state == "MERGED":
+        return Decision(MERGE, f"#{pr.number} was merged by another run")
+    if after is not None and after.head_sha != pr.head_sha:
+        return Decision(
+            WAIT,
+            f"the head moved to {after.head_sha[:8]} after ci ran on {pr.head_sha[:8]}; "
+            "the new head runs its own ci and its own merge",
+        )
+    return Decision(REFUSE, "the merge command failed: " + (merged.stderr.strip() or "no output"))
+
+
+def open_pull_request_for(
+    gh: Gh, *, branch: str, base: Optional[str] = None, dispatch_ci: bool = True,
+    apply: bool = True,
+) -> Decision:
+    """Give a pushed branch its pull request, and start the run that will gate it."""
+    base = base or gh.default_branch()
+    head_sha = gh.head_sha(branch)
+    if head_sha is None:
+        return Decision(REFUSE, f"the branch {branch!r} does not exist on the remote")
+    message = gh.commit_message(head_sha)
+    # Keyed by branch, not by commit: a second push to a branch that already has
+    # a pull request must not try to open a second one for the same branch.
+    existing = gh.pull_request_by_branch(branch)
+    decision = open_pr_decision(branch=branch, existing=existing, message=message, base=base)
+    if decision.action != OPEN:
+        return decision
+    if not apply:
+        return decision
+
+    title = message.splitlines()[0].strip() if message.strip() else branch
+    body = "\n".join(message.splitlines()[1:]).strip()
+    body = (
+        (body + "\n\n" if body else "")
+        + "Opened automatically for a pushed branch. It merges itself when `ci` on "
+        "its own head concludes successfully; add `no-automerge` to hold it, or "
+        "`[no-pr]` to a commit message to keep a branch out of the queue."
+    )
+    created = gh.open_pull_request(head=branch, base=base, title=title, body=body)
+    if not created.ok:
+        return Decision(REFUSE, "opening the pull request failed: " + created.stderr.strip())
+
+    # A pull request opened with GITHUB_TOKEN does not start a workflow (GitHub
+    # suppresses the events it raises), so the run the gate waits for is started
+    # here by name. Without this the pull request would wait for a run that never
+    # exists, which is a silent stop, not a gate.
+    if dispatch_ci and gh.newest_run(head_sha) is None:
+        gh.dispatch_ci(branch)
+    return Decision(OPEN, f"opened a pull request for {branch} at {head_sha[:8]}")
+
+
+def rescue_main(
+    gh: Gh,
+    *,
+    git: Optional[Git] = None,
+    run_id: Optional[int] = None,
+    rerun_allowed: bool = True,
+    wait_minutes: int = 90,
+    apply: bool = True,
+) -> Decision:
+    """Repair a red ``main``: re-run once, then revert the commit that broke it."""
+    base = gh.default_branch()
+    main_sha = gh.head_sha(base)
+    if main_sha is None:
+        return Decision(REFUSE, f"the head of {base} could not be read")
+
+    run = gh.run_state(run_id) if run_id is not None else gh.newest_run(main_sha)
+    if run is None:
+        return Decision(REFUSE, "no ci run was found for the head of main")
+
+    parent = gh.commit_parent(main_sha)
+    parent_run = gh.newest_run(parent) if parent else None
+    parent_conclusion = parent_run.conclusion if parent_run else None
+    branch = revert_branch_name(main_sha)
+
+    decision = rescue_decision(
+        head_sha=run.head_sha or main_sha,
+        main_sha=main_sha,
+        head_conclusion=run.conclusion,
+        parent_conclusion=parent_conclusion,
+        rescue_exists=gh.branch_exists(branch),
+        rerun_allowed=rerun_allowed,
+    )
+    if decision.action != RERUN:
+        return decision
+    if not apply:
+        return decision
+
+    rerun = gh.rerun_failed(run.database_id)
+    if not rerun.ok:
+        return Decision(ESCALATE, "the failed jobs could not be re-run: " + rerun.stderr.strip())
+    again = gh.wait_for_run(run.database_id, minutes=wait_minutes)
+    if again is None:
+        return Decision(WAIT, f"the re-run did not finish within {wait_minutes} minutes")
+
+    decision = rescue_decision(
+        head_sha=main_sha,
+        main_sha=gh.head_sha(base) or main_sha,
+        head_conclusion=again.conclusion,
+        parent_conclusion=parent_conclusion,
+        rerun_conclusion=again.conclusion,
+        rescue_exists=gh.branch_exists(branch),
+    )
+    if decision.action != REVERT:
+        return decision
+
+    return _revert(
+        gh, git=git or Git(), base=base, bad_sha=main_sha, branch=branch,
+        failure_url=run_url(gh, run),
+    )
+
+
+def run_url(gh: Gh, run: Run) -> str:
+    return f"https://github.com/{gh.repo}/actions/runs/{run.database_id}"
+
+
+def _revert(gh: Gh, *, git: Git, base: str, bad_sha: str, branch: str, failure_url: str) -> Decision:
+    """Revert the commit on its own branch, push it, and open its pull request."""
+    checked_out = git.checkout_branch_at(branch, bad_sha)
+    if not checked_out.ok:
+        return Decision(ESCALATE, "the rescue branch could not be checked out: " + checked_out.stderr.strip())
+    reverted = git.revert(bad_sha)
+    if not reverted.ok:
+        return Decision(ESCALATE, "the revert did not apply: " + reverted.stderr.strip())
+    pushed = git.push(branch)
+    if not pushed.ok:
+        return Decision(ESCALATE, "the rescue branch could not be pushed: " + pushed.stderr.strip())
+
+    message = gh.commit_message(bad_sha)
+    subject = message.splitlines()[0].strip() if message.strip() else ""
+    created = gh.open_pull_request(
+        head=branch, base=base, title=revert_title(subject, bad_sha),
+        body=rescue_body(base=base, bad_sha=bad_sha, run_url=failure_url),
+    )
+    if not created.ok:
+        return Decision(ESCALATE, "the rescue pull request could not be opened: " + created.stderr.strip())
+    # The push came from GITHUB_TOKEN, so no pull_request event started a run:
+    # start the run the gate waits for, by name.
+    head = gh.head_sha(branch)
+    if head and gh.newest_run(head) is None:
+        gh.dispatch_ci(branch)
+    return Decision(REVERT, f"reverted {bad_sha[:8]} on {branch}; its pull request merges itself when green")
+
+
+def rescue_body(*, base: str, bad_sha: str, run_url: str) -> str:
+    return (
+        f"`ci` failed twice on `{base}` at `{bad_sha[:8]}` ({run_url}) while the "
+        "parent commit's `ci` was green, so the commit is reverted rather than "
+        "patched: a machine may restore the last known-good state, it may not "
+        "invent a fix to a defect it does not understand.\n\n"
+        "This pull request passes the same gate as any other change -- it merges "
+        "itself once `ci` on its own head is green. Re-land the original change "
+        "with the failure fixed, and delete this branch once it has merged.\n\n"
+        "Opened automatically by `blackheart mergegate rescue`."
+    )
+
+
+def status(gh: Gh) -> dict:
+    """A read-only snapshot an operator can paste into an issue."""
+    base = gh.default_branch()
+    main_sha = gh.head_sha(base)
+    run = gh.newest_run(main_sha) if main_sha else None
+    return {
+        "repository": gh.repo,
+        "default_branch": base,
+        "main_sha": main_sha,
+        "main_ci": None if run is None else {
+            "status": run.status, "conclusion": run.conclusion, "event": run.event,
+        },
+        "veto_label": VETO_LABEL,
+        "ci_workflow": CI_WORKFLOW,
+    }

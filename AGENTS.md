@@ -530,10 +530,37 @@ compromise -- both are stated in the doc.
 work runs under and binds each to the mechanism that enforces it -- the
 authorization record, the read-only source-review grant, the noise governor, the
 evidence gate, the deployment-truth gate, the no-threshold rule in `bounty gate`,
-the disclosure guard and the merge workflow. `docs/RESTRICTIONS.md` is generated
+the disclosure guard and the merge gate. `docs/RESTRICTIONS.md` is generated
 from the module, and `tests/test_restrictions.py` fails if the document drifts,
-if a named enforcement point is deleted, or if the merge workflow stops
-implementing the condition the restriction claims.
+if a named enforcement point is deleted, or if the gate stops implementing the
+condition the restriction claims -- it reads the conditions out of
+`blackheart/mergegate.py` and the delegation out of the workflows, so neither
+half can drift alone.
+
+**The unattended chain has three halves, and each one is a gate, not a script.**
+`blackheart/mergegate.py` (`blackheart mergegate`) holds the decision logic and
+`tests/test_mergegate.py` drives every branch of it over a recorded `gh`/`git`
+transcript:
+
+- **open** (`auto-pr.yml`): a pushed branch gets its pull request from its own
+  head commit, and the `ci` run that gates it is started *by name*, because a
+  pull request opened with `GITHUB_TOKEN` raises no `pull_request` event -- the
+  run would otherwise never exist and the pull request would wait forever;
+- **merge** (`auto-merge.yml`): a pull request merges itself when `ci` on its own
+  head is green, its head is a branch in this repository (a fork is refused),
+  it is not a draft, it carries no `no-automerge` veto and no finding or
+  submission artifact, and the merge names the head it verified. The gate fires
+  on `pull_request` *and* on `workflow_run`, which is what lets a bot-opened pull
+  request reach it;
+- **rescue** (`rescue-main.yml`): a red `main` repairs itself. The failing head
+  is re-run once (a flake is not a breakage); if it fails again and its parent's
+  `ci` was green, the commit is **reverted** through its own pull request rather
+  than patched, because a machine may restore the last known-good state and may
+  not invent a fix. A parent that was already red, a rescue that already exists
+  for this head, or a re-run that cannot start escalates to a person instead of
+  reverting -- a machine that keeps reverting can walk `main` back through a
+  week of work. The gate never executes the tree it is deciding about: every
+  workflow checks out the default branch.
 
 They are a floor: item 8 above (authorization first, local/forks only, no
 destructive testing, no fabricated evidence) and item 9 (the operator's word) are

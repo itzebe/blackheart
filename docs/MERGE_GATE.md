@@ -1,0 +1,106 @@
+# The unattended chain
+
+A change should reach `main` without a person in the loop, and without the loop
+ever lowering the bar. Three steps had to become mechanical, and only the middle
+one was:
+
+| step | before | now |
+|---|---|---|
+| **open** | an operator or an agent remembered to open a pull request | `auto-pr.yml` opens it from the branch's own head commit |
+| **merge** | a human added an `automerge` label before the gate would act | the label is gone; `ci` on the pull request's own head is the gate |
+| **rescue** | a red `main` waited for a person, and every later PR inherited the failure | `rescue-main.yml` re-runs once, then reverts the commit that broke it |
+
+The decision logic is `blackheart/mergegate.py`, not YAML, because a shell
+script cannot be unit-tested and this repository does not ship gates it cannot
+test. `tests/test_mergegate.py` drives every branch of it over a recorded `gh`
+and `git` transcript.
+
+## Open
+
+A push to any branch other than `main` gives that branch a pull request: the
+first line of the head commit is the title, the rest is the body. A commit
+message containing `[no-pr]` keeps a branch out of the queue, `dependabot/*`
+opens its own, and a branch that already has a pull request is left alone.
+
+**The run is started by name.** A pull request opened with `GITHUB_TOKEN` raises
+no `pull_request` event -- GitHub suppresses the events its own token causes --
+so `ci` would never run, the gate would wait forever, and the pull request would
+sit there looking healthy. `auto-pr` therefore dispatches the `ci` workflow on
+the branch, which is why `ci.yml` accepts `workflow_dispatch`.
+
+## Merge
+
+A pull request merges itself when all of these hold:
+
+- it is open, not a draft, and its head is a branch in **this** repository --
+  a fork is refused outright, because its author never had push access here and
+  its green run is evidence about a tree this repository does not own;
+- it carries no `no-automerge` label (the operator's veto; the label that
+  *granted* merging is gone, since it added a human step without adding a check);
+- it carries no finding, evidence or submission artifact -- those decisions stay
+  human because the evidence and bounty gates exist so that they are not
+  automatic;
+- `ci` on the pull request's **own head** concluded successfully, and the merge
+  names that head, so a commit pushed after the run finished is not merged by
+  the run that checked the older one.
+
+The gate fires on `pull_request` *and* on `workflow_run`. The second trigger is
+what makes a bot-opened pull request mergeable at all: no `pull_request` event
+is raised for it, so the gate learns about the finished run from `workflow_run`.
+
+Every workflow checks out the **default branch**, never the pull request head: a
+workflow holding a write token must not execute the tree it is deciding about.
+
+## Rescue
+
+`ci` failed on `main`. The workflow that merged the change is the one that has to
+answer for it:
+
+1. **Re-run once.** A flake is not a breakage, and reverting a good commit over a
+   flake is a worse outcome than waiting one cycle.
+2. **Revert, do not patch.** If it fails again *and the parent commit's `ci` was
+   green*, the commit is reverted. A machine may restore the last known-good
+   state; it may not invent a fix to a defect it does not understand.
+3. **Escalate everything else.** A parent that was already red, a rescue that
+   already exists for this head, a re-run that cannot be started, or a `main`
+   that moved past the failing commit: each is reported with its reason instead
+   of acted on. A machine that keeps reverting can walk `main` back through a
+   week of work, and that is a worse failure than a red build.
+
+The revert travels as its own pull request (`rescue/revert-<sha>`), so it passes
+the same gate as any other change: it merges itself when `ci` on its own head is
+green. Re-land the original change with the failure fixed.
+
+## Why a revert and not a repair
+
+A repair requires understanding the defect, and a workflow has none. It also
+requires editing code the failing run did not verify -- the exact thing the merge
+gate exists to prevent. A revert is the one action that is always safe: it
+returns `main` to a state whose `ci` is known to have passed, and it leaves the
+change in the history for a person to fix. That is why the rescue is a *rollback*
+with an attribution rule, not an autopilot that edits source.
+
+## Reading the state
+
+```
+blackheart mergegate status  --repo OWNER/NAME
+blackheart mergegate decide  --repo OWNER/NAME --pr N            # dry run
+blackheart mergegate decide  --repo OWNER/NAME --pr N --apply    # merge if green
+blackheart mergegate open-pr --repo OWNER/NAME --branch BRANCH   # dry run
+blackheart mergegate rescue  --repo OWNER/NAME                   # dry run
+```
+
+Exit codes are the gate's own vocabulary: `0` merged, opened, reverted or
+nothing to do; `1` refused; `3` waiting for a run that has not finished.
+
+## What this does not do
+
+- It does not open pull requests for a branch pushed by `GITHUB_TOKEN` (a
+  workflow's own push raises no event); the branch that needs a pull request is
+  pushed by a person or an agent.
+- It does not repair code. A rescue restores the last known-good state and hands
+  the defect back.
+- It does not decide whether a finding is real. A change that carries evidence
+  is refused by the gate and stays a human decision, always.
+- It does not protect `main` from a change that is wrong *and* green. A test
+  suite is the only thing that catches that, and the gate trusts it.

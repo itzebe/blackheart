@@ -1,127 +1,84 @@
 name: auto-merge
 
-# The unattended chain ends here: a pull request merges itself once the ``ci``
-# workflow on its own head has concluded successfully, so "green" is the gate and
-# never an opinion. Nothing else about a change is decided here.
+# The unattended chain, half one: a green pull request merges itself.
 #
-# The trust boundary is the repository, not a tick: only a head branch in *this*
-# repository is eligible, so a pull request from a fork can never auto-merge, and
-# creating a branch here already requires push access. ``no-automerge`` is the
-# operator's veto and is honoured on any pull request; ``automerge`` is optional
-# and no longer needed. A change that carries a finding, an evidence record or a
-# submission package is always refused -- those decisions stay human because the
-# evidence and bounty gates exist so that they are never automatic.
+# "Green" is a run, not an opinion: the gate reads the `ci` run for the pull
+# request's own head and merges only when that run concluded successfully. The
+# trust boundary is the repository, not a tick -- only a head branch in *this*
+# repository is eligible, so a pull request from a fork can never auto-merge,
+# and creating a branch here already requires push access. `no-automerge` is the
+# operator's veto; `automerge` is not needed. A change that carries a finding, an
+# evidence record or a submission package is always refused, because those
+# decisions stay human.
 #
-# The merge names the head it verified (``--match-head-commit``), so a commit
-# pushed after ``ci`` finished is never merged: that head runs its own ``ci`` and
-# its own merge.
+# The decision logic lives in `blackheart/mergegate.py` (tested in
+# `tests/test_mergegate.py`), not in YAML, so the gate can be unit-tested and
+# cannot drift from the restriction that describes it.
 #
-# The wait is done here rather than by GitHub's own auto-merge because that
-# mechanism only waits for *required* status checks, and a repository with none
-# configured merges the moment auto-merge is armed -- which is not a gate.
+# Two triggers, because two things have to reach the same gate:
+#
+#   pull_request  a person (or an agent) opened or updated a pull request;
+#   workflow_run  `ci` finished. This is what makes a *bot-opened* pull request
+#                 merge: GitHub does not raise `pull_request` events for work its
+#                 own token did, so the run is started by name (`auto-pr`,
+#                 `mergegate rescue`) and the gate learns about it here.
+#
+# The checkout is always the default branch, never the pull request head: the
+# gate must not execute the code it is deciding about.
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
 
-# One run per pull request. Opening a PR and labelling it fire two events, so two
-# runs used to wait for the same `ci` and then race to merge; the loser died with
-# "Merge already in progress" and painted a red X on a merge that succeeded.
-# Queued rather than cancelled, so the second run sees the merged state and stops
-# cleanly.
 concurrency:
-  group: auto-merge-${{ github.event.pull_request.number }}
+  group: auto-merge-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 permissions:
   contents: write
   pull-requests: write
+  actions: read
 
 jobs:
-  refuse-finding-artifacts:
+  gate:
+    # A `workflow_run` for a push to main is the rescue path's business, not the
+    # merge path's: there is no pull request to merge.
+    if: >-
+      (github.event_name == 'pull_request') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event != 'push')
     runs-on: ubuntu-latest
-    outputs:
-      ok: ${{ steps.check.outputs.ok }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-      - id: check
-        name: A finding or submission package is never auto-merged
-        run: |
-          base="${{ github.event.pull_request.base.sha }}"
-          head="${{ github.event.pull_request.head.sha }}"
-          changed=$(git diff --name-only "$base" "$head" || true)
-          echo "$changed"
-          forbidden=$(echo "$changed" | grep -E '(^|/)(research/private/|findings/|evidence/|reports/)|MISSION\.md$|submission[^/]*\.(json|md|pdf)$|\.finding\.json$' || true)
-          if [ -n "$forbidden" ]; then
-            echo "::error::this change carries finding/submission artifacts, so it is not auto-merged:"
-            echo "$forbidden"
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-          echo "ok=true" >> "$GITHUB_OUTPUT"
-
-  enable:
-    needs: refuse-finding-artifacts
-    if: >-
-      needs.refuse-finding-artifacts.outputs.ok == 'true' &&
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !contains(github.event.pull_request.labels.*.name, 'no-automerge')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Wait for the ci workflow on this head, then merge (squash)
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e .
+      - name: Decide, and merge only a green head
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          head="${{ github.event.pull_request.head.sha }}"
-          pr="${{ github.event.pull_request.html_url }}"
-          echo "eligible: same-repository head $head, no no-automerge label, not a draft"
-          # 180 minutes: a full ci run on this repository measures 63-95 minutes
-          # (the engine and toolchain jobs dominate), so a 90-minute ceiling
-          # failed a green run that was still finishing.
-          for _ in $(seq 1 180); do
-            line=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci \
-                     --commit "$head" --limit 20 \
-                     --json event,status,conclusion \
-                     --jq '[.[] | select(.event == "pull_request")][0]
-                           | "\(.status) \(.conclusion)"')
-            status="${line%% *}"
-            conclusion="${line##* }"
-            echo "ci on $head: $status $conclusion"
-            if [ "$status" = "completed" ]; then
-              if [ "$conclusion" = "success" ]; then
-                state=$(gh pr view "$pr" --json state --jq .state)
-                if [ "$state" = "MERGED" ] || [ "$state" = "CLOSED" ]; then
-                  echo "this pull request is already $state; nothing to merge"
-                  exit 0
-                fi
-                if gh pr merge --squash --match-head-commit "$head" "$pr"; then
-                  exit 0
-                fi
-                # A concurrent run may have merged the same head between the
-                # check above and the merge. That is success, not a red build.
-                state=$(gh pr view "$pr" --json state --jq .state)
-                if [ "$state" = "MERGED" ]; then
-                  echo "the merge was completed by another run; state is MERGED"
-                  exit 0
-                fi
-                # The head moved after ci ran on it: the new commit has its own
-                # ci run and its own merge, so this run stops cleanly rather than
-                # merging a commit it never verified.
-                now=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
-                if [ "$now" != "$head" ]; then
-                  echo "the head moved to $now after ci ran on $head; the new head runs its own ci and its own merge"
-                  exit 0
-                fi
-                echo "::error::the merge failed and the pull request is $state"
-                exit 1
-              fi
-              echo "::error::the ci workflow concluded '$conclusion'; this change is not merged"
-              exit 1
-            fi
-            sleep 60
-          done
-          echo "::error::the ci workflow did not finish within 180 minutes; this change is not merged"
-          exit 1
+          set +e
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python -m blackheart mergegate decide \
+              --repo "$GITHUB_REPOSITORY" \
+              --pr "${{ github.event.pull_request.number }}" --apply
+          else
+            python -m blackheart mergegate decide \
+              --repo "$GITHUB_REPOSITORY" \
+              --head-sha "${{ github.event.workflow_run.head_sha }}" --apply
+          fi
+          code=$?
+          if [ "$code" -eq 3 ]; then
+            # Waiting is not a failure: the run this gate needs has not finished,
+            # and the `workflow_run` event will bring it back here.
+            echo "::notice::the gate is waiting for ci on this head"
+            exit 0
+          fi
+          exit "$code"

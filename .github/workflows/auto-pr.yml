@@ -1,0 +1,56 @@
+name: auto-pr
+
+# The unattended chain, half zero: a pushed branch gets its pull request.
+#
+# A branch with no pull request is work nobody reviews. The chain used to depend
+# on an operator (or an agent) remembering to open one, which is exactly the
+# human step this repository keeps removing. This opens it from the branch's own
+# head commit: the first line is the title, the rest is the body.
+#
+# It also starts the `ci` run by name. A pull request opened with GITHUB_TOKEN
+# does not raise a `pull_request` event -- GitHub suppresses the events its own
+# token causes -- so without the dispatch the pull request would wait forever for
+# a run that never starts. That is a silent stop, not a gate.
+#
+# The checkout is the default branch, never the pushed code: a workflow holding
+# a write token must not execute the tree it is describing.
+
+on:
+  push:
+    branches-ignore: [main]
+
+concurrency:
+  group: auto-pr-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  actions: write
+
+jobs:
+  open:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: python -m pip install -e .
+      - name: Open the pull request this branch needs, and start its run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          python -m blackheart mergegate open-pr \
+            --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME" --apply
+          code=$?
+          if [ "$code" -eq 3 ]; then
+            echo "::notice::nothing to open"
+            exit 0
+          fi
+          exit "$code"
