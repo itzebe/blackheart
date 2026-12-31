@@ -99,9 +99,13 @@ python3 -m blackheart cloud doctor    # auth -> machine -> remote run -> artifac
 ```
 
 `cloud doctor` fails closed: no credential (`exit 3`), a rejected credential
-(`exit 4`), or an absent machine (`exit 5`) each abort, and there is no local
-fallback — the module has no local execution path. Full detail, the verified API
-contract, and the honest limits are in [CLOUD_EXECUTION.md](CLOUD_EXECUTION.md).
+(`exit 4`), an absent machine (`exit 5`), or a machine that could not be made
+ready and verified (`exit 6`) each abort, and there is no local fallback — the
+module has no local execution path. Every remote task passes the pre-task barrier
+(`blackheart cloud lifecycle`, `ensure_execution_environment_ready`): the machine
+is started or resumed, waited for, and proved usable with a real remote command
+before the task's first operation. Full detail, the verified API contract, and the
+honest limits are in [CLOUD_EXECUTION.md](CLOUD_EXECUTION.md).
 
 ## Making skills and agents discoverable
 

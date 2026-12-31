@@ -95,6 +95,47 @@ class CloudRunner:
         self.local_dir = self.workdir_root / engagement_id
         self.audit_path = self.local_dir / "audit.jsonl"
         self._created = False
+        #: The verified identity the pre-task barrier produced, when this runner
+        #: was opened through :meth:`open`. ``None`` for a directly built runner
+        #: (tests and self-checks), which is why ``open`` is the dispatch path.
+        self.identity: Optional[object] = None
+
+    @classmethod
+    def open(
+        cls,
+        client: InstaBoxClient,
+        engagement_id: str,
+        *,
+        workdir_root: Path,
+        remote_root: str = REMOTE_ROOT,
+        selector: Optional[str] = None,
+        create: bool = True,
+        **barrier_kwargs,
+    ) -> "CloudRunner":
+        """Open an engagement on a machine the barrier has verified.
+
+        This is the only supported way for a task to begin remote work: the
+        machine is started or resumed, waited for and proved usable *before* the
+        runner exists. A machine that cannot be made ready raises
+        :class:`MachineUnavailable` and no engagement is created -- there is no
+        local fallback anywhere in this module.
+        """
+        from .lifecycle import ensure_execution_environment_ready
+
+        identity = ensure_execution_environment_ready(
+            client=client, selector=selector, task_id=engagement_id, **barrier_kwargs
+        )
+        runner = cls(
+            client,
+            {"id": identity.machine_id, "name": identity.name, "state": identity.state},
+            engagement_id,
+            workdir_root=workdir_root,
+            remote_root=remote_root,
+        )
+        runner.identity = identity
+        if create:
+            runner.create()
+        return runner
 
     # -- lifecycle ---------------------------------------------------------- #
 

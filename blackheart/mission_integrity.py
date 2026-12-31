@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from .models import canonical_json, sha256_of, utcnow
+from .models import sha256_of, utcnow
 
 # Mission lifecycle.
 ACTIVE = "ACTIVE"

@@ -10,10 +10,12 @@ what is not.
 
 - `blackheart/cloud/__init__.py` — the InstaBox API client. Standard library
   only (`urllib`); **no dependency, no Node, no CLI install required**.
+- `blackheart/cloud/lifecycle.py` — the machine lifecycle manager and the
+  pre-task barrier: discover → start or resume → wait → verify remotely.
 - `blackheart/cloud/run.py` — engagement-scoped execution, artifact retrieval
   with SHA-256 verification, and the audit log.
-- `blackheart cloud …` — the CLI (`doctor`, `connect`, `status`, `execute`,
-  `artifacts`).
+- `blackheart cloud …` — the CLI (`lifecycle`, `doctor`, `connect`, `status`,
+  `execute`, `artifacts`).
 
 The API server is `https://api.instabox.sh`. The client speaks the same REST API
 the InstaBox CLI and SDKs use; the request/response shapes below were read from
@@ -28,11 +30,84 @@ the official docs and **verified live** (see "Verified" below).
 | Fails closed on rejected credential | HTTP 401/403 → `AuthError`; the CLI exits `4` |
 | Fails closed when the machine is absent | `MachineNotFound`; the CLI exits `5` |
 | **Never falls back to local execution** | The module has no local execution path at all; a network error aborts (`test_network_failure_never_falls_back_to_local`) |
-| Reuses the existing machine | The client exposes no create/stop/suspend/delete/resize route; `resolve_machine` only reads |
-| Idle-suspended machine is reused, not skipped | A persistent box that has idled into auto-suspend is the **normal** state; `resolve_machine` treats `running`, `suspended` and `paused` as usable (`WAKEABLE_STATES`) because an `exec` wakes them. Only a state an `exec` cannot wake (`stopped`, …) is refused |
+| Fails closed when the machine cannot be made ready | `MachineUnavailable` with a classification (`auth`, `network`, `no_machine`, `start_rejected`, `machine_error`, `timeout`, `health`, `locked`); the CLI exits `6` and the task does not run |
+| Reuses the existing machine | The client exposes only the two documented lifecycle calls (`wake`, `start`); there is no create, resize, suspend, delete or restore route, so a bug here cannot duplicate, grow or destroy the box |
+| An idle-suspended machine is resumed, not skipped | The barrier calls `POST /v1/machines/{id}/wake` (the documented idle-suspend resume) and waits for the machine to report `running` before use |
+| Readiness is proved, not assumed | The barrier runs a real command on the machine and requires the machine's own hostname and kernel back (`MACHINE_READY`); a machine that reports `running` and cannot execute is `health`, and the task is blocked |
 | Persistent storage preserved | Work is written under `/data/home/...` (the persistent disk); the client never touches the root disk |
 | Concurrent conversations do not corrupt state | Each engagement has a unique id and its own remote + local directory and audit log |
 | Artifact integrity | The machine's own `sha256sum` is compared to the received bytes; a mismatch is refused, not written |
+
+## The pre-task barrier
+
+No remote task begins until the machine is running **and proved usable**.
+`ensure_execution_environment_ready()` in `blackheart/cloud/lifecycle.py` is that
+gate; every dispatch path calls it before its first operation:
+
+| Dispatch path | How the barrier is enforced |
+| --- | --- |
+| `blackheart cloud execute` | the barrier runs before the engagement directory exists (`cmd_cloud_execute`) |
+| `blackheart cloud connect` / `doctor` | the barrier *is* the "machine ready" check (`cmd_cloud_connect`, `cmd_cloud_doctor`) |
+| A programmatic task | `CloudRunner.open(...)` verifies the machine, then builds the runner; the plain constructor is for self-checks only |
+| A scheduled job | `blackheart.scheduler.executors.get_executor` wraps every executor: a job whose payload names `cloud`/`machine` (or any job when `BLACKHEART_REQUIRE_CLOUD=1`) is blocked with a retryable failure instead of running |
+
+The decision is made from the machine's **reported state**, never from a cached
+assumption:
+
+| State | Action |
+| --- | --- |
+| `running` | reuse it (no lifecycle call) |
+| `suspended` (an idle pause) | `POST /v1/machines/{id}/wake` |
+| `stopped` | `POST /v1/machines/{id}/start`, then poll the operation |
+| `starting` / `resuming` / `suspending` / `stopping` | wait for the operation in flight; never issue a second one |
+| `error` | refuse (`machine_error`) with the remedy; nothing is created or resized |
+| `deleted` / `deleting` | refuse (`no_machine`): BLACKHEART never creates a machine |
+
+After the lifecycle call the barrier waits for `running` (bounded) and then runs
+`printf 'BLACKHEART_READY %s %s\n' "$(hostname)" "$(uname -srm)"` on the machine.
+Readiness is that answer: a machine that reports `running` but cannot execute is
+`health`, and the task is blocked. There is no path from a blocked barrier to
+local execution.
+
+Events are written to a JSONL ledger (`<state dir>/lifecycle-events.jsonl`, no
+credential, fixed field set):
+
+```
+MACHINE_DISCOVERED → MACHINE_STATE_CHECKED → MACHINE_START_REQUESTED →
+MACHINE_STARTING → MACHINE_READY → TASK_RELEASED_AFTER_MACHINE_READY
+```
+
+A failure replaces the tail with `MACHINE_START_FAILED` and
+`TASK_BLOCKED_MACHINE_UNAVAILABLE` and carries the classification.
+
+**Concurrency.** Ten tasks share one startup. Inside a process a per-machine lock
+plus a cached identity serve the rest; across processes an `flock` on
+`<state dir>/startup.lock` does, and the readiness record
+(`ready-<machine>.json`) lets the next process skip a startup it does not need --
+without trusting it: the record's machine is re-verified with a real command
+before release. A lock that cannot be taken is reported (`locked`), never
+silently skipped. A worker killed mid-start leaves the machine `starting`; the
+next one attaches to that operation instead of starting the box a second time.
+
+```bash
+blackheart cloud lifecycle                     # start/resume + wait + verify (the barrier alone)
+blackheart cloud lifecycle --machine Jonathan --json
+blackheart cloud lifecycle --fresh             # ignore a recent record and verify now
+```
+
+Configuration (all optional):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BLACKHEART_CLOUD_MACHINE` | the one machine | machine id or name; **case is ignored**, a near-miss is refused |
+| `BLACKHEART_READY_DEADLINE` | `240` | seconds to wait for `running` before a `timeout` |
+| `BLACKHEART_READY_TTL` | `60` | how long a readiness record counts as recent |
+| `BLACKHEART_START_LOCK_TIMEOUT` | the deadline | how long to wait for another worker's startup |
+| `BLACKHEART_CLOUD_STATE_DIR` | `~/.blackheart/cloud` | the lock, the record and the event log |
+| `BLACKHEART_REQUIRE_CLOUD` | off | `1` makes the barrier mandatory for **every** scheduler job |
+
+The strict switch is off by default because BLACKHEART's core research runs
+locally and credential-free by design; remote work is gated either way.
 
 An **engagement** is one unit of remote work: a unique id
 (`eng-<UTC>-<8 hex>`), a remote directory under
@@ -85,6 +160,7 @@ it. No other configuration is required. Optional overrides:
 ## Commands
 
 ```bash
+blackheart cloud lifecycle                      # start/resume + wait + verify (pre-task barrier)
 blackheart cloud connect                       # authenticate + print the machine identity
 blackheart cloud status                         # health, resources, /data usage
 blackheart cloud doctor                         # full portability check (above)
@@ -106,7 +182,8 @@ before and after the subcommand.
 | `1` | a check failed, or the remote command failed (for `execute`, the command's own exit code) |
 | `3` | no `INSTABOX_API_KEY` (fails closed; never local) |
 | `4` | the credential was rejected (HTTP 401/403) |
-| `5` | no usable machine found (none running/suspended/paused) |
+| `5` | no usable machine found (none running/suspended/paused, or the named one is absent) |
+| `6` | the machine exists but could not be made ready and verified; the task did not run |
 
 ## Verified API contract
 
@@ -123,9 +200,30 @@ Read from the official docs (`instabox.sh/docs`) and confirmed live on
 | read a file | `GET /v1/machines/{id}/files/content?path=…` | 200, raw bytes |
 | list a directory | `GET /v1/machines/{id}/files?path=…` | 200, Files shape |
 | disk usage | `GET /v1/machines/{id}/disk` | 200, filesystems |
+| resume an idle-suspended machine | `POST /v1/machines/{id}/wake` body `{}` | 200 with the machine; no `Idempotency-Key`; the API waits up to 45 s for the suspend/resume |
+| start a stopped machine | `POST /v1/machines/{id}/start` body `{}` + `Idempotency-Key` | 202 with an operation; `409 operation_conflict` on a running machine |
+| poll an operation | `GET /v1/operations/{id}` | 200, `{id, machineId, type, state: queued\|running\|succeeded\|failed, phase, error, …}` |
 
 Authentication is the `X-API-Key` header (or `Authorization: Bearer`). An exec
 is capped at 600 seconds; a longer job must run detached.
+
+The lifecycle routes were read from the official documentation
+(`instabox.sh/docs/machines/lifecycle`, `instabox.sh/docs/api-reference/*`) and
+**verified live on 2026-12-31** against machine `m_agq45fy6ywysgwnx6yhqnybgsa`
+(`jonathan`), which was `suspended` and was resumed with `wake` in 22.6 s:
+
+```
+MACHINE_DISCOVERED     state=suspended  matched by selector
+MACHINE_STATE_CHECKED  state=suspended
+MACHINE_START_REQUESTED state=suspended POST /v1/machines/{id}/wake
+MACHINE_STARTING       state=running    wake accepted
+MACHINE_READY          state=running    host=instabox-jonathan kernel=Linux 6.18.60-instabox x86_64 via=started
+```
+
+A second call minutes later reported `jonathan reused and verified` without a
+lifecycle call, and `cloud doctor` then passed every check end to end (remote
+exec, a host distinct from the local sandbox, and an artifact whose SHA-256 the
+machine's own `sha256sum` confirmed).
 
 ## Tested claims (only what was run)
 
@@ -135,17 +233,28 @@ is capped at 600 seconds; a longer job must run detached.
 - **Genuine remote execution:** the doctor's remote self-test reports the machine's
   own hostname (`instabox-jonathan`) and kernel (`6.18.60-instabox`), which differ
   from the local sandbox's; the artifact is fetched back and its SHA-256 verified.
-- **Auto-suspend wake (verified live):** a suspended machine was resolved and used
-  without any lifecycle command — an `exec` woke it (`state: suspended → running`,
-  stdout `HELLO_FROM_REMOTE`, host `instabox-jonathan`). This is the normal state
-  for a fresh conversation, and the reason `resolve_machine` accepts wakeable
-  states (regression-tested by `test_resolve_accepts_suspended_machine`).
-- **Unit tests:** `tests/test_cloud.py` — 39 tests covering credential handling,
-  error mapping, machine resolution (including wakeable states), engagement
-  isolation, concurrent engagements, artifact verification and tamper detection,
-  audit redaction, and every fail-closed path. The network is the only thing
-  replaced (an injected transport); the client logic runs unchanged.
-- **Full suite:** `python3 -m pytest` — **416 passed, 12 skipped**.
+- **The barrier, verified live (2026-12-31):** `blackheart cloud lifecycle
+  --machine Jonathan` found `jonathan` **suspended**, woke it
+  (`POST /v1/machines/{id}/wake`), waited for `running`, and proved it with a
+  remote command (`host=instabox-jonathan kernel=Linux 6.18.60-instabox x86_64`,
+  22.6 s). A second invocation reused the running machine and re-verified it;
+  `cloud doctor` then passed every check end to end, including an artifact whose
+  SHA-256 the machine's own `sha256sum` confirmed.
+- **Barrier tests:** `tests/test_cloud_lifecycle.py` — 23 tests, one per case in
+  the mission list: running → reuse; suspended → wake (never start); paused →
+  wake; stopped → start + operation poll; the documented event sequence; a
+  startup timeout (`timeout`); an authentication failure (`auth`); a network
+  interruption (`network`); a machine that reports `running` and cannot execute
+  (`health`); ten concurrent tasks sharing **one** startup; a restart mid-start
+  attaching to the in-flight operation instead of starting again; a retry after
+  recovery; the scheduler refusing to run a cloud job without the barrier; a
+  background agent (`CloudRunner.open`) blocked before the engagement exists; no
+  local fallback; no machine creation; engagement isolation preserved. The
+  network is replaced by a fake that implements the documented routes; the
+  manager, the locks and the ledger run unchanged.
+- **Existing tests:** `tests/test_cloud.py` — 39 tests covering credential
+  handling, error mapping, machine resolution, engagement isolation, artifact
+  verification and tamper detection, audit redaction, and every fail-closed path.
 
 ## Honest limits
 
@@ -155,5 +264,24 @@ is capped at 600 seconds; a longer job must run detached.
 - A full fresh-sandbox portability run needs the `INSTABOX_API_KEY` secret to be
   present in that sandbox. Without it the client correctly fails closed; the
   clean-sandbox check is then limited to the credential-absent path.
-- The client exposes read/exec/file routes only. It cannot create, stop, resize,
-  or delete a machine — deliberately, so a bug cannot destroy the persistent box.
+- The client exposes read/exec/file routes plus the two documented lifecycle
+  calls (`wake`, `start`) and the operation read. It cannot create, stop, resize,
+  restore or delete a machine — deliberately, so a bug cannot destroy the
+  persistent box.
+- The barrier's *strict* mode (`BLACKHEART_REQUIRE_CLOUD=1`) is off by default,
+  because BLACKHEART's core research is local and credential-free by design. A
+  scheduled job only passes through the barrier when its payload names
+  `cloud`/`machine` or the switch is on; a local job is not gated, and the run
+  records which path it took.
+- The startup lock is `flock`-based, so it is single-flight on one host (the
+  normal deployment). A host without `fcntl` reports `supported=False` instead of
+  pretending, and two hosts starting the same machine at once are not
+  coordinated beyond the API's own `409 operation_conflict`, which the barrier
+  treats as "wait for the operation in flight".
+- `resume` (the paused-machine route) is not called directly: the documented
+  `start` route also resumes a paused machine, and `wake` covers the idle
+  suspend. One fewer route is one fewer state to get wrong.
+- The barrier waits on the machine's state and the start operation, not on a
+  human-visible progress stream; a boot hook that blocks (the documented
+  `rescue` case) is reported as a `timeout` with the operation's own error, not
+  fixed automatically.

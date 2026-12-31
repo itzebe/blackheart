@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -63,12 +64,26 @@ REMOTE_ROOT_ENV = "BLACKHEART_CLOUD_REMOTE_ROOT"
 REMOTE_ROOT = os.environ.get(REMOTE_ROOT_ENV, "/data/home/.blackheart/engagements")
 
 # A machine in one of these states can be used directly: an ``exec`` wakes a
-# suspended/paused machine. The InstaBox API exposes no separate resume route,
-# so discovery must treat these as usable -- a persistent box that has idled
-# into auto-suspend is the *normal* state, not a missing machine. A machine in
-# any other state (stopped, deleted, ...) cannot be woken by an exec and is
-# refused, and BLACKHEART never issues a lifecycle command to start it.
+# suspended/paused machine. ``suspended`` is the API's name for a pause (the
+# docs call it both: "pausing is ``suspend`` and ``resume``"); ``paused`` is
+# tolerated because older answers and the CLI use it.
 WAKEABLE_STATES = ("running", "suspended", "paused")
+
+# The lifecycle states the API documents (``MachineState`` in the OpenAPI
+# schema). A state outside this set is reported as unknown, never assumed.
+MACHINE_STATES = (
+    "creating",
+    "starting",
+    "running",
+    "stopping",
+    "stopped",
+    "suspending",
+    "suspended",
+    "resuming",
+    "deleting",
+    "deleted",
+    "error",
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -93,6 +108,10 @@ class MachineNotFound(CloudError):
 
 class RemoteExecutionError(CloudError):
     """The remote command could not be run, or the transfer/verification failed."""
+
+
+class MachineNotReady(CloudError):
+    """The machine has not been verified ready, so no workload may run on it."""
 
 
 # --------------------------------------------------------------------------- #
@@ -250,9 +269,12 @@ class InstaBoxClient:
         raw_body: Optional[bytes] = None,
         content_type: Optional[str] = None,
         timeout: Optional[float] = None,
+        idempotency_key: Optional[str] = None,
     ) -> tuple[int, bytes]:
         url = self.server + path
         headers = {"Accept": "application/json", "X-API-Key": self._api_key}
+        if idempotency_key:
+            headers["Idempotency-Key"] = idempotency_key
         body: Optional[bytes] = None
         if json_body is not None:
             body = json.dumps(json_body).encode("utf-8")
@@ -318,6 +340,48 @@ class InstaBoxClient:
 
     def disk(self, machine_id: str) -> dict:
         _, data = self._request("GET", f"/v1/machines/{machine_id}/disk")
+        return self._json(data) or {}
+
+    # -- lifecycle ---------------------------------------------------------- #
+    #
+    # Only the routes the official documentation publishes are reachable from
+    # here (instabox.sh/docs/machines/lifecycle): `wake` and `start`. Nothing
+    # that creates, resizes, deletes, suspends or restores a machine exists in
+    # this client, so a bug here can neither duplicate the box nor spend money.
+
+    def wake(self, machine_id: str) -> dict:
+        """``POST /v1/machines/{id}/wake`` -- resume an idle-suspended machine.
+
+        Records activity on a running machine, or waits up to 45 seconds for an
+        idle suspend and its resume to finish; concurrent callers share that
+        operation. No ``Idempotency-Key`` is needed. Answers 200 with the
+        machine, and a 409 when another operation is in flight.
+        """
+        _, data = self._request(
+            "POST", f"/v1/machines/{machine_id}/wake", json_body={}
+        )
+        return self._json(data) or {}
+
+    def start(self, machine_id: str, *, idempotency_key: Optional[str] = None) -> dict:
+        """``POST /v1/machines/{id}/start`` -- start a stopped machine, resume a paused one.
+
+        Answers ``202`` with an :class:`Operation`; poll it with
+        :meth:`operation` until ``succeeded`` or ``failed``. The API requires an
+        ``Idempotency-Key``, so one is generated when the caller does not
+        supply it: the same key replays the original response, which is what
+        makes a retry after a crash safe.
+        """
+        _, data = self._request(
+            "POST",
+            f"/v1/machines/{machine_id}/start",
+            json_body={},
+            idempotency_key=idempotency_key or new_idempotency_key(),
+        )
+        return self._json(data) or {}
+
+    def operation(self, operation_id: str) -> dict:
+        """``GET /v1/operations/{id}`` -- the progress of one machine change."""
+        _, data = self._request("GET", f"/v1/operations/{operation_id}")
         return self._json(data) or {}
 
     # -- exec --------------------------------------------------------------- #
@@ -399,6 +463,10 @@ def resolve_machine(
         for m in machines:
             if m.get("id") == selector or m.get("name") == selector:
                 return m
+        hits = [m for m in machines
+                if str(m.get("name") or "").casefold() == selector.casefold()]
+        if len(hits) == 1:
+            return hits[0]
         raise MachineNotFound(
             f"no machine with id or name {selector!r} in this account; "
             f"known: {[m.get('name') for m in machines]}"
@@ -451,18 +519,26 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def new_idempotency_key() -> str:
+    """A printable-ASCII ``Idempotency-Key`` (the API's 1-200 char contract)."""
+    return secrets.token_hex(16)
+
+
 __all__ = [
     "AuthError",
     "CloudConfig",
     "CloudError",
     "ExecResult",
     "InstaBoxClient",
+    "MACHINE_STATES",
     "MachineNotFound",
+    "MachineNotReady",
     "MissingCredential",
     "RemoteExecutionError",
     "Transport",
     "machine_is_ready",
     "machine_summary",
+    "new_idempotency_key",
     "resolve_machine",
     "sha256_hex",
     "CREDENTIAL_ENV",
