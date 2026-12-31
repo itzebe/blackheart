@@ -8,13 +8,19 @@ difference), groups near-duplicates by Jaccard similarity over token shingles,
 and reports the copy that lacks a check its twin carries.
 
 It is text-level on purpose, so it reads the same way in Solidity, Python, Go,
-Rust, JavaScript, Kotlin and anything else with named functions. The limits are
-load-bearing and stated rather than hidden: a function the extractor cannot
-delimit (a method without a keyword, a body longer than its read cap, fewer than
-a dozen tokens) is not compared; a check written differently is not a difference;
-`--` comments are not stripped, so a check commented out that way still counts;
-and a copy that diverged past the similarity floor is not a clone. A report is a
-lead, never a finding.
+Rust, JavaScript, Kotlin and anything else with named functions. A unit is sized
+by its signature **and** its body, and a same-name pair is admitted when the
+bodies agree once their check lines are set aside, because a dropped check
+shortens the body and measuring the bodies with their checks would hide exactly
+the pair a dropped check created.
+
+The limits are load-bearing and stated rather than hidden: a function the
+extractor cannot delimit (a method without a keyword, a body longer than its read
+cap, fewer than a dozen tokens including its signature) is not compared; a check
+written differently is a difference in *shape* (an operator or a negation change
+is reported, a rename is not); a check commented out with `//`, `#`, `--` or
+`/* */` is not a check; and a copy that diverged past the similarity floor is
+not a clone. A report is a lead, never a finding.
 """
 
 from __future__ import annotations
@@ -32,6 +38,10 @@ _MIN_TOKENS = 12
 _SHINGLE = 3
 #: Different names need a much closer body to count as the same routine.
 _SAME_NAME_SIMILARITY = 0.55
+#: A pair is admitted on its check-stripped bodies only when a real body remains
+#: once the checks are set aside; two functions that *are* only their checks
+#: carry no shared frame to be a copy of.
+_MIN_CHECKLESS_TOKENS = 3
 _DIFFERENT_NAME_SIMILARITY = 0.85
 
 _KEYWORDS = frozenset(
@@ -97,6 +107,11 @@ class FunctionUnit:
     #: normalised check shape -> the check's own text, so a report can quote it
     checks: dict[str, str]
     tokens: int
+    #: the same body with every check line removed. A dropped check must not be
+    #: the reason its own pair fails the similarity floor, so a same-name pair is
+    #: admitted when the bodies agree once the checks are set aside.
+    checkless_shingles: frozenset[tuple[str, ...]] = frozenset()
+    checkless_tokens: int = 0
 
 
 @dataclass(frozen=True)
@@ -255,15 +270,19 @@ def _next_aborts(lines: list[str], index: int) -> bool:
     return False
 
 
-def _checks(body: str, source: str | None = None) -> dict[str, str]:
-    """Normalised check shape -> the check's own text, quoted from the source.
+def _checks(body: str, source: str | None = None
+            ) -> tuple[dict[str, str], set[int]]:
+    """Normalised check shape -> the check's own text, and the lines they came from.
 
     ``body`` is the blanked text the matcher reads; ``source`` is the same span
-    of the file itself, so the text a report quotes is the line that exists.
+    of the file itself, so the text a report quotes is the line that exists. The
+    matched line indices let a caller build the body without its checks, which is
+    what the pair-admission score is measured on.
     """
     lines = body.splitlines()
     raw = source.splitlines() if source is not None else lines
     found: dict[str, str] = {}
+    matched_lines: set[int] = set()
     for index, line in enumerate(lines):
         text = line.strip()
         if not text:
@@ -275,7 +294,8 @@ def _checks(body: str, source: str | None = None) -> dict[str, str]:
             continue
         shown = raw[index].strip() if index < len(raw) else text
         found.setdefault(_check_shape(text), shown or text)
-    return found
+        matched_lines.add(index)
+    return found, matched_lines
 
 
 def _braced_body(text: str, start: int, limit: int = 8000
@@ -384,17 +404,27 @@ def extract_units(path: str, text: str,
                 line_no = index + 1
             if not body.strip():
                 continue
-            tokens = _tokens(body)
+            # The signature is part of the unit: a dropped check shortens the
+            # body, and sizing the body alone made a small function with its
+            # guard removed fall through the floor -- the pair that most needs
+            # comparing disappeared with the guard.
+            tokens = _tokens(lines[index] + body)
             if len(tokens) < _MIN_TOKENS:
                 _skip("fewer than a dozen tokens")
                 continue
+            checks, check_lines = _checks(body, source_body)
+            checkless = _tokens("\n".join(
+                line for number, line in enumerate(body.splitlines())
+                if number not in check_lines))
             units[position] = FunctionUnit(
                 path=path,
                 line=line_no,
                 name=match.group(1),
                 shingles=_shingles(tokens),
-                checks=_checks(body, source_body),
+                checks=checks,
                 tokens=len(tokens),
+                checkless_shingles=_shingles(checkless),
+                checkless_tokens=len(checkless),
             )
     return list(units.values())
 
@@ -404,6 +434,14 @@ def _similarity(left: FunctionUnit, right: FunctionUnit) -> float:
     if not union:
         return 0.0
     return len(left.shingles & right.shingles) / len(union)
+
+
+def _checkless_similarity(left: FunctionUnit, right: FunctionUnit) -> float:
+    """Jaccard over the bodies with their check lines removed."""
+    union = left.checkless_shingles | right.checkless_shingles
+    if not union:
+        return 0.0
+    return len(left.checkless_shingles & right.checkless_shingles) / len(union)
 
 
 def _severity(check: str) -> str:
@@ -424,8 +462,16 @@ def compare(units: list[FunctionUnit], *, min_similarity: float = _SAME_NAME_SIM
                 continue
             pairs += 1
             similarity = _similarity(left, right)
-            floor = (min_similarity if left.name == right.name
+            same_name = left.name == right.name
+            floor = (min_similarity if same_name
                      else max(min_similarity, _DIFFERENT_NAME_SIMILARITY))
+            # A dropped check shortens the body, so measuring the bodies *with*
+            # their checks hides exactly the pair a dropped check created. For a
+            # same-name pair, admit it when the bodies agree once the checks are
+            # set aside, and keep the fixed floor for differently-named ones.
+            if same_name and min(left.checkless_tokens,
+                                right.checkless_tokens) >= _MIN_CHECKLESS_TOKENS:
+                similarity = max(similarity, _checkless_similarity(left, right))
             if similarity < floor:
                 continue
             only_left = set(left.checks) - set(right.checks)

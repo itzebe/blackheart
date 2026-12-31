@@ -594,3 +594,60 @@ def test_the_lead_count_and_statuses_are_reported_per_technique():
     for run in payload["runs"]:
         for lead in run["leads"]:
             assert lead["delta"] is False
+
+
+requires_compiler = pytest.mark.skipif(
+    __import__("blackheart.ingest.compile", fromlist=["find_compiler"]).find_compiler()
+    is None,
+    reason="no Solidity compiler on this host; CI runs the compiled path",
+)
+
+
+@requires_compiler
+def test_a_compiled_control_runs_the_blindspot_differential():
+    """The layer compiles the target and the twin, so the operator need not.
+
+    This closes the limit that the technique "cannot compile them": with
+    ``--control-source`` the target tree and the patched twin are compiled under
+    the same self-test authority every deep technique runs behind, and the
+    missing cap behind an unmodelled function is a real divergence.
+    """
+    tree = FIXTURES / "blindspot_compiled"
+    report = discover(tree, only=("blindspot",), deep=True,
+                      control_source=str(tree / "guarded"))
+    run = report.by_technique()["blindspot"]
+    assert run.status == APPLIED
+    assert len(run.leads) == 1                      # one lead per blind function
+    assert "Vault.setFee" in run.leads[0].title
+    assert "DIVERGENCE" in run.reason
+    assert "compiled" in run.reason
+
+
+@requires_compiler
+def test_two_compiled_controls_that_both_expose_the_function_are_ambiguous():
+    tree = FIXTURES / "blindspot_compiled"
+    report = discover(tree, only=("blindspot",), deep=True,
+                      control_source=str(tree / "ambiguous"))
+    run = report.by_technique()["blindspot"]
+    assert run.leads == ()                          # never a guess
+    assert run.status == UNAVAILABLE
+    assert "2 control contracts" in run.reason
+
+
+@requires_compiler
+def test_a_control_that_does_not_expose_the_function_is_named():
+    tree = FIXTURES / "blindspot_compiled"
+    report = discover(tree, only=("blindspot",), deep=True,
+                      control_source=str(tree / "no_match"))
+    run = report.by_technique()["blindspot"]
+    assert run.leads == ()
+    assert "no compiled control exposes setFee" in run.reason
+
+
+@requires_compiler
+def test_the_cli_compiles_the_control_rather_than_asking_for_bytecode(tmp_path, capsys):
+    tree = FIXTURES / "blindspot_compiled"
+    code = main(["ways", str(tree), "--deep", "--only", "blindspot",
+                 "--control-source", str(tree / "guarded")])
+    assert code == 0
+    assert "DIVERGENCE" in capsys.readouterr().out

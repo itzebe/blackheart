@@ -14259,7 +14259,8 @@ def cmd_ways(args: argparse.Namespace) -> int:
                       contract=getattr(args, "contract", ""),
                       since=getattr(args, "since", ""),
                       depth=getattr(args, "max_depth", 2),
-                      target_code=target_code, control_code=control_code)
+                      target_code=target_code, control_code=control_code,
+                      control_source=getattr(args, "control_source", ""))
     print(to_json(report) if args.json else render(report))
     return {"LEADS": 0, "NO_LEAD_IN_BOUND": 1}.get(report.verdict, 2)
 
@@ -17847,6 +17848,11 @@ def build_parser() -> argparse.ArgumentParser:
     ways.add_argument("--control-code", default="", metavar="HEX|FILE",
                       help="the patched twin's runtime bytecode for the "
                            "blindspot differential")
+    ways.add_argument("--control-source", default="", metavar="PATH",
+                      help="the patched twin's source: with --deep this layer "
+                           "compiles the target tree and the twin and runs the "
+                           "blindspot differential, instead of asking for two "
+                           "runtime programs")
     ways.add_argument("--json", action="store_true", help="render the report as JSON")
     ways.set_defaults(func=cmd_ways)
 

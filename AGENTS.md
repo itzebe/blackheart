@@ -3555,9 +3555,13 @@ close. Register: `docs/ROAD_TO_9.md`.
   repository's own self-test compatibility context, so it cannot authorise a
   third-party target. The two that are a priced choice or the whole composition
   are always named with their exact command (`brain think`, `hunt`), and
-  `blindspot` -- which needs two runtime programs this layer cannot compile --
-  runs when the operator supplies them (`--target-code`/`--control-code`) and
-  names the command that does otherwise. Every technique that did not run is
+  `blindspot` -- which needs two runtime programs --
+  compiles the target tree and the patched twin when the operator names the twin
+  (`--control-source`) and a compiler is installed (2 divergences of 21 calldata
+  on `tests/fixtures/blindspot_compiled`, the missing cap behind an unmodelled
+  function; an ambiguous or absent control is named, never guessed), accepts the
+  two programs directly (`--target-code`/`--control-code`), and names the command
+  when neither is supplied. Every technique that did not run is
   printed with its reason under "Not run, and why", because a status without a
   remedy is the thing this repository refuses. Statuses are `APPLIED` /
   `DELEGATED` / `SKIPPED` /
@@ -3570,9 +3574,9 @@ close. Register: `docs/ROAD_TO_9.md`.
   from another (a fix applied to three of four copies), text-level so it reads
   Solidity, Python, Go, Rust, JavaScript and the rest, with its extractor's
   limits stated. Measured: `tests/fixtures/proxy_trust --deep` applies ten
-  techniques in 0.96 s and reports six leads, two of them the same unguarded
-  `upgrade` reached by `model-search`'s one-step witness and `formulate`'s
-  `AUTHORITY` lever; `tests/fixtures/closed_component --deep` reads two compiled
+  techniques in 0.92 s and reports seven leads, three of them the same unguarded
+  `upgrade` reached by `clone-drift` (the missing owner check), `model-search`'s
+  one-step witness and `formulate`'s `AUTHORITY` lever; `tests/fixtures/closed_component --deep` reads two compiled
   artifacts and reports one lead from the unguarded one and none from the guarded
   twin beside it; `harnesses/erc4626/src --deep` prices a venue
   (`LEAD_UNCONTROLLED`, net 1e19 wei); `tests/fixtures/solvency --only

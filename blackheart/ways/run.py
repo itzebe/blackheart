@@ -122,6 +122,7 @@ def discover(
     techniques: Sequence[Technique] | None = None,
     target_code: bytes = b"",
     control_code: bytes = b"",
+    control_source: str = "",
 ) -> Report:
     """Plan and run every applicable technique on ``root``.
 
@@ -140,13 +141,15 @@ def discover(
     from .deep import blindspot_ways
 
     context = detect(root)
-    # ``blindspot`` needs the target's runtime and its patched twin's, which a
-    # source tree does not carry: the operator supplies them, and only then does
-    # the technique run instead of naming its command.
+    # ``blindspot`` needs the target's runtime and its patched twin's. The
+    # operator supplies either two programs or the twin's source, which this
+    # layer compiles under the same self-test authority every deep technique
+    # runs behind; without either it names its command instead of running.
     deep_runners = dict(DEEP_RUNNERS)
-    if target_code and control_code:
+    if (target_code and control_code) or control_source:
         deep_runners["blindspot"] = partial(
-            blindspot_ways, target_code=target_code, control_code=control_code)
+            blindspot_ways, target_code=target_code, control_code=control_code,
+            control_source=control_source)
     notes: list[str] = []
     if not Path(context.root).is_dir():
         parent = Path(context.root).parent
@@ -227,7 +230,9 @@ def discover(
                      if technique.key in deep_runners and deep)
     for technique in selected:
         status, reason = status_for(technique, context,
-                                    bytecode_supplied=bool(target_code and control_code))
+                                    bytecode_supplied=bool(
+                                        (target_code and control_code)
+                                        or control_source))
         if status:
             runs.append(TechniqueRun(technique.key, status, reason))
             continue

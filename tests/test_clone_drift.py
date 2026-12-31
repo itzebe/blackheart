@@ -121,3 +121,32 @@ def test_a_skipped_unit_is_counted_rather_than_dropped():
 def test_truncation_is_reported_rather_than_hidden():
     _, stats = scan_tree(FIXTURES / "vulnerable", max_units=1)
     assert stats.truncated is True
+
+
+def test_a_dropped_guard_on_a_small_function_is_still_reported():
+    """The pair a dropped check creates must not disappear with the check.
+
+    Sizing the unit by its body alone made the guard-free copy fall under the
+    token floor, so the pair was never compared -- the one case this technique
+    exists for. The signature counts toward the size now, and a same-name pair is
+    admitted when the bodies agree once their check lines are set aside.
+    """
+    leads, stats = scan_tree(FIXTURES / "dropped_guard")
+    assert stats.units == 2  # both copies were read, including the unguarded one
+    assert [lead.path for lead in leads] == ["beta.py"]
+    assert "require" in leads[0].missing_check
+
+
+def test_a_same_name_pair_with_different_bodies_is_not_a_clone():
+    """Setting the checks aside must not make unrelated routines look alike."""
+    leads, stats = scan_tree(FIXTURES / "same_name_unrelated")
+    assert stats.units == 2
+    assert leads == []
+
+
+def test_a_guard_with_a_different_operator_is_a_lead():
+    """A guard that *changed* is a lead in both directions, not a shared check."""
+    leads, _ = scan_tree(FIXTURES / "operator_diff")
+    assert {lead.path for lead in leads} == {"alpha.py", "beta.py"}
+    assert any(">" in lead.missing_check for lead in leads)
+    assert any(">=" in lead.missing_check for lead in leads)

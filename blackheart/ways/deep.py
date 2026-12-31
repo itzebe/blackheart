@@ -496,31 +496,78 @@ def reverse_ways(root: str, contract: str = "", *, seconds: float = 0.0,
     return AdapterResult(tuple(leads), note, incomplete)
 
 
+def _hex_bytes(value: str) -> bytes:
+    text = value[2:] if value[:2].lower() == "0x" else value
+    try:
+        return bytes.fromhex("".join(text.split()))
+    except ValueError:
+        return b""
+
+
+def _compile_runtime(path: str, component: str
+                     ) -> tuple[dict[str, bytes], dict[str, set[str]], str, str]:
+    """Compile a tree under the self-test authority: runtimes, ABIs, tool, reason.
+
+    The gate is the same one every engine runs behind; the component name is the
+    operator's (or the region's contract), never a third party's. A build that
+    does not parse is reported with the compiler's own words -- never read as a
+    clean build.
+    """
+    from ..ingest.compile import compile_project
+    from ..toolchain.enforce import self_test_record
+
+    outcome = compile_project(path, compatibility=self_test_record(),
+                              target_component=component,
+                              repository="blackheart")
+    if not outcome.ok:
+        return {}, {}, outcome.tool, outcome.reason or outcome.status
+    runtime: dict[str, bytes] = {}
+    functions: dict[str, set[str]] = {}
+    for name, artifact in outcome.artifacts.items():
+        code = _hex_bytes(artifact.runtime_bytecode)
+        if code:
+            runtime[name] = code
+        functions[name] = {entry.get("name") for entry in artifact.abi
+                           if entry.get("type") == "function"}
+    return runtime, functions, outcome.tool, ""
+
+
+def _control_root(control_source: str) -> str:
+    path = Path(control_source).expanduser()
+    return str(path if path.is_dir() else path.parent)
+
+
 def blindspot_ways(root: str, contract: str = "", *, seconds: float = 0.0,
                    since: str = "", depth: int = 2, target_code: bytes = b"",
-                   control_code: bytes = b"") -> AdapterResult:
+                   control_code: bytes = b"", control_source: str = ""
+                   ) -> AdapterResult:
     """A differential on the functions the model could not read.
 
-    The blind regions come from the model (``profile_tree_detail``), the calldata
-    from each function's own signature and the construct that defeated the model,
-    and the comparison runs at the bytecode level through
-    ``blindspot.run_campaign``. It needs the two runtime programs, which this
-    layer cannot compile: ``target_code``/``control_code`` are the operator's
-    (``--target-code``/``--control-code``), and without them the technique is
-    ``UNAVAILABLE`` with the command that supplies them. ``seconds`` and
-    ``depth`` are unused -- the campaign is bounded by its calldata budget -- and
-    ``since`` is unused.
+    The blind regions come from the model (``profile_tree_detail``) and the
+    calldata from each function's own signature; the comparison runs at the
+    bytecode level through ``blindspot.run_campaign``. The two programs come
+    from either the operator (``--target-code``/``--control-code``) or this
+    layer's own compiler: with ``--control-source`` the target tree and the
+    patched twin are compiled under the same self-test authority every deep
+    technique runs behind, and a build that does not parse is reported with the
+    compiler's words, never read as a clean build. A control is chosen only when
+    exactly one compiled contract exposes the region's function; two candidates
+    are ambiguous and no candidate is named, never guessed. ``seconds``,
+    ``depth`` and ``since`` are unused -- the campaign is bounded by its
+    calldata budget.
     """
     from ..blindspot import blind_regions, run_campaign, seed_calldatas
-    from ..blindspot.campaign import BLOCKED, NO_BLIND_REGIONS, UNRESOLVED
+    from ..blindspot.campaign import BLOCKED, UNRESOLVED
     from ..ingest.model_gap import profile_tree_detail
 
-    if not target_code or not control_code:
+    if not (target_code and control_code) and not control_source:
         return AdapterResult((), (
-            "needs the target's runtime bytecode and its patched twin's "
-            "(--target-code/--control-code), or run `blackheart blindspot "
-            "--source PATH --target-code ... --control-code ...`"
-        ), status=UNAVAILABLE)
+            "needs a control: supply the patched twin's source "
+            "(--control-source PATH) and this layer compiles both, or two "
+            "runtime programs (--target-code/--control-code), or run "
+            "`blackheart blindspot --source PATH --target-code ... "
+            "--control-code ...`"
+        ), status="UNAVAILABLE")
     with _authority():
         detail = profile_tree_detail(root, contract=contract, limit=200)
         regions = blind_regions(root, contract=contract, limit=200, detail=detail)
@@ -528,22 +575,69 @@ def blindspot_ways(root: str, contract: str = "", *, seconds: float = 0.0,
         return AdapterResult((), "no blind region: every reachable function was "
                              "modelled")
 
+    notes: list[str] = []
+    controls: dict[str, bytes] = {}
+    if target_code and control_code:
+        # The operator supplied both programs; the one control serves the region
+        # whose function both were built for.
+        target_runtime = {region.contract: target_code for region in regions}
+        controls = {region.function: control_code for region in regions}
+        notes.append("runtime programs supplied by the operator")
+    else:
+        with _authority():
+            target_runtime, _, tool, reason = _compile_runtime(
+                root, contract or regions[0].contract)
+            if not target_runtime:
+                return AdapterResult((), f"the target tree did not compile: {reason}",
+                                     status="UNAVAILABLE")
+            control_runtime, control_functions, ctool, creason = _compile_runtime(
+                _control_root(control_source), Path(control_source).stem)
+            if not control_runtime:
+                return AdapterResult((), (
+                    f"the control tree did not compile: {creason}"),
+                    status="UNAVAILABLE")
+        notes.append(
+            f"compiled {len(target_runtime)} target contract(s) with {tool} and "
+            f"{len(control_runtime)} control contract(s) with {ctool}")
+        unresolved: list[str] = []
+        for region in regions:
+            candidates = [name for name, exposed in control_functions.items()
+                          if region.function in exposed and name in control_runtime]
+            if len(candidates) == 1:
+                controls[region.function] = control_runtime[candidates[0]]
+            elif len(candidates) > 1:
+                unresolved.append(
+                    f"{region.label()}: {len(candidates)} control contracts "
+                    f"expose {region.function} ({', '.join(sorted(candidates))})")
+            else:
+                unresolved.append(
+                    f"{region.label()}: no compiled control exposes "
+                    f"{region.function}")
+        if unresolved:
+            notes.append("; ".join(unresolved))
+
     leads: list[WayLead] = []
     checked = 0
     diverged = 0
-    unresolved = False
+    compared = 0
+    unresolved_region = False
     for region in regions:
+        code = target_runtime.get(region.contract)
+        control = controls.get(region.function)
+        if not code or not control:
+            unresolved_region = True
+            continue
         surface = detail.registry.get(region.contract)
         if surface is None:
             continue
         seeds = list(seed_calldatas(region, surface, budget=64))
         if not seeds:
             continue
-        result = run_campaign(target_code, control_code, regions=(region,),
-                              calldatas=seeds)
+        compared += 1
+        result = run_campaign(code, control, regions=(region,), calldatas=seeds)
         checked += result.checked
         if result.status in (UNRESOLVED, BLOCKED):
-            unresolved = True
+            unresolved_region = True
             continue
         if not result.divergences:
             continue
@@ -564,20 +658,21 @@ def blindspot_ways(root: str, contract: str = "", *, seconds: float = 0.0,
             ),
             severity="high",
         ))
+    note = "; ".join(notes)
     # The campaign's own status is a verdict, not a run status: the playbook's
     # vocabulary is APPLIED / UNAVAILABLE, and the verdict travels in the note so
     # a divergence never reads as an incomplete run.
     if leads:
         return AdapterResult(tuple(leads), (
             f"DIVERGENCE in a blind region: {diverged} of {checked} calldata "
-            f"differ between target and control"))
-    if unresolved:
-        return AdapterResult((), (
-            "UNRESOLVED — a blind region could not be compared against its "
-            "control"), status=UNAVAILABLE)
+            f"differ between target and control ({note})"))
+    if unresolved_region and not compared:
+        return AdapterResult((), f"UNRESOLVED — no region had both programs "
+                             f"({note})", status="UNAVAILABLE")
     return AdapterResult((), (
-        f"not found within budget ({checked} calldata): the region is "
-        "unmodelled, so this is not a clean result"))
+        f"not found within budget ({checked} calldata over {compared} "
+        f"region(s)): the region is unmodelled, so this is not a clean result"
+        + (f" ({note})" if note else "")))
 
 
 def delta_ways(root: str, contract: str = "", *, seconds: float = 0.0,
