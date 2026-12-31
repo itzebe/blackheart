@@ -115,7 +115,8 @@ class FakeRunner:
         class _Result:
             ok = True
             exit_code = 0
-            stdout = "SYNCED\n" if "SYNCED" in cmd else "ok\n"
+            stdout = ("SYNCED\n" if "SYNCED" in cmd
+                      else "STARTED\n" if "echo STARTED" in cmd else "ok\n")
             stderr = ""
             duration_ms = 3
             timed_out = False
@@ -169,6 +170,8 @@ class FakeApi:
         }
         self.files: dict = {}
         self.execs: list = []
+        self.run_exit = None      # the detached run's exit code, once it finished
+        self.run_log = ""
 
     def transport(self, method, url, headers, body, timeout):
         parts = urllib.parse.urlparse(url)
@@ -200,7 +203,10 @@ class FakeApi:
     def _exec(self, body):
         cmd = body.get("cmd", "")
         self.execs.append({"cmd": cmd, "cwd": body.get("cwd"), "envs": body.get("envs") or {}})
-        if "BLACKHEART_READY" in cmd:
+        if "BLACKHEART_EXIT=" in cmd:
+            value = "RUNNING" if self.run_exit is None else str(self.run_exit)
+            stdout = f"BLACKHEART_EXIT={value}\n{self.run_log}"
+        elif "BLACKHEART_READY" in cmd:
             stdout = "BLACKHEART_READY fake-box 6.1.0-fake\n"
         elif cmd.startswith("sha256sum"):
             target = cmd.split("'")[1] if "'" in cmd else cmd.split()[-1]
@@ -208,6 +214,8 @@ class FakeApi:
             stdout = f"{hashlib.sha256(data).hexdigest()}  {target}\n"
         elif "SYNCED" in cmd:
             stdout = "SYNCED\n"
+        elif "echo STARTED" in cmd:
+            stdout = "STARTED\n"
         elif "python3 -m blackheart version" in cmd:
             stdout = "blackheart 9.9.9 (python 3.13.5, Linux-fake)\n"
         else:
@@ -216,6 +224,21 @@ class FakeApi:
             "stdout": stdout, "stderr": "", "exitCode": 0, "timedOut": False,
             "truncated": False, "oomKilled": False, "durationMs": 4,
         }).encode()
+
+
+@pytest.fixture()
+def fake_api(monkeypatch, tmp_path):
+    """A fake API wired into the CLI, with the cloud environment isolated."""
+    api = FakeApi()
+    monkeypatch.setenv("INSTABOX_API_KEY", "ibk_test_key")
+    monkeypatch.setenv("BLACKHEART_CLOUD_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("BLACKHEART_CLOUD_MACHINE", "box")
+    monkeypatch.setattr(
+        "blackheart.cli._cloud_client",
+        lambda cfg: (InstaBoxClient("https://api.instabox.sh", "ibk_test_key",
+                                    transport=api.transport), 0),
+    )
+    return api
 
 
 def test_the_cli_session_syncs_runs_and_fetches_an_artifact(tmp_path, monkeypatch, capsys):
@@ -269,3 +292,104 @@ def test_the_cli_session_needs_a_command(tmp_path, monkeypatch, capsys):
     rc = main(["cloud", "session", "--repo", str(repo)])
     assert rc == 1
     assert "needs a command" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- #
+# A run longer than one exec call: detach, then read the truth
+# --------------------------------------------------------------------------- #
+
+def test_a_detached_run_survives_the_exec_ceiling(tmp_path):
+    from blackheart.cloud.session import RUN_EXIT, RUN_LOG, start_detached
+
+    runner = FakeRunner()
+    started, sync = start_detached(runner, make_tree(tmp_path), "python3 -m blackheart hunt --target x")
+    assert started["started"] is True
+    assert started["log"].endswith(RUN_LOG)
+    assert started["exit_file"].endswith(RUN_EXIT)
+    launch = runner.execs[-1]
+    # It is started in the background, writes its log and its exit code, and the
+    # call returns immediately -- so a 40-minute search is not cut off at 600 s.
+    assert "nohup sh" in launch["cmd"]
+    assert "> /dev/null 2>&1 &" in launch["cmd"]
+    assert launch["cwd"] == f"{runner.remote_dir}/repo"
+    assert sync.files >= 4
+
+
+def test_the_detached_command_survives_quoting(tmp_path):
+    from blackheart.cloud.session import start_detached
+
+    runner = FakeRunner()
+    command = "python3 -m blackheart ground --self && echo 'done: it worked'"
+    start_detached(runner, make_tree(tmp_path), command)
+    launch = runner.execs[-1]
+    # The command is written verbatim into run.cmd, single quotes and all.
+    assert "'\\''done: it worked'\\'''" in launch["cmd"]
+
+
+def test_read_run_status_reports_running_then_the_exit_code():
+    from blackheart.cloud.session import read_run_status
+
+    class Running(FakeRunner):
+        def execute(self, cmd, **kwargs):
+            self.execs.append({"cmd": cmd, "cwd": kwargs.get("cwd"), "envs": {}})
+
+            class R:
+                stdout = "BLACKHEART_EXIT=RUNNING\nstill working\n"
+                stderr = ""
+                exit_code = 0
+                timed_out = False
+                duration_ms = 1
+
+            return R()
+
+    state = read_run_status(Running())
+    assert state["status"] == "RUNNING"
+    assert "still working" in state["tail"]
+
+    class Done(FakeRunner):
+        def execute(self, cmd, **kwargs):
+            class R:
+                stdout = "BLACKHEART_EXIT=0\nREPRODUCED\n"
+                stderr = ""
+                exit_code = 0
+                timed_out = False
+                duration_ms = 1
+
+            return R()
+
+    state = read_run_status(Done())
+    assert state == {"status": "DONE", "exit_code": 0, "tail": "REPRODUCED"}
+
+
+def test_the_cli_status_reports_a_detached_run(fake_api, capsys):
+    from blackheart.cli import main
+
+    fake_api.run_exit = 0
+    fake_api.run_log = "REPRODUCED: VulnerableBank:solvency\n"
+    rc = main(["cloud", "session", "--engagement", "e1", "--status"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "DONE" in out and "exit 0" in out
+    assert "REPRODUCED" in out
+
+
+def test_the_cli_status_says_running_while_it_runs(fake_api, capsys):
+    from blackheart.cli import main
+
+    rc = main(["cloud", "session", "--engagement", "e1", "--status"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "RUNNING" in out
+
+
+def test_the_cli_detach_starts_and_returns(fake_api, tmp_path, capsys):
+    from blackheart.cli import main
+
+    repo = make_tree(tmp_path / "repo")
+    rc = main(["cloud", "session", "--engagement", "e2", "--repo", str(repo),
+               "--detach", "--", "python3 -m blackheart hunt --target x"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "detached session e2" in out
+    assert "--status" in out
+    assert any("nohup sh" in c["cmd"] for c in fake_api.execs)

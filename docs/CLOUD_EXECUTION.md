@@ -245,10 +245,85 @@ blackheart cloud execute --artifact /data/home/.blackheart/engagements/<id>/out.
 blackheart cloud artifacts                      # list + re-verify retrieved artifacts
 blackheart cloud policy                         # where does this repository's work run?
 blackheart cloud session -- blackheart scan .   # sync the tree, run there, fetch artifacts
+blackheart cloud provision --plan               # what the machine lacks, and the commands
+blackheart cloud provision                      # install it (chunked, resumable, fail-closed)
+blackheart cloud session --provision -- blackheart hunt --source .   # provision, then run
+blackheart cloud session --engagement e1 --detach -- blackheart pipeline --source .   # long run
+blackheart cloud session --engagement e1 --status                    # running, or its exit code
 ```
 
 The connection flags `--machine`, `--server`, `--workdir` are accepted both
 before and after the subcommand.
+
+## The machine's toolchain: provisioned in chunks
+
+A synced tree on the machine is not a ready machine. The engines (Slither, Wake,
+Halmos, Echidna, Medusa, Heimdall), the scanners and solc are installed by the
+repository's own pinned installers, and a run without them ends `INCOMPLETE` for
+a reason that has nothing to do with the target.
+
+`blackheart cloud provision` (`blackheart/cloud/provision.py`) makes it ready:
+
+1. **Sync** the working tree to the engagement, then read the machine's own
+   answer: `engines doctor --json` and the tool registry's inventory.
+
+2. **One engine per call** — `engines bootstrap --engine NAME`, the names read
+   from `blackheart/engines/toolchain.json` — so one slow build cannot spend
+   another's budget and each has its own timeout.
+
+3. **The pinned toolchain** (`forge`, `solc`): `solc` is a `github-release` and
+   lands here; `forge` is installed by `foundryup` upstream, so `engines
+   bootstrap` says so and the report names it off-pin with the remedy
+   (`./install.sh --core`) rather than pretending it was pinned.
+
+4. **The missing scanners** in batches of four through `tools install`, which
+   uses the registry's own recipes (`pip`/`npm`/`cargo`/`go`, an isolated venv
+   under `~/.blackheart/venvs/<tool>`); `--allow-remote-installer` is the consent
+   flag for a tool whose only recipe is an official shell installer.
+
+5. **Verify**, and report `READY` only when nothing is missing.
+
+Why chunks: one exec call is capped at **600 s**, so a single "install
+everything" is cut off half way and reads as a crash. Each step runs inside the
+synced tree (`cwd` = the tree, `PYTHONPATH` = the tree) because
+`python3 -m blackheart` there must be *this* repository; the first version ran the
+steps from the engagement root and read "no module named blackheart" as "the
+doctor did not answer".
+
+The verdict is fail-closed. `missing` names every tool that did not land
+(`missing: bandit, njsscan, ...`), a step that timed out is `TIMED_OUT` and the
+plan continues, and the command exits non-zero unless nothing is missing. `--plan`
+prints the same plan and runs nothing.
+
+A `READY` run writes `$HOME/.blackheart/cloud/provisioned.json` on the machine's
+persistent home (not in the synced tree, which is a new directory for every
+engagement), carrying the **plan digest** (the version plus the pinned manifest).
+`cloud session --provision` reads it and re-verifies in seconds instead of
+reinstalling; a new engine or a new pin changes the digest, so an old marker
+never claims the new plan is ready. `--force` (or `--force-provision`) reinstalls.
+
+`cloud session --provision` syncs the tree **before** it plans: the doctor runs
+inside the synced tree, and provisioning first made every step answer "no module
+named blackheart" (which the plan then read as a machine it knew nothing about).
+A plan that gets no answer from the doctor and none from the tool registry is
+`BLOCKED`, never `READY`.
+
+`cloud session --provision` does not refuse to start because an optional tool
+cannot be built on the machine's interpreter. A plan that ran and still has
+tools missing prints what is missing and proceeds — the run's own verdict
+reports the incomplete model, which is the honest place for it. Only a plan that
+could not be produced at all blocks, with exit 6 ("the machine exists but could
+not be made ready and verified").
+
+## A run longer than one exec call
+
+The same 600 s ceiling would cut off a legitimate search. `cloud session
+--detach` syncs the tree, writes the command to `run.cmd` on the machine, starts
+it with `nohup` and returns immediately; the process writes `run.log` and, when it
+finishes, `run.exit` with its exit code. `cloud session --engagement ID --status`
+reads those two files and answers `RUNNING` or the command's own exit code plus
+the log tail — so a forty-minute run yields a verdict and a log instead of a
+transport timeout that looks like a crash.
 
 ## Exit codes
 

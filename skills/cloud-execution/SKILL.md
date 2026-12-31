@@ -22,6 +22,15 @@ written `blackheart <command>`.
 2. **Make the machine ready.** `blackheart cloud lifecycle` (the barrier:
    discover, start or resume, wait, verify with a real remote command). It is
    idempotent and shared across workers.
+2b. **Give it its toolchain.** `blackheart cloud provision --plan` says what the
+   machine lacks; `blackheart cloud provision` installs it — one engine per call
+   (`engines bootstrap --engine NAME`), the missing scanners in batches, then a
+   verify pass, because one exec call is capped at 600 s and a single "install
+   everything" would be cut off half way. `READY` only when nothing is missing;
+   a tool that did not land is named. A `READY` run writes a marker on the
+   machine, so `cloud session --provision` re-verifies in seconds instead of
+   reinstalling. A run without its engines ends `INCOMPLETE` for a reason that is
+   not the target's.
 3. **Run the work there.**
 
        blackheart cloud session --engagement e1 -- \
@@ -36,6 +45,14 @@ written `blackheart <command>`.
        blackheart cloud session --engagement e1 \
          --artifact '/data/home/.blackheart/engagements/e1/repo/report.json:report.json' \
          -- 'python3 -m blackheart pipeline ... --json > report.json'
+
+5. **A long run is detached, not cut off.** The exec API stops at 600 s, so a
+   search that legitimately takes longer is started in the background and read
+   afterwards — never left to a transport timeout that looks like a crash:
+
+       blackheart cloud session --engagement e1 --detach -- \
+         'python3 -m blackheart hunt --source . --json > hunt.json'
+       blackheart cloud session --engagement e1 --status   # RUNNING, or its exit code
 
 ## What not to do
 
@@ -56,7 +73,13 @@ written `blackheart <command>`.
 - The sync is a copy of the working tree, not a git clone: `.git`, the private
   `research/` store, `vendor/`, virtualenvs and caches stay behind, and a tree
   over 128 MiB is refused rather than truncated.
-- The machine must have `python3` (BLACKHEART is stdlib-only, so that is enough).
+- The machine must have `python3` (BLACKHEART is stdlib-only, so that is enough)
+  and, for the engines and scanners, its toolchain provisioned.
+- Provisioning installs through the repository's pinned recipes; a tool whose
+  only recipe is an official shell installer needs `--allow-remote-installer`,
+  which is a supply-chain action and the operator's call. A pinned tool the
+  repository cannot install itself (`forge`, managed by `foundryup`) is reported
+  off-pin with the remedy, not pretended fixed.
 - A command that writes to the findings or evidence store writes it *on the
   machine*; fetch the artifact, or run the store-writing step locally with the
   operator's word.

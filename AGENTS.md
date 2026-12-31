@@ -72,8 +72,36 @@ Live proof on the machine: `cloud session` synced 5,614 files (57.6 MB) in ~14 s
 `blackheart version` there answered `1.1.0 (python 3.13.5, Linux-6.18.60-instabox)`,
 `scan` produced a verified artifact, and a `pipeline --source ... --contract
 VulnerableBank` session reproduced `VulnerableBank:solvency:balanceOf-SolvencyToken`
-on the box in 79 s. Acceptance bars: `tests/test_cloud_policy.py`,
-`tests/test_cloud_session.py`; see `docs/CLOUD_EXECUTION.md`.
+on the box in 79 s.
+
+**A synced tree is not a ready machine: its toolchain is provisioned, in chunks.**
+`blackheart cloud provision` installs what the machine lacks through the
+repository's own pinned installers (`blackheart/cloud/provision.py`), and it is
+built for the API's real limit — one exec call is capped at 600 s, so a single
+"install everything" would be cut off half way and read as a crash. One engine per
+call (`engines bootstrap --engine NAME`, names read from
+`blackheart/engines/toolchain.json`), the missing scanners in batches of four
+through `tools install`, then a verify pass — each step its own timeout, a failure
+or a timeout recorded and the plan continued. The verdict is fail-closed: `READY`
+only when the verify pass finds nothing missing, and a tool that did not land is
+named (`missing: bandit, ...`), never reported as installed. `--plan` prints what
+is missing and the exact commands and runs nothing. A `READY` run writes a marker
+(`~/.blackheart/cloud/provisioned.json` on the machine's persistent home) carrying
+the plan digest — version plus the pinned manifest — so
+`cloud session --provision` re-verifies in seconds instead of reinstalling, and a
+toolchain change (a new engine, a new pin) invalidates it. A pinned tool the
+repository cannot install itself (`forge`, which `foundryup` manages) is reported
+off-pin with the remedy (`./install.sh --core`) instead of being pretended fixed.
+
+**A run longer than one exec call is detached, not cut off.** `cloud session
+--detach` starts the command in the background on the machine (`run.cmd`,
+`run.log`, `run.exit`) and returns at once; `cloud session --engagement ID
+--status` reports `RUNNING` or the command's own exit code from those files. So a
+search that legitimately takes forty minutes produces a verdict and a log rather
+than a transport timeout that looks like a crash.
+
+Acceptance bars: `tests/test_cloud_policy.py`, `tests/test_cloud_session.py`,
+`tests/test_cloud_provision.py`; see `docs/CLOUD_EXECUTION.md`.
 
 ## The question every mission answers
 
@@ -449,6 +477,7 @@ pinned recipe or none, `tools accept` → overlay registry, `tools install` thro
 the isolated builder — a search that ends in an unusable tool reports `UNUSABLE`
 with the tool's words). **A documentation-derived adapter stops at `PROBE_ONLY`**
 (`propose.py`): it states by name what it did not model and never registers.
+
 **A runtime is `READY` only when its resolved binary answers** (`runtimes.py`),
 which is how `aptos` became a real replay (`aptos move test`, REPRODUCED) and how
 the TON CLI was reported unusable instead of assumed working. **A record verifies
