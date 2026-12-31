@@ -813,7 +813,7 @@ import closure).
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
   `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/FUNNEL.md`, `docs/PROOF.md`,
-  `docs/DELIVERY.md`, `docs/GROUNDING.md`.
+  `docs/DELIVERY.md`, `docs/GROUNDING.md`, `docs/WAYS.md`.
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
@@ -2945,7 +2945,7 @@ import closure).
   `tests/test_scoreboard.py`.
   See `docs/BOUNTY.md`.
 - **Hourly bounty watchtower** lives in `blackheart/watch/` and is driven by
-  `blackheart watch`. It keeps 67 independent target records (policy URLs,
+  `blackheart watch`. It keeps 79 independent target records (policy URLs,
   repositories, contracts, eligibility, restrictions, known issues) and detects
   official-policy, repository and deployed-contract changes read-only. Every
   participation gate defaults to false; a security-relevant change on a gated
@@ -3527,6 +3527,68 @@ close. Register: `docs/ROAD_TO_9.md`.
   target's snapshot nests per contract (so the MONEY lever silently vanished),
   `synthesize.snapshot` crashed sorting a mixed int/str mapping, and a capital
   bundle found before the budget ran out was reported `INCOMPLETE`.
+
+- **Discovery is the product; the ways in are universal, and repairing is not
+  one of them.** `blackheart/ways/` (`blackheart ways PATH`) is the portable front
+  door to every discovery instrument this repository owns. It detects the tree's
+  languages from `blackheart/languages.py`, states which techniques apply and why,
+  runs the five that read source directly (`rules`, `chain-primitives`,
+  `siblings` (Solidity), `selector-clash` (Solidity), `clone-drift`), and with
+  `--deep` also runs the eight whose engine it can drive (`model-search` -- the
+  bounded-exhaustive certifier at `--max-depth`, default 2, which on
+  `tests/fixtures/solvency` is a 0-witness bounded negative where depth 3 finds
+  `approve -> deposit -> withdraw` in 156,240 sequences -- `model-gaps`, `formulate`,
+  `relations`, `metamorphic`, `manipulation` (the priced venue model), `reverse`
+  (the bytecode of a component the tree's source does not declare) and `delta`
+  (the changed surface since `--since REF`, attributed to every lead) --
+  `blackheart/ways/deep.py`) under a separate wall clock (`--deep-budget`) that
+  is **shared fairly** across the remaining deep techniques, so one long search
+  cannot starve the rest. The clock is enforced *inside* a technique as well as
+  between them: the interruption
+  is a `BaseException` so a search that catches `Exception` cannot swallow it, a
+  technique cut off mid-search is `SKIPPED` with its partial result discarded, and
+  the run reports incomplete coverage. A technique skipped that way is **retried
+  once with the budget the others left** (measured: `formulate` on
+  `harnesses/dvdf/src` completes in the retry, 11 applied and 0 skipped in 37 s),
+  because a granted ceiling left unspent helps nobody; a retry that still does
+  not fit stays `SKIPPED` and says so. A deep run derives the model in the
+  repository's own self-test compatibility context, so it cannot authorise a
+  third-party target. The two that are a priced choice or the whole composition
+  are always named with their exact command (`brain think`, `hunt`), and
+  `blindspot` -- which needs two runtime programs this layer cannot compile --
+  runs when the operator supplies them (`--target-code`/`--control-code`) and
+  names the command that does otherwise. Every technique that did not run is
+  printed with its reason under "Not run, and why", because a status without a
+  remedy is the thing this repository refuses. Statuses are `APPLIED` /
+  `DELEGATED` / `SKIPPED` /
+  `NOT_APPLICABLE` / `UNAVAILABLE` / `ERROR`, and the verdict is fail-closed:
+  `LEADS`, `INCOMPLETE` (a technique raised), `NO_LEAD_IN_BOUND` (a bounded
+  negative) or `BLIND` (nothing could read the tree). Nothing in the package
+  edits, patches or remediates code: the job is to find the way in, and a patch
+  is only ever a control for a witness. `clone-drift` is the one new way of
+  looking -- a check present in one copy of a near-identical function and absent
+  from another (a fix applied to three of four copies), text-level so it reads
+  Solidity, Python, Go, Rust, JavaScript and the rest, with its extractor's
+  limits stated. Measured: `tests/fixtures/proxy_trust --deep` applies ten
+  techniques in 0.96 s and reports six leads, two of them the same unguarded
+  `upgrade` reached by `model-search`'s one-step witness and `formulate`'s
+  `AUTHORITY` lever; `tests/fixtures/closed_component --deep` reads two compiled
+  artifacts and reports one lead from the unguarded one and none from the guarded
+  twin beside it; `harnesses/erc4626/src --deep` prices a venue
+  (`LEAD_UNCONTROLLED`, net 1e19 wei); `tests/fixtures/solvency --only
+  model-search --deep` sweeps 6,384 sequences at depth 2 and reports **no**
+  witness (its break needs depth 3 -- a bounded negative, and `pipeline
+  --max-depth` is where to raise it); a leads-only Java tree answers `metamorphic`
+  `UNAVAILABLE -- no executable model to compare`, never a silent clean.
+  `harnesses/erc4626 --deep` (the whole harness) takes 19 s, applies ten
+  techniques and reports eight leads, with `formulate` exceeding its share and
+  named `SKIPPED` while the rest still ran. `reverse` reads only a component the
+  tree's own source does not declare, because the model already reads a declared
+  one and its bytecode would restate the source as a heuristic lead. A **closed
+  target** (a deployment bundle with no source) is not `BLIND`: its compiled
+  runtime is the surface, `reverse` reads it, and without `--deep` the report says
+  `--deep` is what runs it. Acceptance bars: `tests/test_ways.py`,
+  `tests/test_clone_drift.py`; see `docs/WAYS.md`.
 
 - **Capital is part of the model, and the loan is repaid before profit counts**
   (`blackheart/value/flash.py`, `blackheart flash`,

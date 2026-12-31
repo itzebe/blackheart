@@ -14222,6 +14222,48 @@ def cmd_chain_matrix(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ways(args: argparse.Namespace) -> int:
+    """Every discovery technique that applies to a tree, and what each found."""
+    from .ways import TECHNIQUES, discover, render, to_json, validate
+
+    problems = validate()
+    if problems:
+        print("ways registry invalid:\n  " + "\n  ".join(problems), file=sys.stderr)
+        return 2
+    if args.list:
+        for technique in TECHNIQUES:
+            print(f"  {technique.key:16} {technique.executor:10} "
+                  f"{' '.join(technique.needs):12} {technique.discovers}")
+        return 0
+    if not Path(args.root).exists():
+        print(f"no such path: {args.root}", file=sys.stderr)
+        return 2
+
+    def runtime_program(value: str) -> bytes:
+        if not value:
+            return b""
+        if Path(value).is_file():
+            return _read_hex(value)
+        text = value[2:] if value.lower().startswith("0x") else value
+        return bytes.fromhex("".join(text.split()))
+
+    try:
+        target_code = runtime_program(getattr(args, "target_code", ""))
+        control_code = runtime_program(getattr(args, "control_code", ""))
+    except (OSError, ValueError) as exc:
+        print(f"could not read bytecode: {exc}", file=sys.stderr)
+        return 2
+    report = discover(args.root, only=tuple(args.only or ()), budget_s=args.budget,
+                      deep=bool(getattr(args, "deep", False)),
+                      deep_budget_s=getattr(args, "deep_budget", 180.0),
+                      contract=getattr(args, "contract", ""),
+                      since=getattr(args, "since", ""),
+                      depth=getattr(args, "max_depth", 2),
+                      target_code=target_code, control_code=control_code)
+    print(to_json(report) if args.json else render(report))
+    return {"LEADS": 0, "NO_LEAD_IN_BOUND": 1}.get(report.verdict, 2)
+
+
 def cmd_pqc(args: argparse.Namespace) -> int:
     """PQ misuse models, or the migration-code reviewer over real source."""
     if args.pqc_command == "models":
@@ -17772,6 +17814,41 @@ def build_parser() -> argparse.ArgumentParser:
                      help="source tree to scan (default: current directory)")
     cxm.add_argument("--json", action="store_true", help="render the report as JSON")
     cxm.set_defaults(func=cmd_chain_matrix)
+
+    ways = sub.add_parser(
+        "ways",
+        help="every vulnerability-discovery technique that applies to a tree",
+    )
+    ways.add_argument("root", nargs="?", default=".",
+                      help="source tree to read (default: current directory)")
+    ways.add_argument("--only", action="append", metavar="KEY",
+                      help="run only this technique (repeatable)")
+    ways.add_argument("--budget", type=float, default=180.0,
+                      help="wall clock for the in-process techniques, in seconds")
+    ways.add_argument("--deep", action="store_true",
+                      help="also run the eight deep techniques in process "
+                           "(model, venue, bytecode and delta)")
+    ways.add_argument("--deep-budget", type=float, default=180.0,
+                      help="wall clock for the deep techniques, in seconds")
+    ways.add_argument("--contract", default="",
+                      help="narrow the model techniques to this contract")
+    ways.add_argument("--since", default="", metavar="REF",
+                      help="the git ref the delta technique compares against")
+    ways.add_argument("--max-depth", type=int, default=2,
+                      help="sequence bound for every deep search (default 2: a "
+                           "break one step deeper is outside it; 3 costs about "
+                           "25x the sequences)")
+    ways.add_argument("--list", action="store_true",
+                      help="list every technique and its need, then exit")
+    ways.add_argument("--target-code", default="", metavar="HEX|FILE",
+                      help="the target's runtime bytecode (a hex file or a "
+                           "literal): with --control-code the blindspot "
+                           "differential runs instead of naming its command")
+    ways.add_argument("--control-code", default="", metavar="HEX|FILE",
+                      help="the patched twin's runtime bytecode for the "
+                           "blindspot differential")
+    ways.add_argument("--json", action="store_true", help="render the report as JSON")
+    ways.set_defaults(func=cmd_ways)
 
     pqc = sub.add_parser(
         "pqc",

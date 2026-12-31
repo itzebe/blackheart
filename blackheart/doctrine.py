@@ -767,6 +767,28 @@ ESCALATION_DOCTRINE = (
     "the engine reports on it."
 )
 
+#: The product is the way in. Stated once here and rendered in the doctrine, the
+#: prompt block and `blackheart ways`.
+DISCOVERY_FIRST_DOCTRINE = (
+    "The product is the way in. BLACKHEART's job is to find how a system breaks, "
+    "so discovery outranks repair: a patch, a guard or a remediation is only ever "
+    "a control that proves a witness, never the deliverable. Every tree is read by "
+    "every discovery technique that applies to it -- rule packs, chain primitives, "
+    "sibling guard asymmetry, selector collision and copy drift run in process; "
+    "eight run in process under --deep, each through its own engine and the same "
+    "source authority: the bounded-exhaustive certifier, formulation across eight "
+    "levers, the relations the author relied on, metamorphic divergence, the "
+    "priced venue model, the model's own gap backlog, the bytecode of a component "
+    "the tree's source does not declare, and the surface changed since a git ref; "
+    "and the three that need a control runtime, a priced choice or a full "
+    "composition (blindspot, brain, hunt) are named with the command that runs "
+    "them -- and a technique that did not run is reported with its reason, never "
+    "dropped. The deep budget is a wall clock inside a technique as well as "
+    "between them, so one long search cannot spend it. A bounded negative is not a "
+    "clean tree, a technique that raised leaves the coverage incomplete, and no "
+    "discovery result is softened into a fix."
+)
+
 #: A statement an agent or a model writes is a claim about an artifact, and the
 #: artifact decides. Stated once here and rendered in the doctrine, the prompt
 #: block and `blackheart ground`.
@@ -1022,6 +1044,7 @@ def doctrine_dict() -> dict:
         "financial_model_doctrine": FINANCIAL_MODEL_DOCTRINE,
         "class_ledger_doctrine": CLASS_LEDGER_DOCTRINE,
         "escalation_doctrine": ESCALATION_DOCTRINE,
+        "discovery_first_doctrine": DISCOVERY_FIRST_DOCTRINE,
         "grounding_doctrine": GROUNDING_DOCTRINE,
         "grounding_claim_kinds": list(CLAIM_KINDS),
         "ledger_desync_doctrine": LEDGER_DESYNC_DOCTRINE,
@@ -1078,6 +1101,8 @@ def doctrine_prompt_block() -> str:
         "documented compatibility with that language and version, and smoke-test "
         "it; a tool is never assumed appropriate because it worked on another "
         "protocol, and an incompatible tool is BLOCKED, never substituted. "
+        "Discovery outranks repair: the product is the way in, and a patch is "
+        "only ever a control for a witness. "
         "Run a siege, not a survey: commit to one target, go where the audits "
         "stopped looking (composition, upgrade and storage layout, off-chain "
         "oracle and keeper logic), and use the tools that find subtle defects "
@@ -1304,6 +1329,16 @@ def doctrine_document() -> str:
                  "the shape in source, and prices a declared model with the market "
                  "price held constant; the executable pairs live in "
                  "`blackheart/financial/targets.py`.")
+    lines.append("")
+    lines.append("## The product is the way in")
+    lines.append("")
+    lines.append(DISCOVERY_FIRST_DOCTRINE)
+    lines.append("")
+    lines.append("`blackheart ways PATH` is the portable front door: it detects the "
+                 "tree's languages, states which techniques apply and why, runs the "
+                 "source techniques in process and names the command for the rest. "
+                 "The techniques live in `blackheart/ways/registry.py`; the "
+                 "copy-drift reader is `blackheart/ways/clone_drift.py`.")
     lines.append("")
     lines.append("## Validation and verdicts")
     lines.append("")

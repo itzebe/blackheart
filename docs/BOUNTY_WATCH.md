@@ -58,34 +58,45 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-72 independent records, in four groups:
+79 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
-| B | 17 | DeFi and Web3 |
-| C | 36 | additional programs (including web/SaaS programs read directly from their policy) |
+| B | 19 | DeFi and Web3 |
+| C | 41 | additional programs (including web/SaaS programs read directly from their policy) |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **94 policy URLs**, **50 repositories**, **64 contracts** across
+Recorded sources: **105 policy URLs**, **50 repositories**, **64 contracts** across
 8 targets (Lido 17, Ethos 21, Uniswap 7, Curve 6, Mortise 5, Safe 4, Across 3,
 Layer3 1). Eleven records have a named known-issue exclusion. Eight have **no
 public program** and say so rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 64 of 72 have an official policy URL; the 8 without one carry only unofficial
-  listings, and the 8 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
-  than inventing a program.
-- 27 of 72 have a verified repository; 45 are named gaps.
+- 69 of 79 have an official policy URL; the 10 without one carry no URL or only
+  unofficial listings, and every record marked `NO_PUBLIC_PROGRAM_FOUND` says so
+  rather than inventing a program.
+- 27 of 79 have a verified repository; 52 are named gaps.
 - Five web/SaaS records (Fyxer, Route4Me, Coda, Range, Jumpseller) were added on
   2026-12-29 with their official policy read verbatim. None states that an AI
   agent may participate, so every one keeps `ai_agent_allowed="unknown"` and
   every participation gate closed; four of the five also exclude unverified
   scanner output, and Fyxer states plainly that an unvalidated AI-generated
   report will not be triaged.
-- 8 of 72 have a verified contract inventory; 64 are named gaps. A target with no
+- 8 of 79 have a verified contract inventory; 71 are named gaps. A target with no
   recorded address is not claimed to be covered.
+- Seven records were added on 2026-12-30 with each policy page read that day:
+  Meta, Proton, Glia, Deutsche Telekom and GitHub (group C), and Intersect and
+  Ledger Donjon (group B). Two of them bar this project's automated analysis
+  outright -- Glia prohibits automated tools, scripts and scanners, and Ledger
+  Donjon accepts no report produced primarily by automated tools or AI systems
+  -- and GitHub permits automated tools only while they do not produce excessive
+  traffic (its page allows one nmap scan of one host and rejects 65,000 requests
+  in two minutes). None of the three can be hunted with this toolchain whatever
+  the operator decides, so they are monitoring-only. The Meta terms, the Proton disclosure policy and the Telekom rules
+  were not read (client-rendered pages or no official page), so their reward
+  figures and scope are recorded as reported by the operator, not verified.
 
 Every record carries its own `eligibility`, `restrictions`, `known_issues`,
 `focus` and `value_class`. Scope and eligibility are never shared between
