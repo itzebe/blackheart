@@ -183,6 +183,33 @@ class WebProbe:
         if self._needs_wall_check and self._wall is None and self._wall_checks < 2:
             self._confirm_wall()
 
+    def _is_mitigation(self, status: int, headers, body: bytes) -> bool:
+        """True when a response is the edge refusing us, not the application answering.
+
+        A body or header carrying a mitigation signature is a refusal *whatever*
+        its status, because some WAFs serve a challenge page with HTTP 200; a
+        403/429/503 after this run already got a real answer is the edge starting
+        to refuse. Either way the response says nothing about the application, so
+        a probe must not draw a conclusion from it. Measured against nbx.com: the
+        boolean differential compared two Cloudflare block pages that differed
+        only in the echoed URL and reported a SQL injection.
+        """
+        try:
+            head = " ".join(f"{k}: {v}" for k, v in headers.items())
+        except AttributeError:
+            head = ""
+        text = head + " " + body[:2048].decode("utf-8", "replace")
+        if _BLOCK_SIGNATURE.search(text):
+            return True
+        return status in _REFUSAL_STATUSES and self._saw_success
+
+    def _blocked_result(self, kind: str, url: str, status: int, reason: str) -> WebProbeResult:
+        """The result of a probe whose evidence turned out to be a mitigation."""
+        self._refused_urls.add(url)
+        return WebProbeResult(kind, url, status > 0, status, False,
+                              f"refused by a mitigation ({reason}); "
+                              "this request proved nothing", "", blocked=True)
+
     def _get(self, url: str, headers: Optional[dict] = None):
         merged = dict(self.headers)
         merged.update(headers or {})
@@ -193,7 +220,10 @@ class WebProbe:
     def reflected_xss(self, payload: str = _XSS_PAYLOAD) -> WebProbeResult:
         url = with_param(self.base_url, self.param, payload)
         self._authorize()
-        status, _h, body = self._get(url)
+        status, headers, body = self._get(url)
+        if self._is_mitigation(status, headers, body):
+            return self._blocked_result("reflected-xss", url, status,
+                                        "the page that answered is a mitigation")
         text = body.decode("utf-8", "replace")
         reflected = payload in text
         evidence = ""
@@ -250,8 +280,20 @@ class WebProbe:
                                   body=repeat_body)
         true_url = with_param(self.base_url, self.param, "blk9c1f' AND '1'='1")
         false_url = with_param(self.base_url, self.param, "blk9c1f' AND '1'='2")
-        _s, _h, t_body = self._get(true_url)
-        _s, _h, f_body = self._get(false_url)
+        s_true, h_true, t_body = self._get(true_url)
+        s_false, h_false, f_body = self._get(false_url)
+        # A differential is evidence only when both arms are real answers: two
+        # mitigation pages differ in the URL they echo, and two error pages
+        # differ for reasons that have nothing to do with a database.
+        if any(self._is_mitigation(s, h, b)
+               for s, h, b in ((s_true, h_true, t_body), (s_false, h_false, f_body))):
+            return self._blocked_result("sql-injection", url, status,
+                                        "the boolean differential compared mitigations")
+        if not (200 <= s_true < 400 and 200 <= s_false < 400):
+            return WebProbeResult(
+                "sql-injection", url, status > 0, status, False,
+                f"no conclusion: the differential arms answered HTTP {s_true}/{s_false}, "
+                "so a body difference is not a database response", "", body=f_body)
         # A difference only means something if the false payload reproduces it.
         _s, _h, f_again = self._get(false_url)
         differential = t_body != f_body and f_again == f_body
@@ -346,6 +388,9 @@ class WebProbe:
         self._authorize()
         status, headers, body = self._get(
             self.base_url, headers={"Host": evil, "X-Forwarded-Host": evil})
+        if self._is_mitigation(status, headers, body):
+            return self._blocked_result("host-header-injection", self.base_url, status,
+                                        "the page that answered is a mitigation")
         text = body.decode("utf-8", "replace")
         location = headers.get("location", "")
         reflected = evil in text or evil in location
@@ -364,6 +409,9 @@ class WebProbe:
         """
         self._authorize()
         status, headers, body = self._get(self.base_url)
+        if self._is_mitigation(status, headers, body):
+            return [self._blocked_result("csrf-missing-token", self.base_url, status,
+                                         "the page that answered is a mitigation")]
         text = body.decode("utf-8", "replace")
         set_cookie = headers.get("set-cookie", "")
         samesite = "samesite" in set_cookie.lower()
@@ -420,6 +468,8 @@ class WebProbe:
                 break
             results.extend(families[name]())
         for result in results:
+            if result.blocked:
+                continue  # already stated as a refusal by the probe that ran it
             if result.url in self._refused_urls and result.status in _REFUSAL_STATUSES:
                 result.blocked = True
                 result.finding = False

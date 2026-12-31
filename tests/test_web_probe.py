@@ -207,6 +207,81 @@ def test_sql_injection_needs_a_stable_baseline_and_a_reproducible_difference():
         server.shutdown()
 
 
+class _WafBlockPage(_Base):
+    """A mitigation that answers every request with its own page, echoing the URL.
+
+    This is the shape measured on nbx.com on 2026-12-31: the boolean SQLi
+    differential fetched two Cloudflare block pages that differed only in the URL
+    they echoed, and the probe reported a SQL injection.
+    """
+
+    status = 403
+    title = "Attention Required! | Cloudflare"
+
+    def do_GET(self):
+        payload = (f"<html><head><title>{self.title}</title></head>"
+                   f"<body>error code: 1020<br>you requested: {self.path}</body></html>")
+        self.send_response(self.status)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(payload.encode())
+
+
+class _WafChallenge200(_WafBlockPage):
+    """The same refusal served with HTTP 200, as some WAFs do."""
+
+    status = 200
+    title = "Just a moment..."
+
+
+@pytest.mark.parametrize("handler", [_WafBlockPage, _WafChallenge200])
+def test_a_mitigation_page_is_never_a_sql_injection(handler):
+    server, base = _serve(handler)
+    try:
+        results = WebProbe(_record(base), base, allow_private=True).probe_all(
+            include=("sqli",))
+        sqli = next(r for r in results if r.kind == "sql-injection")
+        assert sqli.finding is False, sqli.detail
+        assert sqli.blocked is True
+        assert "proved nothing" in sqli.detail
+    finally:
+        server.shutdown()
+
+
+@pytest.mark.parametrize("handler", [_WafBlockPage, _WafChallenge200])
+def test_a_mitigation_page_is_never_a_reflected_xss_or_csrf_lead(handler):
+    server, base = _serve(handler)
+    try:
+        probe = WebProbe(_record(base), base, allow_private=True)
+        xss = probe.reflected_xss()
+        assert xss.finding is False and xss.blocked is True
+        csrf = probe.csrf_protection()
+        assert [r.finding for r in csrf] == [False]
+        assert csrf[0].blocked is True
+    finally:
+        server.shutdown()
+
+
+def test_a_differential_on_error_pages_draws_no_conclusion():
+    """Two different error pages are not a database response either."""
+
+    class _Flaky(_Base):
+        def do_GET(self):
+            q = self._q()
+            self.send_response(500 if "1'='1" in q else 502)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(("<html>upstream said " + q + "</html>").encode())
+
+    server, base = _serve(_Flaky)
+    try:
+        sqli = WebProbe(_record(base), base, allow_private=True).sql_injection()
+        assert sqli.finding is False
+        assert "HTTP 500/502" in sqli.detail
+    finally:
+        server.shutdown()
+
+
 def test_crawl_discovers_params_and_links():
     from blackheart.web.crawl import crawl
 
