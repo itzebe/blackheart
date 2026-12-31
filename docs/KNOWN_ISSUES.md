@@ -50,6 +50,25 @@ Any mix of URLs and local files, in any format the program publishes:
 | plain-text policy | read as text, `Heading:` lines are sections |
 | audit report / disclosure page | read as text, its "known issues" section is taken |
 
+A documented-issues page usually numbers its issues as sub-headings
+(`### 5.2 Rounding favors paying less …`, `### MT-02 Dust over-credit …`). The
+dotted number or register id is the entry's identity and the subsection's body is
+its description; without that, a real 118-entry page came out as 35 fragments with
+no ids, because the numbered title was dropped as a heading. An audit may publish
+its register the same way (`## 4. Findings` + `### MT-01 — …`), which is read only
+when the document is given as `audit:`.
+
+One call can carry several documents of different kinds, so a program's policy,
+its known-issues page and its audit land in one corpus instead of three that
+overwrite each other:
+
+```bash
+blackheart preflight --program acme \
+  --doc policy:acme-terms.md \
+  --doc known-issues:acme-known-issues.md \
+  --doc audit:acme-audit.md
+```
+
 Only lines under a heading that announces known/already-reported/excluded material
 are extracted. A bullet under **In scope** is an asset, never an issue. The heading
 cues include `known issues`, `already known`, `previously reported`, `do not report`,

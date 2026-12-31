@@ -119,6 +119,59 @@ _ENTRY_HEAD = re.compile(rf"^({_ENTRY_ID})(?=[A-Z]|\s|$|[,;])")
 #: An audit register prints the vendor before the id (``Certora H-01``), or an
 #: id with no hyphen at all (``Neodyme MPL2``).
 _ENTRY_TAIL = re.compile(rf"^\S+\s+(?P<id>{_ENTRY_ID}|[A-Z]{{2,4}}\d+)$")
+#: A documented-issues document numbers its issues as sub-headings
+#: (``### 5.2 Withdrawal accounting ...``, ``### MT-02 Dust over-credit ...``).
+#: The id is the entry id and the subsection's body is its description. Without
+#: this the numbered titles were dropped as headings and only bodies survived as
+#: loose prose: a real 118-entry corpus came out as 35 fragments with no ids.
+#: The title may begin with anything a title begins with (a digit, a backtick, a
+#: quote, ``$UNRIG``): requiring a capital letter lost 13 of those 118.
+_KNOWN_HEADING_ID = re.compile(
+    rf"^(?P<id>\d{{1,2}}\.\d{{1,2}}|{_ENTRY_ID})\s+(?P<title>\S[^\n]{{3,300}})$")
+
+
+#: An audit numbers its findings in markdown too ("### 4. Functions invariant
+#: ..."), with the severity line underneath. A numbered heading without one is a
+#: section ("5. Recommendations"), not a finding.
+_AUDIT_NUMBERED_HEADING = re.compile(
+    r"^(?P<id>\d{1,2})\.\s+(?P<title>[A-Z][^\n]{3,300})$")
+
+
+def _audit_numbered_heading(text: str, following: str) -> tuple[str, str] | None:
+    """``(id, title)`` for an audit's numbered finding heading."""
+    match = _AUDIT_NUMBERED_HEADING.match(text.strip())
+    if match is None:
+        return None
+    title = match.group("title").strip()
+    if any(word in title.lower() for word in _AUDIT_HEADING_REJECT):
+        return None
+    if not following.lower().startswith("severity"):
+        return None
+    return match.group("id"), title
+
+
+def _known_entry_heading(text: str) -> tuple[str, str] | None:
+    """``(id, title)`` when a heading inside a known section opens an entry."""
+    match = _KNOWN_HEADING_ID.match(text.strip())
+    if match is None or _CODE_RANGE_ID.match(match.group("id")):
+        return None
+    return match.group("id"), match.group("title").strip()
+
+def _heading_entry(text: str, section: str,
+                   following: str = "") -> tuple[str, str] | None:
+    """``(id, title)`` when a markdown heading inside a register opens an entry.
+
+    A documented-issues section numbers its issues (``1.1``, ``MT-02``); an audit
+    numbers its findings (``4.``) and labels the next line with the severity.
+    """
+    entry = _known_entry_heading(text)
+    if entry is not None:
+        return entry
+    if section == "audit":
+        return _audit_numbered_heading(text, following)
+    return None
+
+
 #: Where one inline cell ends and the next begins.
 _CELL_BOUNDARY = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[.!?])(?=[A-Z])")
 #: A page that lists its known risks as quoted titles glues them into one
@@ -714,7 +767,11 @@ def extract_known_issues(
             title = heading.group(2).strip().lower()
             flush_entry()
             opening = _opens_known_section(title)
-            if section_open and (level <= section_level or opening):
+            # An audit publishes "## 4. Findings" as a markdown heading as often
+            # as a plain line; only the plain form was recognised, so a markdown
+            # audit corpus came back empty.
+            opening_audit = kind == "audit" and _opens_audit_findings(title)
+            if section_open and (level <= section_level or opening or opening_audit):
                 flush_section()
                 section_open = False
                 section_name = ""
@@ -729,6 +786,22 @@ def extract_known_issues(
                     for part in re.split(r"[;]", inline):
                         add(part, section_name)
                 continue
+            if opening_audit:
+                section_open = True
+                section_name = "audit"
+                section_level = level
+                continue
+            if section_open:
+                entry = _heading_entry(
+                    heading.group(2),
+                    section_name,
+                    next((line.strip() for line in lines[index + 1:index + 4]
+                          if line.strip()), ""),
+                )
+                if entry is not None:
+                    entry_open = True
+                    entry_ref, title_text = entry
+                    entry_parts.append(title_text)
             continue
 
         stripped = raw.strip()

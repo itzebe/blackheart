@@ -201,6 +201,43 @@ def test_the_prose_around_a_register_is_not_an_issue():
     assert not any("Spend authority granted outside" in t for t in texts)
 
 
+def test_a_document_that_numbers_its_issues_as_subheadings_keeps_the_titles():
+    """`### 5.2 Title` is an entry: the title is the identity, the body its text.
+
+    A real program document (118 issues under `## 1.` ... `## 8.`) came out as 35
+    fragments with no ids, because the numbered sub-heading was dropped as a
+    heading and only its body reached the corpus as loose prose. A corpus that
+    loses the titles cannot screen a candidate by what it is about.
+    """
+    text = (
+        "# Known Issues\n\n"
+        "Intro prose that is not an issue.\n\n"
+        "## 1. Trust Assumptions\n\n"
+        "### 1.1 The owner can register a minter\n"
+        "The registration can mint after 168 hours.\n\n"
+        "### 1.2 The owner can revoke a registration\n"
+        "A registration not yet effective can be revoked.\n\n"
+        "## 2. Economics\n\n"
+        "### 2.1 A bond can be posted twice\n"
+        "The bond pool is split per share.\n"
+    )
+    for kind in ("known-issues", "policy"):
+        issues = extract_known_issues(text, kind=kind)
+        by_id = {i.text.split(":")[0]: i.text for i in issues}
+        assert set(by_id) == {"1.1", "1.2", "2.1"}, (kind, by_id)
+        assert "The owner can register a minter" in by_id["1.1"]
+        assert "mint after 168 hours" in by_id["1.1"]
+        assert not any("Intro prose" in t for t in by_id.values())
+
+
+def test_a_numbered_subheading_outside_a_known_section_is_not_an_issue():
+    """The dotted-number shape is only an entry inside a documented-issues list."""
+    text = (
+        "# Program\n\n## Scope\n\n### 1.1 Contracts\n- 0xabc\n"
+    )
+    assert extract_known_issues(text) == []
+
+
 def test_a_process_section_is_not_a_known_issue_list():
     """"Duplicate reports" splits a reward; it does not document an issue."""
     texts = [i.text for i in _register_issues()]
