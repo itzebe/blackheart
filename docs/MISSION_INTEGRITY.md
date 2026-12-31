@@ -66,9 +66,45 @@ blackheart mission-integrity guard --path .blackheart/mission.json \
 blackheart mission-integrity guard --path .blackheart/mission.json \
   --kind maintenance --action "install solc" --reason "the model needs solc" \
   --return-to modeling
+
+# which mission is in force (exit 2 when none), and how to drop the registration
+blackheart mission-integrity active
+blackheart mission-integrity active --clear
 ```
 
 The module also runs directly: `python3 -m blackheart.mission_integrity ...`.
+
+Every command except `start` takes `--path`; without it the command acts on the
+mission in force (see below), so an operator who started a mission does not
+re-type the path at every step. `--path` still selects a specific record when
+more than one exists.
+
+## Which mission is in force
+
+A guard a caller has to pass is advisory: every path that does not pass it is
+unguarded, and the paths that can quietly displace the assignment are exactly the
+ones nobody remembers to wire. So `start` registers the record, and the guard is
+**discovered** by the code that acts:
+
+1. `$BLACKHEART_MISSION` names a record explicitly. `off` disables discovery.
+2. Otherwise a mission record under the working directory's `.blackheart`
+   directory, when one exists.
+3. Otherwise the pointer `start` wrote, under the mission home named by
+   `$BLACKHEART_MISSION_HOME` (by default a `mission` directory under the user's
+   home).
+
+`loop.policy.decide` and `selfimprove.apply` resolve it when they were handed no
+controller, so an external action is guarded on a path that never passed one.
+The resolution is fail-closed: a record that exists but cannot be read (a failed
+digest, a malformed file, a pointer to a missing record) **refuses** the action
+instead of answering "no mission". `finish` and `cancel` deregister the mission,
+so a completed assignment is no longer in force, and `active --clear` drops a
+stale registration.
+
+A **local** action is never gated: the operator started the loop, and the tools
+that read the workspace reach no external asset. Discovery is also what keeps a
+test suite honest -- the suite switches it off, so a developer's registered
+mission cannot refuse a test's action.
 
 ## The rules it enforces
 
@@ -92,13 +128,21 @@ The module also runs directly: `python3 -m blackheart.mission_integrity ...`.
    checkpoint, not the last attempted action.
 8. **Stalls are named.** Repeated actions, alternating (circular) work and runs
    with no completed work are reported by `stall()`.
+9. **The mission in force is discovered.** `start` registers the record and the
+   loop policy and self-improvement resolve it, so the guard applies on a path
+   that never passed a controller. A broken record refuses rather than reading as
+   "no mission".
+10. **Every guard decision is recorded.** An allowed or refused decision is
+    written to the history with its reason, so a refusal is evidence.
 
 ## Integration points
 
 - `blackheart/selfimprove.py` -- `apply(..., mission=ctl)` enters maintenance,
-  refuses a non-active mission, and returns to the interrupted phase.
+  refuses a non-active mission, and returns to the interrupted phase. Called with
+  no controller, it resolves the mission in force first.
 - `blackheart/loop/policy.py` -- `decide(..., mission=ctl)` consults the guard
-  for external actions; the default (`mission=None`) is unchanged.
+  for external actions, and resolves the mission in force when no controller was
+  passed. A local action is allowed before the guard is consulted.
 
 ## Limitations (honest)
 
@@ -112,5 +156,8 @@ The module also runs directly: `python3 -m blackheart.mission_integrity ...`.
 - **The digest detects a hand edit of the file, not a host compromise.** A party
   who controls the machine can rewrite the record and its digest; detecting that
   needs an off-host anchor, which the project rules out.
-- **The guard is advisory unless a caller passes the controller.** Existing code
-  paths are unchanged when `mission=None`.
+- **Discovery is consulted where it is wired, and nowhere else.** The loop policy
+  and self-improvement ask for the mission in force; a command that neither asks
+  nor is wired is still unguarded, and the record says so rather than implying
+  coverage. Local actions are never gated, and a registration is per host -- a
+  mission started on another machine is not in force on this one.

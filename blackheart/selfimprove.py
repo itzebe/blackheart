@@ -31,6 +31,7 @@ from typing import Any, Callable, Optional
 
 from . import depth, languages
 from .chainedlog import ChainedLog
+from .mission_integrity import find_active_mission
 from .toolchain import ensure as _ensure
 
 try:  # pragma: no cover - the public resolver when it exists
@@ -261,6 +262,11 @@ def apply(
         raise SelfImproveNotAuthorized(
             "selfimprove refuses to act without the operator's word: pass --authorized-by NAME"
         )
+
+    # The mission in force is discovered when none was passed, so provisioning
+    # cannot displace an assignment just because this caller forgot the argument.
+    if mission is None:
+        mission = find_active_mission()
 
     if mission is not None:
         mission.enter_maintenance(
