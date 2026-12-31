@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29; meta, proton, glia, deutsche-telekom, intersect, ledger-donjon and github added 2026-12-30 with each policy page read; qnap policy and advisory feed verified 2026-12-31",
+  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29; meta, proton, glia, deutsche-telekom, intersect, ledger-donjon and github added 2026-12-30 with each policy page read; qnap policy and advisory feed verified 2026-12-31; spectrocoin and nbx policies verified 2026-12-31",
   "note": "Every record is independent. Participation gates default to false; monitoring is always allowed.",
   "targets": [
     {
@@ -4863,6 +4863,115 @@
       ],
       "value_class": "high",
       "notes": "Closed-source NAS operating system and applications: there is no public source tree, so the source pipeline cannot derive a model; work is black-box against a QNAP device (or, for cloud scope, live HTTP with an authorization record). Bounty ceiling US$20k (OS), US$10k (apps), US$5k (cloud services), discretionary and not per-issue; same-root-cause reports merge into one payout."
+    },
+    {
+      "slug": "nbx",
+      "name": "NBX (Norwegian Block Exchange)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://nbx.com/en/security",
+          "kind": "program",
+          "official": true,
+          "note": "Responsible Disclosure Policy: scope and excluded hosts, excluded issue classes, Bitcoin reward tiers, safe harbor, ground rules and the disclosure policy; page states 'Updated 28.09.2021'; read 2026-12-31 (HTTP 200)."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Tiers from the policy: Critical $2,000-$5,000, High $500-$2,000, Medium $25-$100, Low $10-$25, paid in Bitcoin. The operator's list ($10-$5,000) matches the Low floor and the Critical ceiling.",
+          "Reporting channels stated by the policy: the security.txt at https://app.nbx.com/.well-known/security.txt, or disclosure@nbx.com with a PGP key published for encrypted reports; a Security Analyst triages before escalation.",
+          "The security.txt itself answered with a Cloudflare bot-challenge (HTTP 403) to a scripted client on 2026-12-31; that is a fetch block, not evidence the file is absent, so the HTML policy page is the monitored URL.",
+          "AI-agent participation is not addressed; permission stays unknown, so the gate is closed. KYC is not stated and stays unknown.",
+          "Policy text SHA-256 at first read: 09c38451716e453c3caac90a501438bd6af103bc19f8e81fdfe002d3776ff888 (read 2026-12-31; a later change is a POLICY_CHANGED event, not a re-read)."
+        ]
+      },
+      "restrictions": [
+        "Scope is *.nbx.com/*. Excluded hosts named by the policy: ravn.nbx.com, signicat.nbx.com, custody.nbx.com and auth.nbx.com.",
+        "Excluded issue classes: MITM, physical access or rooted/jailbroken devices; security hygiene (SPF, DMARC, CAA, HTTP headers, SRI, cipher suites); cryptographic implementations; non-sensitive data disclosure such as version banners; CSRF on unauthenticated or non-sensitive forms; rate limiting or bruteforce; session/token management; text injection; third-party solutions (Firebase/Google Identity Toolkit, ZenDesk, DataDog and similar).",
+        "Use only the official channels; test only in-scope systems, and interact only with test accounts you own or with explicit permission from the account holder.",
+        "If a test reaches user data (PII, PHI, card data or proprietary information), stop at the minimum needed for the PoC and report immediately.",
+        "Disclosure is coordinated (after a fix and permission, or 90 days from submission, whichever is sooner), discretionary by mutual agreement, or non-disclosure; nothing may be published before explicit permission.",
+        "The policy extends safe harbor to research that follows it and forbids extortion; the operator's authorization record is still required before any testing, because safe harbor covers research the policy permits, not a mandate to test."
+      ],
+      "known_issues": [],
+      "focus": [
+        "web",
+        "api",
+        "authentication",
+        "custody",
+        "payments"
+      ],
+      "value_class": "medium",
+      "notes": "Added 2026-12-31 from the operator's program list; policy URL, scope, excluded hosts and classes, reward tiers and disclosure terms verified by reading the official page. A published policy dated 2021 is re-read on every cycle, because a stale policy is exactly what the watchtower exists to catch. No repository or deployment is in scope, so this record is policy monitoring only. Policy text sha256 09c38451716e453c3caac90a501438bd6af103bc19f8e81fdfe002d3776ff888."
+    },
+    {
+      "slug": "spectrocoin",
+      "name": "SpectroCoin (Exchange, Wallet, Cards, Merchant Tools)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://spectrocoin.com/bug-bounty.html",
+          "kind": "program",
+          "official": true,
+          "note": "Self-hosted program: scope, ineligibility list, reward tiers, responsible-disclosure rules, a non-prosecution clause and the email channel on one page; re-read 2026-12-31 (HTTP 200)."
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Tiers from the policy: Critical $4,000-$15,000, High $1,000-$4,000, Medium $200-$1,000, Low up to $200; the operator's list ($200-$15,000) matches the Medium floor and the Critical ceiling. No maximum is set and the final amount is the program's discretion; rewards are paid in Bitcoin or Ether.",
+          "Reporting channel stated by the policy: security@spectrocoin.com (the address is obfuscated in the page source; it resolves to that mailbox).",
+          "The policy excludes any researcher who is a resident or individual located in a country subject to international sanctions (EC, FATF, US, UN). Nigeria is not named, but residence and legal status are facts only the operator can confirm, so eligibility stays unknown rather than assumed true.",
+          "KYC is not stated: the policy asks for a BTC/ETH payout address and names no identity check, so it stays unknown.",
+          "AI-agent participation is not addressed; permission stays unknown, so the gate is closed.",
+          "Policy text SHA-256 at first read: 853d9594cef6710afde94271477124715f8552d6f13ecfc20c6bda902c8d019d (read 2026-12-31; a later change is a POLICY_CHANGED event, not a re-read).",
+          "Safe harbour is stated in substance, not by name: \"To encourage responsible disclosure, we are not going to start legal action against the researchers who point out a problem provided they do their best to follow the guidelines above.\" The first reading of this record looked for the label and missed the clause; corrected 2026-12-31.",
+          "The policy's own conditions bound any work: own account only for account-based tests, never another user's account, no data destruction or service disruption, no public disclosure, unknown/unreported bugs only.",
+          "https://spectrocoin.com/.well-known/security.txt is live (HTTP 200): Contact security@spectrocoin.com, Expires 2027-04-28, Policy and Acknowledgments both point at the bounty page.",
+          "The service restricts Nigerian residents: https://auth.spectrocoin.com/api/restricted-countries/details returns restrictedCountries = SOM, MLI, NGA, PAK, SDN (disabledCountries holds the EU states, USA, GBR and others). This is a service restriction, not a bounty-program exclusion, but it means an operator resident in Nigeria cannot open the account that account-based testing requires.",
+          "The bounty page is dynamic (Next.js build id and edge tokens change per request), so a raw HTML SHA-256 is not a stable provenance anchor: two reads of the same page gave 853d9594... and 9e986e2d.... A normalised text digest is the right anchor for this program."
+        ]
+      },
+      "restrictions": [
+        "Scope is every SpectroCoin service: web platform, the iOS and Android apps, SpectroCoin Wallet, the API, Merchant Tools, Cards and the Exchange.",
+        "Excluded by the policy: missing DNSSEC; host header injection without a specific demonstrable impact; Flash-based exploits; CSRF on unauthenticated or non-sensitive forms; clickjacking on pages with no sensitive actions; anything needing MITM, physical access to a device, or a rooted/jailbroken device.",
+        "Only unknown and previously unreported vulnerabilities are eligible, one bounty per bug, first reporter only. The program may still judge a report insignificant at its discretion.",
+        "A report needs a step-by-step reproducible PoC (HTTP requests/responses with affected parameters, browser/OS/device, stated impact). If the security team cannot reproduce it, no bounty is allocated.",
+        "Do not publish any detail or file publicly (YouTube, Imgur, Pastebin included); act in good faith, do not read or modify another user's account, and use your own account where account access is needed.",
+        "Return any funds moved during a test in full; delete private data you inadvertently accessed after notifying the team.",
+        "The page promises not to start legal action against a researcher who follows the guidelines, but states no formal safe-harbor or authorization clause, so the operator's authorization record is still required before any testing."
+      ],
+      "known_issues": [],
+      "focus": [
+        "web",
+        "api",
+        "mobile",
+        "authentication",
+        "payments"
+      ],
+      "value_class": "high",
+      "notes": "Added 2026-12-31 from the operator's program list; policy URL, scope, exclusions and reward tiers verified by reading the official page. No code repository or deployment is in scope, so this record is policy monitoring only until the operator writes an authorization record naming the in-scope assets. Policy text sha256 853d9594cef6710afde94271477124715f8552d6f13ecfc20c6bda902c8d019d."
     },
     {
       "slug": "meta",

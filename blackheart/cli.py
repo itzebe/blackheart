@@ -15272,7 +15272,7 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
     from .web.active import ActiveProbe
     from .web.probe import WebProbe
     from .web.record import record_web_results
-    from .web.triage import triage_web
+    from .web.triage import exit_status, triage_web
 
     try:
         with open(args.authorization, encoding="utf-8") as fh:
@@ -15370,7 +15370,7 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
             if outcome.record is not None:
                 print(f"      recorded {outcome.record.finding_id} "
                       f"({outcome.record.status})")
-    return 1 if any(r.finding for r in results) else 0
+    return exit_status(results)
 
 
 def cmd_web_scan(args: argparse.Namespace) -> int:
