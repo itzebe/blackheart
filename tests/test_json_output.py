@@ -46,3 +46,45 @@ def test_the_hunt_export_survives_a_bytes_domain():
 
     payload = json.loads(json.dumps(result.to_dict(), default=json_default))
     assert "model_coverage" in payload
+
+
+def test_the_pipeline_export_survives_a_creation_binding():
+    """The pipeline report carries a ``CreationBinding`` -- the child a creation
+    deployed -- which ``json.dumps`` cannot encode.
+
+    Measured on trust-ethos/ethos-smart-contracts@cb19ddf: `pipeline --source src
+    --contract EthosMarket --protocol --json` died with "Object of type
+    CreationBinding is not JSON serializable" AFTER the search had finished, and
+    `--out` could not write the artifact either. Both go through `jsonio` now.
+    """
+    from blackheart.jsonio import dumps
+    from blackheart.pipeline import PipelineConfig, run_source_pipeline
+
+    fixture = Path(__file__).parent / "fixtures" / "factory_vault"
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(fixture), contract_name="FactoryVault", protocol=True,
+        max_depth=2, certify_max_sequences=2000))
+    payload = result.to_dict()
+
+    # The payload really does carry a value json.dumps rejects, so the test is not
+    # vacuous: without the sanitiser this raise is the defect.
+    try:
+        json.dumps(payload)
+    except TypeError:
+        pass
+    else:  # pragma: no cover - the fixture stopped producing a creation binding
+        raise AssertionError("payload no longer carries a non-JSON model value")
+
+    rendered = json.loads(dumps(payload))
+    assert rendered["status"] == result.status
+
+    # And the emitter must use the sanitiser. Asserting only on the payload would
+    # leave the CLI free to regress to json.dumps with the suite still green, which
+    # is exactly what was measured: with the emit reverted the payload test passed.
+    import inspect
+
+    from blackheart import cli as cli_module
+
+    source = inspect.getsource(cli_module.cmd_pipeline)
+    assert "_jsonio.dumps(payload" in source
+    assert "json.dumps(payload" not in source

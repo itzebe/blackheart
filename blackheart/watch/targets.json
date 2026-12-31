@@ -4274,6 +4274,22 @@
           "do_not_report": true,
           "monitor": false,
           "evidence": "https://whitepaper.ethos.network/security/bug-bounty"
+        },
+        {
+          "id": "ETHOS-KI-04-REWARDS-UPDATE-FREQUENCY",
+          "summary": "EthosRewards update frequency: rewards are calculated each time the contract is updated, so frequent updates pay out slightly less in total than infrequent ones; the difference is small and stays in the reward pool. NARROW: a report showing one user gaining at another user's expense is still eligible, so only the aggregate under-payment is excluded",
+          "status": "EXCLUDED",
+          "keywords": [
+            "rewards",
+            "update frequency",
+            "frequent updates",
+            "payout timing",
+            "reward pool",
+            "ethosrewards"
+          ],
+          "do_not_report": true,
+          "monitor": false,
+          "evidence": "https://whitepaper.ethos.network/security/bug-bounty"
         }
       ],
       "focus": [

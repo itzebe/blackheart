@@ -13169,10 +13169,15 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
             stage_report.to_dict(),
         ))
     payload = result.to_dict()
+    # The pipeline report carries model values (a CreationBinding names the child a
+    # creation deployed), so it goes through the one sanitiser rather than json.dumps:
+    # `--json` and `--out` both died with "Object of type CreationBinding is not JSON
+    # serializable" AFTER the search had finished.
+    from . import jsonio as _jsonio
     if args.out:
-        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        Path(args.out).write_text(_jsonio.dumps(payload, indent=2), encoding="utf-8")
     if args.json:
-        print(json.dumps(payload, indent=2))
+        print(_jsonio.dumps(payload, indent=2))
     else:
         where = (f"source={config.source_path} contract={config.contract_name or result.target}"
                  if config.source_path else
