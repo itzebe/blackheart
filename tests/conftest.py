@@ -55,6 +55,27 @@ def _offline_toolchain_installs(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _isolated_cloud_state(tmp_path_factory):
+    """The cloud barrier must never read the operator's shell or home directory.
+
+    A ``BLACKHEART_CLOUD_MACHINE`` exported for a live run made the cloud CLI
+    tests resolve a machine the fake does not serve (the barrier refused with
+    exit 5), and a readiness record under ``~/.blackheart/cloud`` would let one
+    run answer for another. The credential goes too: the suite must never reach
+    the real API, and the tests that need one inject a fake key.
+    """
+    import os
+
+    for name in ("BLACKHEART_CLOUD_MACHINE", "INSTABOX_MACHINE",
+                 "BLACKHEART_REQUIRE_CLOUD", "BLACKHEART_READY_TTL",
+                 "INSTABOX_API_KEY"):
+        os.environ.pop(name, None)
+    os.environ["BLACKHEART_CLOUD_STATE_DIR"] = str(
+        tmp_path_factory.mktemp("cloud-state"))
+    yield
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _isolated_durable_stores(tmp_path_factory):
     """Point the durable stores at a temporary tree for the whole session.
 
@@ -71,6 +92,11 @@ def _isolated_durable_stores(tmp_path_factory):
     # A learned bounty order on the developer's machine must not reorder a
     # fixture run: the suite reads its own (absent) lesson file.
     os.environ["BLACKHEART_BOUNTY_LESSONS"] = str(root / "bounty-lessons.json")
+    # No ambient mission. The guard discovers the mission in force, so an
+    # operator's registered mission would otherwise refuse a test's external
+    # action (or a test's ``start`` would overwrite the operator's registration).
+    os.environ["BLACKHEART_MISSION"] = "off"
+    os.environ["BLACKHEART_MISSION_HOME"] = str(root / "mission")
     yield root
 
 

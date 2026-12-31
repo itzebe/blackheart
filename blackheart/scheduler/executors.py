@@ -170,10 +170,80 @@ EXECUTORS: dict[str, Callable[[Any, ExecContext], ExecOutcome]] = {
 }
 
 
+def _job_requests_cloud(job: Any) -> bool:
+    """Does this job run on the InstaBox machine?
+
+    A job says so in its payload (``cloud`` or ``machine``), and
+    ``BLACKHEART_REQUIRE_CLOUD=1`` makes every job say so. The answer decides
+    whether the pre-task barrier runs before the engine, never whether the job
+    may skip it.
+    """
+    payload = getattr(job, "payload", None) or {}
+    if isinstance(payload, dict) and (payload.get("cloud") or payload.get("machine")):
+        return True
+    try:
+        from ..cloud.lifecycle import cloud_required
+
+        return cloud_required()
+    except Exception:  # noqa: BLE001 - the scheduler must not fail on an import
+        return False
+
+
+def _with_cloud_barrier(
+    executor: Callable[[Any, ExecContext], ExecOutcome], kind: str
+) -> Callable[[Any, ExecContext], ExecOutcome]:
+    """Run the pre-task barrier before a job that needs the cloud machine.
+
+    A blocked machine produces a *retryable* failure with the real classification.
+    The job stays in the queue (the scheduler's own retry/lease handling applies)
+    and the engine never runs -- and never runs locally instead, which would be a
+    silent change of execution environment.
+    """
+
+    def wrapped(job: Any, ctx: ExecContext) -> ExecOutcome:
+        if not _job_requests_cloud(job):
+            return executor(job, ctx)
+        from ..cloud.lifecycle import (
+            MachineUnavailable,
+            ensure_execution_environment_ready,
+            EventLedger,
+        )
+
+        payload = getattr(job, "payload", None) or {}
+        selector = payload.get("machine") if isinstance(payload, dict) else None
+        task_id = str(getattr(job, "id", "") or "")
+        ledger = EventLedger()
+        try:
+            identity = ensure_execution_environment_ready(
+                selector=selector, task_id=task_id, ledger=ledger
+            )
+        except MachineUnavailable as exc:
+            return ExecOutcome(
+                ok=False,
+                retryable=exc.retryable,
+                summary=f"blocked: machine unavailable ({exc.classification})",
+                error=str(exc),
+                result={
+                    "machine_unavailable": exc.to_dict(),
+                    "events": [e.to_dict() for e in ledger.events()],
+                },
+            )
+        outcome = executor(job, ctx)
+        outcome.result = {
+            **(outcome.result or {}),
+            "machine": identity.to_dict(),
+            "lifecycle_events": [e.to_dict() for e in ledger.events()],
+        }
+        return outcome
+
+    wrapped.__name__ = f"{getattr(executor, '__name__', kind)}_with_cloud_barrier"
+    return wrapped
+
+
 def get_executor(kind: str) -> Callable[[Any, ExecContext], ExecOutcome]:
     if kind not in EXECUTORS:
         raise KeyError(f"unknown job kind {kind!r}; known: {sorted(EXECUTORS)}")
-    return EXECUTORS[kind]
+    return _with_cloud_barrier(EXECUTORS[kind], kind)
 
 
 __all__ = [

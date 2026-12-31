@@ -427,15 +427,26 @@ guards the actions that could quietly displace it.
 - Research that shares no token with the assignment is refused as unrelated.
 - Maintenance is a supporting operation: it needs a reason, a bounded scope and a
   return path, and control returns to the interrupted phase. No recursive repair.
+- **The mission is in force, not passed.** `start` registers the record,
+  `find_active_mission()` resolves it (the environment variable, then a
+  conventional record under the working directory, then the registered pointer),
+  and `loop.policy.decide` / `selfimprove.apply` ask when they were handed no
+  controller -- so an external action is guarded on a path that never wired the
+  argument. A record that exists but cannot be read refuses the action instead of
+  reading as "no mission"; a completed or cancelled mission is deregistered; a
+  local action is never gated.
 - `selfimprove.apply(..., mission=ctl)` refuses a non-active mission and records
   the provision as maintenance; `loop.policy.decide(..., mission=ctl)` consults
-  the guard for external actions (the default `mission=None` is unchanged).
+  the guard for external actions.
+- Every guard decision -- allowed or refused -- is written to the record, so a
+  refusal is evidence rather than a silence.
 - `complete()` requires evidence; an empty response, a timeout or a tool failure
   is never completion; `finish()` refuses while any criterion is unmet.
 - `recover()` restores the last verified checkpoint, not the last attempt.
 
-Operate it with `blackheart mission-integrity start|status|guard|complete|finish|checkpoint|recover`;
-see `docs/MISSION_INTEGRITY.md`. The relevance check is a token heuristic (a drift
+Operate it with `blackheart mission-integrity` (`start`, `status`, `active`,
+`guard`, `complete`, `finish`, `checkpoint`, `recover`); see
+`docs/MISSION_INTEGRITY.md`. The relevance check is a token heuristic (a drift
 brake, not a semantic judge) and the digest detects a hand edit, not a host
 compromise -- both are stated in the doc.
 
@@ -454,6 +465,22 @@ They are a floor: item 8 above (authorization first, local/forks only, no
 destructive testing, no fabricated evidence) and item 9 (the operator's word) are
 in tension only in appearance -- the restrictions are the one thing the operator's
 word cannot override. A run that would cross one stops and reports the boundary.
+
+**Authorization is granted once, not per mission** (`blackheart/authz/envelope.py`).
+The operator writes one dated envelope naming the programs they authorize, the
+assets each covers and the mode (`ACTIVE_TESTING` / `READ_ONLY_SOURCE_REVIEW` /
+`MONITOR`); every run then reads it and acts inside it, with no per-target flag and
+no prompt. `Target.submission_permitted` consults it (`authz_source == "envelope"`),
+and `Envelope.authorization_record` builds the dated record the existing gate
+already consumes, so `assert_authorized` still decides every asset. The envelope
+grants the operator's two gates and nothing else: a program's own facts
+(`program_status`, `ai_agent_allowed`) are never overridden, an asset outside a
+grant is refused, and an absent, unsigned, undated, expired, unparsable or
+unknown-mode envelope authorizes nothing -- each is a reason, never a silent
+grant. A grant that stays silent about eligibility leaves the gate closed. Do not
+replace this with "no record means permission": that removes the one condition
+the operator's word cannot override. Acceptance bar:
+`tests/test_authz_envelope.py`.
 
 ## A claim is grounded in an artifact, or it is not made
 
@@ -837,7 +864,29 @@ import closure).
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
   `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/FUNNEL.md`, `docs/PROOF.md`,
-  `docs/DELIVERY.md`, `docs/GROUNDING.md`, `docs/WAYS.md`.
+  `docs/DELIVERY.md`, `docs/GROUNDING.md`, `docs/WAYS.md`, `docs/CLOUD_EXECUTION.md`.
+- **No remote task begins on an unverified machine.** `blackheart/cloud/lifecycle.py`
+  (`ensure_execution_environment_ready`, `blackheart cloud lifecycle`) is the
+  pre-task barrier: discover the machine by id or name (case-insensitive, never a
+  guess) -> read its state -> reuse `running`, `wake` an idle-suspended one
+  (`POST /v1/machines/{id}/wake`), `start` a stopped one
+  (`POST /v1/machines/{id}/start` + poll `GET /v1/operations/{id}`) -> wait
+  (bounded) -> **verify with a real remote command** asking for the machine's own
+  hostname and kernel. A machine that reports `running` and cannot execute is a
+  blocked task, never a reason to run locally: the module has no local path.
+  Every dispatch goes through it -- `cloud execute`/`connect`/`doctor`,
+  `CloudRunner.open`, and every scheduler executor (`get_executor`),
+  `BLACKHEART_REQUIRE_CLOUD=1` making it mandatory for all jobs. Ten tasks share
+  one startup (per-machine thread lock + cached identity; `flock` across
+  processes; a readiness record that is re-verified, not trusted), a crash
+  mid-start attaches to the operation in flight, and a lock that cannot be taken
+  is reported (`locked`). Events are a secret-free JSONL ledger
+  (`MACHINE_DISCOVERED` -> `MACHINE_STATE_CHECKED` -> `MACHINE_START_REQUESTED` ->
+  `MACHINE_STARTING` -> `MACHINE_READY` -> `TASK_RELEASED_AFTER_MACHINE_READY`,
+  or `MACHINE_START_FAILED` + `TASK_BLOCKED_MACHINE_UNAVAILABLE` with a
+  classification). Acceptance bar: `tests/test_cloud_lifecycle.py`; verified live
+  on 2026-12-31 (jonathan, suspended -> wake -> `instabox-jonathan`, 22.6 s).
+>>>>>>> origin/main
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`

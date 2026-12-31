@@ -132,6 +132,10 @@ class FakeInstaBox:
         self.exec_log.append(cmd)
         if cmd.startswith("mkdir"):
             stdout = ""
+        elif "BLACKHEART_READY" in cmd:
+            # The pre-task readiness probe: a real command whose output only the
+            # machine can produce. The machine answers it because it is running.
+            stdout = "BLACKHEART_READY instabox-remote 6.18.60-instabox\n"
         elif cmd.startswith("sha256sum"):
             path = cmd.split("'")[1] if "'" in cmd else cmd.split()[-1]
             data = self.files.get(path, b"")
@@ -540,8 +544,9 @@ def test_cli_execute_propagates_the_command_exit_code(monkeypatch, tmp_path):
     original = fake._exec
 
     def failing_exec(body):
-        # Directory setup still succeeds; only the workload command fails.
-        if body.get("cmd", "").startswith("mkdir"):
+        # Setup and the readiness probe still succeed; only the workload fails.
+        cmd = body.get("cmd", "")
+        if cmd.startswith("mkdir") or "BLACKHEART_READY" in cmd:
             return original(body)
         return 200, json.dumps({
             "stdout": "", "stderr": "boom", "exitCode": 7,
@@ -581,7 +586,9 @@ def test_network_failure_never_falls_back_to_local(monkeypatch, capsys, tmp_path
     sentinel = tmp_path / "this-would-exist-if-run-locally"
     rc = cli.main(["cloud", "execute", "--workdir", str(tmp_path), "--",
                    f"touch {sentinel}"])
-    assert rc == cli.EXIT_CLOUD_FAILED
+    # The pre-task barrier fails first, so the exit code names the machine rather
+    # than the command; the contract this test guards is unchanged.
+    assert rc == cli.EXIT_CLOUD_MACHINE_UNAVAILABLE
     assert not sentinel.exists(), "cloud execution must never fall back to local"
     assert "network error" in capsys.readouterr().err
 

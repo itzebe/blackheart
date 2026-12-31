@@ -170,14 +170,33 @@ class Target:
     notes: str = ""
 
     @property
+    def authz_source(self) -> str:
+        """Where the *operator's* participation grant comes from, if anywhere.
+
+        ``registry`` when this record carries the two operator gates itself;
+        ``envelope`` when a dated standing authorization covers the program (see
+        ``blackheart.authz.envelope``); empty when neither does.
+        """
+        if (self.eligibility.participation_authorized
+                and self.eligibility.platform_participation_allowed):
+            return "registry"
+        from ..authz.envelope import standing
+        if standing().allows(self.slug):
+            return "envelope"
+        return ""
+
+    @property
     def submission_permitted(self) -> bool:
-        """True only when every participation gate is explicitly satisfied."""
-        return (
-            self.program_status == "ACTIVE"
-            and self.eligibility.ai_agent_allowed == "true"
-            and self.eligibility.participation_authorized
-            and self.eligibility.platform_participation_allowed
-        )
+        """True when the program's own facts allow it *and* the operator granted it.
+
+        Two facts belong to the program (it is active; it permits an AI agent) and
+        are never overridden here. The two participation gates are the operator's,
+        and they are satisfied either by this record or by the operator's dated
+        standing authorization -- grant once, act without asking again.
+        """
+        if self.program_status != "ACTIVE" or self.eligibility.ai_agent_allowed != "true":
+            return False
+        return bool(self.authz_source)
 
     @property
     def research_only(self) -> bool:

@@ -7481,6 +7481,7 @@ def cmd_selfimprove(args: argparse.Namespace) -> int:
     plan, never a tier: the depth stays what ``depth-scan`` measured.
     """
     from . import selfimprove
+    from .mission_integrity import MissionGuardError, MissionIntegrityError
 
     try:
         if args.apply:
@@ -7495,6 +7496,11 @@ def cmd_selfimprove(args: argparse.Namespace) -> int:
         actions = selfimprove.plan(args.source, root=args.root or ".")
     except selfimprove.SelfImproveNotAuthorized as exc:
         print(f"selfimprove: {exc}", file=sys.stderr)
+        return 2
+    except (MissionGuardError, MissionIntegrityError) as exc:
+        # Discovery is on: a registered mission that is not active (or cannot be
+        # read) refuses provisioning, and a traceback is not a refusal.
+        print(f"selfimprove: refused by the mission in force: {exc}", file=sys.stderr)
         return 2
     for action in actions:
         print(f"{action.status:<9} {action.kind:<9} {action.target}")
@@ -11689,6 +11695,85 @@ EXIT_CLOUD_FAILED = 1
 EXIT_CLOUD_NO_CREDENTIAL = 3
 EXIT_CLOUD_AUTH = 4
 EXIT_CLOUD_NO_MACHINE = 5
+# The machine exists but could not be made ready and verified. The task did not
+# execute: BLACKHEART has no local fallback, so this is a stop, not a degrade.
+EXIT_CLOUD_MACHINE_UNAVAILABLE = 6
+
+
+def _cloud_unavailable(exc: BaseException) -> int:
+    """Report a blocked task with its classification; return the exit code."""
+    from .cloud.lifecycle import MachineUnavailable
+
+    if isinstance(exc, MachineUnavailable):
+        print(f"cloud: machine unavailable -- {exc}\n  classification: "
+              f"{exc.classification}\n  retryable: {exc.retryable}\n"
+              f"  the task is blocked; BLACKHEART never falls back to local "
+              f"execution.", file=sys.stderr)
+        return {
+            "auth": EXIT_CLOUD_AUTH,
+            "no_machine": EXIT_CLOUD_NO_MACHINE,
+        }.get(exc.classification, EXIT_CLOUD_MACHINE_UNAVAILABLE)
+    print(f"cloud: machine unavailable -- {exc}", file=sys.stderr)
+    return EXIT_CLOUD_MACHINE_UNAVAILABLE
+
+
+def _cloud_ensure(client, cfg, *, task_id: str, fresh: bool = False):
+    """The pre-task barrier: return (identity, exit_code) or (None, code).
+
+    Every remote dispatch goes through this: `execute` cannot begin a command,
+    and `lifecycle` exists to do nothing else, so no CLI path can start work on a
+    machine whose readiness was never proved.
+    """
+    from .cloud.lifecycle import ensure_execution_environment_ready
+
+    try:
+        identity = ensure_execution_environment_ready(
+            client=client,
+            selector=cfg.machine,
+            task_id=task_id,
+            fresh=fresh,
+        )
+    except Exception as exc:  # noqa: BLE001 - a blocked task is a stop, not a crash
+        return None, _cloud_unavailable(exc)
+    print(f"cloud: {identity.line()}")
+    return identity, EXIT_CLOUD_OK
+
+
+def cmd_cloud_lifecycle(args: argparse.Namespace) -> int:
+    """Start or resume the machine, wait for it and VERIFY it (the barrier alone)."""
+    from .cloud.lifecycle import EventLedger, LifecycleConfig, state_dir
+
+    cfg = _cloud_config(args)
+    client, rc = _cloud_client(cfg)
+    if client is None:
+        return rc
+    ledger = EventLedger(state_dir() / "lifecycle-events.jsonl")
+    task_id = args.task_id or "cli"
+    try:
+        from .cloud.lifecycle import ensure_execution_environment_ready
+
+        identity = ensure_execution_environment_ready(
+            client=client,
+            selector=cfg.machine,
+            ledger=ledger,
+            task_id=task_id,
+            fresh=args.fresh,
+        )
+    except Exception as exc:  # noqa: BLE001 - classified by the shared reporter
+        code = _cloud_unavailable(exc)
+        print(json.dumps({"events": [e.to_dict() for e in ledger.events()]}, indent=2))
+        return code
+    if args.json:
+        print(json.dumps({
+            "machine": identity.to_dict(),
+            "config": LifecycleConfig.from_env().to_dict(),
+            "events": [e.to_dict() for e in ledger.events()],
+        }, indent=2))
+    else:
+        print(f"cloud: {identity.line()}")
+        for event in ledger.events():
+            print(f"  {event.line()}")
+    return EXIT_CLOUD_OK
 
 
 def _cloud_config(args: argparse.Namespace):
@@ -11797,13 +11882,23 @@ def cmd_cloud_doctor(args: argparse.Namespace) -> int:
         f"{machine.get('name')} ({machine.get('id')})",
     ))
 
-    # 4. readiness + resources + persistent storage
-    from .cloud import machine_is_ready
+    # 4. the pre-task barrier: start/resume, wait, and verify remotely
+    from .cloud.lifecycle import ensure_execution_environment_ready
 
-    state = machine.get("state")
-    wake_note = "" if state == "running" else " (exec will wake it)"
-    checks.append(("machine ready", machine_is_ready(machine),
-                   f"state={state}{wake_note}"))
+    try:
+        identity = ensure_execution_environment_ready(
+            client=client, selector=cfg.machine, task_id="cloud-doctor"
+        )
+    except Exception as exc:  # noqa: BLE001 - a blocked machine is a failed check
+        checks.append(("machine ready", False, str(exc)[:200]))
+        _report_cloud_checks(checks)
+        return EXIT_CLOUD_MACHINE_UNAVAILABLE
+    machine = {**machine, "state": identity.state}
+    checks.append((
+        "machine ready", True,
+        f"{identity.name} {identity.via} and verified: host={identity.host} "
+        f"kernel={identity.kernel}",
+    ))
     spec = machine.get("spec") or {}
     checks.append((
         "resources reported", bool(spec.get("vcpus") and spec.get("memMiB")),
@@ -11885,9 +11980,10 @@ def cmd_cloud_connect(args: argparse.Namespace) -> int:
         print(f"cloud: {exc}", file=sys.stderr)
         return EXIT_CLOUD_FAILED
 
-    machine, rc = _cloud_resolve(client, cfg)
-    if machine is None:
+    identity, rc = _cloud_ensure(client, cfg, task_id="cloud-connect")
+    if identity is None:
         return rc
+    machine = {"id": identity.machine_id, "name": identity.name, "state": identity.state}
     print(f"connected as {me.get('login', '?')} @ {cfg.server}")
     _print_machine(machine)
     if args.json:
@@ -11919,15 +12015,27 @@ def cmd_cloud_status(args: argparse.Namespace) -> int:
         disk = {}
 
     from .cloud import machine_summary
+    from .cloud.lifecycle import readiness_report
 
     summary = machine_summary(machine)
     print(f"machine {summary['name']} ({summary['id']}) state={summary['state']}")
     _print_machine(machine)
+    # Read-only: a cached readiness record, never a startup. `cloud lifecycle`
+    # (or any task) performs the start, the wait and the remote proof.
+    ready = readiness_report(selector=cfg.machine)
+    record = ready.get("record") or {}
+    if record:
+        print(f"  last verified  {record.get('checked_at', '?')} "
+              f"host={record.get('host', '?')} "
+              f"({'recent' if ready.get('verified_recently') else 'stale'})")
+    else:
+        print("  last verified  never (run: blackheart cloud lifecycle)")
     for fs in disk.get("filesystems", []) if isinstance(disk, dict) else []:
         print(f"  fs {fs.get('mount'):8} used {fs.get('usedPct')}% "
               f"({fs.get('level')})")
     if args.json:
-        print(json.dumps({"machine": summary, "disk": disk}, indent=2))
+        print(json.dumps({"machine": summary, "disk": disk, "readiness": ready},
+                         indent=2))
     return EXIT_CLOUD_OK
 
 
@@ -11940,12 +12048,21 @@ def cmd_cloud_execute(args: argparse.Namespace) -> int:
     client, rc = _cloud_client(cfg)
     if client is None:
         return rc
-    machine, rc = _cloud_resolve(client, cfg)
-    if machine is None:
-        return rc
 
     engagement_id = args.engagement or new_engagement_id()
-    runner = CloudRunner(client, machine, engagement_id, workdir_root=cfg.workdir_root)
+    # The pre-task barrier: start or resume the machine, wait for it and verify it
+    # with a real command BEFORE the engagement directory exists. There is no
+    # path from here to local execution.
+    identity, rc = _cloud_ensure(client, cfg, task_id=engagement_id)
+    if identity is None:
+        return rc
+    runner = CloudRunner(
+        client,
+        {"id": identity.machine_id, "name": identity.name, "state": identity.state},
+        engagement_id,
+        workdir_root=cfg.workdir_root,
+    )
+    runner.identity = identity
     runner.create()
 
     if not args.command:
@@ -11962,7 +12079,7 @@ def cmd_cloud_execute(args: argparse.Namespace) -> int:
         print(f"cloud: {exc}", file=sys.stderr)
         return EXIT_CLOUD_FAILED
 
-    print(f"# engagement {engagement_id} on {machine.get('name')} "
+    print(f"# engagement {engagement_id} on {runner.machine_name} "
           f"(exit {res.exit_code}, {res.duration_ms} ms)")
     if res.stdout:
         sys.stdout.write(res.stdout)
@@ -11982,7 +12099,9 @@ def cmd_cloud_execute(args: argparse.Namespace) -> int:
         print(f"artifact {art.name} -> {art.local_path} "
               f"sha256={art.sha256} verified={art.verified}")
     if args.json:
-        print(json.dumps({"engagement": engagement_id, "machine": machine.get("name"),
+        print(json.dumps({"engagement": engagement_id,
+                          "machine": runner.machine_name,
+                          "verified": identity.to_dict(),
                           "result": res.to_dict()}, indent=2))
     return EXIT_CLOUD_OK if res.ok else res.exit_code
 
@@ -12958,6 +13077,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         project_root=getattr(args, "project_root", "") or "",
         include_paths=tuple(getattr(args, "include_path", []) or ()),
         remappings=tuple(getattr(args, "remapping", []) or ()),
+        via_ir=getattr(args, "via_ir", None),
         control_source=getattr(args, "control_source", "") or "",
         control_contract=getattr(args, "control_contract", "") or "",
         derive_control=bool(getattr(args, "derive_control", False)),
@@ -13056,10 +13176,15 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
             stage_report.to_dict(),
         ))
     payload = result.to_dict()
+    # The pipeline report carries model values (a CreationBinding names the child a
+    # creation deployed), so it goes through the one sanitiser rather than json.dumps:
+    # `--json` and `--out` both died with "Object of type CreationBinding is not JSON
+    # serializable" AFTER the search had finished.
+    from . import jsonio as _jsonio
     if args.out:
-        Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        Path(args.out).write_text(_jsonio.dumps(payload, indent=2), encoding="utf-8")
     if args.json:
-        print(json.dumps(payload, indent=2))
+        print(_jsonio.dumps(payload, indent=2))
     else:
         where = (f"source={config.source_path} contract={config.contract_name or result.target}"
                  if config.source_path else
@@ -20347,6 +20472,16 @@ def build_parser() -> argparse.ArgumentParser:
     car.add_argument("--json", action="store_true")
     car.set_defaults(func=cmd_cloud_artifacts)
 
+    clf = csub.add_parser("lifecycle", parents=[cloud_common],
+                          aliases=["ensure-ready"],
+                          help="start or resume the machine, wait, and verify it")
+    clf.add_argument("--task-id", default="",
+                     help="the task this startup is for (recorded in the events)")
+    clf.add_argument("--fresh", action="store_true",
+                     help="ignore a recent readiness record and verify now")
+    clf.add_argument("--json", action="store_true")
+    clf.set_defaults(func=cmd_cloud_lifecycle)
+
     # -- Chrome VRP research engagement --------------------------------- #
     chrome_common = argparse.ArgumentParser(add_help=False)
     chrome_common.add_argument("--binary", default=argparse.SUPPRESS,
@@ -20761,6 +20896,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="with --compiler-ast, an import root (repeatable)")
     pl.add_argument("--remapping", action="append", default=[],
                     help="with --compiler-ast, a solc remapping PREFIX=TARGET (repeatable)")
+    pl.add_argument(
+        "--via-ir", action=argparse.BooleanOptionalAction, default=None,
+        help="force solc's viaIR setting. A verified-source tree declares none, and a "
+             "contract built with it does not compile without it ('Stack too deep')")
     pl.add_argument("--control-source", default="",
                     help="with --source, a guarded source tree/file for the control")
     pl.add_argument("--control-contract", default="",

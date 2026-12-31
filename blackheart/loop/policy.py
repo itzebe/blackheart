@@ -23,6 +23,7 @@ from typing import Any
 
 from ..authz import assert_authorized
 from ..authz import AuthorizationError
+from ..mission_integrity import MissionIntegrityError, find_active_mission
 from .tools import Access, Effect, ToolSpec, effective_access, named_asset
 
 
@@ -62,9 +63,24 @@ def decide(
     if access is Access.LOCAL:
         return Decision(True, f"local {spec.effect.value} tool; no external asset reached")
 
-    if mission is not None:
-        guarded = mission.guard(f"{spec.name} {args}", kind=mission_kind,
-                                reason=mission_reason, return_to=mission_return_to)
+    # A guard a caller must pass is advisory. The mission in force is discovered
+    # here, so an external action is guarded even when the caller passed nothing.
+    mission_obj = mission
+    if mission_obj is None:
+        try:
+            mission_obj = find_active_mission()
+        except MissionIntegrityError as exc:
+            return Decision(
+                False,
+                f"mission guard: the registered mission is unreadable ({exc}); an external "
+                "action does not run while the record that would authorise it is broken",
+                asset=scope.strip(),
+                blockers=["mission record unreadable"],
+            )
+
+    if mission_obj is not None:
+        guarded = mission_obj.guard(f"{spec.name} {args}", kind=mission_kind,
+                                    reason=mission_reason, return_to=mission_return_to)
         if not guarded.allowed:
             return Decision(False, f"mission guard: {guarded.reason}", asset=scope.strip())
 
