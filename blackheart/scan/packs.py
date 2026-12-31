@@ -28,6 +28,7 @@ def _r(
     body_requires: str = "",
     rationale: str = "",
     question: str = "",
+    match_filter=None,
 ) -> ScanRule:
     return ScanRule(
         name=name,
@@ -40,6 +41,7 @@ def _r(
         body_requires=body_requires,
         rationale=rationale,
         question=question,
+        match_filter=match_filter,
     )
 
 
@@ -253,7 +255,12 @@ _SOLIDITY: tuple[ScanRule, ...] = (
               # OZ AccessManaged's role gate: a `restricted` function is reached
               # only by an authorized role, so it is not the unprivileged surface
               # this rule asks about (SaabFi's restricted setters were 4 leads).
-              r"|\brestricted\b"),
+              r"|\brestricted\b"
+              # A comparison against an address state variable (owner, devaddr,
+              # governance) is an access check wherever it is spelled; the
+              # `only*` form above is not the only spelling in the wild.
+              r"|require\s*\(\s*msg\.sender\s*=="
+              r"|if\s*\(\s*msg\.sender\s*!=\s*(?!address\s*\(\s*0\s*\))"),
        guard_lines=2,
        # The header says nothing about whether the function hands control to a
        # callee *and then* keeps writing, which is the shape a re-entrant callee

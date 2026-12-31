@@ -205,6 +205,46 @@ def _remedy(import_path: str) -> str:
     return "vendor the dependency under lib/ or node_modules (or add a remapping)"
 
 
+def dependency_texts(
+        root: str | Path, seed: str, *, max_files: int = 200,
+) -> dict[str, str]:
+    """The raw text of ``seed`` and every file it imports, transitively.
+
+    A rule filter reads declarations that live in the import closure -- a
+    library's return type, a base contract's state variable -- not in the file
+    that calls them. The path logic stays here, so a filter never re-implements
+    remappings or vendored roots.
+    """
+    root_path = Path(root).resolve()
+    anchor = _project_anchor(root_path)
+    remappings = read_remappings(root_path)
+    texts: dict[str, str] = {}
+    seen: set[Path] = set()
+    queue: list[Path] = [root_path / seed]
+    while queue and len(texts) < max_files:
+        path = queue.pop(0)
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved in seen or not resolved.is_file():
+            continue
+        seen.add(resolved)
+        try:
+            rel = str(resolved.relative_to(root_path))
+        except ValueError:
+            rel = str(resolved)
+        text = resolved.read_text(errors="ignore")
+        texts[rel] = text
+        for import_path in _IMPORT_RE.findall(text):
+            found = next((c for c in _candidates(
+                import_path, resolved, root_path, remappings,
+                ("lib", "node_modules"), anchor) if c.is_file()), None)
+            if found is not None:
+                queue.append(found)
+    return texts
+
+
 def resolve_dependencies(
         root: str | Path, seeds: Iterable[str], *,
         libs: tuple[str, ...] = ("lib", "node_modules"),

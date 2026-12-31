@@ -29,6 +29,7 @@ from .model import (
     SCANNED,
     UNSUPPORTED,
     LanguageCoverage,
+    ScanContext,
     ScanReport,
     SuppressedLead,
 )
@@ -543,7 +544,8 @@ def _declared_name(text: str, pos: int, look_ahead: int = 8) -> str:
 
 
 def _scan_with_rules(
-    text: str, path: str | os.PathLike[str], rules: tuple, language: str = ""
+    text: str, path: str | os.PathLike[str], rules: tuple, language: str = "",
+    *, scan_context: "ScanContext | None" = None,
 ) -> tuple[list[CandidateFlag], list[SuppressedLead]]:
     """Apply one rule set to one file: the leads, plus the leads a guard dropped."""
     flags: list[CandidateFlag] = []
@@ -575,6 +577,18 @@ def _scan_with_rules(
             # The name is reported for every lead, not only for a rule that
             # inspects the body: a lead an operator cannot locate is not a lead.
             function = _declared_name(text, match.start())
+            if rule.match_filter is not None and not rule.match_filter(text, match, scan_context):
+                suppressed.append(
+                    SuppressedLead(
+                        rule=rule.name,
+                        category=rule.category,
+                        path=str(path),
+                        line=line_no,
+                        guard="match_filter",
+                        evidence=evidence,
+                    )
+                )
+                continue
             if rule.body_requires:
                 body = _body_span(text, match.start(), language)
                 if body is not None and not re.search(
@@ -609,7 +623,8 @@ def _scan_with_rules(
 
 
 def scan_text_with_suppressed(
-    text: str, path: str | os.PathLike[str], language: str
+    text: str, path: str | os.PathLike[str], language: str,
+    *, context: "ScanContext | None" = None,
 ) -> tuple[list[CandidateFlag], list[SuppressedLead]]:
     """Like :func:`scan_text`, but also return the leads a guard suppressed.
 
@@ -620,11 +635,12 @@ def scan_text_with_suppressed(
     a doc comment could still fire a rule about declarations.
     """
     if language == GENERIC:
-        return _scan_with_rules(text, path, RULES[GENERIC])
+        return _scan_with_rules(text, path, RULES[GENERIC], scan_context=context)
     lang_flags, lang_suppressed = _scan_with_rules(
-        text, path, RULES.get(language, ()), language
+        text, path, RULES.get(language, ()), language, scan_context=context
     )
-    gen_flags, gen_suppressed = _scan_with_rules(text, path, RULES[GENERIC])
+    gen_flags, gen_suppressed = _scan_with_rules(
+        text, path, RULES[GENERIC], scan_context=context)
     return lang_flags + gen_flags, lang_suppressed + gen_suppressed
 
 
@@ -704,7 +720,9 @@ def scan_tree(
             reused += 1
             return ([CandidateFlag(**item) for item in record.get("flags", [])],
                     [SuppressedLead(**item) for item in record.get("suppressed", [])])
-        found, dropped = scan_text_with_suppressed(text, path, language)
+        found, dropped = scan_text_with_suppressed(
+            text, path, language,
+            context=ScanContext(root=root_path, path=path))
         if checkpoint_path is not None:
             _append_checkpoint(checkpoint_path, {
                 "path": key,

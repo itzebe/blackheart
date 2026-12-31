@@ -73,8 +73,27 @@ def _saturating_arithmetic(m: RustModule, f: RustFunction) -> Optional[str]:
     return _snippet(f, r"\.saturating_(add|sub|mul|div|accrue|reduce)")
 
 
+_CAST_VALUE_OPERAND = re.compile(
+    r"amount|value|balance|liquidity|fee|price|supply|reserve|share|total|debt|"
+    r"collateral|lamport",
+    re.I,
+)
+
+
 def _unchecked_cast(m: RustModule, f: RustFunction) -> Optional[str]:
-    return _snippet(f, r"\bas\s+(u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|BalanceOf<T>)\b")
+    """A cast of a *value*, not any cast.
+
+    The rationale names a value path, so the operand has to name one. The
+    earlier form fired on every `as u64` in a handler, including
+    `unix_timestamp as u64`, which moves no funds.
+    """
+    for match in re.finditer(
+            r"([A-Za-z_][\w.]*)\s+as\s+"
+            r"(u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|BalanceOf<T>)\b",
+            f.body):
+        if _CAST_VALUE_OPERAND.search(match.group(1)):
+            return _window(f.body, match.start(), 110)
+    return None
 
 
 def _multiplication_without_checked(m: RustModule, f: RustFunction) -> Optional[str]:
