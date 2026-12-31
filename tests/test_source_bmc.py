@@ -505,3 +505,45 @@ def test_a_composed_answer_is_scoped_to_the_contract_that_was_asked_for():
     assert payload["verdict"] != SAT, payload
     assert payload["invariant_id"].startswith("SafeBank:"), payload
     assert result.returncode == 2, result.returncode
+
+
+def test_a_bool_state_slot_has_the_domain_its_type_declares():
+    """A relation about a flag was undecidable while the slot had no domain."""
+    from blackheart.assurance.source_bmc import _state_domains
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+
+    target, _ = synthesize(scan_source("""
+pragma solidity 0.8.20;
+contract Flagged {
+    bool public paused;
+    uint256 public x;
+    function pause() external { paused = true; }
+    function poke() external { x = 1; }
+}
+""", "Flagged.sol")[0])
+    domains = _state_domains(target)
+    assert domains["paused"] == (0, 1), domains
+    assert "x" not in domains, domains
+
+
+def test_an_internal_helper_is_spliced_into_the_symbolic_view():
+    """`from_op_models` refuses an operation that makes a call; a helper is not a link."""
+    from blackheart.assurance.source_bmc import _inline_internal
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+
+    target, _ = synthesize(scan_source("""
+pragma solidity 0.8.20;
+contract H {
+    uint256 public x;
+    function _bump(uint256 a) internal { x += a; }
+    function go(uint256 a) external { _bump(a); }
+}
+""", "H.sol")[0])
+    named = [("H.go", target.op_model("go"))]
+    models, inlined = _inline_internal(target, named)
+    model = models[0][1]
+    assert inlined == ["H.go"], inlined
+    assert model.calls == (), model.calls
+    assert any(getattr(e, "target", "") == "x" for e in model.effects), model.effects

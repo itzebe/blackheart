@@ -55,7 +55,7 @@ contract InternalGap {
     uint256 public totalSupply;
     function deposit(uint256 amount) external { _add(msg.sender, amount); }
     function _add(address who, uint256 amount) internal {
-        while (amount > 0) { amount--; }
+        assembly { sstore(0, amount) }
         balanceOf[who] += amount;
         totalSupply += amount;
     }

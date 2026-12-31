@@ -347,3 +347,64 @@ def test_a_state_changing_helper_called_from_an_expression_runs_in_the_frame():
     external = target.op_model("writesFromExternalReturn")
     assert not external.modelled
     assert any("viaFactory" in reason for reason in external.unmodelled), external.unmodelled
+
+
+_GAP_FIXTURE = (
+    "contract GapExec { uint public x;"
+    " function _walk() internal view returns (uint) {"
+    "  if (x > 100) revert(); assembly { sstore(0, 1) } return x + 1; }"
+    " function _advance() internal returns (uint) { x = _walk(); return x; }"
+    " function act() external { _advance(); x += 1; }"
+    " function ok() external { x += 2; }"
+    " function guarded(uint a) external { require(a == 1); x += 3; } }"
+)
+
+
+def test_an_unmodelled_helper_is_a_gap_not_a_revert():
+    """The composition must not read "could not model" as a bounded negative.
+
+    ``act`` is modelled itself, but its helper ``_walk`` can revert and is not
+    modelled. The step used to come back ``REVERTED`` -- indistinguishable from a
+    guard refusing -- so a search over it reported a bounded negative over a body
+    it never read. It is ``UNMODELLED`` with the reason recorded.
+    """
+    from blackheart.ingest.protocol import build_protocol
+
+    surfaces = {s.name: s for s in scan_source(_GAP_FIXTURE, "GapExec.sol")}
+    target, _ = build_protocol(surfaces, infer_links=True)
+
+    state = target.reset()
+    target.step(state, "GapExec.act", "attacker", {})
+    assert target.last_outcome == "UNMODELLED"
+    assert target.unmodelled_calls
+
+    state = target.reset()
+    target.step(state, "GapExec.ok", "attacker", {})
+    assert target.last_outcome == "COMPLETED"
+
+    state = target.reset()
+    target.step(state, "GapExec.guarded", "attacker", {"a": 2})
+    assert target.last_outcome == "REVERTED"
+
+    state = target.reset()
+    target.step(state, "GapExec.guarded", "attacker", {"a": 1})
+    assert target.last_outcome == "COMPLETED"
+
+
+def test_the_single_target_step_carries_the_failure_kind():
+    """A caller of ``SynthesizedTarget.step`` can tell a gap from a revert."""
+    _, target = _synthesize(_GAP_FIXTURE, "GapExec")
+
+    state = target.reset()
+    assert target.step(state, "act", "attacker", {}) is False
+    assert target.last_outcome == "UNMODELLED"
+    assert target.last_failure_kind in (None, "unmodelled")
+
+    state = target.reset()
+    assert target.step(state, "guarded", "attacker", {"a": 2}) is False
+    assert target.last_outcome == "REVERTED"
+    assert target.last_failure_kind == "revert"
+
+    state = target.reset()
+    assert target.step(state, "guarded", "attacker", {"a": 1}) is True
+    assert target.last_outcome == "COMPLETED"

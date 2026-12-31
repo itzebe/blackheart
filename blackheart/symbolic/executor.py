@@ -20,7 +20,8 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Optional, Sequence
 
-from .expr import (
+from .expr import (  # noqa: F401 -- re-exported for the assurance layer
+    expr_text,
     Bin,
     Const,
     Expr,
@@ -81,6 +82,9 @@ class SymbolicResult:
     #: Nodes reached twice with the same (state, constraints) and not re-walked.
     deduped: int = 0
     unknown: int = 0
+    #: The undecided guards, rendered: a count alone sent the operator hunting
+    #: a solver bug when the cause was a construct the converter cannot express.
+    unknown_guards: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     exhausted: bool = True
     bound: dict = field(default_factory=dict)
@@ -90,6 +94,7 @@ class SymbolicResult:
         return {
             "violations": [v.to_dict() for v in self.violations],
             "paths": self.paths, "pruned": self.pruned, "unknown": self.unknown,
+            "unknown_guards": list(self.unknown_guards),
             "unsupported": list(self.unsupported),
             "exhausted": self.exhausted, "bound": dict(self.bound),
             "solver": self.solver,
@@ -106,6 +111,8 @@ class ReachabilityResult:
     #: Nodes reached twice with the same (state, constraints) and not re-walked.
     deduped: int = 0
     unknown: int = 0
+    #: The undecided decisions, rendered (see ``SymbolicResult``).
+    unknown_guards: list[str] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     exhausted: bool = True
     bound: dict = field(default_factory=dict)
@@ -172,7 +179,11 @@ def _decide_uncached(constraints: list[Expr],
 
 def _resolve(expr: Expr, state: dict[str, Expr], actor: str) -> Expr:
     """Substitute the actor, then concretize a mapping read, then the state."""
-    resolved = subst(expr, {"sender": Const(actor)})
+    # The source bridge keeps ``msg.sender`` as the ``_msgSender`` placeholder
+    # (it is symbolic until a path picks an actor), so substituting only
+    # ``"sender"`` left ``!(owner != _msgSender)`` undecidable for every path.
+    resolved = subst(expr, {"sender": Const(actor),
+                            "_msgSender": Const(actor)})
     return subst(concretize_indices(resolved), state)
 
 
@@ -510,6 +521,10 @@ def execute(
                                               bindings=binds + [dict(op.bindings)]))
                             elif check.status == "UNKNOWN":
                                 result.unknown += 1
+                                if len(result.unknown_guards) < 16:
+                                    entry = f"invariant: {expr_text(invariant)}"
+                                    if entry not in result.unknown_guards:
+                                        result.unknown_guards.append(entry)
                             if check.status != "SAT":
                                 walk(new_state, branch_constraints,
                                      path + [f"{op.name}({actor})"], depth + 1,
@@ -537,29 +552,41 @@ def execute(
 # Bridge from the ingest synthesiser's OpModel
 # --------------------------------------------------------------------------- #
 
-def _convert(node: tuple) -> Expr:
+def _convert(node: tuple, state_names: Optional[set[str]] = None,
+             opaque_calls: bool = False) -> Expr:
     kind = node[0]
     if kind == "num":
         return Const(node[1])
     if kind == "sender":
         return Var("sender")
+    if kind == "ternary":
+        # ``c ? a : b`` over the existing algebra: ``a*c + b*!c`` is exact when
+        # the condition is a comparison (0/1), which is what a ternary guards.
+        cond = _convert(node[1], state_names)
+        return Bin("+", Bin("*", cond, _convert(node[2], state_names)),
+                   Bin("*", Not(cond), _convert(node[3], state_names)))
+    if kind == "opaque":
+        # A declared opaque input (``__opaque_value_<x>``): the model explores it
+        # over a bounded domain, so it is a variable here, not a wall.
+        return Var(str(node[1]))
     if kind == "id":
         return Var(node[1])
     if kind == "not":
-        return Not(_convert(node[1]))
+        return Not(_convert(node[1], state_names))
     if kind == "neg":
         from .expr import Neg
-        return Neg(_convert(node[1]))
+        return Neg(_convert(node[1], state_names))
     if kind == "bin":
-        return Bin(node[1], _convert(node[2]), _convert(node[3]))
+        return Bin(node[1], _convert(node[2], state_names),
+                   _convert(node[3], state_names))
     if kind == "index":
         base = node[1]
         if isinstance(base, tuple) and base and base[0] == "id":
-            return Index(base[1], _convert(node[2]))
+            return Index(base[1], _convert(node[2], state_names))
         inner = _convert(base)
         if isinstance(inner, Index) and inner.second is None:
             # ``allowance[a][b]``: the base is itself a mapping read.
-            return Index(inner.base, inner.index, _convert(node[2]))
+            return Index(inner.base, inner.index, _convert(node[2], state_names))
         raise ValueError(f"nested index base {base!r} is not modelled")
     if kind == "member":
         base = node[1]
@@ -568,6 +595,33 @@ def _convert(node: tuple) -> Expr:
         if node[2] == "length":
             return Var(f"{base[1]}.__len__")
         return Var(f"{base[1]}.{node[2]}")
+    if kind == "call":
+        name, args = node[1], node[2]
+        if args:
+            if opaque_calls:
+                # A merged library helper whose return references locals it
+                # computes cannot be substituted soundly, so its value is a
+                # declared opaque input (the same over-approximation the
+                # synthesiser makes for an unknown callee's return). The caller
+                # names it; it is never silently zero.
+                return Var(f"__call_{name}")
+            raise ValueError(
+                f"call {name}(...) with arguments is not modelled symbolically")
+        # A zero-argument call is a getter for the state it reads
+        # (``require(msg.sender == owner())``, an OpenZeppelin ``onlyOwner``).
+        # Refusing it dropped the whole operation from the symbolic bridge, so
+        # every OZ-guarded setter was invisible to the solver while the concrete
+        # model had it. The state it reads is the model's own name: OZ keeps
+        # ``_owner`` behind an ``owner()`` view, so the underscored spelling wins
+        # when that is what the model carries -- otherwise the guard compares
+        # against a variable no state holds and every decision is UNKNOWN. A
+        # getter of a *computed* value names a variable the relation may not
+        # carry: that is an over-approximation (it can add paths, never remove
+        # one), and a symbolic witness is accepted only when it replays.
+        if state_names and name not in state_names \
+                and f"_{name}" in state_names:
+            return Var(f"_{name}")
+        return Var(name)
     raise ValueError(f"unsupported expression node {node!r}")
 
 
@@ -576,6 +630,8 @@ def from_op_models(
     *,
     domains: Optional[dict[str, tuple[int, int]]] = None,
     actors: tuple[str, ...] = ("attacker", "victim"),
+    state_names: Iterable[str] = (),
+    opaque_calls: bool = False,
 ) -> tuple[list[SymOp], list[str]]:
     """Convert modelled ``OpModel``s to :class:`SymOp`s.
 
@@ -584,9 +640,16 @@ def from_op_models(
     write is kept with its index expression; whether the key is concrete is
     decided per state by :func:`execute`.
     """
+    models = list(op_models)
+    known: set[str] = set(state_names)
+    for model in models:
+        for effect in getattr(model, "effects", ()):
+            target = getattr(effect, "target", "")
+            if target:
+                known.add(str(target))
     ops: list[SymOp] = []
     unsupported: list[str] = []
-    for model in op_models:
+    for model in models:
         if not getattr(model, "modelled", True):
             unsupported.append(f"{model.name}: unmodelled statement(s)")
             continue
@@ -595,9 +658,20 @@ def from_op_models(
                               "symbolically")
             continue
         try:
-            guards = tuple(_convert(g) for g in model.guards)
+            guards: list[Any] = [_convert(g, known, opaque_calls) for g in model.guards]
             effects = []
             for effect in model.effects:
+                if getattr(effect, "kind", "") == "revert":
+                    # The concrete model stores ``require(c)``/``if (c) revert``
+                    # as a revert effect that fires when its condition holds, so
+                    # the symbolic op needs the negation as a precondition. Left
+                    # as an effect it was "effect kind 'revert' is not modelled"
+                    # and every guarded operation became an unexplored path.
+                    condition = getattr(effect, "condition", None)
+                    if condition is None:
+                        continue  # always reverts: unreachable, not unmodelled
+                    guards.append(Not(_convert(condition, known)))
+                    continue
                 if getattr(effect, "member", ""):
                     raise ValueError(
                         f"array-of-struct member write {effect.target}[...]."
@@ -614,12 +688,13 @@ def from_op_models(
                         f"nested storage write {effect.target}[...][...] is not "
                         "modelled symbolically"
                     )
-                value = _convert(effect.value)
-                condition = (_convert(effect.condition)
+                value = _convert(effect.value, known, opaque_calls)
+                condition = (_convert(effect.condition, known, opaque_calls)
                              if effect.condition is not None else None)
-                index: Any = _convert(effect.index) if effect.index is not None else None
+                index: Any = (_convert(effect.index, known, opaque_calls)
+                         if effect.index is not None else None)
                 if index is not None and getattr(effect, "index2", None) is not None:
-                    index = (index, _convert(effect.index2))
+                    index = (index, _convert(effect.index2, known, opaque_calls))
                 if condition is None and index is None:
                     effects.append((effect.kind, effect.target, value))
                 elif condition is None:
@@ -629,7 +704,7 @@ def from_op_models(
         except ValueError as exc:
             unsupported.append(f"{model.name}: {exc}")
             continue
-        ops.append(SymOp(name=model.name, guards=guards,
+        ops.append(SymOp(name=model.name, guards=tuple(guards),
                          effects=tuple(effects), actors=tuple(actors),
                          params=tuple(model.params)))
     return ops, unsupported
@@ -780,6 +855,11 @@ def reachable_operations(
                     step = step_label(op, actor, assignment)
                     if decision.status == "UNKNOWN":
                         result.unknown += 1
+                        if len(result.unknown_guards) < 16:
+                            entry = (f"{op.name}({actor}): "
+                                     + " and ".join(expr_text(g) for g in guards))
+                            if entry not in result.unknown_guards:
+                                result.unknown_guards.append(entry)
                     elif op.name not in result.reachable:
                         result.reachable[op.name] = {
                             "actor": actor,

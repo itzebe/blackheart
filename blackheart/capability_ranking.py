@@ -801,7 +801,7 @@ RANKING: tuple[CapabilityRank, ...] = (
         "are first-class ledger languages on the same `derive_model_target` path "
         "(`hunt --source` reproduces `supply-authorization` on each guarded-twin "
         "pair) and `depth-scan` reports them `DEEP`. The registry reports 34 "
-        "languages (13 EXECUTABLE, 13 leads-only, 8 infra); 24 code languages are "
+        "languages (14 EXECUTABLE, 12 leads-only, 8 infra); 24 code languages are "
         "scanned by a fail-closed rule pack and every tier is read from one "
         "registry. The 3 Anchor witnesses are model-level leads (e.g. the "
         "config-authority rent collector -- a centralization note), never "

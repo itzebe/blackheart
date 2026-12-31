@@ -116,11 +116,21 @@ def derive_model_target(path: str, *, contract: str = "", rename_to: str = "") -
             f"{languages.TIER_EXECUTABLE}. "
             + (f"Run {entry.command!r}. " if entry.command else "")
             + entry.limitation)
-    for family in entry.models:
-        deriver = DERIVERS.get(family)
-        if deriver is not None:
-            return _identified(deriver(str(path), contract, detected, rename_to),
-                               str(path))
+    families = [family for family in entry.models if DERIVERS.get(family)]
+    if len(families) == 1:
+        return _identified(DERIVERS[families[0]](str(path), contract, detected,
+                                                 rename_to), str(path))
+    # More than one family: a tree is not refused because the first family's
+    # shape is absent -- the next one is tried, and only the union is a refusal.
+    errors: list[str] = []
+    for family in families:
+        try:
+            return _identified(DERIVERS[family](str(path), contract, detected,
+                                                rename_to), str(path))
+        except ModelNotDerivable as exc:
+            errors.append(f"{family}: {exc}")
+    if errors:
+        raise ModelNotDerivable("no model: " + " | ".join(errors))
     raise ModelNotDerivable(
         f"source language is {language!r}: its model ({', '.join(entry.models)}) "
         f"is derived by another command"
@@ -348,7 +358,8 @@ def _solidity_model(path: str, contract: str, rename_to: str = "") -> DerivedMod
     with source_authority():
         target, report = build_protocol(
             registry, infer_links=True, name=name,
-            roots=roots, declarations=declarations)
+            roots=roots, declarations=declarations,
+            assumed_tokens=_token_assumed)
     if _dep_gaps:
         report.notes = tuple(report.notes) + (
             f"{len(_dep_gaps)} imported declaration(s) are not on disk and stay "
@@ -459,10 +470,20 @@ def _ledger_model_for(path: str, contract: str = "", detected: str = "",
     language = _ledger_language(path)
     if not language:
         raise ModelNotDerivable(
-            "no model: no Java, C#, PHP, Ruby, Move, Cairo, Tact or Go source "
+            "no model: no Java, C#, PHP, Ruby, Move, Cairo, Tact, Go or Elixir source "
             "found at "
             f"{path!r}")
     return _ledger_model(language)(path, contract)
+
+
+def _phoenix_model(path: str, contract: str = "", detected: str = "",
+                   rename_to: str = "") -> DerivedModel:
+    from .phoenix import synthesize_phoenix
+
+    target, report = synthesize_phoenix(path)
+    if target is None:
+        raise ModelNotDerivable("no model: " + "; ".join(report.notes))
+    return DerivedModel(target, target.name, "elixir")
 
 
 def _solidity_deriver(path: str, contract: str = "", detected: str = "",
@@ -487,8 +508,10 @@ DERIVERS: dict[str, Deriver] = {
     "js-ts": _js_ts_model,
     "python": _python_model,
     "ledger": _ledger_model_for,
+    "request-authorization": _phoenix_model,
 }
 
 #: Suffix -> ledger language (the same ones :mod:`ingest.ledger_synth` reads).
 _LEDGER_SUFFIX = {".java": "java", ".cs": "csharp", ".php": "php", ".rb": "ruby",
-                  ".move": "move", ".cairo": "cairo", ".tact": "tact", ".go": "go"}
+                  ".move": "move", ".cairo": "cairo", ".tact": "tact", ".go": "go",
+                  ".ex": "elixir", ".exs": "elixir"}

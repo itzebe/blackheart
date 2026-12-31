@@ -131,15 +131,20 @@ def detect_language(path: str) -> str:
                 "jsx": "javascript", "ts": "typescript", "tsx": "typescript",
                 "py": "python", "java": "java", "cs": "csharp", "php": "php",
                 "rb": "ruby", "move": "move", "cairo": "cairo", "tact": "tact",
+                "ex": "elixir", "exs": "elixir",
                 }.get(root.suffix.lstrip("."), "unknown")
     if not root.is_dir():
         return "unknown"
 
-    skip = {"target", "vendor", "node_modules", ".git", "lib", "out", "cache"}
+    # ``lib/`` is build output in a JS tree and the source directory of an
+    # Elixir/Dart one: it is left out of *production* counting by
+    # ``source_tree.is_production_path`` and must not be skipped outright, or a
+    # Phoenix tree is detected as "unknown" and its model never runs.
+    skip = {"target", "vendor", "node_modules", ".git", "out", "cache"}
     counts = {"rust": 0, "solidity": 0, "vyper": 0, "go": 0,
               "javascript": 0, "typescript": 0, "python": 0,
               "java": 0, "csharp": 0, "php": 0, "ruby": 0,
-              "move": 0, "cairo": 0, "tact": 0}
+              "move": 0, "cairo": 0, "tact": 0, "elixir": 0}
     if (root / "Cargo.toml").is_file():
         counts["rust"] += 100
     if (root / "go.mod").is_file():
@@ -154,6 +159,7 @@ def detect_language(path: str) -> str:
         ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
         ".py": "python", ".java": "java", ".cs": "csharp", ".php": "php",
         ".rb": "ruby", ".move": "move", ".cairo": "cairo", ".tact": "tact",
+        ".ex": "elixir", ".exs": "elixir",
     }
     production: dict[str, int] = {}
     every_file: dict[str, int] = {}

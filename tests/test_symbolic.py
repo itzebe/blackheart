@@ -283,3 +283,88 @@ def test_external_calls_are_reported_unsupported_instead_of_silently_skipped():
     ops, unsupported = from_op_models(target.op_models())
     assert any("external call" in reason for reason in unsupported)
     assert all(op.name != "deposit" for op in ops)
+
+
+def test_a_zero_argument_getter_in_a_guard_names_the_state_it_reads():
+    """`require(msg.sender == owner())` must not drop the operation.
+
+    OpenZeppelin writes `onlyOwner` through the `owner()` getter, so refusing a
+    zero-argument call removed every OZ-guarded setter from the symbolic bridge
+    while the concrete model carried it -- the solver then reported that no
+    modelled operation wrote the slot it guards.
+    """
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+    from blackheart.symbolic.executor import from_op_models
+
+    contract = scan_source(
+        "contract A { address public owner; bool public paused;"
+        " function setPaused(bool p) external {"
+        " require(msg.sender == owner()); paused = p; } }", "A.sol")[0]
+    target, _ = synthesize(contract)
+    ops, unsupported = from_op_models(target.op_models())
+    names = {op.name for op in ops}
+    assert "setPaused" in names, unsupported
+    paused = next(op for op in ops if op.name == "setPaused")
+    assert "owner" in repr(paused.guards), paused.guards
+    # The concrete model carries ``require`` as a revert effect; the symbolic op
+    # must carry it as a precondition, not an unexecutable effect.
+    assert all(effect[0] != "revert" for effect in paused.effects), paused.effects
+
+
+def test_an_oz_getter_resolves_to_the_state_it_returns():
+    """`owner()` on ``_owner`` must name the model's own slot, or every guard is UNKNOWN."""
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+    from blackheart.symbolic.executor import from_op_models
+
+    contract = scan_source(
+        "contract A { address private _owner; bool public paused;"
+        " function owner() public view returns (address) { return _owner; }"
+        " function setPaused(bool p) external {"
+        " require(msg.sender == owner()); paused = p; } }", "A.sol")[0]
+    target, _ = synthesize(contract)
+    ops, unsupported = from_op_models(
+        target.op_models(), state_names={"_owner", "paused"})
+    paused = next(op for op in ops if op.name == "setPaused")
+    assert "_owner" in repr(paused.guards), paused.guards
+
+
+def test_the_source_bridges_sender_placeholder_is_the_paths_actor():
+    """``_msgSender`` is symbolic until a path picks an actor."""
+    from blackheart.symbolic.expr import Const, Var
+    from blackheart.symbolic.executor import _resolve
+
+    assert _resolve(Var("_msgSender"), {}, "attacker") == Const("attacker")
+
+
+def test_a_ternary_converts_to_the_exact_algebra():
+    from blackheart.symbolic.expr import eval_expr
+    from blackheart.symbolic.executor import _convert
+
+    node = ("ternary", ("bin", ">", ("id", "a"), ("id", "b")), ("id", "a"), ("id", "b"))
+    expr = _convert(node, {"a", "b"})
+    assert eval_expr(expr, {"a": 5, "b": 3}) == 5
+    assert eval_expr(expr, {"a": 2, "b": 3}) == 3
+
+
+def test_an_opaque_value_is_a_variable():
+    from blackheart.symbolic.expr import Var
+    from blackheart.symbolic.executor import _convert
+
+    assert _convert(("opaque", "__opaque_value_x")) == Var("__opaque_value_x")
+
+
+def test_a_call_with_arguments_is_refused_by_default_and_opaque_when_asked():
+    """A merged helper's return may reference its own locals: never substitute it."""
+    from blackheart.symbolic.expr import Var
+    from blackheart.symbolic.executor import _convert
+
+    node = ("call", "mulDiv", (("id", "a"), ("id", "b")))
+    try:
+        _convert(node)
+    except ValueError as exc:
+        assert "not modelled" in str(exc), exc
+    else:
+        raise AssertionError("a call with arguments must be refused by default")
+    assert _convert(node, opaque_calls=True) == Var("__call_mulDiv")

@@ -35,12 +35,12 @@ called executable without naming the module that makes it so.
 | `INFRA` | a manifest is scanned, never executed | a pack, `kind="infra"` |
 
 Current counts (verified 2026-12-28): **34 languages** (26 code + 8
-infrastructure) — **13 executable**, **0 repro-only**, **13 leads only**, **8
+infrastructure) — **14 executable**, **0 repro-only**, **12 leads only**, **8
 infrastructure**.
 
 - **Executable:** Solidity, Vyper, Rust/Substrate (pallet *and* Anchor), Go
   (Cosmos SDK), JavaScript/TypeScript, Python, Java, C#, PHP, Ruby, TON
-  FunC/Tact, **Cairo**, **Move**.
+  FunC/Tact, **Cairo**, **Move**, **Elixir**.
 
 Go was the last language whose model lived behind another command:
 `cosmos from-go` maps a tree's handlers onto a *reference* accounting model, so
@@ -53,7 +53,7 @@ party rather than offered as an operation input. See `docs/GO_COSMOS.md`.
   witness can be produced from the tree rather than only replayed from a spec.
   Their `repro` adapters remain as a second layer (`scarb cairo-test`,
   `aptos move test`).
-- **Leads only:** C/C++, Kotlin, Scala, Dart, Swift, Elixir, Perl, Lua, Zig,
+- **Leads only:** C/C++, Kotlin, Scala, Dart, Swift, Perl, Lua, Zig,
   Objective-C, HTML/Templates, Shell, SQL.
 - **Infrastructure:** Protobuf, Dockerfile, Docker Compose, Kubernetes,
   Terraform, nginx, GitHub Actions, systemd.

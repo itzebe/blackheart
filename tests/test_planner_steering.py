@@ -103,3 +103,57 @@ def test_a_fixed_deployment_slot_is_not_chosen_twice():
                           params, frame) == []
     assert planner._knobs(("bin", "<", ("id", "closingTime"), ("num", 5)),
                           params, {}) == ["__deploy__closingTime"]
+
+
+def test_a_state_gate_does_not_block_parameter_steering():
+    """A gate on a state variable is not an argument the operation carries.
+
+    Counting ``if (paused) revert()`` as a knob made
+    ``len(values) != len(knobs)`` hold always, so steering returned nothing and
+    the goal ran only at its all-minimum corner -- Bankr's ``stake`` refused on
+    ``amount == 0`` for 20,000 attempts while ``amount = 1`` was in the domain.
+    """
+    contract = scan_source("""
+pragma solidity 0.8.20;
+contract Gate {
+    bool public paused;
+    mapping(address => uint256) public balances;
+    function stake(uint256 amount) external {
+        if (amount == 0) revert();
+        if (paused) revert();
+        balances[msg.sender] += amount;
+    }
+}
+""", "Gate.sol")[0]
+    target, _ = synthesize(contract)
+    op = next(o for o in target.ops() if o.name == "stake")
+    base = {name: values[0] for name, values in op.param_domain.items()}
+    candidates = planner._guard_steered(
+        target, op, base, "attacker", target.reset())
+    assert any(c.get("amount", 0) > 0 for c in candidates), candidates
+
+
+def test_the_goal_probe_tries_a_gate_consistent_argument():
+    """The probe must not convict a goal at its all-minimum corner.
+
+    ``if (amount == 0) revert()`` makes the minimum corner refuse while
+    ``amount = 1`` is declared; probing only that corner reported the goal as
+    unreachable and named a guard the actor's own argument satisfies.
+    """
+    contract = scan_source("""
+pragma solidity 0.8.20;
+contract Gate {
+    mapping(address => uint256) public balances;
+    uint256 public totalSupply;
+    function stake(uint256 amount) external {
+        if (amount == 0) revert();
+        balances[msg.sender] += amount;
+        totalSupply += amount;
+    }
+}
+""", "Gate.sol")[0]
+    target, _ = synthesize(contract)
+    result = plan_to_violation(target, goals=("stake",), max_depth=1)
+    first = result.diagnostics[0]
+    assert first["accepted_first"] is True, first
+    assert first["refused"] == "", first

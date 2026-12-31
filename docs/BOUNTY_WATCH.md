@@ -58,34 +58,46 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-72 independent records, in four groups:
+76 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
-| B | 17 | DeFi and Web3 |
-| C | 36 | additional programs (including web/SaaS programs read directly from their policy) |
+| B | 18 | DeFi and Web3 |
+| C | 39 | additional programs (including web/SaaS programs read directly from their policy) |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **94 policy URLs**, **50 repositories**, **64 contracts** across
-8 targets (Lido 17, Ethos 21, Uniswap 7, Curve 6, Mortise 5, Safe 4, Across 3,
-Layer3 1). Eleven records have a named known-issue exclusion. Eight have **no
-public program** and say so rather than inventing one.
+Recorded sources: **104 policy URLs**, **50 repositories**, **66 contracts** across
+9 targets (Lido 17, Ethos 21, Uniswap 7, Curve 6, Mortise 5, Safe 4, Across 3,
+Bankr 2, Layer3 1). Eleven records have a named known-issue exclusion. Eight have
+**no public program** and say so rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 64 of 72 have an official policy URL; the 8 without one carry only unofficial
-  listings, and the 8 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
-  than inventing a program.
-- 27 of 72 have a verified repository; 45 are named gaps.
+- 66 of 76 have an official policy URL; the 10 without one carry only unofficial
+  listings or no page at all, and the 8 records marked `NO_PUBLIC_PROGRAM_FOUND`
+  say so rather than inventing a program.
+- 27 of 76 have a verified repository; 49 are named gaps.
 - Five web/SaaS records (Fyxer, Route4Me, Coda, Range, Jumpseller) were added on
   2026-12-29 with their official policy read verbatim. None states that an AI
   agent may participate, so every one keeps `ai_agent_allowed="unknown"` and
   every participation gate closed; four of the five also exclude unverified
   scanner output, and Fyxer states plainly that an unvalidated AI-generated
   report will not be triaged.
-- 8 of 72 have a verified contract inventory; 64 are named gaps. A target with no
-  recorded address is not claimed to be covered.
+- Four programs were added on 2026-12-30 for operator review of a brief that
+  called all of them "free, no KYC": Bankr, Avala, Roamler and NBX. Each official
+  policy was read verbatim (Bankr's authoritative 14-page PDF v1.11 included),
+  and the brief's "no KYC" claim is wrong for three of the four — Bankr gates the
+  payout on ZKPassport identity verification and sanctions screening, Avala
+  requires a W-9/W-8BEN before the first payout, and Roamler pays only to an IBAN
+  or PayPal. Avala is also closed to new researchers with payouts delayed, and
+  Roamler's briefed link is a 404; its policy lives at www.roamler.com/security/.
+  Every one keeps `ai_agent_allowed="unknown"` and every
+  participation gate closed.
+- 9 of 76 have a verified contract inventory; 67 are named gaps. A target with no
+  recorded address is not claimed to be covered. Bankr's two Base addresses were
+  confirmed to carry runtime code read-only; its index-token and Launch contracts
+  are named in scope but not enumerated by the policy, so they are not recorded.
 
 Every record carries its own `eligibility`, `restrictions`, `known_issues`,
 `focus` and `value_class`. Scope and eligibility are never shared between

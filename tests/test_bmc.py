@@ -132,3 +132,26 @@ def test_the_cli_exits_two_at_the_shallow_depth(tmp_path):
     payload = json.loads(proc.stdout)
     assert payload["verdict"] == "UNSAT"
     assert "bounded claim" in payload["reason"]
+
+
+def test_an_undecided_guard_is_named_not_only_counted():
+    """A count alone sent the operator hunting a solver bug."""
+    from blackheart.symbolic.expr import Bin, Const, Var
+    from blackheart.symbolic.executor import execute, from_op_models
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+
+    target, _ = synthesize(scan_source("""
+pragma solidity 0.8.20;
+contract Owned {
+    address public owner;
+    mapping(address => uint256) public m;
+    function poke() external { require(msg.sender == owner); m[msg.sender] = 1; }
+}
+""", "Owned.sol")[0])
+    ops, unsupported = from_op_models(target.op_models(), state_names=("owner", "m"))
+    assert not unsupported, unsupported
+    result = execute(ops, invariant=Bin(">=", Const(1), Const(0)),
+                     domains={}, initial={}, max_depth=2, max_paths=20)
+    assert result.unknown >= 1, result.unknown
+    assert result.unknown_guards, "an undecided guard must be named"

@@ -27,6 +27,7 @@ from .synthesize import (
     SynthesisReport,
     SynthesizedTarget,
     _audit_refs,
+    _Effect,
     _authorization_invariants,
     _cap_invariant,
     _conservation_invariants,
@@ -127,7 +128,8 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
           wrapping: Optional[bool] = None,
           local_types: Optional[dict[str, str]] = None,
           events: frozenset[str] = frozenset(),
-          extra: Optional[dict] = None) -> bool:
+          extra: Optional[dict] = None,
+          loop: Optional[dict] = None) -> bool:
     """Lower one AST statement; return whether it can move state."""
     if not isinstance(node, dict):
         return False
@@ -139,7 +141,8 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
             if _walk(stmt, condition, allow_guard and not wrote, allow_locals,
                      guards, guard_text, effects, calls, ordered, unmodelled,
                      opaques, text, wrapping=block_wrapping,
-                     local_types=local_types, events=events, extra=extra):
+                     local_types=local_types, events=events, extra=extra,
+                     loop=loop):
                 wrote = True
         return wrote
     if kind == "ExpressionStatement":
@@ -181,21 +184,25 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
         combined = cond if condition is None else ("bin", "&&", condition, cond)
         wrote = _walk(true_body, combined, False, allow_locals, guards, guard_text,
                       effects, calls, ordered, unmodelled, opaques, text,
-                      wrapping=wrapping, local_types=local_types, events=events, extra=extra)
+                      wrapping=wrapping, local_types=local_types, events=events,
+                      extra=extra, loop=loop)
         if false_body is not None:
             wrote = _walk(false_body, ("not", combined), False, allow_locals,
                           guards, guard_text, effects, calls, ordered, unmodelled,
                           opaques, text, wrapping=wrapping,
-                          local_types=local_types, events=events, extra=extra) or wrote
+                          local_types=local_types, events=events, extra=extra,
+                          loop=loop) or wrote
         return wrote
     if kind == "ForStatement":
         return _walk_for(node, condition, allow_guard, allow_locals, guards,
                          guard_text, effects, calls, ordered, unmodelled, opaques,
                          text, wrapping=wrapping, local_types=local_types,
-                         events=events)
+                         events=events, extra=extra, loop=loop)
     if kind == "WhileStatement":
-        unmodelled.append("while loop (unbounded)")
-        return False
+        return _walk_while(node, condition, allow_guard, allow_locals, guards,
+                           guard_text, effects, calls, ordered, unmodelled,
+                           opaques, text, wrapping=wrapping,
+                           local_types=local_types, events=events, extra=extra)
     if kind in ("Return", "ReturnStatement"):
         # solc emits ``Return``; ``ReturnStatement`` is the spelling older tests
         # and other front-ends use. Both are the same statement.
@@ -214,6 +221,19 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
     if kind == "EmitStatement":
         return False
     if kind == "InlineAssembly":
+        asm_text = _code(text, node.get("src") or "").strip()
+        length_write = re.match(
+            r"^assembly\s*(?:\([^)]*\))?\s*\{\s*mstore\s*\(\s*"
+            r"(?P<name>[A-Za-z_]\w*)\s*,\s*(?P<value>.+?)\s*\)\s*;?\s*\}\s*$",
+            asm_text, re.S)
+        if (length_write is not None and local_types is not None
+                and length_write.group("name") in local_types):
+            return _parse_simple(
+                f"{length_write.group('name')}.length = "
+                f"{length_write.group('value')}",
+                condition, guards, guard_text, effects, calls, ordered,
+                unmodelled, allow_guard=allow_guard, allow_locals=allow_locals,
+                wrapping=wrapping, local_types=local_types, **(extra or {}))
         unmodelled.append("inline assembly")
         return False
     if kind == "TryStatement":
@@ -221,10 +241,83 @@ def _walk(node: Any, condition: tuple | None, allow_guard: bool,
                          guard_text, effects, calls, ordered, unmodelled, opaques,
                          text, wrapping=wrapping, local_types=local_types,
                          events=events)
-    if kind in ("PlaceholderStatement", "Break", "Continue"):
+    if kind in ("Break", "Continue"):
+        flag = (loop or {}).get("break" if kind == "Break" else "continue")
+        if not flag:
+            return False
+        _local_assign(flag, 1, condition, effects, ordered)
+        return False
+    if kind == "PlaceholderStatement":
         return False
     unmodelled.append(str(kind or "unknown statement"))
     return False
+
+
+def _local_assign(name: str, value: int, condition: tuple | None,
+                  effects: list, ordered: list) -> None:
+    """Write a loop's own control flag as a function-local, never as state."""
+    effect = _Effect("assign", name, None, ("num", value), condition, local=True)
+    effects.append(effect)
+    ordered.append(effect)
+
+
+def _walk_while(node: dict, condition: tuple | None, allow_guard: bool,
+                allow_locals: bool, guards: list[tuple], guard_text: list[str],
+                effects: list, calls: list, ordered: list, unmodelled: list[str],
+                opaques: dict[str, tuple], text: str,
+                wrapping: Optional[bool] = None,
+                local_types: Optional[dict[str, str]] = None,
+                events: frozenset[str] = frozenset(),
+                extra: Optional[dict] = None) -> bool:
+    """Unroll a ``while`` loop to a bound, with conditional break/continue.
+
+    A ``break`` inside an ``if`` is control flow the ``for`` unroller refuses.
+    The loop carries a local flag instead: ``break`` sets it under its own
+    condition, every later statement and iteration is guarded by its negation,
+    and ``continue`` uses a flag reset at the top of each pass. A loop that runs
+    longer than ``MAX_UNROLL`` is under-approximated, never proved.
+    """
+    body = node.get("body")
+    statements = (body.get("statements") if isinstance(body, dict)
+                  and body.get("nodeType") == "Block" else [body])
+    statements = [s for s in statements or [] if isinstance(s, dict)]
+    cond_node = node.get("condition") or {}
+    cond_text = _code(text, cond_node.get("src")).strip()
+    cond = None
+    if cond_text not in ("true", "1"):
+        try:
+            cond = parse_expression(cond_text)
+        except ValueError:
+            unmodelled.append(f"while ({cond_text})")
+            return False
+    offset = str(node.get("src") or "0:0:0").split(":")[0] or "0"
+    brk, cont = f"__brk_{offset}", f"__cont_{offset}"
+    if local_types is None:
+        local_types = {}
+    local_types[brk] = "bool"
+    local_types[cont] = "bool"
+    # The flags are read by the first statement's guard, so they must exist in
+    # the frame before it runs -- a local read before its first write raised.
+    _local_assign(brk, 0, condition, effects, ordered)
+    wrote = False
+    for iteration in range(MAX_UNROLL):
+        base = condition
+        if cond is not None:
+            base = cond if base is None else ("bin", "&&", base, cond)
+        # ``continue`` skips the rest of this pass only; reset it at the top.
+        _local_assign(cont, 0, base, effects, ordered)
+        stmt_cond: tuple = ("not", ("id", brk))
+        if base is not None:
+            stmt_cond = ("bin", "&&", base, stmt_cond)
+        stmt_cond = ("bin", "&&", stmt_cond, ("not", ("id", cont)))
+        for stmt in statements:
+            if _walk(stmt, stmt_cond, allow_guard and iteration == 0 and not wrote,
+                     allow_locals, guards, guard_text, effects, calls, ordered,
+                     unmodelled, opaques, text, wrapping=wrapping,
+                     local_types=local_types, events=events, extra=extra,
+                     loop={"break": brk, "continue": cont}):
+                wrote = True
+    return wrote
 
 
 def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
@@ -234,7 +327,8 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
               wrapping: Optional[bool] = None,
               local_types: Optional[dict[str, str]] = None,
               events: frozenset[str] = frozenset(),
-              extra: Optional[dict] = None) -> bool:
+              extra: Optional[dict] = None,
+              loop: Optional[dict] = None) -> bool:
     """Unroll a literal-bound, index-free ``for`` loop exactly as written."""
     cond_node = node.get("condition")
     if not isinstance(cond_node, dict) or cond_node.get("nodeType") != "BinaryOperation":
@@ -290,7 +384,8 @@ def _walk_for(node: dict, condition: tuple | None, allow_guard: bool,
             if _walk(stmt, condition, allow_guard and iteration == 0 and not wrote,
                      allow_locals, guards, guard_text, effects, calls, ordered,
                      unmodelled, opaques, text, wrapping=wrapping,
-                     local_types=local_types, events=events, extra=extra):
+                     local_types=local_types, events=events, extra=extra,
+                     loop=loop):
                 wrote = True
     return wrote
 
@@ -357,6 +452,14 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
     unmodelled: list[str] = []
     opaques: dict[str, tuple] = {}
     local_types: dict[str, str] = {}
+    aliases: dict[str, str] = {}
+    # Named return parameters are frame locals in Solidity: a write to one
+    # (``captured = Snapshot(a, b)``) is a frame write, and a read before the
+    # write is the zero Solidity initialises it to.
+    for _ret in func.returns:
+        _ret_text = _ret.strip()
+        local_types[_param_name(_ret)] = (
+            _ret_text.rsplit(None, 1)[0] if len(_ret_text.split()) > 1 else "")
 
     for mod in func.modifiers:
         if mod.startswith("only"):
@@ -371,7 +474,8 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
               extra={"state_names": state_names,
                      "internal_names": internal_names,
                      "bare_call_names": bare_call_names,
-                     "structs": structs})
+                     "structs": structs,
+                     "aliases": aliases})
     else:
         # No statement nodes: the AST cannot lower the body, and the caller must
         # know. Falling back to the lexer here would hide that fact.
@@ -410,6 +514,7 @@ def interpret_ast(func: FunctionSurface, fn_node: dict, text: str,
         return_exprs=return_exprs,
         return_names=tuple(_param_name(v) for v in func.returns),
         return_text=return_text,
+        locals=tuple(sorted(local_types)),
         non_reentrant=any(mod == "nonReentrant" for mod in func.modifiers),
         modelled=not unmodelled,
         unmodelled=tuple(unmodelled),

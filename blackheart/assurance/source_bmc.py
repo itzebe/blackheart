@@ -43,6 +43,9 @@ import time as _time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from dataclasses import replace
+
+from ..ingest.synthesize import _Call, _Effect
 from ..symbolic.executor import expand_params, from_op_models
 from ..symbolic.expr import (Bin, Const, Expr, Var, and_, eq, ge, le, ne,
                              not_, or_)
@@ -371,6 +374,93 @@ def _halt_value(model: Any) -> Any:
     return None
 
 
+def _inline_internal(target: Any,
+                     named: list[tuple[str, Any]]) -> tuple[list[Any], list[str]]:
+    """Splice an operation's own *internal* helpers before conversion.
+
+    ``from_op_models`` refuses an operation that makes a call, and
+    ``_inline_calls`` only resolves a callee through the composition's *links*
+    -- a helper declared in the same contract is not a link, so ``stake`` (whose
+    body calls ``_setStake``/``_pointsAt``) stayed outside the symbolic view
+    while the concrete model executed it. ``SynthesizedTarget.inlined_steps``
+    already splices those helpers (bounded depth, parameter substitution); the
+    spliced steps replace the model's ``effects``, and a call that still
+    survives (an unlinked external receiver) leaves the model refused -- named
+    by the converter, never half-simulated.
+    """
+    subs = getattr(target, "targets", None)
+    out: list[Any] = []
+    inlined: list[str] = []
+    for name, model in named:
+        sub = (subs.get(name.split(".", 1)[0])
+               if isinstance(subs, dict) else target)
+        if sub is None or not getattr(model, "calls", ()) \
+                or not hasattr(sub, "inlined_steps"):
+            out.append((name, model))
+            continue
+        try:
+            steps = sub.inlined_steps(model)
+        except Exception:  # noqa: BLE001 -- an unreadable splice is a gap
+            out.append((name, model))
+            continue
+        # A call that survives the splice may still be a *linked* callee, which
+        # `_inline_calls` resolves next; keeping it in `calls` lets that pass
+        # decide, and the converter refuses only what is genuinely unresolved.
+        surviving = tuple(s for s in steps if isinstance(s, _Call))
+        # `_inline_calls` walks ``ordered``, so it must see the *spliced* list:
+        # leaving the raw statements made it re-walk the internal calls, find no
+        # link for a helper, and give the whole operation up.
+        spliced = replace(
+            model, effects=tuple(s for s in steps if isinstance(s, _Effect)),
+            calls=surviving, ordered=tuple(steps))
+        out.append((name, _inline_expression_calls(sub, spliced)))
+        if not surviving:
+            inlined.append(name)
+    return out, inlined
+
+
+def _inline_expression_calls(sub: Any, model: Any, depth: int = 3) -> Any:
+    """Replace a call to a merged library helper with its return expression.
+
+    ``x = a.mulDiv(b, c)`` becomes an expression node
+    ``('call', 'mulDiv__uint256_uint256_uint256', args)``; the converter refuses
+    a call with arguments, which took the whole operation out of the solver. The
+    helper is a function of the same target (a library the synthesiser merged),
+    so its own ``return_expr`` -- with its parameters bound to the call's
+    arguments -- is exactly what the expression evaluates to. A helper with a
+    body that calls, or no readable return, is left alone and stays a named gap.
+    """
+    callables = getattr(sub, "_callables", {}) or {}
+
+    def walk(node: Any, level: int) -> Any:
+        if isinstance(node, tuple):
+            if (node and node[0] == "call" and isinstance(node[1], str)):
+                callee = callables.get(node[1])
+                if (callee is not None and callee is not model and level > 0
+                        and getattr(callee, "return_expr", None) is not None
+                        and not getattr(callee, "calls", ())):
+                    args = (tuple(node[2])
+                            if len(node) > 2 and isinstance(node[2], (tuple, list))
+                            else ())
+                    env = dict(zip(getattr(callee, "params", ()), args))
+                    return walk(_subst_node(callee.return_expr, env), level - 1)
+            return tuple(walk(item, level) if isinstance(item, (tuple, list)) else item
+                         for item in node)
+        return node
+
+    effects = []
+    for effect in getattr(model, "effects", ()) or ():
+        changes: dict[str, Any] = {}
+        for slot in ("value", "condition", "index", "index2"):
+            node = getattr(effect, slot, None)
+            if isinstance(node, tuple):
+                changes[slot] = walk(node, depth)
+        effects.append(replace(effect, **changes) if changes else effect)
+    guards = tuple(walk(g, depth) if isinstance(g, tuple) else g
+                   for g in (getattr(model, "guards", ()) or ()))
+    return replace(model, effects=tuple(effects), guards=guards)
+
+
 def _inline_calls(target: Any, named: list[tuple[str, Any]], models: list[Any],
                   scopes: Optional[dict[str, _Scope]] = None,
                   ) -> tuple[list[Any], list[str]]:
@@ -549,6 +639,64 @@ def _initial(target: Any, scopes: dict[str, _Scope]) -> dict[str, Any]:
     return flat
 
 
+def _state_domains(target: Any) -> dict[str, tuple[int, int]]:
+    """Domains the code itself declares for its state slots.
+
+    ``_domains`` collects *parameter* domains, so a relation about a state flag
+    (``paused == 0``) was undecidable: the variable had no domain, and every path
+    through the guard came back UNKNOWN. A slot the surface declares ``bool`` has
+    the domain ``{0, 1}`` -- the code's own type, not an invented one. A slot of
+    any other type is left without a domain, and the run names it as undecided
+    rather than guessing.
+    """
+    out: dict[str, tuple[int, int]] = {}
+    subs = []
+    targets = getattr(target, "targets", None)
+    if isinstance(targets, dict):
+        subs = [(name, sub) for name, sub in targets.items()]
+    else:
+        subs = [(getattr(target, "name", ""), target)]
+    for name, sub in subs:
+        contract = getattr(sub, "contract", None) or getattr(sub, "surface", None)
+        types = dict(getattr(contract, "state_types", {}) or {})
+        for slot, typ in types.items():
+            bare = str(typ).split()[-1].strip("[]")
+            if bare != "bool":
+                continue
+            out.setdefault(slot, (0, 1))
+            if name:
+                out.setdefault(f"{name}.{slot}", (0, 1))
+    return out
+
+
+def _opaque_domains(models: list[Any]) -> dict[str, tuple[int, int]]:
+    """The domains of the model's own declared opaque inputs.
+
+    ``synthesize`` explores an opaque value over ``[0, 1, 10**18]``; the symbolic
+    converter now carries it as a variable, so the same declared domain travels
+    with it instead of leaving the decision undecided.
+    """
+    out: dict[str, tuple[int, int]] = {}
+    for model in models:
+        for effect in getattr(model, "effects", ()) or ():
+            for slot in ("value", "condition", "index", "index2"):
+                node = getattr(effect, slot, None)
+                if isinstance(node, tuple) and node and node[0] == "opaque":
+                    out.setdefault(str(node[1]), (0, 10**18))
+                if isinstance(node, tuple) and node and node[0] == "call" \
+                        and len(node) > 2 and node[2]:
+                    out.setdefault(f"__call_{node[1]}", (0, 10**18))
+        for node in getattr(model, "guards", ()) or ():
+            stack = [node]
+            while stack:
+                item = stack.pop()
+                if isinstance(item, tuple) and item and item[0] == "opaque":
+                    out.setdefault(str(item[1]), (0, 10**18))
+                elif isinstance(item, (tuple, list)):
+                    stack.extend(item)
+    return out
+
+
 def _domains(target: Any) -> dict[str, tuple[int, int]]:
     domains: dict[str, tuple[int, int]] = {}
     for spec in target.ops():
@@ -561,6 +709,8 @@ def _domains(target: Any) -> dict[str, tuple[int, int]]:
             if name in domains:
                 lo, hi = min(lo, domains[name][0]), max(hi, domains[name][1])
             domains[name] = (lo, hi)
+    for name, bounds in _state_domains(target).items():
+        domains.setdefault(name, bounds)
     return domains
 
 
@@ -1165,9 +1315,13 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
                     + (f"the target derives {', '.join(unbridgeable[:4])}"
                        if unbridgeable else "the target derives no invariant")),
         )
+    named, inlined_internal = _inline_internal(target, named)
     models = _scoped_models(target, named, scopes)
     models, inlined = _inline_calls(target, named, models, scopes)
-    ops, skipped = from_op_models(models, actors=actors)
+    inlined = list(inlined) + inlined_internal
+    initial = _initial(target, scopes)
+    ops, skipped = from_op_models(models, actors=actors,
+                                  state_names=set(initial), opaque_calls=True)
     # A mapping key must be concrete, so a string-valued parameter is expanded
     # over the target's own declared domain -- the alphabet the concrete
     # certifier enumerates, never a guessed address.
@@ -1183,7 +1337,8 @@ def escalate(target: Any, *, depth: int, actors: tuple[str, ...] = ACTORS,
                          "beam does: blackheart pipeline --source PATH --plan"),
         )
     domains = _domains(target)
-    initial = _initial(target, scopes)
+    for name, bounds in _opaque_domains([m for _, m in named]).items():
+        domains.setdefault(name, bounds)
     exact, partial = _partial_reasons(relations, models, skipped)
     # ``None`` or ``0`` means "no wall clock"; any other value is a real
     # deadline, including a spent one (a negative budget truncates immediately

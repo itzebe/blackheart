@@ -165,6 +165,11 @@ _CANONICAL_TOKEN_NAMES = frozenset({
 _NFT_NAME_HINT = re.compile(r"(?i)(721|1155|nft|erc721|erc1155)")
 
 
+def is_canonical_token_name(name: str) -> bool:
+    """Whether a declared type names a standard ERC20 this can be assumed for."""
+    return name in _CANONICAL_TOKEN_NAMES and not _NFT_NAME_HINT.search(name)
+
+
 def assume_referenced_erc20(
     contracts: dict[str, ContractSurface],
 ) -> tuple[dict[str, ContractSurface], list[str], tuple[str, ...]]:

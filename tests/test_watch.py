@@ -325,7 +325,7 @@ def _run(server, targets, cfg, *, fetcher=None, github=None, rpc=None, source=No
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 72
+    assert len(targets) == 76
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -423,6 +423,29 @@ def test_packaged_registry_is_complete_and_independent():
     assert [r.repo for r in cake.repos] == ["clockify/browser-extension"]
     assert "source review only" in cake.repos[0].role
     assert cake.research_only
+    # Four programs briefed as "free, no KYC" are recorded from their own
+    # policies, and the KYC claim is corrected where the policy contradicts it.
+    bankr = next(t for t in targets if t.slug == "bankr")
+    assert bankr.program_status == "ACTIVE"
+    assert bankr.eligibility.kyc_required == "true"
+    assert any("ZKPassport" in n for n in bankr.eligibility.notes)
+    assert any("automated scans" in r for r in bankr.restrictions)
+    assert {c.chain_id for c in bankr.contracts} == {8453}
+    assert bankr.research_only  # operator gates stay false
+    avala = next(t for t in targets if t.slug == "avala")
+    assert avala.eligibility.kyc_required == "true"
+    assert any("not accepting new researchers" in n for n in avala.eligibility.notes)
+    assert any("LLMs" in r for r in avala.restrictions)
+    assert avala.research_only
+    roamler = next(t for t in targets if t.slug == "roamler")
+    assert roamler.eligibility.kyc_required == "true"
+    assert any("automated scanners" in r for r in roamler.restrictions)
+    assert any(p.url == "https://www.roamler.com/security/" for p in roamler.policy_urls)
+    assert roamler.research_only
+    nbx = next(t for t in targets if t.slug == "nbx")
+    assert any(p.url == "https://app.nbx.com/.well-known/security.txt" for p in nbx.policy_urls)
+    assert any("*.nbx.com/*" in r for r in nbx.restrictions)
+    assert nbx.research_only
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):

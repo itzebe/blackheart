@@ -569,7 +569,10 @@ so a tree-vs-proxy comparison can never match); honours `cbor_metadata = false`
 (without it a recompile carries a 13-byte CBOR tail the deployment does not have,
 so a byte-identical source reads as a length mismatch); and masks solc's own
 `deployedBytecode.immutableReferences` ranges (`IMMUTABLES_MASKED`), because the
-immutable slots are constructor inputs, not source. `IMMUTABLES_MASKED` and
+immutable slots are constructor inputs, not source; the masked compare strips the
+CBOR metadata tail as well, because a bundle rebuilt at different source paths
+differs only there, and masking the ranges on the raw bytes left every real
+Sourcify bundle `IMMUTABLES_UNRECONCILED`. `IMMUTABLES_MASKED` and
 `METADATA_ONLY` are *bindings*, never equivalence proofs, and
 `validate_deployment_truth` accepts them only when the layout and AST checks do
 not contradict them. A component the build did not produce is a gap, not a guess.
@@ -1019,7 +1022,95 @@ import closure).
   completes with the split's state written, and the DAO case is a
   search-budget negative rather than a model gap (200,000 sequences truncate at
   depth 4; 2,000,000 at depth 5 truncate too). Acceptance bar:
-  `tests/test_struct_array_state_element.py`.
+  `tests/test_struct_array_state_element.py`
+
+  **A member of a zeroed struct is zero, and the planner replays what the
+  certifier does.** The zeroed struct is the scalar `0` in the model, so
+  `schedule[day].writes.length` and `schedule[day].aPaid` on an unwritten key are
+  `0`, not errors -- Solidity cannot compile a member access on a scalar, so a
+  member on `0` can only be the zeroed value. Refusing the read made the
+  **planner's** replay of `_advance`/`_settle` raise while the composed certifier
+  carried the same operations, so the search could not start at all. Measured on
+  Bankr's `BnkrStakingV3`: the plan stage's diagnostic goes from
+  `ValueError('cannot read .length from 0')` / `('.aPaid' from 0)` to a real
+  execution diagnostic (`stake: step 2 reverts`), and the depth-2 enumeration is
+  a **complete bounded negative** (`NO VIOLATION within the model bound`, 5
+  scanner leads named as uncertified). Acceptance bar:
+  `tests/test_synthesize.py::test_a_zeroed_structs_array_member_has_zero_length`.
+
+  **A refused step names its guard, and a state gate does not starve the
+  argument steering.** `step N reverts` alone sent the operator hunting a search
+  bug; the failure now renders the condition (`stake: step 2 reverts:
+  amount == 0`), from `guard_text` when the model stores one and from the
+  condition itself when it does not, and a `require` lowered to an effect reads
+  `require refused: <condition>` instead of `raised ValueError('require
+  failed')`. And `_guard_steered` counted a gate on a **state** variable
+  (`if (paused) revert()`) as a knob, so `len(values) != len(knobs)` held always
+  and steering returned nothing -- the goal ran only at its all-minimum corner.
+  Only a knob in the operation's own parameter domain is steered now. Measured on
+  Bankr: the plan diagnostic names `amount == 0`, which is the probe's
+  all-minimum corner (`_goal_param_sets(goal)[0]`), not the model. Acceptance
+  bars: `tests/test_synthesize.py::test_a_revert_names_the_guard_it_failed`,
+  `::test_a_require_effect_names_the_condition_it_refused`,
+  `tests/test_planner_steering.py::test_a_state_gate_does_not_block_parameter_steering`.
+  The goal **probe** now runs over `_guard_steered`'s candidates, not only the
+  all-minimum corner, so a guard on the operation's own argument no longer
+  convicts it: Bankr's `stake` goes from `accepted_first: false` (`amount == 0`)
+  to `accepted_first: true, refused: ""`. The plan search itself still hits its
+  attempt bound, which is the honest distinction between "the goal applies" and
+  "a plan was found". Acceptance bar:
+  `tests/test_planner_steering.py::test_the_goal_probe_tries_a_gate_consistent_argument`.
+  A **composed** step that reverts now carries the sub-target's own reason
+  (`Vault.withdraw` -> `withdraw: guard 0 refused (require(balances[msg.sender]
+  >= amount))`); only an unmodelled failure was propagated before, so every
+  composed refusal read `REVERTED` with no reason and neither the planner nor the
+  operator could see what the step needed. Acceptance bar:
+  `tests/test_token_interface.py::test_a_composed_revert_carries_the_guard_the_sub_target_refused`.
+  **The symbolic layer names every undecided decision, and a flag has the
+  domain its type declares.** `SymbolicResult.unknown` was only a count, so "30
+  guard decisions were UNKNOWN" sent the operator hunting a solver bug; the
+  undecided constraints are now rendered (`expr_text`) into `unknown_guards` and
+  `bmc`'s reason names the first (`30 guard decision(s) were UNKNOWN (first:
+  invariant: !!(paused == 0))`). Two model facts found on the way:
+  `_state_domains` gives a slot the surface declares `bool` the domain `{0, 1}`
+  (`_domains` collected only parameter domains, so a relation about a flag was
+  undecidable), and `_resolve` substitutes the source bridge's `_msgSender`
+  placeholder as the path's actor (only `"sender"` was substituted, so every
+  identity guard stayed undecided). What is left is representational and named:
+  an **actor string** compared with an integer address slot (the concrete
+  model's authority slot starts at 0). Acceptance bars:
+  `tests/test_bmc.py::test_an_undecided_guard_is_named_not_only_counted`,
+  `tests/test_source_bmc.py::test_a_bool_state_slot_has_the_domain_its_type_declares`,
+  `tests/test_symbolic.py::test_the_source_bridges_sender_placeholder_is_the_paths_actor`.
+  **An internal helper is spliced into the symbolic view, not a refusal.** The
+  bridge's link pass resolved only a callee reached through the composition's
+  links, so an operation whose body calls its *own* helper stayed outside the
+  solver while the concrete model executed it. `_inline_internal` splices
+  `SynthesizedTarget.inlined_steps` into the model's effects before conversion
+  and hands any surviving call to the link pass; only a genuinely unresolved
+  receiver still refuses, named. Measured on Bankr: 8 helpers inlined on the
+  single contract (20 -> 19 refused) and **11 on the composition** (including
+  `requestUnstake`), taking the depth-4 search from **170 to 9,772 paths** before
+  the wall clock stopped it. Acceptance bar:
+  `tests/test_source_bmc.py::test_an_internal_helper_is_spliced_into_the_symbolic_view`.
+  The spliced list is also the model's ``ordered`` (the link pass walks it, so
+  leaving the raw statements made it re-walk the internal calls and give the
+  operation up), and two more nodes are expressible: ``('opaque', name)`` is a
+  variable carrying the model's own declared domain (``[0, 1, 10**18]``, added by
+  ``_opaque_domains``), and ``('ternary', c, a, b)`` is the exact algebra
+  ``a*c + b*!c`` for a comparison condition. Measured after: `stake` inlined
+  (18 operations on the composition), the depth-4 search at 9,478 paths
+  (clock-stopped), and `stake`'s next named construct is a merged library call
+  with arguments (``mulDiv__uint256_uint256_uint256(...)``). Acceptance bars:
+  `tests/test_symbolic.py::test_a_ternary_converts_to_the_exact_algebra`,
+  `::test_an_opaque_value_is_a_variable`. A **call with arguments** is refused by
+  default; the bridge asks for `opaque_calls=True`, which makes it a declared
+  input `__call_<name>` over the same `[0, 1, 10**18]` domain (`_opaque_domains`
+  adds it), because a merged helper's return may reference locals it computes and
+  substituting it would invent a value. Measured: the `mulDiv__...` refusal is
+  gone and `stake`'s next named construct is a mapping-of-struct member read
+  (`schedule[id].d`). Acceptance bar:
+  `tests/test_symbolic.py::test_a_call_with_arguments_is_refused_by_default_and_opaque_when_asked`..
 - **A modelled operation fails closed.** Before an `OpModel` is accepted,
   `interpret` audits every identifier its effects, guards and call arguments
   read against the function's scope (params, locals, aliases, state names,
@@ -1027,7 +1118,7 @@ import closure).
   `address`/`type`/`this`/`super`). An unresolvable read — an enum member, a
   file-level constant, a literal the parser does not know — marks the operation
   *unmodelled* and names the identifier, so the run reports a coverage gap
-  instead of a clean verdict. This closes a real false negative: `initialised =
+  instead of a clean verdict. A failure also carries its **kind** (`last_failure_kind`): a guard refusal is `revert`, while a body the model could not read (a helper that can revert and was not modelled, an unknown call, an evaluation that raised) is `unmodelled`. `ProtocolTarget.step` maps the second to `UNMODELLED` with the reason, and the metamorphic executor reports a model gap instead of "a call reverted" -- an operation whose helper is unmodelled is never read as a bounded negative. Acceptance bars: `tests/test_model_failclosed.py`, `tests/test_metamorphic.py`. This closes a real false negative: `initialised =
   true` parsed as an identifier, evaluation raised, and the raise was read as
   "the operation did not apply" — an unprotected initializer came back clean.
   Boolean literals are now parsed. Conservation pairs `balanceOf`/`balances`/
@@ -1867,11 +1958,29 @@ import closure).
   it is named in the report and in the pipeline's model line. The actors hold a
   **seeded balance** in an assumed token rather than a `mint` operation: a real
   holder arrives with tokens, and a mint the token may not have would let a
-  witness reach a violation through a function that does not exist. A
+  witness reach a violation through a function that does not exist. The name must
+  reach `build_protocol(..., assumed_tokens=...)`: a token composed by
+  `assume_referenced_erc20` but not recorded there is composed yet unfunded, so
+  the first `transferFrom` reverts and a pull-based `stake` is never searchable. A
   state-changing call inside an expression -- `require(token.transferFrom(...))`,
   the most common DeFi idiom -- now *runs* the callee instead of reading a return
   value from a view, which is what makes the token actually move. Acceptance bar:
-  `tests/test_token_interface.py`.
+  `tests/test_token_interface.py`. **The pipeline declares the assumed token, and
+  an actor's own allowance is seeded.** `assume_referenced_erc20` adds the token
+  surface, but `build_protocol` computed `assumed` from its own
+  `assume_standard_erc20`, which sees a *concrete* surface and returns nothing --
+  so `protocol.assumed` was empty, the actor balances were never seeded, and a
+  pull by `transferFrom` could only revert. `pipeline._assumed_token_names` names
+  the surfaces by their `<assumed-ERC20:NAME>` marker path and passes
+  `assumed_tokens=` to both composition builds; `ProtocolTarget.reset` now also
+  seeds each actor's **own** allowance to every composed contract (a holder may
+  grant its own allowance and spends only its own balance, the same assumption
+  the seeded balance already makes). Measured on the Bankr composition:
+  `protocol.assumed` `()` -> `('IERC20',)` and the allowance is seeded. The
+  planner's `stake: step 2 reverts` was **not** this: `stake` executes with and
+  without the seed, so that miss has another cause and is named as such.
+  Acceptance bar:
+  `tests/test_token_interface.py::test_the_assumed_token_seeds_the_actors_own_allowance`.
 - **SafeERC20's positional `safeTransfer*` is the token's `transfer*`.**
   SafeERC20 is `using SafeERC20 for IERC20`, so `token.safeTransferFrom(a, b, c)`
   is `token.transferFrom(a, b, c)`; the lexer modelled the wrapper as an
@@ -2026,7 +2135,7 @@ import closure).
   ledger and the capability statement all read it, and `tests/test_languages.py`
   fails if any layer drifts. `languages.validate(packs=...)` runs at import from
   `scan/packs.py`, so a pack without an entry cannot be imported. Current:
-  **34 languages** (26 code + 8 infra) — 13 executable, 0 repro-only, 13 leads
+  **34 languages** (26 code + 8 infra) — 14 executable, 0 repro-only, 12 leads
   only, 8 infra. Closing the boundary fixed three real lies: the arsenal claimed
   "no FunC scanner yet" after the TON pack shipped, the capability counted "four
   deep environments" while eleven had a model, and `hunt --source` refused a
@@ -2946,7 +3055,7 @@ import closure).
   `tests/test_scoreboard.py`.
   See `docs/BOUNTY.md`.
 - **Hourly bounty watchtower** lives in `blackheart/watch/` and is driven by
-  `blackheart watch`. It keeps 67 independent target records (policy URLs,
+  `blackheart watch`. It keeps 76 independent target records (policy URLs,
   repositories, contracts, eligibility, restrictions, known issues) and detects
   official-policy, repository and deployed-contract changes read-only. Every
   participation gate defaults to false; a security-relevant change on a gated
@@ -3487,6 +3596,48 @@ close. Register: `docs/ROAD_TO_9.md`.
   role-gated instance is a centralization finding, not an unprivileged attack).
   Skill: `skills/balance-liability-drain/`; doc `docs/LIABILITY.md`. Acceptance
   bar: `tests/test_liability_targets.py`.
+- **A `while` loop is a loop, not a wall — in both front ends.** A `while` is
+  unrolled to `MAX_UNROLL` passes with conditional `break`/`continue` carried by
+  a function-local flag: `break` sets it under its own condition and every later
+  statement and pass is guarded by its negation, `continue` uses a flag reset at
+  the top of each pass, and the condition is evaluated once per pass. The AST
+  walker lowers the statement list directly; the lexer renders the same guard
+  text (`ast_synth._walk_while`, `synthesize._unroll_flag_loop`). A loop longer
+  than the bound is under-approximated, never proved. Three shapes a loop body
+  commonly carries are modelled with it: a **named return parameter** is a frame
+  local (so `captured = Snapshot(a, b)` writes the frame, and a read before the
+  write is the zero Solidity initialises); a **whole-struct value assigned to a
+  struct local** is that frame write, while a state target stays a named gap; and
+  `assembly { mstore(arr, n) }` on a local array is its length write
+  (`arr.length = n`), while any other assembly stays a gap. Acceptance bars:
+  `tests/test_synthesize.py::test_a_while_true_with_a_conditional_break_is_modelled`,
+  `tests/test_ast_synthesis.py::test_a_while_true_with_a_conditional_break_is_modelled`.
+- **A composition reads the surface the model chose.** A compiled AST that
+  models *less* of a contract than the lexer is recorded as a lexer preference;
+  the **composition** must follow that choice (`_composition_surface_source`),
+  or every construct the lexer recovered is lost again when the model is
+  composed. It applies one **hygiene** and one **token assumption**: a surface
+  under a build/vendored directory (`lib/`, `node_modules/`) is a declaration
+  source, never a target (composing OpenZeppelin's `SafeERC20` made its own
+  private `_safeTransferFrom` an unmodelled protocol operation), and a canonical
+  ERC20 the tree only *references* (`IERC20 private immutable _bnkr`, declared
+  only in a skipped dependency) is composed as the standard ERC20, so
+  `transfer`/`transferFrom` link and `_declared_token_reason` makes the contract
+  a composition. Measured on Bankr's `BnkrStakingV3`: after `while`/`break`, the
+  storage-pointer alias, `mstore` length writes and these two rules, the
+  composition is `BnkrStakingV3 + IBnkrStakingV3 + IERC20` with **0 reachable
+  gaps** -- the verdict is now a search bound (8810 sequences at depth 2), not a
+  model gap. The **work cap** behind that bound is an operator knob
+  (`PipelineConfig.max_applications`, `pipeline --max-applications`, default
+  4,000,000): a wide composed alphabet used to ignore `--certify-budget` entirely
+  because sequences were scaled to fit the cap. Measured with the cap at 200M and
+  `--certify-budget 300000`: the same composition spends all 300,000 sequences at
+  depth 3 in 2m18s and still truncates -- exhaustive depth 3 over ~450 symbols is
+  out of reach, which is the planner's and the solver's job, named by the run, not
+  a cap to raise forever. Acceptance bars:
+  `tests/test_pipeline_source.py::test_a_composition_reads_the_surface_the_model_chose`,
+  `::test_a_composition_assumes_a_referenced_token_and_skips_vendored_code`,
+  `::test_a_canonical_token_type_from_a_dependency_is_a_composition_reason`.
 - **AST-grade synthesis** (`blackheart/ingest/ast_synth.py`, `blackheart ast-synth`) — the
   lexer's brace matcher is no longer the ceiling. `synthesize_ast_units` walks the solc AST
   (blocks, if/else, literal-bound index-free `for` loops with nested bodies, unchecked blocks,
@@ -4086,6 +4237,26 @@ load-bearing because it replaces a *sample* with a *statement*:
   tree and a single contract cannot see a call edge.
   Acceptance bar: `tests/test_source_bmc_tables.py`.
 
+- **The symbolic bridge reads a getter as the state it returns, and a guard as a
+  precondition.** Three defects kept every OpenZeppelin-guarded operation out of
+  the solver while the concrete model carried it. A zero-argument call
+  (`require(msg.sender == owner())`) was an unsupported node, so the whole
+  operation was dropped and the bridge reported *"no modelled operation writes
+  what this relation reads"* for the slot that operation guards; it is now the
+  state the model names (`owner`, or OZ's `_owner`, resolved against the reset
+  state). `require`/`if (c) revert` is stored as a revert effect whose condition
+  holds when it fires, so the symbolic op needs `Not(condition)` as a
+  precondition -- left as an effect it was *"effect kind 'revert' is not
+  modelled"*. And the state names come from the target's own reset state, so an
+  authority slot seeded `admin` makes `sender == owner` decidable at all.
+  Measured on Bankr's `BnkrStakingV3` (`assure bmc --source --contract
+  BnkrStakingV3 --depth 3`): **0 paths / 24 unsupported operations** before,
+  **42 paths / 0 unsupported** after, and the next wall is named -- 14 guards
+  remain `UNKNOWN` under both the builtin interval domain and z3 (an undecided
+  guard is not a proof). Acceptance bars:
+  `tests/test_symbolic.py::test_a_zero_argument_getter_in_a_guard_names_the_state_it_reads`,
+  `::test_an_oz_getter_resolves_to_the_state_it_returns`.
+
 - **A deep witness is solved, not enumerated** (`blackheart/assurance/bmc.py`,
   `assure bmc --spec FILE --depth N`). The certifier's cost is
   `branching ** depth`, so a twelve-step bug is out of reach at depth six however
@@ -4378,6 +4549,18 @@ the class ledger and the stateful search -- and adds no search engine.
   planned; Slither installed by `engines bootstrap`, admitted by a real record and
   invoked, reporting `PARTIAL` with 0 leads — the honest wall, never a clean
   result.
+  **The source pipeline does this on every run** (`auto_escalate`, on by
+  default; `--no-auto-escalate` turns it off). It plans every gap in the model
+  coverage ledger -- a refused function and a call edge, not only a statement --
+  against the same remedy table, installs a missing engine through the
+  repository's own pinned recipe (`toolchain.ensure.ensure_tool`, so success is
+  re-resolution), attempts it behind the compatibility gate, and records the
+  reader's own state on `PipelineResult.escalation` and as an `escalation`
+  stage. The verdict is unchanged: an engine that ran is a lead, a construct no
+  engine ran stays a gap, and without a bound record the attempt is `BLOCKED`
+  with the command that binds one. `model-gaps` plans a function gap even when
+  the statement surface is clean (Bankr's `_walk`). Acceptance bars:
+  `tests/test_escalation.py`, `tests/test_pipeline_source.py`.
 
 - **`lessons daily`** is the one command an operator runs every day: it composes
   `sync` (ingest the feeds, map each lesson to a model) and `backlog` (the
@@ -4593,6 +4776,40 @@ Acceptance bar: `tests/test_research_wiring.py`.
   git, never touches a target, and never raises a tier: a scaffold is a plan.
   Docs: `docs/DEPTH_SCAN.md`, `docs/SELFIMPROVE.md`; acceptance bars:
   `tests/test_depth_scan.py`, `tests/test_selfimprove.py`.
+
+- **Elixir carries the shared ledger model too.** `ingest/ledger_synth.py` reads a
+  `defmodule`'s `state.balances`/`state.total` and its `def` clauses'
+  `Map.put`/`Map.get`/`Map.update!`/`%{state | ...}` updates, with `when` (which
+  proceeds on true, so its abort is the negation) and `if ... do raise` as guards,
+  and asserts conservation and supply-authorization; a construct outside that
+  grammar is named `UNMODELLED`. It was `LEADS_ONLY`, which left the explorer
+  class (Blockscout is 15 MB of Elixir) unreachable. `depth-scan` answers `DEEP`
+  for an Elixir tree; Phoenix route reachability is still not modelled.
+  Acceptance bar: `tests/test_elixir_model.py`; see `docs/ELIXIR.md`.
+  **The second Elixir family is request authorization** (`ingest/phoenix.py`,
+  `models=("ledger", "request-authorization")`, and `derive_model_target` now
+  tries the next family instead of refusing on the first): it reads the router's
+  pipelines, each scope's `pipe_through` (bare or parenthesised), the route form
+  (`get "/x", C, :a` and `get("/x", C, :a)`), a controller's `plug` with its
+  `when action in [...]`, an **auth plug by structure** (it halts or redirects
+  while reading the session), a **login action by structure** (`put_session`),
+  and a mutating action by name or by a body that writes. The invariant is
+  `request-authorization` over a real state machine: an unauthenticated write is
+  a reachable state, the guarded twin holds, and a tree with no login action says
+  so instead of a vacuous clean. `lib/` is source in Elixir and build output in
+  JS, so this reader uses its own skip set. Measured on Blockscout (282 routes):
+  two mutating routes, both unguarded on `:api` (public contract verification --
+  a lead, not a finding). **Object-level authorization is the second invariant**
+  (`object-authorization`, same state machine, `owners × access`): a record route
+  is a path parameter the action **binds** plus a data-access call; it is an
+  object-level operation only where a session can exist (a public record route is
+  named, never modelled as IDOR); `guarded` also reads an **in-action** gate
+  (`with {:auth, ...} <- {:auth, current_user(conn)}`); and `owns` is the
+  session scoping of the lookup (`Repo.get_by(..., user_id:)`, `Ecto.assoc`,
+  `authorize(`, `Guardian`, ...), including through a same-module helper and
+  **one hop of resolved callees** (a context that scopes internally).
+  Measured on Blockscout: 40 record routes, 12 behind auth, **0 unscoped**.
+  Acceptance bar: `tests/test_phoenix_idor.py`.
 
 - **Cairo and Move carry the shared ledger model, so no code language is
   repro-only.** `ingest/ledger_synth.py` gained two dialects: a Move

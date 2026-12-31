@@ -350,3 +350,29 @@ def test_the_report_stage_refuses_a_confirmed_flag_without_the_evidence_gate(tmp
     assert [s.status for s in result.stages] == ["REFUSED"]
     assert "evidence_ids" in result.stages[0].summary
     assert not list(reports.glob("*.md"))
+
+
+def test_a_larger_applications_cap_raises_the_scaled_sequence_budget():
+    """The work cap is an operator knob, not a constant wall.
+
+    A composed protocol's alphabet is wide, so a fixed sequence budget is scaled
+    down until ``sequences * alphabet`` fits; raising only the sequence budget
+    changed nothing. The cap must be settable, or a wide model can never be
+    searched deeper than a few thousand sequences.
+    """
+    from blackheart.assurance.certify import build_alphabet
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.synthesize import synthesize
+    from blackheart.pipeline import PipelineConfig, _scaled_sequence_budget
+
+    target, _ = synthesize(scan_source(
+        "contract A { uint256 public x;"
+        " function f(uint256 a) external { x += a; } }", "A.sol")[0])
+    assert len(build_alphabet(target)) > 1
+    small = _scaled_sequence_budget(
+        PipelineConfig(certify_max_sequences=10_000_000,
+                       max_applications=10_000), target)
+    big = _scaled_sequence_budget(
+        PipelineConfig(certify_max_sequences=10_000_000,
+                       max_applications=10_000_000), target)
+    assert big > small

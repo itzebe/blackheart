@@ -346,6 +346,10 @@ class ProtocolTarget(Target, PureState):
         #: hold a seeded balance instead of minting one.
         self.assumed = tuple(assumed)
         self.links = tuple(links)
+        #: The reason the last step could not be modelled, so a caller (the
+        #: metamorphic executor, a report) can name the gap rather than say
+        #: only that a step did not complete.
+        self.last_failure: Optional[str] = None
         self.name = name
         #: A declared initial deployment state, merged on every reset.
         self.seed: dict = {}
@@ -464,6 +468,15 @@ class ProtocolTarget(Target, PureState):
                 continue
             for actor in ACTORS:
                 sub["balanceOf"][actor] = SEED_BALANCE
+                # A holder may grant its own allowance to a spender it names,
+                # and it spends only its own balance -- an unprivileged act, the
+                # same assumption the seeded balance already makes. Without it
+                # every plan whose step pulls a token with ``transferFrom``
+                # reverts on the allowance, and the planner reports the operation
+                # as unreachable while the certifier can still approve first.
+                allowance = sub.setdefault("allowance", {})
+                for spender in self.targets:
+                    allowance.setdefault(actor, {})[spender] = SEED_BALANCE
             sub["totalSupply"] = SEED_BALANCE * len(ACTORS)
         if self.seed:
             apply_seed(state, self.seed)
@@ -1605,6 +1618,8 @@ class ProtocolTarget(Target, PureState):
             # a proxy delegator and its implementation share one sub-state. A
             # plain call keeps the callee's own storage.
             target_state = state[link.caller] if link.delegate else state[link.callee]
+            callee.last_failure = None
+            callee.last_failure_kind = None
             if not callee.apply_ordered(
                     target_state, callee_model, actor, callee_params,
                     on_call=self._make_on_call(link.callee, link.callee_op,
@@ -1613,6 +1628,11 @@ class ProtocolTarget(Target, PureState):
                                                link.callee_op)):
                 if self.last_outcome == UNMODELLED:
                     return self._unmodelled(f"nested call in {link.callee}.{link.callee_op} is unmodelled")
+                if getattr(callee, "last_failure_kind", None) == "unmodelled":
+                    reason = (callee.last_failure
+                              or f"{link.callee}.{link.callee_op} could not be modelled")
+                    self._record_unmodelled(reason)
+                    return self._unmodelled(reason)
                 return reverted(f"{link.callee}.{link.callee_op} reverted")
             args = tuple(callee_params.get(name, 0) for name in callee_model.params)
             values: tuple[Any, ...] | None = None
@@ -1655,6 +1675,7 @@ class ProtocolTarget(Target, PureState):
         if "." not in op_name:
             self.last_outcome = UNMODELLED
             return
+        self.last_failure = None
         contract, func = op_name.split(".", 1)
         target = self.targets.get(contract)
         if target is None:
@@ -1684,6 +1705,7 @@ class ProtocolTarget(Target, PureState):
                     detail = ", ".join(getattr(model, "unmodelled", ()) or ())
                     reason = (f"operation {op_name} is unmodelled"
                               + (f": {detail}" if detail else ""))
+                    self.last_failure = reason
                     self._record_unmodelled(reason)
                     self.last_outcome = UNMODELLED
                     return
@@ -1694,6 +1716,9 @@ class ProtocolTarget(Target, PureState):
                     return
             else:
                 self.last_outcome = "COMPLETED"
+                # A reason from an earlier step must not classify this one.
+                target.last_failure = None
+                target.last_failure_kind = None
                 ok = target.apply_ordered(
                     state[contract], model, actor, params,
                     on_call=self._make_on_call(contract, func, params, state, actor),
@@ -1703,7 +1728,23 @@ class ProtocolTarget(Target, PureState):
                     state.clear()
                     state.update(snapshot)
                     if self.last_outcome != UNMODELLED:
-                        self.last_outcome = REVERTED
+                        if getattr(target, "last_failure_kind", None) == "unmodelled":
+                            # The body could not be read (a helper that can revert,
+                            # an unknown call): a failure to model, never a bounded
+                            # negative.
+                            reason = (target.last_failure
+                                      or f"{op_name} could not be modelled")
+                            self.last_failure = reason
+                            self._record_unmodelled(reason)
+                            self.last_outcome = UNMODELLED
+                        else:
+                            self.last_outcome = REVERTED
+                            # A revert carries the guard the sub-target refused.
+                            # Dropping it made every composed refusal report
+                            # "REVERTED" with no reason at all, so the planner
+                            # and the operator could not see what the step needed.
+                            self.last_failure = (target.last_failure
+                                                 or f"{op_name} reverts")
                     return
                 # The composed target applies the operation directly, so the
                 # per-target note hooks the single-contract path runs in
@@ -2081,6 +2122,7 @@ def build_protocol(
     max_contracts: Optional[int] = None,
     skip: Optional[Callable[[str], bool]] = None,
     declarations: Optional[dict[str, ContractSurface]] = None,
+    assumed_tokens: tuple[str, ...] = (),
 ) -> tuple[ProtocolTarget, ProtocolReport]:
     """Synthesize each contract and compose them with explicit and/or inferred links.
 
@@ -2093,6 +2135,12 @@ def build_protocol(
     dependencies. Reading them is what lets ``onlyOwner``/``onlyRole`` and
     ``SafeCast`` resolve; composing them would make a dependency a target, and a
     library's own behaviour is not the protocol's attack surface.
+
+    ``assumed_tokens`` names the interfaces a caller composed a standard ERC20
+    for (``token_interface.assume_referenced_erc20``). The composition seeds
+    actor balances in them, so a pull-based operation is fundable; without it the
+    token is composed but every actor starts at zero and the first
+    ``transferFrom`` reverts.
     """
     all_contracts = dict(contracts)
     declarations = dict(declarations or {})
@@ -2309,7 +2357,7 @@ def build_protocol(
     claim_ledgers = {n: amounts for n, (amounts, _records) in ledger_shapes.items()}
     struct_ledgers = {n: records for n, (_amounts, records) in ledger_shapes.items()}
     protocol = ProtocolTarget(targets, tuple(selected), name,
-                              assumed=tuple(sorted(assumed)),
+                              assumed=tuple(sorted({*assumed, *assumed_tokens})),
                               roots=tuple(n for n in roots if n in targets),
                               children=tuple(children),
                               claim_ledgers=claim_ledgers,
