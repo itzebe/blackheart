@@ -184,22 +184,62 @@ def classify(c: Callable, graph: ReachGraph) -> str:
     return REMOTE if graph.reachable_from_entry(c) else NO_ENTRY
 
 
-def classify_path(path: str) -> str:
+_MINIFIED_LINE = 2000
+_MINIFIED_MEAN = 500
+# A *registration* names a module (``angular.module("app", [])``); a bundle that
+# merely ships the framework contains the same identifier without a name, so the
+# quoted-name form is what separates an application from the library it loads.
+_APP_PATTERNS = (r"angular\.module\(\s*[\"']", r"vue\.createapp\(",
+                 r"react\.createelement\(", r"new vue\(")
+_LIB_MARKERS = ("define.amd", "module.exports", ".prototype.", "license")
+
+
+def looks_minified(text: str) -> bool:
+    """A bundle is minified when its lines are enormous (one line is the norm)."""
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    if not lines:
+        return False
+    if max(len(ln) for ln in lines) > _MINIFIED_LINE:
+        return True
+    return sum(len(ln) for ln in lines) / len(lines) > _MINIFIED_MEAN
+
+
+def vendor_bundle_signature(text: str) -> bool:
+    """True for a minified third-party library, false for the app's own bundle.
+
+    The distinction is what a minified file *registers*: a framework app calls
+    ``angular.module(...).directive(...)`` and is the target's own code with an
+    unresolved entry, while a shipped library only exports (``define.amd``,
+    ``module.exports``) and is not an entry point of the target at all.
+    """
+    low = (text or "").lower()
+    if not looks_minified(low):
+        return False
+    if any(re.search(pattern, low) for pattern in _APP_PATTERNS):
+        return False
+    return any(marker in low for marker in _LIB_MARKERS)
+
+
+def classify_path(path: str, text: Optional[str] = None) -> str:
     """Path-only triage for a lead with no callable (e.g. a text-rule scan lead).
 
     Honest by construction: it returns ``CLIENT_SDK`` / ``DB_INTERNAL`` only when
-    the path proves it, and ``UNKNOWN`` otherwise -- a path alone cannot prove a
-    line is reachable from a remote entry point.
+    the path proves it, ``NO_ENTRY`` when the *content* proves a minified vendor
+    bundle (a shipped library's internals are nobody's entry point), and
+    ``UNKNOWN`` otherwise -- a path alone cannot prove a line is reachable from a
+    remote entry point, and ``UNKNOWN`` is never a silent clean.
     """
     if _is_client_path(path):
         return CLIENT_SDK
     if _is_internal_path(path):
         return DB_INTERNAL
+    if text and vendor_bundle_signature(text):
+        return NO_ENTRY
     return UNKNOWN
 
 
 def annotate_flags(flags: Iterable, callables: Optional[Sequence[Callable]] = None, *,
-                   path_only: bool = False):
+                   path_only: bool = False, texts: Optional[dict[str, str]] = None):
     """Return ``flags`` with ``reachability`` set (frozen dataclasses are replaced).
 
     With ``callables`` the per-function engine decides (REMOTE / NO_ENTRY included);
@@ -207,7 +247,11 @@ def annotate_flags(flags: Iterable, callables: Optional[Sequence[Callable]] = No
     """
     flags = list(flags)
     if path_only or callables is None:
-        return tuple(replace(f, reachability=classify_path(getattr(f, "path", ""))) for f in flags)
+        seen = texts or {}
+        return tuple(
+            replace(f, reachability=classify_path(getattr(f, "path", ""),
+                                                  seen.get(getattr(f, "path", ""))))
+            for f in flags)
 
     graph = ReachGraph(callables)
     by_loc: dict[tuple, Callable] = {}

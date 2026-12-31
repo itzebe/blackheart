@@ -175,6 +175,23 @@ def choose_contract(root: str | Path, *, limit: int = 0) -> dict:
             "deployment": hint}
 
 
+def _authorize_from_policy(config: Any, decision: Any) -> None:
+    """Establish scope and the authorization gate from the program's own policy.
+
+    Recruit verified the policy and ``assess`` decided the program permits the
+    work, so the two facts the pipeline needs before it may call a finding
+    confirmed are established here -- from the document, not from an operator
+    declaration. A decision that is not ready authorises nothing: the caller
+    never reaches this point, and the guard keeps that true if it ever does.
+    """
+    if not getattr(decision, "ready", False):
+        return
+    policy = getattr(decision, "policy", {}) or {}
+    config.in_scope = True
+    config.authorization_gate_passed = True
+    config.scope_reference = str(policy.get("url", "") or "")
+
+
 def recruit_run(candidate: Any, *, out_dir: str | Path, contract: str = "",
                 severity: str = "", allow_unscanned: tuple[str, ...] = (),
                 protocol: bool = False,
@@ -299,6 +316,10 @@ def recruit_run(candidate: Any, *, out_dir: str | Path, contract: str = "",
         # with the budget it spent instead of hanging. 0 keeps it unbounded.
         time_budget=time_budget,
         findings_root=str(out / "findings"), evidence_root=str(out / "evidence"))
+    # The program's own policy authorises the run (see _authorize_from_policy):
+    # without this the pipeline can never reach CONFIRMED on a recruited target,
+    # and the operator would have to declare scope by hand for every program.
+    _authorize_from_policy(config, decision)
     if mission_fn is None:
         from ..mission import run_mission
 

@@ -15,9 +15,275 @@ category, and every rule has a guarded twin in
 
 from __future__ import annotations
 
+import re
+
+from ..ingest.import_resolve import dependency_texts
 from .model import ScanRule
 
 _SOL = "Solidity"
+
+_CAST = re.compile(r"^(address|bool|uint\d*|int\d*|bytes\d*|string|bytes)\s*\(")
+_DYNAMIC_TYPES = ("string", "bytes")
+
+
+def _split_top_level(text: str) -> list[str]:
+    """Split a call's arguments on the commas outside nested parentheses."""
+    parts: list[str] = []
+    depth = start = 0
+    for index, ch in enumerate(text):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _call_arguments(source: str, start: int) -> list[str]:
+    """The arguments of the call whose ``(`` follows ``start``, balanced."""
+    open_paren = source.find("(", start)
+    if open_paren < 0:
+        return []
+    depth = 0
+    for index in range(open_paren, len(source)):
+        ch = source[index]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return _split_top_level(source[open_paren + 1:index])
+    return []
+
+
+_TYPE_NAME = r"(address|bool|uint\d*|int\d*|bytes\d*|string|bytes)"
+_TYPE_MODIFIERS = (
+    r"(?:\s+(?:public|private|internal|external|constant|immutable|memory|"
+    r"calldata|storage|payable|indexed|virtual|override))*"
+)
+_FUNCTION_KEYWORD = re.compile(r"\b(?:function|constructor|modifier|receive|fallback)\b")
+_CONTRACT_KEYWORD = re.compile(r"\b(?:abstract\s+)?(?:contract|library|interface)\b")
+
+
+def _types_in(text: str, name: str) -> set[str]:
+    """Every type ``name`` is declared with in ``text``."""
+    pattern = re.compile(
+        r"\b" + _TYPE_NAME + r"\b" + _TYPE_MODIFIERS + r"\s+" + re.escape(name) + r"\b"
+    )
+    return {m.group(1) for m in pattern.finditer(text)}
+
+
+def _block_span(source: str, start: int) -> tuple[int, int] | None:
+    """The brace block that begins at or after ``start``, balanced."""
+    open_brace = source.find("{", start)
+    if open_brace < 0:
+        return None
+    depth = 0
+    for index in range(open_brace, len(source)):
+        ch = source[index]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return start, index
+    return None
+
+
+def _enclosing_function(source: str, pos: int) -> tuple[int, int] | None:
+    """The span of the function whose body contains ``pos``, header included."""
+    headers: list[int] = []
+    for match in _FUNCTION_KEYWORD.finditer(source, 0, pos):
+        headers.append(match.start())
+        if len(headers) > 40:
+            headers.pop(0)
+    for start in reversed(headers):
+        span = _block_span(source, start)
+        if span and span[1] >= pos:
+            return span
+    return None
+
+
+def _outside_functions(text: str) -> str:
+    """``text`` with every function block removed, so only declarations remain."""
+    pieces: list[str] = []
+    cursor = 0
+    for match in _FUNCTION_KEYWORD.finditer(text):
+        span = _block_span(text, match.start())
+        if span and span[1] > cursor:
+            pieces.append(text[cursor:match.start()])
+            cursor = span[1] + 1
+    pieces.append(text[cursor:])
+    return "".join(pieces)
+
+
+def _contract_scope_text(source: str, pos: int) -> str:
+    """The enclosing contract's declarations, with function bodies removed."""
+    for match in reversed(list(_CONTRACT_KEYWORD.finditer(source, 0, pos))):
+        span = _block_span(source, match.start())
+        if span and span[1] >= pos:
+            return _outside_functions(source[span[0]:span[1]])
+    return _outside_functions(source)
+
+
+_CONTRACT_HEADER = re.compile(
+    r"\b(?:abstract\s+)?(?:contract|library|interface)\s+(\w+)\s*(?:is\s+([^{]+?))?\s*\{"
+)
+
+
+def _bases(source: str, pos: int) -> list[str]:
+    """The base contracts named in the enclosing contract's ``is`` clause."""
+    last = None
+    for match in _CONTRACT_HEADER.finditer(source, 0, pos):
+        last = match
+    if last is None:
+        return []
+    span = _block_span(source, last.start())
+    if not (span and span[1] >= pos):
+        return []
+    return [b.split("(")[0].strip() for b in (last.group(2) or "").split(",") if b.strip()]
+
+
+def _dependency_texts(context) -> dict[str, str]:
+    """The file's import closure, read once per file."""
+    if context is None or context.root is None or context.path is None:
+        return {}
+    cached = context.cache.get("deps")
+    if cached is None:
+        try:
+            seed = str(context.path.relative_to(context.root))
+        except ValueError:
+            seed = str(context.path)
+        try:
+            cached = dependency_texts(context.root, seed)
+        except OSError:
+            cached = {}
+        context.cache["deps"] = cached
+    return cached
+
+
+def _declaration_text(source: str, name: str, context) -> str:
+    """The body of ``library|contract|interface name``: this file, else a dependency."""
+    pattern = re.compile(
+        r"\b(?:abstract\s+)?(?:library|contract|interface)\s+" + re.escape(name) + r"\b")
+    for text in (source, *_dependency_texts(context).values()):
+        match = pattern.search(text)
+        if match:
+            span = _block_span(text, match.start())
+            if span:
+                return text[span[0]:span[1]]
+    return ""
+
+
+def _declared_type(source: str, name: str, pos: int, context=None) -> str:
+    """The type ``name`` has at ``pos``: the nearest scope, else the contract's.
+
+    Shadowing is the reason this is scope-aware: a local ``string name`` must
+    win over a state ``bytes32 name``. Two declarations with different types in
+    the same scope are ambiguous and stay unknown -- an ambiguous type is not a
+    safe one.
+    """
+    span = _enclosing_function(source, pos)
+    if span:
+        local = _types_in(source[span[0]:span[1]], name)
+        if len(local) == 1:
+            return next(iter(local))
+        if len(local) > 1:
+            return ""
+    outer = _types_in(_contract_scope_text(source, pos), name)
+    if len(outer) == 1:
+        return next(iter(outer))
+    if outer:
+        return ""
+    # A state variable a base contract declares is still this contract's.
+    for base in _bases(source, pos):
+        inherited = _types_in(
+            _outside_functions(_declaration_text(source, base, context)), name)
+        if len(inherited) == 1:
+            return next(iter(inherited))
+        if inherited:
+            return ""
+    return ""
+
+
+def _return_type(source: str, function_name: str) -> str:
+    """The declared return type of a same-file function, or ``""``."""
+    types: set[str] = set()
+    for match in re.finditer(r"\bfunction\s+" + re.escape(function_name) + r"\s*\(", source):
+        header_end = source.find("{", match.start())
+        header = source[match.start():header_end if header_end >= 0 else len(source)]
+        returns = re.search(r"\breturns\s*\(([^)]*)\)", header)
+        if not returns:
+            return ""
+        first = returns.group(1).split(",")[0].strip()
+        declared = re.match(_TYPE_NAME + r"\b", first)
+        if not declared:
+            return ""
+        types.add(declared.group(1))
+    return next(iter(types)) if len(types) == 1 else ""
+
+
+def _argument_kind(source: str, argument: str, pos: int, context=None) -> str:
+    """``fixed``, ``dynamic`` or ``unknown`` for one packed argument."""
+    arg = argument.strip()
+    if not arg:
+        return "unknown"
+    if re.fullmatch(r"\d+|0x[0-9a-fA-F]+", arg):
+        return "fixed"
+    if re.fullmatch(r"hex(?:\"[0-9a-fA-F]*\"|'[0-9a-fA-F]*')", arg):
+        return "fixed"          # a bytesN literal has a declared width
+    if arg[0] in "\"'":
+        return "dynamic"
+    cast = _CAST.match(arg)
+    if cast:
+        return "dynamic" if cast.group(1) in _DYNAMIC_TYPES else "fixed"
+    # Hash builtins return a fixed-width digest (32 bytes; ripemd160 is 20).
+    if re.match(r"(?:keccak256|sha256|ripemd160)\s*\(", arg):
+        return "fixed"
+    if re.fullmatch(r"(?:msg\.sender|tx\.origin|address\(this\)|block\.\w+)", arg):
+        return "fixed"
+    if re.fullmatch(r"[A-Za-z_]\w*", arg):
+        declared = _declared_type(source, arg, pos, context)
+        if declared:
+            return "dynamic" if declared in _DYNAMIC_TYPES else "fixed"
+        return "unknown"
+    # A call is typed by its callee's declared return: a function in this file,
+    # or a library member whose library lives in a dependency.
+    call = re.match(r"(?:this\.)?([A-Za-z_]\w*)\s*\(", arg)
+    if call:
+        declared = _return_type(source, call.group(1))
+        if declared:
+            return "dynamic" if declared in _DYNAMIC_TYPES else "fixed"
+        return "unknown"
+    member = re.match(r"([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(", arg)
+    if member:
+        declared = _return_type(
+            _declaration_text(source, member.group(1), context), member.group(2))
+        if declared:
+            return "dynamic" if declared in _DYNAMIC_TYPES else "fixed"
+    return "unknown"
+
+
+def _packed_values_can_collide(source: str, match, context=None) -> bool:
+    """``encodePacked`` collides only when a dynamic value is packed.
+
+    Two fixed-width fields (address, uintN, bytesN, bool) cannot be re-split,
+    so Uniswap's ``encodePacked(token0, fee, token1)`` is not this rule's shape,
+    and neither is ``encodePacked(owner, uint96(amount))``. The types come from
+    the file's own declarations, because a bare identifier says nothing about
+    its width; an argument whose type is not declared stays a lead -- an
+    unknown type is not a safe one.
+    """
+    arguments = _call_arguments(source, match.start())
+    if not arguments:
+        return True
+    if len(arguments) < 2:
+        return False
+    return any(_argument_kind(source, a, match.start(), context) != "fixed"
+               for a in arguments)
 
 
 def _r(
@@ -29,6 +295,7 @@ def _r(
     guard_lines: int = 0,
     rationale: str = "",
     question: str = "",
+    match_filter=None,
 ) -> ScanRule:
     return ScanRule(
         name=name,
@@ -40,6 +307,7 @@ def _r(
         guard_lines=guard_lines,
         rationale=rationale,
         question=question,
+        match_filter=match_filter,
     )
 
 
@@ -136,8 +404,11 @@ SOLIDITY_RULES: tuple[ScanRule, ...] = (
                  "limit, so a later caller can never complete the function.",
        question="Can I grow this array until the function always reverts?"),
     _r("sol-encodepacked-collision", "replay-forgery", "high",
-       r"abi\.encodePacked\s*\([^)]*,[^)]*\)",
+       r"abi\.encodePacked\s*\(",
        guard=r"abi\.encode\s*\(",
+       # The type decides: fixed-width fields cannot be re-split, so the filter
+       # reads the file's own declarations instead of guessing from the text.
+       match_filter=_packed_values_can_collide,
        rationale="Two dynamic values packed without a separator can be re-split "
                  "differently, so two different inputs hash to the same digest.",
        question="Can I find two inputs that pack to the same bytes?"),

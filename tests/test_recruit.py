@@ -418,3 +418,32 @@ def test_the_cli_exits_two_when_the_policy_is_missing(tmp_path, capsys):
     path = _programs_file(tmp_path)
     assert main(["recruit", "plan", "--file", str(path), "--slug", "nopolicy"]) == 2
     assert "BLOCKED_POLICY" in capsys.readouterr().out
+
+
+def test_a_ready_decision_establishes_scope_and_the_authorization_gate():
+    """The program's own policy supplies what the pipeline needs, not an operator."""
+    from types import SimpleNamespace
+
+    from blackheart.recruit.run import _authorize_from_policy
+
+    config = SimpleNamespace(in_scope=None, authorization_gate_passed=None,
+                             scope_reference="")
+    decision = SimpleNamespace(ready=True, policy={"url": "https://example.test/policy",
+                                                   "sha256": "ab" * 32})
+    _authorize_from_policy(config, decision)
+    assert config.in_scope is True
+    assert config.authorization_gate_passed is True
+    assert config.scope_reference == "https://example.test/policy"
+
+
+def test_an_unready_decision_authorises_nothing():
+    from types import SimpleNamespace
+
+    from blackheart.recruit.run import _authorize_from_policy
+
+    config = SimpleNamespace(in_scope=None, authorization_gate_passed=None,
+                             scope_reference="")
+    _authorize_from_policy(config, SimpleNamespace(ready=False, policy={}))
+    assert config.in_scope is None
+    assert config.authorization_gate_passed is None
+    assert config.scope_reference == ""

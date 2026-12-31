@@ -335,7 +335,7 @@ def _permitted(t) -> bool:
 
 def test_packaged_registry_is_complete_and_independent():
     targets = load_registry()
-    assert len(targets) == 82
+    assert len(targets) == 87
     assert validate_targets(targets) == []
     groups = {t.group for t in targets}
     assert groups == {"A", "B", "C", "D"}
@@ -472,6 +472,57 @@ def test_packaged_registry_is_complete_and_independent():
     assert any("$2,000-$5,000" in n for n in nbx.eligibility.notes)
     # The excluded hosts are a scope fact, not a preference.
     assert any("ravn.nbx.com" in r for r in nbx.restrictions)
+    # Five self-hosted SaaS programs added from the operator's list on 2026-12-31.
+    # Each payout fact below was read from the program's own page, and each
+    # automation limit that changes how the target may be worked is kept with it.
+    by_slug = {t.slug: t for t in targets}
+    added = ("cloze", "vcita", "cubepath", "aspora", "automox")
+    assert all(by_slug[s].group == "C" for s in added)
+    assert all(by_slug[s].program_status == "ACTIVE" for s in added)
+    assert all(by_slug[s].platforms == ("direct",) for s in added)
+    # The program's own policy authorises the work, so an ACTIVE direct program
+    # that forbids no agent is submittable without the operator's flag; what the
+    # operator keeps is the power to *narrow* (a MONITOR/deny envelope), which none
+    # of these five carries. Each automation limit that changes how the target may
+    # be worked stays in `restrictions`, asserted below.
+    assert all(by_slug[s].authz_source == "policy" for s in added)
+    assert all(by_slug[s].submission_permitted and not by_slug[s].research_only for s in added)
+    assert all(p.url.startswith("https://") for s in added for p in by_slug[s].policy_urls)
+    # None of the five publishes a source repository, so no record claims one.
+    assert all(by_slug[s].repos == () and by_slug[s].contracts == () for s in added)
+    cloze = by_slug["cloze"]
+    assert any("$100-$300" in n for n in cloze.eligibility.notes)
+    assert any("security@cloze.com" in n for n in cloze.eligibility.notes)
+    # A "limited scope" on automated scanners is not a grant; permission is unknown.
+    assert cloze.eligibility.ai_agent_allowed == "unknown"
+    assert any("learn.cloze.com" in r for r in cloze.restrictions)
+    vcita = by_slug["vcita"]
+    assert any("US$50" in n and "US$500" in n for n in vcita.eligibility.notes)
+    assert any("Do not use scanners or automated tools" in r for r in vcita.restrictions)
+    assert any("app.vcita.com" in r for r in vcita.restrictions)
+    cubepath = by_slug["cubepath"]
+    assert cubepath.value_class == "medium"
+    assert any("$300-$1,000" in n and "$75" in n for n in cubepath.eligibility.notes)
+    assert any("billing and quota logic" in r for r in cubepath.restrictions)
+    assert any(p.url == "https://cubepath.com/security.md" for p in cubepath.policy_urls)
+    aspora = by_slug["aspora"]
+    assert {k.id for k in aspora.known_issues} == {"ASPORA-KI-01", "ASPORA-KI-02"}
+    assert all(k.status == "EXCLUDED" and k.do_not_report for k in aspora.known_issues)
+    assert any("Critical $1,000" in n for n in aspora.eligibility.notes)
+    # The scope is the apps, the APIs and the infrastructure -- not the website.
+    assert any("marketing website" in r for r in aspora.restrictions)
+    assert any("security@aspora.com" in n for n in aspora.eligibility.notes)
+    automox = by_slug["automox"]
+    assert automox.value_class == "high"
+    assert any("$100 to $5000" in n for n in automox.eligibility.notes)
+    # An AI-generated report without a validated PoC is refused by the program.
+    assert any("AI-generated output without a validated working PoC" in n
+               for n in automox.eligibility.notes)
+    assert any("SQLmap" in r and "ffuf" in r for r in automox.restrictions)
+    assert any(".automox.com" in r and "out of scope for testing" in r.lower()
+               for r in automox.restrictions)
+
+
 
 
 def test_write_target_records_creates_one_file_per_target(tmp_path):

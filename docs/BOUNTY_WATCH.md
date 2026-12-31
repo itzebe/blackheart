@@ -58,26 +58,26 @@ registry.py  ──►  fetch.py  ──►  state.py  ──►  classify.py  �
 
 ## Watchlist coverage
 
-82 independent records, in four groups:
+87 independent records, in four groups:
 
 | group | records | meaning |
 | --- | ---: | --- |
 | A | 7 | active monitoring (Lido, Safe, Phala, Zircuit, Frax, Whitechain, Ticko) |
 | B | 19 | DeFi and Web3 |
-| C | 44 | additional programs (including web/SaaS programs read directly from their policy) |
+| C | 49 | additional programs (including web/SaaS programs read directly from their policy) |
 | D | 12 | discovery platforms (policy monitoring only) |
 
-Recorded sources: **110 policy URLs**, **50 repositories**, **64 contracts** across
+Recorded sources: **116 policy URLs**, **50 repositories**, **64 contracts** across
 8 targets (Lido 17, Ethos 21, Uniswap 7, Curve 6, Mortise 5, Safe 4, Across 3,
-Layer3 1). Twelve records have a named known-issue exclusion. Eight have **no
+Layer3 1). Thirteen records have a named known-issue exclusion. Eight have **no
 public program** and say so rather than inventing one.
 
 Coverage is deliberately uneven and honest:
 
-- 74 of 82 have an official policy URL; the 8 without one carry no URL or only
-  unofficial listings, and every record marked `NO_PUBLIC_PROGRAM_FOUND` says so
-  rather than inventing a program.
-- 27 of 82 have a verified repository; 55 are named gaps.
+- 79 of 87 have an official policy URL; the 8 without one carry only unofficial
+  listings, and the 8 records marked `NO_PUBLIC_PROGRAM_FOUND` say so rather
+  than inventing a program.
+- 27 of 87 have a verified repository; 60 are named gaps.
 - Five web/SaaS records (Fyxer, Route4Me, Coda, Range, Jumpseller) were added on
   2026-12-29 and two more (SpectroCoin, NBX) on 2026-12-31, each with its
   official policy read verbatim. None states that an AI agent may participate,
@@ -85,7 +85,7 @@ Coverage is deliberately uneven and honest:
   closed; four of them exclude unverified scanner output outright, SpectroCoin
   pays only for a report its own team can reproduce, and Fyxer states plainly
   that an unvalidated AI-generated report will not be triaged.
-- 8 of 82 have a verified contract inventory; 74 are named gaps. A target with no
+- 8 of 87 have a verified contract inventory; 79 are named gaps. A target with no
   recorded address is not claimed to be covered.
 - Seven records were added on 2026-12-30 with each policy page read that day:
   Meta, Proton, Glia, Deutsche Telekom and GitHub (group C), and Intersect and

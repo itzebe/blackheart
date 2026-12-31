@@ -12,7 +12,9 @@ rule pack is ``UNSUPPORTED`` and the scan is ``BLOCKED`` -- never "clean".
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
 
 from ..ingest.flags import CandidateFlag
 from ..objectives import _OBJECTIVE_CATALOG
@@ -27,6 +29,21 @@ ALLOWED = "ALLOWED"
 
 #: The pack applied to every file, regardless of language.
 GENERIC = "Generic"
+
+
+@dataclass
+class ScanContext:
+    """What a ``match_filter`` may read beyond the file it is handed.
+
+    ``root`` and ``path`` let a filter resolve the import closure -- a library's
+    declared return type, a base contract's state variable -- because a rule
+    about a call needs the callee, and the callee is often in another file.
+    ``cache`` is per file, so a filter that reads the closure does it once.
+    """
+
+    root: Optional[Path] = None
+    path: Optional[Path] = None
+    cache: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -54,6 +71,12 @@ class ScanRule:
     #: so ``@dev Public functions ...`` cannot fire a rule about declarations; a
     #: rule that genuinely wants comment text (a TODO/debug marker) opts in here.
     match_comments: bool = False
+    #: A type-level check a regex cannot express. It is handed the file's own
+    #: text, the match, and a :class:`ScanContext` (the tree root, so a filter
+    #: can read the import closure), and returns whether the lead stands. Used
+    #: where the same text is a bug for one type and not another --
+    #: ``encodePacked`` collides only when a dynamic value is packed.
+    match_filter: Optional[Callable[[str, Any, Optional["ScanContext"]], bool]] = None
 
     def __post_init__(self) -> None:
         if self.category not in _OBJECTIVE_CATALOG:

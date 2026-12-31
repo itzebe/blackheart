@@ -931,7 +931,6 @@ import closure).
   or `MACHINE_START_FAILED` + `TASK_BLOCKED_MACHINE_UNAVAILABLE` with a
   classification). Acceptance bar: `tests/test_cloud_lifecycle.py`; verified live
   on 2026-12-31 (jonathan, suspended -> wake -> `instabox-jonathan`, 22.6 s).
->>>>>>> origin/main
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
@@ -3063,7 +3062,7 @@ import closure).
   `tests/test_scoreboard.py`.
   See `docs/BOUNTY.md`.
 - **Hourly bounty watchtower** lives in `blackheart/watch/` and is driven by
-  `blackheart watch`. It keeps 82 independent target records (policy URLs,
+  `blackheart watch`. It keeps 87 independent target records (policy URLs,
   repositories, contracts, eligibility, restrictions, known issues) and detects
   official-policy, repository and deployed-contract changes read-only. Every
   participation gate defaults to false; a security-relevant change on a gated

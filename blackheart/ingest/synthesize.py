@@ -8372,7 +8372,25 @@ class SynthesizedTarget(Target, PureState):
                 # value the caller can read.
                 frame_out.update(ctx.get("locals") or {})
             if self._allowance_unmatched and model.name in self._allowance_unmatched:
-                state[_ALLOWANCE_FLAG] = 1
+                # A transfer the holder itself signs needs no allowance: OZ
+                # skips the write when spender == src, so a debit whose holder
+                # resolves to the actor is not the shape this invariant asks
+                # about. An unreadable holder stays a flag.
+                moved_from_other = False
+                for effect in _effects_with_inlines(model, self._callables):
+                    if (effect.kind != "sub" or effect.index is None
+                            or effect.index == ("sender",)):
+                        continue
+                    try:
+                        holder = _eval(effect.index, state, actor, params, ctx)
+                    except (ValueError, TypeError, KeyError, ZeroDivisionError):
+                        moved_from_other = True
+                        break
+                    if holder != actor:
+                        moved_from_other = True
+                        break
+                if moved_from_other:
+                    state[_ALLOWANCE_FLAG] = 1
             return True
         finally:
             stack.discard(model.name)
