@@ -252,6 +252,13 @@ class AuthorizationRecord:
     # the record's notes must say so. Defaults to None, so the gate stays closed.
     operator_risk_accepted: Optional[bool] = None
     operator_declaration: str = ""
+    # Provenance of an authority derived from the program's OWN published policy
+    # ("policy:<url> sha256:<digest> retrieved:<ts>"). When set, the record's
+    # permission to test comes from the asset owner's invitation, so the two
+    # *payout* fields (nigerian_eligible / payout_feasible) are not required by
+    # program_checks_pass -- they gate a payment, never permission to read a
+    # public scope, and bounty.gate still enforces them before submission.
+    policy_authority: str = ""
     verified: bool = False
 
     def to_dict(self) -> dict:

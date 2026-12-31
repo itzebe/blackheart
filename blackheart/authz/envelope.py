@@ -226,6 +226,16 @@ class Envelope:
                 return grant
         return None
 
+    def denies(self, program: str) -> bool:
+        """True when the operator explicitly holds a program back.
+
+        The operator no longer grants permission -- the program's policy does --
+        but a deliberate hold (``mode: MONITOR``, or ``deny: true``) still wins,
+        because narrowing is the operator's to do and widening is not.
+        """
+        grant = self.grant_for(program)
+        return grant is not None and grant.mode == MODE_MONITOR
+
     def allows(self, program: str) -> bool:
         """True when the operator's standing grant permits testing this program."""
         grant = self.grant_for(program)
