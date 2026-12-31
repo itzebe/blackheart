@@ -12666,6 +12666,114 @@ def _make_conservation(mapping: str, total: str):
     return predicate
 
 
+#: A pool's total is not always a slot whose *name* says so: Lido's stETH keeps
+#: ``shares`` in a mapping but exposes the total only through ``getTotalShares()``,
+#: and a rebasing token may name its scalar anything. A zero-argument view whose
+#: body is a bare ``return`` of declared scalars names that total.
+_SINGLE_RETURN_RE = re.compile(r"^\s*return\s+(?P<expr>[^;]+);\s*$", re.S)
+_BARE_SUM_RE = re.compile(r"^\s*[A-Za-z_]\w*(\s*\+\s*[A-Za-z_]\w*)?\s*$")
+_TOTAL_VIEW_HINT_RE = re.compile(r"total|supply|share", re.I)
+
+
+def _view_total_candidates(contract: "ContractSurface",
+                           scalars: tuple[str, ...]
+                           ) -> tuple[list[tuple[str, tuple[str, ...]]],
+                                      list[tuple[str, str]]]:
+    """``([(view, scalars it sums)], [(view, why it was refused)])``.
+
+    Only a body that is exactly ``return a;`` or ``return a + b;`` over *declared*
+    scalars qualifies. Anything else -- an internal call, ``address(this).balance``,
+    assembly, a helper the model would have to execute -- is refused, because a
+    total the model cannot evaluate would make the conservation invariant vacuous,
+    which is worse than the gap it replaces. The refusal is returned so it can be
+    *named*: an operator must never be told "no property" without the reason.
+    """
+    declared = set(scalars)
+    accepted: list[tuple[str, tuple[str, ...]]] = []
+    refused: list[tuple[str, str]] = []
+    for fn in getattr(contract, "functions", ()):
+        if fn.declaration_only or fn.params or fn.is_constructor:
+            continue
+        # Only an interface-level view names a total: a private helper is a guess
+        # about which public view returns it, and Lido's own chain
+        # (getTotalShares -> _getTotalShares -> assembly) must stay refused.
+        if (fn.visibility or "").lower() not in ("public", "external"):
+            continue
+        if (fn.mutability or "").lower() not in ("view", "pure"):
+            continue
+        if not _TOTAL_VIEW_HINT_RE.search(fn.name or ""):
+            continue
+        match = _SINGLE_RETURN_RE.match(fn.body or "")
+        if not match:
+            refused.append((fn.name, "its body is not a single `return`"))
+            continue
+        expr = match.group("expr").strip()
+        if not _BARE_SUM_RE.match(expr):
+            refused.append((fn.name, f"`return {expr}` is not a bare sum of state "
+                                     "the model can evaluate"))
+            continue
+        parts = tuple(re.findall(r"[A-Za-z_]\w*", expr))
+        unknown = [part for part in parts if part not in declared]
+        if not parts or unknown:
+            refused.append((fn.name, "it reads an identifier the model does not "
+                                     "carry (" + ", ".join(unknown or ["?"]) + ")"))
+            continue
+        accepted.append((fn.name, parts))
+    return accepted, refused
+
+
+def _make_view_conservation(mapping: str, parts: tuple[str, ...]):
+    def predicate(state: dict):
+        total = 0
+        for part in parts:
+            if part not in state:
+                return None  # unevaluable on this state, never "satisfied"
+            total += int(state.get(part) or 0)
+        ledger = state.get(mapping)
+        if not isinstance(ledger, dict):
+            return None
+        return sum(int(value or 0) for value in ledger.values()) == total
+    return predicate
+
+
+def _view_total_conservation_specs(
+        contract: "ContractSurface", mappings: tuple[str, ...],
+        scalars: tuple[str, ...], claimed: frozenset[str],
+) -> tuple[list[InvariantSpec], list[str]]:
+    """Conservation specs whose total is a *view* rather than a named scalar.
+
+    Additive by construction: a mapping that already derives a ``conservation:``
+    spec is left alone, so this can only add the relation the name pairing could
+    not express -- never a second, contradictory claim about the same ledger.
+    """
+    specs: list[InvariantSpec] = []
+    notes: list[str] = []
+    balances = [m for m in mappings
+                if "balance" in m.lower() or "share" in m.lower()]
+    accepted, refused = _view_total_candidates(contract, scalars)
+    for view, why in refused:
+        notes.append(
+            f"the total view {view}() is not modelled ({why}), so no conservation "
+            "is asserted through it -- a named gap, never a guessed total")
+    if not balances:
+        return specs, notes
+    for view, parts in accepted:
+        for mapping in balances:
+            if any(c.startswith(f"conservation:{mapping}-") for c in claimed):
+                continue
+            specs.append(InvariantSpec(
+                f"conservation:{mapping}-{view}()",
+                f"sum({mapping}) equals {view}() ({' + '.join(parts)}) after "
+                "every sequence",
+                _make_view_conservation(mapping, parts),
+                severity_if_broken="high",
+            ))
+            notes.append(
+                f"conservation is derived through the view {view}(): the total is "
+                f"{' + '.join(parts)}, which no state slot named")
+    return specs, notes
+
+
 
 _WRITE_SLOT_RE = re.compile(
     r"^[A-Za-z_]\w*(?:\s*\[[^\]]*\])*(?:\s*\.\s*[A-Za-z_]\w*)?\s*"
@@ -13683,6 +13791,12 @@ def synthesize(contract: ContractSurface, *,
         if _ctor_slot in scalars:
             seeded_preview[_ctor_slot] = _ctor_value
     invariants = _conservation_invariants({**{s: 0 for s in scalars}}, mappings)
+    # A total the state does not name is still a total when a view states it.
+    # This runs *after* the name pairing and skips any ledger it already covered,
+    # so it can only add the relation the names could not express.
+    view_total_specs, view_total_notes = _view_total_conservation_specs(
+        contract, mappings, scalars, frozenset(i.inv_id for i in invariants))
+    invariants.extend(view_total_specs)
     allowance_spec, allowance_unmatched = _allowance_consumption_spec(
         tuple(models), tuple(helpers), mappings)
     if allowance_spec is not None:
@@ -13980,6 +14094,7 @@ def synthesize(contract: ContractSurface, *,
         notes.append(
             "callInternalModule targets are unmodelled module ids (a named gap, "
             "not resolved): " + ", ".join(module_calls))
+    notes.extend(view_total_notes)
     creations = _creation_bindings(contract, registry or {},
                                    constants or merge_registry)
     report = SynthesisReport(

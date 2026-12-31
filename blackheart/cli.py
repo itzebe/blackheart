@@ -5838,6 +5838,13 @@ def cmd_limits(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mission_integrity(args: argparse.Namespace) -> int:
+    """Delegate to the mission-integrity sub-command (persistent mission record + guard)."""
+    from .mission_integrity import main as mission_main
+
+    return mission_main(list(getattr(args, "mission_args", []) or []))
+
+
 def cmd_restrictions(args: argparse.Namespace) -> int:
     """The operating restrictions, each bound to the mechanism that enforces it."""
     from . import mandate
@@ -15335,7 +15342,7 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
     from .web.active import ActiveProbe
     from .web.probe import WebProbe
     from .web.record import record_web_results
-    from .web.triage import triage_web
+    from .web.triage import exit_status, triage_web
 
     try:
         with open(args.authorization, encoding="utf-8") as fh:
@@ -15433,7 +15440,7 @@ def cmd_web_probe(args: argparse.Namespace) -> int:
             if outcome.record is not None:
                 print(f"      recorded {outcome.record.finding_id} "
                       f"({outcome.record.status})")
-    return 1 if any(r.finding for r in results) else 0
+    return exit_status(results)
 
 
 def cmd_web_scan(args: argparse.Namespace) -> int:
@@ -17138,6 +17145,15 @@ def build_parser() -> argparse.ArgumentParser:
     rstr.add_argument("--write", metavar="PATH",
                       help="write the generated document to PATH")
     rstr.set_defaults(func=cmd_restrictions)
+
+    mi = sub.add_parser(
+        "mission-integrity",
+        help="persistent mission record and guard: objective, scope, criteria, checkpoints",
+    )
+    mi.add_argument(
+        "mission_args", nargs=argparse.REMAINDER,
+        help="start|status|guard|complete|finish|checkpoint|recover ...")
+    mi.set_defaults(func=cmd_mission_integrity)
 
     cmp = sub.add_parser(
         "completeness",

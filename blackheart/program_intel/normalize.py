@@ -73,6 +73,20 @@ def _lines(text: str) -> list[str]:
 _SCOPE_HEADING_CUES = ("in scope", "in-scope", "assets in scope", "out of scope",
                        "out-of-scope", "scope")
 
+#: A sentence that introduces a list of *excluded* items under an in-scope heading.
+#: Programmes write "The following security issues will not be accepted:" under
+#: "Scope", not under an "Out of scope" heading, so the section cue never switches
+#: and every following bullet was absorbed as an asset -- measured on the QNAP
+#: policy, which recorded "Physical attacks or social engineering" as in scope.
+_EXCLUDE_INTRO = re.compile(
+    r"^(?:the following|these|below)\b.{0,160}"
+    r"\b(?:will not be accepted|are not accepted|is not accepted|not eligible|"
+    r"are not eligible|ineligible|out of scope|excluded|do not qualify|"
+    r"no longer supported|end of life|end-of-life)\b[^:]{0,40}:$"
+    r"|^(?:eol|excluded|ineligible|unsupported|out[- ]of[- ]scope)\b[^:]{0,80}:$",
+    re.IGNORECASE,
+)
+
 
 def _current_section(line: str, current: str) -> tuple[str, str]:
     """Split a heading-like line into ``(new_section, inline_content)``.
@@ -266,6 +280,7 @@ class PolicyNormalizer:
                   retrieved_at: Optional[str] = None) -> NormalizedPolicy:
         self.uncertainties = []
         self._band_context = None
+        self._exclude_following = False
         policy = NormalizedPolicy(
             program=program, program_id=program_id, source_url=source_url,
             source_text=text, retrieved_at=retrieved_at or utcnow(), version=version,
@@ -285,6 +300,7 @@ class PolicyNormalizer:
             if new_section != section:
                 section = new_section
                 self._band_context = None
+                self._exclude_following = False
                 heading = raw.strip().lstrip("#").strip().rstrip(":").strip()
                 if heading and heading not in policy.sections:
                     policy.sections.append(heading[:160])
@@ -298,6 +314,12 @@ class PolicyNormalizer:
                 # Same section, heading repeated with a value ("Scope: x" twice).
                 self._absorb(policy, section, inline, raw, bool(bullet), inline=True)
                 continue
+            # An exclusion list introduced by a sentence inside the in-scope
+            # section: its bullets are excluded classes or excluded assets, and
+            # the out-of-scope path already discriminates the two.
+            if section == "in_scope" and self._exclude_following:
+                self._absorb(policy, "out_of_scope", line, raw, True)
+                continue
             self._absorb(policy, section, line, raw, bool(bullet))
         self._derive(policy)
         policy.uncertainties = list(self.uncertainties)
@@ -310,6 +332,10 @@ class PolicyNormalizer:
         low = line.lower().strip()
         if section == "in_scope":
             if low in _HEADING_FILLER:
+                return
+            if not bullet and _EXCLUDE_INTRO.match(line.strip()):
+                self._exclude_following = True
+                policy.special_conditions.append(line.strip())
                 return
             if low.startswith("from ") or "effective from" in low or "in scope from" in low:
                 policy.scope_effective_from = line.strip()

@@ -55,7 +55,11 @@ class _Leaky(_Base):
             self._html(
                 f"<html>host={self.headers.get('Host', '')}</html>"
                 '<form method="post" action="/save"><input name="x"></form>',
-                {"Set-Cookie": "sid=abc; Path=/"})
+                {"Set-Cookie": "sid=abc; Path=/",
+                 # A reflected host is a cache-poisoning finding only when a
+                 # shared cache may store the answer, so the leaky twin declares
+                 # itself cacheable.
+                 "Cache-Control": "public, max-age=60"})
 
     do_POST = do_GET
 

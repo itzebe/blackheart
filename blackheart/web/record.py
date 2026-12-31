@@ -117,8 +117,9 @@ def finding_from_web_result(
 ) -> WebRecordResult:
     """Build a finding record from one probe result, or explain why not."""
     if not result.finding:
-        return WebRecordResult(
-            None, triage_web(result), "the probe observed no vulnerable behaviour")
+        reason = (f"the request proved nothing: {result.detail}" if result.blocked
+                  else "the probe observed no vulnerable behaviour")
+        return WebRecordResult(None, triage_web(result), reason)
 
     triage = triage_web(result, victim_path=victim_path, evidence=evidence)
     category, cwe, probe = _KIND_META.get(result.kind, ("info-disclosure", "", ""))

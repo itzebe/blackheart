@@ -10,6 +10,7 @@ finding.
 
 from __future__ import annotations
 
+import html
 import re
 import time
 import urllib.parse
@@ -31,11 +32,86 @@ _SQL_ERRORS = re.compile(
     r"ODBC|SQLServer|quoted string not properly terminated|syntax error at or near",
     re.I,
 )
+#: Content only a metadata service returns. The host string is deliberately NOT a
+#: signature: almost every page echoes the request (``og:url``, canonical links,
+#: ``__NEXT_DATA__``), so matching ``169.254.169.254`` in a body proved only that
+#: the page reflects its own query -- the same false positive the refusal rule
+#: fixes for SQLi.
 _SSRF_SIGNATURES = re.compile(
-    r"ami-id|instance-id|security-credentials|computemetadata|root:x:0:0|"
-    r"metadata\.google|169\.254\.169\.254",
+    r"ami-id|instance-id|security-credentials|computemetadata|root:x:0:0",
     re.I,
 )
+
+
+def _echo_free(text: str, *sent: str) -> str:
+    """``text`` with every value this probe sent removed, in each encoding a
+    server may reflect it in.
+
+    A marker that came from the request is not evidence about the response. This
+    is the one rule every body-matching detector shares, because the failure it
+    prevents is the same in each: a page that echoes its query satisfies a
+    detector that only greps the body.
+    """
+    for value in sorted((v for v in sent if v), key=len, reverse=True):
+        forms = (
+            value,
+            urllib.parse.quote(value, safe=""),
+            urllib.parse.quote_plus(value, safe=""),
+            value.replace("/", "\\/"),
+            html.escape(value),
+        )
+        for form in forms:
+            if form:
+                text = text.replace(form, " ")
+    return text
+
+
+def _inert_html_context(text: str, index: int) -> str:
+    """Name the inert HTML context at ``index``, or ``""`` when it is live markup.
+
+    A payload inside a script or style block, or inside a comment, is text a
+    browser does not parse as markup, so its presence proves reflection, not
+    execution.
+    """
+    if index < 0:
+        return ""
+    before = text[:index].lower()
+    for opener, closer, name in (("<script", "</script>", "a script block"),
+                                 ("<style", "</style>", "a style block"),
+                                 ("<!--", "-->", "an HTML comment")):
+        if before.rfind(opener) > before.rfind(closer):
+            return name
+    return ""
+
+
+def _external_redirect_host(location: str, base_url: str) -> str:
+    """The off-site host ``location`` points at, or ``""`` when it stays on site.
+
+    ``evil.example`` inside a same-origin URL (a ``?next=`` value, a path
+    segment) is not a redirect to ``evil.example``; the Location header has to
+    *name* another host.
+    """
+    target = urllib.parse.urlsplit(location.strip())
+    if not target.netloc:
+        return ""
+    host = target.hostname or ""
+    if not host or host.lower() == (urllib.parse.urlsplit(base_url).hostname or "").lower():
+        return ""
+    return host
+
+
+def _shared_cacheable(headers: dict) -> bool:
+    """Whether a shared cache may store this response.
+
+    A reflected Host header poisons a cache only when something in front of the
+    application is allowed to store the response, so that is the precondition a
+    host-header result has to establish before it claims impact.
+    """
+    control = (headers.get("cache-control") or "").lower()
+    if "public" in control or "s-maxage" in control:
+        return True
+    return any(h in headers for h in ("x-cache", "cf-cache-status", "surrogate-control"))
+
 
 #: Statuses an edge returns when it refuses the client rather than answering.
 _REFUSAL_STATUSES = frozenset({403, 429, 503})
@@ -183,6 +259,33 @@ class WebProbe:
         if self._needs_wall_check and self._wall is None and self._wall_checks < 2:
             self._confirm_wall()
 
+    def _is_mitigation(self, status: int, headers, body: bytes) -> bool:
+        """True when a response is the edge refusing us, not the application answering.
+
+        A body or header carrying a mitigation signature is a refusal *whatever*
+        its status, because some WAFs serve a challenge page with HTTP 200; a
+        403/429/503 after this run already got a real answer is the edge starting
+        to refuse. Either way the response says nothing about the application, so
+        a probe must not draw a conclusion from it. Measured against nbx.com: the
+        boolean differential compared two Cloudflare block pages that differed
+        only in the echoed URL and reported a SQL injection.
+        """
+        try:
+            head = " ".join(f"{k}: {v}" for k, v in headers.items())
+        except AttributeError:
+            head = ""
+        text = head + " " + body[:2048].decode("utf-8", "replace")
+        if _BLOCK_SIGNATURE.search(text):
+            return True
+        return status in _REFUSAL_STATUSES and self._saw_success
+
+    def _blocked_result(self, kind: str, url: str, status: int, reason: str) -> WebProbeResult:
+        """The result of a probe whose evidence turned out to be a mitigation."""
+        self._refused_urls.add(url)
+        return WebProbeResult(kind, url, status > 0, status, False,
+                              f"refused by a mitigation ({reason}); "
+                              "this request proved nothing", "", blocked=True)
+
     def _get(self, url: str, headers: Optional[dict] = None):
         merged = dict(self.headers)
         merged.update(headers or {})
@@ -193,27 +296,58 @@ class WebProbe:
     def reflected_xss(self, payload: str = _XSS_PAYLOAD) -> WebProbeResult:
         url = with_param(self.base_url, self.param, payload)
         self._authorize()
-        status, _h, body = self._get(url)
+        status, headers, body = self._get(url)
+        if self._is_mitigation(status, headers, body):
+            return self._blocked_result("reflected-xss", url, status,
+                                        "the page that answered is a mitigation")
         text = body.decode("utf-8", "replace")
         reflected = payload in text
         evidence = ""
-        if reflected:
-            i = text.find(_XSS_MARKER)
-            evidence = text[max(0, i - 40):i + 120]
-        return WebProbeResult("reflected-xss", url, status > 0, status, reflected,
-                              "payload reflected verbatim (unescaped)" if reflected
-                              else "payload not reflected unescaped", evidence,
-                              body=body)
+        if not reflected:
+            return WebProbeResult("reflected-xss", url, status > 0, status, False,
+                                  "payload not reflected unescaped", "", body=body)
+        i = text.find(payload)
+        evidence = text[max(0, i - 40):i + 120]
+        # Reflection is not execution: the payload has to land in markup a browser
+        # parses. A JSON or plain-text answer is data, and a script, style or
+        # comment body is text, so neither can run the payload.
+        content_type = (headers.get("content-type") or "").lower()
+        if content_type and "html" not in content_type:
+            return WebProbeResult(
+                "reflected-xss", url, status > 0, status, False,
+                f"the payload is echoed into {content_type!r}, which is data, not markup",
+                evidence, body=body)
+        inert = _inert_html_context(text, i)
+        if inert:
+            return WebProbeResult(
+                "reflected-xss", url, status > 0, status, False,
+                f"the payload is echoed inside {inert}, where it is not executable",
+                evidence, body=body)
+        return WebProbeResult("reflected-xss", url, status > 0, status, True,
+                              "payload reflected verbatim (unescaped) into markup",
+                              evidence, body=body)
 
     def open_redirect(self, target: str = _REDIRECT_TARGET) -> WebProbeResult:
         url = with_param(self.base_url, self.param, target)
         self._authorize()
         status, headers, _b = self._get(url)
         location = headers.get("location", "")
-        redirected = 300 <= status < 400 and "evil.example" in location
+        # The Location has to name the attacker's host. A same-origin Location
+        # that merely carries the target in a query string is a redirect the site
+        # still controls, which is what the parameter is for.
+        external = _external_redirect_host(location, self.base_url) if 300 <= status < 400 else ""
+        attacker_host = urllib.parse.urlsplit(target).hostname or ""
+        redirected = bool(external) and external == attacker_host
+        if redirected:
+            detail = f"redirects to an external host ({location})"
+        elif external:
+            detail = f"redirects to a third-party host ({external}), not the probe's own"
+        elif 300 <= status < 400 and attacker_host and attacker_host in location:
+            detail = "the target appears inside a same-origin Location, not as its host"
+        else:
+            detail = "no external redirect observed"
         return WebProbeResult("open-redirect", url, status > 0, status, redirected,
-                              f"redirects to an external host ({location})" if redirected
-                              else "no external redirect observed", location[:200])
+                              detail, location[:200])
 
     def cors_credentials(self, origin: str = _CORS_ORIGIN) -> WebProbeResult:
         self._authorize()
@@ -227,7 +361,7 @@ class WebProbe:
                               f"allow-origin={allow_origin!r} allow-credentials={allow_creds!r}")
 
     def sql_injection(self, payload: str = "blk9c1f'") -> WebProbeResult:
-        """Error-based, then a boolean differential."""
+        """Error-based, then a boolean differential whose baseline must be stable."""
         url = with_param(self.base_url, self.param, payload)
         self._authorize()
         status, _h, body = self._get(url)
@@ -237,15 +371,51 @@ class WebProbe:
             return WebProbeResult("sql-injection", url, status > 0, status, True,
                                   "database error surfaced by a quote payload", m.group(0),
                                   body=body)
+        # The same request twice must answer the same bytes. A page that rotates a
+        # locale list, a nonce or a cache key differs between two *identical*
+        # requests, and attributing that to the payload is the false positive this
+        # probe exists not to make (measured on a live portal: alternating hreflang
+        # blocks read as a predicate differential).
+        _s, _h, repeat_body = self._get(url)
+        if repeat_body != body:
+            return WebProbeResult("sql-injection", url, status > 0, status, False,
+                                  "response is not deterministic for the same request; "
+                                  "no differential can be attributed to the payload", "",
+                                  body=repeat_body)
         true_url = with_param(self.base_url, self.param, "blk9c1f' AND '1'='1")
         false_url = with_param(self.base_url, self.param, "blk9c1f' AND '1'='2")
-        _s, _h, t_body = self._get(true_url)
-        _s, _h, f_body = self._get(false_url)
-        differential = t_body != f_body
+        s_true, h_true, t_body = self._get(true_url)
+        s_false, h_false, f_body = self._get(false_url)
+        # A differential is evidence only when both arms are real answers: two
+        # mitigation pages differ in the URL they echo, and two error pages
+        # differ for reasons that have nothing to do with a database.
+        if any(self._is_mitigation(s, h, b)
+               for s, h, b in ((s_true, h_true, t_body), (s_false, h_false, f_body))):
+            return self._blocked_result("sql-injection", url, status,
+                                        "the boolean differential compared mitigations")
+        if not (200 <= s_true < 400 and 200 <= s_false < 400):
+            return WebProbeResult(
+                "sql-injection", url, status > 0, status, False,
+                f"no conclusion: the differential arms answered HTTP {s_true}/{s_false}, "
+                "so a body difference is not a database response", "", body=f_body)
+        # Compare the answers, not the echoes: the two arms carry different
+        # payloads, so any page that reflects its query differs by construction.
+        payload_true = "blk9c1f' AND '1'='1"
+        payload_false = "blk9c1f' AND '1'='2"
+        t_answer = _echo_free(t_body.decode("utf-8", "replace"), payload, payload_true)
+        f_answer = _echo_free(f_body.decode("utf-8", "replace"), payload, payload_false)
+        # A difference only means something if the false payload reproduces it.
+        _s, _h, f_again = self._get(false_url)
+        f_again_answer = _echo_free(f_again.decode("utf-8", "replace"), payload, payload_false)
+        differential = t_answer != f_answer and f_again_answer == f_answer
+        if differential:
+            detail = "true/false predicate changed the response reproducibly"
+        elif t_answer != f_answer:
+            detail = "the false payload did not reproduce; the difference is not attributable"
+        else:
+            detail = "the arms differ only by the reflected payload"
         return WebProbeResult("sql-injection", url, status > 0, status, differential,
-                              "true/false predicate changed the response" if differential
-                              else "no database error and no predicate differential", "",
-                              body=f_body)
+                              detail, "", body=f_body)
 
     def ssrf(self, target: Optional[str] = None, collaborator: Optional[str] = None) -> WebProbeResult:
         """Reflected metadata signature, or a blind probe to the operator's collaborator."""
@@ -254,7 +424,7 @@ class WebProbe:
         self._authorize()
         status, _h, body = self._get(url)
         text = body.decode("utf-8", "replace")
-        m = _SSRF_SIGNATURES.search(text)
+        m = _SSRF_SIGNATURES.search(_echo_free(text, target))
         if m:
             return WebProbeResult("ssrf", url, status > 0, status, True,
                                   "response contains cloud-metadata content", m.group(0),
@@ -329,14 +499,28 @@ class WebProbe:
         self._authorize()
         status, headers, body = self._get(
             self.base_url, headers={"Host": evil, "X-Forwarded-Host": evil})
+        if self._is_mitigation(status, headers, body):
+            return self._blocked_result("host-header-injection", self.base_url, status,
+                                        "the page that answered is a mitigation")
         text = body.decode("utf-8", "replace")
         location = headers.get("location", "")
         reflected = evil in text or evil in location
+        if not reflected:
+            return WebProbeResult("host-header-injection", self.base_url, status > 0,
+                                  status, False, "the forged host is not reflected", "",
+                                  body=body)
+        evidence = location or text[:200]
+        # A reflected Host is the *mechanism*; impact needs a shared cache that
+        # may store the poisoned answer, so an uncacheable response is a lead.
+        if not _shared_cacheable(headers):
+            return WebProbeResult(
+                "host-header-injection", self.base_url, status > 0, status, False,
+                "the forged host is reflected, but the response is not shared-cacheable, "
+                "so no cache-poisoning impact is established", evidence, body=body)
         return WebProbeResult(
-            "host-header-injection", self.base_url, status > 0, status, reflected,
-            "the forged host is reflected in the response" if reflected
-            else "the forged host is not reflected",
-            (location or text[:200]) if reflected else "", body=body)
+            "host-header-injection", self.base_url, status > 0, status, True,
+            "the forged host is reflected in a shared-cacheable response", evidence,
+            body=body)
 
     def csrf_protection(self) -> list[WebProbeResult]:
         """A state-changing form with no anti-CSRF token and no SameSite cookie.
@@ -347,6 +531,9 @@ class WebProbe:
         """
         self._authorize()
         status, headers, body = self._get(self.base_url)
+        if self._is_mitigation(status, headers, body):
+            return [self._blocked_result("csrf-missing-token", self.base_url, status,
+                                         "the page that answered is a mitigation")]
         text = body.decode("utf-8", "replace")
         set_cookie = headers.get("set-cookie", "")
         samesite = "samesite" in set_cookie.lower()
@@ -362,6 +549,16 @@ class WebProbe:
                 continue
             action_match = _ACTION.search(attrs)
             action = action_match.group(1) if action_match else ""
+            if not set_cookie:
+                # No session was established here, so the action may require no
+                # authentication at all -- which the program's own policy excludes
+                # from CSRF. Record the observation without claiming a bug.
+                results.append(WebProbeResult(
+                    "csrf-missing-token", self.base_url, status > 0, status, False,
+                    "a POST form carries no anti-CSRF token, but this page sets no session "
+                    "cookie, so the action may be unauthenticated; confirm before reporting",
+                    f"action={action!r}; set-cookie=''", body=body))
+                continue
 
             results.append(WebProbeResult(
                 "csrf-missing-token", self.base_url, status > 0, status, True,
@@ -403,6 +600,8 @@ class WebProbe:
                 break
             results.extend(families[name]())
         for result in results:
+            if result.blocked:
+                continue  # already stated as a refusal by the probe that ran it
             if result.url in self._refused_urls and result.status in _REFUSAL_STATUSES:
                 result.blocked = True
                 result.finding = False
