@@ -95,6 +95,12 @@ class CertifyConfig:
     #: its reason, never as a clean certificate; the clock is checked every 256
     #: sequences so the bound is not a per-sequence syscall.
     time_budget: float = 0.0
+    #: Cap on distinct states held by the state-dedup search (0 = none). The
+    #: frontier keeps a deep copy of every new state, so a composition with a wide
+    #: alphabet can exhaust the host's memory long before the sequence budget: the
+    #: run then dies with no verdict at all, which is the one outcome a bound must
+    #: never produce. Reaching it is a truncation with the reason named.
+    max_states: int = 0
     #: When set, reuse a certificate whose fingerprint matches. Not a search
     #: budget, so it is deliberately absent from :meth:`to_dict`.
     cache_dir: str = ""
@@ -896,6 +902,11 @@ def _certify_states(target: Any, cert: CoverageCertificate, cfg: CertifyConfig,
                 seen.add(key)
                 cert.states_reached = len(seen)
                 nxt.append((child, child_seq))
+                if cfg.max_states and len(seen) >= cfg.max_states:
+                    cert.truncated_reason = (
+                        f"state bound {cfg.max_states} reached at depth {depth} "
+                        f"after {cert.sequences_tested} sequence(s)")
+                    return
             if budget_hit:
                 break
         if budget_hit:

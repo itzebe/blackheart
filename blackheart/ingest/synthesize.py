@@ -32,7 +32,7 @@ import re
 from functools import lru_cache
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec, PureState, Target
 from .semantics import CallResult
@@ -2079,6 +2079,53 @@ def _rewrite_named_call(
     return f"{target_op}(" + ", ".join(provided[name] for name in names) + ")", None
 
 
+#: ``return totalAssetsDepositedOrReserved <= IERC20(asset).balanceOf(address(this));``
+#: A predicate helper is the source's *own statement* that the reserve it records
+#: is covered by the token balance it holds -- stronger evidence than a slot name,
+#: which is only a guess.
+_SOLVENCY_PREDICATE_RE = re.compile(
+    r"return\s+([A-Za-z_]\w*)\s*(<=|<)\s*"
+    r"(?:I?ERC20\w*\s*\(\s*)?([A-Za-z_][\w.]*)\s*\)?\s*\.\s*balanceOf\s*\(\s*"
+    r"address\s*\(\s*this\s*\)\s*\)\s*;")
+
+
+def _solvency_predicates(contract,
+                         registry: Optional[dict] = None
+                         ) -> dict[str, tuple[str, str]]:
+    """``helper -> (reserve slot, token expression)`` from the helper's own body.
+
+    Only a ``view``/``pure`` helper whose body is a single ``return S <=
+    token.balanceOf(address(this))`` qualifies: the author has written the
+    property down, so the claim is read (not guessed) and the caller's guard on
+    that helper is a precondition the model evaluates symbolically, never a
+    value it invents.
+
+    An inherited helper counts: the live Twyne vault declares the predicate in
+    ``CollateralVaultBase`` and guards its own functions from the derived
+    contract, where a merged surface no longer carries the base's body.
+    """
+    out: dict[str, tuple[str, str]] = {}
+    seen: set[str] = set()
+    stack = [contract]
+    while stack:
+        surface = stack.pop()
+        name = getattr(surface, "name", "")
+        if name in seen:
+            continue
+        seen.add(name)
+        for func in getattr(surface, "functions", ()):
+            if func.mutability not in ("view", "pure"):
+                continue
+            match = _SOLVENCY_PREDICATE_RE.search(func.body or "")
+            if match is not None:
+                out.setdefault(func.name, (match.group(1), match.group(3)))
+        for base in getattr(surface, "bases", ()) or ():
+            resolved = (registry or {}).get(base)
+            if resolved is not None:
+                stack.append(resolved)
+    return out
+
+
 def enum_value_table(contract, registry: dict) -> dict[str, int]:
     """``Type.Enum.Member`` and ``Enum.Member`` -> the member's index.
 
@@ -2128,6 +2175,33 @@ def enum_value_table(contract, registry: dict) -> dict[str, int]:
             for index, member in enumerate(members):
                 values.setdefault(
                     f"{surface.name}.{enum_name}.{member}", index)
+    # An enum declared in *another file of the tree* is imported by name, so the
+    # importing file writes it bare (``PauseState.Frozen``). It is a declaration,
+    # not a guess, but a bare spelling is only safe when exactly one imported
+    # enum declares that member: with two, the model cannot tell which one the
+    # source means and leaves the gap.
+    imported_paths = frozenset(getattr(contract, "imports", ()) or ())
+    if imported_paths:
+        def _imported(path: str) -> bool:
+            # A surface's path is relative to the source root and an import
+            # specifier is relative to the project, so they agree only on the
+            # tail: ``src/TwyneFactory/F.sol`` imports ``TwyneFactory/F.sol``.
+            return any(path == value
+                       or value.endswith("/" + path)
+                       or path.endswith("/" + value)
+                       for value in imported_paths)
+
+        candidates: dict[str, set[int]] = {}
+        for surface in registry.values():
+            path = getattr(surface, "path", None)
+            if not path or not _imported(path):
+                continue
+            for enum_name, members in getattr(surface, "enums", ()):
+                for index, member in enumerate(members):
+                    candidates.setdefault(f"{enum_name}.{member}", set()).add(index)
+        for bare, indices in candidates.items():
+            if len(indices) == 1 and bare not in values:
+                values[bare] = next(iter(indices))
     return values
 
 
@@ -4866,6 +4940,62 @@ def _opaque_foreign(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple:
     return ("opaque", key)
 
 
+def _lower_solvency_node(node, predicates: dict[str, tuple[str, str]],
+                         opaques: dict[str, tuple]):
+    """Replace a call to a solvency predicate with a declared input."""
+    if isinstance(node, tuple):
+        if node[:1] == ("call",) and len(node) > 1 and node[1] in predicates:
+            key = f"__solvency_{node[1]}"
+            opaques.setdefault(key, (0, 1))
+            return ("opaque", key)
+        return tuple(_lower_solvency_node(part, predicates, opaques)
+                     for part in node)
+    if isinstance(node, list):
+        return [_lower_solvency_node(part, predicates, opaques) for part in node]
+    return node
+
+
+def _lower_solvency_steps(effects, ordered, predicates, opaques):
+    """A mid-body ``require(predicate())`` is a step condition, not a guard."""
+    def lower(step):
+        changed: dict[str, object] = {}
+        for slot in ("value", "condition", "index", "index2", "index3"):
+            piece = getattr(step, slot, None)
+            if piece is None:
+                continue
+            new = _lower_solvency_node(piece, predicates, opaques)
+            if new is not piece:
+                changed[slot] = new
+        return replace(step, **changed) if changed else step
+
+    return (tuple(lower(step) for step in effects),
+            tuple(lower(step) for step in ordered))
+
+
+def _lower_solvency_guards(guards: list, guard_text: list[str],
+                           predicates: dict[str, tuple[str, str]],
+                           opaques: dict[str, tuple]) -> tuple[list, list[str]]:
+    """A guard on a solvency predicate is a precondition, both ways explored.
+
+    ``require(_isNotExternallyLiquidated())`` compares a recorded reserve with a
+    live token balance. Its value cannot be computed (it is a call out), but the
+    claim it makes is derivable, so the branch becomes a declared input with the
+    domain ``{0, 1}`` and the search explores both outcomes. The alternative --
+    refusing the operation -- made every solvency-guarded payout a gap, which is
+    the one class this rule exists to reach.
+    """
+    lowered = [_lower_solvency_node(guard, predicates, opaques)
+               for guard in guards]
+    text = list(guard_text)
+    for index, line in enumerate(text):
+        for name in predicates:
+            if f"{name}()" in line:
+                text[index] = (f"{line} [the predicate {name}() reads a live "
+                               "balance; both outcomes are explored]")
+                break
+    return lowered, text
+
+
 def _opaque_condition(node: tuple, opaques: Optional[dict[str, tuple]]) -> tuple:
     """Replace an external call inside a condition with a bounded input.
 
@@ -7122,7 +7252,9 @@ def interpret(func: FunctionSurface, owner_var: str,
               modifier_bodies: Optional[dict[str, str]] = None,
               modifier_params: Optional[dict[str, tuple[str, ...]]] = None,
               expand_struct_params: bool = False,
-              loop_notes: Optional[list[str]] = None
+              loop_notes: Optional[list[str]] = None,
+              enums: Optional[dict[str, int]] = None,
+              solvency_predicates: Optional[dict[str, tuple[str, str]]] = None
               ) -> OpModel:
     """Interpret one function into guards and effects, or mark it unmodelled."""
     guards: list[tuple] = []
@@ -7212,6 +7344,13 @@ def interpret(func: FunctionSurface, owner_var: str,
             invocation = invocations.get(mod)
             if mod_params and invocation:
                 body_text = bind_modifier_arguments(body_text, mod_params, invocation)
+            # A modifier argument is the call site's own text, so an enum member
+            # it names (``whenNotPaused(PauseState.Frozen)``) is only readable
+            # after the binding: folding the function body first and the
+            # modifier last left ``pauseState < PauseState.Frozen`` as an unknown
+            # identifier and took the whole operation down with it.
+            if enums:
+                body_text = normalise_enum_members(body_text, enums)
             # Inline the modifier faithfully: its body runs before the function
             # body, and its ``if (...) throw`` is a precondition. Assuming every
             # ``only*`` modifier guards the owner slot is wrong for a guard like
@@ -7285,6 +7424,12 @@ def interpret(func: FunctionSurface, owner_var: str,
             # parser could not read. Falling back to the declaration made the
             # getter return the identifier ``uint256`` -- a silent wrong model.
             unmodelled.append(f"{func.name}: return value could not be read")
+
+    if solvency_predicates:
+        guards, guard_text = _lower_solvency_guards(
+            guards, guard_text, solvency_predicates, opaques)
+        effects, ordered = _lower_solvency_steps(
+            effects, ordered, solvency_predicates, opaques)
 
     if state_names is not None and not unmodelled:
         # A name the model itself writes is in scope, even when it was
@@ -7591,9 +7736,13 @@ class SynthesizedTarget(Target, PureState):
                  array_vars: tuple[tuple[str, str], ...] = (),
                  namespaces: dict[str, tuple[tuple[str, str], ...]] | None = None,
                  array_length: int = 2,
-                 allowance_unmatched: frozenset[str] = frozenset()) -> None:
+                 allowance_unmatched: frozenset[str] = frozenset(),
+                 reserve_claims: tuple[tuple[str, str], ...] = ()) -> None:
         self.contract = contract
         self.name = f"ingest:{contract.name}"
+        #: ``(reserve slot, token expression)`` the contract's own predicate
+        #: asserts. The composition derives ``reserve-backing`` from it.
+        self.reserve_claims = tuple(reserve_claims)
         self._op_models = {m.name: m for m in op_models}
         #: Why the last attempted operation could not apply, innermost first.
         #: The clean-search report names it instead of a generic refusal.
@@ -10871,6 +11020,268 @@ def _inline_guard_only_calls(body: str,
     return body
 
 
+#: The EVC's identity helper is recognised by what it *reads*: the account on
+#: whose behalf the call is made. A contract that declares this body has the
+#: documented EVC identity rule, whatever the helper is called.
+_EVC_IDENTITY_BODY = "getCurrentOnBehalfOfAccount"
+#: The EVC's forwarding helper is recognised by the selector it calls itself
+#: with (``EVC.call``, 0x1f8b5215) in the assembly block it re-enters through.
+_EVC_FORWARD_MARKERS = ("1f8b5215", "call(gas(), _evc")
+_EVC_MSG_SENDER_RE = re.compile(r"\b_msgSender\s*\(\s*\)")
+_EVC_FORWARD_CALL_RE = re.compile(r"\b_callThroughEVC\s*\(\s*\)\s*;")
+
+
+_VALUE_TYPE_CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*(?:wrap|unwrap)\s*\(")
+
+
+def _strip_value_type_wrappers(text: str, names: frozenset[str]) -> str:
+    """``Id.wrap(x)``/``Id.unwrap(x)`` -> ``(x)``.
+
+    A user-defined value type is a named wrapper over an elementary type, so the
+    conversion is the identity: the value is the same. The call is replaced by
+    its own argument, which keeps the expression the model already knows how to
+    evaluate instead of inventing a call to a contract named ``Id``.
+    """
+    if not names:
+        return text
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = _VALUE_TYPE_CALL_RE.search(text, pos)
+        if match is None:
+            break
+        if match.group(1) not in names:
+            out.append(text[pos:match.end()])
+            pos = match.end()
+            continue
+        depth = 1
+        i = match.end()
+        while i < len(text) and depth:
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+            i += 1
+        if depth:
+            out.append(text[pos:match.end()])
+            pos = match.end()
+            continue
+        out.append(text[pos:match.start()])
+        out.append("(" + text[match.end():i - 1] + ")")
+        pos = i
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def normalise_value_types(contract: ContractSurface,
+                          registry: Optional[Mapping[str, ContractSurface]] = None,
+                          ) -> tuple[ContractSurface, tuple[str, ...]]:
+    """Read a user-defined value type conversion as the value it wraps.
+
+    The names come from the tree's own declarations (this surface and every
+    other), never from the shape of the name: a ``Foo.wrap`` whose ``Foo`` is not
+    declared as a value type anywhere stays a call, so a guess cannot replace a
+    real one.
+    """
+    names = set(contract.value_types)
+    for other in (registry or {}).values():
+        names.update(other.value_types)
+    frozen = frozenset(names)
+    if not frozen:
+        return contract, ()
+    touched = any(_VALUE_TYPE_CALL_RE.search(body or "")
+                  for body in [func.body for func in contract.functions]
+                  + [body for _, body in contract.modifier_bodies])
+    if not touched:
+        return contract, ()
+    note = ("user-defined value type: `T.wrap(x)`/`T.unwrap(x)` is the value it "
+            "wraps (" + ", ".join(sorted(frozen)) + ")")
+    return replace(
+        contract,
+        functions=tuple(replace(func,
+                                body=_strip_value_type_wrappers(func.body or "", frozen))
+                        for func in contract.functions),
+        modifier_bodies=tuple((name, _strip_value_type_wrappers(body, frozen))
+                              for name, body in contract.modifier_bodies),
+    ), (note,)
+
+
+def _delegates_to(contract: ContractSurface, name: str,
+                  registry: Optional[Mapping[str, ContractSurface]],
+                  marker: str) -> str:
+    """The base a contract's own helper forwards to, when that base carries
+    ``marker`` in *its* body.
+
+    A project overrides the helper to delegate (``return EVCUtil._msgSender();``),
+    so the contract's own body says nothing and the semantic lives one level up.
+    Only a base the tree carries and that carries the marker qualifies.
+    """
+    if registry is None:
+        return ""
+    body = next((func.body or "" for func in contract.functions
+                 if func.name == name), "")
+    match = re.search(rf"return\s+([A-Za-z_]\w*)\s*\.\s*{name}\s*\(\s*\)\s*;",
+                      body)
+    if match is None:
+        return ""
+    base = registry.get(match.group(1))
+    if base is None:
+        return ""
+    if any(func.name == name and marker in (func.body or "")
+           for func in base.functions):
+        return match.group(1)
+    return ""
+
+
+def normalise_evc_semantics(contract: ContractSurface,
+                            registry: Optional[Mapping[str, ContractSurface]] = None,
+                            ) -> tuple[ContractSurface, tuple[str, ...]]:
+    """Model the Ethereum Vault Connector's identity and forwarding helpers.
+
+    Both are *semantics*, not guesses, and each is recognised from its own body:
+
+    ``_msgSender()`` returns the account on whose behalf the call is made --
+    ``msg.sender`` directly, or the EVC's ``onBehalfOfAccount`` when the caller
+    is the EVC. An unprivileged caller can only be acting for itself (acting for
+    another account needs an operator authorization the attacker does not have),
+    so the value is ``msg.sender`` on every path the attacker can take.
+
+    ``_callThroughEVC()`` does not reject: when the caller is not the EVC it
+    re-enters through ``EVC.call(address(this), caller(), msg.value, msg.data)``,
+    so the same call runs with ``onBehalfOfAccount = caller()``. It forwards and
+    neither gates nor changes the effective sender, so it is a no-op for the
+    model.
+
+    A contract without either body is untouched, and the rewrite is recorded in
+    the report's notes: a declared semantic is named, never silent.
+    """
+    bodies = {func.name: (func.body or "") for func in contract.functions}
+    identity_base = _delegates_to(contract, "_msgSender", registry,
+                                  _EVC_IDENTITY_BODY)
+    forward_base = _delegates_to(contract, "_callThroughEVC", registry,
+                                 _EVC_FORWARD_MARKERS[0])
+    identity = (_EVC_IDENTITY_BODY in bodies.get("_msgSender", "")
+                or bool(identity_base))
+    forward = (any(marker in bodies.get("_callThroughEVC", "")
+                   for marker in _EVC_FORWARD_MARKERS)
+               or bool(forward_base))
+    if not identity and not forward:
+        return contract, ()
+
+    qualified_sender = (re.compile(rf"\b{identity_base}\s*\.\s*_msgSender\s*\(\s*\)")
+                        if identity_base else None)
+    qualified_forward = (re.compile(rf"\b{forward_base}\s*\.\s*_callThroughEVC"
+                                    r"\s*\(\s*\)\s*;")
+                         if forward_base else None)
+
+    def fix(text: str) -> str:
+        if identity:
+            text = _EVC_MSG_SENDER_RE.sub("msg.sender", text)
+            if qualified_sender is not None:
+                text = qualified_sender.sub("msg.sender", text)
+        if forward:
+            text = _EVC_FORWARD_CALL_RE.sub("", text)
+            if qualified_forward is not None:
+                text = qualified_forward.sub("", text)
+        return text
+
+    notes: list[str] = []
+    if identity:
+        notes.append("EVC identity: `_msgSender()` reads `msg.sender` (the account "
+                     "an unprivileged caller acts for is itself)")
+    if forward:
+        notes.append("EVC forwarding: `_callThroughEVC()` re-enters through the EVC "
+                     "with `onBehalfOfAccount = caller()`, so it is a no-op here")
+    return replace(
+        contract,
+        functions=tuple(replace(func, body=fix(func.body or ""))
+                        for func in contract.functions),
+        modifier_bodies=tuple((name, fix(body))
+                              for name, body in contract.modifier_bodies),
+    ), tuple(notes)
+
+
+#: The EVC's status-check registrars and the callback each one schedules. The
+#: EVC invokes the callback after the operation, on this contract.
+_EVC_STATUS_REGISTRARS = {
+    "requireVaultStatusCheck": ("checkVaultStatus",),
+    "requireAccountAndVaultStatusCheck": ("checkAccountStatus", "checkVaultStatus"),
+    "requireAccountStatusCheck": ("checkAccountStatus",),
+}
+_EVC_STATUS_CALL_RE = re.compile(
+    r"(?P<recv>[A-Za-z_][\w\.]*)\s*\.\s*(?P<fn>requireVaultStatusCheck"
+    r"|requireAccountAndVaultStatusCheck|requireAccountStatusCheck)"
+    r"\s*\((?P<arg>(?:[^()]|\([^()]*\))*)\)\s*;")
+_RETURN_STMT_RE = re.compile(r"\breturn\b[^;]*;")
+
+
+def inline_evc_status_checks(contract: ContractSurface
+                             ) -> tuple[ContractSurface, tuple[str, ...]]:
+    """``evc.requireVaultStatusCheck()`` *is* the check it schedules.
+
+    The EVC does not move the vault's state on that call: it registers a
+    callback and invokes the contract's own ``checkVaultStatus()`` (or
+    ``checkAccountStatus(account)``) after the operation, reverting the whole
+    call if the check fails. The model runs the check where it is registered, so
+    an operation the vault's own health rule would reject is rejected here too.
+
+    Only a check the contract actually declares is inlined, and only the body --
+    the callback's ``onlyEVCWithChecksInProgress`` modifier is the EVC's own
+    guard, which the model is asserting by running the check at all. A registrar
+    whose callback the tree does not carry is left in place, so the gap stays
+    named instead of disappearing. ``checkAccountStatus``'s parameter is bound to
+    ``msg.sender``, the account the EVC checks for this operation.
+    """
+    functions = {func.name: func for func in contract.functions}
+    checks: dict[str, str] = {}
+    for name in ("checkVaultStatus", "checkAccountStatus"):
+        func = functions.get(name)
+        body = (func.body or "") if func is not None else ""
+        if body.strip():
+            checks[name] = _RETURN_STMT_RE.sub("", body)
+    if not checks:
+        return contract, ()
+    if not any(_EVC_STATUS_CALL_RE.search(func.body or "")
+               for func in contract.functions):
+        return contract, ()
+
+    notes: list[str] = []
+
+    def fix(text: str) -> str:
+        def repl(match: re.Match[str]) -> str:
+            names = _EVC_STATUS_REGISTRARS[match.group("fn")]
+            # A registrar whose callback the tree does not carry stays in place:
+            # dropping it would widen reachability past a check the code
+            # registers, and a partial inline would hide which half is missing.
+            if any(name not in checks for name in names):
+                return match.group(0)
+            pieces: list[str] = []
+            for name in names:
+                body = checks[name]
+                if name == "checkAccountStatus":
+                    params = functions[name].params or ()
+                    if params:
+                        bound = (match.group("arg") or "msg.sender").strip() or "msg.sender"
+                        body = re.sub(rf"\b{params[0].split()[-1]}\b", bound, body)
+                pieces.append("{" + body + "}")
+                note = (f"EVC status check: `{name}()` runs where "
+                        f"`{match.group('fn')}()` is registered (the EVC invokes "
+                        "it after the operation)")
+                if note not in notes:
+                    notes.append(note)
+            return " ".join(pieces)
+
+        return _EVC_STATUS_CALL_RE.sub(repl, text)
+
+    return replace(
+        contract,
+        functions=tuple(replace(func, body=fix(func.body or ""))
+                        for func in contract.functions),
+        modifier_bodies=tuple((name, fix(body))
+                              for name, body in contract.modifier_bodies),
+    ), tuple(notes)
+
+
 def _resolve_inheritance(contract: ContractSurface,
                          registry: dict[str, ContractSurface],
                          seen: tuple[str, ...] = ()) -> ContractSurface:
@@ -13025,6 +13436,16 @@ def synthesize(contract: ContractSurface, *,
     if wrap is None:
         wrap = _derive_wrap(contract, solc_version)
     contract = _resolve_inheritance(contract, registry or {})
+    # The EVC's identity and forwarding helpers are semantics, read from their
+    # own bodies; without them every operation behind `callThroughEVC` is an
+    # unmodelled call.
+    contract, evc_notes = normalise_evc_semantics(contract, registry)
+    # A user-defined value type conversion is the value it wraps.
+    contract, value_type_notes = normalise_value_types(contract, registry)
+    # A registered EVC status check is the check itself: the callback runs where
+    # the operation registers it, so a vault the health rule would reject is
+    # rejected by the model too.
+    contract, check_notes = inline_evc_status_checks(contract)
     # Inherited overloads are disambiguated before anything else reads the
     # functions: a name-keyed model would otherwise run one overload's body for
     # every call to the name.
@@ -13068,8 +13489,18 @@ def synthesize(contract: ContractSurface, *,
         if len(merged.functions) == len(contract.functions):
             break
         contract = merged
+    # A merged library helper is inlined after the first rewrite, so its own
+    # ``Id.wrap(...)`` (Morpho's ``MarketParamsLib.id``) is still there: the
+    # conversion is applied again to the merged bodies.
+    contract, merged_value_type_notes = normalise_value_types(contract, registry)
+    value_type_notes = tuple(dict.fromkeys((*value_type_notes,
+                                            *merged_value_type_notes)))
     declared = dict(constants or registry or {})
     enum_values = enum_value_table(contract, dict(constants or registry or {}))
+    #: ``helper -> (reserve, token)`` from a helper whose own body asserts the
+    #: reserve is covered by the token balance this contract holds.
+    solvency_claims = _solvency_predicates(
+        contract, dict(constants or registry or {}))
     contract = _normalise_library_calls(
         contract, libraries, own_before_merge, enums=enum_values,
         registry={**declared, contract.name: contract})
@@ -13260,7 +13691,8 @@ def synthesize(contract: ContractSurface, *,
                                         | public_names | no_effect},
                        modifier_bodies=modifier_bodies,
                        modifier_params=modifier_param_map,
-                       loop_notes=loop_notes))
+                       loop_notes=loop_notes, enums=enum_values,
+                       solvency_predicates=solvency_claims))
                    for f in helper_funcs]
         names = frozenset(m.name for m in helpers if m.modelled)
         if names == internal_names:
@@ -13296,7 +13728,8 @@ def synthesize(contract: ContractSurface, *,
                                   for n in super_internal},
                               modifier_bodies=modifier_bodies,
                               modifier_params=modifier_param_map,
-                              loop_notes=loop_notes)
+                              loop_notes=loop_notes, enums=enum_values,
+                              solvency_predicates=solvency_claims)
             if model.modelled:
                 super_models.append(replace(model, name=f"super.{model.name}"))
     bare_names = {name: callee_params.get(name, ())
@@ -13330,7 +13763,9 @@ def synthesize(contract: ContractSurface, *,
                               bare_call_names=bare_names,
                               modifier_bodies=modifier_bodies,
                               modifier_params=modifier_param_map,
-                              expand_struct_params=True, loop_notes=loop_notes)
+                              expand_struct_params=True, loop_notes=loop_notes,
+                              enums=enum_values,
+                              solvency_predicates=solvency_claims)
             tail = _tail_call_name(func.body)
             if tail and tail in by_name and tail not in internal_names:
                 # The body delegates to an internal helper this model could not
@@ -13535,7 +13970,9 @@ def synthesize(contract: ContractSurface, *,
                                share_price=share_price,
                                array_vars=_looped_state_arrays(contract),
                                namespaces=namespaces,
-                               allowance_unmatched=allowance_unmatched)
+                               allowance_unmatched=allowance_unmatched,
+                               reserve_claims=tuple(sorted(set(
+                                   solvency_claims.values()))))
 
     # A declaration's initialiser is part of the deployed state. Seeding it is
     # what keeps a settlement that divides by an initialised rate from reverting
@@ -13666,6 +14103,9 @@ def synthesize(contract: ContractSurface, *,
             f"{len(opaque_ops)} operation(s) branch on an external call return value; "
             f"the call is modelled as a bounded input (both branches explored), not as "
             f"a proof: {', '.join(opaque_ops)}")
+    notes.extend(evc_notes)
+    notes.extend(value_type_notes)
+    notes.extend(check_notes)
     notes.extend(fork_notes)
     notes.extend(factory_notes)
     if bodyless_surface:

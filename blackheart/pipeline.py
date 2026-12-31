@@ -162,6 +162,11 @@ class PipelineConfig:
     #: ~450-symbol alphabet is otherwise stopped at a few thousand sequences;
     #: raise the cap together with the sequence budget to search it deeper.
     max_applications: int = 4_000_000
+    #: Cap on distinct states the certifier may hold. The frontier deep-copies
+    #: every new state, so a wide composition exhausts memory before the sequence
+    #: cap and the run would die without a verdict; reaching this bound is a
+    #: truncation with its reason named, never a clean result.
+    certify_max_states: int = 60_000
     #: Run the scanner's lead rules over the source and carry the leads into the
     #: result. ``ingest`` reports them; the pipeline must not drop them, so a
     #: bounded negative is qualified by the leads the model did not certify.
@@ -1393,6 +1398,7 @@ def _conditioned_certify_config(config: "PipelineConfig",
 
     base = dict(max_sequences=_scaled_sequence_budget(config, target),
                 price_findings=False, time_budget=config.time_budget,
+                max_states=config.certify_max_states,
                 cache_dir=_certificate_cache_dir())
     if not config.profile:
         return CertifyConfig(max_depth=config.max_depth,

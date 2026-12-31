@@ -1432,6 +1432,124 @@ import closure).
   of 20 (the two left are the admin-only UUPS upgrade path). Acceptance bar:
   `tests/test_enum_and_library_calls.py`.
 
+- **An enum the contract imports is folded where it is spelled, and a modifier
+  argument is the call site's own text.** Two folding gaps kept a whole vault
+  unmodelled on the live Twyne collateral-vault tree, and both are declarations
+  rather than guesses. (1) `enum_value_table` folded a bare `Enum.Member` only
+  for an enum the contract declares or inherits, so `CollateralVaultBase` —
+  which writes `import {CollateralVaultFactory, PauseState} from
+  "src/TwyneFactory/CollateralVaultFactory.sol"` and then guards nine functions
+  with `whenNotPaused(PauseState.Frozen)` — read `PauseState.Frozen` as an
+  unknown identifier. A bare member of an enum declared in a file this contract
+  imports is now folded, and only when exactly one imported enum declares that
+  member: two files that spell the same member at different ordinals leave the
+  gap, because the source's meaning is genuinely ambiguous. (2) A modifier body
+  is normalised for enums *after* `bind_modifier_arguments`, because
+  `whenNotPaused(PauseState.Frozen)` puts the member into the guard text only
+  at the binding. Measured on `harnesses/twyne-cv` (tag 1.0.7, its own
+  submodules checked out): `unknown-guard-identifier` **8 → 1** (the survivor is
+  Euler's `onlyEVCWithChecksInProgress`, honestly named), unmodelled statements
+  **26 → 22**, modelled functions **131 → 134**, and `liquidate` /
+  `handleExternalLiquidation` / `checkVaultStatus` now fail only on the EVC
+  indirection (`_callThroughEVC()`), which is the next named wall — never on a
+  guard the model could not read. Acceptance bars:
+  `tests/test_enum_and_library_calls.py` (a modifier argument folds; an imported
+  enum folds; two imported spellings that disagree stay a gap).
+
+- **A property the source itself states is read, never guessed — and it is what
+  turns a guarded payout into a witness.** The reserve rule paired a slot by its
+  *name* (`reserve`, `poolBacking`), so the live Twyne vault — which records
+  `totalAssetsDepositedOrReserved` and asserts the covering property itself in
+  `_isNotExternallyLiquidated()`, `return totalAssetsDepositedOrReserved <=
+  IERC20(asset).balanceOf(address(this))`, the guard on nine functions — derived
+  no property at all and every guarded operation was an unmodelled call. Two
+  rules, both narrow. (1) A `view`/`pure` helper whose body is a single
+  `return S <= token.balanceOf(address(this))` is a **claim**, so the caller's
+  guard on that helper is lowered to a declared input with the domain `{0, 1}`
+  (both outcomes explored, said so in the guard text) and `S`/`token` are
+  recorded on `SynthesizedTarget.reserve_claims`; nothing else in the tree is
+  treated that way, because an opaque *access-control* guard would let the search
+  assume a permission it does not have. (2) `reserve-backing:<token>` is derived
+  from a claim, including one inherited from a base — the live vault declares the
+  reserve and the predicate in `CollateralVaultBase` and holds the token link in
+  `AaveV3CollateralVault`, and the composition namespaces state per surface name,
+  so a derived contract must see its base's claim. The exactly-one-reserve /
+  exactly-one-token discipline is unchanged. Measured: on
+  `tests/fixtures/reserve_claim` the vulnerable twin breaks
+  `VulnerableClaimVault:reserve-backing:ReserveToken` on a payout that leaves the
+  recorded total untouched, the guarded twin holds it, the inherited shape
+  derives, and a predicate that reads no balance claims nothing; on the live tree
+  `build_protocol(…, roots=("AaveV3CollateralVault",))` derives
+  `AaveV3CollateralVault:reserve-backing:IAaveV3ATokenWrapper`. Honest limit: the
+  whole-tree `pipeline --source harnesses/twyne-cv/vendor/src --protocol` run
+  exceeded this host's memory, so the *search* on that tree is unmeasured — the
+  derivation is measured, the witness there is not. Two more rules finish the
+  read: the lookup **follows bases** (a derived contract's own function guarded
+  by its base's predicate: the merged surface no longer carries the base's body),
+  and a **mid-body** `require(predicate())` is a step condition, not a guard --
+  lowering only the guards left `liquidate`/`rebalance` refused for a reason the
+  model had already solved. Measured on `harnesses/twyne-cv/vendor/src` after
+  them: unmodelled statements **22 -> 20**, modelled functions **148 -> 152** of
+  337, and `liquidate`/`rebalance` model where they were refused. What is left on
+  that tree is one class, and it is **not** a declaration problem: the resolver
+  supplies `EVCUtil`'s real bodies and `_resolve_inheritance` merges them (checked
+  by hand — `_callThroughEVC`, `_msgSender`, `_onlyEVCWithChecksInProgress` are in
+  the merged surface). They are refused for what they *do*: `_callThroughEVC()` is
+  `if (msg.sender == evc) return; assembly { ... }`, an identity check written in
+  assembly, and `_msgSender()` decides the caller's identity from
+  `evc.getCurrentOnBehalfOfAccount(...)` — a tuple-returning external call. Both
+  are the EVC's *dispatch* semantics — and both are now **read**, from their own
+  bodies (`normalise_evc_semantics`): `_msgSender()` is `msg.sender` on every path
+  an unprivileged caller can take (acting for another account needs an operator
+  authorization the attacker does not have), and `_callThroughEVC()` *forwards*
+  (`EVC.call(address(this), caller(), msg.value, msg.data)`) rather than gating,
+  so it is a no-op. Neither rewrite is a guess and neither grants a privilege.
+  Measured on the live tree: functions modelled **148 → 180 of 337**, unmodelled
+  statements **20 → 7**, `CollateralVaultBase` fully modelled; what remains in the
+  derived vaults is their own arithmetic (`_getC`, `_getExtLiqLTV`, `Math`), not
+  the EVC. The `modifier m() virtual { … }` spelling had also been dropped by the
+  scanner's modifier regex, so an inherited guard read as *"not declared"* — fixed,
+  and `onlyEVCWithChecksInProgress` now resolves.
+  **A registered status check is the check itself** (`inline_evc_status_checks`):
+  `evc.requireVaultStatusCheck()` moves no state — the EVC invokes the contract's
+  own `checkVaultStatus()` after the operation and reverts the call if it fails —
+  so the model runs that callback where it is registered, with its
+  `onlyEVCWithChecksInProgress` modifier dropped (running it *is* the assertion
+  that the EVC did). A registrar whose callback the tree does not carry stays in
+  place, so the gap is named rather than silently dropped: on Twyne the vaults
+  register `requireAccountAndVaultStatusCheck(address(this))` but declare no
+  `checkAccountStatus`, and those edges stay gaps. Measured: blocking items
+  **297 → 263**, modelled items **982 → 1085** (the 40 vault-check edges resolve
+  and the check's own calls become edges from the operation that runs it).
+  Acceptance bar: `tests/test_evc_dispatch.py` (a payout behind `callThroughEVC`
+  is a witness; its guarded twin holds; a contract without the helpers is
+  untouched; a borrow the vault's health rule would reject is rejected by the
+  model and the funded one completes; a registrar with no callback stays a gap).
+  A helper that **delegates** (`return EVCUtil._msgSender();`) is the same
+  semantic one level up: the base is resolved in the tree and must carry the
+  marker itself, so an override that forwards is not a fresh gap. Measured on
+  Twyne: `CollateralVaultFactory` goes to **18 modelled / 2 unmodelled**
+  (`renounceOwnership`, `transferOwnership`, `setVaultManager`, `setAdmin`,
+  `createEulerCollateralVault` and `createAaveV3CollateralVault` all model), and
+  the tree's blocking items **263 → 255**. Acceptance bar:
+  `tests/test_evc_dispatch.py` (the delegating helper's `poke` models).
+- **A user-defined value type is the value it wraps** (`normalise_value_types`,
+  `ContractSurface.value_types`). `type Id is bytes32;` declares a named wrapper
+  over an elementary type, so `Id.wrap(x)`/`Id.unwrap(x)` is the identity — and
+  without the declaration the model read it as a **call to a contract named
+  `Id`** whose return was an opaque bounded input, which reports the operation
+  *modelled* over an invented external call. The names come from the tree's own
+  declarations (the surface and every resolved declaration), so an undeclared
+  `Foo.wrap` stays a call; the rewrite runs twice, because an inlined library
+  helper (`MarketParamsLib.id`) arrives after the first pass. Measured on Twyne:
+  blocking items unchanged (255) — the one wrap site sits in an assembly-bodied
+  helper that hashes memory, so the honest verdict there is still "unmodelled" —
+  but the *model* is now the value instead of an external call. Acceptance bar:
+  `tests/test_value_types.py` (declared → `p` is the argument; undeclared → the
+  invented call is visible).
+  Acceptance bars: `tests/test_reserve_claim.py` (an inherited predicate guards a
+  derived operation; a mid-body guard is a step condition).
+
 - **A call site lives in a modifier body too, and an overload is chosen by its
   arguments.** Four defects on the live Ethos tree were one mistake in different
   clothes. The library normaliser rewrote **function** bodies only, so
@@ -3284,6 +3402,27 @@ names what it could not afford), and a mutant whose new operation the model
 cannot read is `MISSED_UNMODELLED` with the operation named, never a silent
 miss. Measured on `harnesses/dvdf/src`: 6 of 8 at depth 2, the two survivors
 `INCOMPLETE` at depth 3. See `docs/BUGFACTORY.md`.
+
+- **A search that runs out of memory is not a bound — it is no verdict at all.**
+  The state-dedup certifier deep-copies every new state into the frontier, so a
+  composed target with a wide alphabet grows until the host kills the process:
+  `pipeline --source harnesses/twyne-cv/vendor/src --contract
+  AaveV3CollateralVault --protocol` **restarted the runtime** with no verdict, and
+  a three-contract fixture reached 128 226 states before 1 000 000 sequences. The
+  sequence budget never bounded it, because one sequence is one application while
+  a state is a whole composition snapshot. `CertifyConfig.max_states` (0 =
+  unlimited, so a direct caller is unchanged) stops at the bound and sets
+  `truncated_reason = "state bound N reached at depth D after S sequence(s)"`, and
+  `PipelineConfig.certify_max_states` (default 60 000) passes it through
+  `_conditioned_certify_config`, so a CLI run returns INCOMPLETE with its reason
+  instead of dying. Measured: the same live command now finishes in about seven
+  minutes under a 6 GB cap and reports `INCOMPLETE MODEL COVERAGE` with **441**
+  reachable items outside the model, led by `126x unresolved: receiver cannot be
+  resolved to one known contract`, `61x external`, `29x unresolved-internal-call`;
+  its `bmc` stage names `AaveV3CollateralVault:reserve-backing:IAaveV3ATokenWrapper`
+  as **not bridged** ("no modelled operation writes what this relation reads"), so
+  the artifact says exactly which wall it hit. Acceptance bar:
+  `tests/test_certify_state_bound.py`.
 
 ## Capability depth: proven, not modelled (W0–W10)
 

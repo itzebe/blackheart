@@ -197,7 +197,8 @@ def masked_runtime_binding(recompiled: bytes, deployed: bytes,
     # records the compiler input (source names, settings), not the source, so a
     # bundle rebuilt at different paths differs there while the code is the
     # same. Both the immutables and the tail are build/deployment inputs; a
-    # match on the rest is the binding, never an equivalence proof.
+    # match on the rest is the binding, never an equivalence proof. solc's
+    # immutable ranges are body offsets, unaffected by stripping the tail.
     left_code, right_code = strip_metadata(recompiled), strip_metadata(deployed)
     metadata_ignored = (left_code != bytes(recompiled)
                         or right_code != bytes(deployed))
