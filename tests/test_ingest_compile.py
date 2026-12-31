@@ -738,3 +738,23 @@ def test_the_two_compile_paths_agree_on_the_compiler():
         assert (project.artifacts[name].runtime_bytecode.lower()[-8:]
                 == direct.artifacts[name].runtime_bytecode.lower()[-8:]), (
             f"{name} was built by two different compilers")
+
+
+def test_a_capitalised_evm_version_is_the_one_solc_accepts():
+    """`foundry.toml` writes `Cancun`; solc only accepts `cancun`.
+
+    Passing the display name through verbatim failed the whole compile with
+    "Invalid EVM version requested", which dropped every such tree to the lexer
+    scanner -- a build failure read as "no AST available".
+    """
+    from blackheart.ingest.compile import normalise_evm_version, standard_json_input
+
+    assert normalise_evm_version("Cancun") == "cancun"
+    assert normalise_evm_version('"Paris"') == "paris"
+    assert normalise_evm_version("not-a-version") == ""
+    payload = standard_json_input(
+        {"A.sol": "contract A {}"}, evm_version="Cancun")
+    assert payload["settings"]["evmVersion"] == "cancun"
+    unknown = standard_json_input(
+        {"A.sol": "contract A {}"}, evm_version="not-a-version")
+    assert "evmVersion" not in unknown["settings"]

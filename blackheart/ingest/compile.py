@@ -250,6 +250,29 @@ STANDARD_JSON_OUTPUTS: tuple[str, ...] = (
 )
 
 
+#: The EVM version names solc accepts in Standard JSON. solc is case-sensitive
+#: here (``cancun``) while a ``foundry.toml`` writes the display name
+#: (``Cancun``): passing one through verbatim made the whole compile fail with
+#: "Invalid EVM version requested", which dropped every such tree to the lexer.
+_EVM_VERSIONS = frozenset({
+    "homestead", "tangerinewhistle", "spuriousdragon", "byzantium",
+    "constantinople", "petersburg", "istanbul", "berlin", "london", "paris",
+    "shanghai", "cancun", "prague", "osaka",
+})
+
+
+def normalise_evm_version(value: str) -> str:
+    """The solc spelling of a declared EVM version, or ``""`` when unrecognised.
+
+    An unknown name is dropped rather than passed through: solc rejects the whole
+    compile, and a compile that fails for a spelling is a build failure that is
+    not a clean build. Dropping it keeps the compiler's default, and the caller
+    records which version it used.
+    """
+    text = (value or "").strip().strip('"').strip("'").lower()
+    return text if text in _EVM_VERSIONS else ""
+
+
 def standard_json_input(
     files: dict[str, str],
     *,
@@ -294,8 +317,9 @@ def standard_json_input(
         settings["optimizer"] = {"enabled": True, "runs": int(optimizer_runs)}
     if via_ir is not None:
         settings["viaIR"] = bool(via_ir)
-    if evm_version:
-        settings["evmVersion"] = evm_version
+    normalised_evm = normalise_evm_version(evm_version)
+    if normalised_evm:
+        settings["evmVersion"] = normalised_evm
     if bytecode_hash:
         # "none" appends only the solc version to the CBOR trailer, so a
         # deployment built that way reproduces byte-for-byte; "ipfs" (solc's
