@@ -154,3 +154,31 @@ def test_doctor_json_is_machine_readable() -> None:
     # The doctor may exit 1 on a host without the external toolchain; the JSON
     # must still be emitted, and it must never claim health it did not check.
     assert any(item["check"] == "python>=3.11" and item["ok"] for item in payload["checks"])
+
+
+def test_every_remedy_hint_names_a_runnable_blackheart_command():
+    # A remedy the operator is told to run has to run. `doctor` printed
+    # "run: blackheart fork fetch" (which needs --target) and "run: tools verify"
+    # (which is a bare subcommand, not a command), and both sent the operator into
+    # a usage error instead of fixing the gap.
+    import re
+    import shlex
+    from pathlib import Path
+
+    from blackheart import cli
+    from blackheart.targets import FORK_TARGETS
+
+    source = Path(cli.__file__).read_text(encoding="utf-8")
+    hints = [h.strip() for h in re.findall(r"run: ([^\"')]*)", source)]
+    assert hints, "the remedy hints are what this test guards; none were found"
+
+    checked = 0
+    for hint in hints:
+        if hint.startswith("{"):  # a formatted probe command, not a literal
+            continue
+        assert hint.startswith("blackheart "), (
+            f"a remedy must name a runnable command, not {hint!r}")
+        command = re.sub(r"\{[^}]*\}", FORK_TARGETS[0].name, hint)
+        cli.build_parser().parse_args(shlex.split(command)[1:])
+        checked += 1
+    assert checked >= 4, f"only {checked} literal remedy hint(s) were validated"
