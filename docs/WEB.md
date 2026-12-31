@@ -72,6 +72,14 @@ refused too is the run a wall — then it stops instead of hammering the site. A
 Cloudflare rule on `/.git/config` while the homepage still answers `200` is one
 refused request (Route4Me, 2026-12-29), and the rest of the probes still run.
 
+That `BLOCK` label has to survive into the machine-readable answer, or the
+distinction is cosmetic. A blocked result triages as `BLOCKED`, never `REFUTED`:
+on spectrocoin.com (2026-12-31) the WAF answered every probe, and the triage
+reported eight `REFUTED` verdicts over requests that never reached the
+application — a clean target manufactured out of a wall. `web-probe` also exits
+`2` when nothing concluded and at least one probe was refused, so a run that
+proved nothing cannot read as a clean one in CI either.
+
 The client also identifies itself: `User-Agent: blackheart-security-research/1.1
 (authorized bug-bounty testing)`. urllib's default is on the banned-agent lists,
 and Cloudflare answers it with `error code: 1010` — every probe then reads as a

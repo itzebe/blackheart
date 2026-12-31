@@ -877,3 +877,44 @@ def test_the_boolean_differential_ignores_a_reflected_payload():
     r = _probe(_Vulnerable, "sql_injection")
     assert r.finding is False, r.detail
     assert "reflected payload" in r.detail
+
+
+def test_a_refused_probe_is_blocked_and_never_refuted():
+    """A mitigation answers every request, so the probe proved nothing.
+
+    Measured on spectrocoin.com on 2026-12-31: the WAF answered every probe and
+    the triage rendered eight REFUTED verdicts over requests that never reached
+    the application. A refusal is not a negative.
+    """
+    from blackheart.web.triage import exit_status, triage_web
+
+    server, base = _serve(_WafBlockPage)
+    try:
+        results = WebProbe(_record(base), base, allow_private=True).probe_all(
+            include=("sqli",))
+        sqli = next(r for r in results if r.kind == "sql-injection")
+        assert sqli.blocked is True
+        verdict = triage_web(sqli)
+        assert verdict.verdict == "BLOCKED"
+        assert verdict.verdict != "REFUTED"
+        assert "proved nothing" in verdict.questions["evidence"]
+        # Nothing concluded, so the run is inconclusive rather than clean.
+        assert exit_status(results) == 2
+    finally:
+        server.shutdown()
+
+
+def test_a_clean_probe_still_refutes_and_exits_zero():
+    """The guarded twin of the blocked case: a real answer is a real negative."""
+    from blackheart.web.triage import exit_status, triage_web
+
+    server, base = _serve(_Guarded)
+    try:
+        results = WebProbe(_record(base), base, allow_private=True).probe_all(
+            include=("sqli",))
+        sqli = next(r for r in results if r.kind == "sql-injection")
+        assert sqli.blocked is False
+        assert triage_web(sqli).verdict == "REFUTED"
+        assert exit_status(results) == 0
+    finally:
+        server.shutdown()

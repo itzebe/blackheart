@@ -9,7 +9,7 @@ FINDING_CANDIDATE, and a probe that saw nothing is REFUTED.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Sequence
 
 from .probe import WebProbeResult
 
@@ -43,7 +43,7 @@ _IMPACT: dict[str, tuple[str, str, str]] = {
 @dataclass
 class WebTriage:
     kind: str
-    verdict: str  # REFUTED | INFORMATIONAL | FINDING_CANDIDATE
+    verdict: str  # BLOCKED | REFUTED | INFORMATIONAL | FINDING_CANDIDATE
     impact: str
     severity: str
     victim: str
@@ -67,10 +67,31 @@ _OWNER_VICTIM: dict[str, str] = {
 }
 
 
+def exit_status(results: Sequence[WebProbeResult]) -> int:
+    """1 for a lead, 2 when a probe was refused and nothing else concluded, else 0.
+
+    A run whose every probe was refused by a mitigation proved nothing, and
+    exit 0 would render that as a clean target.
+    """
+    if any(r.finding for r in results):
+        return 1
+    return 2 if any(r.blocked for r in results) else 0
+
+
 def triage_web(result: WebProbeResult, *, victim_path: str = "",
                evidence: Optional[dict] = None) -> WebTriage:
     impact, severity, victim = _IMPACT.get(result.kind, ("unknown", "info", ""))
     if not result.finding:
+        # A probe the target refused (a mitigation page, a challenge) proved
+        # nothing. Reporting that as REFUTED is a clean verdict over a request
+        # that never reached the application: measured on spectrocoin.com, where
+        # the WAF answered every probe and the run read as eight refutations.
+        if result.blocked:
+            return WebTriage(
+                result.kind, "BLOCKED", impact, severity, victim,
+                {"evidence": f"the request proved nothing: {result.detail}",
+                 "victim_path": "UNPROVEN — the request was refused before it could "
+                                "observe the application"})
         return WebTriage(result.kind, "REFUTED", impact, severity, victim,
                          {"evidence": "the probe observed no vulnerable behaviour"})
     resolved_victim = victim_path or _OWNER_VICTIM.get(result.kind, "")
