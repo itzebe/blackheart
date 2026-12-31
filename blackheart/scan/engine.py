@@ -796,7 +796,7 @@ def scan_tree(
         )
         for flag in unique
     )
-    unique = list(annotate_flags(unique, path_only=True))
+    unique = list(annotate_flags(unique, path_only=True, texts=text_by_path))
     return ScanReport(
         root=str(root_path),
         coverage=tuple(coverage),
