@@ -4641,7 +4641,8 @@ Acceptance bar: `tests/test_research_wiring.py`.
   named, never modelled as IDOR); `guarded` also reads an **in-action** gate
   (`with {:auth, ...} <- {:auth, current_user(conn)}`); and `owns` is the
   session scoping of the lookup (`Repo.get_by(..., user_id:)`, `Ecto.assoc`,
-  `authorize(`, `Guardian`, ...), including through a same-module helper.
+  `authorize(`, `Guardian`, ...), including through a same-module helper and
+  **one hop of resolved callees** (a context that scopes internally).
   Measured on Blockscout: 40 record routes, 12 behind auth, **0 unscoped**.
   Acceptance bar: `tests/test_phoenix_idor.py`.
 

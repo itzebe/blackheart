@@ -108,7 +108,10 @@ IDOR. It is the same Phoenix state machine with a second invariant, over
 - `owns` is the session scoping of the lookup: `Repo.get_by(..., user_id:
   current_user.id)`, `Ecto.assoc(current_user, ...)`, `authorize(`, `Guardian`,
   `Bodyguard`, `Canada`, `permit(`, `current_user` -- including in a same-module
-  helper the action calls.
+  helper the action calls, and **one hop of resolved callees**, so a context that
+  scopes internally (`Invoices.get!(user_id, id)` ->
+  `Repo.get_by(..., user_id: user_id)`) counts even when the controller never
+  spells the session. One hop on purpose: a deep call graph is a different claim.
 
 Measured on Blockscout: 40 record routes, **12 behind auth, all 12 scoped, 0
 unscoped** -- no IDOR candidate in its account routes. The bound is honest:

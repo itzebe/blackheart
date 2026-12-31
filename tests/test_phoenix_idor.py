@@ -132,3 +132,22 @@ def test_a_route_without_an_identifier_is_not_an_object_operation():
     target, _ = synthesize_phoenix(FIXTURES / "phoenix_idor" / "vulnerable")
     assert target is not None
     assert all("index" not in op.name for op in target.ops())
+
+
+def test_a_context_that_scopes_internally_counts():
+    """The scoping may live in the context the action calls, not the action."""
+    certificate, report = _certificate(FIXTURES / "phoenix_idor" / "context_scoped")
+    assert certificate.invariant_id == "", report.notes
+    target, _ = synthesize_phoenix(FIXTURES / "phoenix_idor" / "context_scoped")
+    route = [r for r in target_route_names(target)]
+    assert "InvoiceController.show" in route
+
+
+def target_route_names(target):
+    return [op.name for op in target.ops()]
+
+
+def test_a_context_that_does_not_scope_is_still_a_witness():
+    certificate, report = _certificate(FIXTURES / "phoenix_idor" / "context_unscoped")
+    assert certificate.invariant_id == "object-authorization"
+    assert any("looked up by id alone" in note for note in report.notes)

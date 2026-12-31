@@ -39,7 +39,7 @@ from .js_ts_synth import ACCOUNTS, PureState
 #: Phoenix file and report "no route" about a tree full of them.
 _SKIP_PARTS = frozenset({"test", "tests", "deps", "_build", "node_modules",
                          "cover", "doc"})
-from .ledger_synth import _elixir_methods, _elixir_module
+from .ledger_synth import _ELIXIR_MODULE, _elixir_methods, _elixir_module
 
 _MUTATING_NAMES = frozenset({"create", "update", "delete", "destroy"})
 _WRITE_BODY = re.compile(
@@ -56,8 +56,8 @@ _AUTH_READ = re.compile(
 #: ``Repo.get`` is one spelling; real code writes ``Identity.find_identity``,
 #: ``WatchlistAddress.delete``, ``Repo.account_repo().preload(...)``.
 _DATA_ACCESS = re.compile(
-    r"\bRepo\.|\bChain\.|\b\w+\.(?:find_|get_|fetch_|preload|delete|update|"
-    r"insert|one)\w*\(")
+    r"\bRepo\.|\bChain\.|\b\w+\.(?:find|get|fetch|preload|delete|update|"
+    r"insert|one)\w*\s*[!(]")
 #: ...and scopes that lookup to the session actor. Without this, the record is
 #: found by id alone -- the object-level authorization defect (IDOR).
 _SCOPED_BODY = re.compile(
@@ -150,9 +150,28 @@ class PhoenixReport:
             out.append(route)
         return out
 
+    def callees(self, route: Route) -> tuple[str, ...]:
+        """One hop of the qualified calls an action (and its helpers) makes."""
+        body = self._body(route)
+        found: list[str] = []
+        for module, function in re.findall(r"\b([A-Z][\w.]*)\.(\w+[?!]?)\s*\(", body):
+            target = self.actions.get(_last(module), {}).get(function)
+            if target:
+                found.append(target)
+            if len(found) >= 8:
+                break
+        return tuple(found)
+
     def owns(self, route: Route) -> bool:
-        """Whether the lookup is scoped to the session actor."""
-        return bool(_SCOPED_BODY.search(self._body(route)))
+        """Whether the lookup is scoped to the session actor.
+
+        The scoping may live in a context module the action calls
+        (``Invoices.get!(user_id, id)`` -> ``Repo.get_by(..., user_id: ...)``), so
+        one hop of resolved callees is read. It is one hop on purpose: a deep
+        call graph would be a different claim, and the note says so.
+        """
+        text = self._body(route) + "\n" + "\n".join(self.callees(route))
+        return bool(_SCOPED_BODY.search(text))
 
     def mutating(self) -> list[Route]:
         out: list[Route] = []
@@ -189,6 +208,26 @@ class PhoenixReport:
         return bool(re.search(r"current_user\(\s*conn\s*\)", body)
                     and re.search(r"\bwith\b|\bcase\b|\bif\b|\bnil\b|\bhalt\b"
                                   r"|\b401\b|\b404\b", body))
+
+
+def _elixir_modules(text: str) -> list[tuple[str, str]]:
+    """Every ``defmodule`` in a file, in source order.
+
+    A controller file may declare a helper module beside the controller, and the
+    cross-module resolution below must see both. A nested module's body is read
+    as part of its parent (the reader scans tokens, it does not execute).
+    """
+    out: list[tuple[str, str]] = []
+    position = 0
+    while True:
+        match = _ELIXIR_MODULE.search(text, position)
+        if not match:
+            return out
+        found = _elixir_module(text[match.start():])
+        if found is None:
+            return out
+        out.append(found)
+        position = match.end()
 
 
 def _blocks(text: str, opener: re.Pattern[str]) -> list[tuple[str, str]]:
@@ -259,11 +298,24 @@ def scan_phoenix(root: str | Path) -> PhoenixReport:
             if depth <= 0 and stack:
                 depth, current = stack.pop()
                 depth = max(depth, 0)
-        # Controllers and plug modules.
-        module = _elixir_module(text)
-        if module is None:
+        # Controllers and plug modules: every module the file declares.
+        modules = _elixir_modules(text)
+        if not modules:
             continue
-        module_name, module_body = module
+        for module_name, module_body in modules:
+            _scan_module(report, module_name, module_body)
+    if not report.routes:
+        report.notes.append("no Phoenix route was found (no router file with a "
+                            "get/post/put/patch/delete line)")
+    if not report.auth_plugs:
+        report.notes.append("no auth plug was recognised (a plug that halts or "
+                            "redirects while reading the session)")
+    return report
+
+
+def _scan_module(report: PhoenixReport, module_name: str, module_body: str) -> None:
+    """Read one module's controller plugs, actions and auth-plug shape."""
+    if True:
         plugs: dict[str, tuple[str, ...]] = {}
         for line in module_body.splitlines():
             plug = _CONTROLLER_PLUG.match(line)
@@ -292,13 +344,6 @@ def scan_phoenix(root: str | Path) -> PhoenixReport:
         if _AUTH_BODY.search(module_body) and _AUTH_READ.search(module_body) \
                 and "call(" in module_body:
             report.auth_plugs.add(module_name)
-    if not report.routes:
-        report.notes.append("no Phoenix route was found (no router file with a "
-                            "get/post/put/patch/delete line)")
-    if not report.auth_plugs:
-        report.notes.append("no auth plug was recognised (a plug that halts or "
-                            "redirects while reading the session)")
-    return report
 
 
 @dataclass(frozen=True)

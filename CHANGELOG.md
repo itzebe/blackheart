@@ -7,6 +7,11 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Cross-module scoping for the IDOR model**: `owns` reads one hop of the
+  action's resolved callees, so `Invoices.get!(user_id, id)` scoping internally
+  counts; every module a file declares is read. Acceptance bar:
+  `tests/test_phoenix_idor.py` (a scoped context holds, an unscoped one is a
+  witness).
 - **Object-level authorization (IDOR) in the Phoenix model**: a record route is
   a path parameter the action binds plus a data-access call; an object-level
   operation only where a session exists; an in-action auth gate is read; the
