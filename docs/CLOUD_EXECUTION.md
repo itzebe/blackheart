@@ -295,11 +295,19 @@ The verdict is fail-closed. `missing` names every tool that did not land
 plan continues, and the command exits non-zero unless nothing is missing. `--plan`
 prints the same plan and runs nothing.
 
-A `READY` run writes `~/.blackheart/cloud/provisioned.json` on the machine's
-persistent home, carrying the **plan digest** (the version plus the pinned
-manifest). `cloud session --provision` reads it and re-verifies in seconds instead
-of reinstalling; a new engine or a new pin changes the digest, so an old marker
+A `READY` run writes `$HOME/.blackheart/cloud/provisioned.json` on the machine's
+persistent home (not in the synced tree, which is a new directory for every
+engagement), carrying the **plan digest** (the version plus the pinned manifest).
+`cloud session --provision` reads it and re-verifies in seconds instead of
+reinstalling; a new engine or a new pin changes the digest, so an old marker
 never claims the new plan is ready. `--force` (or `--force-provision`) reinstalls.
+
+`cloud session --provision` does not refuse to start because an optional tool
+cannot be built on the machine's interpreter. A plan that ran and still has
+tools missing prints what is missing and proceeds — the run's own verdict
+reports the incomplete model, which is the honest place for it. Only a plan that
+could not be produced at all blocks, with exit 6 ("the machine exists but could
+not be made ready and verified").
 
 ## A run longer than one exec call
 

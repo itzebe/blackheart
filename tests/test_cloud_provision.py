@@ -143,6 +143,24 @@ def test_a_full_volume_is_cleaned_before_a_build():
     assert "freed 8789 MiB" in step.reason
 
 
+def test_a_plan_with_tools_still_missing_does_not_block_the_session():
+    # An unbuildable optional tool (wake and mythril on Python 3.13) must not
+    # stop the work: the run proceeds and its own verdict reports the gap.
+    report = P.ProvisionReport(machine="box", workspace="/w",
+                               status="INCOMPLETE", missing=["engine:wake", "myth"])
+    may_run, reason = P.session_may_run(report)
+    assert may_run is True
+    assert "engine:wake" in reason and "incomplete model" in reason
+
+    ready = P.ProvisionReport(machine="box", workspace="/w", status="READY")
+    assert P.session_may_run(ready) == (True, "")
+
+    blocked = P.ProvisionReport(machine="box", workspace="/w", status="BLOCKED")
+    may_run, reason = P.session_may_run(blocked)
+    assert may_run is False
+    assert "nothing is known" in reason
+
+
 def test_the_marker_lives_on_the_persistent_home_not_in_the_synced_tree():
     # A new engagement is a new directory, so a marker inside the tree would
     # never be found again; the home persists across engagements.

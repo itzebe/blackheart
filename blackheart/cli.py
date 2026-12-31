@@ -12228,7 +12228,7 @@ def cmd_cloud_session(args: argparse.Namespace) -> int:
 
     if getattr(args, "provision", False):
         rc = _cloud_provision_machine(runner, args)
-        if rc != EXIT_CLOUD_OK:
+        if rc == EXIT_CLOUD_MACHINE_UNAVAILABLE:
             return rc
 
     cmd = args.command[0] if len(args.command) == 1 else " ".join(args.command)
@@ -12298,6 +12298,7 @@ def _cloud_provision_machine(runner, args: argparse.Namespace) -> int:
         marker_is_current,
         provision_machine,
         render,
+        session_may_run,
         write_marker,
     )
 
@@ -12315,6 +12316,12 @@ def _cloud_provision_machine(runner, args: argparse.Namespace) -> int:
     print(render(report))
     if report.ready:
         write_marker(runner, report)
+    may_run, reason = session_may_run(report)
+    if not may_run:
+        print(f"# toolchain: {reason}", file=sys.stderr)
+        return EXIT_CLOUD_MACHINE_UNAVAILABLE
+    if reason:
+        print(f"# toolchain: {reason}", file=sys.stderr)
     return EXIT_CLOUD_OK if report.ready else EXIT_CLOUD_FAILED
 
 

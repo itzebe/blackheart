@@ -430,6 +430,24 @@ def _ensure_headroom(runner, *, timeout_s: int, say: Callable[[str], None]) -> P
     return step
 
 
+def session_may_run(report: ProvisionReport) -> tuple:
+    """Whether a session proceeds after provisioning, and the reason it gives.
+
+    A plan that ran and still has tools missing does **not** block the run: the
+    machine has everything the run needs except an optional tool, and the run's
+    own verdict reports the incomplete model. Only a plan that could not be
+    produced at all blocks, because then nothing is known about the machine.
+    """
+    if report.ready:
+        return True, ""
+    if report.status == "BLOCKED":
+        return False, "the machine's toolchain could not be read; nothing is known about it"
+    return True, (
+        "still missing: " + ", ".join(report.missing)
+        + " -- the run proceeds and its own verdict reports an incomplete model"
+    )
+
+
 def _is_ready(report: ProvisionReport, name: str) -> bool:
     """True when the verify pass found ``name`` present (engine or registry tool)."""
     if report.engines.get(name) in READY_STATES:
@@ -561,6 +579,7 @@ __all__ = [
     "ProvisionStep",
     "TOOL_BATCH",
     "READY_STATES",
+    "session_may_run",
     "engine_names",
     "toolchain_names",
     "marker_is_current",
