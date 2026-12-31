@@ -1442,6 +1442,20 @@ import closure).
   `createEulerCollateralVault` and `createAaveV3CollateralVault` all model), and
   the tree's blocking items **263 → 255**. Acceptance bar:
   `tests/test_evc_dispatch.py` (the delegating helper's `poke` models).
+- **A user-defined value type is the value it wraps** (`normalise_value_types`,
+  `ContractSurface.value_types`). `type Id is bytes32;` declares a named wrapper
+  over an elementary type, so `Id.wrap(x)`/`Id.unwrap(x)` is the identity — and
+  without the declaration the model read it as a **call to a contract named
+  `Id`** whose return was an opaque bounded input, which reports the operation
+  *modelled* over an invented external call. The names come from the tree's own
+  declarations (the surface and every resolved declaration), so an undeclared
+  `Foo.wrap` stays a call; the rewrite runs twice, because an inlined library
+  helper (`MarketParamsLib.id`) arrives after the first pass. Measured on Twyne:
+  blocking items unchanged (255) — the one wrap site sits in an assembly-bodied
+  helper that hashes memory, so the honest verdict there is still "unmodelled" —
+  but the *model* is now the value instead of an external call. Acceptance bar:
+  `tests/test_value_types.py` (declared → `p` is the argument; undeclared → the
+  invented call is visible).
   Acceptance bars: `tests/test_reserve_claim.py` (an inherited predicate guards a
   derived operation; a mid-body guard is a step condition).
 

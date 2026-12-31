@@ -131,6 +131,10 @@ class ContractSurface:
     #: An importer reads them by name, so the contract that uses one does not
     #: declare it and the identifier audit would otherwise call it unknown.
     file_constants: tuple[tuple[str, str], ...] = ()
+    #: User-defined value type names declared at file scope
+    #: (``type Id is bytes32;``). ``Id.wrap(x)``/``Id.unwrap(x)`` is an identity
+    #: conversion of the same value, so the model rewrites it to the value.
+    value_types: tuple[str, ...] = ()
     #: Declared enums and their members in declaration order. A member's value
     #: is its index, which is what makes ``Type.Member`` a constant the model
     #: can evaluate instead of an identifier it cannot resolve.
@@ -614,6 +618,22 @@ def _scan_file_constants(src: str, stripped: str, spans: list[tuple[int, int]]
     return tuple(out)
 
 
+_VALUE_TYPE_RE = re.compile(r"^[ \t]*type\s+([A-Za-z_]\w*)\s+is\s+[^;]+;",
+                             re.MULTILINE)
+
+
+def _scan_value_types(stripped: str, spans: list[tuple[int, int]]) -> tuple[str, ...]:
+    """``type Id is bytes32;`` declared outside every contract body.
+
+    A user-defined value type is a named wrapper over an elementary type: the
+    value is the same bytes, so ``T.wrap(x)`` and ``T.unwrap(x)`` are the
+    identity and the model reads them as ``x``. Recognised only when the tree
+    declares the type -- a name that is not declared stays unknown.
+    """
+    return tuple(match.group(1) for match in _VALUE_TYPE_RE.finditer(stripped)
+                 if not any(start <= match.start() <= end for start, end in spans))
+
+
 def _file_level_enums(
     stripped: str, spans: list[tuple[int, int]]
 ) -> tuple[tuple[str, tuple[str, ...]], ...]:
@@ -825,6 +845,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
     file_structs = _scan_file_structs(stripped, spans)
     file_constants = _scan_file_constants(src, stripped, spans)
     file_enums = _file_level_enums(stripped, spans)
+    value_types = _scan_value_types(stripped, spans)
     for m in matches:
         kind = re.sub(r"\s+", " ", m.group(1))
         name = m.group(2)
@@ -853,6 +874,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
                 structs=_scan_structs(stripped, open_brace + 1, close),
                 file_structs=file_structs,
                 file_constants=file_constants,
+                value_types=value_types,
                 enums=(*_scan_enums(stripped, open_brace + 1, close),
                        *file_enums),
                 events=_scan_events(stripped, open_brace + 1, close),
@@ -877,6 +899,7 @@ def scan_source(src: str, path: str = "<memory>") -> tuple[ContractSurface, ...]
             line=1,
             file_structs=file_structs,
             file_constants=file_constants,
+            value_types=value_types,
             enums=file_enums,
             pragma=pragma,
             imports=imports,

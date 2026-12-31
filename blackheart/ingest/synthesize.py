@@ -10843,6 +10843,81 @@ _EVC_MSG_SENDER_RE = re.compile(r"\b_msgSender\s*\(\s*\)")
 _EVC_FORWARD_CALL_RE = re.compile(r"\b_callThroughEVC\s*\(\s*\)\s*;")
 
 
+_VALUE_TYPE_CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*(?:wrap|unwrap)\s*\(")
+
+
+def _strip_value_type_wrappers(text: str, names: frozenset[str]) -> str:
+    """``Id.wrap(x)``/``Id.unwrap(x)`` -> ``(x)``.
+
+    A user-defined value type is a named wrapper over an elementary type, so the
+    conversion is the identity: the value is the same. The call is replaced by
+    its own argument, which keeps the expression the model already knows how to
+    evaluate instead of inventing a call to a contract named ``Id``.
+    """
+    if not names:
+        return text
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = _VALUE_TYPE_CALL_RE.search(text, pos)
+        if match is None:
+            break
+        if match.group(1) not in names:
+            out.append(text[pos:match.end()])
+            pos = match.end()
+            continue
+        depth = 1
+        i = match.end()
+        while i < len(text) and depth:
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                depth -= 1
+            i += 1
+        if depth:
+            out.append(text[pos:match.end()])
+            pos = match.end()
+            continue
+        out.append(text[pos:match.start()])
+        out.append("(" + text[match.end():i - 1] + ")")
+        pos = i
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def normalise_value_types(contract: ContractSurface,
+                          registry: Optional[Mapping[str, ContractSurface]] = None,
+                          ) -> tuple[ContractSurface, tuple[str, ...]]:
+    """Read a user-defined value type conversion as the value it wraps.
+
+    The names come from the tree's own declarations (this surface and every
+    other), never from the shape of the name: a ``Foo.wrap`` whose ``Foo`` is not
+    declared as a value type anywhere stays a call, so a guess cannot replace a
+    real one.
+    """
+    names = set(contract.value_types)
+    for other in (registry or {}).values():
+        names.update(other.value_types)
+    frozen = frozenset(names)
+    if not frozen:
+        return contract, ()
+    touched = any(_VALUE_TYPE_CALL_RE.search(body or "")
+                  for body in [func.body for func in contract.functions]
+                  + [body for _, body in contract.modifier_bodies])
+    if not touched:
+        return contract, ()
+    note = ("user-defined value type: `T.wrap(x)`/`T.unwrap(x)` is the value it "
+            "wraps (" + ", ".join(sorted(frozen)) + ")")
+    return replace(
+        contract,
+        functions=tuple(replace(func,
+                                body=_strip_value_type_wrappers(func.body or "", frozen))
+                        for func in contract.functions),
+        modifier_bodies=tuple((name, _strip_value_type_wrappers(body, frozen))
+                              for name, body in contract.modifier_bodies),
+    ), (note,)
+
+
 def _delegates_to(contract: ContractSurface, name: str,
                   registry: Optional[Mapping[str, ContractSurface]],
                   marker: str) -> str:
@@ -13177,6 +13252,8 @@ def synthesize(contract: ContractSurface, *,
     # own bodies; without them every operation behind `callThroughEVC` is an
     # unmodelled call.
     contract, evc_notes = normalise_evc_semantics(contract, registry)
+    # A user-defined value type conversion is the value it wraps.
+    contract, value_type_notes = normalise_value_types(contract, registry)
     # A registered EVC status check is the check itself: the callback runs where
     # the operation registers it, so a vault the health rule would reject is
     # rejected by the model too.
@@ -13224,6 +13301,12 @@ def synthesize(contract: ContractSurface, *,
         if len(merged.functions) == len(contract.functions):
             break
         contract = merged
+    # A merged library helper is inlined after the first rewrite, so its own
+    # ``Id.wrap(...)`` (Morpho's ``MarketParamsLib.id``) is still there: the
+    # conversion is applied again to the merged bodies.
+    contract, merged_value_type_notes = normalise_value_types(contract, registry)
+    value_type_notes = tuple(dict.fromkeys((*value_type_notes,
+                                            *merged_value_type_notes)))
     declared = dict(constants or registry or {})
     enum_values = enum_value_table(contract, dict(constants or registry or {}))
     #: ``helper -> (reserve, token)`` from a helper whose own body asserts the
@@ -13833,6 +13916,7 @@ def synthesize(contract: ContractSurface, *,
             f"the call is modelled as a bounded input (both branches explored), not as "
             f"a proof: {', '.join(opaque_ops)}")
     notes.extend(evc_notes)
+    notes.extend(value_type_notes)
     notes.extend(check_notes)
     notes.extend(fork_notes)
     notes.extend(factory_notes)
