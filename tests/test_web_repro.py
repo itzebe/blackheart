@@ -30,8 +30,12 @@ from blackheart.web.repro import (
 )
 
 HAS_CURL = bool(shutil.which("curl"))
-HAS_BROWSER = bool(shutil.which("chromium") or shutil.which("chromium-browser")
-                   or shutil.which("google-chrome"))
+from blackheart.web.js_runtime import chromium_ready
+
+# A path is not a browser: some images ship /usr/bin/chromium as a snap stub that
+# starts and never exits. The guard asks the binary, so a stub skips these tests
+# instead of hanging them.
+HAS_BROWSER = chromium_ready()[0]
 
 
 _VERIFIED_NOW = datetime.now(timezone.utc).isoformat()
