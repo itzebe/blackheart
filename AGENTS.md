@@ -3196,7 +3196,13 @@ import closure).
   stub. Internal calls and `return` jumps are modelled per traversal: a function's
   post-call writes are in its summary and a function that makes no call inherits
   nothing -- the union-of-return-sites shortcut made every function inherit every
-  other function's writes and invented caller checks. A range-checked computed jump
+  other function's writes and invented caller checks. Only `DUP1` may sit between a
+  `PUSH` and the `JUMP` it feeds: a `SWAP`/`DUP2+` reorders the stack, and treating
+  them as transparent read solc's `PUSH20 <literal>; SWAP1; JUMP` epilogue as a jump
+  to the literal. Measured on five live implementations: false "not a block start"
+  notes 7,917 -> 0 on a 38,964-byte oracle, 320 -> 0, 414 -> 0 and 6 -> 0 on three
+  others, and unattributable summaries 41/53 -> 30/53, 32/42 -> 18/42, 27/40 ->
+  19/40. A range-checked computed jump
   (a jump table) leaves code unread and is `INCOMPLETE` (exit 2); `clean` is always
   `False`; a lead is never a finding. Acceptance bar: `tests/test_reverse.py`
   (including a real solc-compiled contract); see `docs/REVERSE.md`.
