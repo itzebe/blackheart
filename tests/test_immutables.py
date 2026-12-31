@@ -156,3 +156,39 @@ def test_a_masked_comparison_needs_a_range_and_matching_lengths():
     assert not masked_runtime_binding(b"\x60\x00", b"\x60\x00", {}).bound
     assert not masked_runtime_binding(
         b"\x60\x00", b"\x60\x00\x00", {"7": [{"start": 0, "length": 1}]}).bound
+
+
+def _with_meta(code: bytes, word: bytes) -> bytes:
+    meta = b"\xa1" + word
+    return code + meta + len(meta).to_bytes(2, "big")
+
+
+def test_a_masked_comparison_ignores_the_metadata_tail_too():
+    """A bundle rebuilt at different paths differs only in the CBOR tail.
+
+    The tail is the compiler input, not the source, so a source that also has
+    immutables must still bind: masking the ranges alone left every real
+    Sourcify bundle ``IMMUTABLES_UNRECONCILED`` because the IPFS hash differed.
+    """
+    from blackheart.ingest.equivalence import masked_runtime_binding
+
+    code = bytes.fromhex("6000600060006000")
+    recompiled = _with_meta(code, b"solc\x00\x00")
+    deployed = _with_meta(code[:4] + b"\xaa\xbb" + code[6:], b"ipfs\x01\x02")
+    binding = masked_runtime_binding(recompiled, deployed,
+                                     {"7": [{"start": 4, "length": 2}]})
+    assert binding.bound, binding.detail
+    assert binding.status == "IMMUTABLES_MASKED"
+    assert "metadata tail ignored" in binding.detail
+
+
+def test_metadata_does_not_hide_a_real_code_difference():
+    from blackheart.ingest.equivalence import masked_runtime_binding
+
+    code = bytes.fromhex("6000600060006000")
+    recompiled = _with_meta(code, b"solc\x00\x00")
+    deployed = _with_meta(b"\x60\xff" + code[2:], b"ipfs\x01\x02")
+    binding = masked_runtime_binding(recompiled, deployed,
+                                     {"7": [{"start": 4, "length": 2}]})
+    assert not binding.bound
+    assert "outside" in binding.detail

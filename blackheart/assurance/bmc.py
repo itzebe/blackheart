@@ -162,7 +162,10 @@ def bmc(
         return BmcResult(
             verdict=UNKNOWN, depth=depth, paths=result.paths,
             solver=result.solver,
-            reason=(f"{result.unknown} guard decision(s) were UNKNOWN; an "
+            reason=(f"{result.unknown} guard decision(s) were UNKNOWN"
+                    + (f" (first: {result.unknown_guards[0]})"
+                       if getattr(result, "unknown_guards", None) else "")
+                    + "; an "
                     f"undecided path is not a proof"), bound=bound,
         )
     return BmcResult(

@@ -1169,3 +1169,100 @@ def test_a_sweep_miss_composes_once_and_names_the_cross_contract_relation(
     forced = misses(config)
     assert forced.status == "REPRODUCED", forced.reasons[:2]
     assert any("composed model" in r for r in forced.reasons), forced.reasons[:3]
+
+
+GAPPED = """
+contract GapExec {
+    uint256 public x;
+    function _walk() internal view returns (uint256) {
+        if (x > 100) revert();
+        assembly { sstore(0, 1) }
+        return x + 1;
+    }
+    function _advance() internal returns (uint256) { x = _walk(); return x; }
+    function act() external { _advance(); x += 1; }
+}
+"""
+
+
+def _write_gapped(tmp_path):
+    path = tmp_path / "GapExec.sol"
+    path.write_text(GAPPED, encoding="utf-8")
+    return path
+
+
+def test_a_model_gap_is_handed_to_a_reader_and_the_run_continues(tmp_path):
+    """A gap is not a stop: the run plans the reader, attempts it, and keeps its
+    honest verdict. Without a bound record the attempt is BLOCKED, never clean."""
+    path = _write_gapped(tmp_path)
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path),
+        contract_name="GapExec",
+        max_depth=2,
+        write_finding=False,
+        auto_install=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.status in {"INCOMPLETE", "UNMODELLED"}
+    escalation = result.escalation
+    assert escalation, result.to_dict()
+    assert escalation["status"] in {"PLANNED", "BLOCKED"}
+    constructs = {c["construct"] for c in escalation["constructs"]}
+    assert "unresolved-internal-call" in constructs
+    assert any(c["remedies"] for c in escalation["constructs"])
+
+
+def test_auto_escalation_can_be_turned_off(tmp_path):
+    path = _write_gapped(tmp_path)
+    result = run_source_pipeline(PipelineConfig(
+        source_path=str(path),
+        contract_name="GapExec",
+        max_depth=2,
+        write_finding=False,
+        auto_install=False,
+        auto_escalate=False,
+        evidence_root=str(tmp_path / "evidence"),
+    ))
+    assert result.escalation == {}
+
+def test_a_composition_reads_the_surface_the_model_chose():
+    from blackheart.pipeline import _composition_surface_source
+    assert _composition_surface_source([{"nodeType": "SourceUnit"}],
+                                       {"source": "lexer"}) == "lexer"
+    assert _composition_surface_source([{"nodeType": "SourceUnit"}],
+                                       {"source": "ast"}) == "ast"
+    assert _composition_surface_source(None, {"source": "scanner"}) == "scanner"
+
+
+def test_a_composition_assumes_a_referenced_token_and_skips_vendored_code():
+    """A canonical token the tree only references is composed; ``lib/`` is not.
+
+    Without the assumption every ``transfer``/``transferFrom`` receiver resolves
+    to nothing, so token movement is invisible; without the hygiene a vendored
+    library such as OpenZeppelin's ``SafeERC20`` becomes a protocol target and its
+    own private helpers read as unmodelled operations.
+    """
+    from blackheart.pipeline import _composition_surfaces
+
+    files = {
+        "src/Vault.sol": (
+            "contract Vault { IERC20 private immutable t;"
+            " constructor(address x) { t = IERC20(x); }"
+            " function f(address a) external { t.transfer(a, 1); } }"),
+        "lib/OZ/SafeERC20.sol": "contract SafeERC20 { function g() external {} }",
+    }
+    chosen, label = _composition_surfaces((), "scanner", files)
+    names = {c.name for c in chosen}
+    assert label == "scanner"
+    assert "IERC20" in names, names
+    assert "SafeERC20" not in names, names
+
+
+def test_a_canonical_token_type_from_a_dependency_is_a_composition_reason():
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.pipeline import _declared_token_reason
+
+    contract = scan_source(
+        "contract Vault { IERC20 private immutable t; }", "Vault.sol")[0]
+    reason = _declared_token_reason(contract, ())
+    assert "standard ERC20 assumed for IERC20" in reason, reason

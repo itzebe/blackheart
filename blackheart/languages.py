@@ -288,7 +288,18 @@ _TABLE: tuple[Language, ...] = (
     Language("Scala", extensions=(".scala",), limitation=_LEADS_LIMIT),
     Language("Dart", extensions=(".dart",), limitation=_LEADS_LIMIT),
     Language("Swift", extensions=(".swift",), limitation=_LEADS_LIMIT),
-    Language("Elixir", aliases=("ex",), extensions=(".ex", ".exs"), limitation=_LEADS_LIMIT),
+    Language("Elixir", aliases=("ex",), extensions=(".ex", ".exs"),
+             models=("ledger", "request-authorization"),
+             model_module="blackheart.ingest.ledger_synth",
+             command="blackheart hunt --source <tree>",
+             limitation=(
+                 "The ledger model reads a `defmodule`'s `state.balances`/`state.total` "
+                 "and its `def` clauses' `Map.put`/`Map.get`/`Map.update!` and "
+                 "`%{state | ...}` updates, reads `when` and `if ... do raise` as "
+                 "guards, and asserts conservation and supply-authorization. A "
+                 "GenServer callback or a construct outside that grammar is named "
+                 "UNMODELLED. Phoenix route reachability is not modelled, so a rule "
+                 "pack lead over Elixir is still a lead.")),
     Language("Perl", aliases=("pl",), extensions=(".pl", ".pm"), limitation=_LEADS_LIMIT),
     Language("Lua", extensions=(".lua",), limitation=_LEADS_LIMIT),
     Language("Zig", extensions=(".zig",), limitation=_LEADS_LIMIT),
@@ -427,6 +438,7 @@ def models_for(name: str) -> tuple[str, ...]:
 #: ``tests/test_languages.py`` binds this to ``source_model.DERIVERS`` both ways.
 DERIVABLE_FAMILIES: tuple[str, ...] = (
     "synthesize", "vyper-synthesize", "pallet", "js-ts", "python", "ledger",
+    "request-authorization",
 )
 
 

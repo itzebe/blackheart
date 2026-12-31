@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
 from .solc import compile_sources
-from .verified import RuntimeBinding, bind_runtime
+from .verified import RuntimeBinding, bind_runtime, strip_metadata
 
 STATUSES = ("EQUIVALENT", "METADATA_ONLY", "SELECTOR_MISMATCH",
             "LAYOUT_MISMATCH", "AST_MISMATCH", "BYTECODE_MISMATCH", "INCOMPLETE",
@@ -193,12 +193,21 @@ def masked_runtime_binding(recompiled: bytes, deployed: bytes,
     if not ranges:
         return RuntimeBinding("MISMATCH", "no immutable ranges were reported",
                               len(recompiled), len(deployed))
-    if len(recompiled) != len(deployed):
+    # Compare the code with its CBOR metadata tail removed as well. The tail
+    # records the compiler input (source names, settings), not the source, so a
+    # bundle rebuilt at different paths differs there while the code is the
+    # same. Both the immutables and the tail are build/deployment inputs; a
+    # match on the rest is the binding, never an equivalence proof.
+    left_code, right_code = strip_metadata(recompiled), strip_metadata(deployed)
+    metadata_ignored = (left_code != bytes(recompiled)
+                        or right_code != bytes(deployed))
+    if len(left_code) != len(right_code):
         return RuntimeBinding(
             "MISMATCH",
-            f"runtime length differs (recompiled {len(recompiled)} bytes, "
-            f"deployed {len(deployed)} bytes)", len(recompiled), len(deployed))
-    left, right = bytearray(recompiled), bytearray(deployed)
+            f"runtime length differs (recompiled {len(left_code)} bytes without "
+            f"metadata, deployed {len(right_code)} bytes)", len(recompiled),
+            len(deployed))
+    left, right = bytearray(left_code), bytearray(right_code)
     for start, length in ranges:
         if start + length > len(left):
             return RuntimeBinding("MISMATCH",
@@ -213,11 +222,12 @@ def masked_runtime_binding(recompiled: bytes, deployed: bytes,
                               f"runtime differs at byte {first} outside the "
                               f"{len(ranges)} immutable range(s)",
                               len(recompiled), len(deployed))
-    return RuntimeBinding(
-        "IMMUTABLES_MASKED",
-        f"code matches with {len(ranges)} immutable range(s) masked; the "
-        "immutable values are deployment inputs, not source",
-        len(recompiled), len(deployed))
+    detail = (f"code matches with {len(ranges)} immutable range(s) masked")
+    if metadata_ignored:
+        detail += " and the metadata tail ignored"
+    detail += ("; the immutable values are deployment inputs, not source")
+    return RuntimeBinding("IMMUTABLES_MASKED", detail,
+                          len(recompiled), len(deployed))
 
 
 def _choose_artifact(artifacts: dict[str, Any], deployed: bytes,

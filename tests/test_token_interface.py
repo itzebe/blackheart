@@ -131,6 +131,17 @@ def test_the_assumed_token_seeds_its_actors_and_has_no_mint():
     assert conservation.holds(state), "the seed must be a consistent supply"
 
 
+def test_the_assumed_token_seeds_the_actors_own_allowance():
+    protocol, _ = _protocol(SAFE_VAULT, "Vault")
+    state = protocol.reset()
+    assert state["IERC20"]["allowance"]["attacker"]["Vault"] == SEED_BALANCE
+    # A holder grants its own allowance, so a pull needs no extra step -- and it
+    # still spends only the actor's own balance.
+    protocol.step(state, "Vault.deposit", "attacker", {"amount": 3})
+    assert state["Vault"]["balances"] == {"attacker": 3}
+    assert state["IERC20"]["balanceOf"]["attacker"] == SEED_BALANCE - 3
+
+
 def test_a_deposit_moves_the_tokens_and_the_claim():
     protocol, _ = _protocol(SAFE_VAULT, "Vault")
     state = protocol.reset()
@@ -173,3 +184,52 @@ def test_the_safe_vault_is_complete_and_clean():
     coverage = protocol.model_coverage
     assert coverage["complete"] is True, coverage.get("gaps")
     assert report.unmodelled["Vault"] == ()
+
+
+def test_a_referenced_token_is_composed_and_its_actors_are_funded():
+    """A pull-based operation needs a funded token, not only a composed one.
+
+    ``assume_referenced_erc20`` composes the canonical ERC20 for an interface the
+    tree references but does not carry. Without passing those names to
+    ``build_protocol`` the token is composed but ``assumed`` is empty, so
+    ``reset`` seeds no balances and the first ``transferFrom`` reverts -- a model
+    that can never reach the operation it is supposed to search.
+    """
+    from blackheart.ingest.protocol import build_protocol
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.ingest.token_interface import assume_referenced_erc20
+
+    source = (
+        "contract PullVault {"
+        " IERC20 public token;"
+        " mapping(address => uint256) public bal;"
+        " function pull(uint256 a) external {"
+        "  IERC20(address(token)).transferFrom(msg.sender, address(this), a);"
+        "  bal[msg.sender] += a;"
+        " }"
+        "}"
+    )
+    surfaces = {s.name: s for s in scan_source(source, "PullVault.sol")}
+    registry, _notes, assumed = assume_referenced_erc20(surfaces)
+    assert assumed == ("IERC20",)
+
+    target, _report = build_protocol(registry, infer_links=True,
+                                     assumed_tokens=assumed)
+    assert target.assumed == ("IERC20",)
+    state = target.reset()
+    assert state["IERC20"]["balanceOf"]["attacker"] > 0
+
+    target.step(state, "IERC20.approve", "attacker",
+                {"spender": "PullVault", "amount": 100})
+    assert target.last_outcome == "COMPLETED"
+    target.step(state, "PullVault.pull", "attacker", {"a": 100})
+    assert target.last_outcome == "COMPLETED", target.last_outcome
+    assert state["PullVault"]["bal"]["attacker"] == 100
+
+
+def test_a_composed_revert_carries_the_guard_the_sub_target_refused():
+    protocol, _ = _protocol(SAFE_VAULT, "Vault")
+    state = protocol.reset()
+    protocol.step(state, "Vault.withdraw", "attacker", {"amount": 1})
+    assert protocol.last_outcome == "REVERTED", protocol.last_outcome
+    assert "balances[msg.sender] >= amount" in protocol.last_failure

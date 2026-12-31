@@ -119,6 +119,60 @@ def test_unmodelled_operation_is_flagged_and_does_not_move_state():
     assert state["total"] == 0
 
 
+WHILE_BREAK = """
+pragma solidity 0.8.20;
+contract Loop {
+    uint256 public total;
+    function spin(uint256 n) external {
+        uint256 i;
+        while (true) {
+            if (i >= n) { break; }
+            total += 1;
+            i += 1;
+        }
+    }
+}
+"""
+
+
+ZEROED_STRUCT_LENGTH = """
+pragma solidity 0.8.20;
+contract DayBook {
+    struct Day { uint32 day; uint256[] writes; uint256 aPaid; }
+    mapping(uint32 => Day) public schedule;
+    uint256 public total;
+
+    function advance(uint32 d) external {
+        uint256 n = schedule[d].writes.length;
+        total += n + schedule[d].aPaid;
+    }
+}
+"""
+
+
+def test_a_zeroed_structs_array_member_has_zero_length():
+    # ``schedule[d]`` an unwritten key is the scalar 0 in the model; its
+    # dynamic-array member is empty, and reading ``.length`` on it is 0, not an
+    # error -- the planner's replay raised here while the certifier carried the
+    # operation, so the search could never start.
+    target, report = synthesize(_contract(ZEROED_STRUCT_LENGTH))
+    assert "advance" in report.modelled_ops, report.unmodelled_statements
+    state = target.reset()
+    target.step(state, "advance", "attacker", {"d": 1})
+    assert state["total"] == 0
+
+
+def test_a_while_true_with_a_conditional_break_is_modelled():
+    target, report = synthesize(_contract(WHILE_BREAK))
+    assert "spin" in report.modelled_ops, report.unmodelled_statements
+    state = target.reset()
+    target.step(state, "spin", "attacker", {"n": 2})
+    assert state["total"] == 2
+    state = target.reset()
+    target.step(state, "spin", "attacker", {"n": 0})
+    assert state["total"] == 0
+
+
 def test_report_says_when_nothing_could_be_modelled():
     _, report = synthesize(_contract("contract Empty { uint256 public x; }"))
     assert report.invariants == ()
@@ -3313,3 +3367,32 @@ def test_a_postfix_increment_in_a_return_is_modelled() -> None:
     op = target._op_models["bump"]
     assert op.modelled, op.unmodelled
     assert any(e.kind == "add" and e.target == "id" for e in op.effects)
+
+
+def test_a_revert_names_the_guard_it_failed():
+    """`step N reverts` alone is not actionable; the guard is named."""
+    target, _ = synthesize(_contract("""
+pragma solidity 0.8.20;
+contract Gate {
+    uint256 public x;
+    function f(uint256 a) external { x = a; if (a > 6) revert(); }
+}
+"""))
+    state = target.reset()
+    target.step(state, "f", "attacker", {"a": 7})
+    assert "reverts" in target.last_failure, target.last_failure
+    assert "a > 6" in target.last_failure, target.last_failure
+
+
+def test_a_require_effect_names_the_condition_it_refused():
+    target, _ = synthesize(_contract("""
+pragma solidity 0.8.20;
+contract Gate {
+    uint256 public x;
+    function f(uint256 a) external { x = a; require(a > 5); }
+}
+"""))
+    state = target.reset()
+    target.step(state, "f", "attacker", {"a": 1})
+    assert "require refused" in target.last_failure, target.last_failure
+    assert "a > 5" in target.last_failure, target.last_failure

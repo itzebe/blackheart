@@ -697,6 +697,27 @@ def _is_math_builtin_call(node: Any) -> bool:
     return _math_library_builtin(node[1], [1] * len(args)) is not None
 
 
+def _condition_text(node: Any) -> str:
+    """Render a condition node for a diagnostic (``paused``, ``a > 5``)."""
+    if not isinstance(node, tuple) or not node:
+        return ""
+    kind = node[0]
+    if kind in ("id", "num"):
+        return str(node[1])
+    if kind == "not":
+        return f"!{_condition_text(node[1])}"
+    if kind == "bin":
+        return (f"{_condition_text(node[2])} {node[1]} "
+                f"{_condition_text(node[3])}")
+    if kind == "member":
+        return f"{_condition_text(node[1])}.{node[2]}"
+    if kind == "index":
+        return f"{_condition_text(node[1])}[{_condition_text(node[2])}]"
+    if kind == "call":
+        return f"{node[1]}(...)"
+    return ""
+
+
 def _eval(node: tuple, state: dict, actor: str, params: dict,
           ctx: Optional[dict] = None) -> Any:
     ctx = ctx or {}
@@ -960,6 +981,15 @@ def _eval(node: tuple, state: dict, actor: str, params: dict,
         if field == "length" and isinstance(base, (list, str, bytes)):
             # ``returndata.length`` on a call's returned bytes, and on a string.
             return len(base)
+        if base == 0 and not isinstance(base, bool):
+            # A zeroed struct value is the scalar 0 in this model, so every
+            # member of it -- a dynamic array's ``.length``, a scalar field such
+            # as ``.aPaid`` -- is zero. Solidity would not compile ``x.field``
+            # on a scalar, so a member access on 0 can only be the zeroed struct.
+            # Refusing the read made the planner's replay of ``_advance`` raise
+            # on a ``schedule[day]`` the sequence had not written yet, while the
+            # certifier carried the same operation -- the search could not start.
+            return 0
         if field == "balance" and isinstance(base, str) and ctx.get("on_view"):
             # ``rewardAccount.balance``: the ether a contract-typed state var
             # holds lives in the composed state, not the caller's own slot.
@@ -3427,6 +3457,24 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
             ordered.append(effect)
             return True
     if _ASSEMBLY_RE.match(stmt):
+        # ``assembly { mstore(arr, n) }`` sets the memory array's length slot.
+        # A local array (a body local or a named return) is exact, so lower it
+        # to the model's own length write; any other assembly stays a gap.
+        length_write = re.match(
+            r"^assembly\s*(?:\([^)]*\))?\s*\{\s*mstore\s*\(\s*"
+            r"(?P<name>[A-Za-z_]\w*)\s*,\s*(?P<value>.+?)\s*\)\s*;?\s*\}\s*$",
+            stmt, re.S)
+        if (length_write is not None and local_types is not None
+                and length_write.group("name") in local_types):
+            return _parse_simple(
+                f"{length_write.group('name')}.length = "
+                f"{length_write.group('value')}",
+                condition, guards, guard_text, effects, calls, ordered,
+                unmodelled, allow_guard=allow_guard, allow_locals=allow_locals,
+                opaques=opaques, structs=structs, local_types=local_types,
+                aliases=aliases, state_names=state_names,
+                internal_names=internal_names,
+                bare_call_names=bare_call_names, wrapping=wrapping)
         block = _asm_block_body(stmt)
         if block is not None and _asm_is_pure_revert(block):
             effect = _Effect("revert", "", None, ("num", 1), condition)
@@ -4389,9 +4437,26 @@ def _parse_simple(stmt: str, condition: Optional[tuple],
     if (m and m.group(2) not in internal_names
             and m.group(2) not in (bare_call_names or frozenset())):
         if m.group(2) in (structs or {}):
-            # A whole-struct value is a declared gap: a flat slot and a field
-            # path would disagree about what ``s.f`` reads, and an assignment
-            # effect always writes state, never the call frame.
+            # A whole-struct value assigned to a struct *local* lives in the
+            # call frame, so it is exact: ``captured = Snapshot(a, b)``. A
+            # state target stays a declared gap -- a flat slot and a field path
+            # would disagree about what ``s.f`` reads.
+            target = m.group(1)
+            fields = _positional_struct_fields(
+                f"{m.group(2)}({m.group(3)})", structs)
+            if fields is not None and target in (local_types or {}):
+                try:
+                    value = ("struct", tuple(
+                        (field, parse_expression(text))
+                        for field, text in fields))
+                except ValueError:
+                    value = None
+                if value is not None:
+                    effect = _Effect("assign", target, None, value, condition,
+                                     local=True)
+                    effects.append(effect)
+                    ordered.append(effect)
+                    return True
             unmodelled.append(f"{stmt}  [whole-struct value is not modelled]")
             return False
         if _is_cast_name(m.group(2)):
@@ -5772,6 +5837,60 @@ def _iteration_cap(bound_text: Optional[str],
     return MAX_UNROLL
 
 
+def _render_control(stmt: tuple, brk: str, cont: str, guard: str) -> str:
+    """Render one parsed statement with break/continue lowered to flags."""
+    if stmt and stmt[0] == "if":
+        _, cond, then, otherwise = stmt
+        then_text = _render_block(then, brk, cont)
+        else_text = _render_block(otherwise, brk, cont) if otherwise.strip() else ""
+        inner = f"if ({cond}) {{ {then_text} }}"
+        if else_text:
+            inner += f" else {{ {else_text} }}"
+        return f"if ({guard}) {{ {inner} }}"
+    text = (stmt[1] if len(stmt) > 1 else "").strip()
+    if text == "break":
+        return f"if ({guard}) {{ {brk} = 1; }}"
+    if text == "continue":
+        return f"if ({guard}) {{ {cont} = 1; }}"
+    return f"if ({guard}) {{ {text}; }}"
+
+
+def _render_block(inner: str, brk: str, cont: str) -> str:
+    """A nested block: later statements stop once break/continue has fired."""
+    return " ".join(_render_control(stmt, brk, cont, f"!{brk} && !{cont}")
+                    for stmt in _parse_statements(inner))
+
+
+def _unroll_flag_loop(inner: str, cond_text: str, offset: int,
+                      notes: Optional[list[str]] = None) -> str:
+    """``while (cond) { ... break; ... }`` as bounded, flag-guarded passes.
+
+    The condition is evaluated once per pass (``__go = cond``), exactly as
+    Solidity evaluates it, and a ``break``/``continue`` inside an ``if`` sets a
+    local flag under its own condition; every later statement and pass is
+    guarded by its negation. A loop longer than ``MAX_UNROLL`` is
+    under-approximated, never proved.
+    """
+    brk, cont, go = f"__brk_{offset}", f"__cont_{offset}", f"__go_{offset}"
+    cond = cond_text.strip()
+    if cond in ("true", "1"):
+        cond = "1"
+    elif cond in ("false", "0"):
+        cond = "0"
+    parts = [f"uint256 {brk} = 0; uint256 {cont} = 0; uint256 {go};"]
+    for _ in range(MAX_UNROLL):
+        parts.append(f"{go} = {cond};")
+        parts.append(f"{cont} = 0;")
+        for stmt in _parse_statements(inner):
+            parts.append(_render_control(
+                stmt, brk, cont, f"{go} && !{brk} && !{cont}"))
+    if notes is not None:
+        notes.append(
+            f"`while ({cond_text})` is unrolled to at most {MAX_UNROLL} guarded "
+            "passes: a longer loop is under-approximated, not proved")
+    return " ".join(parts)
+
+
 def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
             notes: Optional[list[str]] = None,
             array_bounds: Optional[frozenset[str]] = None) -> tuple[str, bool]:
@@ -5830,6 +5949,14 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
         variable = (_LOOP_VAR_RE.search(f"for ({header})") if kind == "for"
                     else _WHILE_VAR_RE.search(f"while ({header})"))
         if not variable:
+            if kind == "while":
+                # A ``while (true)`` / data-dependent condition has no counter
+                # to substitute; its control is carried by flags instead.
+                replacement = _unroll_flag_loop(
+                    inner, header.strip(), start, notes)
+                body = body[:start] + replacement + body[end:]
+                changed = True
+                continue
             break
         var = variable.group(1)
         # The unroller drives the counter, so the body's own step is dropped --
@@ -7006,6 +7133,13 @@ def interpret(func: FunctionSurface, owner_var: str,
     unmodelled: list[str] = []
     opaques: dict[str, tuple] = {}
     local_types: dict[str, str] = {}
+    # Named return parameters are frame locals in Solidity: a write to one
+    # (``captured = Snapshot(a, b)``) is a frame write, and a read before the
+    # write is the zero Solidity initialises it to.
+    for _ret in func.returns:
+        _ret_text = _ret.strip()
+        local_types[_param_name(_ret)] = (
+            _ret_text.rsplit(None, 1)[0] if len(_ret_text.split()) > 1 else "")
     aliases: dict[str, str] = {}
 
     body = func.body
@@ -7464,6 +7598,10 @@ class SynthesizedTarget(Target, PureState):
         #: Why the last attempted operation could not apply, innermost first.
         #: The clean-search report names it instead of a generic refusal.
         self.last_failure: Optional[str] = None
+        #: "revert" for a real guard refusal, "unmodelled" when the model
+        #: could not read the step; a caller must not read the second as a
+        #: bounded negative.
+        self.last_failure_kind: Optional[str] = None
         #: Internal/private helpers, resolvable as inlined calls but never
         #: offered to the certifier as operations of their own.
         self._helpers = {m.name: m for m in helpers}
@@ -8019,13 +8157,16 @@ class SynthesizedTarget(Target, PureState):
                         self.last_failure = (
                             f"{model.name}: guard {guard_index} refused"
                             + (f" ({text})" if text else ""))
+                        self.last_failure_kind = "revert"
                         return fail()
                 except (ValueError, TypeError, KeyError) as exc:
                     self.last_failure = (
                         f"{model.name}: guard {guard_index} raised {exc!r}")
+                    self.last_failure_kind = "unmodelled"
                     return fail()
             candidate = state
             items = model.ordered or (tuple(model.effects) + tuple(model.calls))
+            reverts_seen = 0
             for index, item in enumerate(items):
                 if isinstance(item, _Call) and item.receiver_expr is not None:
                     try:
@@ -8089,6 +8230,7 @@ class SynthesizedTarget(Target, PureState):
                                 self.last_failure = (
                                     f"{model.name}: step {index} call {item.op} "
                                     "could not be modelled")
+                                self.last_failure_kind = "unmodelled"
                             return fail()
                     elif on_call is not None:
                         result = on_call(item, candidate, ctx)
@@ -8208,14 +8350,41 @@ class SynthesizedTarget(Target, PureState):
                     if item.kind == "halt":
                         break
                     if item.kind == "revert":
-                        self.last_failure = f"{model.name}: step {index} reverts"
+                        # Name the guard the sequence failed: "step 2 reverts"
+                        # alone sent the operator hunting a search bug when the
+                        # reason was a ``require`` the plan could not satisfy.
+                        guard = ""
+                        try:
+                            guard = model.guard_text[reverts_seen] or ""
+                        except (IndexError, TypeError):
+                            guard = ""
+                        if not guard:
+                            guard = _condition_text(
+                                getattr(item, "condition", None))
+                        reverts_seen += 1
+                        self.last_failure = (
+                            f"{model.name}: step {index} reverts"
+                            + (f": {guard.strip()}" if guard else ""))
+                        self.last_failure_kind = "revert"
                         return fail()
                     self._apply(candidate, item, actor, params, ctx)
                 except (ValueError, TypeError, KeyError, ZeroDivisionError) as exc:
+                    if getattr(item, "kind", "") == "require":
+                        # A ``require`` lowered to an effect raises when its
+                        # condition is false; name the condition, not the raise.
+                        text = _condition_text(
+                            getattr(item, "condition", None)
+                            or getattr(item, "value", None))
+                        self.last_failure = (
+                            f"{model.name}: step {index} require refused"
+                            + (f": {text}" if text else ""))
+                        self.last_failure_kind = "revert"
+                        return fail()
                     self.last_failure = (
                         f"{model.name}: step {index} "
                         f"{getattr(item, 'kind', '')} {getattr(item, 'target', '')} "
                         f"raised {exc!r}")
+                    self.last_failure_kind = "unmodelled"
                     return fail()
             if frame_out is not None:
                 # The callee's final locals hold its return variables; without
@@ -8310,6 +8479,7 @@ class SynthesizedTarget(Target, PureState):
                 self.last_failure = (
                     f"{call.op}: a helper that can revert is not modelled, so "
                     "the guard it performs is unknown")
+                self.last_failure_kind = "unmodelled"
                 return False
             # An unmodelled helper with no state effects is a pure unknown:
             # its return values are bounded inputs, never assumed constants.
@@ -8503,8 +8673,26 @@ class SynthesizedTarget(Target, PureState):
         supply_before: Optional[int] = None
         if self._share_issuance and op_name in self._share_issuance[1]:
             supply_before = int(state.get(self._share_issuance[0], 0) or 0)
-        completed = self.apply_ordered(
-            state, self._op_models.get(op_name), actor, params)
+        # A failure reason from an earlier step must not classify this one.
+        self.last_failure = None
+        self.last_failure_kind = None
+        model = self._op_models.get(op_name)
+        if model is None or not model.modelled:
+            # A body the model refused is a gap, never a revert: the search did
+            # not run it, so a failed step here proves nothing about the code.
+            detail = ", ".join(getattr(model, "unmodelled", ()) or ()) if model else ""
+            self.last_failure = (f"operation {op_name} is unmodelled"
+                                 + (f": {detail}" if detail else ""))
+            self.last_failure_kind = "unmodelled"
+            self.last_outcome = "UNMODELLED"
+            return False
+        completed = self.apply_ordered(state, model, actor, params)
+        if completed:
+            self.last_outcome = "COMPLETED"
+        elif self.last_failure_kind == "unmodelled":
+            self.last_outcome = "UNMODELLED"
+        else:
+            self.last_outcome = "REVERTED"
         if completed and self._stale_rate:
             self._note_stale_rate(state, op_name, actor, params)
         if completed and supply_before is not None:

@@ -35,7 +35,7 @@ called executable without naming the module that makes it so.
 | `INFRA` | a manifest is scanned, never executed | a pack, `kind="infra"` |
 
 Current counts (verified 2026-12-28): **34 languages** (26 code + 8
-infrastructure) — **13 executable**, **0 repro-only**, **13 leads only**, **8
+infrastructure) — **14 executable**, **0 repro-only**, **12 leads only**, **8
 infrastructure**.
 
 - **Executable:** Solidity, Vyper, Rust/Substrate (pallet *and* Anchor), Go

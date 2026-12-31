@@ -37,7 +37,8 @@ from typing import Any, Callable, Optional
 
 from .engines import ENGINE_ADAPTERS
 from .engines.solidity.base import resolve_tool
-from .ingest.model_gap import ModelGapProfile, classify_statement
+from .ingest.model_gap import (CONSTRUCT_BLINDS, ModelGapProfile,
+                               classify_statement)
 
 #: Front ends the repository already ships. A front end needs no install: it is
 #: a reader, and it is the honest remedy for a *parser* gap.
@@ -83,6 +84,95 @@ SHAPE_REMEDIES: dict[str, tuple[str, ...]] = {
     # -- the bucket nobody can act on -------------------------------------- #
     "other": ("engine:slither", "engine:wake"),
 }
+
+#: Model-coverage gaps (a function or a call edge the model refused) speak a
+#: different vocabulary from statement constructs. These are the same readers,
+#: named for the shape the coverage ledger reports.
+COVERAGE_REMEDIES: dict[str, tuple[str, ...]] = {
+    "external-call": ("front-end:protocol", "engine:slither"),
+    "unresolved-receiver": ("front-end:protocol", "engine:slither"),
+    "unresolved-call": ("front-end:protocol", "engine:slither"),
+    "unmodelled-function": ("front-end:ast-synth", "engine:slither",
+                            "engine:wake"),
+    "delegatecall": ("engine:slither",),
+}
+SHAPE_REMEDIES.update(COVERAGE_REMEDIES)
+
+
+def classify_coverage_gap(kind: str, reason: str) -> str:
+    """Name a *coverage* gap in the remedy table's vocabulary.
+
+    ``ModelCoverage`` groups a function refusal and a call edge by its own
+    reason ("calls internal function '_walk' ..."), not by a statement
+    construct. The mapping is what lets one remedy table answer for both.
+    """
+    text = (reason or "").lower()
+    if "delegatecall" in text:
+        return "delegatecall"
+    if kind == "function":
+        if "internal function" in text:
+            return "unresolved-internal-call"
+        if "external" in text:
+            return "external-call"
+        return "unmodelled-function"
+    if "external" in text:
+        return "external-call"
+    if "receiver" in text:
+        return "unresolved-receiver"
+    return "unresolved-call"
+
+
+def plan_coverage(gaps: Any, *,
+                  resolver: Optional[Callable[[str], bool]] = None,
+                  languages: tuple[str, ...] = ()) -> EscalationLedger:
+    """The remedy for every gap in a model-coverage ledger.
+
+    ``plan`` answers a statement profile; this answers the ledger the pipeline
+    already carries, so a function or call edge the model refused is never
+    reported without the reader that covers it.
+    """
+    groups: dict[str, dict[str, Any]] = {}
+    for gap in gaps or ():
+        kind = str(gap.get("kind", ""))
+        reason = str(gap.get("reason") or gap.get("callee_op")
+                     or gap.get("name") or "")
+        if kind == "statement" and gap.get("statement"):
+            construct = classify_statement(str(gap["statement"]))
+        else:
+            construct = classify_coverage_gap(kind, reason)
+        row = groups.setdefault(construct, {
+            "count": 0,
+            "blinds": tuple(CONSTRUCT_BLINDS.get(construct, ("*",))),
+            "example": "",
+        })
+        row["count"] += 1
+        if not row["example"]:
+            row["example"] = (
+                f"{gap.get('path', '')}:{gap.get('line', '')}"
+                if gap.get("path") else str(gap.get("evidence") or reason))
+    if not groups:
+        return EscalationLedger(constructs=(), status="NO_GAP",
+                                detail="the model read every reachable item")
+    constructs = tuple(
+        ConstructPlan(
+            construct, row["count"], row["blinds"],
+            tuple(_remedy(spec, resolver)
+                  for spec in SHAPE_REMEDIES.get(construct, ())
+                  if _supported(spec, languages)))
+        for construct, row in sorted(groups.items(),
+                                     key=lambda item: (-item[1]["count"], item[0]))
+    )
+    if any(not c.remedies for c in constructs):
+        missing = ", ".join(c.construct for c in constructs if not c.remedies)
+        return EscalationLedger(constructs=constructs, status="NO_REMEDY",
+                                detail=f"no remedy is mapped for: {missing}")
+    engines = sorted({e for c in constructs for e in c.engines})
+    return EscalationLedger(
+        constructs=constructs, status="PLANNED",
+        detail=(f"{len(constructs)} construct(s) mapped to {len(engines)} "
+                f"engine(s) and "
+                f"{len({f for c in constructs for f in c.front_ends})} front "
+                f"end(s)"))
 
 def engines_for_language(language: str) -> frozenset[str]:
     """The registered engines the verified toolchain names for ``language``.
@@ -251,6 +341,22 @@ def plan(profile: ModelGapProfile, *,
                             if _supported(spec, languages)))
         for gap in profile.gaps
     )
+    # A clean *statement* surface is not a complete model: a refused function or
+    # call edge is a gap with its own reader, and it used to read as NO_GAP.
+    if profile.unmodelled_functions:
+        reasons = (profile.unmodelled_reasons
+                   or (("an operation the model refused", profile.unmodelled_functions),))
+        extra = tuple(
+            ConstructPlan(
+                construct, int(count),
+                tuple(CONSTRUCT_BLINDS.get(construct, ("*",))),
+                tuple(_remedy(spec, resolver)
+                      for spec in SHAPE_REMEDIES.get(construct, ())
+                      if _supported(spec, languages)))
+            for construct, count in
+            ((classify_coverage_gap("function", reason), count)
+             for reason, count in reasons))
+        constructs = constructs + extra
     if not constructs:
         # A clean gap list is only clean if something was read. An empty profile
         # from a tree the profiler never opened is NOT_PROFILED, never NO_GAP --
@@ -277,37 +383,56 @@ def plan(profile: ModelGapProfile, *,
                 f"run with --run"))
 
 
-def escalate(source: str, profile: ModelGapProfile, *,
-             compatibility: Any = None,
-             install: bool = False,
-             languages: tuple[str, ...] = (),
-             target_component: str = "",
-             repository: str = "",
-             commit: str = "",
-             resolver: Optional[Callable[[str], bool]] = None,
-             stage_runner: Optional[Callable[..., Any]] = None,
-             install_runner: Optional[Callable[[str], int]] = None,
-             allow_repo_installer: bool = False) -> EscalationLedger:
-    """Install what can be installed, run the mapped engines, record what happened.
+def escalate_plan(source: str, ledger: EscalationLedger, *,
+                  compatibility: Any = None,
+                  install: bool = False,
+                  languages: tuple[str, ...] = (),
+                  target_component: str = "",
+                  repository: str = "",
+                  commit: str = "",
+                  resolver: Optional[Callable[[str], bool]] = None,
+                  stage_runner: Optional[Callable[..., Any]] = None,
+                  install_runner: Optional[Callable[[str], int]] = None,
+                  allow_repo_installer: bool = False) -> EscalationLedger:
+    """Install the mapped engines, run them, record what happened.
 
-    ``install`` is the consent gate for the repository's own installers; without
-    it the ledger names the exact command. ``stage_runner`` and ``install_runner``
-    are injectable so the whole path is testable with no tool and no network.
+    ``install`` is the consent gate: each missing engine is installed through
+    the repository's own pinned recipe (``toolchain.ensure.ensure_tool``), which
+    re-resolves the binary before it is believed -- a command that exits zero
+    but leaves the tool unresolvable is not installed. A front end needs no
+    install. ``stage_runner`` and ``install_runner`` are injectable so the whole
+    path is testable with no tool and no network.
     """
-    ledger = plan(profile, resolver=resolver, languages=languages)
     if not ledger.constructs:
         return ledger
     if ledger.status == "NO_REMEDY":
         return ledger
 
     if install:
-        from .toolchain.autoprovision import provision
+        from .toolchain.ensure import ensure_tool
 
-        ledger.install = provision(source, install=True, runner=install_runner,
-                                   resolver=resolver,
-                                   allow_repo_installer=allow_repo_installer)
-        ledger.constructs = plan(profile, resolver=resolver,
-                                 languages=languages).constructs
+        results: dict[str, dict] = {}
+        for name in sorted({e for c in ledger.constructs for e in c.engines}):
+            remedy = next((r for c in ledger.constructs for r in c.remedies
+                           if r.kind == "engine" and r.name == name), None)
+            if remedy is None or remedy.available:
+                continue
+            try:
+                if install_runner is not None:
+                    results[name] = {"exit": int(install_runner(name))}
+                else:
+                    results[name] = {"installed": bool(ensure_tool(name))}
+            except Exception as exc:  # noqa: BLE001 -- a failure is a named gap
+                results[name] = {"error": f"{type(exc).__name__}: {exc}"}
+        ledger.install = {"engines": results}
+        # A binary may have appeared; the plan says so before anything runs.
+        ledger.constructs = tuple(
+            ConstructPlan(
+                c.construct, c.count, c.blinds,
+                tuple(_remedy(spec, resolver)
+                      for spec in SHAPE_REMEDIES.get(c.construct, ())
+                      if _supported(spec, languages)))
+            for c in ledger.constructs)
 
     engines = sorted({e for c in ledger.constructs for e in c.engines})
     if not engines:
@@ -323,9 +448,14 @@ def escalate(source: str, profile: ModelGapProfile, *,
         def runner(**kwargs: Any) -> Any:  # type: ignore[misc]
             return run_engine_stage(source, **kwargs)
 
-    report = runner(compatibility=compatibility, engines=tuple(engines),
-                    target_component=target_component,
-                    repository=repository, commit=commit)
+    try:
+        report = runner(compatibility=compatibility, engines=tuple(engines),
+                        target_component=target_component,
+                        repository=repository, commit=commit)
+    except Exception as exc:  # noqa: BLE001 -- a refused reader is a named gap
+        ledger.status = "BLOCKED"
+        ledger.detail = (f"the reader could not run: {type(exc).__name__}: {exc}")
+        return ledger
     attempts: list[Attempt] = []
     for entry in getattr(report, "entries", ()):
         engine = getattr(entry, "engine", "")
@@ -354,6 +484,27 @@ def escalate(source: str, profile: ModelGapProfile, *,
         ledger.detail = (f"{len(ledger.constructs) - len(closed)} construct(s) "
                          f"still have no engine that ran")
     return ledger
+
+
+def escalate(source: str, profile: ModelGapProfile, *,
+             compatibility: Any = None,
+             install: bool = False,
+             languages: tuple[str, ...] = (),
+             target_component: str = "",
+             repository: str = "",
+             commit: str = "",
+             resolver: Optional[Callable[[str], bool]] = None,
+             stage_runner: Optional[Callable[..., Any]] = None,
+             install_runner: Optional[Callable[[str], int]] = None,
+             allow_repo_installer: bool = False) -> EscalationLedger:
+    """Plan a statement profile, then install and run its remedies."""
+    return escalate_plan(
+        source, plan(profile, resolver=resolver, languages=languages),
+        compatibility=compatibility, install=install, languages=languages,
+        target_component=target_component, repository=repository, commit=commit,
+        resolver=resolver, stage_runner=stage_runner,
+        install_runner=install_runner,
+        allow_repo_installer=allow_repo_installer)
 
 
 def render(ledger: EscalationLedger) -> str:

@@ -7,6 +7,96 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A Phoenix request-authorization model** (`ingest/phoenix.py`): router
+  pipelines, `pipe_through` (bare and parenthesised), routes, controller plugs
+  with `when action in [...]`, an auth plug recognised by structure, a login
+  action by structure, and a `request-authorization` invariant over a real state
+  machine. `derive_model_target` tries the next family instead of refusing on the
+  first. Acceptance bar: `tests/test_phoenix_model.py`.
+- **Elixir derives the shared ledger model** (`defmodule` clauses, `Map.put`/
+  `Map.get`/`Map.update!`/`%{state | ...}`, `when` and `if ... do raise` guards),
+  so `depth-scan` answers `DEEP` and `hunt --source` can certify an Elixir tree.
+  Acceptance bar: `tests/test_elixir_model.py`; see `docs/ELIXIR.md`.
+- **A call with arguments is a declared opaque input when the bridge asks**
+  (`opaque_calls=True`), never a silent zero and never a substituted return that
+  references the callee's own locals. Acceptance bar: `tests/test_symbolic.py`.
+- **Opaque inputs and ternaries are expressible in the symbolic bridge.**
+  `('opaque', name)` is a variable with the model's declared domain;
+  `('ternary', c, a, b)` converts to the exact algebra `a*c + b*!c`. Acceptance
+  bars: `tests/test_symbolic.py` (both nodes).
+- **An operation's own internal helper is spliced into the symbolic view.**
+  `assure bmc --source` now converts an operation whose calls resolve to
+  internal helpers or linked callees; an unresolved receiver still refuses by
+  name. Acceptance bar:
+  `tests/test_source_bmc.py::test_an_internal_helper_is_spliced_into_the_symbolic_view`.
+- **Undecided symbolic decisions are named; a bool slot carries its domain;**
+  **the `_msgSender` placeholder is the path's actor.** `bmc` now says which
+  constraint it could not decide. Acceptance bars: `tests/test_bmc.py`,
+  `tests/test_source_bmc.py`, `tests/test_symbolic.py`.
+- **A composed revert names the guard its sub-target refused.** `REVERTED`
+  used to carry no reason at all. Acceptance bar:
+  `tests/test_token_interface.py::test_a_composed_revert_carries_the_guard_the_sub_target_refused`.
+- **The planner's goal probe steers its own argument.** A guard on the goal's
+  parameter no longer convicts it at the all-minimum corner: Bankr `stake`
+  `accepted_first` false -> true. Acceptance bar:
+  `tests/test_planner_steering.py::test_the_goal_probe_tries_a_gate_consistent_argument`.
+- **Refused steps name their guard; state gates no longer block steering.**
+  `stake: step 2 reverts` becomes `stake: step 2 reverts: amount == 0`, a
+  `require` effect reads `require refused: <condition>`, and `_guard_steered`
+  steers only knobs the operation itself carries. Acceptance bars:
+  `tests/test_synthesize.py`, `tests/test_planner_steering.py`.
+- **Assumed tokens are declared to the composition and seed an actor's
+  allowance.** The pipeline passes `assumed_tokens=` to `build_protocol` (named
+  by the `<assumed-ERC20:NAME>` marker), and `ProtocolTarget.reset` seeds each
+  actor's own allowance. Bankr: `protocol.assumed` `()` -> `('IERC20',)`.
+  Acceptance bar: `tests/test_token_interface.py`.
+- **A zeroed struct's members are zero in every replay.** `schedule[day].writes.length` and
+  `schedule[day].aPaid` on an unwritten key now read `0` instead of raising, so
+  the planner's replay carries the operations the certifier carries. Bankr
+  `BnkrStakingV3`: plan diagnostics become a real revert; depth 2 is `NO
+  VIOLATION within the model bound`. Acceptance bar:
+  `tests/test_synthesize.py::test_a_zeroed_structs_array_member_has_zero_length`.
+- **The symbolic bridge models OZ getters and revert guards.** A zero-argument
+  getter resolves to the state it returns (`owner()` -> `owner`/`_owner`), a
+  revert effect becomes a precondition, and state names are seeded from the
+  reset state. Bankr `BnkrStakingV3`: 0 paths/24 unsupported -> 42 paths/0
+  unsupported. Acceptance bars: `tests/test_symbolic.py`.
+- **The enumeration work cap is configurable** (moved here from below nothing):
+  `PipelineConfig.max_applications` / `pipeline --max-applications`.
+- **The enumeration's work cap is configurable.** `PipelineConfig.max_applications` / `pipeline --max-applications` (default
+  4,000,000) bounds `sequences x alphabet`; a wide composed model no longer
+  ignores `--certify-budget`. Acceptance bar:
+  `tests/test_pipeline.py::test_a_larger_applications_cap_raises_the_scaled_sequence_budget`.
+- **A composition skips vendored code and assumes a referenced ERC20.** A
+  surface under `lib/`/`node_modules/` is a declaration, never a target, and a
+  canonical `IERC20` the tree only references is composed as the standard ERC20
+  (with `_declared_token_reason` triggering the composition). Measured on Bankr's
+  `BnkrStakingV3`: 0 reachable model gaps. Acceptance bars:
+  `tests/test_pipeline_source.py`.
+- **`while`/`break` in both front ends, plus the shapes a loop body carries.**
+  `while (true)` and data-dependent loops are unrolled to a bound with conditional
+  `break`/`continue` carried by function-local flags; a named return is a frame
+  local, a struct literal assigned to a struct local is a frame write, and
+  `assembly { mstore(arr, n) }` on a local array is its length write.
+  Acceptance bars: `tests/test_synthesize.py`, `tests/test_ast_synthesis.py`.
+- **A composition follows the front end the model chose.** A lexer preference
+  recorded by the single-contract pre-check is now honoured by the composition,
+  instead of silently reading the AST again. Acceptance bar:
+  `tests/test_pipeline_source.py::test_a_composition_reads_the_surface_the_model_chose`.
+- **`while` loops in the AST front end.** A `while` is unrolled to a bound with
+  conditional `break`/`continue` carried by a function-local flag, so a break
+  inside an `if` stops later statements and passes instead of refusing the whole
+  operation. Acceptance bar: `tests/test_ast_synthesis.py`.
+- **Automatic escalation in the source pipeline.** A model gap is no longer a
+  stop: every refused function and call edge is planned against the remedy table,
+  a missing reader is installed through the repository's own pinned recipe, the
+  reader is attempted behind the compatibility gate, and the run continues with
+  its honest verdict. `PipelineResult.escalation` and an `escalation` stage
+  carry the plan, the install report and each engine's own state; without a
+  bound record the attempt is `BLOCKED` and names the command that binds one.
+  `model-gaps` now plans a function gap even when no statement gap exists.
+  Acceptance bars: `tests/test_escalation.py`, `tests/test_pipeline_source.py`.
+
 - The grounding self-audit (`grounding/selfaudit.py`, `blackheart ground --self`).
   The claim gate audited the document an operator named, which is the wrong shape
   for the failure it exists to stop: the documents an agent writes are the ones
@@ -54,6 +144,22 @@ All notable changes to BLACKHEART are recorded here. The format follows
   never a finding. Acceptance bar: `tests/test_reverse.py`; see `docs/REVERSE.md`.
 
 ### Fixed
+- A step the model could not read was reported as a **revert**. `stake`'s `_advance` calls `_walk`, which can revert and is not modelled; the step came back `REVERTED` -- the same signal a failed `require` produces -- so a search reported a bounded negative over a body it never ran, and metamorphic said "a call reverted". Failures now carry a kind (`revert` vs `unmodelled`); a model gap is `UNMODELLED` with its reason, recorded on the target and on the composition, and metamorphic reports "a model gap is not evidence of equivalence". Acceptance bars: `tests/test_model_failclosed.py`, `tests/test_metamorphic.py`.
+- A token composed by `assume_referenced_erc20` was **never funded**: the helper
+  injected the canonical ERC20 into the registry, but `build_protocol` was not
+  told, so `ProtocolTarget.assumed` stayed empty, `reset` seeded no balances, and
+  the first `transferFrom` reverted — a pull-based operation (Bankr's `stake`)
+  could be modelled and still never reached. `build_protocol(assumed_tokens=...)`
+  now records them and `source_model` passes them. Acceptance bar:
+  `tests/test_token_interface.py::test_a_referenced_token_is_composed_and_its_actors_are_funded`.
+- The masked immutable compare ignored the **CBOR metadata tail**, so a verified
+  bundle rebuilt at different source paths could never bind: the IPFS hash differs
+  while the code is the same, and masking only solc's immutable ranges left every
+  real Sourcify contract `IMMUTABLES_UNRECONCILED`. `masked_runtime_binding` now
+  strips the tail before masking the ranges and says it did, so the status is the
+  honest `IMMUTABLES_MASKED` (both the ranges and the tail are build/deployment
+  inputs, never source). A real code difference outside the ranges still blocks.
+  Acceptance bar: `tests/test_immutables.py`.
 - A payable **callback** received no ether: a re-entered payable operation credited
   its ledger while the frame carried no `__value__`, so a *guarded* bank (claim
   debits then pays; deposit is payable) read as an unbacked claim and its guarded

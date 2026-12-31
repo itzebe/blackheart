@@ -205,3 +205,23 @@ def eval_expr(expr: Expr, env: dict[str, Any]) -> Any:
 
 def evaluate_all(exprs: Iterable[Expr], env: dict[str, Any]) -> bool:
     return all(bool(eval_expr(e, env)) for e in exprs)
+
+
+def expr_text(expr: Any) -> str:
+    """Render an expression for a diagnostic (``(x * y) > 5``)."""
+    if isinstance(expr, Const):
+        return str(expr.value)
+    if isinstance(expr, Var):
+        return expr.name
+    if isinstance(expr, Bin):
+        return f"({expr_text(expr.left)} {expr.op} {expr_text(expr.right)})"
+    if isinstance(expr, Not):
+        return f"!{expr_text(expr.operand)}"
+    if isinstance(expr, BitNot):
+        return f"~{expr_text(expr.operand)}"
+    if isinstance(expr, Neg):
+        return f"-{expr_text(expr.operand)}"
+    if isinstance(expr, Index):
+        text = f"{expr.base}[{expr_text(expr.index)}]"
+        return text + (f"[{expr_text(expr.second)}]" if expr.second is not None else "")
+    return repr(expr)

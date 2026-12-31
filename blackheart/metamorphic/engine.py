@@ -323,7 +323,7 @@ def _seed_state(state: Any, seed: dict[str, int]) -> None:
                 value[actor] = int(value.get(actor, 0)) + amount
 
 
-def _execute(target: Any, steps: list[AttackStep]) -> tuple[Any, int]:
+def _execute(target: Any, steps: list[AttackStep]) -> tuple[Any, int, list[str]]:
     """Run ``steps`` from a fresh state; a rejected step is counted, not fatal.
 
     A step is rejected when it raises *or* when the model reports it did not
@@ -335,6 +335,7 @@ def _execute(target: Any, steps: list[AttackStep]) -> tuple[Any, int]:
                                  "metamorphic.run")
     state = target.reset()
     reverted = 0
+    unmodelled: list[str] = []
     for step in steps:
         try:
             completed = target.step(state, step.action, step.actor,
@@ -343,12 +344,22 @@ def _execute(target: Any, steps: list[AttackStep]) -> tuple[Any, int]:
             reverted += 1
             continue
         if completed is False:
-            reverted += 1
+            # A body the model could not read is a gap, not a refusal: reading it
+            # as a revert would report a bounded negative over code never run.
+            if getattr(target, "last_outcome", "REVERTED") == "UNMODELLED":
+                unmodelled.append(getattr(target, "last_failure", None)
+                                  or f"{step.action} could not be modelled")
+            else:
+                reverted += 1
             continue
         if completed is None and getattr(target, "last_outcome",
                                          "COMPLETED") != "COMPLETED":
-            reverted += 1
-    return state, reverted
+            if getattr(target, "last_outcome", "") == "UNMODELLED":
+                unmodelled.append(getattr(target, "last_failure", None)
+                                  or f"{step.action} could not be modelled")
+            else:
+                reverted += 1
+    return state, reverted, unmodelled
 
 
 def _actor_maps(snapshot: dict) -> dict[str, dict[str, int]]:
@@ -602,8 +613,8 @@ def _reversibility_plans(target: Any, actor: str,
         # Probe the forward call to learn the units it credited; the inverse
         # unwinds exactly those. Reading the model's own snapshot is the only
         # unit-agnostic way to know whether the inverse takes shares or assets.
-        state, reverted = _execute(target, [fwd_step])
-        if reverted:
+        state, reverted, unmodelled = _execute(target, [fwd_step])
+        if reverted or unmodelled:
             continue
         after = _actor_maps(_snapshot(target, state))
         before = _actor_maps(_snapshot(target, target.reset()))
@@ -684,8 +695,18 @@ def infer_plans(target: Any, actor: str,
 
 def _run_plan(target: Any, plan: Plan,
               cfg: MetamorphicConfig) -> RelationResult:
-    base_state, base_rev = _execute(target, plan.baseline)
-    var_state, var_rev = _execute(target, plan.variant)
+    base_state, base_rev, base_gap = _execute(target, plan.baseline)
+    var_state, var_rev, var_gap = _execute(target, plan.variant)
+    if base_gap or var_gap:
+        why = (base_gap or var_gap)[0]
+        return RelationResult(
+            relation=plan.relation, actor=plan.actor, description=plan.description,
+            verdict=UNEVALUABLE,
+            reason=(f"a step could not be modelled ({why}); a model gap is not "
+                    "evidence of equivalence"),
+            baseline_steps=_steps_dump(plan.baseline),
+            variant_steps=_steps_dump(plan.variant),
+        )
     if base_rev or var_rev:
         return RelationResult(
             relation=plan.relation, actor=plan.actor, description=plan.description,

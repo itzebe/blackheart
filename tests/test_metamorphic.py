@@ -543,3 +543,28 @@ def test_a_reverted_counterparty_is_not_a_victim_loss(capsys, repo_root):
     assert contracts == {"VulnerableVault"}, (
         "the guarded twin reported a lead: a reverted call is not a victim loss"
     )
+
+
+def test_a_model_gap_is_not_a_revert():
+    """A step the model could not read is a gap, not a refusal.
+
+    Reading it as a revert would report ``UNEVALUABLE`` with "a call reverted" --
+    the same shape a guard produces -- and hide a body the search never ran.
+    """
+    from blackheart.ingest.protocol import build_protocol
+    from blackheart.ingest.solidity import scan_source
+    from blackheart.metamorphic.engine import _execute, _step
+
+    src = (
+        "contract GapExec { uint public x;"
+        " function _walk() internal view returns (uint) {"
+        "  if (x > 100) revert(); assembly { sstore(0, 1) } return x + 1; }"
+        " function _advance() internal returns (uint) { x = _walk(); return x; }"
+        " function act() external { _advance(); x += 1; } }"
+    )
+    surfaces = {s.name: s for s in scan_source(src, "GapExec.sol")}
+    target, _ = build_protocol(surfaces, infer_links=True)
+    _state, reverted, gap = _execute(
+        target, [_step("GapExec.act", "attacker", {}, 0, "GapExec")])
+    assert reverted == 0
+    assert gap and ("_walk" in gap[0] or "unmodelled" in gap[0])

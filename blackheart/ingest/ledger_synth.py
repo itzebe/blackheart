@@ -33,7 +33,8 @@ _SKIP_DIRS = {"test", "tests", "__pycache__", ".git", "vendor", "node_modules",
               "build", "dist", "target", "out", "bin", "obj"}
 
 _SUFFIX = {"java": ".java", "csharp": ".cs", "php": ".php", "ruby": ".rb",
-           "move": ".move", "cairo": ".cairo", "tact": ".tact", "go": ".go"}
+           "move": ".move", "cairo": ".cairo", "tact": ".tact", "go": ".go",
+           "elixir": ".ex"}
 
 #: Move and Cairo are module-shaped, not class-shaped (a Starknet contract is a
 #: ``mod``, an Aptos package a ``module``).
@@ -116,7 +117,146 @@ def _go_methods(text: str, struct: str) -> Iterator[tuple[str, str, str, str]]:
         position = end + 1
 
 
+_ELIXIR_MODULE = re.compile(r"\bdefmodule\s+(?P<name>[A-Za-z_][\w.]*)\s+do\b")
+_ELIXIR_DEF = re.compile(
+    r"^(?P<indent>\s*)(?:def|defp)\s+(?P<name>[a-zA-Z_]\w*[?!]?)\s*"
+    r"\((?P<params>[^)]*)\)(?P<rest>[^\n]*)$", re.M)
+
+
+def _elixir_opens(line: str) -> int:
+    """How many ``do``/``fn`` blocks a line opens (a ``do:`` keyword is not one)."""
+    return (len(re.findall(r"\bdo\b(?!\s*:)", line))
+            + len(re.findall(r"\bfn\b", line)))
+
+
+def _elixir_module(text: str) -> Optional[tuple[str, str]]:
+    """``defmodule Name do ... end`` -- the body up to the module's own ``end``."""
+    match = _ELIXIR_MODULE.search(text)
+    if not match:
+        return None
+    depth = 1
+    body: list[str] = []
+    for line in text[match.end():].splitlines():
+        stripped = line.strip()
+        if re.match(r"^end\b", stripped):
+            depth -= 1
+            if depth == 0:
+                return match.group("name").split(".")[-1], "\n".join(body)
+            body.append(line)
+            continue
+        body.append(line)
+        depth += _elixir_opens(stripped) - len(re.findall(r"\bend\b", stripped))
+        if depth <= 0:
+            return match.group("name").split(".")[-1], "\n".join(body[:-1])
+    return None
+
+
+def _elixir_methods(body: str) -> Iterator[tuple[str, str, str]]:
+    """``def name(args) [when guard] do ... end`` clauses, in source order."""
+    lines = body.splitlines()
+    for index, line in enumerate(lines):
+        match = _ELIXIR_DEF.match(line)
+        if not match:
+            continue
+        rest = match.group("rest") or ""
+        if not re.search(r"\bdo\b(?!\s*:)", rest):
+            continue
+        depth = _elixir_opens(rest)
+        collected: list[str] = []
+        for nxt in lines[index + 1:]:
+            stripped = nxt.strip()
+            if re.match(r"^end\b", stripped) and depth == 1:
+                # A ``when`` clause is part of the head, not the body: it is a
+                # guard the function proceeds through, so it must travel with
+                # the parameters (and be split off before they are parsed).
+                head = (match.group("params") + " "
+                        + re.sub(r"\bdo\b\s*$", "", rest)).strip()
+                yield match.group("name"), head, "\n".join(collected)
+                break
+            collected.append(nxt)
+            depth += (_elixir_opens(stripped)
+                      - len(re.findall(r"\bend\b", stripped)))
+            if depth <= 0:
+                break
+
+
+def _elixir_expr(value: str) -> str:
+    """A value/condition in the shared grammar's spelling."""
+    value = re.sub(r"Map\.get\(\s*state\.balances\s*,\s*(\w+)\s*,\s*0\s*\)",
+                   r"balances.get(\1)", value)
+    value = re.sub(r"Map\.get\(\s*balances\s*,\s*(\w+)\s*,\s*0\s*\)",
+                   r"balances.get(\1)", value)
+    value = re.sub(r"\bstate\.balances\b", "balances", value)
+    value = re.sub(r"\bstate\.total\b", "total", value)
+    value = re.sub(r"\band\b", "&&", value)
+    value = re.sub(r"\bor\b", "||", value)
+    value = re.sub(r"\bnot\b", "!", value)
+    return value.strip()
+
+
+def _elixir_body(body: str, raw_params: str) -> str:
+    """Normalise an Elixir clause body into the shared statement grammar.
+
+    The grammar is the one every ledger dialect uses (``balances.set(k, v)``,
+    ``total = total + v``, ``if (cond) throw``), so a construct outside it stays
+    unmodelled rather than being guessed at.
+    """
+    statements: list[str] = []
+    when = re.search(r"\bwhen\b(?P<cond>.+)$", raw_params)
+    if when:
+        # ``when`` proceeds on true, so the abort is its negation.
+        statements.append(f"if (!({_elixir_expr(when.group('cond'))})) throw")
+    for line in body.splitlines():
+        stmt = line.strip()
+        if not stmt or stmt.startswith("#"):
+            continue
+        match = re.match(r"^if\s+(?P<cond>.+?)\s+do\s+(?P<inner>.*?)\s*end$", stmt)
+        if match:
+            if re.search(r"\braise\b", match.group("inner")):
+                statements.append(f"if ({_elixir_expr(match.group('cond'))}) throw")
+            continue
+        match = re.match(r"^unless\s+(?P<cond>.+?)\s+do\s+(?P<inner>.*?)\s*end$",
+                         stmt)
+        if match and re.search(r"\braise\b", match.group("inner")):
+            statements.append(
+                f"if (!({_elixir_expr(match.group('cond'))})) throw")
+            continue
+        match = re.search(r"%\{\s*state\s*\|\s*(?P<fields>[^}]+)\}", stmt)
+        if match:
+            for part in _split_top(match.group("fields"), ","):
+                name, _sep, value = part.partition(":")
+                name = name.strip()
+                if not name or name == "balances":
+                    continue
+                statements.append(f"{name} = {_elixir_expr(value)}")
+            continue
+        match = re.match(r"^balances\s*=\s*Map\.put\(\s*state\.balances\s*,\s*"
+                         r"(?P<k>\w+)\s*,\s*(?P<v>.+)\)\s*$", stmt)
+        if match:
+            statements.append(
+                f"balances.set({match.group('k')}, {_elixir_expr(match.group('v'))})")
+            continue
+        match = re.match(r"^Map\.put\(\s*(?:state\.)?balances\s*,\s*"
+                         r"(?P<k>\w+)\s*,\s*(?P<v>.+)\)\s*$", stmt)
+        if match:
+            statements.append(
+                f"balances.set({match.group('k')}, {_elixir_expr(match.group('v'))})")
+            continue
+        match = re.match(r"^Map\.update!?\(\s*(?:state\.)?balances\s*,\s*"
+                         r"(?P<k>\w+)\s*,\s*&\s*\(\s*&\d\s*(?P<op>[-+])\s*"
+                         r"(?P<v>[^)]+)\)\s*\)\s*$", stmt)
+        if match:
+            key = match.group("k")
+            statements.append(
+                f"balances.set({key}, balances.get({key}) {match.group('op')} "
+                f"{match.group('v').strip()})")
+            continue
+    return "; ".join(statements)
+
+
 def _class_body(text: str, language: str = "") -> Optional[tuple[str, str]]:
+    if language == "elixir":
+        return _elixir_module(text)
     if language == "go":
         match = _GO_STRUCT.search(text)
         if not match:
@@ -362,6 +502,8 @@ def _go_body(body: str, receiver: str) -> str:
 
 
 def _body_to_js(body: str, language: str, raw_params: str = "") -> str:
+    if language == "elixir":
+        return _elixir_body(body, raw_params)
     if language in ("move", "cairo", "tact"):
         return _dialect_body(body, language, raw_params)
     if language == "ruby":
@@ -386,7 +528,8 @@ def _iter_files(root: Path, language: str) -> Iterator[Path]:
         yield root
         return
     suffix = _SUFFIX[language]
-    for path in root.rglob(f"*{suffix}"):
+    suffixes = (suffix, ".exs") if language == "elixir" else (suffix,)
+    for path in sorted({p for pattern in suffixes for p in root.rglob(f"*{pattern}")}):
         if language == "go" and path.name.endswith("_test.go"):
             # A Go test file is a harness, not the program's accounting.
             continue
@@ -475,7 +618,9 @@ def _synthesise_class(path: Path, class_name: str, body: str,
     synthesis = LedgerSynthesis()
     methods: list[tuple[str, str, str]] = []
     receivers: dict[str, str] = {}
-    if language == "ruby":
+    if language == "elixir":
+        methods = list(_elixir_methods(body))
+    elif language == "ruby":
         methods = [(name, params, "\n".join(block))
                    for name, params, block in _ruby_methods(body)]
     elif language == "go":
@@ -502,7 +647,10 @@ def _synthesise_class(path: Path, class_name: str, body: str,
                     "no modelled accounting statement: value may move through a "
                     "framework call the model does not read"))
             continue
-        params = _params(raw_params, language)
+        params = _params(re.split(r"\bwhen\b", raw_params, maxsplit=1)[0], language)
+        if language == "elixir" and params and params[0] in ("state", "acc", "s"):
+            # The first argument is the ledger the function returns, not an input.
+            params = params[1:]
         if language == "move":
             signers = [part.split(":", 1)[0].strip().split()[-1]
                        for part in _split_top(raw_params, ",")

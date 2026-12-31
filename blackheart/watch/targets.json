@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29",
+  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29; bankr, avala, roamler and nbx policies verified 2026-12-30",
   "note": "Every record is independent. Participation gates default to false; monitoring is always allowed.",
   "targets": [
     {
@@ -4549,6 +4549,248 @@
       ],
       "value_class": "medium",
       "notes": "Added 2026-12-29 from the operator's program list; policy URL, scope, known issues and reward tiers verified by reading the official page. Four known issues are recorded so they are never re-reported."
+    },
+    {
+      "slug": "bankr",
+      "name": "Bankr",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://docs.bankr.bot/security/Bankr-Bug-Bounty-Policy.pdf",
+          "kind": "program",
+          "official": true,
+          "note": "authoritative policy v1.11, effective 2026-12-25; read 2026-12-30"
+        },
+        {
+          "url": "https://docs.bankr.bot/security/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "policy summary and reporting route"
+        },
+        {
+          "url": "https://bankr.bot/.well-known/security.txt",
+          "kind": "security-policy",
+          "official": true,
+          "note": "RFC 9116 contact file"
+        }
+      ],
+      "repos": [],
+      "contracts": [
+        {
+          "key": "bankr-bnkr-staking",
+          "chain_id": 8453,
+          "address": "0x88470240FF0663Faefa68B1D7621b472DdD9584A",
+          "name": "BNKR staking",
+          "proxy": false,
+          "provenance": "https://docs.bankr.bot/security/Bankr-Bug-Bounty-Policy.pdf"
+        },
+        {
+          "key": "bankr-reward-drip",
+          "chain_id": 8453,
+          "address": "0xDe08966807b8d38C35188e09974c5f15b25b7D10",
+          "name": "BNKR staking reward drip module",
+          "proxy": false,
+          "provenance": "https://docs.bankr.bot/security/Bankr-Bug-Bounty-Policy.pdf"
+        }
+      ],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "true",
+        "notes": [
+          "Reports only through the Bankr Help Center (Request Type: Bug Bounty / Vulnerability); email is accepted only as a Critical alert with a ticket link, and email-only reports are not reviewed.",
+          "No payout until ZKPassport identity verification completes (policy section 5): age, nationality, document type and sanctions screening.",
+          "Sanctions/AML screening; not payable to Russia, Belarus, Cuba, Iran, North Korea or a comprehensively sanctioned jurisdiction.",
+          "Rewards are USDC on Base only, after the Researcher Declaration and Release is signed within 30 days."
+        ]
+      },
+      "restrictions": [
+        "Test only with your own accounts and minimal amounts; never move, freeze or interfere with real user funds.",
+        "Do not run DoS/DDoS, spam or high-volume automated scans against production.",
+        "Automated scanner output with no working proof of concept is not rewarded; a report needs a concrete exploitation path.",
+        "Staging/development environments are out of scope unless a finding there exposes production data or credentials.",
+        "Staking v1 BankrSecurityModule 0x019fD9ABC9CaEB476D7AFA68BB675518C6BE17b7 is deprecated (8 April 2026) and out of scope.",
+        "Do not disclose a finding without Bankr's written consent."
+      ],
+      "known_issues": [],
+      "focus": [
+        "web",
+        "api",
+        "agent"
+      ],
+      "value_class": "high",
+      "notes": "Policy v1.11 (effective 2026-12-25) read verbatim 2026-12-30 from the 14-page PDF. Reward bands confirmed from the policy itself: Critical $10k-$50k+, High $2.5k-$10k, Medium $500-$2.5k, Low $100-$500. The two Base contracts were confirmed to carry runtime code with a read-only eth_getCode on chain 8453; the index-token and Launch contracts are in scope but not enumerated by the policy, so they are not recorded as addresses. KYC is NOT absent: payout is gated on ZKPassport identity verification."
+    },
+    {
+      "slug": "avala",
+      "name": "Avala",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://security.avala.ai/rewards",
+          "kind": "program",
+          "official": true,
+          "note": "reward tiers and payment terms, read 2026-12-30"
+        },
+        {
+          "url": "https://security.avala.ai/rules",
+          "kind": "security-policy",
+          "official": true,
+          "note": "rules and safe harbour"
+        },
+        {
+          "url": "https://security.avala.ai/scope",
+          "kind": "scope",
+          "official": true,
+          "note": "eligible assets and out-of-scope list"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "true",
+        "notes": [
+          "Intake closed: the program status notice (updated 2026-10-07) says 'We are not accepting new researchers at this time'; only existing researchers can sign in.",
+          "Bounty payouts are delayed as of that notice; approved bounties remain recorded and are queued.",
+          "A W-9 (US) or W-8BEN (international) is required before the first payout; this is a tax-identity form, not document KYC.",
+          "Reports using real customer data are not eligible; retest against your own test account."
+        ]
+      },
+      "restrictions": [
+        "Do not use automated scanners against production without prior written approval (rule 07).",
+        "Do not submit reports generated primarily by automated tools or LLMs without independent validation (rule 11).",
+        "Do not test against real customer data; use your own test account.",
+        "No service disruption; report DoS-class issues without causing one.",
+        "Not payable to individuals in sanctioned countries (OFAC).",
+        "Ineligible: current Avala employees, contractors and their immediate family."
+      ],
+      "known_issues": [],
+      "focus": [
+        "web",
+        "api",
+        "mcp",
+        "sdk",
+        "mobile"
+      ],
+      "value_class": "medium",
+      "notes": "Rewards read verbatim 2026-12-30: Medium $50-$100, High $150-$300, Critical $300-$750, Informational/Low = hall of fame only, paid via PayPal in USD. Scope is Mission Control (avala.ai), api.avala.ai (Django + MCP), the Arcade mobile app, customer-facing subdomains, Avala-owned AWS/Cloudflare infrastructure, the PyPI/npm SDKs and the AI/LLM endpoints. Material caveat: the program is closed to new researchers and payouts are delayed."
+    },
+    {
+      "slug": "roamler",
+      "name": "Roamler",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.roamler.com/security/",
+          "kind": "program",
+          "official": true,
+          "note": "responsible disclosure policy, read 2026-12-30; the briefed roamler.com/bug-bounty path is 404"
+        },
+        {
+          "url": "https://www.roamler.com/.well-known/security.txt",
+          "kind": "security-policy",
+          "official": true,
+          "note": "RFC 9116 contact file"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "true",
+        "notes": [
+          "Rewards are paid by bank transfer to an IBAN or by PayPal only; crypto and gift cards are not accepted, so a payout requires an identity-linked account.",
+          "May not be able to pay residents of sanctioned countries.",
+          "Use your own test accounts, or accounts whose owners gave explicit permission."
+        ]
+      },
+      "restrictions": [
+        "Do not submit unverified output from automated scanners.",
+        "Do not use DoS, brute-force or any technique that could affect availability.",
+        "In the Roamler app, do not submit fake work or trigger real payments; stop before money moves.",
+        "Out of scope: development, test, acceptance, staging, sandbox and review environments (dev/test/acc/uat/staging/sandbox hosts, *.develop.roamler.*).",
+        "Leaked Roamler credentials, secrets and API keys are in scope wherever found.",
+        "Do not demand payment or make threats (extortion)."
+      ],
+      "known_issues": [],
+      "focus": [
+        "web",
+        "api",
+        "mobile"
+      ],
+      "value_class": "medium",
+      "notes": "Rewards read verbatim 2026-12-30: Critical EUR 1,500, High EUR 500, Medium EUR 150, Low = Hall of Fame only. Scope is Roamler websites, apps and APIs on roamler.com. The briefed link roamler.com/bug-bounty returns 404; the official policy is www.roamler.com/security/ (also named in security.txt)."
+    },
+    {
+      "slug": "nbx",
+      "name": "NBX (Norwegian Block Exchange)",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.nbx.com/en/security",
+          "kind": "program",
+          "official": true,
+          "note": "Responsible Disclosure Policy, updated 2021-09-28, read 2026-12-30"
+        },
+        {
+          "url": "https://app.nbx.com/.well-known/security.txt",
+          "kind": "security-policy",
+          "official": true,
+          "note": "RFC 9116 contact file, PGP signed; names disclosure@nbx.com and OpenBugBounty"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Rewards are paid in Bitcoin; the policy states no identity verification for the payout itself.",
+          "Use only test accounts you own or have explicit permission to use.",
+          "If you encounter user data, access only the minimum needed to prove the issue and stop."
+        ]
+      },
+      "restrictions": [
+        "Scope is *.nbx.com/* only; excluded hosts ravn.nbx.com, signicat.nbx.com, custody.nbx.com and auth.nbx.com.",
+        "Not accepted: MitM or physical-access issues, rooted/jailbroken devices, security hygiene (SPF/DMARC/CAA/headers/SRI/ciphers), banner disclosure, unauthenticated CSRF, rate limiting/brute force, session/token management, text injection, third-party solutions.",
+        "Report only through security.txt channels: disclosure@nbx.com or the signed security.txt; PGP available.",
+        "Coordinated/discretionary disclosure; do not publish before written permission or 90 days, whichever is sooner."
+      ],
+      "known_issues": [],
+      "focus": [
+        "web",
+        "api"
+      ],
+      "value_class": "high",
+      "notes": "Rewards read verbatim 2026-12-30 and match the brief: Critical $2,000-$5,000, High $500-$2,000, Medium $25-$100, Low $10-$25, paid in Bitcoin. The policy page (updated 2021-09-28) is old but is the live target of the signed security.txt. Fiat off-ramp of a Bitcoin payout may itself require KYC at the receiving exchange, which the policy does not address."
     }
   ]
 }

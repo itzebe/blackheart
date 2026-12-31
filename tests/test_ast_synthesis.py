@@ -910,3 +910,106 @@ def test_a_named_return_parameter_is_a_local_the_body_writes():
         [("Bank.sol", ast)], {"Bank.sol": src}, contract_name="Bank")
     assert not report.unmodelled_statements, report.unmodelled_statements
     assert "withdraw" in report.modelled_ops
+
+
+WHILE_SOURCE = """contract WhileLoop {
+    uint256 public total;
+
+    function spin(uint256 n) external {
+        uint256 i;
+        while (true) {
+            if (i >= n) { break; }
+            total += 1;
+            i += 1;
+        }
+    }
+}
+"""
+
+
+def _while_ast(source: str) -> dict:
+    function_text = source[source.index("function spin"):source.rindex("}") + 1]
+    while_text = ("while (true) {\n"
+                  "            if (i >= n) { break; }\n"
+                  "            total += 1;\n"
+                  "            i += 1;\n"
+                  "        }")
+    body = {
+        "nodeType": "Block",
+        "src": _span(source, while_text[while_text.index("{"):]),
+        "statements": [
+            {"nodeType": "IfStatement",
+             "src": _span(source, "if (i >= n) { break; }"),
+             "condition": {
+                 "nodeType": "BinaryOperation", "operator": ">=",
+                 "src": _span(source, "i >= n"),
+                 "left": {"nodeType": "Identifier", "name": "i"},
+                 "right": {"nodeType": "Identifier", "name": "n"},
+             },
+             "trueBody": {"nodeType": "Block",
+                          "src": _span(source, "break;"),
+                          "statements": [{"nodeType": "Break",
+                                          "src": _span(source, "break;")}]},
+             "falseBody": None},
+            _expr(source, "total += 1;"),
+            _expr(source, "i += 1;"),
+        ],
+    }
+    while_node = {
+        "nodeType": "WhileStatement",
+        "src": _span(source, while_text),
+        "condition": {"nodeType": "Literal", "value": "true",
+                      "src": _span(source, "true")},
+        "body": body,
+    }
+    return {"nodeType": "SourceUnit", "nodes": [
+        {"nodeType": "ContractDefinition", "name": "WhileLoop",
+         "contractKind": "contract",
+         "src": _span(source, source[source.index("contract WhileLoop"):].rstrip()),
+         "baseContracts": [],
+         "nodes": [
+             {"nodeType": "VariableDeclaration", "name": "total",
+              "stateVariable": True, "src": _span(source, "uint256 public total;"),
+              "typeDescriptions": {"typeString": "uint256"}},
+             {"nodeType": "FunctionDefinition", "name": "spin", "kind": "function",
+              "visibility": "external", "stateMutability": "nonpayable",
+              "src": _span(source, function_text),
+              "parameters": {"parameters": [_param("n", "uint256")]},
+              "returnParameters": {"parameters": []},
+              "modifiers": [],
+              "body": {"nodeType": "Block", "src": _span(source, function_text),
+                       "statements": [
+                           {"nodeType": "VariableDeclarationStatement",
+                            "src": _span(source, "uint256 i;"),
+                            "declarations": [{"nodeType": "VariableDeclaration",
+                                              "name": "i",
+                                              "typeDescriptions": {"typeString": "uint256"}}],
+                            "initialValue": None},
+                           while_node,
+                       ]}},
+         ]},
+    ]}
+
+
+def test_a_while_true_with_a_conditional_break_is_modelled():
+    """`while (true) { if (c) break; ... }` is a loop, not a wall.
+
+    The break is inside an `if`, so the `for` unroller's top-level-only rule
+    refuses it. The loop carries a flag: the break sets it under its own
+    condition, and later statements and iterations are guarded by its negation.
+    """
+    target, report = synthesize_ast_units(
+        [("WhileLoop.sol", _while_ast(WHILE_SOURCE))],
+        {"WhileLoop.sol": WHILE_SOURCE}, contract_name="WhileLoop")
+    assert report.modelled_ops == ("spin",), (
+        report.modelled_ops, report.unmodelled_ops, report.unmodelled_statements)
+    model = target.op_model("spin")
+    assert model is not None and model.modelled
+    state = target.reset()
+    assert target.step(state, "spin", "attacker", {"n": 2}) is True, (
+        target.last_failure, model.params)
+    assert state["total"] == 2
+    # A break on the first pass stops the loop: nothing is added.
+    state = target.reset()
+    assert target.step(state, "spin", "attacker", {"n": 0}) is True
+    assert state["total"] == 0

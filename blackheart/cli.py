@@ -12651,6 +12651,7 @@ def cmd_mission(args: argparse.Namespace) -> int:
         provision=getattr(args, "provision", False),
         install_tools=getattr(args, "install_tools", False),
         auto_install=getattr(args, "auto_install", None),
+        auto_escalate=getattr(args, "auto_escalate", True),
         model_gaps=getattr(args, "model_gaps", False),
     )
     try:
@@ -12938,6 +12939,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         protocol_max_contracts=getattr(args, "protocol_max_contracts", 16),
         compose_on_miss=getattr(args, "compose_on_miss", True),
         compose_budget=getattr(args, "compose_budget", 180.0),
+        max_applications=getattr(args, "max_applications", 4_000_000),
         ast_path=getattr(args, "ast", "") or "",
         compiler_ast=getattr(args, "compiler_ast", False),
         solc_input=getattr(args, "solc_input", "") or "",
@@ -12954,6 +12956,7 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
         provision=getattr(args, "provision", False),
         install_tools=getattr(args, "install_tools", False),
         auto_install=getattr(args, "auto_install", None),
+        auto_escalate=getattr(args, "auto_escalate", True),
         model_gaps=getattr(args, "model_gaps", False),
         math=getattr(args, "math", False),
         math_budget=getattr(args, "math_budget", 4_000),
@@ -13866,6 +13869,7 @@ def cmd_solve(args: argparse.Namespace) -> int:
         contract_name=args.contract or "",
         protocol=args.protocol,
         auto_install=getattr(args, "auto_install", None),
+        auto_escalate=getattr(args, "auto_escalate", True),
         max_depth=args.certify_depth,
         # `solve` is the failure-directed planner; the symbolic escalation belongs
         # to `pipeline` (and `assure bmc`). Asking both in one command runs two
@@ -20679,6 +20683,12 @@ def build_parser() -> argparse.ArgumentParser:
                     dest="certify_budget",
                     help="bounded-exhaustive sequence cap; raise it if a deeper "
                          "bound truncates (default 200,000)")
+    pl.add_argument("--max-applications", type=int, default=4_000_000,
+                    dest="max_applications",
+                    help="work cap for the enumeration: sequences are scaled down "
+                         "until sequences x alphabet fits under it. Raise it with "
+                         "--certify-budget to search a wide composed model deeper "
+                         "(default 4,000,000; the run names the budget it spent)")
     pl.add_argument("--bmc-depth", type=int, default=14,
                     help="depth the symbolic solver escalates a truncated search "
                          "to before the directed beam runs (0 disables; default 14)")
@@ -20835,6 +20845,10 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--model-gaps", action="store_true",
                     help="with --source, record the model-depth backlog (unmodelled "
                          "statements ranked by the bug classes they blind)")
+    pl.add_argument("--no-auto-escalate", dest="auto_escalate",
+                    action="store_false",
+                    help="with --source, do not hand model gaps to the reader that "
+                         "covers them; record the remedy only")
     pl.add_argument("--math", action="store_true",
                     help="with --source, run the exact-rational differential over "
                          "conversion-shaped functions (a rounding-direction witness "

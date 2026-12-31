@@ -156,6 +156,12 @@ class PipelineConfig:
     #: deeper bound needs a larger cap or it truncates and reports INCONCLUSIVE;
     #: the default matches the certifier so a direct caller is unchanged.
     certify_max_sequences: int = 200_000
+    #: The enumeration's *work* bound. Each sequence applies one alphabet
+    #: symbol per step, so ``certify_max_sequences`` is scaled down until
+    #: ``sequences * alphabet`` fits under this cap. A composed protocol with a
+    #: ~450-symbol alphabet is otherwise stopped at a few thousand sequences;
+    #: raise the cap together with the sequence budget to search it deeper.
+    max_applications: int = 4_000_000
     #: Run the scanner's lead rules over the source and carry the leads into the
     #: result. ``ingest`` reports them; the pipeline must not drop them, so a
     #: bounded negative is qualified by the leads the model did not certify.
@@ -182,6 +188,12 @@ class PipelineConfig:
     #: Record the model-depth backlog (``ingest.model_gap``): the statements the
     #: model could not read, ranked by the bug classes they blind.
     model_gaps: bool = False
+    #: Hand every model gap to the reader that covers it, install that reader if
+    #: it is missing, run it, and continue. On by default: a run that cannot read
+    #: a construct should not stop at "unmodelled". Engines run only under a
+    #: compatibility record; without one the plan is still recorded, with the
+    #: remedy and the command that binds the record.
+    auto_escalate: bool = True
     #: Wall-clock cap in seconds for a source run (0 = none). When it expires the
     #: run stops between contracts and reports INCOMPLETE with the budget as its
     #: reason; it never returns NO_VIOLATION for work it did not do.
@@ -574,6 +586,8 @@ class PipelineResult:
             "identity": dict(self.identity),
             "coverage": dict(self.coverage),
             "model_coverage": dict(self.model_coverage),
+            "model_gaps": dict(self.model_gaps),
+            "escalation": dict(self.escalation),
             "external_engines": dict(self.external_engines),
             "blind_spots": self.blind_spots().to_dict(),
             "completeness": self.completeness,
@@ -1361,8 +1375,9 @@ def _scaled_sequence_budget(config: "PipelineConfig", target: Any) -> int:
         return config.certify_max_sequences
     if operations <= 1:
         return config.certify_max_sequences
-    return max(5_000, min(config.certify_max_sequences,
-                          _MAX_OPERATION_APPLICATIONS // operations))
+    cap = int(getattr(config, "max_applications", 0)
+              or _MAX_OPERATION_APPLICATIONS)
+    return max(5_000, min(config.certify_max_sequences, cap // operations))
 
 
 def _conditioned_certify_config(config: "PipelineConfig",
@@ -1847,6 +1862,36 @@ def _tree_path(source_path: str, files: dict[str, str]) -> str:
     return min(matches, key=len) if matches else source_path
 
 
+def _assumed_token_names(contracts: Any) -> tuple[str, ...]:
+    """The assumed standard ERC20s in a composition, by their marker path.
+
+    A surface created by ``assume_referenced_erc20`` carries
+    ``<assumed-ERC20:NAME>`` as its path, so a token the *tree* implements (also
+    canonically named) is never declared assumed. ``build_protocol`` needs the
+    names to seed the actors' balances and allowances in them; without it the
+    composed token is just another contract and every plan that pulls a token
+    reverts on a zero allowance.
+    """
+    surfaces = (contracts.values() if isinstance(contracts, dict)
+                else (contracts or ()))
+    return tuple(
+        surface.name for surface in surfaces
+        if str(getattr(surface, "path", "") or "").startswith("<assumed-ERC20:"))
+
+
+def _composition_surface_source(ast_units: Any,
+                               chosen_surface: dict[str, str]) -> str:
+    """The surface a composition reads: the one the model chose.
+
+    A compiled AST that models *less* of a contract than the lexer is recorded
+    as a lexer preference; the composition must follow it, or every construct
+    the lexer recovered is lost again when the model is composed.
+    """
+    if ast_units and chosen_surface.get("source") != "lexer":
+        return "ast"
+    return chosen_surface.get("source", "scanner")
+
+
 def _composition_surfaces(
     contracts: tuple[Any, ...],
     surface_source: str,
@@ -1863,8 +1908,29 @@ def _composition_surfaces(
     says why through ``ast_reason``.
     """
     if surface_source == "ast" and contracts:
-        return tuple(contracts), "ast"
-    return _source_contracts(files), surface_source
+        selected = tuple(contracts)
+    else:
+        selected = _source_contracts(files)
+    # One hygiene and one token assumption for both front ends. A vendored
+    # dependency (``lib/``, ``node_modules/``) is a declaration source, never a
+    # target: composing OpenZeppelin's ``SafeERC20`` made its own private
+    # ``_safeTransferFrom`` an unmodelled operation of the protocol. And a
+    # canonical ERC20 the target only references (``IERC20 private immutable``)
+    # is assumed, or every ``transfer``/``transferFrom`` receiver resolves to
+    # nothing and the token movement is invisible.
+    from .ingest.token_interface import assume_referenced_erc20
+    from .source_tree import is_build_path
+
+    kept = {}
+    for index, surface in enumerate(selected):
+        if is_build_path(getattr(surface, "path", "")
+                         or getattr(surface, "file", "") or ""):
+            continue
+        kept[getattr(surface, "name", "") or f"surface-{index}"] = surface
+    assumed, _notes, _names = assume_referenced_erc20(kept)
+    if len(kept) == len(selected) and not _names:
+        return selected, surface_source
+    return tuple(assumed.values()), surface_source
 
 
 def _unresolved_note(report: Any) -> str:
@@ -2037,7 +2103,7 @@ def _declared_token_reason(contract, contracts) -> str:
     over one says nothing about the contract's token invariants. Naming the
     assumption here is what keeps that from being reported as a clean target.
     """
-    from .ingest.token_interface import is_erc20_interface
+    from .ingest.token_interface import is_canonical_token_name, is_erc20_interface
 
     by_name = {getattr(item, "name", ""): item for item in contracts or ()}
     for _name, typ in dict(getattr(contract, "state_types", ()) or ()).items():
@@ -2045,6 +2111,13 @@ def _declared_token_reason(contract, contracts) -> str:
         if surface is not None and is_erc20_interface(surface):
             return (f"composed with a standard ERC20 assumed for interface {typ} "
                     f"(declared, never implemented), so token movement is modelled")
+        if surface is None and is_canonical_token_name(typ):
+            # The interface lives in a vendored dependency the hygiene loader
+            # skips (``IERC20 private immutable _bnkr``): the token is assumed,
+            # and a single-contract search cannot move its balances.
+            return (f"composed with a standard ERC20 assumed for {typ} "
+                    f"(declared only in a skipped dependency), so token movement "
+                    f"is modelled")
     return ""
 
 
@@ -3061,7 +3134,8 @@ def _run_protocol_source_pipeline(
                     name=protocol_name, roots=roots,
                     max_contracts=config.protocol_max_contracts,
                     skip=_vendored_surface(surfaces),
-                    declarations=declarations)
+                    declarations=declarations,
+                    assumed_tokens=_assumed_token_names(surfaces))
         else:
             with self_test_authority("source-pipeline-protocol"):
                 target, report = build_protocol(
@@ -3069,7 +3143,8 @@ def _run_protocol_source_pipeline(
                     name=protocol_name, roots=roots,
                     max_contracts=config.protocol_max_contracts,
                     skip=_vendored_surface(surfaces),
-                    declarations=declarations)
+                    declarations=declarations,
+                    assumed_tokens=_assumed_token_names(surfaces))
     except CompatibilityError as exc:
         result.status = "BLOCKED"
         result.reasons = [str(exc)]
@@ -3401,7 +3476,8 @@ def _run_protocol_source_pipeline(
                 control_target, _control_report = build_protocol(
                     control_surfaces, infer_links=config.protocol_infer_links,
                     name=control_contract_name or "protocol-control",
-                    roots=control_roots, declarations=declarations)
+                    roots=control_roots, declarations=declarations,
+                    assumed_tokens=_assumed_token_names(control_surfaces))
                 control_target.name = identity.name
                 _apply_model_config(control_target, config)
             except Exception as exc:  # noqa: BLE001
@@ -3712,9 +3788,65 @@ def _coverage_gap_reason(model_coverage: dict) -> str:
     return reason + ". A clean search is not a clean target"
 
 
+def _escalation_stage(result: "PipelineResult", config: "PipelineConfig") -> None:
+    """Hand every model gap to the reader that covers it, then continue.
+
+    A gap is not a stop. The pipeline already carries the model-coverage ledger,
+    so every function and call edge the model refused is planned against the
+    remedy table; a missing engine is installed through the repository's own
+    pinned recipe and run behind the compatibility gate. The reader's own state
+    is recorded and the verdict is unchanged: an engine that ran is a lead, not
+    a proof, and a construct no engine ran stays a gap.
+    """
+    if not config.auto_escalate:
+        return
+    if result.escalation:
+        return
+    gaps = (result.model_coverage or {}).get("gaps") or []
+    if not gaps:
+        return
+    from .escalation import escalate_plan, plan_coverage
+
+    try:
+        from .toolchain.detect import detect_stack
+
+        languages = tuple(entry.language.lower()
+                          for entry in detect_stack(config.source_path).languages)
+    except Exception:  # noqa: BLE001 -- detection is an enhancement, not a gate
+        languages = ()
+    try:
+        ledger = plan_coverage(gaps, languages=languages)
+        result.escalation = ledger.to_dict()
+        _stage(result, "escalation", ledger.status, ledger.detail,
+               result.escalation)
+        if ledger.status != "PLANNED":
+            return
+        # Installing a reader is not executing it: a missing engine is installed
+        # through the repository's own pinned recipe even when no record is
+        # bound, so the only thing left to do is bind the record.
+        ledger = escalate_plan(
+            config.source_path, ledger, compatibility=config.compatibility,
+            install=bool(config.auto_install), languages=languages,
+            target_component=str(getattr(config, "component", "") or ""),
+            repository=config.repository or "", commit=config.commit or "")
+        if config.compatibility is None:
+            ledger.detail += ("; bind a compatibility record (blackheart compat "
+                              "check) so the reader may run")
+        result.escalation = ledger.to_dict()
+        _stage(result, "escalation", ledger.status, ledger.detail,
+               result.escalation)
+    except Exception as exc:  # noqa: BLE001 -- a lead stage must not sink the run
+        result.escalation = {"status": "ERROR",
+                             "detail": f"{type(exc).__name__}: {exc}"}
+        _stage(result, "escalation", "ERROR", result.escalation["detail"],
+               result.escalation)
+
+
 def run_source_pipeline(config: PipelineConfig) -> PipelineResult:
     """The source loop, with the numeric verdict applied to every return path."""
-    return _apply_math_verdict(_run_source_pipeline(config), config)
+    result = _apply_math_verdict(_run_source_pipeline(config), config)
+    _escalation_stage(result, config)
+    return result
 
 
 def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
@@ -4165,8 +4297,13 @@ def _run_source_pipeline(config: PipelineConfig) -> PipelineResult:
         if link_reason:
             reasons.append(link_reason)
         surface_note = chosen_surface.get("note", "")
+        # The pre-check may have preferred the lexer over a compiled AST that
+        # models less of this contract; the composition must read the surface
+        # the model actually chose, or it loses every construct the lexer
+        # recovered (a loop became an AST gap again).
         composition_contracts, composition_source = _composition_surfaces(
-            contracts, "ast" if ast_units else chosen_surface["source"], files)
+            contracts,
+            _composition_surface_source(ast_units, chosen_surface), files)
         return _run_protocol_source_pipeline(
             config, result, files, composition_contracts, composition_source,
             "; ".join(x for x in (ast_reason, surface_note, *reasons) if x),

@@ -192,7 +192,7 @@ def test_install_is_consented_and_reported(tmp_path):
     # provision ran (whether or not this host had a tool to install), and the
     # ledger carries its report rather than hiding the attempt
     assert isinstance(ledger.install, dict)
-    assert "status" in ledger.install
+    assert "engines" in ledger.install
     assert ledger.status == "ESCALATED"
 
 
@@ -263,3 +263,89 @@ def test_an_unread_tree_is_not_profiled_never_no_gap():
                            functions_total=3, gaps=(),
                            next_construct="", next_blinds=())
     assert plan(read).status == "NO_GAP"
+
+
+def test_a_function_gap_is_planned_with_the_reader_that_covers_it():
+    """A refused function is a gap too, and it names the engine that parses it."""
+    from blackheart.escalation import plan_coverage
+
+    ledger = plan_coverage([{
+        "kind": "function",
+        "reason": ("calls internal function '_walk', which is not an operation "
+                   "in the model alphabet"),
+        "path": "src/BnkrStakingV3.sol", "line": 494,
+    }], languages=("solidity",))
+    assert ledger.status == "PLANNED"
+    construct = ledger.constructs[0]
+    assert construct.construct == "unresolved-internal-call"
+    # The registry documents slither for Solidity; wake is not offered for a
+    # stack the verified toolchain does not name it for.
+    assert "slither" in construct.engines
+
+
+def test_escalation_installs_the_reader_and_runs_it():
+    """A missing reader is installed through the recipe, then run under the gate."""
+    from types import SimpleNamespace
+
+    from blackheart.escalation import escalate_plan, plan_coverage
+
+    installed: list[str] = []
+    runs: list[dict] = []
+
+    def install_runner(name: str) -> int:
+        installed.append(name)
+        return 0
+
+    def stage_runner(**kwargs):
+        runs.append(kwargs)
+        return SimpleNamespace(entries=[SimpleNamespace(
+            engine="slither", state="COMPLETED", invoked=True, detail="",
+            findings=[])])
+
+    ledger = plan_coverage([{"kind": "function", "reason":
+                             "calls internal function '_walk'"}],
+                           resolver=lambda _name: False,
+                           languages=("solidity",))
+    assert all(not r.available for c in ledger.constructs for r in c.remedies
+               if r.kind == "engine")
+    gate = object()
+    out = escalate_plan("tree", ledger, install=True, compatibility=gate,
+                        languages=("solidity",),
+                        install_runner=install_runner,
+                        stage_runner=stage_runner)
+    assert installed == ["slither"]
+    assert runs and runs[0]["compatibility"] is gate
+    assert out.status == "ESCALATED"
+    assert out.attempts[0].engine == "slither"
+
+
+def test_a_reader_that_cannot_run_is_a_named_block():
+    """A refused reader leaves the gap open and says why -- never a clean pass."""
+    from blackheart.escalation import escalate_plan, plan_coverage
+
+    def stage_runner(**_kwargs):
+        raise RuntimeError("no compatibility record is bound to this target")
+
+    ledger = plan_coverage([{"kind": "function",
+                             "reason": "calls internal function '_walk'"}],
+                           languages=("solidity",))
+    out = escalate_plan("tree", ledger, stage_runner=stage_runner)
+    assert out.status == "BLOCKED"
+    assert "no compatibility record" in out.detail
+    assert out.unclosed
+
+
+def test_a_refused_function_is_planned_even_with_no_statement_gap():
+    """A clean statement surface is not a complete model: `_walk` is a gap."""
+    from blackheart.ingest.model_gap import ModelGapProfile
+
+    profile = ModelGapProfile(
+        statement_gaps=0, functions_modelled=2, functions_total=3, gaps=(),
+        next_construct="", next_blinds=(),
+        unmodelled_functions=1,
+        unmodelled_reasons=(("calls internal function '_walk', which is not an "
+                             "operation in the model alphabet", 1),))
+    ledger = plan(profile, languages=("solidity",))
+    assert ledger.status == "PLANNED"
+    assert ledger.constructs[0].construct == "unresolved-internal-call"
+    assert "slither" in ledger.constructs[0].engines

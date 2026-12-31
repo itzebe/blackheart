@@ -563,8 +563,15 @@ def _satisfy_all(gates: list[tuple[Any, bool, bool]], frame: dict,
     """
     from .certify import _boundary_values, _priority_values
 
+    # Only a knob the actor sets here can be steered. A gate on a *state*
+    # variable (``if (paused) revert()``) is not an argument this operation
+    # carries, and counting it as one made ``len(values) != len(knobs)`` hold
+    # always, so steering returned nothing and the goal ran only at its
+    # all-minimum corner -- ``stake`` refused on ``amount == 0`` for 20 000
+    # attempts. The state gate is still checked by ``complete``.
     knobs = sorted({knob for cond, _truth, _hard in gates
-                    for knob in _knobs(cond, params, frame)})
+                    for knob in _knobs(cond, params, frame)
+                    if knob in domain})
     if not knobs:
         return []
     values: dict[str, list[Any]] = {}
@@ -1220,10 +1227,21 @@ def plan_to_violation(target: Any, *, goals: tuple[str, ...] = (),
         # what it reads. This is what tells "unreachable through the model" (a
         # flipper itself refuses) apart from "beyond the budget" -- a bare "ran
         # out" hides both.
-        probe = copy.deepcopy(start)
+        goal_actor = _actor_for(goal, planner.actor)
+        # The probe runs the goal over its gate-consistent candidates, not only
+        # the all-minimum corner. A guard on the operation's own argument
+        # (``if (amount == 0) revert()``) made that corner refuse, so the whole
+        # goal read "refused" and its diagnosis named a guard the search could
+        # satisfy -- Bankr's ``stake`` reported ``amount == 0`` for 20 000
+        # attempts while ``amount = 1`` was declared.
+        accepted = False
         first_params = (_goal_param_sets(goal) or [{}])[0]
-        accepted = _run(target, probe, goal, _actor_for(goal, planner.actor),
-                        first_params)
+        for candidate in (_guard_steered(target, goal, first_params, goal_actor,
+                                         start) or [first_params]):
+            probe = copy.deepcopy(start)
+            if _run(target, probe, goal, goal_actor, candidate):
+                accepted = True
+                break
         cond = None if accepted else _failure_condition(target, goal_name)
         flippers = planner.flippers(cond, goal_name)
 
