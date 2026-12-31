@@ -257,3 +257,210 @@ def test_loop_policy_consults_the_mission_guard(tmp_path):
     assert "mission guard" in unrelated.reason
     related = decide(spec, {"scope": "Acme/Vault"}, mission=ctl)
     assert "mission guard" not in related.reason
+
+
+# --------------------------------------------------------------------------- #
+# The mission in force: the guard is discovered, not passed
+#
+# A guard a caller has to pass is advisory -- every path that does not pass it is
+# unguarded. `start` registers the record, `find_active_mission` resolves it, and
+# the loop and self-improvement ask when they were handed no controller.
+# --------------------------------------------------------------------------- #
+def _isolated_mission_home(tmp_path, monkeypatch):
+    """A mission home of its own, with no cwd record to be found by accident."""
+    from blackheart.mission_integrity import MISSION_ENV, MISSION_HOME_ENV
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(MISSION_HOME_ENV, str(tmp_path / "home"))
+    monkeypatch.delenv(MISSION_ENV, raising=False)
+    return tmp_path / "home"
+
+
+def test_start_registers_the_mission_in_force(tmp_path, monkeypatch):
+    from blackheart.mission_integrity import find_active_mission
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    ctl = _mission(tmp_path)
+
+    found = find_active_mission()
+    assert found is not None
+    assert found.record.mission_id == ctl.record.mission_id
+    assert found.record.objective == ctl.record.objective
+
+
+def test_a_completed_or_cancelled_mission_is_no_longer_in_force(tmp_path, monkeypatch):
+    from blackheart.mission_integrity import find_active_mission
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    ctl = MissionController.start(tmp_path / "m.json", objective="Audit Vault",
+                                  criteria=["c1:ingest"])
+    ctl.complete("c1", evidence="evidence/ingest.json")
+    ctl.finish()
+    assert find_active_mission() is None
+
+    other = MissionController.start(tmp_path / "m2.json", objective="Audit Vault",
+                                    criteria=["c1:ingest"])
+    assert find_active_mission() is not None
+    other.cancel()
+    assert find_active_mission() is None
+
+
+def test_the_env_var_names_the_mission_and_off_disables_discovery(tmp_path, monkeypatch):
+    from blackheart.mission_integrity import MISSION_ENV, find_active_mission
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    ctl = MissionController.start(tmp_path / "m.json", objective="Audit Vault",
+                                  criteria=["c1:ingest"])
+    monkeypatch.setenv(MISSION_ENV, "off")
+    assert find_active_mission() is None
+    monkeypatch.setenv(MISSION_ENV, str(ctl.path))
+    assert find_active_mission().record.mission_id == ctl.record.mission_id
+
+
+def test_a_registered_record_that_is_missing_is_reported_not_read_as_no_mission(
+        tmp_path, monkeypatch):
+    """A broken registration must not answer `None`: that would drop the guard."""
+    from blackheart.mission_integrity import find_active_mission, register_active
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    register_active(tmp_path / "gone.json")
+    with pytest.raises(MissionIntegrityError) as excinfo:
+        find_active_mission()
+    assert "missing" in str(excinfo.value)
+
+
+def test_a_hand_edited_record_is_refused_by_discovery(tmp_path, monkeypatch):
+    from blackheart.mission_integrity import MISSION_ENV, find_active_mission
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    ctl = MissionController.start(tmp_path / "m.json", objective="Audit Vault",
+                                  criteria=["c1:ingest"])
+    data = json.loads(ctl.path.read_text())
+    data["objective"] = "a different objective slipped in"
+    ctl.path.write_text(json.dumps(data))
+    monkeypatch.setenv(MISSION_ENV, str(ctl.path))
+    with pytest.raises(MissionIntegrityError):
+        find_active_mission()
+
+
+def test_the_loop_guards_an_external_action_with_no_mission_argument(tmp_path, monkeypatch):
+    """The same call is refused by the mission, not by a missing authorization."""
+    from blackheart.loop.policy import decide
+    from blackheart.loop.tools import Access, Effect, ToolSpec
+    from blackheart.mission_integrity import MISSION_ENV
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    MissionController.start(tmp_path / "m.json",
+                            objective="Audit the Acme Vault withdraw accounting",
+                            target="Acme/Vault", criteria=["c1:ingest"])
+    spec = ToolSpec(name="hunt", group="research", access=Access.TARGET, effect=Effect.READ)
+
+    guarded = decide(spec, {}, scope="unrelated.example.com")
+    assert not guarded.allowed
+    assert "mission guard" in guarded.reason
+
+    monkeypatch.setenv(MISSION_ENV, "off")
+    unguarded = decide(spec, {}, scope="unrelated.example.com")
+    assert "mission guard" not in unguarded.reason
+    assert "no authorization record" in unguarded.reason
+
+
+def test_a_local_action_is_never_gated_by_the_mission(tmp_path, monkeypatch):
+    from blackheart.loop.policy import decide
+    from blackheart.loop.tools import Access, Effect, ToolSpec
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    MissionController.start(tmp_path / "m.json", objective="Audit Vault",
+                            criteria=["c1:ingest"])
+    spec = ToolSpec(name="version", group="product", access=Access.LOCAL, effect=Effect.READ)
+    assert decide(spec, {}).allowed
+
+
+def test_an_unreadable_mission_refuses_an_external_action(tmp_path, monkeypatch):
+    """Fail closed: a broken record is not permission to act."""
+    from blackheart.loop.policy import decide
+    from blackheart.loop.tools import Access, Effect, ToolSpec
+    from blackheart.mission_integrity import register_active
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    register_active(tmp_path / "gone.json")
+    spec = ToolSpec(name="hunt", group="research", access=Access.TARGET, effect=Effect.READ)
+    decision = decide(spec, {"scope": "unrelated.example.com"})
+    assert not decision.allowed
+    assert "unreadable" in decision.reason
+
+
+def test_selfimprove_discovers_the_mission_in_force(tmp_path, monkeypatch):
+    from blackheart import selfimprove
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    ctl = MissionController.start(tmp_path / "m.json", objective="Audit Vault",
+                                  criteria=["c1:ingest"])
+    ctl.pause()
+    with pytest.raises(MissionGuardError):
+        selfimprove.apply(tmp_path / "src", root=tmp_path / "root",
+                          authorized_by="operator")
+
+
+# --------------------------------------------------------------------------- #
+# Every guard decision is recorded
+# --------------------------------------------------------------------------- #
+def test_every_guard_decision_is_recorded(tmp_path):
+    ctl = _mission(tmp_path)
+    refused = ctl.guard("rename the company", kind=RESEARCH)
+    allowed = ctl.guard("model the Vault withdraw path", kind=RESEARCH)
+    assert refused.recorded and allowed.recorded
+    entries = [e for e in ctl.record.history if e["kind"] == "guard"]
+    assert [e["allowed"] for e in entries] == [False, True]
+    assert entries[0]["reason"] == refused.reason
+    # The record on disk carries the decision too, not only the in-memory object.
+    reloaded = MissionController.load(ctl.path)
+    assert [e["allowed"] for e in reloaded.record.history if e["kind"] == "guard"] == [False, True]
+
+
+def test_repeated_refusals_are_not_read_as_repeated_work(tmp_path):
+    ctl = _mission(tmp_path)
+    for _ in range(3):
+        assert not ctl.guard("rename the company", kind=RESEARCH).allowed
+    assert ctl.stall()["status"] != REPEATED
+
+
+# --------------------------------------------------------------------------- #
+# CLI: which mission is in force
+# --------------------------------------------------------------------------- #
+def test_cli_reports_the_mission_in_force(tmp_path, monkeypatch, capsys):
+    from blackheart.mission_integrity import MISSION_ENV, main
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    assert main(["active"]) == 2  # nothing registered
+    ctl = MissionController.start(tmp_path / "m.json", objective="Audit Vault",
+                                  criteria=["c1:ingest"])
+    assert main(["active"]) == 0
+    assert ctl.record.mission_id in capsys.readouterr().out
+    monkeypatch.setenv(MISSION_ENV, "off")
+    assert main(["active"]) == 2
+
+
+def test_cli_clears_the_registration(tmp_path, monkeypatch):
+    from blackheart.mission_integrity import find_active_mission, main
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    MissionController.start(tmp_path / "m.json", objective="Audit Vault",
+                            criteria=["c1:ingest"])
+    assert main(["active", "--clear"]) == 0
+    assert find_active_mission() is None
+
+
+def test_cli_commands_default_to_the_mission_in_force(tmp_path, monkeypatch, capsys):
+    """The operator should not have to re-type --path at every step."""
+    from blackheart.mission_integrity import main
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    MissionController.start(tmp_path / "m.json", objective="Audit the Acme Vault withdraw",
+                            criteria=["c1:ingest"])
+    assert main(["status"]) == 0
+    assert "Acme Vault" in capsys.readouterr().out
+    assert main(["guard", "--action", "rename the company website"]) == 2
+    assert main(["complete", "--criterion", "c1", "--evidence", "e1"]) == 0
+    assert main(["finish"]) == 0
+    assert main(["status"]) == 2  # the completed mission is no longer in force

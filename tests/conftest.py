@@ -71,6 +71,11 @@ def _isolated_durable_stores(tmp_path_factory):
     # A learned bounty order on the developer's machine must not reorder a
     # fixture run: the suite reads its own (absent) lesson file.
     os.environ["BLACKHEART_BOUNTY_LESSONS"] = str(root / "bounty-lessons.json")
+    # No ambient mission. The guard discovers the mission in force, so an
+    # operator's registered mission would otherwise refuse a test's external
+    # action (or a test's ``start`` would overwrite the operator's registration).
+    os.environ["BLACKHEART_MISSION"] = "off"
+    os.environ["BLACKHEART_MISSION_HOME"] = str(root / "mission")
     yield root
 
 

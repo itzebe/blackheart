@@ -427,15 +427,26 @@ guards the actions that could quietly displace it.
 - Research that shares no token with the assignment is refused as unrelated.
 - Maintenance is a supporting operation: it needs a reason, a bounded scope and a
   return path, and control returns to the interrupted phase. No recursive repair.
+- **The mission is in force, not passed.** `start` registers the record,
+  `find_active_mission()` resolves it (the environment variable, then a
+  conventional record under the working directory, then the registered pointer),
+  and `loop.policy.decide` / `selfimprove.apply` ask when they were handed no
+  controller -- so an external action is guarded on a path that never wired the
+  argument. A record that exists but cannot be read refuses the action instead of
+  reading as "no mission"; a completed or cancelled mission is deregistered; a
+  local action is never gated.
 - `selfimprove.apply(..., mission=ctl)` refuses a non-active mission and records
   the provision as maintenance; `loop.policy.decide(..., mission=ctl)` consults
-  the guard for external actions (the default `mission=None` is unchanged).
+  the guard for external actions.
+- Every guard decision -- allowed or refused -- is written to the record, so a
+  refusal is evidence rather than a silence.
 - `complete()` requires evidence; an empty response, a timeout or a tool failure
   is never completion; `finish()` refuses while any criterion is unmet.
 - `recover()` restores the last verified checkpoint, not the last attempt.
 
-Operate it with `blackheart mission-integrity start|status|guard|complete|finish|checkpoint|recover`;
-see `docs/MISSION_INTEGRITY.md`. The relevance check is a token heuristic (a drift
+Operate it with `blackheart mission-integrity` (`start`, `status`, `active`,
+`guard`, `complete`, `finish`, `checkpoint`, `recover`); see
+`docs/MISSION_INTEGRITY.md`. The relevance check is a token heuristic (a drift
 brake, not a semantic judge) and the digest detects a hand edit, not a host
 compromise -- both are stated in the doc.
 

@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from .models import canonical_json, sha256_of, utcnow
+from .models import sha256_of, utcnow
 
 # Mission lifecycle.
 ACTIVE = "ACTIVE"
@@ -111,6 +111,93 @@ def _tokens(text: str) -> set[str]:
 
 def _new_id(prefix: str = "mission") -> str:
     return f"{prefix}-{utcnow().replace(':', '').replace('-', '').replace('+', '')}-{os.urandom(3).hex()}"
+
+
+# ---------------------------------------------------------------------- #
+# Which mission is in force
+#
+# A guard a caller has to pass is advisory: every path that does not pass it is
+# unguarded, and the paths that could displace the assignment are exactly the
+# ones nobody remembers to wire. ``start`` registers the record, and
+# ``find_active_mission`` resolves it, so the guard is in force for any caller
+# that asks -- and ``loop.policy.decide`` / ``selfimprove.apply`` ask when they
+# were not handed a controller. ``BLACKHEART_MISSION`` names a record explicitly
+# (or ``off``, which disables discovery), and the pointer file is the durable
+# registration ``start`` writes.
+# ---------------------------------------------------------------------- #
+MISSION_ENV = "BLACKHEART_MISSION"
+MISSION_HOME_ENV = "BLACKHEART_MISSION_HOME"
+_OFF = frozenset({"off", "none", "0", "no", "false"})
+
+
+def mission_home() -> Path:
+    """Where the active-mission pointer lives (``BLACKHEART_MISSION_HOME``)."""
+    configured = os.environ.get(MISSION_HOME_ENV, "").strip()
+    base = Path(configured).expanduser() if configured else Path.home() / ".blackheart" / "mission"
+    return base
+
+
+def active_pointer_path() -> Path:
+    return mission_home() / "active.json"
+
+
+def register_active(record_path: str | Path) -> Path:
+    """Record ``record_path`` as the mission in force."""
+    pointer = active_pointer_path()
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"path": str(Path(record_path).expanduser().resolve()), "at": utcnow()}
+    pointer.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    return pointer
+
+
+def clear_active(record_path: str | Path | None = None) -> bool:
+    """Drop the registration. With ``record_path``, only if it names that record."""
+    pointer = active_pointer_path()
+    if not pointer.exists():
+        return False
+    if record_path is not None:
+        try:
+            registered = str(json.loads(pointer.read_text(encoding="utf-8")).get("path", ""))
+        except (OSError, ValueError):
+            registered = ""
+        if registered != str(Path(record_path).expanduser().resolve()):
+            return False
+    pointer.unlink()
+    return True
+
+
+def find_active_mission() -> Optional["MissionController"]:
+    """The mission in force, or ``None`` when no mission is registered.
+
+    Resolution order: ``$BLACKHEART_MISSION`` (a record path, or ``off``), then
+    ``./.blackheart/mission.json``, then the registered pointer. A record that
+    exists but cannot be read, or a pointer that names a missing file, raises
+    instead of answering ``None``: a broken record is not "no mission", and
+    reading it as one would silently drop the guard.
+    """
+    configured = os.environ.get(MISSION_ENV, "").strip()
+    if configured.lower() in _OFF:
+        return None
+    if configured:
+        return MissionController.load(configured)
+    conventional = Path.cwd() / ".blackheart" / "mission.json"
+    if conventional.exists():
+        return MissionController.load(conventional)
+    pointer = active_pointer_path()
+    if not pointer.exists():
+        return None
+    try:
+        data = json.loads(pointer.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise MissionIntegrityError(f"unreadable active-mission pointer {pointer}: {exc}") from exc
+    target = str(data.get("path", "")).strip()
+    if not target:
+        raise MissionIntegrityError(f"active-mission pointer {pointer} names no record")
+    if not Path(target).exists():
+        raise MissionIntegrityError(
+            f"the registered mission record {target} is missing; start a mission or clear "
+            f"the registration with `blackheart mission-integrity active --clear`")
+    return MissionController.load(target)
 
 
 @dataclass
@@ -292,6 +379,10 @@ class MissionController:
         controller.record.history.append(
             {"at": utcnow(), "kind": "lifecycle", "action": "start", "progress": True})
         controller.save()
+        # The mission is in force from here: a caller that never passes the
+        # controller still gets the guard (unless discovery was switched off).
+        if os.environ.get(MISSION_ENV, "").strip().lower() not in _OFF:
+            register_active(controller.path)
         return controller
 
     @classmethod
@@ -446,7 +537,25 @@ class MissionController:
 
     def guard(self, action: str, *, kind: str = RESEARCH, reason: str = "",
               scope: Any = (), return_to: str = "") -> GuardDecision:
-        """Decide whether an action may run under the active mission."""
+        """Decide whether an action may run under the mission, and record it.
+
+        Every decision -- allowed or refused -- is written to the record, so a
+        refusal is evidence rather than a silence, exactly as the loop's audit log
+        keeps every attempt.
+        """
+        decision = self._decide(action, kind=kind, reason=reason, return_to=return_to)
+        decision.recorded = True
+        self.record.history.append({
+            "at": utcnow(), "kind": "guard", "action": action, "action_kind": kind,
+            "allowed": decision.allowed, "reason": decision.reason,
+            "scope": [str(s) for s in scope or ()], "return_to": return_to,
+            "progress": False,
+        })
+        self.save()
+        return decision
+
+    def _decide(self, action: str, *, kind: str = RESEARCH, reason: str = "",
+                return_to: str = "") -> GuardDecision:
         if kind not in KINDS:
             return GuardDecision(False, kind, action, f"unknown action kind {kind!r}")
         if self.record.status != ACTIVE:
@@ -509,7 +618,9 @@ class MissionController:
     # ------------------------------------------------------------------ #
     def stall(self, window: int = 8) -> dict:
         """Detect repeated actions, circular work and no-progress runs."""
-        history = [e for e in self.record.history if e.get("kind") != "lifecycle"]
+        # A guard entry is a decision about an action, not the action itself.
+        history = [e for e in self.record.history
+                   if e.get("kind") not in ("lifecycle", "guard")]
         recent = history[-window:]
         actions = [e.get("action", "") for e in recent]
         for action in set(actions):
@@ -545,6 +656,7 @@ class MissionController:
         self.record.history.append(
             {"at": utcnow(), "kind": "lifecycle", "action": "finish", "progress": True})
         self.save()
+        clear_active(self.path)  # a completed mission is no longer in force
         return report
 
     def pause(self) -> None:
@@ -554,6 +666,7 @@ class MissionController:
     def cancel(self) -> None:
         self.record.status = CANCELLED
         self.save()
+        clear_active(self.path)
 
     def amend(self, field_name: str, value: Any, *, by_user: bool = False) -> None:
         """Change an assignment field. Only an explicit user change is allowed."""
@@ -595,6 +708,18 @@ class MissionController:
 # ---------------------------------------------------------------------- #
 # CLI: python -m blackheart.mission_integrity <command> ...
 # ---------------------------------------------------------------------- #
+def _resolve(path: str) -> "MissionController":
+    """A named record, else the mission in force, else a refusal."""
+    if path:
+        return MissionController.load(path)
+    controller = find_active_mission()
+    if controller is None:
+        raise MissionIntegrityError(
+            "no mission record was named and no mission is in force; "
+            "pass --path or start a mission")
+    return controller
+
+
 def _print(value: Any) -> None:
     print(json.dumps(value, indent=2, sort_keys=True, default=str))
 
@@ -613,33 +738,48 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_start.add_argument("--deliverable", action="append", default=[])
     p_start.add_argument("--criterion", action="append", default=[], metavar="ID:TEXT")
 
-    p_status = sub.add_parser("status", help="show the mission")
-    p_status.add_argument("--path", required=True)
+    p_status = sub.add_parser("status", help="show the mission in force (or --path)")
+    p_status.add_argument("--path", default="", help="a record path (default: the mission in force)")
 
     p_guard = sub.add_parser("guard", help="ask whether an action may run")
-    p_guard.add_argument("--path", required=True)
+    p_guard.add_argument("--path", default="", help="a record path (default: the mission in force)")
     p_guard.add_argument("--kind", default=RESEARCH, choices=KINDS)
     p_guard.add_argument("--action", required=True)
     p_guard.add_argument("--reason", default="")
     p_guard.add_argument("--return-to", default="")
 
     p_done = sub.add_parser("complete", help="mark a criterion MET with evidence")
-    p_done.add_argument("--path", required=True)
+    p_done.add_argument("--path", default="", help="a record path (default: the mission in force)")
     p_done.add_argument("--criterion", required=True)
     p_done.add_argument("--evidence", action="append", required=True)
 
     p_finish = sub.add_parser("finish", help="complete the mission when every criterion is MET")
-    p_finish.add_argument("--path", required=True)
+    p_finish.add_argument("--path", default="", help="a record path (default: the mission in force)")
 
     p_ckpt = sub.add_parser("checkpoint", help="record a verified checkpoint")
-    p_ckpt.add_argument("--path", required=True)
+    p_ckpt.add_argument("--path", default="", help="a record path (default: the mission in force)")
     p_ckpt.add_argument("--label", default="")
 
     p_recover = sub.add_parser("recover", help="restore the last verified checkpoint")
-    p_recover.add_argument("--path", required=True)
+    p_recover.add_argument("--path", default="", help="a record path (default: the mission in force)")
+
+    p_active = sub.add_parser("active", help="the mission in force, or none")
+    p_active.add_argument("--clear", action="store_true",
+                          help="drop the registration instead of reporting it")
 
     args = parser.parse_args(argv)
     try:
+        if args.command == "active":
+            if args.clear:
+                cleared = clear_active()
+                _print({"cleared": cleared, "pointer": str(active_pointer_path())})
+                return 0 if cleared else 2
+            ctl = find_active_mission()
+            if ctl is None:
+                _print({"mission": None, "detail": "no mission is in force"})
+                return 2
+            _print(ctl.summary())
+            return 0
         if args.command == "start":
             ctl = MissionController.start(
                 args.path, objective=args.objective, target=args.target, scope=args.scope,
@@ -647,7 +787,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 criteria=args.criterion)
             _print(ctl.summary())
             return 0
-        ctl = MissionController.load(args.path)
+        ctl = _resolve(args.path)
         if args.command == "status":
             _print(ctl.summary())
             return 0
