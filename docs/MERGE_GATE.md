@@ -104,3 +104,7 @@ nothing to do; `1` refused; `3` waiting for a run that has not finished.
   is refused by the gate and stays a human decision, always.
 - It does not protect `main` from a change that is wrong *and* green. A test
   suite is the only thing that catches that, and the gate trusts it.
+- It cannot gate the pull request that introduces it. Every workflow checks out
+  the default branch, so the gate that runs is the one already on `main`; a pull
+  request adding the gate is refused with that sentence and merged by hand,
+  once. After it lands, nothing needs a person.

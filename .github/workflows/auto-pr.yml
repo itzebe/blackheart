@@ -46,6 +46,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set +e
+          # The workflows run the gate from the default branch, so a pull request
+          # that *introduces* the gate cannot be gated by it. Say so plainly and
+          # refuse: a gate that cannot run must never read as a gate that passed.
+          python -c "import blackheart.mergegate" 2>/dev/null || {
+            echo "::error::the merge gate is not on the default branch yet (this pull request introduces it); merge it by hand"
+            exit 1
+          }
           python -m blackheart mergegate open-pr \
             --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME" --apply
           code=$?
