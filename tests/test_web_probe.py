@@ -730,3 +730,150 @@ def test_victim_impact_defaults_to_the_probe_surface():
         assert ev.differential is True and ev.kind.startswith("victim-")
     finally:
         server.shutdown()
+
+
+# --- the request-echo rule, one fixture per family -------------------------
+# Every detector below once matched bytes it had sent. Each case is a page that
+# reflects the request and nothing else, and must be REFUTED.
+
+
+class _ScriptJsonEcho(_Base):
+    """The payload is echoed verbatim inside a <script> JSON block."""
+
+    def do_GET(self):
+        q = self._q()
+        body = ('<html><script id="state" type="application/json">'
+                f'{{"q":"{q}"}}</script><p>ok</p></html>')
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+class _JsonEcho(_Base):
+    """The payload is echoed into a JSON response: data, never markup."""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(('{"q":"' + self._q() + '"}').encode())
+
+
+class _RedirectOnSite(_Base):
+    """A same-origin redirect that carries the target in its query string."""
+
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header("Location", "/login?next=" + self._q())
+        self.end_headers()
+
+
+class _RedirectOffSite(_Base):
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header("Location", self._q())
+        self.end_headers()
+
+
+class _HostEcho(_Base):
+    """Reflects the forged Host, but the answer is not shared-cacheable."""
+
+    def do_GET(self):
+        host = self.headers.get("Host", "")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(f"<html><link rel=canonical href=https://{host}/></html>".encode())
+
+
+class _HostEchoCacheable(_HostEcho):
+    def do_GET(self):
+        host = self.headers.get("Host", "")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Cache-Control", "public, max-age=600")
+        self.end_headers()
+        self.wfile.write(f"<html><link rel=canonical href=https://{host}/></html>".encode())
+
+
+class _TokenlessForm(_Base):
+    """A POST form with no token, on a page that sets no session cookie."""
+
+    def do_GET(self):
+        body = '<html><form method="post" action="/subscribe"><input name="email"></form></html>'
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+class _SessionForm(_TokenlessForm):
+    def do_GET(self):
+        body = '<html><form method="post" action="/account"><input name="email"></form></html>'
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Set-Cookie", "sid=abc; Path=/")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
+def _probe(handler, method, **kw):
+    server, base = _serve(handler)
+    try:
+        return getattr(WebProbe(_record(base), base, allow_private=True), method)(**kw)
+    finally:
+        server.shutdown()
+
+
+def test_the_payload_inside_a_script_block_is_not_executable():
+    r = _probe(_ScriptJsonEcho, "reflected_xss")
+    assert r.finding is False, r.detail
+    assert "script block" in r.detail
+
+
+def test_the_payload_in_a_json_response_is_data():
+    r = _probe(_JsonEcho, "reflected_xss")
+    assert r.finding is False, r.detail
+    assert "data, not markup" in r.detail
+
+
+def test_a_same_origin_location_carrying_the_target_is_not_an_open_redirect():
+    r = _probe(_RedirectOnSite, "open_redirect")
+    assert r.finding is False, r.detail
+    assert "same-origin" in r.detail
+
+
+def test_a_location_that_names_the_attacker_host_is_an_open_redirect():
+    r = _probe(_RedirectOffSite, "open_redirect")
+    assert r.finding is True, r.detail
+
+
+def test_a_reflected_host_without_a_shared_cache_is_a_lead_not_a_finding():
+    r = _probe(_HostEcho, "host_header_injection")
+    assert r.finding is False, r.detail
+    assert "not shared-cacheable" in r.detail
+
+
+def test_a_reflected_host_on_a_cacheable_response_is_a_finding():
+    r = _probe(_HostEchoCacheable, "host_header_injection")
+    assert r.finding is True, r.detail
+
+
+def test_a_tokenless_form_without_a_session_is_not_csrf():
+    r = _probe(_TokenlessForm, "csrf_protection")[0]
+    assert r.finding is False, r.detail
+    assert "no session cookie" in r.detail
+
+
+def test_a_tokenless_form_with_a_session_is_csrf():
+    r = _probe(_SessionForm, "csrf_protection")[0]
+    assert r.finding is True, r.detail
+
+
+def test_the_boolean_differential_ignores_a_reflected_payload():
+    """Two arms of a reflecting page differ only by the payload they echo."""
+    r = _probe(_Vulnerable, "sql_injection")
+    assert r.finding is False, r.detail
+    assert "reflected payload" in r.detail

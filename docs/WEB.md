@@ -91,6 +91,48 @@ invented by the client rather than found in the target.
 `--header NAME:VALUE` (repeatable) supplies a session cookie or API token, so an
 authenticated surface can be probed without a login flow.
 
+### A marker that came from the request is not evidence about the response
+
+The sharpest false positive in this layer is a detector matching bytes the probe
+itself sent. A page that echoes its own query satisfies any body grep, and modern
+frameworks echo constantly: a Next.js page writes the request into `og:url` and
+`__NEXT_DATA__`, so `?q=http://169.254.169.254/latest/meta-data/` appeared in the
+body and the SSRF probe reported *"response contains cloud-metadata content"* with
+the host as its evidence — measured on `spectrocoin.com` on 2026-12-31, where the
+body held no metadata field at all.
+
+One primitive now serves every family (`_echo_free`): the values the probe sent
+are stripped from the response — raw, percent-encoded, `+`-encoded, JSON-escaped
+and HTML-escaped, longest first so a short prefix cannot defeat a longer payload —
+before any signature is searched. Four detectors were matching the echo:
+
+- **SSRF** listed the metadata *host* as a signature. A signature is now content
+  only a metadata service returns (`ami-id`, `instance-id`,
+  `security-credentials`, `computemetadata`, `root:x:0:0`).
+- **SQL injection** compared the two arms' bodies directly, and the arms carry
+  different payloads, so any reflecting page differed by construction. The arms
+  are compared after their own payloads are stripped.
+- **Host header** called a reflected host a finding. Reflection is the
+  *mechanism*; impact needs a shared cache that may store the poisoned answer, so
+  the response must be `Cache-Control: public`/`s-maxage` or carry `X-Cache` /
+  `CF-Cache-Status` / `Surrogate-Control`, else the result is a lead and says so.
+- **CSRF** called a token-less `POST` form a finding on a page that sets no
+  session cookie, which is exactly what programs exclude ("CSRF on forms that
+  require no authentication"). No cookie means no session to ride, so it is
+  recorded as an observation, not a bug.
+
+Two soundness gaps of the same shape were closed beside them. **Reflection is not
+execution**: the XSS probe now requires the payload to land in markup a browser
+parses — a JSON or plain-text content type is data, and a `<script>`, `<style>` or
+comment body is text, so neither is a finding. And **a substring is not a
+destination**: the open-redirect probe parses `Location` and requires it to name
+the attacker's host, because `https://site/login?next=https://evil.example/` is a
+redirect the site still controls.
+
+Acceptance bar: `tests/test_web_probe.py` (one reflecting fixture per family, each
+REFUTED, beside a positive control that must still fire). Six of those nine tests
+fail against the pre-fix detectors, which is what makes them worth having.
+
 ## Active probes
 
 The classes a web program pays most for are not a plain GET. They are a separate,
