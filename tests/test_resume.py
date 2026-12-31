@@ -35,3 +35,17 @@ def test_nothing_authorised_is_an_empty_plan_that_says_so():
 def test_the_limit_keeps_the_live_capable_targets_first():
     plan = resume_plan([_t("z", research_only=True), _t("a"), _t("b")], limit=2)
     assert [i.slug for i in plan.start] == ["a", "b"]
+
+
+def test_the_priority_target_leads_every_plan():
+    plan = resume_plan([_t("zzz"), _t("aaa"), _t("instabox", research_only=True)], limit=3,
+                       priority=("instabox",))
+    assert plan.start[0].slug == "instabox"
+    assert plan.start[0].live_testing is False
+
+
+def test_the_priority_order_is_configurable_and_never_authorises(monkeypatch=None):
+    plan = resume_plan([_t("instabox"), _t("aaa")], limit=2, priority=("aaa",))
+    assert [i.slug for i in plan.start] == ["aaa", "instabox"]
+    closed = resume_plan([_t("instabox", permitted=False)], limit=2)
+    assert closed.empty, "a priority never authorises a program that forbids the work"

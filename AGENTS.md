@@ -613,6 +613,12 @@ naming why every other one is not started. Run it before anything else, start th
 first item with `blackheart autohunt` (or `blackheart drive`), and report what you
 started instead of asking what to do.
 
+The operator's priority target is woken **before any other task**: `instabox`
+leads every plan (`BLACKHEART_RESUME_PRIORITY` changes the order, a
+comma-separated list). Priority decides order only — it never authorises a target
+the program's own policy does not permit, and a priority name the registry does
+not carry is simply not offered.
+
 It runs no engine and authorises nothing itself: an item is offered only when the
 program's own policy permits the work, and a policy that restricts live testing
 starts in source-review mode, because a restriction narrows the work rather than

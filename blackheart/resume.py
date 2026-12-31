@@ -13,8 +13,14 @@ own policy already authorises it.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
+
+# An optional operator-declared first target (BLACKHEART_RESUME_PRIORITY). A
+# priority decides order only -- it never authorises a program the registry does
+# not carry, and a name it does not carry is simply not offered.
+DEFAULT_PRIORITY: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,7 +60,17 @@ class ResumePlan:
         return "\n".join(lines)
 
 
-def resume_plan(targets: Optional[Iterable[Any]] = None, *, limit: int = 5) -> ResumePlan:
+def priority_list(priority: Optional[Iterable[str]] = None) -> tuple[str, ...]:
+    """The operator's priority order: the argument, else the environment, else the default."""
+    if priority is not None:
+        return tuple(str(p).strip().lower() for p in priority if str(p).strip())
+    env = os.environ.get("BLACKHEART_RESUME_PRIORITY", "")
+    names = tuple(p.strip().lower() for p in env.split(",") if p.strip())
+    return names or DEFAULT_PRIORITY
+
+
+def resume_plan(targets: Optional[Iterable[Any]] = None, *, limit: int = 5,
+                priority: Optional[Iterable[str]] = None) -> ResumePlan:
     """Rank the authorised, unworked targets; name why every other one is skipped.
 
     Authorisation is the program's own, never this module's: an item is offered
@@ -86,6 +102,13 @@ def resume_plan(targets: Optional[Iterable[Any]] = None, *, limit: int = 5) -> R
             live_testing=not research_only,
         ))
 
-    start.sort(key=lambda i: (not i.live_testing, i.slug))
+    order = priority_list(priority)
+
+    def rank(item: ResumeItem) -> tuple:
+        slug = item.slug.lower()
+        ahead = order.index(slug) if slug in order else len(order)
+        return (ahead, not item.live_testing, item.slug)
+
+    start.sort(key=rank)
     return ResumePlan(start=tuple(start[:limit]) if limit else tuple(start),
                       skipped=tuple(skipped))
