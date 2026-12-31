@@ -166,9 +166,10 @@ def run_session(
     command: str,
     *,
     timeout_seconds: Optional[int] = None,
+    sync: Optional[RepoSync] = None,
 ) -> tuple[object, RepoSync]:
     """Sync the tree and run ``command`` inside it on the machine."""
-    sync = sync_repo(runner, repo)
+    sync = sync or sync_repo(runner, repo)
     res = runner.execute(
         command,
         cwd=f"{runner.remote_dir}/repo",
@@ -196,6 +197,7 @@ def start_detached(
     command: str,
     *,
     timeout_seconds: Optional[int] = None,
+    sync: Optional[RepoSync] = None,
 ) -> tuple[dict, RepoSync]:
     """Sync the tree and start ``command`` in the background on the machine.
 
@@ -205,7 +207,7 @@ def start_detached(
     :func:`read_run_status` reports the truth from those files -- running, or the
     command's own exit code -- however long it took.
     """
-    sync = sync_repo(runner, repo)
+    sync = sync or sync_repo(runner, repo)
     script = f"{runner.remote_dir}/{RUN_SCRIPT}"
     start = (
         f"printf '%s' {_sh_single_quote(command)} > {script} && "

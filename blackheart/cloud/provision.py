@@ -380,8 +380,19 @@ def provision_machine(
             step.status = "PRESENT"
             step.reason = "present after the verify pass"
 
+    # A machine that did not answer is not a ready machine. Measured: a session
+    # provisioned before its tree was synced, every step answered "no module
+    # named blackheart", nothing parsed, `missing` was empty -- and the plan read
+    # READY over a machine it knew nothing about.
+    answered = bool(report.engines) and bool(report.tools)
     if not install:
         report.status = "PLAN"
+    elif not answered:
+        report.status = "BLOCKED"
+        report.notes.append(
+            "the machine did not answer the doctor or the tool registry, so nothing "
+            "is known about its toolchain; a sync, an interpreter or a network "
+            "problem is named in the step tails")
     elif report.missing:
         report.status = "INCOMPLETE"
         report.notes.append(

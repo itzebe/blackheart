@@ -12226,7 +12226,14 @@ def cmd_cloud_session(args: argparse.Namespace) -> int:
             print(state["tail"])
         return EXIT_CLOUD_OK if state["status"] != "MISSING" else EXIT_CLOUD_FAILED
 
+    synced = None
     if getattr(args, "provision", False):
+        # The doctor runs inside the synced tree, so the tree has to be there
+        # first: provisioning before the sync made every step answer "no module
+        # named blackheart", and the plan read that as an unknowable machine.
+        from .cloud.session import sync_repo
+
+        synced = sync_repo(runner, repo)
         rc = _cloud_provision_machine(runner, args)
         if rc == EXIT_CLOUD_MACHINE_UNAVAILABLE:
             return rc
@@ -12237,7 +12244,7 @@ def cmd_cloud_session(args: argparse.Namespace) -> int:
         from .cloud.session import start_detached
 
         try:
-            started, sync = start_detached(runner, repo, cmd)
+            started, sync = start_detached(runner, repo, cmd, sync=synced)
         except (CloudError, RemoteExecutionError) as exc:
             print(f"cloud: session failed: {exc}", file=sys.stderr)
             return EXIT_CLOUD_FAILED
@@ -12252,7 +12259,8 @@ def cmd_cloud_session(args: argparse.Namespace) -> int:
         return EXIT_CLOUD_OK
 
     try:
-        res, sync = run_session(runner, repo, cmd, timeout_seconds=args.timeout)
+        res, sync = run_session(runner, repo, cmd, timeout_seconds=args.timeout,
+                                sync=synced)
     except (CloudError, RemoteExecutionError) as exc:
         print(f"cloud: session failed: {exc}", file=sys.stderr)
         return EXIT_CLOUD_FAILED

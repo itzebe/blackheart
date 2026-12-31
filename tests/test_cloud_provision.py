@@ -20,7 +20,7 @@ class FakeRunner:
     """The slice of ``CloudRunner`` the plan uses, with a simulated toolchain."""
 
     def __init__(self, *, engines=None, tools=None, fail=(), timeout=(), marker=None,
-                 toolchain=None):
+                 toolchain=None, silent=False):
         self.machine_name = "box"
         self.remote_dir = "/data/home/.blackheart/engagements/provision"
         self.engines = dict(engines or {n: "MISSING" for n in P.engine_names()})
@@ -30,6 +30,7 @@ class FakeRunner:
         self.timeout = set(timeout)
         self.files: dict = {} if marker is None else {P.MARKER_REL: marker}
         self.commands: list = []
+        self.silent = silent
 
     # -- the surface the plan uses -------------------------------------- #
     def execute(self, cmd, *, cwd=None, envs=None, timeout_seconds=None, check=False):
@@ -44,6 +45,10 @@ class FakeRunner:
             duration_ms = 1
 
         res = _Result()
+        if self.silent:
+            res.exit_code = 1
+            res.stdout = ""
+            return res
         for needle in self.timeout:
             if needle in cmd:
                 res.timed_out = True
@@ -141,6 +146,17 @@ def test_a_full_volume_is_cleaned_before_a_build():
     assert "go clean -modcache" in runner.commands[0]
     assert "pip cache purge" in runner.commands[0]
     assert "freed 8789 MiB" in step.reason
+
+
+def test_a_machine_that_did_not_answer_is_blocked_never_ready():
+    # Every command answered "no module named blackheart" (a session provisioned
+    # before its sync): nothing parsed, so nothing is known -- and an empty
+    # `missing` must not read as READY.
+    runner = FakeRunner(engines={}, tools=[], silent=True)
+    report = P.provision_machine(runner)
+    assert report.status == "BLOCKED"
+    assert report.ready is False
+    assert any("did not answer" in n for n in report.notes)
 
 
 def test_a_plan_with_tools_still_missing_does_not_block_the_session():
