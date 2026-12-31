@@ -153,15 +153,16 @@ the moment its mechanism is bypassed, not when someone notices.
 
 ## 9. A change reaches main only green, clean and verified end to end
 
-**Rule.** The merge workflow squashes a pull request only when it is not a draft, carries the ``automerge`` label, and ``ci`` on its own head has concluded successfully; it refuses a change that carries a finding or submission artifact. The agent applies that label only after the class's own evidence re-checks on the tree, and confirms afterwards that the merged commit touches only the change and that main is green.
+**Rule.** The merge workflow squashes a pull request only when it is not a draft, its head is a branch in this repository (never a fork), it carries no ``no-automerge`` veto, and ``ci`` on its own head has concluded successfully; it names that head in the merge, so a commit pushed after the run is never merged, and it refuses a change that carries a finding or submission artifact. No label is needed: the change merges itself once it is green, and the merged commit is confirmed afterwards to touch only the change.
 
 **May never:**
 
-- label a draft, a conflicted pull request or one whose head is not green.
+- merge a draft, a conflicted pull request, a fork, or a head that is not green.
+- merge a commit other than the one ci verified.
 - merge a change whose evidence was not re-run on the tree being merged.
 - merge a change that carries a finding, an evidence record or a submission package.
 
-**Why.** 'Green' is a fact about a run, not an opinion about a change. Waiting for the run on the exact head that will be merged is what separates a gate from a ritual.
+**Why.** 'Green' is a fact about a run, not an opinion about a change. Waiting for the run on the exact head that will be merged is what separates a gate from a ritual. The trust boundary is the repository: a branch here already needs push access, so requiring a manual label added a human step without adding a check, while a fork needs one that it never had.
 
 **If broken.** An unverified change lands on main, and the next measurement is taken over a tree nobody proved.
 

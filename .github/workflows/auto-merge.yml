@@ -1,11 +1,20 @@
 name: auto-merge
 
-# The unattended chain ends here: a pull request that carries the ``automerge``
-# label is merged only once the ``ci`` workflow on its own head has concluded
-# successfully, so "green" is the gate and never an opinion. The label is refused
-# for a change that carries a finding, an evidence record or a submission package
-# -- those decisions stay human because the evidence and bounty gates exist so
-# that they are never automatic.
+# The unattended chain ends here: a pull request merges itself once the ``ci``
+# workflow on its own head has concluded successfully, so "green" is the gate and
+# never an opinion. Nothing else about a change is decided here.
+#
+# The trust boundary is the repository, not a tick: only a head branch in *this*
+# repository is eligible, so a pull request from a fork can never auto-merge, and
+# creating a branch here already requires push access. ``no-automerge`` is the
+# operator's veto and is honoured on any pull request; ``automerge`` is optional
+# and no longer needed. A change that carries a finding, an evidence record or a
+# submission package is always refused -- those decisions stay human because the
+# evidence and bounty gates exist so that they are never automatic.
+#
+# The merge names the head it verified (``--match-head-commit``), so a commit
+# pushed after ``ci`` finished is never merged: that head runs its own ``ci`` and
+# its own merge.
 #
 # The wait is done here rather than by GitHub's own auto-merge because that
 # mechanism only waits for *required* status checks, and a repository with none
@@ -13,7 +22,7 @@ name: auto-merge
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, ready_for_review]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
 
 # One run per pull request. Opening a PR and labelling it fire two events, so two
 # runs used to wait for the same `ci` and then race to merge; the loser died with
@@ -57,8 +66,9 @@ jobs:
     needs: refuse-finding-artifacts
     if: >-
       needs.refuse-finding-artifacts.outputs.ok == 'true' &&
-      contains(github.event.pull_request.labels.*.name, 'automerge') &&
-      github.event.pull_request.draft == false
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !contains(github.event.pull_request.labels.*.name, 'no-automerge')
     runs-on: ubuntu-latest
     steps:
       - name: Wait for the ci workflow on this head, then merge (squash)
@@ -67,7 +77,11 @@ jobs:
         run: |
           head="${{ github.event.pull_request.head.sha }}"
           pr="${{ github.event.pull_request.html_url }}"
-          for _ in $(seq 1 90); do
+          echo "eligible: same-repository head $head, no no-automerge label, not a draft"
+          # 180 minutes: a full ci run on this repository measures 63-95 minutes
+          # (the engine and toolchain jobs dominate), so a 90-minute ceiling
+          # failed a green run that was still finishing.
+          for _ in $(seq 1 180); do
             line=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci \
                      --commit "$head" --limit 20 \
                      --json event,status,conclusion \
@@ -83,7 +97,7 @@ jobs:
                   echo "this pull request is already $state; nothing to merge"
                   exit 0
                 fi
-                if gh pr merge --squash "$pr"; then
+                if gh pr merge --squash --match-head-commit "$head" "$pr"; then
                   exit 0
                 fi
                 # A concurrent run may have merged the same head between the
@@ -91,6 +105,14 @@ jobs:
                 state=$(gh pr view "$pr" --json state --jq .state)
                 if [ "$state" = "MERGED" ]; then
                   echo "the merge was completed by another run; state is MERGED"
+                  exit 0
+                fi
+                # The head moved after ci ran on it: the new commit has its own
+                # ci run and its own merge, so this run stops cleanly rather than
+                # merging a commit it never verified.
+                now=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
+                if [ "$now" != "$head" ]; then
+                  echo "the head moved to $now after ci ran on $head; the new head runs its own ci and its own merge"
                   exit 0
                 fi
                 echo "::error::the merge failed and the pull request is $state"
@@ -101,5 +123,5 @@ jobs:
             fi
             sleep 60
           done
-          echo "::error::the ci workflow did not finish within 90 minutes; this change is not merged"
+          echo "::error::the ci workflow did not finish within 180 minutes; this change is not merged"
           exit 1

@@ -20,15 +20,35 @@ def _workflow(name: str) -> str:
 
 def test_auto_merge_is_gated_by_checks_not_by_a_decision():
     text = _workflow("auto-merge.yml")
-    # The label opts a change in, and the workflow waits for the `ci` workflow on
-    # this head before merging. `gh pr merge --auto` is *not* enough: GitHub only
-    # waits for *required* checks, and a repository with none configured merges
-    # the moment auto-merge is armed -- which is how #428 merged mid-run.
-    assert "automerge" in text
+    # The merge is automatic: no label is required, and the workflow waits for the
+    # `ci` workflow on this head before merging. `gh pr merge --auto` is *not*
+    # enough: GitHub only waits for *required* checks, and a repository with none
+    # configured merges the moment auto-merge is armed -- which is how #428 merged
+    # mid-run.
     assert "--workflow ci" in text
     assert "gh pr merge --squash" in text
     assert "gh pr merge --auto" not in text
     assert "pull_request" in text
+    assert "contains(github.event.pull_request.labels.*.name, 'automerge')" not in text
+
+
+def test_auto_merge_needs_no_label_and_refuses_a_fork():
+    """The gate is the repository, not a tick someone has to remember.
+
+    A head branch in this repository already requires push access, so a label
+    added a human step without adding a check. A fork never had that access, and
+    a labelled fork used to be mergeable -- `no-automerge` is the veto that
+    remains, and the merge names the head ci verified.
+    """
+    text = _workflow("auto-merge.yml")
+    assert "head.repo.full_name == github.repository" in text
+    assert "!contains(github.event.pull_request.labels.*.name, 'no-automerge')" in text
+    assert "--match-head-commit" in text
+    # A commit pushed after ci ran is not merged by this run.
+    assert '--json headRefOid --jq .headRefOid' in text
+    assert 'if [ "$now" != "$head" ]' in text
+    # The wait covers a real run: 63-95 minutes measured, so 90 was too short.
+    assert "seq 1 180" in text
 
 
 def test_the_merge_gate_is_idempotent_under_a_duplicate_trigger():
