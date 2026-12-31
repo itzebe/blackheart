@@ -127,7 +127,7 @@ def test_a_closed_target_with_no_source_is_read_from_its_artifact(tmp_path):
     import json
     import shutil
 
-    artifact = FIXTURES / "closed_component" / "out" / "OpenVault.sol" / "OpenVault.json"
+    artifact = FIXTURES / "closed_component" / "artifacts" / "OpenVault.sol" / "OpenVault.json"
     target = tmp_path / "out" / "OpenVault.sol"
     target.mkdir(parents=True)
     shutil.copy(artifact, target / "OpenVault.json")
