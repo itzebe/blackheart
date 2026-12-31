@@ -166,7 +166,7 @@ def bmc(
                     + (f" (first: {result.unknown_guards[0]})"
                        if getattr(result, "unknown_guards", None) else "")
                     + "; an "
-                    f"undecided path is not a proof"), bound=bound,
+                    "undecided path is not a proof"), bound=bound,
         )
     return BmcResult(
         verdict=UNSAT, depth=depth, paths=result.paths, solver=result.solver,

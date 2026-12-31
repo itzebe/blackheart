@@ -33,13 +33,13 @@ from typing import Any, Optional
 
 from ..invariants.engine import InvariantSpec, OpSpec
 from .js_ts_synth import ACCOUNTS, PureState
+from .ledger_synth import _ELIXIR_MODULE, _elixir_methods, _elixir_module
 
 #: ``lib/`` is build output in a JS tree and the *source* directory of an Elixir
 #: one, so the shared hygiene rule cannot be used here: it would exclude every
 #: Phoenix file and report "no route" about a tree full of them.
 _SKIP_PARTS = frozenset({"test", "tests", "deps", "_build", "node_modules",
                          "cover", "doc"})
-from .ledger_synth import _ELIXIR_MODULE, _elixir_methods, _elixir_module
 
 _MUTATING_NAMES = frozenset({"create", "update", "delete", "destroy"})
 _WRITE_BODY = re.compile(

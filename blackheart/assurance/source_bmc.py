@@ -394,7 +394,8 @@ def _inline_internal(target: Any,
     for name, model in named:
         sub = (subs.get(name.split(".", 1)[0])
                if isinstance(subs, dict) else target)
-        if not getattr(model, "calls", ()) or not hasattr(sub, "inlined_steps"):
+        if sub is None or not getattr(model, "calls", ()) \
+                or not hasattr(sub, "inlined_steps"):
             out.append((name, model))
             continue
         try:
