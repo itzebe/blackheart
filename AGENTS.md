@@ -455,6 +455,22 @@ destructive testing, no fabricated evidence) and item 9 (the operator's word) ar
 in tension only in appearance -- the restrictions are the one thing the operator's
 word cannot override. A run that would cross one stops and reports the boundary.
 
+**Authorization is granted once, not per mission** (`blackheart/authz/envelope.py`).
+The operator writes one dated envelope naming the programs they authorize, the
+assets each covers and the mode (`ACTIVE_TESTING` / `READ_ONLY_SOURCE_REVIEW` /
+`MONITOR`); every run then reads it and acts inside it, with no per-target flag and
+no prompt. `Target.submission_permitted` consults it (`authz_source == "envelope"`),
+and `Envelope.authorization_record` builds the dated record the existing gate
+already consumes, so `assert_authorized` still decides every asset. The envelope
+grants the operator's two gates and nothing else: a program's own facts
+(`program_status`, `ai_agent_allowed`) are never overridden, an asset outside a
+grant is refused, and an absent, unsigned, undated, expired, unparsable or
+unknown-mode envelope authorizes nothing -- each is a reason, never a silent
+grant. A grant that stays silent about eligibility leaves the gate closed. Do not
+replace this with "no record means permission": that removes the one condition
+the operator's word cannot override. Acceptance bar:
+`tests/test_authz_envelope.py`.
+
 ## A claim is grounded in an artifact, or it is not made
 
 `blackheart/grounding/` (`blackheart ground`) is the mechanical half of "a guess is
