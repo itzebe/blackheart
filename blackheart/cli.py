@@ -7481,6 +7481,7 @@ def cmd_selfimprove(args: argparse.Namespace) -> int:
     plan, never a tier: the depth stays what ``depth-scan`` measured.
     """
     from . import selfimprove
+    from .mission_integrity import MissionGuardError, MissionIntegrityError
 
     try:
         if args.apply:
@@ -7495,6 +7496,11 @@ def cmd_selfimprove(args: argparse.Namespace) -> int:
         actions = selfimprove.plan(args.source, root=args.root or ".")
     except selfimprove.SelfImproveNotAuthorized as exc:
         print(f"selfimprove: {exc}", file=sys.stderr)
+        return 2
+    except (MissionGuardError, MissionIntegrityError) as exc:
+        # Discovery is on: a registered mission that is not active (or cannot be
+        # read) refuses provisioning, and a traceback is not a refusal.
+        print(f"selfimprove: refused by the mission in force: {exc}", file=sys.stderr)
         return 2
     for action in actions:
         print(f"{action.status:<9} {action.kind:<9} {action.target}")

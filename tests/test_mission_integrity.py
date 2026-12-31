@@ -464,3 +464,18 @@ def test_cli_commands_default_to_the_mission_in_force(tmp_path, monkeypatch, cap
     assert main(["complete", "--criterion", "c1", "--evidence", "e1"]) == 0
     assert main(["finish"]) == 0
     assert main(["status"]) == 2  # the completed mission is no longer in force
+
+
+def test_the_selfimprove_cli_reports_a_mission_refusal_without_a_traceback(
+        tmp_path, monkeypatch, capsys):
+    """Discovery is on, so provisioning can be refused: that must read as a refusal."""
+    from blackheart.cli import main
+
+    _isolated_mission_home(tmp_path, monkeypatch)
+    ctl = MissionController.start(tmp_path / "m.json", objective="Audit Vault",
+                                  criteria=["c1:ingest"])
+    ctl.pause()
+    code = main(["selfimprove", str(tmp_path / "src"), "--apply",
+                 "--authorized-by", "operator", "--root", str(tmp_path / "root")])
+    assert code == 2
+    assert "refused by the mission in force" in capsys.readouterr().err
