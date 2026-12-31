@@ -1,0 +1,5 @@
+{
+  "machine": "jonathan",
+  "require": "when_credentialed",
+  "note": "Every chat started in this repository runs its work on the InstaBox machine. See AGENTS.md and docs/CLOUD_EXECUTION.md."
+}

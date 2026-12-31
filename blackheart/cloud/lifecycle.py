@@ -216,9 +216,16 @@ def state_dir(override: Optional[str] = None) -> Path:
 
 
 def cloud_required(env: Optional[Mapping[str, str]] = None) -> bool:
-    """``BLACKHEART_REQUIRE_CLOUD=1`` makes the barrier mandatory for every task."""
-    env = env if env is not None else os.environ
-    return (env.get(ENV_REQUIRE) or "").strip().lower() in ("1", "true", "yes", "on")
+    """Is the machine mandatory for this tree?
+
+    ``BLACKHEART_REQUIRE_CLOUD`` decides when it says anything; otherwise the
+    repository's own declaration (``.blackheart/cloud.json``) does. The rule
+    lives in :mod:`blackheart.cloud.policy`, which also answers *which* machine
+    and whether a heavy command may run locally at all.
+    """
+    from .policy import cloud_required as _policy_required
+
+    return _policy_required(env)
 
 
 # --------------------------------------------------------------------------- #

@@ -30,6 +30,51 @@ The canonical, machine-readable form of this identity lives in
 `PERSONA_TAGLINE`). Render it with `python3 -m blackheart mindset --persona`.
 Do not restate it by hand — read it from the module.
 
+## Where the work runs: the machine, not the chat
+
+**A chat started in this repository runs its work on the InstaBox machine.** This
+tree declares it in `.blackheart-cloud.json`
+(`{"machine": "jonathan", "require": "when_credentialed"}`), and the declaration
+is enforced, not advisory:
+
+- **The rule** (`blackheart/cloud/policy.py`). `require` is
+  `"when_credentialed"` — mandatory whenever the InstaBox credential is present,
+  which is exactly a chat (the harness injects it) and exactly not CI (it has
+  none), so the same file makes a chat use the machine and leaves CI local and
+  credential-free. `BLACKHEART_REQUIRE_CLOUD=1|0` overrides it, and
+  `BLACKHEART_ALLOW_LOCAL=1` is the operator's word for one local run.
+- **The refusal.** With the credential present, `pipeline`, `mission`, `hunt`,
+  `campaign`, `drive`, `crew`, `solve`, `recruit`, `autonomy`, `fuzz` and `loop`
+  refuse to run in the sandbox (exit 2) and print the exact command to use
+  instead. Cheap inspection (`doctor`, `coverage`, `ground`, `scan`, `version`,
+  `cloud policy`) stays local — it is what a machine checks itself with.
+- **The command that puts the work there.** `blackheart cloud session -- <command>`
+  runs the barrier, **syncs the working tree** to the engagement, runs the command
+  there with the tree on `PYTHONPATH` and the machine's own `python3`, and fetches
+  the artifacts it declares with each SHA-256 verified:
+
+      blackheart cloud session --engagement e1 -- \
+        'python3 -m blackheart pipeline --source tests/fixtures/solvency --contract VulnerableBank'
+
+  So the agent writes `blackheart cloud session -- blackheart <command>` where it
+  used to write `blackheart <command>`. Inside the session
+  `BLACKHEART_CLOUD_SESSION=1` lets the command run, and the credential is never
+  sent: a nested `blackheart cloud` call there fails closed.
+- **What stays behind.** The session's writes (a finding, a report, the private
+  research store) live on the machine unless fetched with `--artifact
+  REMOTE[:NAME]`; the sync excludes `.git`, `research/` (the private store at the
+  root, never the `blackheart/research/` package), `vendor/`, virtualenvs and
+  caches. A tree over the 128 MiB cap is refused, never truncated.
+- **Ask it.** `blackheart cloud policy [--json]` prints the declaration, the
+  resolved requirement and whether this process is a session.
+
+Live proof on the machine: `cloud session` synced 5,614 files (57.6 MB) in ~14 s,
+`blackheart version` there answered `1.1.0 (python 3.13.5, Linux-6.18.60-instabox)`,
+`scan` produced a verified artifact, and a `pipeline --source ... --contract
+VulnerableBank` session reproduced `VulnerableBank:solvency:balanceOf-SolvencyToken`
+on the box in 79 s. Acceptance bars: `tests/test_cloud_policy.py`,
+`tests/test_cloud_session.py`; see `docs/CLOUD_EXECUTION.md`.
+
 ## The question every mission answers
 
 Under that identity, every mission answers one question, from the position of the
