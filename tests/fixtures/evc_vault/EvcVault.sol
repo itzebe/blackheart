@@ -115,3 +115,20 @@ contract HealthVault is EVCUtil {
         return 0x12345678;
     }
 }
+
+/// A contract that overrides the helper to delegate to the EVC base, the way a
+/// project re-exports `EVCUtil`'s semantics.
+contract DelegatingVault is EVCUtil {
+    uint256 public total;
+
+    constructor(address _evc) EVCUtil(_evc) {}
+
+    function _msgSender() internal view virtual override returns (address) {
+        return EVCUtil._msgSender();
+    }
+
+    function poke(address who) external {
+        require(who == _msgSender(), "not the sender");
+        total += 1;
+    }
+}
