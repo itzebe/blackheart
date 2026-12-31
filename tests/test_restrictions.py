@@ -72,8 +72,12 @@ def test_the_restrictions_cover_the_named_safety_floor() -> None:
 def test_the_merge_restriction_is_bound_to_the_workflow() -> None:
     """The claim 'main only takes verified changes' is checked against the YAML."""
     workflow = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
-    assert "labels.*.name, 'automerge'" in workflow
+    # The gate is mechanical: a same-repository head (never a fork), not a draft,
+    # no no-automerge veto, merged with the head ci verified. No label is needed.
+    assert "head.repo.full_name == github.repository" in workflow
     assert "draft == false" in workflow
+    assert "no-automerge" in workflow
+    assert "--match-head-commit" in workflow
     assert "gh pr merge --squash" in workflow
     merge = mandate.restriction_for("auto-merge-only-a-verified-change")
     assert merge is not None
