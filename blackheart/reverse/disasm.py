@@ -220,14 +220,17 @@ class ControlFlowGraph:
 
 
 #: Instructions that may sit between a pushed constant and the JUMP it feeds.
-_TRANSPARENT = frozenset({0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
-                          0x88, 0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x8E, 0x8F,
-                          0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97,
-                          0x98, 0x99, 0x9A, 0x9B, 0x9C, 0x9D, 0x9E, 0x9F})
+#: Only ``DUP1`` qualifies: it duplicates the top, so the pushed value is still
+#: on top when the JUMP executes. A ``SWAP`` or a ``DUP2+`` *reorders* the stack,
+#: so the nearest PUSH is no longer the destination -- treating them as
+#: transparent made an unrelated address literal look like a jump target, which
+#: is how 198 "not a block start" notes appeared on a real 39 KB contract whose
+#: every such block was really a ``return`` from the stack.
+_TRANSPARENT = frozenset({0x80})
 
 
 def _constant_before(instructions: list[Instruction], index: int) -> int | None:
-    """The value pushed by the last PUSH before ``index``, through DUP/SWAP noise.
+    """The value pushed by the last PUSH before ``index``, through DUP1 only.
 
     A JUMPI consumes ``(dest, condition)``; the destination is pushed first. Only
     a constant destination is a resolved edge -- anything else is dynamic.
@@ -306,8 +309,17 @@ def build_cfg(code: str | bytes) -> ControlFlowGraph:
                 # tail call): the callee runs, and control may resume after it.
                 block.successors = (target,)
                 block.call_target = target
+                # A continuation is only a real return site if the EVM could jump
+                # to it, i.e. it starts with JUMPDEST. The byte after a JUMP is a
+                # leader whether or not it is a JUMPDEST, so accepting it blindly
+                # made a *tail call* -- which has no continuation at all -- return
+                # into whatever code followed, leaking one function's effects into
+                # another's summary.
                 nxt = block.end + last.size
-                block.return_site = nxt if nxt in by_start else None
+                nxt_block = by_start.get(nxt)
+                if nxt_block is not None and nxt_block.instructions and \
+                        nxt_block.instructions[0].op == 0x5B:
+                    block.return_site = nxt
             elif target is not None:
                 block.invalid_target = True
             elif any(i.op in (0x10, 0x11) for i in block.instructions):

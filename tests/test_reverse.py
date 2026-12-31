@@ -519,3 +519,40 @@ def test_unguarded_writers_of_different_slots_are_not_siblings():
     code = _two_selector("11111111", GUARDED_WRITE, "22222222", other_slot)
     report = reverse_report(code)
     assert "unguarded-sibling-write" not in [lead.rule for lead in report.findings]
+
+
+def test_a_swap_between_a_literal_and_the_jump_is_not_a_jump_target():
+    # solc's epilogue is `PUSH20 <an address literal>; SWAP1; JUMP`: the literal is
+    # a value being returned, and the destination is whatever the SWAP brought to
+    # the top. Reading the literal as the destination produced 198 "constant jump
+    # target is not a block start" notes on a real 39 KB oracle implementation,
+    # every one of them a plain return. Only DUP1 leaves a pushed value on top.
+    code = asm([
+        ("push", 20, 0x9FE46736679D2D9A65F0992F2272DE9F3C7FA6E0),
+        ("raw", "90"),           # SWAP1
+        ("op", "JUMP"),
+        ("op", "JUMPDEST"),
+        ("op", "STOP"),
+    ])
+    cfg = build_cfg(code)
+    assert cfg.invalid_targets == ()
+    assert any(b.return_jump for b in cfg.blocks), "the destination came from the stack"
+
+
+def test_a_tail_call_does_not_invent_a_return_site():
+    # The byte after a JUMP is a block leader whether or not it is a JUMPDEST, so
+    # accepting it as the continuation made a tail call -- which has no
+    # continuation -- return into whatever code followed and leak one function's
+    # effects into another's summary.
+    code = asm([
+        ("push_label", 2, "callee"),
+        ("op", "JUMP"),
+        ("op", "STOP"),          # not a JUMPDEST: the EVM could not return here
+        ("label", "callee"),
+        ("op", "JUMPDEST"),
+        ("op", "STOP"),
+    ])
+    cfg = build_cfg(code)
+    caller = cfg.block_at(0)
+    assert caller is not None and caller.call_target is not None
+    assert caller.return_site is None

@@ -63,6 +63,23 @@ check. The traversal therefore carries the return sites of the calls it has
 actually made, so a function's post-call writes are in its summary and a function
 that makes no call inherits nothing.
 
+Two precision rules decide whether a destination is even a constant:
+
+- **Only `DUP1` may sit between the `PUSH` and the `JUMP`.** It duplicates the
+  top, so the pushed value is still the destination. A `SWAP` or a `DUP2+`
+  reorders the stack, and the nearest `PUSH` is then some other value. solc's
+  epilogue is `PUSH20 <address literal>; SWAP1; JUMP`, so treating `SWAP` as
+  transparent read the literal as a target: on a real 38,964-byte oracle
+  implementation that produced **198** "constant jump target is not a block start"
+  notes, every one of them a plain return, and left 41 of 53 function summaries
+  unattributable (the worst reaching 44 other entries). With the rule, the same
+  contract reports **0** such notes and 30 of 53 unattributable, the worst
+  reaching 5.
+- **A return site must be a `JUMPDEST`.** The byte after a `JUMP` is a block
+  leader whether or not it is a `JUMPDEST`, so accepting it blindly made a tail
+  call — which has no continuation — return into whatever code followed.
+
+
 ## Worked example
 
 ```bash
