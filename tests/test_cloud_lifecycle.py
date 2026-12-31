@@ -25,7 +25,6 @@ import pytest
 from blackheart.cloud import (
     CloudConfig,
     InstaBoxClient,
-    MachineNotReady,
     new_idempotency_key,
 )
 from blackheart.cloud import lifecycle as L
