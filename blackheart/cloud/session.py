@@ -179,6 +179,85 @@ def run_session(
     return res, sync
 
 
+#: The detached run's own files, in the synced tree's parent on the machine.
+RUN_SCRIPT = "run.cmd"
+RUN_LOG = "run.log"
+RUN_EXIT = "run.exit"
+
+
+def _sh_single_quote(text: str) -> str:
+    """Quote ``text`` for sh, including the single quotes inside it."""
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def start_detached(
+    runner: CloudRunner,
+    repo: Path,
+    command: str,
+    *,
+    timeout_seconds: Optional[int] = None,
+) -> tuple[dict, RepoSync]:
+    """Sync the tree and start ``command`` in the background on the machine.
+
+    One API call is capped at 600 s, so a search that legitimately runs longer
+    cannot be a single exec: it would be cut off half way and read as a crash.
+    A detached run writes ``run.log`` and ``run.exit`` beside the tree, and
+    :func:`read_run_status` reports the truth from those files -- running, or the
+    command's own exit code -- however long it took.
+    """
+    sync = sync_repo(runner, repo)
+    script = f"{runner.remote_dir}/{RUN_SCRIPT}"
+    start = (
+        f"printf '%s' {_sh_single_quote(command)} > {script} && "
+        f"cd {runner.remote_dir}/repo && "
+        f"rm -f {runner.remote_dir}/{RUN_EXIT} && "
+        f"(nohup sh {script} > {runner.remote_dir}/{RUN_LOG} 2>&1; "
+        f"echo $? > {runner.remote_dir}/{RUN_EXIT}) > /dev/null 2>&1 & "
+        f"echo STARTED"
+    )
+    res = runner.execute(
+        start,
+        cwd=f"{runner.remote_dir}/repo",
+        envs=session_env(runner),
+        timeout_seconds=60,
+        check=False,
+    )
+    out = getattr(res, "stdout", "") or ""
+    if "STARTED" not in out:
+        raise RemoteExecutionError(
+            "the detached run did not start: " + (out[-400:] or "no output")
+        )
+    return {"started": True, "log": f"{runner.remote_dir}/{RUN_LOG}",
+            "exit_file": f"{runner.remote_dir}/{RUN_EXIT}"}, sync
+
+
+def read_run_status(runner: CloudRunner, *, tail_bytes: int = 2000) -> dict:
+    """The detached run's state, read from the files it writes on the machine."""
+    probe = (
+        f"if [ -f {runner.remote_dir}/{RUN_EXIT} ]; then "
+        f"echo \"BLACKHEART_EXIT=$(cat {runner.remote_dir}/{RUN_EXIT})\"; "
+        f"else echo BLACKHEART_EXIT=RUNNING; fi; "
+        f"tail -c {int(tail_bytes)} {runner.remote_dir}/{RUN_LOG} 2>/dev/null || true"
+    )
+    res = runner.execute(probe, timeout_seconds=60, check=False)
+    out = getattr(res, "stdout", "") or ""
+    status = "MISSING"
+    exit_code: Optional[int] = None
+    for line in out.splitlines():
+        if line.startswith("BLACKHEART_EXIT="):
+            value = line.split("=", 1)[1].strip()
+            if value == "RUNNING":
+                status = "RUNNING"
+            else:
+                status = "DONE"
+                try:
+                    exit_code = int(value)
+                except ValueError:
+                    exit_code = None
+    body = out.split("\n", 1)[1] if "\n" in out else ""
+    return {"status": status, "exit_code": exit_code, "tail": body.strip()}
+
+
 def fetch_artifacts(
     runner: CloudRunner, specs: Iterable[str]
 ) -> list:
@@ -196,9 +275,14 @@ __all__ = [
     "EXCLUDE_TOP_LEVEL",
     "MAX_ARCHIVE_BYTES",
     "RepoSync",
+    "RUN_EXIT",
+    "RUN_LOG",
+    "RUN_SCRIPT",
     "build_archive",
     "fetch_artifacts",
+    "read_run_status",
     "run_session",
     "session_env",
+    "start_detached",
     "sync_repo",
 ]

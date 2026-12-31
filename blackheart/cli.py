@@ -12197,7 +12197,7 @@ def cmd_cloud_session(args: argparse.Namespace) -> int:
         print(f"cloud: {repo} does not look like the blackheart repository "
               f"(no blackheart/ package)", file=sys.stderr)
         return EXIT_CLOUD_FAILED
-    if not args.command:
+    if not args.command and not getattr(args, "status", False):
         print("cloud: a session needs a command, e.g. "
               "blackheart cloud session -- blackheart hunt --target vulnerable",
               file=sys.stderr)
@@ -12216,7 +12216,41 @@ def cmd_cloud_session(args: argparse.Namespace) -> int:
     runner.identity = identity
     runner.create()
 
+    if getattr(args, "status", False):
+        from .cloud.session import read_run_status
+
+        state = read_run_status(runner)
+        print(f"# engagement {engagement_id}: {state['status']}"
+              + (f" (exit {state['exit_code']})" if state["exit_code"] is not None else ""))
+        if state["tail"]:
+            print(state["tail"])
+        return EXIT_CLOUD_OK if state["status"] != "MISSING" else EXIT_CLOUD_FAILED
+
+    if getattr(args, "provision", False):
+        rc = _cloud_provision_machine(runner, args)
+        if rc != EXIT_CLOUD_OK:
+            return rc
+
     cmd = args.command[0] if len(args.command) == 1 else " ".join(args.command)
+
+    if getattr(args, "detach", False):
+        from .cloud.session import start_detached
+
+        try:
+            started, sync = start_detached(runner, repo, cmd)
+        except (CloudError, RemoteExecutionError) as exc:
+            print(f"cloud: session failed: {exc}", file=sys.stderr)
+            return EXIT_CLOUD_FAILED
+        print(f"# detached session {engagement_id} on {runner.machine_name}: {cmd}")
+        print(f"# synced {sync.files} file(s), {sync.size} bytes, "
+              f"sha256={sync.archive_sha256[:16]}... to {sync.remote_path}")
+        print(f"# log:  {started['log']}")
+        print(f"# check: blackheart cloud session --engagement {engagement_id} --status")
+        if args.json:
+            print(json.dumps({"engagement": engagement_id, "detached": True,
+                              "command": cmd, "sync": sync.to_dict()}, sort_keys=True))
+        return EXIT_CLOUD_OK
+
     try:
         res, sync = run_session(runner, repo, cmd, timeout_seconds=args.timeout)
     except (CloudError, RemoteExecutionError) as exc:
@@ -12256,6 +12290,90 @@ def cmd_cloud_session(args: argparse.Namespace) -> int:
             "artifacts": [a.to_dict() for a in artifacts],
         }, sort_keys=True))
     return EXIT_CLOUD_OK if res.ok else EXIT_CLOUD_FAILED
+
+
+def _cloud_provision_machine(runner, args: argparse.Namespace) -> int:
+    """Make the machine's toolchain ready (idempotent; a current marker is free)."""
+    from .cloud.provision import (
+        marker_is_current,
+        provision_machine,
+        render,
+        write_marker,
+    )
+
+    if not getattr(args, "force_provision", False) and marker_is_current(runner):
+        print("# toolchain: the machine already reports READY for this plan")
+        return EXIT_CLOUD_OK
+    report = provision_machine(
+        runner,
+        install=True,
+        allow_remote_installer=getattr(args, "allow_remote_installer", False),
+        per_step_timeout_s=getattr(args, "per_step_timeout", None) or 480,
+        max_seconds=getattr(args, "max_seconds", None) or 3600,
+        log=lambda message: print(f"# {message}", file=sys.stderr),
+    )
+    print(render(report))
+    if report.ready:
+        write_marker(runner, report)
+    return EXIT_CLOUD_OK if report.ready else EXIT_CLOUD_FAILED
+
+
+def cmd_cloud_provision(args: argparse.Namespace) -> int:
+    """Install this repository's toolchain on the machine, chunked and resumable."""
+    from .cloud import CloudError, RemoteExecutionError
+    from .cloud.provision import marker_is_current, plan_digest, provision_machine, render, write_marker
+    from .cloud.run import CloudRunner
+    from .cloud.session import sync_repo
+
+    cfg = _cloud_config(args)
+    client, rc = _cloud_client(cfg)
+    if client is None:
+        return rc
+
+    repo = Path(args.repo).resolve()
+    if not (repo / "blackheart").is_dir():
+        print(f"cloud: {repo} does not look like the blackheart repository "
+              f"(no blackheart/ package)", file=sys.stderr)
+        return EXIT_CLOUD_FAILED
+
+    engagement_id = args.engagement or "provision"
+    identity, rc = _cloud_ensure(client, cfg, task_id=engagement_id)
+    if identity is None:
+        return rc
+    runner = CloudRunner(
+        client,
+        {"id": identity.machine_id, "name": identity.name, "state": identity.state},
+        engagement_id,
+        workdir_root=cfg.workdir_root,
+    )
+    runner.identity = identity
+    runner.create()
+
+    if not args.force and marker_is_current(runner):
+        print(f"# toolchain: READY for plan {plan_digest()[:12]} (use --force to reinstall)")
+        return EXIT_CLOUD_OK
+
+    try:
+        sync = sync_repo(runner, repo)
+    except (CloudError, RemoteExecutionError) as exc:
+        print(f"cloud: sync failed: {exc}", file=sys.stderr)
+        return EXIT_CLOUD_FAILED
+    print(f"# synced {sync.files} file(s), {sync.size} bytes to {sync.remote_path}")
+
+    report = provision_machine(
+        runner,
+        install=not args.plan,
+        allow_remote_installer=args.allow_remote_installer,
+        per_step_timeout_s=args.per_step_timeout,
+        max_seconds=args.max_seconds,
+        log=lambda message: print(f"# {message}", file=sys.stderr),
+    )
+    print(render(report))
+    if report.ready:
+        write_marker(runner, report)
+    if args.json:
+        print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    return EXIT_CLOUD_OK if (report.ready or args.plan) else EXIT_CLOUD_FAILED
 
 
 def cmd_cloud_artifacts(args: argparse.Namespace) -> int:
@@ -20578,10 +20696,44 @@ def build_parser() -> argparse.ArgumentParser:
     cses.add_argument("--artifact", action="append", default=[],
                       metavar="REMOTE[:NAME]",
                       help="remote path to fetch after the command (repeatable)")
+    cses.add_argument("--provision", action="store_true",
+                      help="make the machine's toolchain READY before the command "
+                           "(skipped when the marker already matches this plan)")
+    cses.add_argument("--force-provision", action="store_true",
+                      help="provision even when the marker says the plan is ready")
+    cses.add_argument("--allow-remote-installer", action="store_true",
+                      help="let provisioning run the repository's install.sh / a "
+                           "tool's official shell installer (a supply-chain action)")
+    cses.add_argument("--per-step-timeout", type=int, default=480,
+                      help="seconds per provisioning step (API max 600)")
+    cses.add_argument("--max-seconds", type=int, default=3600,
+                      help="the provisioning plan's whole budget")
+    cses.add_argument("--detach", action="store_true",
+                      help="start the command in the background on the machine and "
+                           "return; a run longer than one exec call survives")
+    cses.add_argument("--status", action="store_true",
+                      help="report a detached run's state (needs --engagement)")
     cses.add_argument("--json", action="store_true")
     cses.add_argument("command", nargs="*",
                       help="the command (one arg = a shell string; several = an argv)")
     cses.set_defaults(func=cmd_cloud_session)
+
+    cprv = csub.add_parser("provision", parents=[cloud_common],
+                           help="install this repository's toolchain on the machine")
+    cprv.add_argument("--repo", default=".",
+                      help="repository to sync before provisioning (default: .)")
+    cprv.add_argument("--engagement", default="provision",
+                      help="engagement id holding the synced tree (default: provision)")
+    cprv.add_argument("--plan", action="store_true",
+                      help="report what is missing and the commands, run nothing")
+    cprv.add_argument("--force", action="store_true",
+                      help="provision even when the marker says the plan is ready")
+    cprv.add_argument("--allow-remote-installer", action="store_true",
+                      help="allow install.sh / a tool's official shell installer")
+    cprv.add_argument("--per-step-timeout", type=int, default=480)
+    cprv.add_argument("--max-seconds", type=int, default=3600)
+    cprv.add_argument("--json", action="store_true")
+    cprv.set_defaults(func=cmd_cloud_provision)
 
     # -- Chrome VRP research engagement --------------------------------- #
     chrome_common = argparse.ArgumentParser(add_help=False)
