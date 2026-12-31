@@ -14,7 +14,7 @@ def _target(slug="acme", value_class="high", permitted=True, status="ACTIVE"):
     return Target(
         slug=slug, name=slug.upper(), group="A", program_status=status,
         eligibility=Eligibility(
-            ai_agent_allowed="true" if permitted else "unknown",
+            ai_agent_allowed="true" if permitted else "false",
             participation_authorized=permitted,
             platform_participation_allowed=permitted,
         ),
