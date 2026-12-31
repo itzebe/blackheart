@@ -231,3 +231,30 @@ def test_triage_tree_fails_closed_on_an_unsupported_target():
     from blackheart.reachability import triage_tree
     with pytest.raises(ValueError):
         triage_tree("/nonexistent/xyz")
+
+
+def test_a_minified_vendor_bundle_is_not_an_entry_point():
+    """QNAP's shipped jQuery/Underscore bundle is library code, not the app's."""
+    from blackheart.reachability import NO_ENTRY, classify_path, vendor_bundle_signature
+
+    lib = ("/*! jQuery v3.7.1 | (c) OpenJS Foundation | license MIT */\n"
+           "!function(e,t){\"object\"==typeof module&&module.exports?module.exports=t()"
+           ":e.jQuery=t()}(window,function(){var a=1;" + "var b=2;" * 9000 + "});")
+    assert vendor_bundle_signature(lib)
+    assert classify_path("portal/static/js/lib-core.min.js", lib) == NO_ENTRY
+
+
+def test_an_app_bundle_that_registers_itself_stays_unknown():
+    """The target's own minified app has an unresolved entry, never NOT_ENTRY."""
+    from blackheart.reachability import UNKNOWN, classify_path, vendor_bundle_signature
+
+    app = ('(function(){var a;a=angular.module("qcloud-ui",[]),'
+           'a.directive("x",function(){return{}});' + "var b=2;" * 9000 + "})();")
+    assert not vendor_bundle_signature(app)
+    assert classify_path("portal/static/js/app-basic.min.js", app) == UNKNOWN
+
+
+def test_an_unminified_source_file_is_unchanged():
+    from blackheart.reachability import UNKNOWN, classify_path
+
+    assert classify_path("src/util.js", "function f(x){ return eval(x) }\n") == UNKNOWN
