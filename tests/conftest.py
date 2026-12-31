@@ -68,8 +68,12 @@ def _isolated_cloud_state(tmp_path_factory):
 
     for name in ("BLACKHEART_CLOUD_MACHINE", "INSTABOX_MACHINE",
                  "BLACKHEART_REQUIRE_CLOUD", "BLACKHEART_READY_TTL",
+                 "BLACKHEART_ALLOW_LOCAL", "BLACKHEART_CLOUD_SESSION",
                  "INSTABOX_API_KEY"):
         os.environ.pop(name, None)
+    # The repository declares cloud execution; the suite must not inherit it, or
+    # a heavy command's test would be refused for where it runs.
+    os.environ["BLACKHEART_CLOUD_POLICY"] = "off"
     os.environ["BLACKHEART_CLOUD_STATE_DIR"] = str(
         tmp_path_factory.mktemp("cloud-state"))
     yield

@@ -354,6 +354,9 @@ def cmd_chains(args: argparse.Namespace) -> int:
 
 @_fixture_command
 def cmd_fuzz(args: argparse.Namespace) -> int:
+    _refused = _refuse_local_work("fuzz")
+    if _refused is not None:
+        return _refused
     target = _make_target(args.target)
     strategy = getattr(args, "strategy", "random")
     if strategy == "corpus":
@@ -452,6 +455,9 @@ def cmd_cargo_repro(args: argparse.Namespace) -> int:
 
 
 def cmd_campaign(args: argparse.Namespace) -> int:
+    _refused = _refuse_local_work("campaign")
+    if _refused is not None:
+        return _refused
     profile = _load_profile(args.profile)
     authz = _load_authz(args.authz)
     workdir = Path(args.workdir)
@@ -1414,6 +1420,9 @@ def cmd_hunt(args: argparse.Namespace) -> int:
     introduces no new engine: every stage calls a tested module and the result
     carries that module's own verdict.
     """
+    _refused = _refuse_local_work("hunt")
+    if _refused is not None:
+        return _refused
     from .hunt import HuntConfig, hunt
 
     stages = tuple(s.strip() for s in args.stages.split(",") if s.strip()) if args.stages else None
@@ -1754,6 +1763,9 @@ def cmd_crew(args: argparse.Namespace) -> int:
     separate verifier unit, not a new search engine. A unit's result is carried
     verbatim and the aggregate verdict is never stronger than the weakest unit.
     """
+    _refused = _refuse_local_work("crew")
+    if _refused is not None:
+        return _refused
     from .crew import CrewConfig, CrewError, plan_mission, run_crew
     from .toolchain.enforce import CompatibilityError
 
@@ -3594,6 +3606,9 @@ def cmd_recruit_plan(args: argparse.Namespace) -> int:
 
 def cmd_recruit_run(args: argparse.Namespace) -> int:
     """Plan, materialize the in-scope repository read-only, and run the mission."""
+    _refused = _refuse_local_work("recruit")
+    if _refused is not None:
+        return _refused
     from .recruit import recruit_run
 
     candidate = _recruit_candidate(args)
@@ -6577,6 +6592,9 @@ def cmd_loop(args: argparse.Namespace) -> int:
     the loop is demonstrated and tested. Without a script or a configured provider
     it returns ``NO_PROVIDER`` and runs nothing.
     """
+    _refused = _refuse_local_work("loop")
+    if _refused is not None:
+        return _refused
     from .budget import Budget
     from .loop import LoopConfig, build_proposer, default_executor, registry, run_loop
 
@@ -6673,6 +6691,9 @@ def cmd_drive(args: argparse.Namespace) -> int:
     It also routes to a read-only transaction replay (``--tx``) and a
     decompiled surface (``--decompiled``) instead of a source tree.
     """
+    _refused = _refuse_local_work("drive")
+    if _refused is not None:
+        return _refused
     from .drive import drive
 
     if getattr(args, "tx", ""):
@@ -6741,6 +6762,9 @@ def cmd_autonomy(args: argparse.Namespace) -> int:
     from the spec. The mission refuses a target outside the scope, stops when
     the budget is spent, and never reports a lead as a confirmed finding.
     """
+    _refused = _refuse_local_work("autonomy")
+    if _refused is not None:
+        return _refused
     from .autonomy import load_mission_spec, run_mission
 
     try:
@@ -11770,6 +11794,28 @@ def cmd_cloud_lifecycle(args: argparse.Namespace) -> int:
     return EXIT_CLOUD_OK
 
 
+EXIT_CLOUD_LOCAL_WORK_REFUSED = 2
+
+
+def _refuse_local_work(command: str):
+    """Refuse a heavy command that must run on the machine; ``None`` means go.
+
+    A repository that declares cloud execution (``.blackheart-cloud.json``) runs
+    its work on the machine whenever the credential is present. Returning an exit
+    code instead of raising keeps every caller's own output conventions, and the
+    message names the exact command to run instead plus the one flag that says
+    "I mean it, locally" -- a declaration is a default, not a cage, but silence
+    is never local.
+    """
+    from .cloud.policy import require_cloud_execution
+
+    message = require_cloud_execution(command)
+    if message is None:
+        return None
+    print(message, file=sys.stderr)
+    return EXIT_CLOUD_LOCAL_WORK_REFUSED
+
+
 def _cloud_config(args: argparse.Namespace):
     from .cloud import CloudConfig
 
@@ -12098,6 +12144,112 @@ def cmd_cloud_execute(args: argparse.Namespace) -> int:
                           "verified": identity.to_dict(),
                           "result": res.to_dict()}, indent=2))
     return EXIT_CLOUD_OK if res.ok else res.exit_code
+
+
+def cmd_cloud_policy(args: argparse.Namespace) -> int:
+    """Show where this repository says its work runs, and whether that holds."""
+    from .cloud import CREDENTIAL_ENV
+    from .cloud.policy import cloud_required, in_cloud_session, load_policy
+
+    policy = load_policy()
+    required = cloud_required()
+    if args.json:
+        print(json.dumps({
+            "policy": policy.to_dict(),
+            "required": required,
+            "in_session": in_cloud_session(),
+            "credential": "present" if os.environ.get(CREDENTIAL_ENV) else "missing",
+        }, indent=2, sort_keys=True))
+        return EXIT_CLOUD_OK
+    if policy.declared:
+        print(f"policy: {policy.source}")
+        print(f"  machine: {policy.machine or '(the one running box)'}")
+        print(f"  require: {policy.require}")
+        if policy.error:
+            print(f"  ERROR:   {policy.error}")
+    else:
+        print("policy: none declared (a task may run locally)")
+    print(f"  machine required here: {'yes' if required else 'no'}")
+    if required:
+        print("  heavy commands must run as: blackheart cloud session -- blackheart <command>")
+    return EXIT_CLOUD_OK
+
+
+def cmd_cloud_session(args: argparse.Namespace) -> int:
+    """Sync this repository to the machine and run the command there."""
+    from .cloud import CloudError, RemoteExecutionError
+    from .cloud.run import CloudRunner, new_engagement_id
+    from .cloud.session import fetch_artifacts, run_session
+
+    cfg = _cloud_config(args)
+    client, rc = _cloud_client(cfg)
+    if client is None:
+        return rc
+
+    repo = Path(args.repo).resolve()
+    if not (repo / "blackheart").is_dir():
+        print(f"cloud: {repo} does not look like the blackheart repository "
+              f"(no blackheart/ package)", file=sys.stderr)
+        return EXIT_CLOUD_FAILED
+    if not args.command:
+        print("cloud: a session needs a command, e.g. "
+              "blackheart cloud session -- blackheart hunt --target vulnerable",
+              file=sys.stderr)
+        return EXIT_CLOUD_FAILED
+
+    engagement_id = args.engagement or new_engagement_id("sess")
+    identity, rc = _cloud_ensure(client, cfg, task_id=engagement_id)
+    if identity is None:
+        return rc
+    runner = CloudRunner(
+        client,
+        {"id": identity.machine_id, "name": identity.name, "state": identity.state},
+        engagement_id,
+        workdir_root=cfg.workdir_root,
+    )
+    runner.identity = identity
+    runner.create()
+
+    cmd = args.command[0] if len(args.command) == 1 else " ".join(args.command)
+    try:
+        res, sync = run_session(runner, repo, cmd, timeout_seconds=args.timeout)
+    except (CloudError, RemoteExecutionError) as exc:
+        print(f"cloud: session failed: {exc}", file=sys.stderr)
+        return EXIT_CLOUD_FAILED
+
+    print(f"# session {engagement_id} on {runner.machine_name}: {cmd}")
+    print(f"# synced {sync.files} file(s), {sync.size} bytes, "
+          f"sha256={sync.archive_sha256[:16]}... to {sync.remote_path}")
+    if sync.excluded:
+        print(f"# {len(sync.excluded)} path(s) not synced (first: {sync.excluded[0]})")
+    print(f"# exit {res.exit_code}, {res.duration_ms} ms")
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+        if not res.stdout.endswith("\n"):
+            sys.stdout.write("\n")
+    if res.stderr:
+        sys.stderr.write(res.stderr)
+
+    artifacts = []
+    if args.artifact:
+        try:
+            artifacts = fetch_artifacts(runner, args.artifact)
+        except (CloudError, RemoteExecutionError) as exc:
+            print(f"cloud: artifact retrieval failed: {exc}", file=sys.stderr)
+            return EXIT_CLOUD_FAILED
+        for art in artifacts:
+            print(f"artifact {art.name} -> {art.local_path} "
+                  f"sha256={art.sha256} verified={art.verified}")
+    if args.json:
+        print(json.dumps({
+            "engagement": engagement_id,
+            "machine": runner.machine_name,
+            "command": cmd,
+            "exit_code": res.exit_code,
+            "sync": sync.to_dict(),
+            "artifacts": [a.to_dict() for a in artifacts],
+        }, sort_keys=True))
+    return EXIT_CLOUD_OK if res.ok else EXIT_CLOUD_FAILED
 
 
 def cmd_cloud_artifacts(args: argparse.Namespace) -> int:
@@ -12746,6 +12898,9 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
 
 def cmd_mission(args: argparse.Namespace) -> int:
     """Run the source pipeline and leave a resumable mission artifact."""
+    _refused = _refuse_local_work("mission")
+    if _refused is not None:
+        return _refused
     from .mission import run_mission
     from .pipeline import PipelineConfig
 
@@ -12904,6 +13059,9 @@ def cmd_mission(args: argparse.Namespace) -> int:
 
 def cmd_driver(args: argparse.Namespace) -> int:
     """One mission: authorization -> hunt -> adversary -> pipeline -> bounty gate."""
+    _refused = _refuse_local_work("driver")
+    if _refused is not None:
+        return _refused
     from .driver import DriverConfig, run_driver
 
     policy: dict = {}
@@ -13031,6 +13189,9 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     independently re-runs it, and an optional Foundry PoC proves it. A local run
     never claims a deployment binding.
     """
+    _refused = _refuse_local_work("pipeline")
+    if _refused is not None:
+        return _refused
     from .pipeline import PipelineConfig, PipelineStage, run_pipeline, run_source_pipeline
     from .toolchain.enforce import load_record
 
@@ -13985,6 +14146,9 @@ def cmd_tactics(args: argparse.Namespace) -> int:
 
 def cmd_solve(args: argparse.Namespace) -> int:
     """Plan backwards from a refused guard, and certify the plan it produces."""
+    _refused = _refuse_local_work("solve")
+    if _refused is not None:
+        return _refused
     from .pipeline import PipelineConfig, run_source_pipeline
 
     result = run_source_pipeline(PipelineConfig(
@@ -20386,6 +20550,26 @@ def build_parser() -> argparse.ArgumentParser:
                      help="ignore a recent readiness record and verify now")
     clf.add_argument("--json", action="store_true")
     clf.set_defaults(func=cmd_cloud_lifecycle)
+
+    cpol = csub.add_parser("policy", parents=[cloud_common],
+                           help="show where this repository says its work runs")
+    cpol.add_argument("--json", action="store_true")
+    cpol.set_defaults(func=cmd_cloud_policy)
+
+    cses = csub.add_parser("session", parents=[cloud_common],
+                           help="sync this repository to the machine and run a command there")
+    cses.add_argument("--engagement", help="engagement id (default: generated, unique)")
+    cses.add_argument("--repo", default=".",
+                      help="repository to sync (default: the working directory)")
+    cses.add_argument("--timeout", type=int, default=600,
+                      help="command timeout in seconds (API max 600)")
+    cses.add_argument("--artifact", action="append", default=[],
+                      metavar="REMOTE[:NAME]",
+                      help="remote path to fetch after the command (repeatable)")
+    cses.add_argument("--json", action="store_true")
+    cses.add_argument("command", nargs="*",
+                      help="the command (one arg = a shell string; several = an argv)")
+    cses.set_defaults(func=cmd_cloud_session)
 
     # -- Chrome VRP research engagement --------------------------------- #
     chrome_common = argparse.ArgumentParser(add_help=False)
