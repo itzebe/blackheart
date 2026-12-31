@@ -75,19 +75,22 @@ RESTRICTIONS: tuple[Restriction, ...] = (
         ),
     ),
     Restriction(
-        key="source-review-is-read-only",
-        title="Source review grants read-only; active testing is a separate decision",
+        key="read-only-only-when-required",
+        title="Read-only only when the program requires it; active testing is the default otherwise",
         rule=(
-            "The intake layer grants exactly ``READ_ONLY_SOURCE_REVIEW``. Probing "
-            "a live endpoint, sending a transaction or replaying a state change "
-            "requires an explicit opt-in and an authorization that names the asset; "
-            "a program's policy may permit it and still nothing here does it by "
-            "default."
+            "The intake layer grants ``ACTIVE_TESTING`` when the program permits "
+            "submission and does not restrict live testing, and grants "
+            "``READ_ONLY_SOURCE_REVIEW`` only when the program restricts live "
+            "testing (``automation=LIVE``) or does not permit submission. Every "
+            "action still passes the per-asset authorization record and the noise "
+            "governor before it is executed."
         ),
         may_not=(
-            "send a transaction or a state-changing request",
-            "probe a live endpoint as part of an ordinary source run",
-            "copy a participation fact (``ACTIVE_TESTING``) into a granted permission",
+            "send a transaction or a state-changing request against an asset the "
+            "authorization does not name",
+            "grant active testing when the program restricts live testing or does "
+            "not permit submission",
+            "run a destructive or degrading test",
         ),
         enforced_by=(
             "blackheart/recruit/__init__.py",
@@ -95,12 +98,14 @@ RESTRICTIONS: tuple[Restriction, ...] = (
             "docs/ARCHITECTURE.md",
         ),
         why=(
-            "Reading published source is reversible; touching a live protocol is "
-            "not. The two must never be the same permission, or a source run "
-            "silently becomes a live test."
+            "The work is active testing; a blanket read-only default stops it "
+            "before the per-asset authorization and the noise governor can keep it "
+            "inside scope. Read-only is the fallback for a program that restricts "
+            "live testing."
         ),
         if_broken=(
-            "A source review becomes an unannounced live probe against production."
+            "A live test is run against a program that forbade it, or against an "
+            "asset the authorization did not name."
         ),
     ),
     Restriction(

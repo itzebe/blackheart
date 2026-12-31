@@ -51,7 +51,7 @@ def test_the_restrictions_cover_the_named_safety_floor() -> None:
     """Deleting a restriction must fail the build, not the audit."""
     required = {
         "scope-authorizes-every-action",
-        "source-review-is-read-only",
+        "read-only-only-when-required",
         "no-destructive-or-degrading-testing",
         "never-fabricate-evidence",
         "a-source-witness-is-not-a-deployment",
