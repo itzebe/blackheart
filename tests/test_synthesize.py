@@ -162,15 +162,15 @@ def test_a_zeroed_structs_array_member_has_zero_length():
     assert state["total"] == 0
 
 
-def test_a_while_true_with_a_conditional_break_is_modelled():
-    target, report = synthesize(_contract(WHILE_BREAK))
-    assert "spin" in report.modelled_ops, report.unmodelled_statements
-    state = target.reset()
-    target.step(state, "spin", "attacker", {"n": 2})
-    assert state["total"] == 2
-    state = target.reset()
-    target.step(state, "spin", "attacker", {"n": 0})
-    assert state["total"] == 0
+def test_a_while_with_no_counter_is_a_named_gap():
+    # A ``while`` whose condition is data-dependent has no bound the model can
+    # read. Unrolling it to a fixed number of passes would invent a state the
+    # code only reaches if the loop exits inside that bound, so the operation is
+    # a named gap: the search does not run it and a clean verdict is refused.
+    _target, report = synthesize(_contract(WHILE_BREAK))
+    assert "spin" not in report.modelled_ops
+    assert any("spin" in entry or "while" in entry
+               for entry in report.unmodelled_statements)
 
 
 def test_report_says_when_nothing_could_be_modelled():

@@ -2134,7 +2134,7 @@ import closure).
   ledger and the capability statement all read it, and `tests/test_languages.py`
   fails if any layer drifts. `languages.validate(packs=...)` runs at import from
   `scan/packs.py`, so a pack without an entry cannot be imported. Current:
-  **34 languages** (26 code + 8 infra) — 13 executable, 0 repro-only, 13 leads
+  **34 languages** (26 code + 8 infra) — 14 executable, 0 repro-only, 12 leads
   only, 8 infra. Closing the boundary fixed three real lies: the arsenal claimed
   "no FunC scanner yet" after the TON pack shipped, the capability counted "four
   deep environments" while eleven had a model, and `hunt --source` refused a

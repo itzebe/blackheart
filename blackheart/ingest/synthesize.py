@@ -5991,34 +5991,20 @@ def _render_block(inner: str, brk: str, cont: str) -> str:
                     for stmt in _parse_statements(inner))
 
 
-def _unroll_flag_loop(inner: str, cond_text: str, offset: int,
-                      notes: Optional[list[str]] = None) -> str:
-    """``while (cond) { ... break; ... }`` as bounded, flag-guarded passes.
+_REVERT_RAISES = frozenset({"underflow", "overflow"})
 
-    The condition is evaluated once per pass (``__go = cond``), exactly as
-    Solidity evaluates it, and a ``break``/``continue`` inside an ``if`` sets a
-    local flag under its own condition; every later statement and pass is
-    guarded by its negation. A loop longer than ``MAX_UNROLL`` is
-    under-approximated, never proved.
+
+def _raise_is_revert(exc: BaseException) -> bool:
+    """Whether a statement's raise is a Solidity revert, not a model gap.
+
+    ``_arith`` raises ``ValueError('underflow'|'overflow')`` for checked
+    arithmetic and division by zero raises ``ZeroDivisionError``; both revert the
+    transaction on a 0.8 compiler. Any other raise means the model could not read
+    the statement, which is a coverage gap and must never read as a revert.
     """
-    brk, cont, go = f"__brk_{offset}", f"__cont_{offset}", f"__go_{offset}"
-    cond = cond_text.strip()
-    if cond in ("true", "1"):
-        cond = "1"
-    elif cond in ("false", "0"):
-        cond = "0"
-    parts = [f"uint256 {brk} = 0; uint256 {cont} = 0; uint256 {go};"]
-    for _ in range(MAX_UNROLL):
-        parts.append(f"{go} = {cond};")
-        parts.append(f"{cont} = 0;")
-        for stmt in _parse_statements(inner):
-            parts.append(_render_control(
-                stmt, brk, cont, f"{go} && !{brk} && !{cont}"))
-    if notes is not None:
-        notes.append(
-            f"`while ({cond_text})` is unrolled to at most {MAX_UNROLL} guarded "
-            "passes: a longer loop is under-approximated, not proved")
-    return " ".join(parts)
+    if isinstance(exc, ZeroDivisionError):
+        return True
+    return isinstance(exc, ValueError) and str(exc) in _REVERT_RAISES
 
 
 def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
@@ -6079,14 +6065,11 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
         variable = (_LOOP_VAR_RE.search(f"for ({header})") if kind == "for"
                     else _WHILE_VAR_RE.search(f"while ({header})"))
         if not variable:
-            if kind == "while":
-                # A ``while (true)`` / data-dependent condition has no counter
-                # to substitute; its control is carried by flags instead.
-                replacement = _unroll_flag_loop(
-                    inner, header.strip(), start, notes)
-                body = body[:start] + replacement + body[end:]
-                changed = True
-                continue
+            # A counter-less ``while`` has a data-dependent condition: unrolling
+            # it to a fixed number of passes would invent a state the code never
+            # reaches (a path that only exists if the loop exits within the
+            # bound). It stays unreadable, so the operation is a named gap and a
+            # clean verdict is refused -- the rule the statement-form test pins.
             break
         var = variable.group(1)
         # The unroller drives the counter, so the body's own step is dropped --
@@ -6094,23 +6077,6 @@ def _unroll(body: str, safe_bounds: frozenset[str] = frozenset(),
         # form every gas-conscious contract writes, whose ``++i`` lives in an
         # ``unchecked`` block and would otherwise become ``++0``.
         inner = _strip_increment(inner, var)
-        if kind == "while" and re.search(rf"\b{re.escape(var)}\s*(?:[-+*/]?=)", inner):
-            # A convergence loop (a binary search) reassigns its own variable
-            # (``lo = mid + 1``), so a counter substitution corrupts the body
-            # into an invalid statement (``0 = mid + 1``) and the whole operation
-            # falls out. Model it as MAX_UNROLL guarded iterations of the body as
-            # written: the condition is re-evaluated each pass, and a longer loop
-            # is under-approximated, recorded rather than proved.
-            cond = header.strip()
-            chunks = [f"if ({cond}) {{ {inner.strip()} }}" for _ in range(MAX_UNROLL)]
-            if notes is not None:
-                notes.append(
-                    f"data-dependent `while ({cond})` is unrolled to at most "
-                    f"{MAX_UNROLL} guarded iterations: a longer loop is "
-                    "under-approximated, not proved")
-            body = body[:start] + " ".join(chunks) + body[end:]
-            changed = True
-            continue
         bound_text = _loop_bound(header)
         if bound_text is None:
             reverse = _descending_loop(header)
@@ -8532,8 +8498,10 @@ class SynthesizedTarget(Target, PureState):
                     self.last_failure = (
                         f"{model.name}: step {index} "
                         f"{getattr(item, 'kind', '')} {getattr(item, 'target', '')} "
-                        f"raised {exc!r}")
-                    self.last_failure_kind = "unmodelled"
+                        + (f"reverted ({exc})" if _raise_is_revert(exc)
+                           else f"raised {exc!r}"))
+                    self.last_failure_kind = ("revert" if _raise_is_revert(exc)
+                                              else "unmodelled")
                     return fail()
             if frame_out is not None:
                 # The callee's final locals hold its return variables; without
