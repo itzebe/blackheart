@@ -382,7 +382,16 @@ class MissionController:
         # The mission is in force from here: a caller that never passes the
         # controller still gets the guard (unless discovery was switched off).
         if os.environ.get(MISSION_ENV, "").strip().lower() not in _OFF:
-            register_active(controller.path)
+            try:
+                register_active(controller.path)
+            except OSError as exc:
+                # The record is the assignment; the registration is how the guard
+                # finds it. A home that cannot be written leaves the guard off,
+                # and that is said rather than assumed.
+                controller.record.history.append({
+                    "at": utcnow(), "kind": "lifecycle",
+                    "action": f"register failed: {exc}", "progress": False})
+                controller.save()
         return controller
 
     @classmethod
@@ -688,6 +697,14 @@ class MissionController:
     # ------------------------------------------------------------------ #
     # Reporting
     # ------------------------------------------------------------------ #
+    def in_force(self) -> bool:
+        """Whether the guard will find *this* record when nothing is passed."""
+        try:
+            registered = json.loads(active_pointer_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return str(registered.get("path", "")) == str(Path(self.path).expanduser().resolve())
+
     def summary(self) -> dict:
         report = self.completion()
         return {
@@ -701,6 +718,7 @@ class MissionController:
             "blockers": list(self.record.blockers),
             "outstanding": list(self.record.outstanding),
             "checkpoint": (self.record.checkpoint or {}).get("label", ""),
+            "in_force": self.in_force(),
             "stall": self.stall(),
         }
 

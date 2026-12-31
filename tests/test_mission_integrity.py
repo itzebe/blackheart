@@ -286,6 +286,7 @@ def test_start_registers_the_mission_in_force(tmp_path, monkeypatch):
     assert found is not None
     assert found.record.mission_id == ctl.record.mission_id
     assert found.record.objective == ctl.record.objective
+    assert ctl.summary()["in_force"] is True
 
 
 def test_a_completed_or_cancelled_mission_is_no_longer_in_force(tmp_path, monkeypatch):
@@ -479,3 +480,20 @@ def test_the_selfimprove_cli_reports_a_mission_refusal_without_a_traceback(
                  "--authorized-by", "operator", "--root", str(tmp_path / "root")])
     assert code == 2
     assert "refused by the mission in force" in capsys.readouterr().err
+
+
+def test_a_home_that_cannot_be_written_leaves_the_guard_off_and_says_so(tmp_path, monkeypatch):
+    """The record is the assignment; the registration is how the guard finds it."""
+    from blackheart.mission_integrity import MISSION_HOME_ENV, find_active_mission
+
+    monkeypatch.chdir(tmp_path)
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory")
+    monkeypatch.setenv(MISSION_HOME_ENV, str(blocker / "home"))
+    monkeypatch.delenv("BLACKHEART_MISSION", raising=False)
+
+    ctl = MissionController.start(tmp_path / "m.json", objective="Audit Vault",
+                                  criteria=["c1:ingest"])
+    assert ctl.summary()["in_force"] is False
+    assert any("register failed" in e["action"] for e in ctl.record.history)
+    assert find_active_mission() is None
