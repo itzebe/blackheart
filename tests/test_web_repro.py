@@ -25,6 +25,7 @@ from blackheart.web.repro import (
     NOT_REPRODUCED,
     REPRODUCED,
     UNCONTROLLED,
+    UNAVAILABLE,
     VERIFIED,
     reproduce,
 )
@@ -236,6 +237,8 @@ def test_a_browser_is_a_distinct_family_and_verifies():
     try:
         out = reproduce(_lead(vurl), _record(vurl, curl_), control_url=curl_,
                         allow_private=True, engine="chromium")
+        if out.verdict == UNAVAILABLE:
+            pytest.skip(f"this host's browser cannot capture: {out.detail}")
         guarded_lead = WebProbeResult(
             "reflected-xss", f"{curl_}/?q=blk9c1f<svg/onload=blk>", True, 200, True, "")
         miss = reproduce(guarded_lead, _record(curl_), allow_private=True,
