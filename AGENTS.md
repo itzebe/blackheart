@@ -4634,7 +4634,16 @@ Acceptance bar: `tests/test_research_wiring.py`.
   so instead of a vacuous clean. `lib/` is source in Elixir and build output in
   JS, so this reader uses its own skip set. Measured on Blockscout (282 routes):
   two mutating routes, both unguarded on `:api` (public contract verification --
-  a lead, not a finding). Acceptance bar: `tests/test_phoenix_model.py`.
+  a lead, not a finding). **Object-level authorization is the second invariant**
+  (`object-authorization`, same state machine, `owners × access`): a record route
+  is a path parameter the action **binds** plus a data-access call; it is an
+  object-level operation only where a session can exist (a public record route is
+  named, never modelled as IDOR); `guarded` also reads an **in-action** gate
+  (`with {:auth, ...} <- {:auth, current_user(conn)}`); and `owns` is the
+  session scoping of the lookup (`Repo.get_by(..., user_id:)`, `Ecto.assoc`,
+  `authorize(`, `Guardian`, ...), including through a same-module helper.
+  Measured on Blockscout: 40 record routes, 12 behind auth, **0 unscoped**.
+  Acceptance bar: `tests/test_phoenix_idor.py`.
 
 - **Cairo and Move carry the shared ledger model, so no code language is
   repro-only.** `ingest/ledger_synth.py` gained two dialects: a Move

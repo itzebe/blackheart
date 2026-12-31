@@ -7,6 +7,11 @@ All notable changes to BLACKHEART are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Object-level authorization (IDOR) in the Phoenix model**: a record route is
+  a path parameter the action binds plus a data-access call; an object-level
+  operation only where a session exists; an in-action auth gate is read; the
+  lookup's session scoping decides. Measured on Blockscout: 40 record routes,
+  12 behind auth, 0 unscoped. Acceptance bar: `tests/test_phoenix_idor.py`.
 - **A Phoenix request-authorization model** (`ingest/phoenix.py`): router
   pipelines, `pipe_through` (bare and parenthesised), routes, controller plugs
   with `when action in [...]`, an auth plug recognised by structure, a login

@@ -88,3 +88,31 @@ with parentheses and a `pipe_through(:api)` are the same statements as their bar
 forms, and `lib/` is build output in a JS tree but the **source** directory of an
 Elixir one -- the shared hygiene rule excluded every Phoenix file and reported
 "no route" about a router full of them.
+
+
+## Object-level authorization (`object-authorization`)
+
+A route that addresses **one record** by an identifier from the request and looks
+it up by id alone lets any authenticated actor reach another actor's record --
+IDOR. It is the same Phoenix state machine with a second invariant, over
+`owners × access`:
+
+- a record route is a route with a path parameter whose action **binds** it
+  (`%{"id" => id}`, `%{"address_hash" => h}`) and touches stored data
+  (`Repo.`, `Chain.`, `Identity.find_identity`, `WatchlistAddress.delete`, ...);
+- it is an object-level operation only where a session can exist: a record route
+  with no auth plug is **named** ("public record route"), never modelled as IDOR;
+- `guarded` reads a gate in a pipeline **or in the action**:
+  `with {:auth, %{id: uid}} <- {:auth, current_user(conn)}` is how a controller
+  refuses an anonymous caller when no plug carries the session;
+- `owns` is the session scoping of the lookup: `Repo.get_by(..., user_id:
+  current_user.id)`, `Ecto.assoc(current_user, ...)`, `authorize(`, `Guardian`,
+  `Bodyguard`, `Canada`, `permit(`, `current_user` -- including in a same-module
+  helper the action calls.
+
+Measured on Blockscout: 40 record routes, **12 behind auth, all 12 scoped, 0
+unscoped** -- no IDOR candidate in its account routes. The bound is honest:
+`owns` is a token test over the action and its same-module helpers, so a
+controller that reads `current_user` for display while looking up by id alone
+would be a false negative, and a context that scopes internally without the
+caller naming the user is not seen.
