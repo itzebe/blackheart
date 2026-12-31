@@ -1,0 +1,65 @@
+name: ot1-delta-watch
+
+# Hourly, read-only delta watch over the OT1 repositories of the Google OSS VRP tier list.
+# It reads public GitHub metadata and workflow files only: it never tests, contacts or
+# comments on a target repository. The only writes are the state cache and one issue.
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore the baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: automations/ot1-delta-watch/state
+          key: ot1-heads-${{ github.run_id }}
+          restore-keys: ot1-heads-
+
+      - name: Install zizmor
+        run: python3 -m pip install --quiet zizmor==1.33.1
+
+      - name: Run the delta watch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 automations/ot1-delta-watch/main.py
+
+      - name: Save the new baseline
+        uses: actions/cache/save@v4
+        with:
+          path: automations/ot1-delta-watch/state
+          key: ot1-heads-${{ github.run_id }}
+
+      - name: Upload the delta report
+        if: hashFiles('automations/ot1-delta-watch/delta/*.md') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ot1-delta
+          path: automations/ot1-delta-watch/delta/
+
+      - name: Open or update the issue
+        if: hashFiles('automations/ot1-delta-watch/delta/*.md') != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          latest=$(ls -t automations/ot1-delta-watch/delta/*.md | head -1)
+          n=$(gh issue list --state open --search 'in:title "OT1 delta watch"' --json number --jq 'length')
+          if [ "$n" = "0" ]; then
+            gh issue create --title "OT1 delta watch: $(basename "$latest" .md) candidates" --body-file "$latest"
+          else
+            gh issue comment "$(gh issue list --state open --search 'in:title "OT1 delta watch"' --json number --jq '.[0].number')" --body-file "$latest"
+          fi
