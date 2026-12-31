@@ -2357,6 +2357,18 @@ import closure).
   recompile (`truth.infer_compile_settings`), so a bundle that recorded none
   still binds `EXACT` rather than degrading to `STALE_SOURCE`. Acceptance bar:
   `tests/test_deployment_binding.py`.
+- **A declared EVM version is translated into the spelling solc accepts.**
+  `foundry.toml` writes `evm_version = "Cancun"`; solc's Standard JSON is
+  case-sensitive (`cancun`) and rejects the whole compile with "Invalid EVM
+  version requested" — a *build failure read as "no AST available"*, which
+  dropped every such tree to the lexer. `normalise_evm_version` lowercases the
+  name and keeps only a version solc knows (`_EVM_VERSIONS`); an unknown name is
+  dropped so the compiler default applies, rather than failing the compile.
+  Measured on the live Twyne tree: the failure is gone and the real blocker is
+  now named (`Source "openzeppelin-contracts/.../IERC20.sol" not found` — the
+  vendor tree's OZ submodules are unpopulated, and the harness has no `fetch.sh`
+  to populate them). Acceptance bar: `tests/test_ingest_compile.py`.
+
 - **One evidence chain compiles with one compiler and one set of settings.** Two
   selection rules lived in one codebase: `compiler=""` resolved through the pragma
   (the highest installed version that satisfies it), while a bare
