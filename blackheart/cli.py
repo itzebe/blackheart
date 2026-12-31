@@ -6220,6 +6220,22 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0 if result.status == "PASS" else (2 if result.status == "BLOCKED" else 1)
 
 
+def cmd_resume(args: argparse.Namespace) -> int:
+    """Say what an unattended session should start, from the state on disk.
+
+    Exit 0 when there is work to start and 1 when there is none, so an unattended
+    caller can act on the answer without parsing the text.
+    """
+    from .resume import resume_plan
+
+    plan = resume_plan(limit=args.limit)
+    if getattr(args, "json", False):
+        print(json.dumps(plan.to_dict(), indent=2))
+        return 0 if plan.start else 1
+    print(plan.render())
+    return 0 if plan.start else 1
+
+
 def cmd_reachability(args: argparse.Namespace) -> int:
     """Triage a tree's flagged code by remote reachability (the universal vocabulary)."""
     from collections import Counter
@@ -17720,6 +17736,13 @@ def build_parser() -> argparse.ArgumentParser:
                      help="force the language: go/rust/java/csharp/php/vyper/solidity")
     rch.add_argument("--json", action="store_true")
     rch.set_defaults(func=cmd_reachability)
+
+    res = sub.add_parser(
+        "resume",
+        help="what an unattended session should start, from the state on disk")
+    res.add_argument("--json", action="store_true")
+    res.add_argument("--limit", type=int, default=5, help="how many targets to offer")
+    res.set_defaults(func=cmd_resume)
 
     mcp = sub.add_parser(
         "mcp", help="read-only MCP server study (authorization-gated)")
