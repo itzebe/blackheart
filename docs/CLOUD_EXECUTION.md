@@ -302,6 +302,12 @@ engagement), carrying the **plan digest** (the version plus the pinned manifest)
 reinstalling; a new engine or a new pin changes the digest, so an old marker
 never claims the new plan is ready. `--force` (or `--force-provision`) reinstalls.
 
+`cloud session --provision` syncs the tree **before** it plans: the doctor runs
+inside the synced tree, and provisioning first made every step answer "no module
+named blackheart" (which the plan then read as a machine it knew nothing about).
+A plan that gets no answer from the doctor and none from the tool registry is
+`BLOCKED`, never `READY`.
+
 `cloud session --provision` does not refuse to start because an optional tool
 cannot be built on the machine's interpreter. A plan that ran and still has
 tools missing prints what is missing and proceeds — the run's own verdict
