@@ -116,6 +116,80 @@ An **engagement** is one unit of remote work: a unique id
 recording each command, its exit code, and **hashes** of the output — never the
 output itself.
 
+## Where a chat's work runs: the repository declaration
+
+A chat started in this repository runs its work on the machine, and that is
+declared and enforced rather than remembered. `.blackheart-cloud.json` at the
+root:
+
+```json
+{"machine": "jonathan", "require": "when_credentialed"}
+```
+
+| `require` | meaning |
+| --- | --- |
+| `"when_credentialed"` | mandatory whenever `INSTABOX_API_KEY` is present — a chat has it, CI does not, so one file makes a chat use the machine and leaves CI local |
+| `true` | mandatory always; a host with no credential is refused rather than quietly local |
+| `false` | the file exists only to name a machine |
+
+`blackheart/cloud/policy.py` is the one place the rule lives
+(`cloud_required`, `cloud_machine_default`, `require_cloud_execution`);
+`BLACKHEART_REQUIRE_CLOUD=1|0` overrides the file either way,
+`BLACKHEART_ALLOW_LOCAL=1` is the operator's word for one local run, and
+`BLACKHEART_CLOUD_POLICY=off` ignores any declaration (the suite sets it, so a
+test never inherits the repository's machine). `blackheart cloud policy [--json]`
+prints the declaration, the resolved requirement and whether this process is
+already a session.
+
+With the credential present, the commands that do the research work refuse to run
+locally and name the remedy (exit `2`): `pipeline`, `mission`, `hunt`, `campaign`,
+`drive`, `driver`, `crew`, `solve`, `recruit`, `autonomy`, `fuzz`, `loop`.
+Inspection stays local — `doctor`, `coverage`, `ground`, `scan`, `version`,
+`cloud policy` — because that is what a machine checks itself with.
+
+```
+$ blackheart pipeline --source tests/fixtures/token
+cloud: this repository runs its work on the InstaBox machine
+(/…/.blackheart-cloud.json), so 'blackheart pipeline' does not run here.
+  run it there:  blackheart cloud session -- blackheart pipeline ...
+  or say so:     BLACKHEART_ALLOW_LOCAL=1 blackheart pipeline ...
+  the machine must be ready first: blackheart cloud lifecycle
+```
+
+### `blackheart cloud session -- <command>`
+
+The command that puts the work there, in four steps:
+
+1. **Barrier** — the same pre-task barrier as every other dispatch path.
+2. **Sync** — the working tree is archived and uploaded, and the machine's copy is
+   re-hashed and compared. `.git`, the root-level private `research/` store,
+   `vendor/`, virtualenvs, caches and `__pycache__` are excluded; the package
+   directory `blackheart/research/` is **not** (a first version of the walker
+   excluded any directory named `research` and the remote run died on
+   `ModuleNotFoundError: blackheart.research`). A tree over 128 MiB is refused
+   with the file that crossed the cap, never truncated.
+3. **Run** — with `cwd` at the synced tree, `PYTHONPATH` set to it,
+   `BLACKHEART_CLOUD_SESSION=1` so the local-work guard lets it run where it now
+   is, and **no credential**: a nested `blackheart cloud` call inside a session
+   fails closed with exit `3`.
+4. **Fetch** — each `--artifact REMOTE[:NAME]` is downloaded and its SHA-256
+   compared with the hash computed on the machine.
+
+Measured on `jonathan` on 2026-12-31: 5,614 files / 57.6 MB synced in ~14 s;
+`blackheart version` there answered `1.1.0 (python 3.13.5,
+Linux-6.18.60-instabox-x86_64-with-glibc2.41)`; `scan` produced an artifact with
+`verified=True`; and `pipeline --source tests/fixtures/solvency --contract
+VulnerableBank` reproduced `VulnerableBank:solvency:balanceOf-SolvencyToken` on
+the machine in 79 s (`REPRODUCED, NOT CONFIRMED`, the same verdict the local run
+gives — it is the same code).
+
+Honest limits: a session's writes (a finding, a report, the private store) stay in
+the engagement directory unless fetched with `--artifact`; the sync is a copy of
+the working tree, not a git clone, so uncommitted changes travel and history does
+not; the machine needs `python3` and disk for the tree.
+
+Acceptance bars: `tests/test_cloud_policy.py`, `tests/test_cloud_session.py`.
+
 ## Bootstrap in a fresh sandbox
 
 ```bash
@@ -169,6 +243,8 @@ blackheart cloud execute --timeout 300 -- make test
 blackheart cloud execute --artifact /data/home/.blackheart/engagements/<id>/out.json \
                         --artifact-name out.json -- 'build > out.json'
 blackheart cloud artifacts                      # list + re-verify retrieved artifacts
+blackheart cloud policy                         # where does this repository's work run?
+blackheart cloud session -- blackheart scan .   # sync the tree, run there, fetch artifacts
 ```
 
 The connection flags `--machine`, `--server`, `--workdir` are accepted both
@@ -180,6 +256,7 @@ before and after the subcommand.
 | --- | --- |
 | `0` | success |
 | `1` | a check failed, or the remote command failed (for `execute`, the command's own exit code) |
+| `2` | a heavy command was refused: this repository runs its work on the machine (see the declaration above) |
 | `3` | no `INSTABOX_API_KEY` (fails closed; never local) |
 | `4` | the credential was rejected (HTTP 401/403) |
 | `5` | no usable machine found (none running/suspended/paused, or the named one is absent) |

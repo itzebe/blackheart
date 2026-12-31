@@ -207,6 +207,15 @@ class CloudConfig:
         )
         key = (env.get(CREDENTIAL_ENV) or "").strip()
         machine = (env.get(MACHINE_ENV) or "").strip() or None
+        if machine is None:
+            # The repository may name its machine (.blackheart/cloud.json); the
+            # import is local because the policy module imports this one.
+            try:
+                from .policy import cloud_machine_default
+
+                machine = cloud_machine_default(env)
+            except Exception:  # noqa: BLE001 - config must never break the client
+                machine = None
         root = workdir_root or env.get(HOME_ENV) or DEFAULT_WORKDIR
         return cls(
             server=server.rstrip("/"),
