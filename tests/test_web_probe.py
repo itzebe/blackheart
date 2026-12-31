@@ -156,6 +156,24 @@ class _Ssrf(_Base):
         self.wfile.write(("<html>" + body + "</html>").encode())
 
 
+class _MetadataEcho(_Base):
+    """The SpectroCoin shape: the page echoes its own query, and nothing else.
+
+    A Next.js page writes the request into ``og:url`` and ``__NEXT_DATA__``, so the
+    metadata URL appears in the body without any metadata being fetched.
+    """
+
+    def do_GET(self):
+        q = self._q()
+        body = (f'<meta property="og:url" content="{q}">'
+                f'<script id="__NEXT_DATA__" type="application/json">'
+                f'{{"query":{{"q":"{q}"}}}}</script>')
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+
 class _Linked(_Base):
     def do_GET(self):
         body = ('<html><a href="/page2">x</a>'
@@ -203,6 +221,17 @@ def test_sql_injection_needs_a_stable_baseline_and_a_reproducible_difference():
         r = {x.kind: x for x in WebProbe(_record(base), base, allow_private=True).probe_all()}
         assert r["sql-injection"].finding is True
         assert "reproducibly" in r["sql-injection"].detail
+    finally:
+        server.shutdown()
+
+
+def test_an_echoed_metadata_url_is_not_an_ssrf():
+    """A page reflecting the probe must not be read as a fetched metadata document."""
+    server, base = _serve(_MetadataEcho)
+    try:
+        r = WebProbe(_record(base), base, allow_private=True).ssrf()
+        assert r.finding is False, r.detail
+        assert "no metadata signature" in r.detail
     finally:
         server.shutdown()
 

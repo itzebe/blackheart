@@ -31,11 +31,28 @@ _SQL_ERRORS = re.compile(
     r"ODBC|SQLServer|quoted string not properly terminated|syntax error at or near",
     re.I,
 )
+#: Content only a metadata service returns. The host string is deliberately NOT a
+#: signature: almost every page echoes the request (``og:url``, canonical links,
+#: ``__NEXT_DATA__``), so matching ``169.254.169.254`` in a body proved only that
+#: the page reflects its own query -- the same false positive the refusal rule
+#: fixes for SQLi.
 _SSRF_SIGNATURES = re.compile(
-    r"ami-id|instance-id|security-credentials|computemetadata|root:x:0:0|"
-    r"metadata\.google|169\.254\.169\.254",
+    r"ami-id|instance-id|security-credentials|computemetadata|root:x:0:0",
     re.I,
 )
+
+
+def _without_echo(text: str, target: str) -> str:
+    """``text`` with the request's own URL removed, raw and percent-encoded.
+
+    A page that reflects the probe would otherwise supply the very markers the
+    attacker chose, so the echo is stripped before the signature search.
+    """
+    for form in (target, urllib.parse.quote(target, safe=""), target.replace("/", "\\/")):
+        if form:
+            text = text.replace(form, " ")
+    return text
+
 
 #: Statuses an edge returns when it refuses the client rather than answering.
 _REFUSAL_STATUSES = frozenset({403, 429, 503})
@@ -313,7 +330,7 @@ class WebProbe:
         self._authorize()
         status, _h, body = self._get(url)
         text = body.decode("utf-8", "replace")
-        m = _SSRF_SIGNATURES.search(text)
+        m = _SSRF_SIGNATURES.search(_without_echo(text, target))
         if m:
             return WebProbeResult("ssrf", url, status > 0, status, True,
                                   "response contains cloud-metadata content", m.group(0),
