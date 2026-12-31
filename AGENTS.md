@@ -814,7 +814,28 @@ import closure).
   `docs/COVERAGE.md`, `docs/HUNT.md`, `docs/INTERROGATE.md`, `docs/INTELLIGENCE.md`, `docs/SCHEDULER.md`,
   `docs/SECURITY_TOOL_COMPATIBILITY.md`, `docs/READINESS.md`, `docs/LANGUAGES.md`, `docs/ENGAGE_TARGETS.md`,
   `docs/MODEL_GAPS.md`, `docs/BLINDSPOT.md`, `docs/FUNNEL.md`, `docs/PROOF.md`,
-  `docs/DELIVERY.md`, `docs/GROUNDING.md`.
+  `docs/DELIVERY.md`, `docs/GROUNDING.md`, `docs/CLOUD_EXECUTION.md`.
+- **No remote task begins on an unverified machine.** `blackheart/cloud/lifecycle.py`
+  (`ensure_execution_environment_ready`, `blackheart cloud lifecycle`) is the
+  pre-task barrier: discover the machine by id or name (case-insensitive, never a
+  guess) -> read its state -> reuse `running`, `wake` an idle-suspended one
+  (`POST /v1/machines/{id}/wake`), `start` a stopped one
+  (`POST /v1/machines/{id}/start` + poll `GET /v1/operations/{id}`) -> wait
+  (bounded) -> **verify with a real remote command** asking for the machine's own
+  hostname and kernel. A machine that reports `running` and cannot execute is a
+  blocked task, never a reason to run locally: the module has no local path.
+  Every dispatch goes through it -- `cloud execute`/`connect`/`doctor`,
+  `CloudRunner.open`, and every scheduler executor (`get_executor`),
+  `BLACKHEART_REQUIRE_CLOUD=1` making it mandatory for all jobs. Ten tasks share
+  one startup (per-machine thread lock + cached identity; `flock` across
+  processes; a readiness record that is re-verified, not trusted), a crash
+  mid-start attaches to the operation in flight, and a lock that cannot be taken
+  is reported (`locked`). Events are a secret-free JSONL ledger
+  (`MACHINE_DISCOVERED` -> `MACHINE_STATE_CHECKED` -> `MACHINE_START_REQUESTED` ->
+  `MACHINE_STARTING` -> `MACHINE_READY` -> `TASK_RELEASED_AFTER_MACHINE_READY`,
+  or `MACHINE_START_FAILED` + `TASK_BLOCKED_MACHINE_UNAVAILABLE` with a
+  classification). Acceptance bar: `tests/test_cloud_lifecycle.py`; verified live
+  on 2026-12-31 (jonathan, suspended -> wake -> `instabox-jonathan`, 22.6 s).
 - **Legacy (pre-0.8) source is a first-class front end.** `ContractSurface.pragma`
   records the file's constraint; `synthesize` derives `wrap` from it (an explicit
   `solc_version=` or `ingest --synthesize --solc-version` overrides), so `+`/`-`/`*`/`**`
