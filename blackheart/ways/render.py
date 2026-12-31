@@ -17,11 +17,11 @@ def to_json(report: Report) -> str:
 def render(report: Report) -> str:
     lines = [f"# The ways in -- {report.root}", ""]
     if report.languages:
-        described = ", ".join(
+        language_list = ", ".join(
             f"{name} ({report.tiers.get(name) or 'unknown tier'})"
             for name in report.languages
         )
-        lines.append(f"languages: {described}")
+        lines.append(f"languages: {language_list}")
     else:
         lines.append("languages: none detected")
     counts = report.counts()

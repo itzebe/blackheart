@@ -15,6 +15,7 @@ that ignores one says so in its docstring.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from .model import AdapterResult, WayLead
@@ -527,8 +528,9 @@ def _compile_runtime(path: str, component: str
         code = _hex_bytes(artifact.runtime_bytecode)
         if code:
             runtime[name] = code
-        functions[name] = {entry.get("name") for entry in artifact.abi
-                           if entry.get("type") == "function"}
+        functions[name] = {str(entry["name"]) for entry in artifact.abi
+                           if entry.get("type") == "function"
+                           and isinstance(entry.get("name"), str)}
     return runtime, functions, outcome.tool, ""
 
 
@@ -701,7 +703,7 @@ def delta_ways(root: str, contract: str = "", *, seconds: float = 0.0,
 
 
 #: The techniques that run their own engine under ``--deep``.
-DEEP_RUNNERS = {
+DEEP_RUNNERS: dict[str, Callable[..., AdapterResult]] = {
     "model-search": model_search,
     "formulate": formulate_ways,
     "relations": relations_ways,

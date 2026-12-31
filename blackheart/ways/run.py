@@ -16,6 +16,7 @@ import signal
 import threading
 import time
 from pathlib import Path
+from collections.abc import Callable
 from typing import Iterable, Iterator, Sequence
 
 from .model import (
@@ -29,6 +30,7 @@ from .model import (
     LEADS,
     NO_LEAD_IN_BOUND,
     SKIPPED,
+    AdapterResult,
     Report,
     Technique,
     TechniqueRun,
@@ -262,7 +264,7 @@ def discover(
                 continue
             remaining = remaining / max(1, deep_queue)
             deep_queue -= 1
-            runner = deep_runners[technique.key]
+            runner: Callable[..., AdapterResult] = deep_runners[technique.key]
         else:
             if time.monotonic() - started > budget_s:
                 runs.append(TechniqueRun(
