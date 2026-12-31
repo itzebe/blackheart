@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from functools import lru_cache
 from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any, Iterable, Mapping, Optional
@@ -1658,6 +1659,27 @@ def _read_only_members(surface: Optional[ContractSurface],
     return out
 
 
+@lru_cache(maxsize=4096)
+def _declared_types_in_body(name: str, body: str) -> tuple[str, str]:
+    """``(cast-declared, declared)`` type names for a local, from one body.
+
+    The two patterns embed the variable's own name, so they were rebuilt for
+    every call -- and ``protocol_coverage`` asks once per edge per name, which
+    made this the largest single cost of a model build. The answer is a pure
+    function of the body text and the name, so it is memoised.
+    """
+    # ``CToken cToken = CToken(cTokenAddress)``: the model normalises the call
+    # ``cToken.getAccountSnapshot()`` to the cast's argument, so the receiver
+    # names an ``address`` parameter. The cast initialiser still declares the
+    # type the call runs.
+    alias = re.search(
+        rf"\b([A-Za-z_]\w*)\s+[A-Za-z_]\w*\s*=\s*\1\s*\(\s*{re.escape(name)}\s*\)",
+        body)
+    match = re.search(rf"\b([A-Za-z_]\w*)\s+{re.escape(name)}\b\s*(?:=|;)", body)
+    return (alias.group(1) if alias else "",
+            match.group(1) if match else "")
+
+
 def _local_declared_type(name: str, fn: Any,
                          surfaces: Mapping[str, ContractSurface]) -> str:
     """The declared type of a function-local variable named ``name``.
@@ -1670,20 +1692,10 @@ def _local_declared_type(name: str, fn: Any,
     body = getattr(fn, "body", "") or ""
     if not isinstance(body, str):
         body = "\n".join(str(part) for part in body)
-    # ``CToken cToken = CToken(cTokenAddress)``: the model normalises the call
-    # ``cToken.getAccountSnapshot()`` to the cast's argument, so the receiver
-    # names an ``address`` parameter. The cast initialiser still declares the
-    # type the call runs, and only a type the tree carries is returned.
-    alias = re.search(
-        rf"\b([A-Za-z_]\w*)\s+[A-Za-z_]\w*\s*=\s*\1\s*\(\s*{re.escape(name)}\s*\)",
-        body)
-    if alias and _bare_type(alias.group(1)) in surfaces:
-        return alias.group(1)
-    match = re.search(rf"\b([A-Za-z_]\w*)\s+{re.escape(name)}\b\s*(?:=|;)", body)
-    if not match:
-        return ""
-    typ = match.group(1)
-    return typ if _bare_type(typ) in surfaces else ""
+    alias, declared = _declared_types_in_body(name, body)
+    if alias and _bare_type(alias) in surfaces:
+        return alias
+    return declared if declared and _bare_type(declared) in surfaces else ""
 
 
 def _trailing_identifier(text: str) -> str:
