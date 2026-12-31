@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29; qnap policy and advisory feed verified 2026-12-31; spectrocoin and nbx policies verified 2026-12-31",
+  "generated_from": "official program pages, repositories and deployment pages verified 2026-11-21; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29; qnap policy and advisory feed verified 2026-12-31; spectrocoin and nbx policies verified 2026-12-31; blockonomics policy verified 2026-12-20; fyxer, route4me, coda, range and jumpseller policies verified 2026-12-29; meta, proton, glia, deutsche-telekom, intersect, ledger-donjon and github added 2026-12-30 with each policy page read; qnap policy and advisory feed verified 2026-12-31; spectrocoin and nbx policies verified 2026-12-31",
   "note": "Every record is independent. Participation gates default to false; monitoring is always allowed.",
   "targets": [
     {
@@ -5267,6 +5267,329 @@
       ],
       "value_class": "high",
       "notes": "Added 2026-12-31 from the operator's program list; the $100-$5,000 range matches the page. Two details the list omits and that change how the target must be worked: security.automox.com is explicitly out of scope for testing, and the policy rejects an AI-generated report without a validated working PoC -- so a submission has to be a human-verified reproduction even when an agent did the analysis. Research only; no authorization."
+    },
+    {
+      "slug": "meta",
+      "name": "Meta Bug Bounty",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://bugbounty.meta.com/",
+          "kind": "program",
+          "official": true,
+          "note": "reachable 2026-12-30, page title 'Program overview | Meta Bug Bounty'; client-rendered"
+        },
+        {
+          "url": "https://bugbounty.meta.com/scope/",
+          "kind": "scope",
+          "official": true,
+          "note": "reachable 2026-12-30; content not read (client-rendered)"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Only the overview and scope pages were reached read-only; the terms were not read, so every participation gate stays closed."
+        ]
+      },
+      "restrictions": [
+        "The testing rules and exclusions were not read; nothing is claimed about permitted testing on this record."
+      ],
+      "known_issues": [],
+      "focus": [
+        "web applications",
+        "mobile applications",
+        "Meta AI"
+      ],
+      "value_class": "high",
+      "notes": "Operator brief reports a $500-$300,000 range and Meta AI newly in scope; recorded as reported, not verified, because the page text was not read."
+    },
+    {
+      "slug": "proton",
+      "name": "Proton Bug Bounty",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://proton.me/security/bug-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "read 2026-12-30"
+        },
+        {
+          "url": "https://proton.me/security/response-center",
+          "kind": "security-policy",
+          "official": true,
+          "note": "linked from the program page; reachable 2026-12-30"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "The program page links a Vulnerability Disclosure Policy and a safe-harbour document; neither was opened, so accepted testing methods are unverified."
+        ]
+      },
+      "restrictions": [
+        "A reproducible proof of concept, or a clear path showing impact, is required."
+      ],
+      "known_issues": [],
+      "focus": [
+        "web services",
+        "mail",
+        "VPN",
+        "Drive",
+        "calendar",
+        "mobile apps",
+        "crypto wallets"
+      ],
+      "value_class": "high",
+      "notes": "Figures from the page: maximum USD 100,000; Critical USD 25,000-50,000; High USD 2,500-25,000, with impact on user data the primary factor. The operator brief's 47 in-scope assets were not confirmed from the page."
+    },
+    {
+      "slug": "glia",
+      "name": "Glia Bug Bounty",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://www.glia.com/security-bounty",
+          "kind": "program",
+          "official": true,
+          "note": "read 2026-12-30"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "The policy prohibits automated tools, scripts and scanners. It never names AI agents, but BLACKHEART's automated analysis is barred, so this record is monitoring-only."
+        ]
+      },
+      "restrictions": [
+        "Automated tools, scripts and scanners are prohibited ('The use of automated tools, scripts, or scanners is prohibited in this bug bounty program').",
+        "Reports go exclusively to bounty-hunters@glia.atlassian.net; reporting to anyone else in the organisation disqualifies the report.",
+        "Testing must not disrupt or degrade service; introducing malware is prohibited.",
+        "Bounties are paid only after the vulnerability is verified and fixed."
+      ],
+      "known_issues": [],
+      "focus": [
+        "web applications",
+        "desktop apps",
+        "mobile apps"
+      ],
+      "value_class": "medium",
+      "notes": "Tiers from the page: Low $200+, Medium $1,000+, High $2,500+, Critical $5,000+. Scope *.glia.com (with exclusions) plus official Windows/Mac/Linux/iOS/Android apps; sensitive cookies only on .glia.com, .glia.eu, .salemove.com and .salemove.eu."
+    },
+    {
+      "slug": "deutsche-telekom",
+      "name": "Deutsche Telekom Bug Bounty",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct",
+        "hackerone"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://hackerone.com/deutschetelekom",
+          "kind": "platform",
+          "official": true,
+          "note": "reachable 2026-12-30 and names Deutsche Telekom; client-rendered, rules not read"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "The operator brief names bugbounty@telekom.de as the intake; that address was not confirmed from an official page."
+        ]
+      },
+      "restrictions": [
+        "The operator brief states a maximum of 5 requests per second; unverified from a program page, so it must be confirmed before any request is sent."
+      ],
+      "known_issues": [],
+      "focus": [
+        "telecommunications",
+        "cloud",
+        "web applications"
+      ],
+      "value_class": "high",
+      "notes": "Wildcard scope (*.telekom.de, *.telekom.com, *.t-systems.com, *.open-telekom-cloud.com) and the EUR 2,000 High / EUR 5,000 Critical figures come from the operator brief; no official page stating them was read, so the record stays monitoring-only."
+    },
+    {
+      "slug": "intersect",
+      "name": "Intersect Bug Bounty (Cardano ecosystem)",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://intersectmbo.org/blog-introducing-the-intersect-bug-bounty-program-strengthening-open-source-security/",
+          "kind": "program",
+          "official": true,
+          "note": "read 2026-12-30"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Reports go through Intersect's private disclosure channels named in the program announcement."
+        ]
+      },
+      "restrictions": [
+        "Out of scope on the page: social engineering, phishing, impersonation and physical attacks; DoS/DDoS; third-party services not managed by Intersect; environments not in production unless explicitly included.",
+        "Smart contracts and blockchain components are in scope only where explicitly stated as in scope.",
+        "Responsible disclosure: do not degrade services and do not publish before resolution; a PoC (screenshot, script or video) and the affected component are required."
+      ],
+      "known_issues": [],
+      "focus": [
+        "open-source repositories under Intersect stewardship",
+        "developer tools",
+        "validator nodes and backend services",
+        "public APIs and web apps",
+        "smart contracts where explicitly in scope"
+      ],
+      "value_class": "high",
+      "notes": "Page states acknowledgement within 24 h, triage in 7-14 days and payout usually within 30 days of validation. It names no repository list, so a repo inventory is a named gap. The $1,000-$20,000 ranges come from the operator brief. Cardano on-chain code (Plutus/Aiken) is outside BLACKHEART's model; the Go/Rust/TypeScript services around it are ingestible."
+    },
+    {
+      "slug": "ledger-donjon",
+      "name": "Ledger Donjon Bug Bounty",
+      "group": "B",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://donjon.ledger.com/bounty/",
+          "kind": "program",
+          "official": true,
+          "note": "read 2026-12-30"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Bounties are paid directly in Bitcoin; resident-country eligibility rules apply and were not read in full."
+        ]
+      },
+      "restrictions": [
+        "Reports generated entirely or primarily by automated tools or AI systems, without meaningful human verification, are not accepted; reports from automated tools or scans are out of scope.",
+        "A report must account for Ledger's security model and threat model or it is out of scope.",
+        "Embedded-app issues must reproduce on the latest release through APDUs; display or clear-signing issues must show misleading information rendered without a warning."
+      ],
+      "known_issues": [],
+      "focus": [
+        "hardware devices",
+        "firmware",
+        "Ledger Wallet apps",
+        "embedded apps (APDU)"
+      ],
+      "value_class": "high",
+      "notes": "In-scope apps on the page include app-bitcoin, app-bitcoin-new, app-ethereum, app-solana, app-tron, app-xrp, app-monero, app-sui, app-openpgp, app-security-key, app-exchange and app-recovery-check. Hardware and firmware are beyond BLACKHEART's model, so this record is monitoring-only."
+    },
+    {
+      "slug": "github",
+      "name": "GitHub Bug Bounty",
+      "group": "C",
+      "program_status": "ACTIVE",
+      "platforms": [
+        "hackerone",
+        "direct"
+      ],
+      "policy_urls": [
+        {
+          "url": "https://bounty.github.com/",
+          "kind": "program",
+          "official": true,
+          "note": "read 2026-12-30"
+        },
+        {
+          "url": "https://bounty.github.com/rules",
+          "kind": "program",
+          "official": true,
+          "note": "read 2026-12-30"
+        },
+        {
+          "url": "https://hackerone.com/github",
+          "kind": "platform",
+          "official": true,
+          "note": "submission platform; client-rendered"
+        }
+      ],
+      "repos": [],
+      "contracts": [],
+      "eligibility": {
+        "ai_agent_allowed": "unknown",
+        "participation_authorized": false,
+        "platform_participation_allowed": false,
+        "nigeria_eligible": "unknown",
+        "kyc_required": "unknown",
+        "notes": [
+          "Reports are submitted through HackerOne."
+        ]
+      },
+      "restrictions": [
+        "Large-scale vulnerability scanners, scrapers or automated tools that produce excessive traffic are prohibited; automated tools are allowed while they do not (the page's own example allows one nmap scan of one host and rejects 65,000 requests in two minutes).",
+        "DDoS and other volumetric attacks are prohibited and can suspend the account and ban the IP.",
+        "Testing on github.com must be performed in organisations or repositories you own; GitHub Enterprise Server is the preferred venue for denial-of-service research.",
+        "Report through HackerOne; do not post details to video-sharing or pastebin sites."
+      ],
+      "known_issues": [],
+      "focus": [
+        "GitHub products and services",
+        "web applications",
+        "APIs"
+      ],
+      "value_class": "high",
+      "notes": "Page states $10,000 or more in the public program and $30,000 or more in the private program for critical vulnerabilities, matching the operator brief."
     }
   ]
 }

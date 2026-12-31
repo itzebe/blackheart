@@ -334,6 +334,12 @@ The financial model is part of the attack surface. Before asking whether the cod
 
 `blackheart financial classes|detect|stress` names the class, finds the shape in source, and prices a declared model with the market price held constant; the executable pairs live in `blackheart/financial/targets.py`.
 
+## The product is the way in
+
+The product is the way in. BLACKHEART's job is to find how a system breaks, so discovery outranks repair: a patch, a guard or a remediation is only ever a control that proves a witness, never the deliverable. Every tree is read by every discovery technique that applies to it -- rule packs, chain primitives, sibling guard asymmetry, selector collision and copy drift run in process; eight run in process under --deep, each through its own engine and the same source authority: the bounded-exhaustive certifier, formulation across eight levers, the relations the author relied on, metamorphic divergence, the priced venue model, the model's own gap backlog, the bytecode of a component the tree's source does not declare, and the surface changed since a git ref; and the three that need a control runtime, a priced choice or a full composition (blindspot, brain, hunt) are named with the command that runs them -- and a technique that did not run is reported with its reason, never dropped. The deep budget is a wall clock inside a technique as well as between them, so one long search cannot spend it. A bounded negative is not a clean tree, a technique that raised leaves the coverage incomplete, and no discovery result is softened into a fix.
+
+`blackheart ways PATH` is the portable front door: it detects the tree's languages, states which techniques apply and why, runs the source techniques in process and names the command for the rest. The techniques live in `blackheart/ways/registry.py`; the copy-drift reader is `blackheart/ways/clone_drift.py`.
+
 ## Validation and verdicts
 
 A suspicion is a confirmed vulnerability only when all of these hold:
