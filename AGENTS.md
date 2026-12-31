@@ -2166,6 +2166,13 @@ import closure).
   `SafeCast`/`Math` library calls, an empty `__UUPSUpgradeable_init()`, OZ ERC20
   `_update`) plus the 30 function and ~90 call-edge cascades those cause -- which
   is the model backlog, not 158 unknowns.
+  **A model build is dominated by one pure lookup, so it is memoised**:
+  `_declared_types_in_body` embeds the variable's own name in two regexes and
+  `protocol_coverage` asks it once per edge per name (19.6k calls, 45k
+  `re.search` over whole bodies on Twyne). The answer depends only on the body
+  text and the name, so an `lru_cache` makes the build **5.67 s → 5.05 s (11%)**
+  on the Twyne tree with no change in any verdict. A profile before optimising is
+  what found it; do not guess at a hot path.
   Acceptance bar: `tests/test_model_coverage.py`. See `docs/CLOSURE.md`.
 - **The ledger counts the operations the model runs, not the lines this file
   declares.** Measured on Across's `Optimism_SpokePool` (2026-12-29): the contract
