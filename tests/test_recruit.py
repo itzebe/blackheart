@@ -159,6 +159,29 @@ def test_a_live_asset_restriction_still_allows_reading_the_source():
     assert any("source review is unaffected" in reason for reason in decision.reasons)
 
 
+def test_a_permitted_program_grants_active_testing():
+    facts = PolicyFacts(verified=True, url="https://acme.example/security",
+                        sha256="a" * 64, text=POLICY, scope=["Vault"],
+                        payouts={"High": "10000"})
+    decision = assess(_candidate(submission_permitted=True), facts)
+    assert decision.status == "READY"
+    assert decision.permission == "ACTIVE_TESTING"
+    assert decision.mode == "active"
+    assert decision.active_testing_permitted is True
+
+
+def test_a_live_restriction_forces_read_only_even_when_permitted():
+    facts = PolicyFacts(verified=True, url="https://acme.example/security",
+                        sha256="a" * 64, text=POLICY, scope=["Vault"],
+                        payouts={"High": "10000"},
+                        automation="LIVE",
+                        automation_evidence="Automated scanning of live assets is prohibited")
+    decision = assess(_candidate(submission_permitted=True), facts)
+    assert decision.status == "READY"
+    assert decision.permission == "READ_ONLY_SOURCE_REVIEW"
+    assert decision.mode == "source"
+
+
 def test_a_contract_only_scope_has_no_source_to_read():
     decision = assess(
         _candidate(repos=(), contracts=({"address": "0x" + "1" * 40},)),
@@ -174,7 +197,7 @@ def test_a_closed_program_is_not_worked():
     assert any("CLOSED" in reason for reason in decision.reasons)
 
 
-def test_a_ready_decision_records_its_policy_provenance_and_never_grants_testing():
+def test_a_ready_decision_records_its_policy_provenance_and_grants_read_only_when_not_permitted():
     decision = assess(_candidate(), PolicyFacts(
         verified=True, url="https://acme.example/security", sha256="b" * 64,
         retrieved_at="2026-12-12T00:00:00+00:00", text=POLICY,

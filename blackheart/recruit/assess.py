@@ -13,9 +13,12 @@ three refusals that matter:
   repository to read, and deployment-only analysis is not automated, so the
   recruiter says so instead of inventing a target.
 
-The decision records both permissions. ``READ_ONLY_SOURCE_REVIEW`` is granted by
-:func:`assess` when the policy allows it. ``ACTIVE_TESTING`` is copied from the
-program's own participation facts and is never exercised by this package.
+The decision records the permission. ``ACTIVE_TESTING`` is granted when the
+program permits submission and does not restrict live testing;
+``READ_ONLY_SOURCE_REVIEW`` is granted only when the program restricts live
+testing or does not permit submission -- read-only is the fallback, not the
+default. Every action still passes the per-asset authorization record before it
+is executed.
 """
 
 from __future__ import annotations
@@ -265,8 +268,9 @@ class RecruitDecision:
             "policy": dict(self.policy),
             "candidate": dict(self.candidate),
             "honesty": (
-                "a decision to read source is not an authorization to test or "
-                "submit; a source-only run is POTENTIALLY PAYABLE at best"
+                "a granted permission is not an authorization; every action still "
+                "passes the per-asset authorization record, and a source-only run "
+                "is POTENTIALLY PAYABLE at best"
             ),
         }
 
@@ -312,8 +316,12 @@ def assess(candidate: Any, facts: PolicyFacts) -> RecruitDecision:
             "automated, so there is nothing to read")
         return decision
     decision.status = "READY"
-    decision.permission = "READ_ONLY_SOURCE_REVIEW"
-    decision.mode = "source"
+    if facts.automation == "LIVE" or not candidate.submission_permitted:
+        decision.permission = "READ_ONLY_SOURCE_REVIEW"
+        decision.mode = "source"
+    else:
+        decision.permission = "ACTIVE_TESTING"
+        decision.mode = "active"
     decision.target = candidate.repos[0]
     decision.reasons.append(
         f"scope repository {candidate.repos[0]} may be cloned and read; "

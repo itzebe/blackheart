@@ -170,7 +170,7 @@ class EngagementDecision:
 
     status: str                       # READY | BLOCKED_POLICY | BLOCKED_AUTOMATION | NO_SOURCE | INCOMPLETE
     reasons: list[str] = field(default_factory=list)
-    permission: str = ""              # READ_ONLY_SOURCE_REVIEW | NONE
+    permission: str = ""              # ACTIVE_TESTING | READ_ONLY_SOURCE_REVIEW | NONE
     active_testing: bool = False
 
     @property
@@ -431,5 +431,8 @@ def _decide(record: EngagementRecord) -> EngagementDecision:
     reasons.append(f"{len(record.uncertainties)} uncertaint(ies) recorded; see the record")
     active = any(status == "AUTHORIZED" for asset, status in record.authorization.items()
                  if any(i.asset == asset and i.kind == "address" for i in record.scope))
-    return EngagementDecision("READY", reasons, permission="READ_ONLY_SOURCE_REVIEW",
+    permission = (
+        "READ_ONLY_SOURCE_REVIEW" if automation == "LIVE" or not active
+        else "ACTIVE_TESTING")
+    return EngagementDecision("READY", reasons, permission=permission,
                               active_testing=active)

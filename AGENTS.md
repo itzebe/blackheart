@@ -358,10 +358,11 @@ are load-bearing: an unreadable policy is `BLOCKED_POLICY`
 automated analysis *of the source* is `BLOCKED_AUTOMATION` (a ban on scanning
 *live assets* is a testing restriction and does not block source review), a
 scope with no repository is `NO_SOURCE`, and a non-HTTPS repository spec is
-refused because it would read the operator's host. `READ_ONLY_SOURCE_REVIEW` is
-the only permission it grants; `ACTIVE_TESTING` is copied from the program's
-participation facts and never exercised -- no code path here sends a transaction
-or probes a live endpoint. Measured on a live program
+refused because it would read the operator's host. `ACTIVE_TESTING` is granted
+when the program permits submission and does not restrict live testing;
+`READ_ONLY_SOURCE_REVIEW` is the fallback when it restricts live testing or does
+not permit submission. Every action still passes the per-asset authorization
+record and the noise governor. Measured on a live program
 (`whitechain-labs/bridge-contracts`, 143 files, commit `a9b7a82e`): policy read,
 9 known issues excluded, `Bridge` modelled 6 of 20 operations, certify
 `INCOMPLETE` with 34 reachable gaps, payable `UNRESOLVED` -- the honest wall,
