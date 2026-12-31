@@ -6223,15 +6223,24 @@ def cmd_mcp(args: argparse.Namespace) -> int:
 def cmd_resume(args: argparse.Namespace) -> int:
     """Say what an unattended session should start, from the state on disk.
 
-    Exit 0 when there is work to start and 1 when there is none, so an unattended
-    caller can act on the answer without parsing the text.
+    The execution machine is woken first -- the cloud layer's own pre-task
+    barrier -- so a session never starts work on a cold box, and the machine's
+    status travels with the plan instead of being assumed. Exit 0 when there is
+    work to start and 1 when there is none, so an unattended caller can act on
+    the answer without parsing the text.
     """
-    from .resume import resume_plan
+    from .resume import resume_plan, wake_machine
 
+    status = "" if getattr(args, "no_wake", False) else wake_machine()
     plan = resume_plan(limit=args.limit)
     if getattr(args, "json", False):
-        print(json.dumps(plan.to_dict(), indent=2))
+        payload = plan.to_dict()
+        if status:
+            payload["machine"] = status
+        print(json.dumps(payload, indent=2))
         return 0 if plan.start else 1
+    if status:
+        print(status)
     print(plan.render())
     return 0 if plan.start else 1
 
@@ -17742,6 +17751,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="what an unattended session should start, from the state on disk")
     res.add_argument("--json", action="store_true")
     res.add_argument("--limit", type=int, default=5, help="how many targets to offer")
+    res.add_argument("--no-wake", action="store_true",
+                     help="do not wake the execution machine first")
     res.set_defaults(func=cmd_resume)
 
     mcp = sub.add_parser(

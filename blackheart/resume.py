@@ -112,3 +112,27 @@ def resume_plan(targets: Optional[Iterable[Any]] = None, *, limit: int = 5,
     start.sort(key=rank)
     return ResumePlan(start=tuple(start[:limit]) if limit else tuple(start),
                       skipped=tuple(skipped))
+
+
+def wake_machine(task_id: str = "resume", *, ensure_fn: Optional[Any] = None) -> str:
+    """Wake the execution machine before any task, and say what happened.
+
+    This is the pre-task barrier the cloud layer already implements: it returns a
+    *verified* machine or refuses. Called before a plan is offered so a session
+    never starts work on a cold box, and the status travels with the plan instead
+    of being assumed. ``ensure_fn`` is injectable so the two outcomes can be
+    tested without a machine.
+    """
+    if ensure_fn is None:
+        try:
+            from .cloud.lifecycle import ensure_execution_environment_ready as ensure_fn
+        except Exception as exc:  # noqa: BLE001 - a missing layer is a status, not a crash
+            return f"machine: unavailable ({exc})"
+    try:
+        identity = ensure_fn(task_id=task_id)
+    except Exception as exc:  # noqa: BLE001 - the barrier refuses, and the refusal is reported
+        return f"machine: NOT READY ({exc})"
+    name = getattr(identity, "name", "") or "?"
+    state = getattr(identity, "state", "") or "?"
+    via = getattr(identity, "via", "") or "?"
+    return f"machine: ready ({name} {state} via {via})"

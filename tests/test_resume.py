@@ -49,3 +49,28 @@ def test_the_priority_order_is_configurable_and_never_authorises(monkeypatch=Non
     assert [i.slug for i in plan.start] == ["aaa", "instabox"]
     closed = resume_plan([_t("instabox", permitted=False)], limit=2)
     assert closed.empty, "a priority never authorises a program that forbids the work"
+
+
+def test_the_machine_is_woken_before_a_plan_is_offered():
+    from types import SimpleNamespace
+
+    from blackheart.resume import wake_machine
+
+    seen = {}
+
+    def fake(**kw):
+        seen.update(kw)
+        return SimpleNamespace(name="instabox-1", state="running", via="started")
+
+    status = wake_machine(task_id="t1", ensure_fn=fake)
+    assert seen == {"task_id": "t1"}
+    assert status == "machine: ready (instabox-1 running via started)"
+
+
+def test_a_refused_machine_is_reported_not_assumed():
+    from blackheart.resume import wake_machine
+
+    def refuses(**kw):
+        raise RuntimeError("no credential")
+
+    assert wake_machine(ensure_fn=refuses).startswith("machine: NOT READY")
